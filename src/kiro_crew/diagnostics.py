@@ -14,8 +14,10 @@ SECURITY: every text member is passed through the shared redaction pipeline
 (``redact_exfiltration_urls`` then ``redact_credentials`` — same order used
 everywhere else in the codebase) plus a small set of extra rules for the
 patterns those two miss (``Bearer`` / ``Authorization`` headers, ``mc_token``
-auth cookies, OAuth ``*_token`` JSON fields). Nothing is written to the zip
-before it has been scrubbed. Sources that do not exist are skipped, never fatal.
+auth cookies, OAuth ``*_token`` JSON fields), and a bundle member also through
+the bundle-only rules for a value under a credential-bearing name those passes do
+not list (:mod:`diagnostics_bundle_names`). Nothing is written to the zip before it has
+been scrubbed. Sources that do not exist are skipped, never fatal.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ from kiro_crew import (
     __version__,
     agent_scratch,
     bounded_read,
+    diagnostics_bundle_names,
     diagnostics_host_name,
     diagnostics_issue_note,
     diagnostics_kiro_home_logs,
@@ -82,6 +85,9 @@ _MAX_KEPT_BUNDLES = 10
 # Per-member byte cap for text sources — tail the last N bytes of a giant log
 # rather than shipping (and scrubbing) hundreds of MB.
 _MAX_MEMBER_BYTES = 4 * 1024 * 1024
+# What a cut member is read with in front of those bytes: scrubbed with them, then left out
+# (`_scrub_member`), so a secret that begins before the kept text is still found.
+_LEAD_IN_BYTES = 1024 * 1024
 
 
 # ── Extra redaction rules ────────────────────────────────────────────────────
@@ -110,8 +116,8 @@ _EXTRA_REDACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         r"\1[REDACTED]",
     ),
-    # Bare `Bearer <tok>` appearing OUTSIDE a header line (e.g. mid-prose, JSON).
-    (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=\-]{8,}"), "Bearer [REDACTED]"),
+    # Bare `Bearer <tok>` OUTSIDE a header line (mid-prose, JSON); the bundle keeps group 1.
+    (re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=\-]{8,}"), "Bearer [REDACTED]"),
     # Dashboard session/refresh cookies appearing outside a Cookie header line
     # (e.g. in a URL or JSON body): mc_token / mc_refresh (+ _<port>).
     (
@@ -178,7 +184,7 @@ class BundleResult:
         }
 
 
-def _scrub(text: str) -> tuple[str, int]:
+def _scrub(text: str, bundle: bool = False) -> tuple[str, int]:
     """Run the full redaction pipeline over ``text``; return (clean, count).
 
     Hidden characters go FIRST, and the order is the whole point.
@@ -192,7 +198,9 @@ def _scrub(text: str) -> tuple[str, int]:
     ``validation.build_tool_response`` puts an MCP tool response through
     ``sanitize_response``, and a bundle member is normalized by whatever reads the
     zip. So the strip has to happen here, ahead of the patterns, for the
-    redaction verdict to mean anything.
+    redaction verdict to mean anything. With *bundle*, the name rules of
+    :mod:`diagnostics_bundle_names` replace the ``_EXTRA_REDACTIONS`` loop: they read
+    those rules with their own on the same text.
     """
     text = strip_hidden_unicode(text)
     count = 0
@@ -200,6 +208,9 @@ def _scrub(text: str) -> tuple[str, int]:
     count += len(warnings)
     text, warnings = redact_credentials(text)
     count += len(warnings)
+    if bundle:
+        text, named = diagnostics_bundle_names.redact_names(text, _EXTRA_REDACTIONS)
+        return text, count + named
     for pattern, repl in _EXTRA_REDACTIONS:
         # A match spanning a credential tag re-redacts a secret the passes above
         # already counted (the header rule over `Authorization: Bearer <tag>`), so
@@ -352,16 +363,16 @@ def _collapse_home_prefixes(text: str) -> tuple[str, int]:
 
 
 def _scrub_bundle(text: str) -> tuple[str, int, int]:
-    """``_scrub`` plus a home-prefix collapse, the host-name and login replacements.
+    """``_scrub``, the bundle-only credential rules, the home, host-name and login passes.
 
     The bundle's stated destination is a public issue, so a text member must not
-    carry the OS login: on Windows the login is embedded in nearly every
-    path-bearing line, and ``versions.txt`` embeds the data-home path. The shared
-    :func:`_scrub` is deliberately left alone -- it also redacts the agent-facing
-    protocol-log reader, whose output goes to a model context, not a public
-    issue, so the extra pass is scoped to the bundle here.
+    carry a credential under any name (:mod:`diagnostics_bundle_names`), nor the OS
+    login: on Windows the login is embedded in nearly every path-bearing line, and
+    ``versions.txt`` embeds the data-home path. Only here does :func:`_scrub` take the
+    name rules, which read ``_EXTRA_REDACTIONS`` on the same text; the protocol-log
+    reader, whose output goes to a model context, not a public issue, calls it without them.
 
-    The home collapse runs after ``_EXTRA_REDACTIONS``, so a credential
+    The home collapse runs after every credential rule, so a credential
     header sitting directly after a ``file:line:`` prefix is redacted by the
     credential rules first and never swallowed. The collapse replaces only the
     home and data-home PREFIX with ``~`` and keeps the rest of each path, so a
@@ -379,7 +390,7 @@ def _scrub_bundle(text: str) -> tuple[str, int, int]:
     # those joins are read from the text before the scrub.
     names = diagnostics_host_name.host_names()
     joined = diagnostics_host_name.find_joined_host_words(text, names)
-    text, secrets = _scrub(text)
+    text, secrets = _scrub(text, bundle=True)
     text, collapses = _collapse_home_prefixes(text)
     text, replaced = diagnostics_host_name.replace_host_names(text, names, joined)
     text, logins = diagnostics_login.replace_logins(text, _login_homes(str(Path.home())))
@@ -674,7 +685,7 @@ _RESPONSE_TRIM_NOTE = (
 _DEFAULT_LOG_TAIL = 200
 
 
-def _read_log_tail(path: Path, max_bytes: int) -> str | None:
+def _read_log_tail(path: Path, max_bytes: int, keep_cut_line: bool = False) -> str | None:
     """Tail a log file through one descriptor, refusing a symlinked final component.
 
     Closes the check-then-open TOCTOU window that a plain ``path.open()`` leaves:
@@ -722,12 +733,13 @@ def _read_log_tail(path: Path, max_bytes: int) -> str | None:
     than raising. The byte cut lands on a LINE boundary, same as the bundle
     collector's own tail: a cut inside ``Authorization: Basic <b64>`` would keep
     the credential and drop the header token that redacts it, so the partial
-    first line is discarded. When the window holds NO newline at all -- the
-    file's final line is itself longer than ``max_bytes`` -- there is no boundary
-    to cut on and the whole chunk is a partial line, so only the truncation
-    marker is returned. That case loses one oversized entry, which is the
-    correct trade against emitting a fragment whose redaction anchor was cut
-    away.
+    first line is discarded; with *keep_cut_line* it stays after the marker, with the
+    byte before the window, for the caller to judge and drop. When the window holds
+    NO newline at all -- the file's final line is itself longer than ``max_bytes``
+    -- there is no boundary to cut on and the whole chunk is a partial line, so
+    only the truncation marker is returned. That case loses one oversized entry,
+    which is the correct trade against emitting a fragment whose redaction anchor
+    was cut away.
 
     ``O_NONBLOCK`` is set for the same check-then-open window: ``O_NOFOLLOW``
     refuses a swapped-in SYMLINK, but the same local writer to the world-writable
@@ -743,7 +755,7 @@ def _read_log_tail(path: Path, max_bytes: int) -> str | None:
     if fd is None:
         return None
     try:
-        raw = _tail_fd(fd, max_bytes)
+        raw = _tail_fd(fd, max_bytes, keep_cut_line)
     finally:
         os.close(fd)
     return None if raw is None else raw.decode("utf-8", errors="replace")
@@ -793,16 +805,16 @@ def _open_log_checked(path: Path) -> int | None:
             os.close(fd)
 
 
-def _tail_fd(fd: int, max_bytes: int) -> bytes | None:
+def _tail_fd(fd: int, max_bytes: int, keep_cut_line: bool = False) -> bytes | None:
     """The newest at most *max_bytes* of *fd*, cut as :func:`_read_log_tail` cuts; None on error."""
     try:
         size = os.fstat(fd).st_size
         # From a byte before the window, so one opening right after a newline keeps its first line.
         os.lseek(fd, max(0, size - max_bytes - 1), os.SEEK_SET)
         if size > max_bytes:
-            marker = b"...[truncated: showing last %d bytes]...\n" % max_bytes
+            marker = _cut_note(max_bytes).encode()
             raw = bounded_read.bounded_read_fd(fd, max_bytes + 1)
-            # Drop the partial line the offset landed inside (line-boundary cut).
+            # Drop the partial line the offset landed inside (line-boundary cut), or keep it.
             nl = raw.find(b"\n")
             if nl == -1:
                 # No newline anywhere in the window: the file's final line is
@@ -819,7 +831,7 @@ def _tail_fd(fd: int, max_bytes: int) -> bytes | None:
                 # evidence; keeping half of it leaks.
                 raw = marker
             else:
-                raw = marker + raw[nl + 1 :]
+                raw = marker + (raw if keep_cut_line else raw[nl + 1 :])
         else:
             # `size` is a snapshot, so the read is bounded by `max_bytes` and not
             # by EOF: a file being appended to faster than this loop drains it
@@ -936,7 +948,7 @@ def _record_timestamp(line: str) -> str | None:
     return diagnostics_kiro_home_logs.json_event_timestamp(line)
 
 
-def _begin_at_event_boundary(text: str) -> str:
+def _begin_at_event_boundary(text: str, bundle: bool = False) -> str:
     """Drop leading lines of a CUT window until a timestamped event starts one.
 
     Closes a bypass in :func:`_looks_like_protocol_frames`. That check keys on the
@@ -955,24 +967,76 @@ def _begin_at_event_boundary(text: str) -> str:
 
     Only a CUT window is trimmed. When nothing was truncated the first line is
     genuinely the file's own first line, so there is no orphan to drop, and
-    trimming would discard real output for no safety gain.
+    trimming would discard real output for no safety gain. A window counts as cut
+    when its first line starts with the cut note, so a file that itself starts with
+    that note is trimmed too: that can drop lines, never keep one.
 
-    This lives in the agent-facing reader rather than in :func:`_read_log_tail`,
-    which :func:`collect_bundle` shares. Unlike the hidden-character strip in
-    :func:`_scrub`, this DISCARDS data, and the only thing that justifies the loss
-    is the cross-session boundary -- which the bundle, a user-to-user path, does
-    not cross. Placement follows the boundary, not convenience.
+    :func:`collect_bundle` trims a cut member too, with *bundle*, which reads a record
+    start with :func:`diagnostics_bundle_names.starts_record`, the line test its name
+    rules end a value at. A cut can land inside a record whose credential NAME is gone
+    while the value's next lines remain, and no rule finds a value without its
+    name, so those lines are dropped as well. The line after the note is the cut
+    line :func:`_read_log_tail` keeps, always dropped; it and each non-blank line
+    dropped after it pass the next record start over too when
+    :func:`diagnostics_bundle_names.opens_value` says a value may start there. The
+    window then starts only where a value read from its name would have ended
+    anyway. The bundle splits lines at ``\\n`` alone, as its name rules read lines, and
+    judges each line as :func:`_scrub` will read it, hidden characters stripped; the
+    agent-facing reader's split is unchanged. The cost is the cut record's
+    remaining lines, or the whole window for a member whose lines never start a record.
     """
-    lines = text.splitlines(keepends=True)
+    lines = re.split(r"(?<=\n)", text) if bundle else text.splitlines(keepends=True)
     if not lines or not lines[0].startswith(_TRUNCATION_NOTE_PREFIX):
         return text
     note, rest = lines[0], lines[1:]
+    # The bundle drops the cut line, and a record after a dropped line that may open a value.
+    opens = False
+    if bundle and rest:
+        opens = diagnostics_bundle_names.opens_value(strip_hidden_unicode(rest.pop(0)), cut=True)
     for i, line in enumerate(rest):
+        seen = strip_hidden_unicode(line) if bundle else line
         # A record START, not merely a leading digit: a frame's JSON array of bare
         # numbers would pass that looser test and let the trim stop inside the frame.
-        if _record_timestamp(line) is not None:
+        if (bundle and not opens and diagnostics_bundle_names.starts_record(seen)) or (
+            not bundle and _record_timestamp(line) is not None
+        ):
             return note + "".join(rest[i:])
+        if bundle and seen.strip():
+            opens = diagnostics_bundle_names.opens_value(seen)
     return note
+
+
+def _cut_note(max_bytes: int) -> str:
+    """The line :func:`_read_log_tail` puts before the last *max_bytes* of a longer log."""
+    return f"{_TRUNCATION_NOTE_PREFIX}: showing last {max_bytes} bytes]...\n"
+
+
+def _scrub_member(text: str) -> tuple[str, int, int]:
+    """:func:`_scrub_bundle` for a log as :func:`_read_log_tail` read it for the bundle.
+
+    A rule finds a credential by what comes before it: a value by its name, a private key
+    by its BEGIN line. So a log this read cut is scrubbed whole first, and only then loses
+    its lead-in (:data:`_LEAD_IN_BYTES`) and starts at a record start
+    (:func:`_begin_at_event_boundary`): what the cut left of a secret lies in the lead-in,
+    unless it goes on for longer than that.
+
+    The lead-in goes by its LINES. The scrub changes lengths both ways, but it never adds a
+    line break, so the scrubbed text without that many lines never starts before the
+    lead-in's end in the log. Where it joins lines, as for a key, the lines after them go.
+
+    Any other text keeps the order trim, then scrub. A copy that was cut when it was kept
+    starts with the note of that cut, not of this read, and has no lead-in.
+    """
+    note = _cut_note(_MAX_MEMBER_BYTES + _LEAD_IN_BYTES)
+    if not text.startswith(note):
+        return _scrub_bundle(_begin_at_event_boundary(text, bundle=True))
+    body = text[len(note) :]
+    clean, secrets, collapses = _scrub_bundle(body)
+    ended = body.encode()[:_LEAD_IN_BYTES].count(b"\n")
+    # The line the lead-in ends in stays for the trim to judge and drop, as a cut line.
+    kept = clean.split("\n", ended)[ended:]
+    clean = _cut_note(_MAX_MEMBER_BYTES) + (kept[0] if kept else "")
+    return _begin_at_event_boundary(clean, bundle=True), secrets, collapses
 
 
 def _looks_like_protocol_frames(text: str) -> bool:
@@ -1711,11 +1775,11 @@ def collect_bundle(
             # /tmp/kiro-log, so the O_NOFOLLOW|O_NONBLOCK open plus the fstat
             # regular-file check are what make the bytes provably come from the
             # path that was validated. Returns None (skip) instead of raising.
-            text = _read_log_tail(src, _MAX_MEMBER_BYTES)
+            text = _read_log_tail(src, _MAX_MEMBER_BYTES + _LEAD_IN_BYTES, keep_cut_line=True)
             if text is None:
                 result.skipped.append(member)
                 continue
-            clean, secrets, collapses = _scrub_bundle(text)
+            clean, secrets, collapses = _scrub_member(text)
             zf.writestr(member, clean)
             result.included.append(member)
             result.redaction_summary[member] = secrets

@@ -192,6 +192,20 @@ _QUIET_END_REFUSED_CONTINUE_MSG = (
     "NOT call nothing_to_do again, do NOT restart the request, and do NOT "
     "re-run any tool or step that already completed."
 )
+#: The same continuation for a turn that had a tool call blocked, was told why
+#: in-band, and then ended without a reply. The two bodies above are false for it:
+#: they say everything above already happened, and a blocked call never ran. It
+#: covers a refused quiet end after the block too, so it names ``nothing_to_do``.
+_REFUSED_CALL_NO_REPLY_CONTINUE_MSG = (
+    f"{EMPTY_RESPONSE_RECOVERY_PREFIX}\n"
+    "This request still has no closing reply, and Kiro Crew blocked one or more "
+    "tool calls made for it. The block was NOT a user action. No part of a "
+    "blocked call ran: if it chained several shell commands, none of them ran. "
+    "The host notice sent with the block gives the reason and what to do next: follow "
+    "it and finish the request now, or say in text what is still blocked and the exact "
+    "step a person would run. Do NOT end with nothing_to_do, do NOT restart the "
+    "request, and do NOT re-run any tool or step that already completed."
+)
 #: Shares :data:`EMPTY_RESPONSE_RECOVERY_PREFIX` with
 #: :data:`_EMPTY_AUTO_CONTINUE_MSG` rather than minting a marker of its own. The
 #: marker is what ``RecoveryCard.tsx`` classifies a transcript row by, and both
@@ -230,6 +244,7 @@ _SYNTHETIC_RECOVERY_MSGS = (
     _EMPTY_AUTO_CONTINUE_MSG,
     _ACTIVITY_NO_REPLY_CONTINUE_MSG,
     _QUIET_END_REFUSED_CONTINUE_MSG,
+    _REFUSED_CALL_NO_REPLY_CONTINUE_MSG,
     _PROMISE_ONLY_CONTINUE_MSG,
     _COMPACTION_CONTINUE_MSG,
 )
@@ -717,6 +732,12 @@ COMPOSER_SEND_META = "composer_send"
 #: it. Like ``EXPANSIONS_OFF_META_KEY`` it only takes something away, so the
 #: durable queue keeps it across a restart, where the entry loses its kind.
 TEXT_INJECTED_META_KEY = "textInjected"
+
+#: Steer and queue-entry meta key: a script cron's ``steer=True`` text, which the
+#: host wrote. Its steer and any resend name the automation origin
+#: (``steer_wire_origin``); requeued unread, it drains as a ``cron`` turn whose
+#: ``user`` row replaces the steer's, never as a second cron card.
+WIRE_AUTOMATION_META_KEY = "steerWireAutomation"
 
 #: Queue-entry meta key: the words typed beside an @mention whose prompt body is
 #: context (a package's prompt), as a string. A recovery requeue of

@@ -26,11 +26,14 @@
  * credential — it can only ever hand back one a genuine prior authentication
  * already produced, so an app that never authenticated stays unauthenticated.
  *
+ * It also declines while `backendUrl` names a shared port (see setSharedPortCheck).
+ *
  * @param {{electronSession: {cookies: {get: Function}}, backendUrl: string}} deps
  * @returns {Promise<string>}
  */
 async function borrowSessionToken({ electronSession, backendUrl }) {
   if (!electronSession || typeof electronSession.cookies?.get !== "function") return "";
+  if (portShared(backendUrl)) return "";
   // Deliberately the RAW port, and deliberately fail closed when it is empty.
   //
   // `mc_token_<port>` is named by the GATEWAY, after the port the browser's Host
@@ -59,12 +62,40 @@ async function borrowSessionToken({ electronSession, backendUrl }) {
 }
 
 /**
+ * The check that says whether a `localhost` URL's port is shared with another
+ * process, or null before the shell sets it.
+ *
+ * When the gateway cannot hold its second loopback family because something
+ * else holds that address, `localhost` can reach that other holder. A borrowed
+ * cookie is a bearer credential, so it is neither borrowed nor delivered for
+ * such a URL. The answer is read on every call, at delivery time too, because a
+ * poller may hold a cookie it borrowed before the port became shared.
+ *
+ * The shell sets it once at start (main.js); a throw counts as shared.
+ *
+ * @param {((url: string) => boolean)|null} check
+ */
+let sharedPortCheck = null;
+function setSharedPortCheck(check) {
+  sharedPortCheck = typeof check === "function" ? check : null;
+}
+
+function portShared(url) {
+  if (!sharedPortCheck) return false;
+  try {
+    return sharedPortCheck(url) === true;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * The `Cookie` header that delivers a credential borrowed by borrowSessionToken.
  *
  * Same raw-port rule as the borrow, for the same reason: the cookie's name is the
  * one the GATEWAY chose, and a borrowed credential only exists for a URL that
  * states its port. Returns "" when the URL states none, so nothing is sent under
- * a guessed name.
+ * a guessed name, and "" while the URL names a shared port (setSharedPortCheck).
  *
  * @param {string} backendUrl the URL the credential was borrowed for.
  * @param {string} value      the borrowed credential.
@@ -77,8 +108,10 @@ function sessionCookieHeader(backendUrl, value) {
   } catch {
     return "";
   }
-  if (!port || !value) return "";
+  if (!port || !value || portShared(backendUrl)) return "";
   return `mc_token_${port}=${value}`;
 }
 
-module.exports = { borrowSessionToken, sessionCookieHeader };
+module.exports = {
+  borrowSessionToken, sessionCookieHeader, setSharedPortCheck, sessionPortShared: portShared,
+};

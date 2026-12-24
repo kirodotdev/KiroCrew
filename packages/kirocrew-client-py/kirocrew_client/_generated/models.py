@@ -201,6 +201,10 @@ class Features(BaseModel):
     """
     Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).
     """
+    chat_edit: bool | None = None
+    """
+    Amendment, 2026-12-23, proposed: whether PATCH /v1/crew/chats/{chat_id} can be used. False to an app credential: only the machine owner changes a chat.
+    """
     client_tools: bool | None = None
     file_uploads: bool | None = None
     """
@@ -239,6 +243,21 @@ class ChatInstance(BaseModel):
     state: str
     """
     An open set: ok (read), unreachable, not_connected, peer_too_old. Only ok is sent yet.
+    """
+
+
+class ChatSummaryCrew(BaseModel):
+    """
+    Amendment, 2026-12-23, proposed: filled only for the machine owner in the answer of PATCH /v1/crew/chats/{chat_id}. No other route gives it, the chat list included.
+    """
+
+    deferred: bool
+    """
+    True while a running turn still uses the language model it started with; `llm` starts with the next turn.
+    """
+    llm: str
+    """
+    The language model the chat is set to, as its agent engine names it; an empty string when the chat follows the default.
     """
 
 
@@ -1447,6 +1466,24 @@ class UpdateArtifactRequest(BaseModel):
     tags: list[str] | None = None
 
 
+class UpdateChatRequest(BaseModel):
+    """
+    Amendment, 2026-12-23, proposed: exactly one field, the one thing to change.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    llm: str | None = None
+    """
+    The language model, an id the chat's agent engine knows. An empty string follows the default.
+    """
+    title: str | None = None
+    """
+    The chat's new name, 1 to 200 characters once the spaces around it are removed, with no control character. A longer one is refused, not cut.
+    """
+
+
 class UpdateConversationRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1766,9 +1803,10 @@ class ChatSummary(BaseModel):
     """
     The live slot's creation time, including for a hydrated legacy chat; null when that time is unavailable or invalid.
     """
+    crew: ChatSummaryCrew | None = None
     id: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
     """
-    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it.
+    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, PATCH /v1/crew/chats/{chat_id}, GET /v1/crew/chats/{chat_id}/items, GET /v1/crew/chats/{chat_id}/stream, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it.
     """
     instance: str
     """

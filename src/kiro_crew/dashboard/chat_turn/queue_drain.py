@@ -50,6 +50,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
     TEXT_INJECTED_META_KEY,
+    WIRE_AUTOMATION_META_KEY,
     resource_inject_row,
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
@@ -1196,7 +1197,11 @@ async def _start_next_queued_turn(
     )
     superseded_steer_row = (
         _requeued_steer_row(slot, consumed, next_msg, "nudge" if is_automation_steer else "user")
-        if _drains_as_user or is_automation_steer
+        # A cron's unread steer (requeued as a cron card) drains in place of its
+        # steer row; typed text that only opens with the cron prefix keeps its own.
+        if _drains_as_user
+        or is_automation_steer
+        or (is_cron and all(item.get("kind") == CRON_NOTIFICATION_KIND for item in consumed))
         else None
     )
     if _drains_as_user:
@@ -1391,6 +1396,8 @@ async def _start_next_queued_turn(
         item["id"]
         for item in consumed
         if item.get("kind") not in (CRON_NOTIFICATION_KIND, SUBAGENT_COMPLETION_KIND)
+        # A cron's requeued steer was re-validated too (`_drop_stale_admissions`).
+        or (item.get("meta") or {}).get(WIRE_AUTOMATION_META_KEY)
     ]
     if _revalidated_ids:
         audit_queued_allow(slot, _revalidated_ids)

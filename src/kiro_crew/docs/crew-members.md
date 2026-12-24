@@ -500,8 +500,9 @@ goal set, its switches are off and it says **Set a goal to turn these on.**
 
 - **Heartbeat.** The first switch, off by default and only available once a goal
   is set. While it is on,
-  the Bot wakes in its own chat every 30 minutes, hour (the default),
-  2 hours or 4 hours, looks for what it can move forward toward its goals,
+  the Bot wakes in its own chat every 10 minutes, 30 minutes, hour (the
+  default), 2 hours or 4 hours, looks for what it can move forward toward
+  its goals,
   and does it. Under the interval, **Only between** limits the wakes to a
   window of whole hours (for example 08:00 to 20:00), in the zone the
   schedule runs in, so the Bot does not wake all night. The
@@ -543,6 +544,11 @@ memory, and the crew manager says so on the field when that is the case.
 [memory-and-learning.md](memory-and-learning.md) covers what a member's database
 holds, what is injected at the start of a conversation, and how backup and
 restore treat it.
+
+A bot also has its own knowledge library for longer documents, which other bots'
+knowledge searches leave out. The `knowledge.auto_add_documents` setting does not
+cover it: a bot can add documents there even when that setting is off. See
+[knowledge-library-how-it-works.md](knowledge-library-how-it-works.md).
 
 To give another Bot some of what one Bot remembers, select memories in its
 memory list or graph and press **Copy to…**, then pick the Bot. The gateway

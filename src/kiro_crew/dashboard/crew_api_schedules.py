@@ -703,6 +703,7 @@ async def _delete(request: web.Request) -> web.Response:
     runs = runs_of(request.app["state"])
     if runs is not None:
         runs.refused.pop(job.id, None)
+        runs.paused.pop(job.id, None)
     request.app["state"].push_refresh("crons")
     await _audit(request, op, f"grant={who.grant_id or '-'} schedule={ID_PREFIX}{job.id}")
     return web.json_response({"id": ID_PREFIX + job.id, "object": "schedule", "deleted": True})
@@ -793,6 +794,7 @@ async def remove_grant_schedules(state: Any, grant_id: str) -> int:
     if runs is not None:
         for job_id in removed:
             runs.refused.pop(job_id, None)
+            runs.paused.pop(job_id, None)
     if removed:
         state.push_refresh("crons")
     return len(removed)

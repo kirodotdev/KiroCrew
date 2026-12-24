@@ -278,7 +278,10 @@ named assets, comments, Word export, events, upstream status, versions and
 app preview. A Shared Crew teammate passes as
 it does on the other owner routes. The share panel's provider list names no
 artifact and stays open. Pinned by
-`test/test_owner_or_teammate_route_gates.py`.
+`test/test_owner_or_teammate_route_gates.py`. The remote-artifact browse,
+detail and comment reads take the gate of the remote writes (`_non_owner_refusal`),
+before the registry, the comment cache or the provider is asked
+(`test/test_artifacts_owner_gate.py`).
 
 ### Downloading a Bot's Dashboard
 
@@ -548,7 +551,7 @@ doc stored as `widget` renders as raw inner HTML).
 | Tool | Purpose |
 |---|---|
 | `artifact_save` | Create a new artifact, returns slug; optional `folder` (id or `/`-separated human path, mkdir -p) files it in one call |
-| `artifact_get` | Read content + metadata (optionally a specific version). A widget's content is followed by its re-emit hint; any other kind carries its reference link as a `link:` metadata line and its content closes with a `--- end content ---` line, so nothing after the content reads as its last line. A reply that would pass the tool-reply cut (`MAX_RESPONSE_LEN`) carries only the first part of the content, says so in a `content:` line among the metadata, and keeps that closing hint or end line |
+| `artifact_get` | Read content + metadata (optionally a specific version). A widget's content is followed by its re-emit hint; any other kind carries its reference link as a `link:` metadata line and its content closes with a `--- end content ---` line, so nothing after the content reads as its last line. A reply that would pass the tool-reply cut (`MAX_RESPONSE_LEN`) carries only the first part of the content, says so in a `content:` line among the metadata, and keeps that closing hint or end line. A read that masked part of the content (the route set `content_redacted`, or the tool's own redaction pass changed the text) adds a `content: masked` metadata line: `artifact_update` stores the content it is sent, so saving that copy would put placeholders over the hidden values. A read that masked nothing has no such line |
 | `artifact_update` | Modify content/name/description/tags; bumps version on content change. `clear_tags: true` removes every tag (the tool sends `tags: []`), because a client that drops empty lists never delivers `tags: []` itself; it is refused beside a non-empty `tags` |
 | `artifact_list` | List artifacts (filter by `tag`, `kind`, name `q`) |
 | `artifact_versions` | List version numbers for a slug |
@@ -3658,6 +3661,14 @@ sidecar beside `meta.json` and are served by a dedicated endpoint; the textual
 `""`. Consumers must therefore never render an image artifact through the text or
 widget paths — `ArtifactBodyImage` handles it, bypassing both Monaco and the
 sandboxed iframe.
+
+Only `create_image` makes one, and its one caller is the
+[auto-registration from chat](#auto-registration-from-chat-kiro_crewimage_artifacts).
+`create` and `check_create` take text, so they refuse `kind="image"`
+(`IMAGE_NEEDS_PICTURE`) with a message that says to show the picture in a chat
+reply: `POST /api/artifacts` and the `artifact_save` tool answer it as a 400, before
+the `source_path` dedup that would update an existing record, and
+`kirocrew artifact save --kind image` exits 2 with it before reading any content.
 
 SVG is deliberately **not** an image artifact: it is markup, stored as
 `kind="svg"` text and rendered through the sanitizing `SvgViewer`. Serving

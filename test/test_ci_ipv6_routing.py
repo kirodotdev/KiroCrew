@@ -21,18 +21,20 @@ from coverage import CoverageData
 
 from conftest import _find_posix_test_shell
 from scripts.ci import coverage_core
-from scripts.ci_file_shards import file_shard
+from scripts.ci_file_shards import file_shard, read_pins
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = (
     "test/test_platform_compat.py",
     "test/test_platform_compat_listening_ports.py",
+    "test/test_connections_oauth_relay.py",
 )
 PEER = TARGETS[0] + "::test_native_tcp_peer_identifies_client_process_not_server"
 WINDOWS_NAME = "test_windows_finds_real_ipv6_loopback_listener"
 EXPECTED = {
     PEER + f"[{int(socket.AF_INET6)}-::1]",
     TARGETS[1] + "::TestFindListeningPidsErrors::" + WINDOWS_NAME,
+    TARGETS[2] + "::test_a_localhost_paste_reaches_a_listener_bound_to_ipv6_loopback_only",
 }
 
 
@@ -43,6 +45,21 @@ def jobs():
 
 def _step(jobs, job, prefix):
     return next(s for s in jobs[job]["steps"] if s.get("name", "").startswith(prefix))
+
+
+def _marker_expressions(jobs, job):
+    """The ``-m`` expression of each pytest command in a backend job, in order.
+
+    The last one is the full-suite run; the others are the leaf and reduced scopes.
+    """
+    body = _step(jobs, job, "Run tests")["run"].replace("\\\n", " ")
+    commands = re.findall(r"^\s*(?:python -m )?pytest .+$", body, re.MULTILINE)
+    expressions = []
+    for command in commands:
+        m = re.search(r'-m\s+"([^"]+)"', command)
+        assert m is not None, f"no -m expression found in: {command}"
+        expressions.append(m.group(1))
+    return expressions
 
 
 def _run(argv, cwd, env=None, **kwargs):
@@ -185,9 +202,9 @@ def test_a_nested_collection_reads_only_the_named_files(tmp_path):
     assert offered == {(ROOT / target).resolve() for target in TARGETS}
 
 
-# One nested ``--collect-only`` of the two TARGETS takes about 2 s on an idle host and
-# 8 to 13 s on a host running the full suite at 8 workers. The test needs up to five of
-# them. Run sequentially, that puts up to 300 s of inner budget inside the 120 s
+# One nested ``--collect-only`` of the TARGETS takes about 2 s on an idle host and
+# 8 to 13 s on a host running the full suite at 8 workers. The test needs up to eight of
+# them. Run sequentially, that puts up to 480 s of inner budget inside the 120 s
 # ``--timeout`` every test gets, so pytest-timeout fires on the sum. They are independent (each
 # is its own interpreter), so they run CONCURRENTLY -- wall time is the slowest one, not
 # the sum -- and each keeps ``_run``'s 60 s cap: that cap is the ratchet on how slow a
@@ -196,7 +213,9 @@ def test_a_nested_collection_reads_only_the_named_files(tmp_path):
 # pytest otherwise walks, which took about 40% of a child's time.
 
 
-def test_real_collected_nodes_are_the_disjoint_fleet_and_hosted_union(tmp_path):
+def test_each_os_collects_every_node_exactly_once(jobs, tmp_path):
+    """Linux splits the native IPv6 nodes off to their own job; Windows' shards keep them."""
+
     def collect(*args):
         # ``--basetemp`` under THIS test's tmp_path (testing-conventions: a nested pytest
         # always gets one), so its startup prune and its output describe only its run.
@@ -207,32 +226,39 @@ def test_real_collected_nodes_are_the_disjoint_fleet_and_hosted_union(tmp_path):
         assert nodes and len(nodes) == len(set(nodes))
         return set(nodes)
 
-    # Only the owners of these two files can collect their ordinary items.
-    owners = sorted({file_shard(ROOT / target, ROOT, 8) for target in TARGETS})
-    jobs = [
-        (),
-        ("-m", "not ipv6_required"),
-        ("-m", "ipv6_required"),
-        *(
+    def shards(job, pin_file):
+        # Only the owners of these files can collect their items.
+        pins = ROOT / "scripts" / pin_file
+        placed = read_pins(pins, 8)
+        owners = sorted({file_shard(ROOT / target, ROOT, 8, placed) for target in TARGETS})
+        # Linux adds a clause in shell for tests that none of these files holds.
+        marker = _marker_expressions(jobs, job)[-1].partition("${")[0]
+        return [
             (
                 "-p",
                 "scripts.ci_file_shards",
                 "--file-shards=8",
                 f"--file-shard={owner}",
+                f"--file-shard-pins={pins}",
                 "-m",
-                "not ipv6_required",
+                marker,
             )
             for owner in owners
-        ),
-    ]
-    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-        original, fleet, hosted, *shards = pool.map(lambda a: collect(*a), jobs)
-    assert hosted == EXPECTED
-    assert not fleet & hosted
-    assert original == fleet | hosted
-    assert PEER + f"[{int(socket.AF_INET)}-127.0.0.1]" in fleet
-    assert sum(map(len, shards)) == len(fleet)
-    assert set().union(*shards) == fleet
+        ]
+
+    linux = shards("backend-test", "ci_file_shard_pins.txt")
+    windows = shards("backend-test-windows", "ci_file_shard_pins_windows.txt")
+    runs = [(), ("-m", "ipv6_required"), *linux, *windows]
+    with ThreadPoolExecutor(max_workers=len(runs)) as pool:
+        original, ipv6, *collected = pool.map(lambda a: collect(*a), runs)
+    assert ipv6 == EXPECTED
+    assert PEER + f"[{int(socket.AF_INET)}-127.0.0.1]" in original
+    for expected, nodes in (
+        (original - ipv6, collected[: len(linux)]),
+        (original, collected[len(linux) :]),
+    ):
+        assert set().union(*nodes) == expected
+        assert sum(map(len, nodes)) == len(expected), "a node is on two shards"
 
 
 def test_workflow_routes_every_scope_without_changing_local_defaults(jobs):
@@ -246,41 +272,28 @@ def test_workflow_routes_every_scope_without_changing_local_defaults(jobs):
     assert config["tool:pytest"]["testpaths"] == (
         "test src/kiro_crew/apps/builtins src/kiro_crew/crew_image"
     )
-    for name, expected_count in (("backend-test", 4), ("backend-test-windows", 4)):
-        body = _step(jobs, name, "Run tests")["run"].replace("\\\n", " ")
-        commands = re.findall(r"^\s*(?:python -m )?pytest .+$", body, re.MULTILINE)
-        assert len(commands) == expected_count
-        # Every backend shard must deselect both ipv6_required and real_venv
-        # tests; real_venv tests run only in the dedicated wheel-engine-real-venv
-        # CI job.
-        for command in commands:
-            m = re.search(r'-m\s+"([^"]+)"', command)
-            assert m is not None, f"no -m expression found in: {command}"
-            expr = m.group(1)
-            assert "not ipv6_required" in expr, f"ipv6_required not excluded in: {command}"
-            assert "not real_venv" in expr, f"real_venv not excluded in: {command}"
+    # Every backend shard deselects the real_venv tests, which run only in the
+    # wheel-engine-real-venv job. The Linux shards also leave the ipv6_required tests
+    # to backend-test-ipv6; the Windows shards run them, so no scope may drop them.
+    for name, ipv6_excluded in (("backend-test", True), ("backend-test-windows", False)):
+        expressions = _marker_expressions(jobs, name)
+        assert expressions, f"{name} runs no pytest command"
+        for expr in expressions:
+            assert ("ipv6_required" in expr) == ipv6_excluded, f"{name}: {expr}"
+            assert not ipv6_excluded or "not ipv6_required" in expr, f"{name}: {expr}"
+            assert "not real_venv" in expr, f"{name}: {expr}"
         assert jobs[name]["strategy"]["matrix"]["group"] == list(range(1, 9))
     hosted = jobs["backend-test-ipv6"]
     assert hosted["needs"] == ["changes", "await-fast-gate", "lint-gate"]
-    # Per leg, not `${{ matrix.os }}`: each leg takes its OWN platform's
-    # larger-runner group in this repository and the standard image in a fork,
-    # which cannot reach that group. Both arms are pinned together because the
-    # trailing `|| matrix.os` makes a dropped arm silent -- the leg still runs,
-    # just back on the shared pool -- and a dropped fork branch strands every
-    # consumer in every fork. Each arm names a LABEL rather than a `group:`,
-    # which is what keeps a Windows leg off a Linux runner and vice versa.
+    # Off the fleet, whose Linux containers are not relied on for `::1`. A fork cannot
+    # reach the organization's runner group, so it keeps the hosted image.
     assert hosted["runs-on"] == (
-        "${{ matrix.os == 'ubuntu-latest' && "
-        "(github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' "
-        "|| 'ubuntu-latest') || matrix.os == 'windows-latest' && "
-        "(github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-windows-4-core' "
-        "|| 'windows-latest') || matrix.os }}"
+        "${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' "
+        "|| 'ubuntu-latest' }}"
     )
-    assert hosted["strategy"] == {
-        "max-parallel": 4,
-        "fail-fast": False,
-        "matrix": {"os": ["ubuntu-latest", "windows-latest"]},
-    }
+    assert "strategy" not in hosted
+    # The rendered check name: the failure tools and past runs know the job by it.
+    assert hosted["name"] == "Backend Tests (IPv6, ubuntu-latest)"
     # Not diff-gated: its only condition is the lint gate's own success.
     assert hosted["if"] == "${{ !cancelled() && needs.lint-gate.result == 'success' }}"
     assert "continue-on-error" not in hosted
@@ -290,7 +303,6 @@ def test_workflow_routes_every_scope_without_changing_local_defaults(jobs):
     assert all(target in run for target in TARGETS)
     assert 'if [ "$LEAF_TESTS" = "true" ]; then REPEAT=3; fi' in run
     assert "COVERAGE=(--no-cov)" in run
-    assert '[ "$RUNNER_OS" = "Linux" ]' in run
     for flag in ("ONLY_FRONTEND", "LEAF_TESTS"):
         assert f'[ "${flag}" != "true" ]' in run
     ordinary = _step(jobs, "backend-test", "Run tests")["run"]
@@ -304,7 +316,6 @@ def test_workflow_routes_every_scope_without_changing_local_defaults(jobs):
         "include-hidden-files": True,
         "if-no-files-found": "error",
     }
-    assert "runner.os == 'Linux'" in upload["if"]
     assert "only_frontend != 'true'" in upload["if"]
     assert "leaf_tests != 'true'" in upload["if"]
     combine = jobs["coverage-combine"]
@@ -345,9 +356,8 @@ def test_gate_executes_fail_closed_for_ipv6_in_every_scope(jobs, tmp_path, mode,
         assert "backend-test-ipv6=" in result.stdout
 
 
-@pytest.mark.parametrize("platform", ["Linux", "Windows"])
 @pytest.mark.parametrize("fault", [None, "empty", "missing", "skip", "failure"])
-def test_hosted_report_requires_nonempty_complete_native_execution(jobs, tmp_path, platform, fault):
+def test_ipv6_report_requires_nonempty_complete_native_execution(jobs, tmp_path, fault):
     names = [node.split("::")[-1] for node in sorted(EXPECTED)]
     if fault == "empty":
         names = []
@@ -355,7 +365,7 @@ def test_hosted_report_requires_nonempty_complete_native_execution(jobs, tmp_pat
         names = names[1:]
     cases = []
     for index, name in enumerate(names):
-        status = "<skipped/>" if platform == "Linux" and name == WINDOWS_NAME else ""
+        status = "<skipped/>" if name == WINDOWS_NAME else ""
         if index == 0 and fault in {"skip", "failure"}:
             status += "<skipped/>" if fault == "skip" else "<failure/>"
         cases.append(f'<testcase name="{escape(name, quote=True)}">{status}</testcase>')
@@ -367,7 +377,7 @@ def test_hosted_report_requires_nonempty_complete_native_execution(jobs, tmp_pat
     result = _run(
         [sys.executable, "-"],
         tmp_path,
-        dict(_env(tmp_path), RUNNER_OS=platform, RUNNER_TEMP=str(tmp_path)),
+        dict(_env(tmp_path), RUNNER_TEMP=str(tmp_path)),
         input=check,
     )
     assert (result.returncode == 0) == (fault is None), result.stdout + result.stderr

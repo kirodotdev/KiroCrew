@@ -332,6 +332,7 @@ anywhere, the opener only where it opens or ends a line, so prose naming "the
 `[TOOL NAMES]` block" mid-line is left alone. The genuine block rides the
 session-context tail, so `build_message` scrubs that tail around the block's exact
 text (`_neutralize_context_payload`'s `keep`).
+The structural scrub and the shared untrusted-fence scrub (`_neutralize_fence_markers`) read the text without its C0 and C1 control characters and lone surrogates as well as its format characters, as written too (a pattern can read a control as a boundary: a form feed between words, NEXT LINE as a line break), and with NEXT LINE read as a line feed when the text holds one, every match set counting (`_marker_spans(..., drop_controls=True)`), because every MCP tool answer goes through `build_tool_response`, whose sanitizer deletes them: a marker split by one would come back whole in the answer.
 The structural set also covers KAS's `[LIVE STEERING …]` steer frame, which Crew
 never mints. The automation frames (`[Subagent completion event]`,
 `[work-ledger wake]`, `[auto-nudge cycle N]`, `[Cron notification …]`,
@@ -950,7 +951,10 @@ transport protocol. MCP Tool Search discovers tool schemas, not skill bodies.
    the omitted tail. Ordinary trusted project skills also activate on demand,
    through the descriptor-confined reader rather than a mutable checkout path.
 2. **`skills.lazy_load`** (default true) selects the ranked `## Available Skills`
-   index. False selects the shorter search pointer and up to eight names. Both
+   index. Each row shows the skill's key, the value `skill_search` reads, and its
+   file path, or a `skill_search` call for a trusted project's skill. A package's
+   skill an agent maps shows its name instead of its key.
+   False selects the shorter search pointer and up to eight names. Both
    order rows the same way (the user's own skills take up to six of the first
    eight places, the highest-ranked remaining skills fill the rest) and use the
    same allowance; mapping never expands it.

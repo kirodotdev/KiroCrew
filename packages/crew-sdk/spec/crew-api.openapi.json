@@ -2370,6 +2370,10 @@
                 "description": "Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).",
                 "type": "boolean"
               },
+              "chat_edit": {
+                "description": "Amendment, 2026-12-23, proposed: whether PATCH /v1/crew/chats/{chat_id} can be used. False to an app credential: only the machine owner changes a chat.",
+                "type": "boolean"
+              },
               "client_tools": {
                 "type": "boolean"
               },
@@ -2568,8 +2572,11 @@
               }
             ]
           },
+          "crew": {
+            "$ref": "#/components/schemas/ChatSummaryCrew"
+          },
           "id": {
-            "description": "Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it.",
+            "description": "Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, PATCH /v1/crew/chats/{chat_id}, GET /v1/crew/chats/{chat_id}/items, GET /v1/crew/chats/{chat_id}/stream, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it.",
             "pattern": "^chat_[0-9a-f]{32}$",
             "type": "string"
           },
@@ -2655,6 +2662,24 @@
           "last_activity_at",
           "status",
           "last_speaker"
+        ],
+        "type": "object"
+      },
+      "ChatSummaryCrew": {
+        "description": "Amendment, 2026-12-23, proposed: filled only for the machine owner in the answer of PATCH /v1/crew/chats/{chat_id}. No other route gives it, the chat list included.",
+        "properties": {
+          "deferred": {
+            "description": "True while a running turn still uses the language model it started with; `llm` starts with the next turn.",
+            "type": "boolean"
+          },
+          "llm": {
+            "description": "The language model the chat is set to, as its agent engine names it; an empty string when the chat follows the default.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "llm",
+          "deferred"
         ],
         "type": "object"
       },
@@ -7409,6 +7434,23 @@
         },
         "type": "object"
       },
+      "UpdateChatRequest": {
+        "additionalProperties": false,
+        "description": "Amendment, 2026-12-23, proposed: exactly one field, the one thing to change.",
+        "maxProperties": 1,
+        "minProperties": 1,
+        "properties": {
+          "llm": {
+            "description": "The language model, an id the chat's agent engine knows. An empty string follows the default.",
+            "type": "string"
+          },
+          "title": {
+            "description": "The chat's new name, 1 to 200 characters once the spaces around it are removed, with no control character. A longer one is refused, not cut.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdateConversationRequest": {
         "additionalProperties": false,
         "properties": {
@@ -7711,7 +7753,7 @@
     }
   },
   "info": {
-    "description": "The 93 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 94 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -12102,6 +12144,223 @@
         "x-crew-phase": "1b",
         "x-crew-scope": [],
         "x-crew-spec-operation-id": "post_v1_crew_chats",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/chats/{chat_id}": {
+      "patch": {
+        "description": "Amendment, 2026-12-23, proposed: (1) The machine owner changes one thing about one chat: its title, or its language model (llm). No scope serves it to an app. The agent that runs the chat and the approval mode are not changed here. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, a closed chat's included, is 404 not_found. (3) Each change takes the dashboard's own path, and what the dashboard refuses is refused here. A title is stricter: one over 200 characters or with a control character is 400 invalid_request, not cut. (4) While a turn runs, a change of llm is taken: crew.deferred is true, and the new language model starts with the next turn. (5) The 200 comes only once the change is saved. When the save is not confirmed the answer is 503: the change can already show in the dashboard, and a retry with the same body is safe. (6) Two changes at once are applied one after the other, and the last one stands; the answer to the first can already show the second.",
+        "operationId": "updateChat",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "A chat id GET /v1/crew/chats lists to the caller.",
+            "in": "path",
+            "name": "chat_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSummary"
+                }
+              }
+            },
+            "description": "The chat after the change, with `crew`: the language model it is set to, and whether that one waits for the running turn to end.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "invalid_request": {
+                    "summary": "The body holds two fields.",
+                    "value": {
+                      "error": {
+                        "code": "invalid_request",
+                        "message": "the body must hold exactly one of title and llm",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "400: invalid_request, a body that does not hold exactly one of the fields, or a value the field does not take. model_unavailable or model_switch_refused, the chat's agent engine does not serve the language model or refused it.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "owner_only": {
+                    "summary": "The caller is not the machine owner.",
+                    "value": {
+                      "error": {
+                        "code": "owner_only",
+                        "message": "The caller is not the machine owner.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "turn_in_flight": {
+                    "summary": "A turn started while the language model changed.",
+                    "value": {
+                      "error": {
+                        "code": "turn_in_flight",
+                        "message": "a turn is in flight",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "conflict_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "409: the chat cannot take the change now, and nothing was changed. turn_in_flight, slot_subagents_running or session_rebound: something runs in the chat, or changed it at the same time; send it again later. crewmate_harness_unavailable: the engine of the Bot's chat cannot run. chat_read_only: the chat has no saved file of its own to keep the change. It continues another transcript (a scheduled job's chat, the chat opened on a task's result) or only shows a saved run; or it was never saved, or it was deleted. A new chat that was never saved can be changed once a message in it is saved: send one first. A chat POST /v1/crew/chats made is saved from the start.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "unsupported_media_type": {
+                    "summary": "The body is not declared as JSON.",
+                    "value": {
+                      "error": {
+                        "code": "unsupported_media_type",
+                        "message": "The body is not declared as JSON.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "415: unsupported_media_type, the Content-Type of the body is not JSON. Nothing was changed.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Rename a chat, or change its language model",
+        "tags": [
+          "chats"
+        ],
+        "x-crew-available-to": [
+          "owner"
+        ],
+        "x-crew-phase": "1b",
+        "x-crew-scope": [],
+        "x-crew-spec-operation-id": "patch_v1_crew_chats_chat_id",
         "x-crew-stability": "preview",
         "x-crew-status": "available",
         "x-crew-tier": "public"

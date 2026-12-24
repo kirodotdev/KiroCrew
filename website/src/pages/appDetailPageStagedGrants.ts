@@ -3,4 +3,4 @@
  * `components/appstore/stagedGrants.ts`, outside the page family, because the
  * Library tile and the sidebar marks read the same banner condition.
  */
-export { hasPermissionsWaiting, stagedBotScopes, stagedGrantsOf } from '../components/appstore/stagedGrants'
+export { PODS_GRANT_ENTRIES, hasPermissionsWaiting, stagedBotScopes, stagedGrantsOf } from '../components/appstore/stagedGrants'

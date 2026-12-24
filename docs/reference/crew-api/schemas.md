@@ -643,7 +643,7 @@ One of the user's chats, metadata only: never a message, a preview, an option, a
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it. |
+| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, PATCH /v1/crew/chats/{chat_id}, GET /v1/crew/chats/{chat_id}/items, GET /v1/crew/chats/{chat_id}/stream, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it. |
 | `object` | `chat` | yes |  |
 | `instance` | string | yes | The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances. |
 | `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet. |
@@ -655,6 +655,16 @@ One of the user's chats, metadata only: never a message, a preview, an option, a
 | `last_activity_at` | [Timestamp](schemas.md#timestamp) or null | yes |  |
 | `status` | string | yes | An open set; a client reads a value it does not know as idle. needs_approval: a tool call waits for the user's answer. needs_input: the agent asked a question. needs_choice: the agent's reply ends with options. running: a turn runs. idle: none of these. When more than one holds, the first in this order. |
 | `last_speaker` | `user`, `agent`, `null` | yes | Who wrote the newest message of the chat's conversation; null before either did. |
+| `crew` | [ChatSummaryCrew](schemas.md#chatsummarycrew) | no |  |
+
+## ChatSummaryCrew
+
+Amendment, 2026-12-23, proposed: filled only for the machine owner in the answer of PATCH /v1/crew/chats/{chat_id}. No other route gives it, the chat list included.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `llm` | string | yes | The language model the chat is set to, as its agent engine names it; an empty string when the chat follows the default. |
+| `deferred` | boolean | yes | True while a running turn still uses the language model it started with; `llm` starts with the next turn. |
 
 ## Comment
 
@@ -1906,6 +1916,15 @@ Changing content creates a new version.
 | `plan_approval` | boolean | no | Plan approval switch (on by default); when off, each write call asks separately. |
 | `confirm_write_never` | boolean | no | Must be true when any tool whose access is write is set to never. |
 | `tools` | object | no | Keyed by tool name. |
+
+## UpdateChatRequest
+
+Amendment, 2026-12-23, proposed: exactly one field, the one thing to change.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `title` | string | no | The chat's new name, 1 to 200 characters once the spaces around it are removed, with no control character. A longer one is refused, not cut. |
+| `llm` | string | no | The language model, an id the chat's agent engine knows. An empty string follows the default. |
 
 ## UpdateConversationRequest
 

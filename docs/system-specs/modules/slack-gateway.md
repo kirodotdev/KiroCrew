@@ -506,6 +506,7 @@ Agent submission, which `init()` registers.
 | `slack/events_block_text.py` | Text recovered from a message's Block Kit blocks and attachments: rich text, sections, tables, forwarded messages, a trusted bot's attachments |
 | `slack/events_queue.py` | The session queue around a running turn: queue tags, `!stop` holds (`slack_stop_in_flight`), the drain and `_dispatch_queued`, a `!jobs` answered ahead of the queue (`answer_jobs_now`), and the hold across a reconnect (`hold_if_slack_down`, `resume_held_slack_drains`, `give_up_held_slack_work`) |
 | `slack/events_slash.py` | `/kirocrew` and its sub-commands: `SLASH_REGISTRY`, the handlers, `_handle_slash` |
+| `slack/restart_in_place.py` | `/kirocrew restart` on a gateway no generated service definition launched: starts the in-place restart and reports a late refusal (outside the facade family; `_handle_restart` imports it when it runs) |
 | `slack/events_home_tab.py` | The App Home tab (`_publish_home_tab`) |
 | `slack/events_voice.py` | Voice memo download, transcription and the no-words note |
 | `slack/events_inbound.py` | The inbound-event checks the listener and the router share: `SeenCache`, the trusted-bot turn ledger, thread-follow admission, the single-session DM check and the key a Stop there addresses, `message_deleted` handling, the capability re-read on each socket connect |
@@ -1390,7 +1391,8 @@ After the stops, the in-place restart awaits `pre_exec_stops.drain_queued_writes
 the drain the exit path runs before its `os._exit` and the owner's `/kirocrew
 restart` before its `hard_exit`: the session's log, queued trace spans and the
 member event log, each bounded and off the loop, which the exec would otherwise
-drop with the `atexit` handlers it skips. Right before the exec it awaits
+drop with the `atexit` handlers it skips. Then it drains the queued audit events with
+`sel.flush_audit_queue_before_hard_exit()`, as those two do. Right before the exec it awaits
 `cli.flush_log_queue_before_exec()`, which waits (2 s, off the loop) until every
 `gateway.log` record queued so far is written, and keeps the log listener running:
 the stop the exit path's `gateway.log` drain makes would cost a failed exec its
@@ -1905,7 +1907,7 @@ task copies them, so two commands handled at once never read each other's.
 | `/<command> #channel` | `_handle_slash` | Tracking-channel prompt (Track/Ignore) to owner |
 | `/<command> sessions [all\|ended]` | `_handle_slash` | List the last `slack.sessions_limit` recent sessions as task cards; each card's Resume button (`mc_session_resume_<key>`) resumes it in the current thread |
 | `/<command> dashboard` | `_handle_slash` | Generate presigned dashboard link (DM'd to user) |
-| `/<command> restart` | `_handle_restart` | Restart the gateway (owner-only; requires an `INVOCATION_ID` / systemd supervisor, else refuses; refuses `reason=removal_in_progress` or `reason=cutover_in_progress` while a removal lease is live or a cutover holds the live target, and otherwise holds `restart_pending` through its teardown, given back only if the teardown raises; see [app-kit-platform](app-kit-platform.md) § 52). SEL-audited (approved/denied). Best-effort `save_all_slots_to_history`, the cron service's stop (`stop_cron_before_restart`, see [learn-cron-dashboard](learn-cron-dashboard.md#gateway-restart)), `close_all` + `sel.flush` (the save and the flush bounded by `wait_for`, the cron stop by its own bound, `close_all` by `close_sessions_for_restart`'s 5 s owned-task wait), then `platform_compat.hard_exit(1)` (cancels any apply in flight, then `os._exit(1)`) so the supervisor respawns |
+| `/<command> restart` | `_handle_restart` | Restart the gateway (owner-only; refuses `reason=removal_in_progress` or `reason=cutover_in_progress` while a removal lease is live or a cutover holds the live target, and otherwise holds `restart_pending` through its teardown, given back only if the teardown raises; see [app-kit-platform](app-kit-platform.md) § 52). SEL-audited (approved/denied). How it ends depends on who starts the process again. **Not launched by the generated service definition** (`launched_as_managed_service()` is false): `slack/restart_in_place.py` starts the in-place restart `POST /api/restart` starts (`_start_gateway_restart`, forced), so the gateway re-execs and keeps its pid whether or not anything supervises it; a refusal, before or after that task starts, is answered in Slack, and before the dashboard state exists the command is refused with `reason=not_ready`. `INVOCATION_ID` and `KIROCREW_POD` are not read: every descendant of a unit or pod inherits them, so they do not prove that anything relaunches this process. **Launched by it:** best-effort `save_all_slots_to_history`, the cron service's stop (`stop_cron_before_restart`, see [learn-cron-dashboard](learn-cron-dashboard.md#gateway-restart)), `close_all` + `sel.flush` (the save and the flush bounded by `wait_for`, the cron stop by its own bound, `close_all` by `close_sessions_for_restart`'s 5 s owned-task wait), then `platform_compat.hard_exit(1)` (cancels any apply in flight, then `os._exit(1)`) so the supervisor respawns |
 
 #### Owner-Only `!` Commands (`handler.py`)
 
@@ -1933,7 +1935,7 @@ default transport path, so both paths answer the same commands with the same gat
 | `!project <path>` / `!project off` | Thread-scoped agent-discovery directory |
 | `!channel always\|mention\|observe\|off` / `!channel agent <name>` / `!channel bot <name\|off>` / `!channel conductor on\|off` | Per-channel activation mode, agent, Channel Bot and Channel Conductor (`slack/channel_handler.py`). Owner-only, except that a confirmed `slack.shared_access` user may send `!channel agent <Bot>\|off` within the bounds under "A shared user's `!channel agent`" |
 | `!link-to-dashboard` | Import the Slack thread into the dashboard |
-| `!restart` | Restart the gateway. Bang alias intercepted in `events.py` before the LLM session; delegates to `/kirocrew restart` (`_handle_restart`) so owner-check + supervisor guard stay a single source of truth (`handler.py:_BANG_TO_SLASH`). Typed after the bot's own mention (`@Bot !restart`) it is intercepted whichever copy of the mention Slack delivers first, read through `_past_own_mention` as `!stop` is |
+| `!restart` | Restart the gateway. Bang alias intercepted in `events.py` before the LLM session; delegates to `/kirocrew restart` (`_handle_restart`) so the owner check and the choice between exit and re-exec stay a single source of truth (`handler.py:_BANG_TO_SLASH`). Typed after the bot's own mention (`@Bot !restart`) it is intercepted whichever copy of the mention Slack delivers first, read through `_past_own_mention` as `!stop` is |
 
 #### Allowed-User `!` Commands (`slack/handler_runtime/commands.py`)
 
@@ -2848,7 +2850,15 @@ gateway behaves as it does without it.
   repository), `broken_gitfile`, `git_dubious_ownership`,
   `git_permission_denied` or `git_probe_failed`. Each is a settled skip,
   audited `denied` with git's line redacted, and `/create-pr` answers with that
-  reason's sentence. A record lost
+  reason's sentence. These five are re-checked (`workspace/skips.py`): `ensure`
+  asks git again at the first turn or sweep after a gateway start, then at most
+  once per `RECHECK_SECS` (60 s) per channel, and binds again when git opens the
+  folder and it has a commit to branch from, or when git's reason changed. So a
+  folder its owner fixed gets the channel's worktree on a later turn, and the
+  bound session is pointed there. A turn that starts while that bind runs waits
+  for it, whatever the interval. A session whose current project is not the
+  refused folder is left where it is. The other settled skips are not
+  re-checked. A record lost
   across a restart is recovered by adopting the worktree the derived branch holds.
   A tree git still locks `initializing` (a `worktree add` a SIGKILL stopped, half
   checked out) is never adopted, by derived branch or remembered checkout: the bind

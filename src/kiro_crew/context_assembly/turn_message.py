@@ -293,6 +293,10 @@ def build_message(
     execution_context, desk_member, member, memory_store, blocks_reads = _member.resolve_turn_owner(
         execution_context, session_key, member, memory_store, blocks_reads
     )
+    from kiro_crew.mate_worker import is_own_worker_execution, is_told_of_own_library
+
+    _own_library = is_told_of_own_library(execution_context)
+    _own_worker = is_own_worker_execution(execution_context)
 
     def _soul_voice() -> bool:
         # Read only where the reply-style frame is built: a Bot whose own Soul sets
@@ -485,6 +489,8 @@ def build_message(
             dispatch_mounted=member_dispatch_mounted,
             briefing_out=_briefing,
             loads_project_memory=loads_project_memory,
+            own_library=_own_library,
+            own_worker=_own_worker,
             user_memory_loaded=user_memory_loaded,
         )
     if _essentials and not is_new_session:
@@ -733,6 +739,8 @@ def build_message(
                         include_briefing=not blocks_reads,
                         desk_withheld=ctx._desk_withheld(execution_context, desk_member),
                         dispatch_mounted=member_dispatch_mounted,
+                        own_library=_own_library,
+                        own_worker=_own_worker,
                     )
                     if _member_section:
                         _resume_member = (
@@ -1076,6 +1084,8 @@ def build_message(
                 include_briefing=not blocks_reads,
                 desk_withheld=ctx._desk_withheld(execution_context, desk_member),
                 dispatch_mounted=member_dispatch_mounted,
+                own_library=_own_library,
+                own_worker=_own_worker,
             )
             if _member_section:
                 parts.append(ctx._neutralize_structural_markers(_member_section))

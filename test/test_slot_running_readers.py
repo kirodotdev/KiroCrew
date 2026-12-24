@@ -407,6 +407,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # through the same snapshot's `turn` kind.
                 ("handlers/work_ledger_worker.py", "_in_job_wake_turn"),
                 ("session_activity.py", "session_activity_for_key"),
+                # The desktop agent's report reads the snapshot's workflow, sub-agent and
+                # loop kinds only: a running turn it takes from the row, as the sidebar.
+                ("desktop_agent_sessions_state.py", "session_states"),
                 # The side panel's steer into a Crew Mode worker: a RUNNING turn takes
                 # it as a steer, and only an unreserved slot has its queued text
                 # started now, the composer's own two questions.

@@ -122,7 +122,7 @@
     "window": 1000000,
     "supports_effort": true,
     "aliases": ["claude-opus-5.6", "claude-opus-5-6", "claude-opus-5-6[1m]"],
-    "providers": { "claude_code": "global.anthropic.claude-opus-5-6[1m]" }
+    "providers": { "claude_code": "global.anthropic.claude-opus-5-6[1m]", "acp": "claude-opus-5.6" }
   },
   "sonnet-5.6-1m": {
     "display": "Sonnet 5.6 (1M context)",
@@ -130,7 +130,7 @@
     "window": 1000000,
     "supports_effort": true,
     "aliases": ["claude-sonnet-5.6", "claude-sonnet-5-6", "claude-sonnet-5-6[1m]"],
-    "providers": { "claude_code": "global.anthropic.claude-sonnet-5-6[1m]" }
+    "providers": { "claude_code": "global.anthropic.claude-sonnet-5-6[1m]", "acp": "claude-sonnet-5.6" }
   },
   "haiku-5.5-1m": {
     "display": "Haiku 5.5 (1M context)",

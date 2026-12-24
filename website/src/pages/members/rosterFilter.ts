@@ -49,6 +49,9 @@ export interface MemberSignals {
   patrolling: boolean
   /** The member holds at least one goal. */
   goal: boolean
+  /** Unread in the Bot's home channel while Bot messaging is on; the row shows
+   *  this count in place of its unread dot. Undefined when off or none yet. */
+  homeUnread?: number
 }
 
 export type MemberStatusFilter = 'working' | 'needs_you' | 'unread' | 'patrolling'

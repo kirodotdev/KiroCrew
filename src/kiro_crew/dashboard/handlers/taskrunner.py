@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from kiro_crew import git_coord
+from kiro_crew.chat_names import ClearedName
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
@@ -105,7 +106,7 @@ async def _open_result_slot(state: DashboardState, task_id: str, execution):
     session_key = task_review_session_key(task_id, token)
     await asyncio.to_thread(bind_session_execution, session_key, execution)
     slot = state.get_or_create_slot(
-        f"{TASK_REVIEW_SLOT_PREFIX}{token}",
+        ClearedName(f"{TASK_REVIEW_SLOT_PREFIX}{token}"),
         linked_session_key=session_key,
         memory_mode=execution.memory_mode,
     )
@@ -1140,7 +1141,11 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
 
 
 async def api_taskrunner_plan(request: web.Request) -> web.Response:
-    """POST /api/taskrunner/plan — decompose input into a plan without executing."""
+    """POST /api/taskrunner/plan — decompose input into a plan without executing.
+
+    ``"include_memory": false`` plans and later runs every step without the memory
+    group, as on ``api_taskrunner_start``.
+    """
     owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.plan")
     if owner_denied is not None:
         return owner_denied
@@ -1186,6 +1191,8 @@ async def api_taskrunner_plan(request: web.Request) -> web.Response:
             execution_context=execution,
             # The owner pressed Plan and watches the banner; an app token does not.
             start_priority=owner_start_priority(request),
+            # Only an explicit false withholds memory, as on start.
+            include_memory=body.get("include_memory") is not False,
         )
         state.task_runner._plan_task = asyncio.current_task()
         # Shared Crew fair admission for the planning model call, charged to the

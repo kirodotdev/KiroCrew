@@ -38,7 +38,7 @@ const { reportedTrayFace } = require("./tray-face");
 
 /** What `get-config` answers a sender it refuses, or when the read fails. */
 function refusedConfig() {
-  return { enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: false };
+  return { enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: false, owned: false };
 }
 
 /**
@@ -52,7 +52,8 @@ function refusedConfig() {
  *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `claimMic(sender)`,
  *   `fitPanel(size)`, `isPanelContents(webContents)` and, optionally,
  *   `panelDocument(webContents)` (the panel's document now, null for any other
- *   contents; without it every panel call goes through the gate)
+ *   contents; without it every panel call goes through the gate) and
+ *   `openInApp(request)` (open-in-app.js; without it an open answers false)
  * @param {(line: string) => void} [deps.log]
  */
 function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, agent, log = () => {} }) {
@@ -253,6 +254,19 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
     const height = size && typeof size === "object" ? size.height : undefined;
     if (!Number.isFinite(width) || !Number.isFinite(height)) return false;
     return sizeFromPanel(event, { width, height });
+  });
+
+  // The desktop agent's open_in_app (open-in-app.js): the main window comes up on a
+  // session or a dashboard page. Only from the panel, in its order; answers whether
+  // the window showed it, and null to a page that is not the panel, which then leaves
+  // the answer to the panel. The target is checked again where it is opened.
+  ipcMain.handle("desktop-agent:open-in-app", async (event, request) => {
+    let shown = null;
+    await fromPanel(event, "desktop-agent:open-in-app", async () => {
+      shown = false;
+      shown = typeof agent.openInApp === "function" && (await agent.openInApp(request)) === true;
+    });
+    return shown;
   });
 }
 

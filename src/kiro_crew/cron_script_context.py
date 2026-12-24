@@ -164,7 +164,7 @@ class ScriptContext:
 
         Raises RuntimeError if delivery fails.
         """
-        safe_text = redact(text)
+        safe_text = redact(text, escaped_quotes=True)
         # Redact kwargs values
         kwargs_str = json.dumps(kwargs) if kwargs else "{}"
         kwargs_str = redact(kwargs_str)
@@ -238,8 +238,8 @@ class ScriptContext:
         script can build a nested layout; an empty one creates it at the top
         level. ``list_session_folders()`` returns each folder's ``id`` and
         ``parent_id``, which is how a script finds an existing child to reuse.
-        The name is redacted the way ``notify()`` redacts its text, because it
-        is rendered in the dashboard sidebar. Raises RuntimeError if the gateway
+        The name is redacted with ``redact()``, because it is rendered in the
+        dashboard sidebar. Raises RuntimeError if the gateway
         refuses or cannot be reached.
         """
         body = {"name": redact(name)}
@@ -265,8 +265,8 @@ class ScriptContext:
         its own default for it. ``muted=True`` opens a new session muted, as
         its menu's Mute does: no turn-done chime, toast or unread badge, while
         a tool-approval prompt still shows. The person can unmute it, and
-        reopening a session this job closed keeps the mute it had. The name is redacted the way ``notify()``
-        redacts its text, because it is rendered in the dashboard sidebar.
+        reopening a session this job closed keeps the mute it had. The name is
+        redacted with ``redact()``, because it is rendered in the dashboard sidebar.
         A name starting with ``cron-`` or ``workflow-`` is the gateway's own
         for a scheduled run's tab and is refused with ``not_creator``.
         When ``agent.session_control`` is false the gateway refuses with
@@ -305,7 +305,7 @@ class ScriptContext:
         ``{"ok": True, "slot": <key>}`` and starts the turn. A slot that is busy
         answers ``{"ok": True, "queued": True, "queue_id": <id>}`` and runs the
         turn when its current one ends, so read ``slot`` with ``.get()``. The
-        message is redacted the way ``notify()`` redacts its text. When
+        message is redacted with ``redact()``. When
         ``agent.session_control`` is false the gateway refuses with
         ``session_control_disabled``, and a slot another creator made, the chat
         that armed the job included, with ``not_creator``, and a cron bound to
@@ -389,8 +389,8 @@ class ScriptContext:
         underscores in a row, which is reserved for an installed app's key), at most 64
         characters, so a page binds it as ``custom.latest.<type>``; *data* is a JSON
         object of at most 8 KiB
-        serialized and 8 levels deep. The record is redacted the way ``notify()``
-        redacts its text, because a page renders it.
+        serialized and 8 levels deep. The record is redacted with ``redact()``,
+        because a page renders it.
 
         *max_age_s* (60 to 2592000 seconds) says how long the record stays current;
         pass about twice the job's interval. The fold then carries ``stale_after``,
