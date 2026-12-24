@@ -7373,7 +7373,14 @@ a trust root on its own; publication therefore also writes a
   draining one included while it is alive) whose `key` is display text, and a
   subagent runtime is frequently the runtime a session is
   already served by, so counting those rows would record two tenants for a pid
-  hosting one session. The section is size-bounded, so a runtime with many
+  hosting one session. A session row whose runtime pid no longer names its
+  process carries `pid` None, since the kernel may already have given that
+  number to another process: a runtime that recorded `_spawn_start_token` keeps
+  its pid while `platform_compat.get_process_start_id` reads that token (an
+  in-process read) and loses it when the read returns another one; an
+  unreadable token is no verdict, so it, like a runtime without a token, falls
+  to the handle: the pid goes once the exit status is set or the handle is
+  dropped. A dead transport over a process that still runs keeps it. The section is size-bounded, so a runtime with many
   sessions records the true count while dropping members — a short membership
   is INCOMPLETE, never a closed set.
   Readers ask two different questions of it and must not share an answer:

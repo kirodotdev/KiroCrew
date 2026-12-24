@@ -33,7 +33,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import agent_scratch_trees
+from kiro_crew import agent_scratch_trees, platform_compat
 from kiro_crew.aws_project_profiles import configured_project_profiles, resolve_project_profile
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
 from kiro_crew.platform.governance import _ORDINAL_SCALES
@@ -604,13 +604,54 @@ def aws_profile_differs_from_parent(
     return child_profile != self._parent_aws_profile(parent_session_key)
 
 
+#: ``getattr`` default for a runtime shape that has no process handle at all.
+_NO_HANDLE = object()
+
+
 def _runtime_pid(runtime: Any) -> int | None:
     pid = getattr(runtime, "pid", None)
     return pid if isinstance(pid, int) and pid > 0 else None
 
 
+def _live_runtime_pid(runtime: Any) -> int | None:
+    """*runtime*'s pid while that number still names its process; ``None`` after.
+
+    A pid number is recycled by the kernel once its process is reaped, and
+    readers map a row's pid to its session, so a reaped runtime's number may
+    already name another process. A runtime that recorded its start token at
+    spawn (``_spawn_start_token``) is judged by one in-process read of the pid's
+    token (``platform_compat.get_process_start_id``, no subprocess): the same
+    token keeps the pid, even for a root that survived its kill after the handle
+    was dropped, and another token drops it, even before the exit status is set.
+    An unreadable token is not a verdict, so it, and a runtime with no token,
+    fall to the process handle: an exit status set, or the handle dropped by the
+    teardown, means reaped. A live parent therefore never loses its row's pid to
+    one failed read. Neither rule is ``is_alive``, which also reads False
+    for a dead transport over a process that still runs and still owns the
+    number. A runtime with neither (another backend's shape) keeps its pid.
+    """
+    pid = _runtime_pid(runtime)
+    if pid is None:
+        return None
+    token = getattr(runtime, "_spawn_start_token", None)
+    if isinstance(token, str) and token:
+        live = platform_compat.get_process_start_id(pid)
+        if live is not None:
+            return pid if live == token else None
+    process = getattr(runtime, "_process", _NO_HANDLE)
+    if process is _NO_HANDLE:
+        return pid
+    if process is None or isinstance(getattr(process, "returncode", None), int):
+        return None
+    return pid
+
+
 def runtime_pids(self: SessionAllocationService) -> list[dict[str, object]]:
-    """Return process-identity snapshots without performing OS sampling."""
+    """Return process-identity snapshots without sampling process resources.
+
+    A session whose runtime process was reaped keeps its row with ``pid`` ``None``;
+    the only OS read is each session runtime's in-process start-id check.
+    """
     rows: list[dict[str, object]] = []
     for key, session in self._sessions.items():
         client = getattr(session.provider, "_client", None)
@@ -627,7 +668,7 @@ def runtime_pids(self: SessionAllocationService) -> list[dict[str, object]]:
                 # (the bound every other store of this id applies); an
                 # oversize or empty value is carried as None, not truncated.
                 "sid": bounded_session_id(getattr(session.provider, "session_id", None)),
-                "pid": self._runtime_pid(runtime),
+                "pid": _live_runtime_pid(runtime),
                 "owns_runtime": bool(getattr(client, "_owns_runtime", True)),
                 "created_at": session.created_at,
                 "prompts": session.prompt_count,

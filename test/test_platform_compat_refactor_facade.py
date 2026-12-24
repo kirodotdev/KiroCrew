@@ -271,6 +271,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.platform_compat_identity": tuple("""
         process_cwd get_ppid _ANCESTRY_MAX_DEPTH _PYTHON_INTERPRETER_NAME
         process_executable_path _is_python_interpreter_path is_exec_supervisor_of_this_process is_exec_supervisor_of _exec_supervisor_walk
+        _is_dynamic_loader_path _MUSL_LIBC_NAME
         _WINDOWS_IMAGE_PATH_CHARS _ERROR_INSUFFICIENT_BUFFER windows_process_image_path
         get_process_start_identity get_process_start_id process_namespaces_match
         process_mount_namespaces_match_without_user_namespaces _bracketed_namespace_identities

@@ -933,15 +933,15 @@ class GatewayManager:
         backend_agent_socket = await asyncio.to_thread(self._backend_agent_socket)
         if backend_agent_socket:
             env[agent_socket.DAEMON_ENV] = backend_agent_socket
-        # ``-P``: the daemon inherits this process's cwd -- the home directory
-        # under the service unit -- and ``-m`` would put it ahead of the stdlib.
+        own_start = await asyncio.to_thread(platform_compat.get_process_start_id, os.getpid())
+        # ``-P``: the daemon inherits our cwd (home, under the service unit); -m puts it on sys.path.
         argv = platform_compat.isolated_python_argv(
             "-P", "-m", _GATEWAYD_MODULE,
             "--socket", str(self._spec.socket_path),
-            # This process is the daemon's one owner: it exits when we are
-            # gone (start-time-checked, so a recycled PID does not count)
-            # instead of lingering for the next gateway to adopt.
+            # The daemon's one owner: it exits once we are gone, and our start token
+            # (read above, off the loop) keeps a recycled pid from passing as us.
             "--owner-pid", str(os.getpid()),
+            *(("--owner-start", own_start) if own_start else ()),
             "--idle-timeout-secs", str(self._spec.idle_timeout_secs),
             "--max-backends", str(self._spec.max_backends),
         )
