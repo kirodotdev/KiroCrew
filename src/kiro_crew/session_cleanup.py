@@ -688,7 +688,12 @@ class SessionCleanup:
         # With the runtime fabric on an engine over its ceiling takes no chat back,
         # so there the pass moves every idle one (``session_rss_drain_fabric``).
         if runtime_fabric_on():
-            from kiro_crew.session_rss_drain_fabric import idle_first, moves_on  # noqa: PLC0415
+            from kiro_crew.session_rss_drain_fabric import (  # noqa: PLC0415
+                idle_first,
+                jobs_cut,
+                jobs_of,
+                moves_on,
+            )
 
             victims = idle_first(self, victims)  # and none whose job is to end first
         recycled_pids: set[int] = set()
@@ -765,6 +770,7 @@ class SessionCleanup:
                         launch[1],
                     )
                     continue
+                jobs = jobs_of(key) if runtime_fabric_on() else []
                 # reset revalidates both object identity and the busy semaphore
                 # under its own lock after the unlocked RSS measurement, and
                 # ``skip_if_injecting`` puts the counter read under that same
@@ -802,6 +808,8 @@ class SessionCleanup:
                         "; background work its agent started earlier may have been "
                         f"stopped: {launch[1]}"
                     )
+                if runtime_fabric_on():
+                    reason += jobs_cut(jobs)
                 await self._owner._fire_recycle_callback(key, reason=reason)
             except Exception:
                 # One victim cannot suppress the rest of this tick.

@@ -25,11 +25,13 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
+from kiro_crew.agent_sdk import background_tasks
 from kiro_crew.metrics.chat_runtime_share import record_reclaimed
 from kiro_crew.runtime_ownership import table
 from kiro_crew.session_cleanup import HARNESS_BACKGROUND_WORK_HARD_CEILING_FACTOR
 
 if TYPE_CHECKING:
+    from kiro_crew.agent_sdk.background_tasks import BackgroundTask
     from kiro_crew.session_cleanup import SessionCleanup, SessionEntry
 
     Victim = tuple[str, int, int, int, SessionEntry, int]
@@ -108,6 +110,26 @@ def moves_on(cleanup: SessionCleanup, key: str, pid: int, began: float) -> bool:
         and cleanup._deps.monotonic() - began < DRAIN_PASS_SECS
         and _working(cleanup, key) is False
     )
+
+
+def jobs_of(key: str) -> list[BackgroundTask]:
+    """*key*'s background jobs that run now, for :func:`jobs_cut` after its reset."""
+    store = background_tasks.STORE
+    ids = [sid for sid in store.busy_session_ids() if store.session_key_of(sid) == key]
+    return [job for sid in ids for job in store.running(sid)]
+
+
+def jobs_cut(jobs: list[BackgroundTask]) -> str:
+    """What the recycle's notice adds for the *jobs* its reset ended, or ``""``.
+
+    A shared engine is asked to close the session first, which ends its jobs as stopped, so
+    the notice of an engine that exits under running ones (``outcome_unknown``) never comes.
+    """
+    said = (background_tasks.STATUS_OUTCOME_UNKNOWN, background_tasks.STATUS_COMPLETED)
+    cut = [job for job in jobs if job.status not in said]
+    if not cut:
+        return ""
+    return f"; its {len(cut)} running background job(s) stopped with it: run them again if needed"
 
 
 async def drain_pass(cleanup: SessionCleanup) -> None:

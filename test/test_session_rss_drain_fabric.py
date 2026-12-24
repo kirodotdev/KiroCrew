@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -233,6 +234,40 @@ async def test_a_job_does_not_keep_an_engine_that_grows_past_twice_its_ceiling(r
     host.rss = 2 * 4 * CEILING + 1
     await host.look()
     assert host.relieved == [host.keys[0]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ends_as", "said"),
+    [("stopped", True), ("outcome_unknown", False), ("completed", False)],
+)
+async def test_a_job_moved_with_its_chat_is_named_in_the_notice(
+    runtime_fabric_on, monkeypatch, ends_as, said
+):
+    """The engine ends the job as it closes the session, so no other notice names it;
+    one that ran when its engine exited has the exit's own."""
+    host = _Host(1)
+    await host.start()
+    key = host.keys[0]
+    job = SimpleNamespace(status="running")
+    store = SimpleNamespace(
+        busy_session_ids=lambda: ["sid", "other"],
+        session_key_of=lambda sid: key if sid == "sid" else "dashboard:other-1",
+        running=lambda sid: [job],
+    )
+    monkeypatch.setattr("kiro_crew.agent_sdk.background_tasks.STORE", store)
+    reset, told = host.manager.reset, AsyncMock()
+
+    async def closes(key, **kwargs):
+        job.status = ends_as
+        return await reset(key, **kwargs)
+
+    host.manager.reset = closes  # type: ignore[method-assign]
+    host.manager._fire_recycle_callback = told  # type: ignore[method-assign]
+    host.rss = 2 * CEILING + 1
+    await host.look()
+    told.assert_awaited_once()
+    assert ("1 running background job(s) stopped" in told.await_args.kwargs["reason"]) is said
 
 
 @pytest.mark.asyncio

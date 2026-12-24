@@ -127,7 +127,9 @@ comes back to it (but for an unconfirmed close, below) and only its exit returns
   until that ends, while the engine is at most twice the ceiling it was first read over:
   the ceiling falls with each chat moved and the heap does not, so by the current ceiling
   the last chat's job was stopped for memory the others had used. Past that size, and for a
-  chat that had its engine to itself, the rules of the switched-off tick apply. A pass
+  chat that had its engine to itself, the rules of the switched-off tick apply. A job
+  that goes with its chat is named in the chat's notice (`jobs_cut`): the engine ends it as
+  it closes the session, before the exit whose notice names running jobs. A pass
   starts no further such reset after `DRAIN_PASS_SECS` (120 s).
 - A shared engine over its ceiling at two readings in a row is judged although a chat on it
   was just used (`settled_quiet`).
