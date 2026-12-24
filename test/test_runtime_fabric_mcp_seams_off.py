@@ -38,19 +38,6 @@ def test_off_a_childs_server_list_reads_no_spec(monkeypatch):
 # main's answer; forcing that seam's ``runtime_fabric_on()`` to True turns it red.
 
 
-def test_off_a_kas_builtin_keeps_the_process_folder_as_its_anchor():
-    """Main judges every relative path against the process folder: no session anchor."""
-    from kiro_crew.hook_runtime.tool_identity import ToolCall
-
-    call = ToolCall(
-        title="Read File",
-        kas_builtin_ids=("read",),
-        identity_trusted=True,
-        spec_write_cwd="/srv/session-folder",
-    )
-    assert call.path_base_dir is None
-
-
 def test_off_the_worker_lookup_asks_mains_catalog_question(monkeypatch):
     """Main: ``lookup(spec, query)``, with no server list of the caller's narrowing."""
     from types import SimpleNamespace

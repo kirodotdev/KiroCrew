@@ -202,10 +202,6 @@ OFF_LOAD_ALLOWED: frozenset[str] = frozenset(
 #: to one is a switch read at its caller, which must then be on ``SWITCH_SEAMS``.
 SWITCH_PROXIES: dict[str, str] = {
     "_fabric_on": "kiro_crew.crew_log.session_tree_projection_seed",
-    # Returns kiro_crew.hooks_fabric on, None off: ``(gate := runtime_fabric_gate()) is
-    # not None`` folds to False. Its caller is edition_locks.runtime_fabric_tier, which
-    # the two path rows of hooks.GATE_TIERS call.
-    "runtime_fabric_gate": "kiro_crew.edition_locks",
     # Off False; on, ``limits_off``'s answer: main's code asks it for every limit.
     "limit_lifted": "kiro_crew.edition_locks",
 }
@@ -557,7 +553,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.subagent_persistence_state", "create_agent_folder"),
         ("kiro_crew.subagent_persistence_state", "read_run_execution"),
         ("kiro_crew.subagent_persistence_state", "update_execution_context"),
-        ("kiro_crew.hook_runtime.tool_identity", "ToolCall.path_base_dir"),
         ("kiro_crew.hooks", "_tier_spec_parent_limits"),
         ("kiro_crew.mate_capability_catalog", "_lookup_names"),
         ("kiro_crew.mate_capability_catalog", "lookup"),
@@ -955,10 +950,6 @@ OFF_PINNED: frozenset[tuple[str, str]] = frozenset(
         # L4: _send holds main's send_message body after its provider check (its
         # caller's row, _WorkflowSessionWorker.send_message, reads only the call).
         ("kiro_crew.workflows.agent_pool", "_WorkflowSessionWorker._send"),
-        # gate_tiers.py equals main's file and the tool-gate seam is hooks.GATE_TIERS;
-        # these two rows keep its two path tiers pinned as main's functions.
-        ("kiro_crew.hook_runtime.gate_tiers", "_rule_sensitive_path"),
-        ("kiro_crew.hook_runtime.gate_tiers", "_tier_param_paths"),
         ("kiro_crew.mcp_gateway.abort", "RuntimeAbortTarget.build"),
         ("kiro_crew.mcp_gateway.abort", "schedule_abort_for"),
         ("kiro_crew.mcp_gateway.abort", "build_abort_frame"),
@@ -1043,12 +1034,6 @@ G2_EXCEPTIONS: dict[tuple[str, str, str], str] = {
         "kiro_crew.limits_off",
     ): "the import sits after `if not runtime_fabric_on(): return False` in the switch's own "
     "module, where the guard binds no imported switch name; off it returns False",
-    (
-        "kiro_crew.edition_locks",
-        "runtime_fabric_gate",
-        "kiro_crew.hooks_fabric",
-    ): "ruled 17:28 PST: the import sits under `if runtime_fabric_on():` in the switch's "
-    "own module, where the guard binds no imported switch name; off it returns None",
 }
 
 #: ``off-settings``: the one settings path the head serves off that main's registry at

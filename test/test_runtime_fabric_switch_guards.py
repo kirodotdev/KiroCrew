@@ -200,8 +200,6 @@ def _switch_returners(
                 and _is_switch_call(rest[0].value, {})
             ):
                 exact[node.name] = module
-            elif top and _returns_none_off(rest):
-                exact[node.name] = module  # ``runtime_fabric_gate``: None off, else a module
             elif any(
                 isinstance(r, ast.Return)
                 and r.value is not None
@@ -213,27 +211,6 @@ def _switch_returners(
 
     walk(tree.body, "", True)
     return exact, valued
-
-
-def _returns_none_off(rest: list[ast.stmt]) -> bool:
-    """``if runtime_fabric_on(): from x import m; return m`` then ``return None``: the
-    module on, None off (``edition_locks.runtime_fabric_gate``), nothing else."""
-    if len(rest) != 2 or not isinstance(rest[0], ast.If) or rest[0].orelse:
-        return False
-    on, last = rest[0], rest[1]
-    if len(on.body) != 2 or not isinstance(on.body[0], ast.ImportFrom):
-        return False
-    bound = {a.asname or a.name for a in on.body[0].names}
-    ret = on.body[1]
-    return (
-        _is_switch_call(on.test, {})
-        and isinstance(ret, ast.Return)
-        and isinstance(ret.value, ast.Name)
-        and ret.value.id in bound
-        and isinstance(last, ast.Return)
-        and isinstance(last.value, ast.Constant)
-        and last.value.value is None
-    )
 
 
 def _callers_by_name(name: str, is_fabric: Callable[[str], bool]) -> set[tuple[str, str]]:
@@ -1552,16 +1529,8 @@ def test_main_projection_raises_on_a_git_grep_error() -> None:
         g.main_projection("0" * 40, "kiro_crew.no_such_module", "no_such_function")
 
 
-def _gate_tiers_off(src: str) -> list[str]:
-    """``hooks.GATE_TIERS`` row by row, each ``lambda *a: runtime_fabric_tier(f, ...)``
-    folded back to ``f`` (the switch off); any other lambda is kept, so it differs."""
-
-    class _Off(ast.NodeTransformer):
-        def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
-            call = node.body
-            named = isinstance(call, ast.Call) and getattr(call.func, "id", "")
-            return call.args[0] if named == "runtime_fabric_tier" and call.args else node
-
+def _gate_tiers(src: str) -> list[str]:
+    """``hooks.GATE_TIERS`` row by row."""
     table = next(
         n.value
         for n in ast.parse(src).body
@@ -1570,17 +1539,16 @@ def _gate_tiers_off(src: str) -> list[str]:
         in {getattr(t, "id", "") for t in (n.targets if isinstance(n, ast.Assign) else [n.target])}
     )
     assert isinstance(table, ast.Tuple)
-    return [ast.dump(_Off().visit(row)) for row in table.elts]
+    return [ast.dump(row) for row in table.elts]
 
 
-def test_off_the_gate_tier_table_is_mains_row_by_row() -> None:
-    """Our seam in ``hooks.GATE_TIERS`` is a module-level lambda no other guard reads:
-    folded off, the table equals that of the main this tree holds, same rows in the same
-    order."""
+def test_the_gate_tier_table_is_mains_row_by_row() -> None:
+    """A row of ``hooks.GATE_TIERS`` is module-level data no other guard reads: the table
+    equals that of the main this tree holds, same rows in the same order."""
     held = _main_here()
     found = g._source_at(None, held, "kiro_crew.hooks")
     assert found is not None, f"main {held} has no kiro_crew.hooks"
-    ours = _gate_tiers_off((REPO / "src/kiro_crew/hooks.py").read_text(encoding="utf-8"))
-    mains = _gate_tiers_off(found[0])
+    ours = _gate_tiers((REPO / "src/kiro_crew/hooks.py").read_text(encoding="utf-8"))
+    mains = _gate_tiers(found[0])
     assert len(ours) == len(mains), (len(ours), len(mains))
     assert (rows := [i for i, (a, b) in enumerate(zip(ours, mains)) if a != b]) == [], _red(rows)

@@ -455,9 +455,6 @@ kiro_crew.history_projection	SessionMetadataProjection.update_metadata_if	115548
 kiro_crew.history_projection	metadata_record_for_update	90fa97659893e62a	main	L7a		kiro_crew.history_projection:metadata_record_for_update	90fa97659893e62a	e3b0c44298fc1c14
 kiro_crew.history_projection_reads	TranscriptReadProjection._rebuild_tab_id_index	c0b58e042af4bac8	main	L7a		kiro_crew.history_projection_reads:TranscriptReadProjection._rebuild_tab_id_index	c0b58e042af4bac8	e3b0c44298fc1c14
 kiro_crew.history_projection_reads	TranscriptReadProjection.note_tab_id	d8b091aaae719b57	main	L7a		kiro_crew.history_projection_reads:TranscriptReadProjection.note_tab_id	d8b091aaae719b57	e3b0c44298fc1c14
-kiro_crew.hook_runtime.gate_tiers	_rule_sensitive_path	480f6d03cbbc25cd	main	L2		kiro_crew.hook_runtime.gate_tiers:_rule_sensitive_path	480f6d03cbbc25cd	e3b0c44298fc1c14
-kiro_crew.hook_runtime.gate_tiers	_tier_param_paths	bb9e8807353908ba	main	L2		kiro_crew.hook_runtime.gate_tiers:_tier_param_paths	bb9e8807353908ba	e3b0c44298fc1c14
-kiro_crew.hook_runtime.tool_identity	ToolCall.path_base_dir	9308b8e2cc00321f	shaped	L5b-2	no off reference			
 kiro_crew.hooks	_tier_spec_parent_limits	ab57996aa36c48dc	main	L5b-2		kiro_crew.hooks:_tier_spec_parent_limits	ab57996aa36c48dc	e3b0c44298fc1c14
 kiro_crew.ledger_wake	_max_rate_bytes	681143e1fe283d28	shaped	L8a	P3: a helper whose off branch returns main's literal (a new helper whose off body is `return _MAX_RATE_BYTES`: main's constant, main's call, or its input unchanged)			
 kiro_crew.ledger_wake	_max_tracked_items	a162b1b2a1d00429	shaped	L8a	P3: a helper whose off branch returns main's literal (a new helper whose off body is `return _MAX_TRACKED_ITEMS`: main's constant, main's call, or its input unchanged)			

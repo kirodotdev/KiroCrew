@@ -25,7 +25,7 @@ import logging
 import os
 import threading
 from collections.abc import Mapping
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any, Dict
 
 from kiro_crew import edition
@@ -355,22 +355,6 @@ def limit_lifted(name: str, *, gateway: bool = False) -> bool:
     from kiro_crew import limits_off  # noqa: PLC0415 - off loads none of our modules
 
     return limits_off.gateway_lifted(name) if gateway else limits_off.lifted(name)
-
-
-def runtime_fabric_gate() -> ModuleType | None:
-    """The fabric's tool-gate module, ``kiro_crew.hooks_fabric``, imported on first use
-    while the switch is on; None off, so an off process loads none of our modules."""
-    if runtime_fabric_on():
-        from kiro_crew import hooks_fabric  # noqa: PLC0415 - off loads none of our modules
-
-        return hooks_fabric
-    return None
-
-
-def runtime_fabric_tier(main: Any, name: str, *args: Any) -> Any:
-    """A gate tier: *main* with the switch off; ``hooks_fabric.<name>`` with it on."""
-    gate = runtime_fabric_gate()
-    return main(*args) if gate is None else getattr(gate, name)(*args)
 
 
 def reset_logged() -> None:
