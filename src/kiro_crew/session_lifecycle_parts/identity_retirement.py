@@ -186,14 +186,15 @@ async def retire_kiro_identity_sessions(
     *,
     spare_children: bool = False,
     defer_sessions: bool = False,
+    settle_flagged: bool = False,
 ) -> tuple[list[str], bool]:
     """Retire idle Kiro-backed processes after an identity-store change.
 
     The start-permit barrier is acquired before the registry scan, making
     that scan authoritative over cold starts that began before the account
     change. Busy sessions are marked for retirement on their next turn and
-    keep the sweep incomplete; the session map and pending compaction
-    verdicts intentionally survive.
+    keep the sweep incomplete (unless *settle_flagged*); the session map and
+    pending compaction verdicts intentionally survive.
 
     *fingerprint* is the live identity the caller observed. It keys the
     generation fence below, so a retry for the same pending change skips
@@ -210,6 +211,19 @@ async def retire_kiro_identity_sessions(
     joining it, and parks every Kiro-backed companion runtime on its drain list, one still
     starting included, so new work starts a fresh one. A LOGIN/API_KEY priority switch uses
     it: both credentials remain valid and their combined fingerprint can stay unchanged.
+
+    *settle_flagged* lets a sweep whose only holdouts are sessions it FLAGGED
+    (``retire_on_identity_change``: a busy or channel-member session, a parent still
+    owed sub-agent work) count as complete. A flagged session is refused at its next
+    claim and replaced on the live account (``try_acquire`` and ``get_or_create``),
+    so re-sweeping for it again retires nothing it will not already lose, yet every
+    re-sweep drains the cold-start permits and empties the warm pool for every other
+    session. Any other holdout (a warm pool, a runtime or a start that would not go,
+    a shutdown that failed, a successor under the key, a busy holder whose own
+    spawn stamp lost a credential component) still keeps the sweep incomplete. The per-turn caller sets it only with *spare_children*, a proven
+    switch between two real accounts: after a sign-out or a dropped credential
+    source the retry is what cancels an idle parent's children once its turn ends.
+    The flagged names stay in ``identity_sweep_waiting_on``.
 
     *spare_children* is the per-turn identity-change path opting an idle
     parent with live ``spawn_run`` children OUT of retirement: the sweep
@@ -250,6 +264,8 @@ async def retire_kiro_identity_sessions(
     maybe_spare: list[tuple[str, Any, "AbstractSet[str] | None"]] = []
     skipped = False
     waiting_on: list[str] = []
+    # The ``waiting_on`` entries whose session carries ``retire_on_identity_change``.
+    flagged_holds: set[str] = set()
     # One sweep at a time: the permit barrier below (``_start_sem.drain()``) is
     # not re-entrant (a second concurrent drain raises), so a peer sweep waits
     # here for this one.
@@ -316,6 +332,12 @@ async def retire_kiro_identity_sessions(
                             continue
                         if not defer_sessions and spawned_under(sess.provider, fingerprint):
                             continue
+                        # Read before the busy branch: a holder whose own stamp lost a
+                        # credential component may have children running on the lost
+                        # credential, which only a retry of the sweep cancels.
+                        spawn_source_dropped = identity_component_dropped(
+                            spawn_identity_of(sess.provider), fingerprint
+                        )
                         if defer_sessions or sess.semaphore.locked():
                             sess.retire_on_identity_change = True
                             invalidated_keys.append(key)
@@ -326,6 +348,8 @@ async def retire_kiro_identity_sessions(
                                 else "busy"
                             )
                             waiting_on.append(f"{key} ({holder})")
+                            if not spawn_source_dropped:
+                                flagged_holds.add(f"{key} ({holder})")
                             continue
                         # An idle parent that ended its turn with ``spawn_run``
                         # children still running passes the semaphore test above.
@@ -354,9 +378,6 @@ async def retire_kiro_identity_sessions(
                         # is the regression). The sign-out path and an empty live
                         # fingerprint leave it False and keep the retire-and-cancel
                         # path, because there the account is gone.
-                        spawn_source_dropped = identity_component_dropped(
-                            spawn_identity_of(sess.provider), fingerprint
-                        )
                         if spare_children and not spawn_source_dropped:
                             # Defer the COMMIT to the async teardown. Open the fence
                             # now (synchronously, under the lock) so an admission
@@ -432,8 +453,8 @@ async def retire_kiro_identity_sessions(
                 #
                 #   * Work is owed (or the store read FAILS): DEFER. Flag the
                 #     session for retirement on its next turn, cancel nothing, drop
-                #     the fence, and leave the sweep incomplete so the next sweep
-                #     re-checks. Nothing irreversible happened for this key under
+                #     the fence, and leave the sweep incomplete (unless *settle_flagged*
+                #     counts it as flagged) so the next sweep re-checks. Nothing irreversible happened for this key under
                 #     the lock, so a defer is simply not retiring -- no rollback.
                 #   * Nothing owed: COMMIT the retirement now. Re-take the registry lock
                 #     to unregister (a successor that registered under the key while
@@ -473,6 +494,7 @@ async def retire_kiro_identity_sessions(
                             owner._session_map.clear_sid(key)
                             skipped = True
                             waiting_on.append(f"{key} (subagents)")
+                            flagged_holds.add(f"{key} (subagents)")
                             continue
                         # No child so far: commit under the registry lock.
                         async with owner._lock:
@@ -497,6 +519,7 @@ async def retire_kiro_identity_sessions(
                                 owner._session_map.clear_sid(key)
                                 skipped = True
                                 waiting_on.append(f"{key} (busy)")
+                                flagged_holds.add(f"{key} (busy)")
                                 continue
                             # In-memory work that appeared during the read defers:
                             # a child, a pending-work term, or a report that began
@@ -508,6 +531,7 @@ async def retire_kiro_identity_sessions(
                                 owner._session_map.clear_sid(key)
                                 skipped = True
                                 waiting_on.append(f"{key} (subagents)")
+                                flagged_holds.add(f"{key} (subagents)")
                                 continue
                             # The final commit-vs-defer, ATOMIC against admission:
                             # under the fence lock, defer if the tentative fence
@@ -528,6 +552,7 @@ async def retire_kiro_identity_sessions(
                                 owner._session_map.clear_sid(key)
                                 skipped = True
                                 waiting_on.append(f"{key} (subagents)")
+                                flagged_holds.add(f"{key} (subagents)")
                                 continue
                             del owner._sessions[key]
                             owner._advance_session_generation(key)
@@ -660,7 +685,9 @@ async def retire_kiro_identity_sessions(
         # producer bypassed the barrier; fail toward another sweep.
         skipped = True
         waiting_on.append("cold starts in flight")
-    complete = not skipped
+    # A flagged session is replaced at its own next claim, so with *settle_flagged* it
+    # does not keep the sweep open; any other holdout still does.
+    complete = not skipped or (settle_flagged and all(name in flagged_holds for name in waiting_on))
     if complete:
         # Only the sweep that OWNS the pending fingerprint may retire it. The
         # shutdowns above run outside ``identity_sweep_lock``, so a second

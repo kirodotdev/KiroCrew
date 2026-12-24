@@ -88,8 +88,14 @@ logger = logging.getLogger("kiro_crew.llm_helpers")
 _UNFINISHED_TURN_STOP_REASONS = frozenset({STOP_REASON_TIMEOUT, STOP_REASON_STALE_RECOVER})
 
 
-def unfinished_turn_error(event: LLMEvent, partial_output: str) -> AcpTimeoutError | None:
+def unfinished_turn_error(
+    event: LLMEvent, partial_output: str, *, limits_fail: bool = False
+) -> AcpTimeoutError | None:
     """The prompt-timeout error for a turn the backend never finished, else ``None``.
+
+    With *limits_fail*, a turn cut at its token or request cap
+    (``LIMIT_STOP_REASONS``) is unfinished too: for a caller that needs the whole
+    reply (JSON, a spec). Without it such a turn's text is returned as it is.
 
     Raised, not returned as an answer, so the caller's failure path runs: the text
     collected so far is not a result. It is the same error the per-process
@@ -99,13 +105,17 @@ def unfinished_turn_error(event: LLMEvent, partial_output: str) -> AcpTimeoutErr
     ``EVENT_COMPLETE`` asks this function rather than listing the unfinished
     stop reasons itself.
     """
+    # Function-local: a module-level name here would join the facade's served surface.
+    from kiro_crew.agent_sdk.drivers.acp_vocab import LIMIT_STOP_REASONS
+
     stop_reason = str(getattr(event, "stop_reason", "") or "")
-    if stop_reason not in _UNFINISHED_TURN_STOP_REASONS:
+    if stop_reason in _UNFINISHED_TURN_STOP_REASONS:
+        message = f"ACP prompt timed out: the backend did not finish the turn ({stop_reason})"
+    elif limits_fail and stop_reason in LIMIT_STOP_REASONS:
+        message = f"The turn was cut at a limit before it finished ({stop_reason})"
+    else:
         return None
-    error = AcpTimeoutError(
-        partial_output,
-        message=f"ACP prompt timed out: the backend did not finish the turn ({stop_reason})",
-    )
+    error = AcpTimeoutError(partial_output, message=message)
     error.transient = False
     return error
 
@@ -1001,8 +1011,11 @@ async def stream_and_collect_json(
     Combines ``stream_and_collect`` with ``parse_llm_json``, or with *parse*
     when the caller reads the reply itself.
     Returns parsed dict or None on failure. *on_event* and *spec_hooks* are
-    handed to ``stream_and_collect`` unchanged.
+    handed to ``stream_and_collect`` unchanged. A turn cut at its token or request
+    cap raises ``unfinished_turn_error``: a complete record nested in the cut
+    object would otherwise parse as the answer.
     """
+    ended: list[LLMEvent] = []
     text = await stream_and_collect(
         provider,
         message,
@@ -1013,5 +1026,9 @@ async def stream_and_collect_json(
         allow_image=allow_image,
         on_event=on_event,
         spec_hooks=spec_hooks,
+        on_complete=ended.append,
     )
+    cut = unfinished_turn_error(ended[-1], text, limits_fail=True) if ended else None
+    if cut is not None:
+        raise cut
     return (parse or parse_llm_json)(text)
