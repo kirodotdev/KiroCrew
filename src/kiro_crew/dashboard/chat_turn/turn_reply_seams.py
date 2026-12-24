@@ -366,6 +366,10 @@ def _attach_abnormal_turn_stats(
             or "",
             cache_rewrite=cache_rewrite,
             cache_likely=cache_likely,
+            model_source=turn.client,
+            # None until _on_complete captures it: a cut after completion keeps
+            # the captured level even when the seam reads the model itself.
+            reasoning_effort=getattr(turn, "_turn_reasoning_effort", None),
         )
         row = _last_reply_row(slot, turn._turn_msg_boundary, turn._turn_start_mid)
         if stats is None or row is None:
