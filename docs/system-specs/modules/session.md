@@ -869,9 +869,10 @@ session or the ceiling denies the mode. After a stop the user chose, nothing is 
 and nothing is posted.
 A chat the folder and pin restore left out because its transcript could not be read
 (`note_restore_skipped`) has no slot to give a mode back to: whatever it held, its entry
-is kept as a Normal the owner picked (at most 256, chats that had one first, and only while
-the record stays under the size a start reads), so it
-comes back holding nothing and no All chats move a start makes without a press reaches it.
+is kept as a Normal the owner picked (a chat the last record held always, 256 others a start,
+and only while the record stays under the size a start reads; one warning counts the rest), so it
+comes back with no mode from this record and no All chats move a start makes without a press
+reaches it. A chat's own YOLO is kept apart (`chat_yolo`) and still applies until it ends.
 Every other recorded chat that came back without its mode gets one system row saying
 it was turned off, and the bell gets one `agent` note per mode for all of them
 (`meta.slot` the first such chat, `meta.approval_mode`): it names the chat when one

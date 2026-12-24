@@ -204,6 +204,28 @@ async def test_one_damaged_chat_is_skipped_and_named(
         assert BAD_KEY in PREFETCHED
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("damaged", "driver"), [(3, "async"), (300, "async"), (300, "sync")])
+async def test_chats_skipped_past_the_count_are_named_in_one_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    damaged: int,
+    driver: str,
+) -> None:
+    state = _make_state(tmp_path, monkeypatch)
+    for n in range(damaged):
+        (tmp_path / f"dashboard_chat-9-{n:03d}.jsonl").write_bytes(b"\xff\n")
+
+    with caplog.at_level(logging.WARNING, logger=chat_trust_restart.logger.name):
+        assert await _restore(state, driver) == len(GOOD)
+        await chat_trust_restart.restore_or_report(state, ())
+
+    left = max(0, damaged - chat_trust_restart._SKIPPED_CAP)
+    warned = [r.args for r in caplog.records if "keep no entry" in r.getMessage()]
+    assert warned == ([(left,)] if left else [])
+
+
 class _Halt(BaseException):
     """Not an ``Exception``: what a stop of the process raises."""
 

@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from test_chat_trust_restart_notice import (  # noqa: F401
@@ -19,9 +22,9 @@ from test_chat_trust_restart_notice import (  # noqa: F401
 )
 from test_security_modes_restart_state import afm_permitted  # noqa: F401
 
-from kiro_crew import kept_grants
+from kiro_crew import kept_grants, platform_compat, safety_override
 from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
-from kiro_crew.dashboard import chat_persistence, chat_trust_restart, mode_scope
+from kiro_crew.dashboard import chat_persistence, chat_trust_restart, chat_yolo, mode_scope
 from kiro_crew.dashboard import server as srv
 from kiro_crew.dashboard import yolo_migration
 from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
@@ -44,6 +47,7 @@ def data_home(home: Path) -> Path:  # noqa: F811
 async def _start(base: Path):
     _new_process()
     yolo_migration._reset_for_tests()
+    chat_yolo._reset_for_tests()
     _invalidate_config_cache()
     state = _make_state(base / "sessions")
     restore = asyncio.ensure_future(srv._restore_dashboard_sessions(state, _cfg()))
@@ -124,10 +128,44 @@ async def test_a_chat_made_again_under_a_skipped_key_gets_no_more_than_normal(
     assert (slot._trust, slot._trust_reads, slot._mode_own_pick) == (False, False, True)
 
 
-# Minted keys fill the count cap; under long keys the record's size stops the entries.
-@pytest.mark.parametrize(("width", "healthy", "skipped"), [(20, 1, 300), (220, 240, 256)])
-async def test_many_skipped_chats_leave_a_record_the_next_start_reads(
-    data_home: Path, width: int, healthy: int, skipped: int
+@pytest.mark.parametrize("ended", [False, True], ids=["yolo-still-running", "yolo-ended"])
+async def test_a_skipped_chat_has_the_yolo_its_own_record_holds_and_no_more(
+    data_home: Path, monkeypatch: pytest.MonkeyPatch, ended: bool
+) -> None:
+    monkeypatch.setattr(safety_override, "sel", MagicMock())
+    monkeypatch.setattr(safety_override, "resolve_configured_duration", lambda: (3600, False))
+    state = await _start(data_home)
+    session = effective_session_key(state.get_slot(KEY))
+    assert chat_yolo.set_available(True) and chat_yolo.arm(session, KEY)
+    end = chat_yolo.grants()[0].expires_at
+    await _stop(state)
+    path = next(p for p in (data_home / "sessions").glob("*.jsonl") if KEY in p.name)
+    good = path.read_bytes()
+    path.write_bytes(good.replace(*DAMAGE["row"], 1))
+    skipped = await _start(data_home)
+    assert skipped.get_slot(KEY) is None
+    await _stop(skipped)
+    path.write_bytes(good)
+    if ended:  # the next start is after the grant's own end
+        clock = SimpleNamespace(time=lambda: end + 1, monotonic=lambda: end + 1)
+        monkeypatch.setattr(chat_yolo, "time", clock)
+        monkeypatch.setattr(platform_compat, "deadline_now", lambda: end + 1)
+
+    state = await _start(data_home)
+
+    slot = state.get_slot(KEY)
+    assert [g.session for g in chat_yolo.grants()] == ([] if ended else [session])
+    assert effective_chat_mode(state, slot).mode == ("normal" if ended else "yolo")
+    assert (slot._trust, slot._trust_reads, slot._mode_own_pick) == (False, False, True)
+
+
+# Minted keys fill the count, 256 more at each start; under long keys the record's size stops them.
+MANY = [(20, 1, 300), (20, 1, 600), (220, 240, 256), (220, 1, 600)]
+
+
+@pytest.mark.parametrize(("width", "healthy", "skipped"), MANY)
+async def test_many_skipped_chats_leave_a_record_every_next_start_reads(
+    data_home: Path, caplog: pytest.LogCaptureFixture, width: int, healthy: int, skipped: int
 ) -> None:
     good = [f"chat-1-{n:03d}".ljust(width, "g") for n in range(healthy)]
     bad = [f"chat-2-{n:03d}".ljust(width, "b") for n in range(skipped)]
@@ -142,17 +180,63 @@ async def test_many_skipped_chats_leave_a_record_the_next_start_reads(
     for name in [last, *bad]:
         (data_home / "sessions" / f"dashboard_{name}.jsonl").write_bytes(b"\xff\n")
 
-    for _ in range(2):  # the second start reads the record the first one wrote
-        state = await _start(data_home)
+    counts = []
+    for _ in range(5):  # each start reads the record the one before it wrote
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=chat_trust_restart.logger.name):
+            state = await _start(data_home)
         await _stop(state)
         assert [name for name in good if state.get_slot(name)._trust is not True] == []
         assert _record(data_home).stat().st_size < kept_grants._MAX_RECORD_BYTES
         modes = {entry["key"]: entry["mode"] for entry in _entries(data_home)}
         assert modes[last] == "normal" and all(modes[name] == "trust" for name in good)
-        added = sorted(key for key in modes if key in bad)
-        assert added == bad[: len(added)] and 0 < len(added) < skipped
-        if width == 20:
-            assert len(added) == chat_trust_restart._SKIPPED_CAP - 1
+        counts.append(sum(key in modes for key in bad))
+        warned = [r.args for r in caplog.records if "keep no entry" in r.getMessage()]
+        assert warned == ([(skipped - counts[-1],)] if counts[-1] < skipped else [])
+    if width == 20:  # the count: 256 with no entry at each start, on top of those kept
+        assert counts == [min(skipped, chat_trust_restart._SKIPPED_CAP * n) for n in range(1, 6)]
+    else:  # the size: the kept set grows to what fits, then stays
+        assert counts == sorted(counts) and counts[2] == counts[4] < skipped
+
+
+# (skipped chats the last record held, skipped chats it did not, what pads each key). The last
+# case's record is too large for a start to read, so none of its chats counts as held.
+LEFT_OUT = [
+    (0, 257, ""),
+    (257, 0, ""),
+    (600, 600, ""),
+    (0, 600, "\u6f22" * 70),
+    (300, 300, "\u6f22" * 20),
+    (3000, 0, "k" * 200),
+]
+
+
+@pytest.mark.parametrize(("had", "new", "pad"), LEFT_OUT)
+async def test_skipped_chats_left_without_an_entry_are_counted_in_one_warning(
+    data_home: Path, caplog: pytest.LogCaptureFixture, had: int, new: int, pad: str
+) -> None:
+    async def start() -> tuple:
+        _new_process()
+        state = _make_state(data_home / "sessions")
+        return state, await asyncio.to_thread(chat_trust_restart.arm, state)
+
+    names = [f"chat-{n:04d}{pad}" for n in range(had + new)]
+    state, _ = await start()
+    held = (chat_trust_restart.HeldMode(k, "trust", f"dashboard:{k}", True) for k in names[:had])
+    chat_trust_restart._set_pending(state, frozenset(held))
+    await asyncio.to_thread(chat_trust_restart.record, state)
+    state, last = await start()
+    for name in names:
+        chat_trust_restart.note_restore_skipped(state, name)
+    with caplog.at_level(logging.WARNING, logger=chat_trust_restart.logger.name):
+        await chat_trust_restart.restore_or_report(state, last)
+    await asyncio.to_thread(chat_trust_restart.record, state)
+
+    kept = {entry.key for entry in (await start())[1]}  # what the next start reads
+    assert kept and kept <= set(names) and (len(last) == had or had == 3000 and not last)
+    assert all(name in kept for name in names[: len(last)] if not pad)
+    warned = [r.args for r in caplog.records if "keep no entry" in r.getMessage()]
+    assert warned == ([(len(names) - len(kept),)] if len(kept) < len(names) else [])
 
 
 @pytest.mark.parametrize("mode", MODES[:4])
