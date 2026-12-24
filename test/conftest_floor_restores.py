@@ -1144,6 +1144,7 @@ def _drop_tracebacks(values, own_module: str) -> int:
     ``values()`` or ``__getattr__`` of the walked objects runs. Every reference it
     queues counts against :data:`_MODULE_TRACEBACK_WALK_CAP`.
     """
+
     def walked(value: object) -> bool:
         # type(), never isinstance(): a proxy whose ``__class__`` raises must not stop it.
         kind = type(value)
