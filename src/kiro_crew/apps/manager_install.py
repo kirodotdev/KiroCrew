@@ -1276,8 +1276,8 @@ def update_app(
         except Exception:  # noqa: BLE001 - the update is already installed
             logger.warning("Could not read which Connections are connected", exc_info=True)
         asks = {
-            "sign_in_off": "this version adds Connection tools, and MCP sign-in by Kiro Crew is "
-            "off. Turn it on in Settings → Feature previews, then approve them on the app page",
+            "sign_in_off": "MCP sign-in by Kiro Crew is off. Turn it on in Settings → Developer → "
+            "Feature previews, then connect and approve the new tools on the app page.",
             "connect": "this version adds tools of a Connection that is not connected; they stay "
             "off until you connect it in Settings → Connections and approve them on the app page",
         }.get(

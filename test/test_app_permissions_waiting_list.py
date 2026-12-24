@@ -380,8 +380,8 @@ def test_an_update_says_to_turn_crew_sign_in_on_while_it_is_off(
     result = update_app(_jira_source(tmp_path, "v2", [READ, WRITE], "1.1.0"))
     assert result.ok
     assert result.message.endswith(
-        "this version adds Connection tools, and MCP sign-in by Kiro Crew is off. "
-        "Turn it on in Settings → Feature previews, then approve them on the app page"
+        "MCP sign-in by Kiro Crew is off. Turn it on in Settings → Developer → Feature "
+        "previews, then connect and approve the new tools on the app page."
     )
     assert "connect it in Settings" not in result.message
     assert _rows() == {JIRA: False}

@@ -19359,7 +19359,7 @@ pair whole, never its own token under the winner's id. The owner approves a Conn
 tools only while Crew holds its grant: the row carries `connectionCallsGrant.grants`
 (`{slug: id | null}`), `refused` and `unreadable`, a tool whose Connection is not connected has no
 checkbox and links to its Connections card (while the `crew_oauth` preview is off, Connect gives
-Crew no sign-in: the row carries `crewSignInOff: true`, and the card links to that switch with
+Crew no sign-in: the row carries `crewSignInOff: true` and no `refused`, and the card links to that switch with
 `CrewSignInSettingLink` instead; an update that adds such tools says to turn it on,
 `update_step`), and Approve sends `connectionCallGrants` back
 (`connection_call_grants.connection_consent_bindings`, checked in full before anything is

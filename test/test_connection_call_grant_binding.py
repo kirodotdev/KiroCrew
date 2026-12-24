@@ -147,10 +147,16 @@ def test_with_crew_sign_in_off_the_page_and_the_approval_say_to_turn_it_on(
     assert not result.ok and result.error_code == "connection_sign_in_off"
     assert result.error == (
         "MCP sign-in by Kiro Crew is off. "
-        "Turn it on in Settings → Feature previews, then approve these tools."
+        "Turn it on in Settings → Developer → Feature previews, then connect and approve these tools."
     )
     assert _stored() == (frozenset(), {})
+    # A sign-in the vendor refused before the preview went off is not a Reconnect step now.
+    monkeypatch.setattr(grants, "_grant_refused", lambda slug: slug == SLUG)
+    row = _row()
+    assert row["refused"] == [] and row["crewSignInOff"] is True
     monkeypatch.setattr(grants, "_crew_sign_in_on", lambda: True)
+    assert _row()["refused"] == [SLUG]
+    monkeypatch.setattr(grants, "_grant_refused", lambda slug: False)
     assert "crewSignInOff" not in _row()
     assert _approve([READ], {SLUG: GRANT_A}).error_code == "connection_not_connected"
 

@@ -66,7 +66,7 @@ def _crew_sign_in_on() -> bool:
 #: What the owner is told while Crew cannot hold any sign-in: the step is the preview.
 SIGN_IN_OFF = (
     "MCP sign-in by Kiro Crew is off. "
-    "Turn it on in Settings → Feature previews, then approve these tools."
+    "Turn it on in Settings → Developer → Feature previews, then connect and approve these tools."
 )
 
 
@@ -348,6 +348,7 @@ def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
     grants: dict[str, str | None] = {}
     refused: list[str] = []
     unreadable: list[str] = []
+    sign_in_on = _crew_sign_in_on()
     for value in declared:
         slug = value.partition("/")[0]
         if slug in grants or slug in unreadable:
@@ -357,7 +358,8 @@ def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
         except HeldGrantUnreadable:
             unreadable.append(slug)
             continue
-        if grants[slug] is None and _grant_refused(slug):
+        # While the preview is off, Reconnect gives Crew no sign-in either: the switch is the step.
+        if grants[slug] is None and sign_in_on and _grant_refused(slug):
             refused.append(slug)
     bound = connection_call_bindings(name)
     approved = [
@@ -374,7 +376,7 @@ def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
         "refused": refused,
         "unreadable": unreadable,
     }
-    if None in grants.values() and not _crew_sign_in_on():
+    if None in grants.values() and not sign_in_on:
         # Connect gives Crew no sign-in while the preview is off: the page offers the switch.
         row["crewSignInOff"] = True
     return {"connectionCallsGrant": row}
