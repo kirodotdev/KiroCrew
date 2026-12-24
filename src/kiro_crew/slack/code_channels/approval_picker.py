@@ -599,6 +599,7 @@ async def set_channel_mode(
                 _audit("denied", resources, STALE_REASON)
                 return ModeResult("refused", thread_runtime.say(binding, NOT_LIVE_TEXT))
             _audit("allowed", f"{resources} result=unchanged")
+            await _warn_if_old_mode_may_return(state, binding, user)
             return ModeResult(
                 "unchanged",
                 f"ℹ️ This channel is already on *{label(mode)}*.{_failed_note(failed)}",
@@ -721,6 +722,7 @@ async def set_channel_mode(
         )
     await _refresh(binding, note=SET_NOTE.format(label=label(mode), user=user))
     ended = YOLO_OFF_TEXT if yolo_before and not _yolo_on() else ""
+    await _warn_if_old_mode_may_return(state, binding, user)
     return ModeResult(
         "set",
         thread_runtime.say(
@@ -729,6 +731,19 @@ async def set_channel_mode(
         partial=bool(failed),
         trusted_cards=trusted if mode == "trust" else frozenset(),
     )
+
+
+async def _warn_if_old_mode_may_return(state: Any, binding: Binding, user: str) -> None:
+    """Tell *user* when the saved record can still bring a replaced mode back.
+
+    Sent here, not by each caller: a clean set from a select or a card says nothing.
+    """
+    from kiro_crew.dashboard.chat_trust_restart import wider_record_left
+    from kiro_crew.dashboard.mode_scope import OLD_MODE_MAY_RETURN
+
+    if wider_record_left(state):
+        text = thread_runtime.say(binding, f"⚠️ {OLD_MODE_MAY_RETURN}")
+        await _ephemeral(binding.channel_id, user, text)
 
 
 def _channel_open(binding: Binding, orch: Any = None) -> bool:
