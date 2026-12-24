@@ -97,7 +97,12 @@ def _git(repo: Path, *args: str) -> str:
         "commit.gpgsign=false",
     ]
     return subprocess.run(
-        ["git", *identity, *args], cwd=repo, check=True, capture_output=True, text=True
+        ["git", *identity, *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     ).stdout.strip()
 
 
