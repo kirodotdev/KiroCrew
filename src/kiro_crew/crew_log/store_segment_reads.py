@@ -397,8 +397,12 @@ def _iter_entries_located(
     start: int = 0,
     contains: bytes | None = None,
     span: "ConsumedSpan | None" = None,
+    missing_ok: bool = True,
 ) -> "Iterator[tuple[Entry, int]]":
     """Every parseable entry in *path* and the byte offset its record begins at.
+
+    A *path* that is gone reads as no entries, or raises ``FileNotFoundError`` when
+    *missing_ok* is false (a read under a held listing, which must not fold it empty).
 
     *end*, when given, is the byte offset the read stops at (see :class:`_Bounded`).
 
@@ -463,6 +467,8 @@ def _iter_entries_located(
                 if entry is not None:
                     yield entry, at
     except FileNotFoundError:
+        if not missing_ok:
+            raise
         return
 
 

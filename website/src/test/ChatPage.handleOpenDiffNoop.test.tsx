@@ -141,9 +141,11 @@ globalThis.fetch = fileReadStub()
 
 import ChatPage from '../pages/ChatPage'
 
-// The first click opens the lazy side panel. Its chunk is loaded here, so no wait
-// below also has to cover the import on a busy machine.
-beforeAll(async () => { await import('../pages/chat/SidePanel') }, 30_000)
+// The side panel is a lazy chunk: load it once up front, so the first test
+// waits for the panel and not for a cold module graph.
+beforeAll(async () => {
+  await import('../pages/chat/SidePanel')
+}, 60_000)
 
 const ASSISTANT_MSG = {
   role: 'assistant',
