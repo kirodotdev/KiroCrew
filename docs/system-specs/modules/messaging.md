@@ -3739,6 +3739,13 @@ adapter, `_blocks_memory_reads`). The predicate there is **`is_temporary`, never
 write, so the combined predicate would take memory away from a mode meant to keep
 it, and it would do so silently.
 
+A turn no person sent runs in the same thread and passes the same kwarg. The turn
+that delivers a sub-agent's result into a channel parent with no open tab
+(`_inject_subagent_into_channel_parent`) restores the thread's durable record
+with `privacy_mode.hydrate_inbound`, then passes `blocks_reads=is_thread_temporary(parent_key)`:
+after a restart the trackers start empty, and a completion can land before any
+message restores them.
+
 The dashboard's `_is_restricted_session` / `_blocks_reads_session`
 (`dashboard/handlers/_shared_session_memory.py`) reach this through `is_channel_session_key(sk)`,
 not `sk.startswith("slack:")`. The narrow test made that branch structurally
