@@ -17,9 +17,13 @@ The question is answered from memory only, since it runs on every tool call:
 
 Neither path keeps a record of a person removed outside Crew (in the Tailscale
 admin console, or a team Crew grant withdrawn at the Kiro relay), so such a
-person stays admitted here until their turn ends. A relay teammate has no
+person stays admitted here until their turn ends, and a workflow run or sub-agent
+their turn started keeps the chat's mode for its life. A relay teammate has no
 in-memory record at all and is answered admitted, as the relay re-checks their
 grant on every request it delivers.
+
+shortcut: no record of a removal outside Crew, so work that outlives the turn keeps its
+rights; upgrade when a provider can answer withdrawal from memory.
 """
 
 from __future__ import annotations

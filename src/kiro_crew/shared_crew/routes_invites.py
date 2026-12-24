@@ -306,7 +306,9 @@ def drop_revoked_grants(app: web.Application) -> None:
         return
     try:
         from kiro_crew.dashboard.chat_api.slot_approval import sync_session_policies
+        from kiro_crew.dashboard.deny_override import stop_revoked_runs_following
 
+        stop_revoked_runs_following(state)
         sync_session_policies(state)
     except Exception:  # noqa: BLE001 -- the revoke stands; each call re-checks anyway
         logger.warning("re-deriving approval policies after a revoke failed", exc_info=True)

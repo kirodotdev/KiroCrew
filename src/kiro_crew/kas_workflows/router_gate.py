@@ -409,12 +409,12 @@ def _run_origin(self: KasWorkflowRouter, workflow_id: str) -> RunOrigin:
     record of this gateway names, counts as channel content's
     (:attr:`~RunOrigin.CHANNEL`).
 
-    A chat's own run kept with what it holds on (``router_base.HeldOrigin``) is another's
+    A run kept with what it holds on (``router_base.HeldOrigin``) is another's
     (:func:`_note_outside`) from the first read its check fails or raises, so a teammate
     who lost access has the next step of a run their turn started wait for a person.
     """
     origin = self._run_origins.get(workflow_id, RunOrigin.CHANNEL)
-    kept = self._run_holds.get(workflow_id) if origin is RunOrigin.CHAT else None
+    kept = self._run_holds.get(workflow_id) if origin is not RunOrigin.OUTSIDE else None
     if kept is None:
         return origin
     try:

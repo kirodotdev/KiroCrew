@@ -284,3 +284,101 @@ def test_a_revoke_rederives_the_stored_policy_sub_agents_inherit(tmp_path, monke
     _revoke()
     routes_invites.drop_revoked_grants({"state": state})  # type: ignore[arg-type]
     assert (key, "") in written
+
+
+def test_a_conductors_turn_a_revoked_teammate_steered_starts_another_s_run(state) -> None:
+    """No person opened it, so it is no user's turn; the revoke still makes the run another's."""
+    slot = _turn("owner")
+    slot._turn_owner_sent = slot._turn_user_sent = False
+    slot._turn_contributors = WHO
+    assert isinstance(_kas_turn_channel_reader(slot)(), HeldOrigin)
+    _revoke()
+    assert _kas_turn_channel_reader(slot)() is RunOrigin.OUTSIDE
+
+
+@pytest.mark.asyncio
+async def test_a_channel_run_a_teammate_steered_waits_after_the_revoke(state) -> None:
+    """A channel's run takes the chat's Trust; once its teammate is revoked, no more."""
+    slot = _turn("owner")
+    slot._turn_channel_origin = True
+    slot._turn_contributors = WHO
+    held = _kas_turn_channel_reader(slot)()
+    assert isinstance(held, HeldOrigin) and held.origin is RunOrigin.CHANNEL
+    router = _router(state, slot)
+    rt = FakeRuntime()
+    router.sink_for(rt).on_notification(wire.NOTIFY_RUN_START, dict(_RUN_START))
+    _end_turn(slot)
+    assert await _step_answer(router, rt, "a") == "yes"
+    _revoke()
+    assert await _step_answer(router, rt, "b") == "held"
+
+
+# -- a sub-agent a teammate's turn started ------------------------------------
+
+
+def _running_session(state, senders=WHO):
+    slot = state.get_or_create_slot("chat-1")
+    slot._turn_teammate_sent = True
+    slot._turn_teammate_who = senders
+    slot._turn_contributors = senders
+    slot.task = MagicMock(done=lambda: False)
+    return slot
+
+
+def test_a_sub_agent_names_the_teammates_of_the_turn_that_spawned_it(tmp_path) -> None:
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard import deny_override
+
+    state = _make_state(tmp_path)
+    _running_session(state)
+    assert deny_override.spawned_child_senders(state, "dashboard:chat-1") == WHO
+    with deny_override.spawn_mode(state, True, WHO):
+        assert deny_override.SPAWN_SENDERS.get() == WHO
+    with deny_override.spawn_mode(state, False, WHO):
+        assert deny_override.SPAWN_SENDERS.get() == (), "a run that follows nothing holds none"
+    nested = SimpleNamespace(
+        id="r1",
+        done=False,
+        conversation_key="",
+        started=1.0,
+        _spawn_senders=WHO,
+        _deny_follows_chat_mode=True,
+    )
+    state.subagents = SimpleNamespace(_agents={"r1": nested})
+    assert deny_override.spawned_child_senders(state, "subagent:r1") == WHO
+    assert deny_override.spawned_child_follows_chat_mode(state, "subagent:r1") is True
+    _revoke()
+    assert deny_override.spawned_child_follows_chat_mode(state, "subagent:r1") is False
+
+
+def test_a_revoke_ends_the_mode_of_a_running_sub_agent_its_teammate_started(state) -> None:
+    from kiro_crew.dashboard import answering_mode, deny_override
+    from kiro_crew.subagent_manager.run import _revoked_unless_senders_admitted
+
+    theirs = SimpleNamespace(_deny_follows_chat_mode=True, _spawn_senders=WHO, app="")
+    owners = SimpleNamespace(_deny_follows_chat_mode=True, _spawn_senders=(), app="")
+    revoked = _revoked_unless_senders_admitted(theirs, None)
+    assert answering_mode.run_takes_mode(theirs, "dashboard:chat-1") is True
+    assert revoked() is False
+    _revoke()
+    assert answering_mode.run_takes_mode(theirs, "dashboard:chat-1") is False
+    assert revoked() is True, "its inherited auto ends at its next request"
+    assert answering_mode.run_takes_mode(owners, "dashboard:chat-1") is True
+    holder = SimpleNamespace(subagents=SimpleNamespace(_agents={"t": theirs, "o": owners}))
+    deny_override.stop_revoked_runs_following(holder)
+    assert theirs._deny_follows_chat_mode is False
+    assert owners._deny_follows_chat_mode is True, "the owner's own runs are left alone"
+
+
+def test_a_queued_sub_agent_keeps_the_teammates_it_was_spawned_for(tmp_path) -> None:
+    from kiro_crew.dashboard import deny_override
+    from kiro_crew.subagent_parts import admission_surface
+
+    manager = type("M", (), {})()
+    manager._agents = {}
+    with deny_override.spawn_mode(None, True, WHO):
+        admission_surface.carry_spawn_follows(manager, "q1", None)
+    assert admission_surface._take_spawn_follows(manager, "q1", True) is True
+    assert admission_surface._take_spawn_senders(manager, "q1", True) == WHO
+    assert admission_surface._take_spawn_senders(manager, "q1", True) == ()

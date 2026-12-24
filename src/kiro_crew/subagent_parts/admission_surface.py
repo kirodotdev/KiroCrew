@@ -955,15 +955,20 @@ def carry_spawn_follows(self: SubagentManager, agent_id: str, state: Any) -> Non
     a dropped or forgotten member follows no mode.
     """
     self.spawn_dashboard_state = state
+    from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
+
+    senders = SPAWN_SENDERS.get()
     live = self._agents.get(agent_id)
     if live is not None:
         live._deny_follows_chat_mode = True
+        live._spawn_senders = senders
         return
-    carried = self.__dict__.setdefault("_queued_spawn_follows", {})
-    carried.pop(agent_id, None)
-    carried[agent_id] = True
-    while len(carried) > _QUEUED_SPAWN_ATTEMPT_LIMIT:
-        del carried[next(iter(carried))]
+    for kept, value in (("_queued_spawn_follows", True), ("_queued_spawn_senders", senders)):
+        carried = self.__dict__.setdefault(kept, {})
+        carried.pop(agent_id, None)
+        carried[agent_id] = value
+        while len(carried) > _QUEUED_SPAWN_ATTEMPT_LIMIT:
+            del carried[next(iter(carried))]
 
 
 def _take_spawn_follows(self: SubagentManager, agent_id: str, queued: bool) -> bool:
@@ -978,10 +983,21 @@ def _take_spawn_follows(self: SubagentManager, agent_id: str, queued: bool) -> b
     return carried.pop(agent_id, False)
 
 
+def _take_spawn_senders(self: SubagentManager, agent_id: str, queued: bool) -> tuple[str, ...]:
+    """``SubagentInfo._spawn_senders`` for a member starting now, as
+    :func:`_take_spawn_follows` reads its flag (``deny_override.SPAWN_SENDERS``)."""
+    if not queued:
+        from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
+
+        return SPAWN_SENDERS.get()
+    carried = self.__dict__.get("_queued_spawn_senders") or {}
+    return carried.pop(agent_id, ())
+
+
 def _forget_pending_start(self: SubagentManager, agent_id: str) -> None:
     """Drop what this process kept for a start that began or never will."""
     self._forget_pressure_clock(agent_id)
-    for kept in ("_queued_spawn_attempts", "_queued_spawn_follows"):
+    for kept in ("_queued_spawn_attempts", "_queued_spawn_follows", "_queued_spawn_senders"):
         carried = self.__dict__.get(kept)
         if carried:
             carried.pop(agent_id, None)

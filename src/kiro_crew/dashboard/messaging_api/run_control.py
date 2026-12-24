@@ -411,6 +411,12 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
         state,
         run_follows=getattr(steered, "_deny_follows_chat_mode", False) is True,
     )
+    from kiro_crew.shared_crew.turn_sender import merge as merge_senders
+
+    # The teammates the run already rests on, and those whose turn asks for this.
+    followup_senders = merge_senders(
+        getattr(steered, "_spawn_senders", ()), deny_override.asking_turn_senders(request, state)
+    )
     withheld = owner_grants.dispatch_withheld(
         state, request.headers.get("X-Session-Key", ""), run_of_key=_run_of_key
     )
@@ -461,7 +467,7 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             )
         owner_grants.withhold_run(run)
     if mode == "follow_up":
-        with deny_override.spawn_mode(state, followup_follows):
+        with deny_override.spawn_mode(state, followup_follows, followup_senders):
             ok, detail = await state.subagents.follow_up_run(agent_id, message)
     else:
         if not keeps_following:
@@ -915,7 +921,7 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
         if child_admission.rejected:
             return child_admission.refusal_response()
         follows = keeps_following and getattr(old, "_deny_follows_chat_mode", False) is True
-        with deny_override.spawn_mode(state, follows):
+        with deny_override.spawn_mode(state, follows, getattr(old, "_spawn_senders", ())):
             return await _retry_failed_run(state, agent_id, old, admission=child_admission)
     finally:
         # Releases a claim still pending: every path that started nothing. A

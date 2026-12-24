@@ -424,6 +424,7 @@ class SubagentManager:
         # Member id -> True for a queued member whose spawn follows its chat's approval
         # mode, and the dashboard state that chat lives in (``carry_spawn_follows``).
         self._queued_spawn_follows: dict[str, bool] = {}
+        self._queued_spawn_senders: dict[str, tuple[str, ...]] = {}
         self.spawn_dashboard_state: Any = None
         self._pressure_recheck_handle: asyncio.TimerHandle | None = None
         # One-shot timers, one per held wave result, that run the hold-deadline
@@ -950,6 +951,7 @@ class SubagentManager:
     _take_spawn_attempt = _admission_surface._take_spawn_attempt
     carry_spawn_follows = _admission_surface.carry_spawn_follows
     _take_spawn_follows = _admission_surface._take_spawn_follows
+    _take_spawn_senders = _admission_surface._take_spawn_senders
     _drain_queue = _admission_surface._drain_queue
     _admit_released_start = _admission_surface._admit_released_start
     _release_admitted_start = _admission_surface._release_admitted_start

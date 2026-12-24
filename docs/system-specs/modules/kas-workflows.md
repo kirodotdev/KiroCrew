@@ -369,8 +369,8 @@ The router answers a claimed step request in this order:
    (`answering_mode.chat_mode`'s *granted*); a channel's run takes what a channel's turn
    takes when it asks (`yolo_reaches`, [cli.md](cli.md)). The turn that reads a
    run's end inherits the run's origin ("Observe", above), so a run its model
-   starts there is recorded as the ended run was. A `CHAT` run whose turn ran a Shared
-   Crew teammate's words when the run was first seen (the sender, or one who had steered
+   starts there is recorded as the ended run was. A `CHAT` or `CHANNEL` run whose turn ran
+   a Shared Crew teammate's words when the run was first seen (the sender, or one who had steered
    it) is kept with them (`router_base.HeldOrigin`): each read of its origin asks whether
    they are all still admitted, and the first that finds one revoked makes the run
    `OUTSIDE` for good, a later invite included (`router_gate._run_origin`,

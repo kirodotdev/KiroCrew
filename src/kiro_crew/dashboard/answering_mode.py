@@ -255,7 +255,18 @@ def run_takes_mode(info: Any, root: str | None) -> bool:
         return False
     if root is None or not root.startswith("dashboard:"):
         return root is not None
-    return getattr(info, "_deny_follows_chat_mode", False) is True
+    return getattr(info, "_deny_follows_chat_mode", False) is True and run_senders_admitted(info)
+
+
+def run_senders_admitted(info: Any) -> bool:
+    """Whether every teammate whose words started the sub-agent run *info* is still
+    admitted (``SubagentInfo._spawn_senders``): True when there are none. Never raises."""
+    senders = getattr(info, "_spawn_senders", ())
+    if not senders:
+        return True
+    from kiro_crew.shared_crew.turn_sender import still_admitted
+
+    return still_admitted(senders)
 
 
 def of_run(state: Any, info: Any, root: str | None, *, auto: bool = False) -> Answer:
@@ -278,6 +289,7 @@ __all__ = [
     "YOLO",
     "Answer",
     "chat_mode",
+    "run_senders_admitted",
     "followed_session",
     "of_run",
     "of_session",

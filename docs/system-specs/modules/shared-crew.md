@@ -899,9 +899,14 @@ Trust reads or Normal from its own pane, or a card's Trust: `slot_approval`,
 `slot_approve`, `permission_prompt` among others), and from then on both presses reach it as they
 reach any chat the owner drives; a Bot's own chat never is. A Kiro Workflows run a
 teammate's turn starts takes the chat's mode only while they are admitted
-([kas-workflows](kas-workflows.md), step 8; `router_base.HeldOrigin`), and a revoke
-re-derives each session's stored approval policy (`routes_invites.drop_revoked_grants`),
-so a sub-agent of their turn loses the chat's YOLO at its next request. `/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
+([kas-workflows](kas-workflows.md), step 8; `router_base.HeldOrigin`). A sub-agent run a
+turn that runs a teammate's words spawns names them (`SubagentInfo._spawn_senders`, from
+`deny_override.spawned_child_senders`, carried for a queued member, a follow-up and a
+retry): it follows the chat's mode, and keeps its inherited "auto", only while each is
+admitted (`answering_mode.run_senders_admitted`, asked at each request), and a revoke
+ends its flag and re-derives each session's stored approval policy
+(`routes_invites.drop_revoked_grants`). A retry of any turn names every teammate whose
+words it ran (`turn_ledgers`), the owner's turn included. `/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
 gate (`useCanSetApprovalModes`) to pass a teammate in a session: the chat menu offers
 them the chat's own YOLO row and the "Change default mode" link, which opens Settings'
 Default Approval Mode row with that session named (`?session=`). That row works as the
@@ -931,7 +936,8 @@ of such a turn) name the teammate too (`_turn_contributors`), and
 access. A sub-agent's call reads its parent turn's answer; a spawned child of a
 teammate's turn is never vouched for by it (the turn marks the job wake). Nothing in memory records a
 person removed outside Crew (the Tailscale console) or a relay grant withdrawn, so
-those keep the rights until the turn ends (#57644). Outside a session a teammate's message opens a turn that
+those keep the rights until the turn ends, and a workflow run or sub-agent their turn
+started keeps the chat's mode for its life (#57644). Outside a session a teammate's message opens a turn that
 does not follow the chat's mode (`deny_override.turn_follows_chat_mode`). A
 teammate's new chat in a session starts on the saved default as the owner's does
 (`chat_default_mode._teammate_seeder`: live access checked, the seed audited as

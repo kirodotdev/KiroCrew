@@ -892,6 +892,11 @@ def unlocked_deny_key(tier: str, reason: str) -> str | None:
 SPAWN_FOLLOWS_CHAT_MODE: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "spawn_follows_chat_mode", default=False
 )
+#: The Shared Crew teammates whose words the turn starting that run ran, set and kept the
+#: same way (``SubagentInfo._spawn_senders``): ``()`` for none.
+SPAWN_SENDERS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+    "spawn_senders", default=()
+)
 #: The dashboard state that spawn ran under, set and copied the same way, so the
 #: run's deny pass reads the chat it started from on a gateway with no Slack
 #: transport (``slack.handler.get_dashboard_state`` is installed only with one).
@@ -917,10 +922,18 @@ def _reset_after(*tokens: contextvars.Token[Any]) -> Iterator[None]:
             token.var.reset(token)
 
 
-def spawn_mode(state: Any, follows: bool) -> contextlib.AbstractContextManager[None]:
-    """Within it, a run that is started follows its chat's mode when *follows*, and reads
-    that chat from *state*."""
-    return _reset_after(SPAWN_FOLLOWS_CHAT_MODE.set(follows), SPAWN_DASHBOARD_STATE.set(state))
+def spawn_mode(
+    state: Any, follows: bool, senders: object = ()
+) -> contextlib.AbstractContextManager[None]:
+    """Within it, a run that is started follows its chat's mode when *follows*, while the
+    teammates in *senders* are admitted, and reads that chat from *state*."""
+    from kiro_crew.shared_crew.turn_sender import merge
+
+    return _reset_after(
+        SPAWN_FOLLOWS_CHAT_MODE.set(follows),
+        SPAWN_SENDERS.set(merge(senders) if follows else ()),
+        SPAWN_DASHBOARD_STATE.set(state),
+    )
 
 
 def asking_for_run(info: Any, state: Any = None) -> contextlib.AbstractContextManager[None]:
@@ -971,7 +984,9 @@ def spawned_child_follows_chat_mode(state: Any, parent_session_key: str) -> bool
     """
     if parent_session_key.startswith("subagent:"):
         newest = live_run_on(state, parent_session_key)
-        return getattr(newest, "_deny_follows_chat_mode", False) is True
+        return getattr(
+            newest, "_deny_follows_chat_mode", False
+        ) is True and answering_mode.run_senders_admitted(newest)
     if parent_session_key.startswith("cron:"):
         from kiro_crew.cron_service import run_mode
 
@@ -998,6 +1013,53 @@ def spawned_child_follows_chat_mode(state: Any, parent_session_key: str) -> bool
         and getattr(slot, "_turn_run_from_channel", False) is not True
         and turn_follows_chat_mode(slot)
     )
+
+
+def spawned_child_senders(state: Any, parent_session_key: str) -> tuple[str, ...]:
+    """The teammates whose words the work spawning a sub-agent from *parent_session_key*
+    runs now: a chat's running turn's sender and contributors, or a parent run's own
+    (``SubagentInfo._spawn_senders``). Read with :func:`spawned_child_follows_chat_mode`."""
+    from kiro_crew.shared_crew.turn_sender import merge
+
+    if parent_session_key.startswith("subagent:"):
+        return merge(getattr(live_run_on(state, parent_session_key), "_spawn_senders", ()))
+    if not parent_session_key.startswith("dashboard:"):
+        return ()
+    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+
+    get_slot = getattr(state, "get_slot", None)
+    slot = get_slot(dashboard_slot_key(parent_session_key)) if callable(get_slot) else None
+    if slot is None or not getattr(slot, "running", False):
+        return ()
+    return merge(
+        (
+            getattr(slot, "_turn_teammate_who", ())
+            if getattr(slot, "_turn_teammate_sent", False) is True
+            else ()
+        ),
+        getattr(slot, "_turn_contributors", ()),
+    )
+
+
+def asking_turn_senders(request: Any, state: Any) -> tuple[str, ...]:
+    """:func:`spawned_child_senders` for the session an internal caller presents, read with
+    :func:`asking_turn_follows`."""
+    if request.get("internal_auth") is not True:
+        return ()
+    return spawned_child_senders(state, request.headers.get("X-Session-Key", ""))
+
+
+def stop_revoked_runs_following(state: Any) -> None:
+    """End following the chat's mode for every live sub-agent run a teammate who is not
+    admitted now started (:func:`stop_following_chat_mode`), so no reader of the run's
+    flag answers for it after a revoke. Never raises."""
+    try:
+        agents = getattr(getattr(state, "subagents", None), "_agents", None) or {}
+        for agent_id, info in list(agents.items()):
+            if not answering_mode.run_senders_admitted(info):
+                stop_following_chat_mode(state, agent_id)
+    except Exception:  # noqa: BLE001 -- each run's own check still asks at every call
+        logger.warning("ending revoked runs' chat mode failed", exc_info=True)
 
 
 def asking_turn_follows(request: Any, state: Any) -> bool:

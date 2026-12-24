@@ -424,7 +424,8 @@ class RunOrigin(enum.IntEnum):
 
 @dataclass(frozen=True)
 class HeldOrigin:
-    """A chat's own run whose origin holds only while *holds* answers True.
+    """A run's origin, the chat's own or a channel's, that holds only while *holds* answers
+    True.
 
     A run a Shared Crew teammate's turn started, or one whose turn ran a teammate's
     words (*senders*, ``turn_sender.Senders``): *holds* asks whether each of them is
