@@ -423,9 +423,13 @@ leaves a tab open:
   another come between two listings is not seen: both are in the chat's own context.
 
 The close is one call at the gate, made for the chat (`close_departed`): each tab is made
-current, checked to be the chat's, and the current one closed, and the chat whose tab the
-browser goes to then is put back on the one it was on. Only the chat's own tab going between
-the check and the close would make that close take its neighbour. It stops
+current, checked to be the chat's and the browser's last, and closed by its number, and the
+chat whose tab the browser goes to then is put back on the one it was on. The tabs tool takes
+only a number, and when a page closes itself each later one moves down, so a number read a
+moment ago can name another chat's tab. The last number cannot: once that tab, or one before
+it, is gone, it names none, the browser refuses the close and the tab stays (only a tab that
+also opens in that moment could take the number). A tab with another chat's behind it stays
+too, and is looked at again when the gateway sees a tab of that browser close. It stops
 when the chat is attached again, and with tab tenancy switched off it sends no close. A
 chat with nothing to close is not listed for, since a listing would start the browser. A
 chat that comes back after its tabs were closed is

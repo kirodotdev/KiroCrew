@@ -63,6 +63,12 @@ class _Browser:
         """Tabs nobody here asked for: a person's, or a popup of a page in that context."""
         self.tabs += contexts
 
+    def goes(self, gone: int) -> None:
+        """Tab *gone* closes: the one after it takes its place, as the current one too."""
+        del self.tabs[gone]
+        if gone < self.current or self.current == len(self.tabs):
+            self.current = max(self.current - 1, 0)
+
     def _listing(self) -> str:
         return "\n".join(
             f"- {i}: {'(current) ' if i == self.current else ''}[t](http://x)"
@@ -84,9 +90,14 @@ class _Browser:
                 self.current = len(self.tabs) - 1
             elif action == "close":
                 gone = args.get("index", self.current)
-                del self.tabs[gone]
-                if gone < self.current or self.current == len(self.tabs):
-                    self.current = max(self.current - 1, 0)
+                if gone >= len(self.tabs):
+                    said = {"content": [{"type": "text", "text": f"Tab {gone} not found"}]}
+                    said["isError"] = True  # type: ignore[assignment]
+                    await self.backend._route_backend_line(
+                        _line({"id": frame["id"], "result": said})
+                    )
+                    continue
+                self.goes(gone)
             elif action == "select":
                 self.current = args["index"]
             elif action == "list":
@@ -300,15 +311,53 @@ async def test_rf_row_59_a_tab_the_chat_closed_is_not_counted(
 async def test_rf_row_59_another_chats_tab_that_goes_meanwhile_shifts_no_close(
     tmp_path, monkeypatch, leave_at_once
 ):
-    """A's page goes between the listing and the close: B's place is then C's."""
+    """A's page goes between the listing and the check: B's place is then C's."""
     monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
     backend, browser = await _browsing(tmp_path)
     await _calls(backend, browser, "stub-c", "dashboard:chat-c")
     c_tab = tab_tenancy.context_name("dashboard:chat-c")
     assert browser.tabs == ["", B_TAB, c_tab]
-    browser.after["list"] = lambda: browser.tabs.pop(0)
+    browser.after["list"] = lambda: browser.goes(0)
     await _leaves(backend, browser, "stub-b")
     assert browser.tabs == [B_TAB, c_tab]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("behind", [False, True], ids=["last", "before-another-chats"])
+@pytest.mark.parametrize("goes", [[1], [0]], ids=["its-own-page", "an-earlier-page"])
+async def test_rf_row_59_a_page_that_goes_right_before_the_close_costs_no_other_chat_its_tab(
+    tmp_path, monkeypatch, leave_at_once, behind, goes
+):
+    """The page closes itself after the check: its number then names the next chat's tab."""
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
+    backend, browser = await _browsing(tmp_path)
+    if behind:
+        await _calls(backend, browser, "stub-c", "dashboard:chat-c")
+    left = [ctx for i, ctx in enumerate(browser.tabs) if i not in goes]
+    browser.after["select"] = lambda: [browser.goes(i) for i in goes]
+    await _leaves(backend, browser, "stub-b")
+    assert browser.tabs == left
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["leaves", "browser_close", "browser_tabs"])
+async def test_rf_row_59_a_tab_before_another_chats_closes_once_that_one_is_gone(
+    tmp_path, monkeypatch, leave_at_once, how
+):
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
+    backend, browser = await _browsing(tmp_path)
+    c = ("stub-c", "dashboard:chat-c")
+    await _calls(backend, browser, *c)
+    had = list(browser.tabs)
+    await _leaves(backend, browser, "stub-b")
+    assert browser.tabs == had
+    if how == "leaves":
+        await _leaves(backend, browser, "stub-c")
+    else:
+        args = {"action": "close"} if how == "browser_tabs" else {"x": 1}
+        await _calls(backend, browser, *c, how, **args)
+    await browser.until(lambda: B_TAB not in browser.tabs)
+    assert browser.tabs == [""]
 
 
 @pytest.mark.asyncio
@@ -316,18 +365,21 @@ async def test_rf_row_59_another_chats_tab_that_goes_meanwhile_shifts_no_close(
 async def test_rf_row_59_the_close_leaves_every_other_chat_on_its_tab(
     tmp_path, monkeypatch, leave_at_once, last
 ):
-    """The browser goes to the closed tab's neighbour, here C's first tab; C was on its second."""
+    """The browser goes to the closed tab's neighbour, here C's second tab; C was on its first."""
     monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
-    backend, browser = await _browsing(tmp_path)
+    backend, browser = await _started(tmp_path, LAUNCH)
     c = ("stub-c", "dashboard:chat-c")
+    await _calls(backend, browser, "stub-a", A)
     await _calls(backend, browser, *c)
     await _calls(backend, browser, *c, "browser_tabs", action="new")
-    if last == "b":
-        await _calls(backend, browser, "stub-b", B)
+    await _calls(backend, browser, *c, "browser_tabs", action="select", index=0)
+    await _calls(backend, browser, "stub-b", B)
+    if last == "c":
+        await _calls(backend, browser, *c)
     await _leaves(backend, browser, "stub-b")
-    assert len(browser.tabs) == 3
+    assert len(browser.tabs) == 3 and B_TAB not in browser.tabs
     await _calls(backend, browser, *c)
-    assert browser.current == 2
+    assert browser.current == 1
 
 
 @pytest.mark.asyncio
@@ -335,11 +387,12 @@ async def test_rf_row_59_a_crashed_tab_of_another_chat_stops_no_close(
     tmp_path, monkeypatch, leave_at_once
 ):
     monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
-    backend, browser = await _browsing(tmp_path)
+    backend, browser = await _started(tmp_path, LAUNCH)
     c = ("stub-c", "dashboard:chat-c")
+    await _calls(backend, browser, "stub-a", A)
     await _calls(backend, browser, *c)
-    await _calls(backend, browser, "stub-b", B, "browser_tabs", action="new")
     await _calls(backend, browser, *c, "browser_tabs", action="new")
+    await _calls(backend, browser, "stub-b", B)
     caller_scope.state(backend).tab_active[tab_tenancy.context_name(c[1])] = 0
     real, failed = caller_scope._internal_call, []
 
