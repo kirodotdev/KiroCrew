@@ -16,6 +16,7 @@ goes through ``self.db``.
 from __future__ import annotations
 
 import json
+import re
 from typing import TYPE_CHECKING
 
 from kiro_crew import _sqlite_compat
@@ -101,7 +102,9 @@ def _init_schema(self: KnowledgeStore):
             -- description or aliases; '' is Global): knowledge/audience.py
             -- shows that text to a bot or an app only when it may read every
             -- audience listed. A row outlives its document, so the text stays
-            -- hidden from readers that never could read the writer.
+            -- hidden from readers that never could read the writer. The snapshot
+            -- redactor cannot go through a table without row ids, so
+            -- prepare_copy_for_redaction gives this one row ids in the copy.
             CREATE TABLE IF NOT EXISTS entity_text_writers (
                 entity_id TEXT NOT NULL,
                 audience TEXT NOT NULL,
@@ -405,6 +408,16 @@ def _ensure_entity_alias_index(self: KnowledgeStore) -> None:
 #: cached vector matrix valid.
 _VECTOR_ITEM_COLUMNS = "id, embedding, embedding_sig, status, source_id, namespace"
 
+#: The triggers that move ``vector_generation.gen``, by name, with the event of each.
+_VECTOR_GENERATION_TRIGGERS = {
+    "vector_gen_items_ins": "AFTER INSERT ON items",
+    "vector_gen_items_del": "AFTER DELETE ON items",
+    "vector_gen_items_upd": f"AFTER UPDATE OF {_VECTOR_ITEM_COLUMNS} ON items",
+    "vector_gen_locations_ins": "AFTER INSERT ON source_locations",
+    "vector_gen_locations_del": "AFTER DELETE ON source_locations",
+    "vector_gen_locations_upd": "AFTER UPDATE OF item_id, source_id ON source_locations",
+}
+
 
 def _ensure_vector_generation(self: KnowledgeStore) -> None:
     """Keep ``vector_generation.gen`` changing with every vector-relevant write.
@@ -419,14 +432,6 @@ def _ensure_vector_generation(self: KnowledgeStore) -> None:
     """
     db = self.db
     bump = "BEGIN UPDATE vector_generation SET gen = random() WHERE id = 1; END"
-    triggers = (
-        ("vector_gen_items_ins", "AFTER INSERT ON items"),
-        ("vector_gen_items_del", "AFTER DELETE ON items"),
-        ("vector_gen_items_upd", f"AFTER UPDATE OF {self._VECTOR_ITEM_COLUMNS} ON items"),
-        ("vector_gen_locations_ins", "AFTER INSERT ON source_locations"),
-        ("vector_gen_locations_del", "AFTER DELETE ON source_locations"),
-        ("vector_gen_locations_upd", "AFTER UPDATE OF item_id, source_id ON source_locations"),
-    )
     # Every open runs this, and a write here would make each open wait on
     # any writer in another process; once everything exists it only reads.
     present = {
@@ -437,7 +442,7 @@ def _ensure_vector_generation(self: KnowledgeStore) -> None:
         ).fetchall()
     }
     if (
-        len(present) == len(triggers) + 1
+        len(present) == len(_VECTOR_GENERATION_TRIGGERS) + 1
         and db.execute("SELECT 1 FROM vector_generation WHERE id = 1").fetchone()
     ):
         return
@@ -446,8 +451,38 @@ def _ensure_vector_generation(self: KnowledgeStore) -> None:
         "id INTEGER PRIMARY KEY CHECK (id = 1), gen INTEGER NOT NULL)"
     )
     db.execute("INSERT OR IGNORE INTO vector_generation (id, gen) VALUES (1, random())")
-    for name, event in triggers:
+    for name, event in _VECTOR_GENERATION_TRIGGERS.items():
         db.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {event} FOR EACH ROW {bump}")
+
+
+def prepare_copy_for_redaction(db: sqlite3.Connection) -> None:
+    """Make a staged copy of a library one the snapshot redactor can go through.
+
+    The redactor rewrites rows by their row id with UPDATE. It refuses a database with a
+    trigger that then writes another table, and one with a table that has no row id.
+
+    * The vector counter and its triggers go. The number only says that a cache in this
+      process is stale, and the next open of the copy makes it again
+      (:func:`_ensure_vector_generation`).
+    * ``entity_text_writers`` becomes a table with row ids, from its own definition. Its
+      columns, key and rows stay, so an opened copy hides an entity's text from the same
+      readers.
+    """
+    for name in _VECTOR_GENERATION_TRIGGERS:
+        db.execute(f"DROP TRIGGER IF EXISTS {name}")
+    db.execute("DROP TABLE IF EXISTS vector_generation")
+    found = db.execute(
+        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'entity_text_writers'"
+    ).fetchone()
+    with_row_ids = re.sub(r"\s*WITHOUT\s+ROWID\s*$", "", found[0]) if found else ""
+    if not found or with_row_ids == found[0]:
+        return
+    rows = [tuple(row) for row in db.execute("SELECT * FROM entity_text_writers")]
+    db.execute("DROP TABLE entity_text_writers")
+    db.execute(with_row_ids)
+    if rows:
+        marks = ", ".join("?" * len(rows[0]))
+        db.executemany(f"INSERT INTO entity_text_writers VALUES ({marks})", rows)
 
 
 def vector_generation(self: KnowledgeStore) -> int | None:

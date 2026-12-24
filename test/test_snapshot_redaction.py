@@ -187,6 +187,75 @@ class TestRedactionFailureRefusesRatherThanLeaking:
             _prepare(broken, workdir)
 
 
+class TestTheProductsOwnKnowledgeLibraryCanLeave:
+    """The library is made by its own class, so a table or trigger it gains is judged here."""
+
+    LIBRARY = "workspace/knowledge/knowledge.db"
+
+    @staticmethod
+    def _staged(tmp_path: Path, rel: str, *, script: str = "") -> Path:
+        """A library with a token in an item, an entity and its writer, copied as a snapshot does."""
+        from kiro_crew.knowledge.store import KnowledgeStore
+
+        store = KnowledgeStore(str(tmp_path / "live.db"))
+        store.add_item("t", f"key {_TOKEN} here", "note")
+        store.db.execute("UPDATE items SET embedding_sig = ?", (f"sig {_TOKEN}",))
+        store.db.execute(
+            "INSERT INTO entities (id, name, entity_type, description, created_at, updated_at) "
+            "VALUES ('e1', 'n', 'x', ?, 'now', 'now')",
+            (f"about {_TOKEN}",),
+        )
+        store.db.execute("INSERT INTO entity_text_writers VALUES ('e1', 'bot:one')")
+        store.db.executescript(script)
+        staged = tmp_path / "stage" / rel
+        staged.parent.mkdir(parents=True)
+        copy = snap.sqlite3.connect(str(staged))
+        store.db.backup(copy)
+        copy.close()
+        store.close()
+        return staged
+
+    def test_it_is_redacted_and_opens_as_a_whole_library(self, tmp_path):
+        from kiro_crew.knowledge.store import KnowledgeStore
+
+        db = self._staged(tmp_path, self.LIBRARY)
+
+        snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+        assert _TOKEN.encode() not in db.read_bytes()
+        columns = "PRAGMA table_info(entity_text_writers)"
+        store = KnowledgeStore(str(tmp_path / "live.db"))
+        live = [tuple(row) for row in store.db.execute(columns)]
+        store.close()
+        store = KnowledgeStore(str(db))
+        assert live and [tuple(row) for row in store.db.execute(columns)] == live
+        assert store.db.execute("SELECT count(*) FROM items").fetchone()[0] == 1
+        before = store.vector_generation()
+        store.db.execute("UPDATE items SET status = 'archived'")
+        assert before is not None and store.vector_generation() != before
+        writers = "SELECT entity_id, audience FROM entity_text_writers"
+        assert [tuple(row) for row in store.db.execute(writers)] == [("e1", "bot:one")]
+        store.db.execute("INSERT OR IGNORE INTO entity_text_writers VALUES ('e1', 'bot:one')")
+        assert len(store.db.execute(writers).fetchall()) == 1, "the key still holds"
+        store.db.execute("DELETE FROM entities WHERE id = 'e1'")
+        assert store.db.execute(writers).fetchall() == []
+        store.close()
+
+    def test_the_same_library_under_the_operators_own_path_refuses(self, tmp_path):
+        self._staged(tmp_path, "workspace/mine/knowledge.db")
+        with pytest.raises(snapshot_redact.OpaqueFilesPresent):
+            snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+    def test_another_trigger_in_the_library_still_refuses(self, tmp_path):
+        clobber = (
+            "CREATE TABLE mine (id INTEGER PRIMARY KEY, note TEXT);"
+            "CREATE TRIGGER clobber AFTER UPDATE ON items BEGIN UPDATE mine SET note = 'x'; END;"
+        )
+        self._staged(tmp_path, self.LIBRARY, script=clobber)
+        with pytest.raises(snapshot_redact.PayloadDatabaseUnprovable):
+            snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+
 class TestTheOptOut:
     def test_disabling_redaction_prepares_no_copy_so_the_original_is_sent(
         self, bundle, workdir, monkeypatch, capsys
