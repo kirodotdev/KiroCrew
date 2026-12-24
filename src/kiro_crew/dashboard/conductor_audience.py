@@ -18,8 +18,10 @@ from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_k
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     UNATTENDED_SLOT_PREFIXES,
 )
-from kiro_crew.messaging.link import SLACK_NAMESPACE, ChannelLink
-from kiro_crew.owner_dm_mark import verify_owner_dm_mark
+from kiro_crew.dashboard.session_control_parts.target_authorization import (
+    owner_dm_refusal,
+)
+from kiro_crew.messaging.link import ChannelLink
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -145,49 +147,6 @@ def _audit_conductor_link_denial(
     )
 
 
-def _existing_owner_dm_link(state: DashboardState, slot: Any, session_key: str) -> bool:
-    """Whether the slot's CURRENT Slack binding is the gateway's owner-DM anchor.
-
-    A timestamp is not enough: a Conductor linked to a named channel before the
-    owner-DM mark existed, or one carrying an explicit non-Slack mirror beside
-    its Slack row, is still refused by session control. The mark is verified
-    against the configured owner and the row's exact coordinates, and the row
-    must be the only audience, exactly as ``judge_owner_dm`` reads it.
-    """
-    sessions = getattr(state, "sessions", None)
-    if sessions is None:
-        return False
-    try:
-        thread, channel = sessions.get_slack_link(session_key)
-        if not thread or not channel:
-            return False
-        # The owner-DM clause admits only a dashboard-born shape whose session
-        # and transcript keys agree; anything else is another audience.
-        if getattr(slot, "channel_origin", False):
-            return False
-        if session_key != slot_history_key(slot):
-            return False
-        mirror = sessions.get_mirror_link(slot_history_key(slot))
-        if not (
-            isinstance(mirror, ChannelLink)
-            and mirror.channel_type == SLACK_NAMESPACE
-            and str(mirror.thread_id or "") == str(thread)
-            and str(mirror.channel_id or "") == str(channel)
-        ):
-            return False
-        reader = getattr(sessions, "slack_owner_dm_mark", None)
-        if not callable(reader):
-            return False
-        mark = reader(session_key)
-        owner = getattr(state, "owner_id", None)
-        if not isinstance(owner, str) or not owner:
-            return False
-        return verify_owner_dm_mark(session_key, str(channel), str(thread), owner, mark)
-    except Exception:
-        logger.debug("slack link: could not verify the owner-DM binding", exc_info=True)
-        return False
-
-
 def _conductor_link_refusal(state: DashboardState, slot: Any, fresh_owner_dm_anchor: bool) -> str:
     """The refusal code for linking *slot* here, or ``""`` when it is safe.
 
@@ -224,11 +183,7 @@ def _conductor_link_refusal(state: DashboardState, slot: Any, fresh_owner_dm_anc
         logger.debug("slack link: could not read the slot's Slack binding", exc_info=True)
         return "conductor_already_mirrored"
     if existing_ts and existing_chan:
-        return (
-            ""
-            if _existing_owner_dm_link(state, slot, session_key)
-            else "conductor_already_mirrored"
-        )
+        return "" if not owner_dm_refusal(state, slot) else "conductor_already_mirrored"
 
     # F3: a named channel or existing thread is not the only problem. Check
     # the origin and outbound mirror first so the first refusal is the real
