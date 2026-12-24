@@ -192,7 +192,7 @@ def held(monkeypatch):
 @pytest.fixture()
 def audits(monkeypatch):
     """The outcome of each audited approval."""
-    from kiro_crew.apps import manager_activation
+    from kiro_crew.apps import manager as apps_manager
 
     outcomes: list[str] = []
 
@@ -204,7 +204,7 @@ def audits(monkeypatch):
         def __getattr__(self, _name):
             return lambda **_kw: None
 
-    monkeypatch.setattr(manager_activation, "sel", lambda: _Sel())
+    monkeypatch.setattr(apps_manager, "sel", lambda: _Sel())
     return outcomes
 
 
