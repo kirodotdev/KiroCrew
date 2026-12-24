@@ -596,8 +596,10 @@ def _decode_b64_safe(text: str) -> str:
 
 # One line of a wrapped base64 block: a run of the alphabet with its padding, or the
 # padding alone when the wrap cut in front of it. Same alphabet as `_B64_CHUNK_RE`,
-# no length floor: the last line of a block is short.
-_B64_WRAP_LINE_RE = re.compile(r"[A-Za-z0-9+/]+={0,2}|={1,2}")
+# no length floor: the last line of a block is short. The padding is spelled `=?=?`,
+# not `={0,2}`: CodeQL reads a counted repeat after `+` as required and reports the
+# pattern as polynomial. Nothing after the run can fail, so the scan is linear.
+_B64_WRAP_LINE_RE = re.compile(r"[A-Za-z0-9+/]+=?=?|==?")
 
 
 def _wrapped_b64_blocks(text: str) -> Iterator[list[str]]:

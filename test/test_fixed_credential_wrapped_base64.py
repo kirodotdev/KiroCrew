@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import random
+import re
 import textwrap
 from urllib.parse import quote
 
@@ -173,6 +174,11 @@ def test_the_scan_is_linear_in_blocks_that_overlap(monkeypatch: pytest.MonkeyPat
     )
     assert not _contains_fixed_credential(stairs)
     assert len(sizes) > 400 and sum(sizes) <= 8 * len(stairs)
+    # The line pattern selects what its counted spelling selects.
+    counted = re.compile(r"[A-Za-z0-9+/]+={0,2}|={1,2}")
+    for text in (*CORPUS, stairs, "=" * 9, "ab===\n=c=\r\n==d"):
+        spans = [m.span() for m in redaction_entropy._B64_WRAP_LINE_RE.finditer(text)]
+        assert spans == [m.span() for m in counted.finditer(text)], text[:60]
 
 
 @pytest.mark.parametrize(("width", "line_break"), SHAPES, ids=SHAPE_IDS)
