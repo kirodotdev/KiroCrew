@@ -2,16 +2,17 @@
 
 Contract under test:
 - ``user_json.repeated_keys`` names each member a JSON text gives more than
-  once, as a dotted key, at most eleven of them, and names nothing for a text with
-  none, one that does not parse, one nested too deep or one over its size cap;
+  once, as a dotted key, at most eleven of them, nothing for a text with none, and
+  ``None`` for one it does not scan: over its size cap, unparsable or too deep;
 - a load that reads such a file from disk logs one WARNING per file that names the
   file and the dotted key, cut short and as ``repr``, and never a value;
 - the load gives the settings, and writes the ``config.json``, that the same file
   gives with only the last copy of each member, which is what it did before it
   reported anything, and ``config.json.bak`` holds the text it replaced;
-- a scan that raises, a file over the cap, a load served from the cache, a file
-  with no repeat and one that is not one object log no such warning and load as
-  before, and ``config.local.json`` is left as written.
+- a scan that raises and a file over the cap load as before and log at INFO that
+  the file was not checked; a load served from the cache, a file with no repeat
+  and one that is not one object log nothing new; ``config.local.json`` is left
+  as written.
 """
 
 from __future__ import annotations
@@ -43,6 +44,10 @@ def _repeat_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
         logged = record.getMessage() + repr(record.args)
         assert not [value for value in VALUES if value in logged]
     return [record.getMessage() for record in found]
+
+
+def _not_checked(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "not checked" in r.getMessage()]
 
 
 def _object(*members: str) -> str:
@@ -107,12 +112,12 @@ def _settled(*members: str) -> Path:
         ),
         pytest.param('{"a": NaN, "a": 1e999, "a": -0}', ("a",), id="odd-numbers"),
         pytest.param('{"a": 1, "b": {"a": 1}, "c": [{"a": 1}]}', (), id="same-name-other-object"),
-        pytest.param('{"a": 1, "a": 2,}', (), id="does-not-parse"),
-        pytest.param("", (), id="empty"),
-        pytest.param("[" * 200_000, (), id="too-deep-to-parse"),
+        pytest.param('{"a": 1, "a": 2,}', None, id="does-not-parse"),
+        pytest.param("", None, id="empty"),
+        pytest.param("[" * 200_000, None, id="too-deep-to-parse"),
     ],
 )
-def test_repeated_keys_names_each_repeated_member(text: str, named: tuple[str, ...]) -> None:
+def test_repeated_keys_names_each_repeated_member(text: str, named: tuple[str, ...] | None) -> None:
     assert user_json.repeated_keys(text) == named
     assert user_json.repeated_keys(text.encode("utf-8")) == named
 
@@ -179,7 +184,7 @@ def test_a_repeat_loads_and_is_written_as_the_same_file_with_only_the_last_copy(
 
     assert loaded == expected
     (warning,) = _repeat_warnings(caplog)
-    assert f"config.json names these keys more than once: {named}." in warning
+    assert f"config.json names these keys more than once: {named}. Only the last copy" in warning
     backup = Path(str(config_path()) + ".bak")
     assert backup.read_text(encoding="utf-8") == _object(*repeated)
 
@@ -249,10 +254,11 @@ def test_no_repeat_warning_for_a_file_without_one_or_one_the_loader_does_not_tak
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
 
-    with caplog.at_level(logging.WARNING, logger=LOADER_LOG):
+    with caplog.at_level(logging.INFO, logger=LOADER_LOG):
         KiroCrewConfig.load()
 
     assert _repeat_warnings(caplog) == []
+    assert _not_checked(caplog) == []
 
 
 @pytest.mark.parametrize("error", [RuntimeError("scan"), MemoryError(), RecursionError()])
@@ -266,11 +272,12 @@ def test_a_scan_that_raises_reports_nothing_and_the_file_loads_as_before(
         raise error
 
     monkeypatch.setattr(user_json, "repeated_keys", _raise)
-    with caplog.at_level(logging.WARNING, logger=LOADER_LOG):
+    with caplog.at_level(logging.INFO, logger=LOADER_LOG):
         loaded = _load_unmigrated(_object(DENY, CONFIRM))
 
     assert loaded == expected
     assert _repeat_warnings(caplog) == []
+    assert _not_checked(caplog) == ["Config: config.json was not checked for repeated keys."]
 
 
 def test_a_file_over_the_scan_cap_loads_as_before_and_is_not_scanned(
@@ -280,13 +287,14 @@ def test_a_file_over_the_scan_cap_loads_as_before_and_is_not_scanned(
     _load_unmigrated("{}\n")
     expected = _load_unmigrated(_object(CONFIRM, padding))
 
-    with caplog.at_level(logging.WARNING, logger=LOADER_LOG):
+    with caplog.at_level(logging.INFO, logger=LOADER_LOG):
         loaded = _load_unmigrated(_object(DENY, CONFIRM, padding))
 
     assert loaded == expected
     assert loaded[0]["hooks"] == {"confirm_tools": ["x"]}
     assert _repeat_warnings(caplog) == []
-    assert user_json.repeated_keys(_object(DENY, CONFIRM, padding)) == ()
+    assert _not_checked(caplog) == ["Config: config.json was not checked for repeated keys."]
+    assert user_json.repeated_keys(_object(DENY, CONFIRM, padding)) is None
     assert user_json.repeated_keys(_object(DENY, CONFIRM)) == ("hooks",)
 
 
@@ -302,11 +310,11 @@ def test_the_warning_cuts_names_short_and_lists_at_most_ten(
     with caplog.at_level(logging.WARNING, logger="test.repeats"):
         user_json.log_repeated_keys(logging.getLogger("test.repeats"), "config.json", text)
 
-    (record,) = caplog.records
+    (record,) = [r for r in caplog.records if r.name == "test.repeats"]
     message = record.getMessage()
     assert "\n" not in message
     assert "'line\\nbreak'" in message
     assert repr("k" * 80) in message
     assert "k" * 81 not in message
-    assert "'n7' and more. The last copy" in message
+    assert "'n7' and more. Only the last copy" in message
     assert "'n8'" not in message
