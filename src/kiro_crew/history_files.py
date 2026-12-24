@@ -261,18 +261,6 @@ def _resolve_retention_days() -> int:
         return -1
 
 
-def archive_expires() -> bool:
-    """Whether retention removes old segments; also true when the setting cannot be read."""
-    from kiro_crew.config.unparsed import read_as_defaults
-
-    try:
-        cfg = KiroCrewConfig.load()
-        return read_as_defaults(cfg) or int(cfg.session.archive_retention_days) >= 0
-    except Exception:
-        logger.warning("Archive retention setting unreadable", exc_info=True)
-        return True
-
-
 def _cleanup_old_archives(retention_days: int | None = None, base: Path | None = None) -> int:
     """Delete archive files older than retention_days. Rate-limited to once per hour.
 

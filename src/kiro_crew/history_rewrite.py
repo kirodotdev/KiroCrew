@@ -30,7 +30,7 @@ from kiro_crew.atomic_write import (
     publish_replacement,
     stage_replacement,
 )
-from kiro_crew.history_files import _start_cleanup, archive_expires
+from kiro_crew.history_files import _start_cleanup
 from kiro_crew.history_metadata_line import ROWS_BEFORE_WINDOW_KEY
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
 
@@ -735,7 +735,7 @@ class HistoryRewriteCoordinator:
         waited = self._log.rotation_waits.get(stem)
         if waited is None:
             return False
-        if _segment_key(waited[0]) == waited[1] and archive_expires():
+        if _segment_key(waited[0]) == waited[1]:
             _start_cleanup(self._log._dir)
             return True
         del self._log.rotation_waits[stem]
@@ -754,7 +754,7 @@ class HistoryRewriteCoordinator:
         a save cuts is marked ``retain``: archive retention leaves it, as it leaves
         rows in the live file, and only deleting the chat removes it. So are the
         segments that already hold rows it drops, which it does not archive again. It
-        waits while such a segment also holds rows the file does not have, and expires.
+        waits while such a segment also holds rows the file does not have.
 
         Returns how many message rows left the live file (0 when it did not rotate).
         """
@@ -865,12 +865,13 @@ class HistoryRewriteCoordinator:
             # retention, so the segments holding the copies it leaves out are
             # marked to outlive it too. If one cannot be, the save does not
             # rotate: the file stays over budget, and no row is lost or doubled.
-            # A mark keeps the whole segment. Where retention would remove one that
-            # also holds rows this file does not have, the save waits for that: the
-            # rows it left out are then in no segment, and it archives them itself.
+            # A mark keeps the whole segment, for good. So one that also holds rows
+            # this file does not have gets none, with retention off too (it can be
+            # turned on later): the save waits until that segment is removed, and
+            # then archives the rows it left out itself.
             try:
                 other = history_archive_text.segment_with_other_rows(holders, message_lines)
-                if other is not None and archive_expires():
+                if other is not None:
                     self._log.rotation_waits[path.stem] = other
                     _start_cleanup(self._log._dir)
                     return 0

@@ -609,14 +609,20 @@ def test_a_save_keeps_no_other_rows_past_retention(tmp_path, monkeypatch, new_pr
     ]
 
 
-def test_a_save_marks_a_shared_segment_when_nothing_expires(tmp_path, monkeypatch):
+def test_a_mark_set_while_retention_is_off_keeps_no_row_once_it_is_on(tmp_path, monkeypatch):
     import kiro_crew.history_files as history_files
 
     log, path, appended = _partly_archived(tmp_path, monkeypatch, -1)
-    assert log._maybe_rotate(path, "chat", drop_at_most=200) == 200
-    assert history_files._retained(appended)
+    log._maybe_rotate(path, "chat", drop_at_most=200)
+    history_files.KiroCrewConfig.load().session.archive_retention_days = 30
+    os.utime(appended, (1_000_000.0, 1_000_000.0))
+    monkeypatch.setattr(history_files, "_last_cleanup", 0.0)
+    history_files._cleanup_old_archives(base=tmp_path)
+    assert not appended.exists()
+    # The rows the chat held then are all still there.
+    log._maybe_rotate(path, "chat", drop_at_most=200)
     assert [m["content"] for m in log.read_messages_chained_full("chat")] == [
-        f"row {i}" for i in range(700)
+        f"row {i}" for i in range(200, 700)
     ]
 
 
