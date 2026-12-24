@@ -14,6 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from kiro_crew import subagent_backend_guards
+from kiro_crew.config.loader import _invalidate_config_cache, config_local_path, config_path
 from kiro_crew.config.sections_agent_fields import DEFAULT_CWD_ALLOWED_ROOTS
 from kiro_crew.dashboard.session_control_parts.caller_access import HANDOFF_WIDENED_OPERATIONS
 from kiro_crew.mcp_dashboard_session_tools import _session_tools
@@ -59,15 +61,34 @@ def test_an_unreadable_config_names_the_setting_and_no_roots(monkeypatch):
             assert root not in desc, (tool, root, desc)
 
 
-@pytest.mark.parametrize("flag", ["_base_unreadable", "_overlay_unreadable"])
-def test_a_config_that_does_not_parse_reads_as_cwd_disabled(monkeypatch, flag):
-    # Such a load holds the shipped roots as defaults; the gate refuses every cwd then.
-    _config_with_roots(monkeypatch, list(DEFAULT_CWD_ALLOWED_ROOTS))
-    setattr(schemas_mod.KiroCrewConfig.load(), flag, True)
+@pytest.mark.parametrize(
+    "state",
+    ["parses", "_base_unreadable", "_overlay_unreadable", "_config_layer_unread", "no-file"],
+)
+def test_the_cwd_hint_names_exactly_the_roots_the_gate_would_use(monkeypatch, state):
+    """The hint spells the gate's rule (``allowed_cwd_roots``) so a tool server need not
+    load the gate's module; whatever the load, the two answer the same roots."""
+    if state == "no-file":
+        config_path().unlink(missing_ok=True)
+        config_local_path().unlink(missing_ok=True)
+        _invalidate_config_cache()
+    else:
+        # A load that did not read whole holds the shipped roots as its defaults.
+        whole = state == "parses"
+        _config_with_roots(
+            monkeypatch, ["~/projects"] if whole else list(DEFAULT_CWD_ALLOWED_ROOTS)
+        )
+        if not whole:
+            setattr(schemas_mod.KiroCrewConfig.load(), state, True)
+    roots = subagent_backend_guards.allowed_cwd_roots(schemas_mod.KiroCrewConfig.load())
+    assert bool(roots) is not state.startswith("_")
     for tool, desc in _cwd_descriptions().items():
-        assert "Disabled" in desc, (tool, desc)
-        for root in DEFAULT_CWD_ALLOWED_ROOTS:
-            assert root not in desc, (tool, root, desc)
+        if roots:
+            assert f"[{', '.join(roots)}]" in desc, (tool, desc)
+        else:
+            assert "Disabled" in desc, (tool, desc)
+            for root in DEFAULT_CWD_ALLOWED_ROOTS:
+                assert root not in desc, (tool, root, desc)
 
 
 @pytest.mark.parametrize(

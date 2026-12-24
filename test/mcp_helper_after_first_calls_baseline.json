@@ -271,6 +271,7 @@
    "kiro_crew.config.service_sections",
    "kiro_crew.config.session_environments",
    "kiro_crew.config.superseded_defaults",
+   "kiro_crew.config.unparsed",
    "kiro_crew.config.validation",
    "kiro_crew.config.windows_exec_adoption",
    "kiro_crew.config.write_provenance",
