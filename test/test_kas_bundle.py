@@ -417,6 +417,72 @@ class TestInstall:
         assert kas_bundle.installed_bundle(root=root, version="0.66.33") is not None
         assert [p.name for p in root.iterdir() if p.name.startswith(".staging-")] == []
 
+    @pytest.mark.parametrize("won_at", ["the-lookup", "the-manifest-fetch", "the-publish"])
+    def test_a_pinned_install_that_lost_the_race_uses_the_winners_engine(
+        self, source_dir, tmp_path, monkeypatch, won_at
+    ):
+        """The gateway and a CLI chat both install a missing pin on a first run; the one
+        that publishes second runs the winner's engine instead of failing its chat."""
+        root = tmp_path / "root"
+        manifest = _manifest(source_dir)
+        monkeypatch.setattr(kas_bundle, "host_pin_version", lambda: "0.66.33")
+        monkeypatch.setattr(kas_bundle, "KAS_PIN_MANIFESTS", {"0.66.33": "unused"})
+        monkeypatch.setattr(kas_bundle, "_require_loadable_glibc", lambda *_a: None)
+        monkeypatch.setattr(kas_bundle, "host_platform_key", lambda *_a: "linux-x64")
+        monkeypatch.setattr(kas_bundle, "host_node_key", lambda *_a: "linux-x64")
+        raced = False
+
+        def win(moment):
+            nonlocal raced
+            if moment == won_at and not raced:
+                raced = True
+                _install(source_dir, root)
+                (root / "0.66.33" / "winner").write_text("won")
+
+        real_lookup, real_probe = kas_bundle.installed_bundle, kas_bundle._probe_node
+
+        def lookup(**kwargs):
+            found = real_lookup(**kwargs)
+            win("the-lookup")
+            return found
+
+        def fetch(*_args, **_kwargs):
+            win("the-manifest-fetch")
+            return manifest, str(source_dir)
+
+        def probe(node_bin, version):
+            real_probe(node_bin, version)
+            win("the-publish")
+
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lookup)
+        monkeypatch.setattr(kas_bundle, "fetch_manifest", fetch)
+        monkeypatch.setattr(kas_bundle, "_probe_node", probe)
+        refusal = None
+        try:
+            kas_bundle.install_pinned("https://unused.example", root=root)
+        except kas_bundle.KasBundleError as exc:
+            refusal = exc
+        assert raced
+        assert refusal is None
+        installed = kas_bundle.installed_bundle(root=root, version="0.66.33")
+        assert installed is not None
+        assert (installed.root / "winner").read_text() == "won"
+
+    def test_a_pinned_install_replaces_a_damaged_one(self, source_dir, tmp_path, monkeypatch):
+        """A directory at the pin's name that does not resolve is not another's install."""
+        root = tmp_path / "root"
+        (root / "0.66.33").mkdir(parents=True)
+        manifest = _manifest(source_dir)
+        monkeypatch.setattr(kas_bundle, "host_pin_version", lambda: "0.66.33")
+        monkeypatch.setattr(kas_bundle, "KAS_PIN_MANIFESTS", {"0.66.33": "unused"})
+        monkeypatch.setattr(
+            kas_bundle, "fetch_manifest", lambda *_a, **_k: (manifest, str(source_dir))
+        )
+        monkeypatch.setattr(kas_bundle, "_require_loadable_glibc", lambda *_a: None)
+        monkeypatch.setattr(kas_bundle, "host_platform_key", lambda *_a: "linux-x64")
+        monkeypatch.setattr(kas_bundle, "host_node_key", lambda *_a: "linux-x64")
+        assert kas_bundle.install_pinned("https://unused.example", root=root).version == "0.66.33"
+
     def test_a_forced_install_over_an_engine_in_use_is_a_named_refusal(
         self, source_dir, tmp_path, monkeypatch
     ):
