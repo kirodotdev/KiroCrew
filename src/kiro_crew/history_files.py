@@ -19,12 +19,16 @@ import time as _time
 from datetime import datetime
 from pathlib import Path
 
-from kiro_crew.atomic_write import fsync_dir, rename_with_retry, replace_with_retry
+from kiro_crew.atomic_write import fsync_dir, rename_with_retry
 from kiro_crew.config.loader import KiroCrewConfig, config_dir
 from kiro_crew.jsonl_util import RECORD_CAP
 from kiro_crew.messaging.link import canonical_key, is_legacy_slack_key, legacy_key
-from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
-from kiro_crew.platform_compat import remove_with_retry
+from kiro_crew.owner_only_files import (
+    _is_link_unsupported,
+    mkdirs_owner_only,
+    owner_only_opener,
+)
+from kiro_crew.platform_compat import IS_WINDOWS, remove_with_retry
 
 #: Moved code logs under the facade's own logger name.
 logger = logging.getLogger("kiro_crew.history")
@@ -121,6 +125,34 @@ def _next_segment(adir: Path, stem: str, stamp: str) -> tuple[str, int]:
     return (last, n + 1) if last >= stamp else (stamp, 0)
 
 
+def _publish_segment(staged: Path, segment: Path) -> bool:
+    """Give the whole file *staged* the name *segment*; ``False`` when that is taken.
+
+    In one step that never replaces a file, so *segment* is absent or complete at
+    every moment. The caller holds the chat's lock.
+    """
+    try:
+        if IS_WINDOWS:
+            # Refuses an existing name there.
+            rename_with_retry(staged, segment)
+            return True
+        os.link(staged, segment)
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        if not _is_link_unsupported(exc):
+            raise
+        # A volume without hard links. The lock keeps this chat's names as they are.
+        if os.path.lexists(segment):
+            return False
+        rename_with_retry(staged, segment)
+        return True
+    # The second name. The hourly sweep removes one that stays.
+    with contextlib.suppress(OSError):
+        os.unlink(staged)
+    return True
+
+
 def _archive_lines(
     key: str, lines: list[str], reason: str, base: Path | None = None, *, retain: bool = False
 ) -> Path | None:
@@ -138,8 +170,8 @@ def _archive_lines(
     raises, so a lasting fault does not leave a copy behind on every retry.
     A crash leaves no cut segment, which no read of the chat would get past: the
     text is synced under a staged name, which no reader lists and the hourly sweep
-    removes, and then takes the segment's name in one step. That name is claimed
-    first with an empty file, which readers take for no rows.
+    removes, and then takes the segment's name in one step
+    (:func:`_publish_segment`).
     With *retain*, the header carries ``"retain": true`` and the retention sweep
     leaves the file (:func:`_cleanup_old_archives`).
     """
@@ -170,19 +202,14 @@ def _archive_lines(
             f.write(payload)
             f.flush()
             os.fsync(f.fileno())
-        # Atomic exclusive-create to avoid TOCTOU clobber when two archives land in the same second.
         for n in itertools.count(first):
             if n - first > 1000:
                 raise RuntimeError(f"Failed to create archive file after {n - first} attempts")
             suffix = f"-{n}" if n else ""
             candidate = adir / f"{safekey}{ARCHIVE_SEGMENT_DELIMITER}{stamp}{suffix}.jsonl"
-            try:
-                open(candidate, "x", opener=owner_only_opener).close()
-            except FileExistsError:
-                continue
-            break
+            if _publish_segment(staged, candidate):
+                break
         made.append(candidate)
-        replace_with_retry(staged, candidate)
         fsync_dir(adir)
         fsync_dir(adir.parent)
     except BaseException:

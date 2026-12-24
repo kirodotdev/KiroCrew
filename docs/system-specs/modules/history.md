@@ -3216,9 +3216,10 @@ archived instead of being permanently deleted:
   every dropped row is found, no segment is written.
 - **Atomic writes**: the text is written and synced under a staged name
   (`.deleting-*`, which no reader lists and the hourly sweep removes) and then takes
-  the segment's name in one rename, so a crash leaves no cut segment. A save marks no
-  segment with a line that does not read. Exclusive-create (`open mode 'x'`) of the
-  segment's name, empty until the rename, avoids TOCTOU clobber
+  the segment's name in one step that never replaces a file (`_publish_segment`: a
+  hard link, a rename on Windows, and under the chat's lock a check and a rename on a
+  volume without hard links), so a crash leaves no cut or empty segment. A save marks
+  no segment with a line that does not read
 - **Durable before the replace**: `_archive_lines` fsyncs the archive file and
   syncs the archive directory and its parent (`atomic_write.fsync_dir`, a no-op
   on Windows) on every call before it returns, and raises if any sync fails.

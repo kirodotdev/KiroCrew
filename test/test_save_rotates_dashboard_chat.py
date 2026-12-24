@@ -660,7 +660,7 @@ def test_another_writers_rotation_ends_a_saves_wait(tmp_path, monkeypatch):
     assert not history_files._retained(appended)
 
 
-@pytest.mark.parametrize("stops_at", ["fsync", "replace_with_retry"])
+@pytest.mark.parametrize("stops_at", ["fsync", "_publish_segment"])
 def test_a_power_cut_while_a_save_archives_leaves_the_chat_readable(
     tmp_path, monkeypatch, stops_at
 ):
@@ -680,7 +680,8 @@ def test_a_power_cut_while_a_save_archives_leaves_the_chat_readable(
         with pytest.raises(KeyboardInterrupt):
             log._maybe_rotate(path, "chat", drop_at_most=400)
     left = list((tmp_path / "archive").iterdir())
-    assert left
+    # Nothing under a segment's name, so no sweep takes it for lost rows either.
+    assert left and not [file for file in left if file.suffix == ".jsonl"]
     for file in left:
         os.truncate(file, file.stat().st_size * 2 // 3)
     want = [f"row {i}" for i in range(700)]
@@ -688,6 +689,26 @@ def test_a_power_cut_while_a_save_archives_leaves_the_chat_readable(
     assert [m["content"] for m in log.read_messages_chained_full("chat")] == want
     assert log._maybe_rotate(path, "chat", drop_at_most=400) > 0
     assert [m["content"] for m in log.read_messages_chained_full("chat")] == want
+
+
+@pytest.mark.parametrize("links", [True, False])
+def test_a_segment_never_replaces_a_file_of_its_name(tmp_path, monkeypatch, links):
+    """Also on a volume without hard links."""
+    import errno
+
+    import kiro_crew.history_files as history_files
+
+    def no_links(*_args, **_kwargs):
+        raise OSError(errno.ENOTSUP, "no hard links")
+
+    if not links:
+        monkeypatch.setattr(os, "link", no_links)
+    taken, free, staged = tmp_path / "taken", tmp_path / "free", tmp_path / "staged"
+    taken.write_text("old")
+    staged.write_text("new")
+    assert not history_files._publish_segment(staged, taken)
+    assert history_files._publish_segment(staged, free)
+    assert (taken.read_text(), free.read_text(), staged.exists()) == ("old", "new", False)
 
 
 def test_a_save_marks_no_segment_with_a_line_that_does_not_read(tmp_path, monkeypatch):
