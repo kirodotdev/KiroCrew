@@ -20,7 +20,6 @@ from kiro_crew.acp.client import AcpError, _raise_acp_error
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import ACP_BACKEND_KAS
-from kiro_crew.llm_helpers import retry_refused_model
 from kiro_crew.llm_helpers_parts.model_fallback import ActiveModelLine
 from kiro_crew.messaging import turn_ceiling
 from kiro_crew.messaging.empty_turn_copy import EMPTY_TURN_NOTICE_REFUSAL
@@ -83,6 +82,12 @@ class _Model:
             yield event
 
 
+def _retry(*args: Any, **kw: Any) -> Any:
+    from kiro_crew.llm_helpers import retry_refused_model
+
+    return retry_refused_model(*args, **kw)
+
+
 async def _collect(
     model: _Model, notices: list[str], message: str = "hello", **kw: Any
 ) -> list[LLMEvent]:
@@ -90,7 +95,7 @@ async def _collect(
         notices.append(text)
 
     kw.setdefault("notify", _notify)
-    turn = retry_refused_model(model.stream, model, message, session_key="k", **kw)
+    turn = _retry(model.stream, model, message, session_key="k", **kw)
     return [event async for event in turn]
 
 
@@ -125,9 +130,7 @@ async def test_the_notice_goes_out_once_right_before_the_first_answer_text() -> 
     async def _notify(text: str) -> None:
         order.append(text)
 
-    async for event in retry_refused_model(
-        model.stream, model, "hello", session_key="k", notify=_notify
-    ):
+    async for event in _retry(model.stream, model, "hello", session_key="k", notify=_notify):
         order.append(event.text or event.kind)
     assert order == ["hm", "tool_call", "\n", NOTICE, ANSWER, ANSWER, "complete"]
 
@@ -285,7 +288,7 @@ async def test_the_swap_works_through_the_provider_a_channel_holds(
     async def _notify(text: str) -> None:
         served.append(text)
 
-    turn = retry_refused_model(_turn, _Watched(), "hello", session_key="k", notify=_notify)
+    turn = _retry(_turn, _Watched(), "hello", session_key="k", notify=_notify)
     try:
         texts = [e.text async for e in turn if e.kind == "text_chunk"]
     except AcpError:
@@ -318,9 +321,7 @@ async def test_a_steer_is_seen_through_the_provider_a_channel_holds(
         yield
 
     with pytest.raises(AcpError):
-        async for _ in retry_refused_model(
-            _turn, provider, "hello", session_key="k", notify=AsyncMock()
-        ):
+        async for _ in _retry(_turn, provider, "hello", session_key="k", notify=AsyncMock()):
             pass
     assert prompts == ["hello"] and provider.served_model == REFUSED
 
