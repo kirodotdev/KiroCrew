@@ -265,6 +265,96 @@ class TestGatewayOriginInjection:
 
     _SECRET = "test-app-secret-0123456789abcdef"
 
+    @pytest.fixture(autouse=True)
+    def _owner_marker(self, _floor_monkeypatch):
+        """An installed, enabled app holds the owner-enable marker the app token needs."""
+        _floor_monkeypatch.setattr(
+            "kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: True
+        )
+
+    def test_an_app_without_the_owner_marker_gets_the_origin_and_proof_but_no_audit_route(
+        self, tmp_path, app_env, monkeypatch
+    ):
+        """No marker: the origin and proof stay as on main, only the audit route is off.
+
+        An app outside this repository reads the gateway's port from the origin and signs in
+        with the gateway's local secret, which needs no app token. The audit route and the
+        key mask need the app token, so they rest on ``KIROCREW_SEL_ROUTE`` alone.
+        """
+        import hashlib
+        import hmac
+
+        monkeypatch.setattr("kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: False)
+        name = self._install_backend_app(tmp_path)
+        self._write_secret(name)
+        monkeypatch.setenv("KIROCREW_BOUND_PORT", "8123")
+        _result, env = self._capture_child_env(monkeypatch, name)
+        assert env is not None, "the spawn never reached the Popen boundary"
+        assert env["KIROCREW_GATEWAY_ORIGIN"] == "http://127.0.0.1:8123"
+        assert (
+            env["KIROCREW_GATEWAY_ORIGIN_PROOF"]
+            == hmac.new(self._SECRET.encode(), b"http://127.0.0.1:8123", hashlib.sha256).hexdigest()
+        )
+        assert env["KIROCREW_PROXY_SECRET"] == self._SECRET
+        assert "KIROCREW_SEL_ROUTE" not in env
+
+    def test_an_app_with_a_local_owner_subject_name_gets_no_audit_route(
+        self, tmp_path, app_env, monkeypatch
+    ):
+        """The token mint refuses ``local-app`` and ``local-startup``: a route would 403 every row.
+
+        Those names are reserved now, so a test app stands in for one installed before.
+        """
+        monkeypatch.setattr("kiro_crew.shared_crew.owner.LOCAL_BOOTSTRAP_SUBJECTS", ("origin-app",))
+        name = self._install_backend_app(tmp_path)
+        self._write_secret(name)
+        monkeypatch.setenv("KIROCREW_BOUND_PORT", "8123")
+        _result, env = self._capture_child_env(monkeypatch, name)
+        assert env["KIROCREW_GATEWAY_ORIGIN"] == "http://127.0.0.1:8123"
+        assert env["KIROCREW_PROXY_SECRET"] == self._SECRET
+        assert "KIROCREW_SEL_ROUTE" not in env
+
+    def test_an_app_named_like_a_shared_route_gets_no_audit_route(
+        self, tmp_path, app_env, monkeypatch
+    ):
+        """The scope check refuses ``/api/apps/<name>/_sel`` to an app named like a shared route.
+
+        The list is the scope check's own (``RESERVED_APP_PATH_SEGMENTS``), so the test names
+        its app in that list instead of installing one of the reserved names.
+        """
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.token_auth_app_scope.RESERVED_APP_PATH_SEGMENTS",
+            frozenset({"origin-app"}),
+        )
+        name = self._install_backend_app(tmp_path)
+        self._write_secret(name)
+        monkeypatch.setenv("KIROCREW_BOUND_PORT", "8123")
+        _result, env = self._capture_child_env(monkeypatch, name)
+        assert env["KIROCREW_GATEWAY_ORIGIN"] == "http://127.0.0.1:8123"
+        assert "KIROCREW_SEL_ROUTE" not in env
+
+    def test_the_audit_route_signal_needs_the_marker_the_origin_and_the_secret(
+        self, tmp_path, app_env, monkeypatch
+    ):
+        """One signal, set only when all three are there, and never inherited."""
+        monkeypatch.setenv("KIROCREW_SEL_ROUTE", "1")  # a gateway env must not leak into a spawn
+        name = self._install_backend_app(tmp_path)
+        self._write_secret(name)
+        monkeypatch.setenv("KIROCREW_BOUND_PORT", "8123")
+        _result, env = self._capture_child_env(monkeypatch, name)
+        assert env["KIROCREW_SEL_ROUTE"] == "1"  # marker + origin + secret
+        monkeypatch.delenv("KIROCREW_BOUND_PORT")
+        _result, env = self._capture_child_env(monkeypatch, name)
+        assert "KIROCREW_GATEWAY_ORIGIN" not in env
+        assert "KIROCREW_SEL_ROUTE" not in env  # no origin
+        monkeypatch.setenv("KIROCREW_BOUND_PORT", "8123")
+        from kiro_crew.apps import protected_app_state
+
+        protected_app_state.secret_path(name).unlink()
+        _result, env = self._capture_child_env(monkeypatch, name)
+        assert env["KIROCREW_GATEWAY_ORIGIN"] == "http://127.0.0.1:8123"
+        assert "KIROCREW_SEL_ROUTE" not in env  # no secret
+
     def _install_backend_app(self, tmp_path, name="origin-app"):
         src = _make_app_with_backend(tmp_path, name=name)
         install_app(src)

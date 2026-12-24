@@ -26,3 +26,24 @@ def is_single_path_component(value: object) -> bool:
         and not any(c in value for c in "/\\\x00\n\r")
         and not PureWindowsPath(value).drive
     )
+
+
+def agent_row_has_safe_names(name: object, row: object) -> bool:
+    """Whether the ``agents`` key *name*, and the row's ``member_id`` if set, are safe in a path."""
+    member_id = row.get("member_id") if isinstance(row, dict) else None
+    return is_single_path_component(name) and not (
+        isinstance(member_id, str) and member_id and not is_single_path_component(member_id)
+    )
+
+
+def agent_row_loads(name: object, row: object) -> bool:
+    """Whether the config load keeps this ``agents`` row.
+
+    The one rule for the load and for ``config.bot_loss``, which must count the same Bots.
+    """
+    return isinstance(row, dict) and agent_row_has_safe_names(name, row)
+
+
+def store_row_loads(row: object) -> bool:
+    """Whether the config load keeps this ``memory_stores`` row, as :func:`agent_row_loads`."""
+    return isinstance(row, dict)

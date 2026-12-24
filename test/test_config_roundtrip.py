@@ -44,7 +44,7 @@ def test_to_dict_includes_all_dataclass_fields():
 
 def test_save_load_roundtrip_taskrunner(cfg_file):
     """TaskRunner config must survive a save/load cycle."""
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     cfg.taskrunner.max_parallel_steps = 5
     cfg.save()
 
@@ -66,7 +66,7 @@ def test_retired_orchestrator_section_is_dropped_on_save(cfg_file):
 
 def test_save_load_roundtrip_skills(cfg_file):
     """Skills config must survive a save/load cycle."""
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     cfg.skills.max_triggered = 5
     cfg.save()
 
@@ -76,7 +76,7 @@ def test_save_load_roundtrip_skills(cfg_file):
 
 def test_save_load_roundtrip_tunnel(cfg_file):
     """Tunnel config must survive a save/load cycle."""
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     cfg.tunnel.enabled = True
     cfg.save()
 

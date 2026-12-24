@@ -404,7 +404,7 @@ def test_the_unreadable_copy_refuses_a_fifo_instead_of_waiting_on_it(cfg_file: P
     os.mkfifo(cfg_file)
     refusal = ConfigReadError("not a regular file")
     with pytest.raises(ConfigReadError) as raised:
-        loader._replace_keeping_unreadable(cfg_file, {}, refusal, False, False)
+        loader._replace_keeping_unreadable(cfg_file, refusal, pytest.fail)
     assert raised.value is refusal
     assert not list(cfg_file.parent.glob("config.json.unreadable*"))
 

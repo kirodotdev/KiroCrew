@@ -1056,6 +1056,23 @@ class TestGateway:
         assert cfg_cls.saved == 1
         assert "Created default config" in capsys.readouterr().out
 
+    def test_a_config_that_appears_during_the_start_is_kept(
+        self, gw, monkeypatch, tmp_path, capsys
+    ) -> None:
+        """The refused default save does not stop the start: it goes on with that file."""
+        from kiro_crew.config.loader import ConfigWriteRefused
+
+        captured, cfg_cls = gw
+
+        def refuse(self) -> None:
+            raise ConfigWriteRefused("not loaded from that file")
+
+        monkeypatch.setattr(cfg_cls, "save", refuse)
+        monkeypatch.setattr(cli_server, "config_path", lambda: tmp_path / "absent.json")
+        asyncio.run(cli_server._gateway())
+        assert "cfg" in captured
+        assert "Created default config" not in capsys.readouterr().out
+
     def test_a_config_link_whose_target_is_gone_gets_no_default(
         self, gw, monkeypatch, tmp_path, capsys
     ) -> None:

@@ -517,7 +517,7 @@ def test_cli_and_slim_start_run_the_same_steps_for_an_mcp_server(
                 m.delenv(var, raising=False)
             m.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
             m.setenv("KIROCREW_SANDBOX_LEVEL", "strict")
-            for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+            for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "KIROCREW_SEL_CLIENT_PID"):
                 m.delenv(var, raising=False)
             steps = _spy_steps(m, tmp_path)
             before = dict(os.environ)

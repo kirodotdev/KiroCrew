@@ -325,6 +325,10 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
             raise OSError(f"could not revoke the host-exec grant for {name!r}")
         # And its worker auto-approve grants, so none outlives the app.
         revoke_worker_auto_approve(name)
+        # And what the gateway's audit route kept for it (limiter, retry ids).
+        from kiro_crew.apps.sel_routes import forget_app  # noqa: PLC0415
+
+        forget_app(name)
     except Exception as exc:  # noqa: BLE001 - refuse rather than half-uninstall
         logger.warning("trust-grant cleanup on uninstall of %r failed", name, exc_info=True)
         # The app stays installed: put back the approvals a removal took.
