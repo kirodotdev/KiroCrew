@@ -21,9 +21,9 @@ NOT_STRINGS = [1700000000, None, [1], {"a": 1}]
 
 
 @pytest.fixture(autouse=True)
-def _no_official_packs(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_official_packs(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """These tests list the person's own themes; ``test_official_themes.py`` lists ours."""
-    monkeypatch.setattr(th, "_OFFICIAL_THEME_SLUGS", ())
+    _floor_monkeypatch.setattr(th, "_OFFICIAL_THEME_SLUGS", ())
 
 
 @pytest.fixture

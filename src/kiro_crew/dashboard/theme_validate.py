@@ -522,11 +522,12 @@ def _theme_pack_dir(slug: str) -> Path:
     """Directory to READ a pack from: the person's own copy, else the official one.
 
     A pack installed under an official slug wins, so installing one keeps working
-    and deleting it brings the official pack back. Writes use
+    and deleting it brings the official pack back. Their copy counts when it has a
+    manifest, as in the theme list, so a half-deleted one does not. Writes use
     :func:`_installed_theme_dir`, never this.
     """
     own = _installed_theme_dir(slug)
-    if slug in _OFFICIAL_THEME_SLUGS and not own.is_dir():
+    if slug in _OFFICIAL_THEME_SLUGS and not (own / _THEME_MANIFEST_NAME).is_file():
         return _OFFICIAL_THEMES_DIR / slug
     return own
 

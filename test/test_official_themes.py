@@ -138,3 +138,16 @@ async def test_the_persons_own_pack_wins_until_they_delete_it(own_themes: Path):
         assert await (await client.get(url)).read() == b"mine"
         assert (await client.delete(f"/api/themes/{slug}")).status == 200
         assert (await (await client.get(url)).read()).startswith(b"\x89PNG")
+
+
+@pytest.mark.asyncio
+async def test_a_half_deleted_pack_leaves_the_official_one_working(own_themes: Path):
+    slug = SLUGS[0]
+    (own_themes / slug / "branding").mkdir(parents=True)
+    (own_themes / slug / "branding" / "logo.png").write_bytes(b"left over")
+    async with _client() as client:
+        assert (await client.get(f"/api/themes/{slug}")).status == 200
+        logo = await client.get(f"/api/theme/{slug}/assets/branding/logo.png")
+        assert (await logo.read()).startswith(b"\x89PNG")
+        assert (await client.delete(f"/api/themes/{slug}")).status == 200
+        assert not (own_themes / slug).exists()

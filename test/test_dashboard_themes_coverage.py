@@ -96,9 +96,9 @@ def _make_pack(root: Path, *, slug: str = "lcars", level: int = 0) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def _no_official_packs(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_official_packs(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """These tests list the person's own themes; ``test_official_themes.py`` lists ours."""
-    monkeypatch.setattr(th, "_OFFICIAL_THEME_SLUGS", ())
+    _floor_monkeypatch.setattr(th, "_OFFICIAL_THEME_SLUGS", ())
 
 
 @pytest.fixture
