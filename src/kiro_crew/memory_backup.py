@@ -535,12 +535,13 @@ def _stores_to_back_up() -> list[Path]:
 def configured_keep(cfg: object | None = None) -> int | None:
     """``memory.backup_keep`` from *cfg* (loaded here when None), or None when unknown.
 
-    None when ``config.json`` or ``config.local.json`` did not parse and *cfg* holds
+    None when ``config.json`` or ``config.local.json`` did not read or parse and *cfg* holds
     the defaults (:func:`kiro_crew.config.unparsed.read_as_defaults`), or when the load
     here raises: the owner may keep more than the default, so
     :func:`back_up_all_stores` takes its copies and prunes nothing until the file is
     fixed.
     """
+    # Deferred, as this module's other config.loader import is: config loads when a pass runs.
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.config.unparsed import read_as_defaults
 
@@ -551,7 +552,7 @@ def configured_keep(cfg: object | None = None) -> int | None:
             logger.warning("memory backup: config unreadable, pruning nothing", exc_info=True)
             return None
     if read_as_defaults(cfg):
-        logger.info("memory backup: a config file does not parse, pruning nothing")
+        logger.info("memory backup: a config file does not read or parse, pruning nothing")
         return None
     return int(cfg.memory.backup_keep)  # type: ignore[attr-defined]
 

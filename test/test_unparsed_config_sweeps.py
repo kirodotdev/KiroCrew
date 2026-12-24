@@ -300,3 +300,91 @@ def test_an_unknown_keep_still_reclaims_a_stale_stage(
 
     assert not stage.exists()
     assert _backups(db) == _OLD + 1
+
+
+# --- a config.local.json that is there but does not read ---------------------------
+
+
+#: Overlay shapes that do not read, and the one (a missing overlay) that is just absent.
+_UNREAD_OVERLAYS = ["dangling-link", "unreadable", "directory", "empty"]
+
+
+def _shape_overlay(monkeypatch: pytest.MonkeyPatch, home: Path, shape: str) -> None:
+    """Put *shape* where ``config.local.json`` goes, over a base of ``{}``.
+
+    The owner's setting lived only in the overlay, so every shape here leaves the
+    load with the defaults for it. Each shape is made the same way on every host: the
+    link is a symlink, or a junction on Windows, whose target is then removed; the
+    unreadable file is refused at the loader's read, as a file the process may not open
+    is, whatever the host's permission bits allow."""
+    from kiro_crew.config import loader, loader_locations
+    from kiro_crew.config.loader import _invalidate_config_cache
+    from kiro_crew.testing.links import make_dir_link
+
+    _point_home_at(monkeypatch, home, "{}", None)
+    local = home.resolve() / "config.local.json"
+    if shape == "dangling-link":
+        target = home.resolve() / "moved-away"
+        target.mkdir()
+        make_dir_link(local, target)
+        target.rmdir()
+        assert os.path.lexists(local) and not local.exists()
+    elif shape == "unreadable":
+        local.write_text('{"memory": {"backup_keep": 30}}', encoding="utf-8")
+        real_read = loader_locations.read_config_text
+
+        def refuse_overlay(path: Path) -> str:
+            if Path(path).name == "config.local.json":
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_read(path)
+
+        monkeypatch.setattr(loader, "read_config_text", refuse_overlay)
+        _invalidate_config_cache()
+        assert loader.KiroCrewConfig.load()._overlay_unreadable is True
+    elif shape == "directory":
+        local.mkdir()
+    elif shape == "empty":
+        local.write_text("", encoding="utf-8")
+    _invalidate_config_cache()
+
+
+@pytest.mark.parametrize("shape", _UNREAD_OVERLAYS)
+def test_the_archive_sweep_deletes_nothing_while_the_overlay_does_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sweep_recorder: list[int], shape: str
+) -> None:
+    _shape_overlay(monkeypatch, tmp_path, shape)
+    sessions = tmp_path / "sessions"
+    segments = _old_segments(sessions)
+
+    assert history_files._cleanup_old_archives(base=sessions) == 0
+
+    assert all(seg.exists() for seg in segments)
+    assert sweep_recorder == []
+
+
+@pytest.mark.parametrize("shape", _UNREAD_OVERLAYS)
+def test_the_cli_without_keep_prunes_nothing_while_the_overlay_does_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    _shape_overlay(monkeypatch, tmp_path, shape)
+    db = _store_with_old_backups()
+
+    _cli_backup(None)
+
+    assert _backups(db) == _OLD + 1
+
+
+def test_a_missing_overlay_still_prunes_by_the_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sweep_recorder: list[int]
+) -> None:
+    _shape_overlay(monkeypatch, tmp_path, "missing")
+    sessions = tmp_path / "sessions"
+    segments = _old_segments(sessions)
+    db = _store_with_old_backups()
+
+    history_files._cleanup_old_archives(base=sessions)
+    _cli_backup(None)
+
+    assert not any(seg.exists() for seg in segments)
+    assert sweep_recorder == [30]
+    assert _backups(db) == 7

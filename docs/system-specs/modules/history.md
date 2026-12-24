@@ -3237,7 +3237,8 @@ archived instead of being permanently deleted:
   days; `-1` or `null` disables cleanup so the user manages deletion manually).
   `_cleanup_old_archives()` reads the value from config when called with no
   explicit `retention_days`, and is rate-limited to once per hour. While
-  `config.json` or `config.local.json` does not parse, or the load raises, the
+  `config.json` or `config.local.json` does not read or parse (a link whose target
+  is gone included), or the load raises, the
   value reads as `-1` (`config.unparsed.read_as_defaults`): the defaults' 30
   may stand in for an owner's `-1`, so no expired segment and no crew log is
   deleted (a deleted chat's staged segments still go), and the first sweep after
