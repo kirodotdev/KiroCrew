@@ -692,9 +692,7 @@ class SessionCleanup:
             victims = idle_first(self, victims)
         recycled_pids: set[int] = set()
         for key, pid, rss, limit, session, rebounds in victims:
-            if pid in recycled_pids and not (
-                runtime_fabric_on() and moves_on(self, key, pid, now)
-            ):
+            if pid in recycled_pids and not (runtime_fabric_on() and moves_on(self, key, pid, now)):
                 self._deps.logger.debug(
                     "RSS recycle: runtime %d already recycled a session this tick; "
                     "leaving co-tenant %s alone",
