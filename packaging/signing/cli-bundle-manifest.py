@@ -184,6 +184,9 @@ def _payload_command(args: argparse.Namespace) -> None:
 
 def _kms_sign_command(args: argparse.Namespace) -> None:
     payload = args.payload.read_bytes()
+    manifest = _signer._load_json(args.payload)
+    if manifest.get("schema") != SCHEMA or _signer.canonical_json(manifest) != payload:
+        raise ManifestError("the payload to sign is not a canonical CLI bundle manifest")
     signature = _signer.kms_sign_digest(
         args.key_arn, _signer.public_key_der(args.public_key), hashlib.sha256(payload).digest()
     )
