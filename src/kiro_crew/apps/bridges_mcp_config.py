@@ -152,9 +152,27 @@ def _read_mcp_json_unlocked(*, strict: bool = False) -> dict[str, Any]:
 
 
 def _write_mcp_json_unlocked(data: dict[str, Any]) -> None:
-    """Write mcp.json without acquiring a lock (caller must hold lock)."""
-    _mcp_json_path().parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(_mcp_json_path(), json.dumps(data, indent=2) + "\n")
+    """Write mcp.json without acquiring a lock (caller must hold lock).
+
+    Owner-only, with the mode rule of the spec rebuild's ``_atomic_json_write``
+    (``agent_parts/spec_files``): the file carries MCP credentials, and outside the
+    data home ``atomic_write``'s default is the umask mode (0644). On POSIX an
+    existing file keeps its owner bits and loses every group/other bit, a new one
+    is 0600; on Windows the temp file gets an owner-only DACL before any content is
+    written. Not that writer itself: it also refuses an agents directory another
+    data home owns, and app registration has never taken that refusal.
+    """
+    path = _mcp_json_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = json.dumps(data, indent=2) + "\n"
+    if not platform_compat.IS_POSIX:
+        atomic_write(path, content, restrict_to_owner=True)
+        return
+    try:
+        mode = path.stat().st_mode & 0o700
+    except FileNotFoundError:
+        mode = 0o600
+    atomic_write(path, content, mode=mode)
 
 
 def _sync_app_tool_refs(data: dict[str, Any], app_name: str) -> None:

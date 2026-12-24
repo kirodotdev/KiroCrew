@@ -43,7 +43,6 @@ from kiro_crew.apps.interpreter import (
 )
 from kiro_crew.apps.manager import app_data_dir, app_dir
 from kiro_crew.apps.manifest import AppManifest, has_stdio_mcp_server, is_module_style_entry_point
-from kiro_crew.atomic_write import atomic_write
 from kiro_crew.dashboard.urls import is_loopback
 from kiro_crew.env import emit_env
 from kiro_crew.executors import maintenance_executor
@@ -1341,7 +1340,12 @@ def _scrub_legacy_shared_mcp(app_name: str) -> int:
                 return 0
             for k in stale:
                 del servers[k]
-            atomic_write(_LEGACY_SHARED_MCP_PATH, json.dumps(data, indent=2) + "\n")
+            # Through mcp_cleanup's writer of the same file: it keeps the file's mode
+            # and POSIX ACL, replaces a symlink's target and refuses a file another
+            # user owns. Imported here so the facade serves no extra module names.
+            from kiro_crew.mcp_cleanup import _replace_mcp_json
+
+            _replace_mcp_json(json.dumps(data, indent=2) + "\n", _LEGACY_SHARED_MCP_PATH)
         logger.info("Scrubbed %d legacy shared MCP entry(ies) for app %s", len(stale), app_name)
         return len(stale)
     except Exception as exc:  # noqa: BLE001 — cleanup must never block deregistration
