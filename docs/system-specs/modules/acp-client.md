@@ -132,7 +132,6 @@ permission deferral).
 | `acp/client_turn_control.py` | a turn controlled from outside it: kiro, claude, goose and opencode steers, cancel, slash commands and the turn-state queries callers poll |
 | `acp/client_start.py` | the session start: the spawn (kiro-cli's own arm, and every other host's plan through the launch tail both drivers share) and the name of its systemd scope, the scope admission wait before `initialize` (`_admit_scope`, with its helpers in `acp/scope_admission.py`), the `initialize` handshake and its params, new, loaded, forked and substituted sessions, and `ensure_ready` |
 | `acp/client_turn.py` | the turn loop: sending the prompt, `_prompt_loop`, reading the prompt response, dispatching and processing frames, `send_message`, `send_message_stream`, `stream_events` and `stream_unsolicited`, the tool-interrupted marker, OpenCode's deferred shell permission and the liveness consult |
-| `acp/client_turn_gate.py` | the decorators `send_message` and `stream_events` take to hold each prompt at the Kiro request limit gate (`gated_send`, `gated_stream`); an aborted wait sends nothing; see "Kiro request limit gate" |
 | `acp/client_new_conversation_base.py` | a fresh conversation on the live process for the base client: `new_conversation` for a member of `ACP_BACKENDS_CLIENT_NEW_CONVERSATION` on `AcpClient` (kiro) opens a new session through every start step but `initialize`, then ends the old one with the harness's teardown verb (`_kiro.dev/session/terminate`) and deletes that session's kiro-cli transcript; outside the set it raises `NotImplementedError` |
 | `acp/client_new_conversation.py` | a fresh conversation on the live process: `new_conversation` for `ClaudeAcpClient` (claude) closes the old session and sets a new one up as a cold start does (see claude-code-provider, *A fresh conversation on the live adapter*) |
 | `acp/disposed_session.py` | not a member owner: the per-harness texts that mean a session's backend was disposed in a live process, and the two answers `_prompt_loop` takes from it (see *A session the harness disposed*) |
@@ -144,6 +143,7 @@ permission deferral).
 | `acp/harness_notices.py` | not a member owner: on a backend in `ACP_BACKENDS_HARNESS_NOTICES` (claude), a `notice` and a mode-changing `current_mode_update` read as notices (see *Claude's checklist, notices and mode changes*) |
 | `acp/read_path_arg.py` | not a member owner: on a backend in `ACP_BACKENDS_READ_PATH_ARG` (claude, antigravity: its `view_file` is a `read` call with `rawInput.file_path`), the argument a `read` call names its file in (`file_path`, set as `AcpEvent.read_path_arg`), for the row's image thumbnails (see claude-code-provider, *Images Claude reads*) |
 | `acp/relaunch_reload.py` | not a member owner: relaunching a live client's process and loading the same session in it, and the MCP mark a relaunch-reload harness applies at its next turn boundary (see *An MCP change applied by relaunch*) |
+| `acp/request_limit_admission.py` | not a member owner: the decorators `send_message` and `stream_events` take to hold each prompt at the Kiro request limit gate (`gated_send`, `gated_stream`); an aborted wait sends nothing; see "Kiro request limit gate" |
 | `acp/client_class.py` | the class statement: the constructor, the properties, the class defaults, the member table that binds every owner's members, and the members that stay class-resident |
 | `acp/client_lifecycle.py` | the child after it is spawned: the stderr drain, process-tree tracking, kill, failed-start classification, state reset, the workspace and sandbox discards, re-binding a live process, and shutdown |
 
@@ -5842,7 +5842,7 @@ The rules below apply while it is on.
 - **Admission.** `AcpSessionHandle.prompt` and the direct client's `stream_events`
   and `send_message` await `request_limit_gate.admit(owner, backend)` before the
   prompt is built and written, and release the ticket when the prompt ends. The two
-  direct client paths take the decorators in `acp/client_turn_gate.py` (`gated_send`,
+  direct client paths take the decorators in `acp/request_limit_admission.py` (`gated_send`,
   `gated_stream`), which enter `request_limit_gate.admitted(owner, backend)`, an
   `async with` block that awaits `admit` and releases the ticket when the block ends.
   `send_message_stream` has no callers and is not gated. Only the Kiro backends (`kas` and the kiro-cli harness, runtime id `""`)

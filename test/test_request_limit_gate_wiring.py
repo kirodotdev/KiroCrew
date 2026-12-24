@@ -288,7 +288,7 @@ async def test_a_stopped_wait_on_the_direct_client_sends_nothing(gate, monkeypat
 
 @pytest.mark.asyncio
 async def test_a_gated_stream_holds_its_ticket_until_it_closes(gate):
-    from kiro_crew.acp.client_turn_gate import gated_send, gated_stream
+    from kiro_crew.acp.request_limit_admission import gated_send, gated_stream
 
     held: list[int] = []
 

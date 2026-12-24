@@ -71,7 +71,6 @@ from kiro_crew.acp.client_timeouts import (
 )
 from kiro_crew.acp.client_transport import _AGENT_STARTED_REQUEST_ID, _is_safe_oauth_url
 from kiro_crew.acp.client_turn_control import format_command_result, parse_slash_command
-from kiro_crew.acp.client_turn_gate import gated_send, gated_stream
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.end_token import drop_end_token
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback, normalize_kiro_v2
@@ -84,6 +83,7 @@ from kiro_crew.acp.prompt_blocks import (
     build_prompt_blocks,
     command_drops_pictures,
 )
+from kiro_crew.acp.request_limit_admission import gated_send, gated_stream
 from kiro_crew.acp.session_handle_native_children import (
     NATIVE_CHILD_ROSTER_CAP,
     closed_child_sid,
