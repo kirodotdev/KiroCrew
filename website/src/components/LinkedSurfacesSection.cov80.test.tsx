@@ -672,6 +672,14 @@ describe('LinkedSurfacesSection', () => {
           }),
         })}`,
       ]))
+      const rowError = await screen.findByTestId('linked-surfaces-error-discord')
+      expect(rowError).toHaveTextContent(L('connect_failed', {
+        label: 'zzq-slack-dm',
+        reason: L('conductor_origin_no_unlink', {
+          label: 'zzq-origin-dm',
+          target: 'zzq-slack-dm',
+        }),
+      }))
       expect(slotOf(store).slack_linked).toBeUndefined()
     })
 
@@ -733,6 +741,14 @@ describe('LinkedSurfacesSection', () => {
           }),
         })}`,
       ]))
+      const rowError = await screen.findByTestId('linked-surfaces-error-telegram')
+      expect(rowError).toHaveTextContent(L('connect_failed', {
+        label: 'zzq-target-label',
+        reason: L('conductor_origin_no_unlink', {
+          label: 'zzq-origin-tg',
+          target: 'zzq-target-label',
+        }),
+      }))
     })
 
     it('a 409 with a different code stays an ordinary connect failure', async () => {

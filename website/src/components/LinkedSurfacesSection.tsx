@@ -326,7 +326,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
   // would send the user to unlink something that is not connected.
   const conductorElsewhere = async (
     label: string,
-  ): Promise<{ reason: string; slackBound: boolean }> => {
+  ): Promise<{ reason: string; errorKey?: string }> => {
     let freshLinks: SessionLink[] = []
     try {
       const rows = await dispatch(fetchSlots()).unwrap()
@@ -344,7 +344,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
           label: origin.label || channelBrandLabel(origin.channel),
           target: label,
         }),
-        slackBound: false,
+        errorKey: origin.channel,
       }
     }
     const existing = freshLinks.find(link => link.channel === 'slack') ?? freshLinks[0]
@@ -354,12 +354,11 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
           label: existing.label || channelBrandLabel(existing.channel),
           target: label,
         }),
-        slackBound: existing.channel === 'slack',
+        errorKey: existing.channel,
       }
     }
     return {
       reason: i18nT('components.linkedSurfacesSection.conductor_already_mirrored', { label }),
-      slackBound: false,
     }
   }
 
@@ -426,10 +425,9 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       if (code === 'conductor_already_mirrored') {
         const elsewhere = await conductorElsewhere(label)
         reason = elsewhere.reason
-        // The refresh can replace this offer with the bound Slack row. Its
-        // inline error reads only the `slack` key, so keep the refusal visible
-        // there instead of leaving it on the vanished offer.
-        if (elsewhere.slackBound) failureKey = 'slack'
+        // The refreshed row is keyed by channel. Keep the refusal on that row
+        // when the refresh replaces this offer with the bound row.
+        if (elsewhere.errorKey) failureKey = elsewhere.errorKey
       }
       if (conductorUnattended) {
         reason = i18nT('components.linkedSurfacesSection.conductor_unattended', { label })
@@ -462,8 +460,8 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       const conductorMirrored = e instanceof ApiError
         && parseErrorCode(e.body) === 'conductor_already_mirrored'
       if (conductorMirrored) {
-        void conductorElsewhere(target.label).then(({ reason }) => failRow(
-          offerKey(target),
+        void conductorElsewhere(target.label).then(({ reason, errorKey }) => failRow(
+          errorKey ?? offerKey(target),
           i18nT('components.linkedSurfacesSection.connect_failed', { label: target.label, reason }),
         ))
         return
