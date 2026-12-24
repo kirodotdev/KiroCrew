@@ -44,6 +44,27 @@ async def reconcile_http_grants(self: GatewayManager, pong: dict) -> None:
         logger.debug("mcp-gateway: http MCP re-grant failed", exc_info=True)
 
 
+async def wait_between_pings(self: GatewayManager, secs: float) -> str:
+    """Wait *secs*, then ``""``. With the fabric on, watch meanwhile for a stopped daemon,
+    and answer why it is dead (``manager_stopped_fabric``)."""
+    if not runtime_fabric_on():
+        await asyncio.sleep(secs)
+        return ""
+    from kiro_crew.mcp_gateway.manager_stopped_fabric import wait_watching  # noqa: PLC0415
+
+    return await wait_watching(self, secs)
+
+
+def zombie_grace_secs(pid: int, secs: float) -> float:
+    """How long a dead daemon gets between SIGTERM and SIGKILL: *secs*, or with the fabric
+    on none for a stopped one, which cannot act on the SIGTERM."""
+    if not runtime_fabric_on():
+        return secs
+    from kiro_crew.platform_compat_stopped import process_is_stopped  # noqa: PLC0415
+
+    return 0.0 if process_is_stopped(pid) else secs
+
+
 async def replay_bindings_when_ready(self: GatewayManager) -> None:
     """Replay a spawned daemon's session claims, agent bindings and HTTP re-grants, once it serves.
 
