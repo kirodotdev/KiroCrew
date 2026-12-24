@@ -38,12 +38,12 @@ ARMS = {
 
 
 @pytest.fixture(autouse=True)
-def audits(monkeypatch):
+def audits(_floor_monkeypatch):
     """Empty privacy trackers, and the SEL events of the authorizers and the wake captured."""
     events: list[dict] = []
     log = SimpleNamespace(log_tool_invocation=lambda **kw: events.append(kw))
-    monkeypatch.setattr(autonudge_authz, "sel", lambda: log)
-    monkeypatch.setattr(gw, "sel", lambda: log)
+    _floor_monkeypatch.setattr(autonudge_authz, "sel", lambda: log)
+    _floor_monkeypatch.setattr(gw, "sel", lambda: log)
     privacy_mode.reset()
     yield events
     privacy_mode.reset()
