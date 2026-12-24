@@ -833,8 +833,9 @@ class LLMProvider(ABC):
         """Remove the last prompt, which got no answer, from the backend's history.
 
         For a caller about to re-send it, so the model does not read the failed
-        copy beside the new one. True only when the backend confirmed it. Default
-        False: the backend keeps the failed copy.
+        copy beside the new one. True only when the backend confirmed it. Raises
+        when the backend recorded the prompt and still holds it. Default False:
+        this provider knows of no recorded copy it could remove.
         """
         return False
 
