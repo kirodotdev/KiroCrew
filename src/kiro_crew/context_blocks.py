@@ -63,6 +63,7 @@ _MARKERS: Final[tuple[tuple[str, str], ...]] = (
     ("working_folder", r"\[PROJECT\]"),
     ("folder_path", r"\[FOLDER\]"),
     ("resource_advisory", r"\[RESOURCES\]"),
+    ("turn_meter", r"\[TURN METER\]"),
     ("mcp_servers", r"\[MCP SERVERS\]"),
     ("aws_access", r"\[AWS ACCESS\]"),
     ("worker_mcp", r"\[WORKER MCP\]"),
@@ -189,6 +190,10 @@ _CLOSERS: Final[dict[str, re.Pattern[str]]] = {
         ("cancelled_turn", r"\[END PREVIOUS TURN\]"),
         ("interrupted_turn", r"\[END INTERRUPTED TURN\]"),
         ("change_card_results", r"\[END CHANGE CARD RESULTS\]"),
+        # A one-line block whose next opener can be far off: unmarked text the
+        # assembly appends after it (an action context, the shared-Crew note) is
+        # not the meter's.
+        ("turn_meter", r"\[TURN METER\][^\n]*\n"),
     )
 }
 

@@ -18,8 +18,11 @@ New per-turn blocks belong here.
 
 from __future__ import annotations
 
+import datetime as _datetime
 import logging
+import time as _time
 from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.context_assembly import agent_spec as _agent_spec
@@ -1106,6 +1109,95 @@ def rail_parts(
         if not request_prefix_context.endswith("\n"):
             parts.append("\n")
     return parts
+
+
+#: The opener of :func:`turn_meter_line`'s line (``context_blocks`` books it as
+#: ``turn_meter``).
+TURN_METER_HEADER = "[TURN METER]"
+
+
+@dataclass(frozen=True)
+class TurnTime:
+    """A bounded turn's limit and the seconds left of it, read on that turn's own loop.
+
+    *read_at* is the ``time.monotonic()`` taken just before *remaining_secs*, so the
+    time the prompt takes to build after the reading counts as used, and a wall-clock
+    step does not.
+    """
+
+    limit_secs: float
+    remaining_secs: float
+    read_at: float
+
+
+def _meter_duration(secs: float, *, exact: bool = False) -> str:
+    """*secs* as ``Nh Mm``, floored to the minute; *exact* keeps a seconds part."""
+    if not exact and secs < 60:
+        return "under 1m"
+    hours, rest = divmod(int(secs), 3600)
+    minutes, seconds = divmod(rest, 60)
+    units = [(hours, "h"), (minutes, "m"), (seconds if exact else 0, "s")]
+    return " ".join(f"{count}{unit}" for count, unit in units if count) or "0m"
+
+
+def turn_meter_line(turn_time: TurnTime | None, *, monotonic_now: float, wall_now: float) -> str:
+    """The ``[TURN METER]`` line for *turn_time*, or ``""`` when it states nothing.
+
+    Pure. States the limit (to the second), the time used by *monotonic_now* (floored
+    to the minute; the time since *read_at* counts) and about when the limit runs out,
+    as a UTC minute from *wall_now*, naming the date when it is not *wall_now*'s: a
+    wall-clock step after the message is built moves that estimate. ``""`` for no
+    reading, a limit that is not positive, and no time left; input it cannot format
+    raises.
+    """
+    if turn_time is None:
+        return ""
+    limit, remaining = turn_time.limit_secs, turn_time.remaining_secs
+    if not (limit > 0 and 0 < remaining < float("inf")):
+        return ""
+    left = min(remaining, limit) - max(monotonic_now - turn_time.read_at, 0.0)
+    if not left > 0:
+        return ""
+    utc = _datetime.timezone.utc
+    end = _datetime.datetime.fromtimestamp(wall_now + left, utc)
+    same_day = end.date() == _datetime.datetime.fromtimestamp(wall_now, utc).date()
+    clock = end.strftime("%H:%M UTC" if same_day else "%Y-%m-%d %H:%M UTC")
+    return (
+        f"{TURN_METER_HEADER} turn time limit {_meter_duration(limit, exact=True)}, "
+        f"{_meter_duration(limit - left)} used as of this message, "
+        f"runs out about {clock}\n\n"
+    )
+
+
+def turn_meter_on() -> bool:
+    """``session.turn_meter``, read at each turn."""
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.config import load_memo
+
+    return bool(
+        load_memo.memoized(
+            "context.turn_meter", ctx.KiroCrewConfig.load, lambda c: c.session.turn_meter
+        )
+    )
+
+
+def turn_meter_part(*, turn_time: TurnTime | None) -> str:
+    """The ``[TURN METER]`` line for this turn (:func:`turn_meter_line`), or ``""``.
+
+    *turn_time* is the bounded chat turn's own clock, which its caller reads on the
+    turn's loop; every other run passes none and gets no line. Built when the turn's
+    message is, so it describes that moment: the harness, not Kiro Crew, hands the
+    model each tool result, so there is no per-tool-round seam. Never raises.
+    """
+    if turn_time is None:
+        return ""
+    try:
+        if not turn_meter_on():
+            return ""
+        return turn_meter_line(turn_time, monotonic_now=_time.monotonic(), wall_now=_time.time())
+    except Exception:  # noqa: BLE001 - the line is never worth a failed turn
+        logger.debug("turn meter unavailable", exc_info=True)
+        return ""
 
 
 def interactive_guidance(

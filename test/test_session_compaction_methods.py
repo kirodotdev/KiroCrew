@@ -305,6 +305,7 @@ _APPEND_CLASSIFICATIONS = {
         ("parts.append", "_aws_block", 1),
         ("parts.append", "_markers._neutralize_context_payload(ch_ctx)", 1),
         ("parts.append", "_mcp_block", 1),
+        ("parts.append", "_meter", 1),
         ("parts.append", "_pinned", 1),
         ("parts.append", "_prefs", 1),
         ("parts.append", "_session_head.agent_prompt_block(block_prompt)", 1),

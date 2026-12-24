@@ -24,9 +24,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+import weakref
 from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from kiro_crew.acp.client import resolve_prompt_timeout
 from kiro_crew.config import load_memo
@@ -39,6 +41,9 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.constants import CHAT_TURN_TIMEOUT, TOOL_APPROVAL_TIMEOUT
 from kiro_crew.turn_limit import TURN_LIMIT_SECS, current_turn_limit_secs
+
+if TYPE_CHECKING:
+    from kiro_crew.context_assembly.turn import TurnTime
 
 # The native-cancellation outcome, kept in lockstep with
 # ``kiro_crew.providers.base.CancelOutcome``. Spelled locally rather than
@@ -58,6 +63,14 @@ logger = logging.getLogger(__name__)
 # call the resolvers directly), in which case callers fall back to the
 # ceiling-relative bound.
 _TURN_DEADLINE: ContextVar[float | None] = ContextVar("kirocrew_turn_deadline", default=None)
+# The task running _bounded_turn: the one spawn_guarded_turn returns, which its callers
+# store as slot.task (the sub-agent synthesis turn stores its launcher instead). Every
+# task created inside the turn inherits the deadline; this lets a reader tell the
+# turn's own work from a bare turn started from inside it. Weak, so a chain of queued
+# turns, each started from its predecessor's context, keeps no finished task alive.
+_TURN_TASK: ContextVar["weakref.ref[asyncio.Task[Any]] | None"] = ContextVar(
+    "kirocrew_turn_task", default=None
+)
 # The running turn's limit hold (see hold_turn_limit), published by _bounded_turn.
 _TURN_LIMIT_HOLD: ContextVar[Callable[[], Callable[[], None]] | None] = ContextVar(
     "kirocrew_turn_limit_hold", default=None
@@ -109,6 +122,31 @@ def _turn_budget_remaining() -> float | None:
         # cannot be compared to anything here.
         return None
     return deadline - loop.time()
+
+
+def bounded_turn_time(slot: Any) -> TurnTime | None:
+    """*slot*'s running bounded turn's limit and what is left of it, for the turn meter.
+
+    ``None`` unless the bounded turn is *slot*'s own: a bare turn started from inside
+    one (an idle slot's ``enqueue_or_run_prompt``) inherits its deadline but is its
+    own ``slot.task``. Read on the turn's loop; never raises.
+    """
+    # Imported here: context assembly is not loaded with the dispatch module.
+    from kiro_crew.context_assembly import turn as turn_meter
+
+    try:
+        read_at = time.monotonic()
+        owner = _TURN_TASK.get()
+        running = owner() if owner is not None else None
+        if running is None or running is not slot.task:
+            return None
+        limit, remaining = current_turn_limit_secs(), _turn_budget_remaining()
+    except Exception:  # noqa: BLE001 - the meter is never worth a failed turn
+        logger.debug("turn time unreadable", exc_info=True)
+        return None
+    if limit is None or remaining is None:
+        return None
+    return turn_meter.TurnTime(limit, remaining, read_at)
 
 
 def hold_turn_limit() -> Callable[[], None]:
@@ -782,9 +820,12 @@ async def _bounded_turn(
     previous_deadline = _TURN_DEADLINE.get()
     previous_limit = TURN_LIMIT_SECS.get()
     previous_hold = _TURN_LIMIT_HOLD.get()
+    previous_turn_task = _TURN_TASK.get()
     _TURN_DEADLINE.set(loop.time() + timeout_secs)
     TURN_LIMIT_SECS.set(float(timeout_secs))
     _TURN_LIMIT_HOLD.set(_hold_limit)
+    running = asyncio.current_task()
+    _TURN_TASK.set(weakref.ref(running) if running is not None else None)
     _generator_exit = False
     try:
         try:
@@ -852,6 +893,7 @@ async def _bounded_turn(
         _TURN_DEADLINE.set(previous_deadline)
         TURN_LIMIT_SECS.set(previous_limit)
         _TURN_LIMIT_HOLD.set(previous_hold)
+        _TURN_TASK.set(previous_turn_task)
         if task is not None and not task.done():
             # The wrapper itself was cancelled, or setup failed after Task
             # creation.  Cancel AND join it: cancellation alone can leave an

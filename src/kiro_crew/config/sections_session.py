@@ -176,6 +176,16 @@ class SessionConfig:
             "a change needs no restart.",
         ),
     )
+    turn_meter: bool = field(
+        default=False,
+        metadata=_meta(
+            "Turn Meter",
+            "Add one line to the message of each dashboard chat turn that runs under the "
+            "chat turn time limit: the limit, how much of it was used when the message was "
+            "built, and about when it runs out, in UTC. Facts only. Off by default. Read at "
+            "each turn, so a change needs no restart.",
+        ),
+    )
     idle_compaction: bool = field(
         default=False,
         metadata=_meta(

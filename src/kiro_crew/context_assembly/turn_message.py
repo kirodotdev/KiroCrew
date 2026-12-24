@@ -130,6 +130,7 @@ def build_message(
     auto_reply_language: str = "",
     slack_sender: str | None = None,
     from_trusted_bot: bool = False,
+    turn_time: _turn.TurnTime | None = None,
 ) -> tuple[str, HookResult]:
     """Build the full message with context and hook processing.
 
@@ -176,6 +177,8 @@ def build_message(
     decides by. A turn a person sent then carries the ``[APPROVAL MODE]`` note
     (``turn.approval_mode_part``), which tells the model not to ask for
     confirmation in prose. It changes nothing the gate decides.
+
+    *turn_time* is the bounded chat turn's own clock, for ``turn.turn_meter_part``.
 
     *auto_reply_language* is the chat's stored reply language while
     ``dashboard.preferred_language`` is Auto (``reply_language.turn_language``):
@@ -1200,6 +1203,8 @@ def build_message(
             request_prefix_context=request_prefix_context,
         )
     )
+    if _meter := _turn.turn_meter_part(turn_time=turn_time):
+        parts.append(_meter)
     # The MCP servers this session cannot use yet, so the model waits for a server
     # that is still starting instead of saying it does not exist.
     if not minimal_context and (
