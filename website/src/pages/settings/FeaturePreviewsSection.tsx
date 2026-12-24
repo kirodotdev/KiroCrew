@@ -14,7 +14,7 @@ import { clearPreviewFlagWriteError, usePreviewFlagWriteError, whenPreviewFlagSa
 import ErrorNotice from '../../components/ErrorNotice'
 import { Badge, Btn } from '../../components/ui'
 import { api } from '../../api/client'
-import { ApiError } from '../../api/apiError'
+import { ApiError, saveFailureText } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
 import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BACKGROUND_COMPACTION, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
@@ -26,6 +26,7 @@ import { ReplyThreadsRow } from './ReplyThreadsRow'
 import { ChatRuntimeSharingHarnessRows } from './ChatRuntimeSharingHarnessRows'
 import { KAS_WORKFLOWS_CONFIG_KEY, useKasWorkflowsSetting } from '../../components/workflows/kas/useKasWorkflows'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { useRestartRefusal } from '../../hooks/useRestartRefusal'
 import { LOCKED_FEATURE_PREVIEWS, useControlLocked } from '../../utils/editionLocks'
@@ -447,6 +448,7 @@ export function FeaturePreviewsSection() {
     setRestartFailed(false)
   }, [sharedCrewNeedsRestart])
   const kasWorkflows = useKasWorkflowsSetting()
+  const kasSaveError = kasWorkflows.save.error
   return (
     // The wrapper exists for the legacy redirect: `?highlight=key:<anchor>`
     // rings whatever element carries that `data-setting-key`, so this rings
@@ -942,8 +944,9 @@ export function FeaturePreviewsSection() {
           {/* One notice for the card: a failed save, else a failed read of the
               switch's state, which then draws Off whatever is saved. */}
           <ErrorNotice
-            title={kasWorkflows.save.isError ? undefined : i18nT('settings.advanced.load_error')}
-            message={kasWorkflows.save.isError ? i18nT('pages.developer.featurePreviewsTab.kas_workflows_failed') : kasWorkflows.readError}
+            title={kasSaveError ? i18nT('pages.developer.featurePreviewsTab.kas_workflows_failed') : i18nT('settings.advanced.load_error')}
+            message={kasSaveError ? saveFailureText(kasSaveError, kasSaveError.message) : kasWorkflows.readError}
+            report={kasSaveError ? reportForError(kasSaveError) : undefined}
             askAgent
           />
         </div>

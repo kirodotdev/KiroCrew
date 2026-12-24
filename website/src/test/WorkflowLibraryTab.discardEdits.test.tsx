@@ -1,9 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
+const phone = vi.hoisted(() => ({ value: false }))
+vi.mock('../hooks/useIsMobile', async (original) => ({
+  ...(await original<typeof import('../hooks/useIsMobile')>()),
+  useIsMobile: () => phone.value,
+}))
 const mockApi = vi.hoisted(() => ({
+  workflowEngine: vi.fn(),
+  kasState: vi.fn(),
   workflowDefinitions: vi.fn(),
   authorWorkflow: vi.fn(),
   saveWorkflowDefinition: vi.fn(),
@@ -67,6 +75,26 @@ function renderTab() {
   )
 }
 
+function renderInRail() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <MemoryRouter initialEntries={['/capabilities?tab=workflows']}>
+      <QueryClientProvider client={client}>
+        <SidePanelLayout
+          title="Customize"
+          tabs={[
+            { key: 'workflows', label: 'Workflows tab', icon: null },
+            { key: 'other', label: 'Other tab', icon: null },
+          ]}
+          rememberKey="lw-w"
+        >
+          {(tab: string) => (tab === 'workflows' ? <WorkflowLibraryTab /> : <div data-testid="other-pane">other</div>)}
+        </SidePanelLayout>
+      </QueryClientProvider>
+    </MemoryRouter>,
+  )
+}
+
 const sourceBox = () => screen.getByLabelText(i18nT('pages.overview.workflowLibrary.source')) as HTMLTextAreaElement
 const row = (name: string) => screen.getByRole('button', { name: new RegExp(`^${name}`) })
 
@@ -80,6 +108,8 @@ async function typeIntoFirst() {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  phone.value = false
+  mockApi.workflowEngine.mockResolvedValue({ engine: 'crew' })
   mockApi.workflowDefinitions.mockResolvedValue({ definitions: [FIRST, SECOND] })
 })
 
@@ -200,25 +230,6 @@ describe('WorkflowLibraryTab keeps an edited workflow until the person agrees to
     noDialog()
   })
 
-  function renderInRail() {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
-      <MemoryRouter initialEntries={['/capabilities?tab=workflows']}>
-        <QueryClientProvider client={client}>
-          <SidePanelLayout
-            title="Customize"
-            tabs={[
-              { key: 'workflows', label: 'Workflows tab', icon: null },
-              { key: 'other', label: 'Other tab', icon: null },
-            ]}
-            rememberKey="lw-w"
-          >
-            {(tab: string) => (tab === 'workflows' ? <WorkflowLibraryTab /> : <div data-testid="other-pane">other</div>)}
-          </SidePanelLayout>
-        </QueryClientProvider>
-      </MemoryRouter>,
-    )
-  }
 
   it('asks before the rail switches to another tab with an unsaved source', async () => {
     renderInRail()
@@ -281,5 +292,150 @@ describe('WorkflowLibraryTab keeps an edited workflow until the person agrees to
     fireEvent.click(screen.getAllByText('Other tab')[0])
     expect(await screen.findByTestId('other-pane')).toBeInTheDocument()
     noDialog()
+  })
+})
+
+describe('WorkflowLibraryTab asks before the engine switch closes an edited Crew script', () => {
+  const engine = (name: 'kiro_agent' | 'crew_scripts') => screen.getByRole('radio', { name: i18nT(`apps.workflows.kas.${name}`) })
+  const kiroAgentSide = () => screen.queryByTestId('kas-workflows-panel')
+
+  /** The Kiro Agent side first, as it opens, then its Crew scripts side with the first script loaded. */
+  async function openCrewScripts(renderIt: () => void = renderTab) {
+    mockApi.workflowEngine.mockResolvedValue({ engine: 'kas' })
+    mockApi.kasState.mockResolvedValue({ runs: [], approvals: [], revision: 0 })
+    renderIt()
+    await screen.findByTestId('kas-workflows-panel')
+    fireEvent.click(engine('crew_scripts'))
+    await screen.findByLabelText(i18nT('pages.overview.workflowLibrary.source'))
+    noDialog()
+  }
+  const type = (value: string) => fireEvent.change(sourceBox(), { target: { value } })
+
+  it('keeps the text, the selected script and the Crew side on Cancel', async () => {
+    await openCrewScripts()
+    fireEvent.click(row('Second'))
+    await waitFor(() => expect(sourceBox().value).toBe(SECOND.source))
+    type(TYPED)
+    fireEvent.click(engine('kiro_agent'))
+    expect(await screen.findByText(DISCARD)).toBeInTheDocument()
+    await answer(CANCEL)
+    expect(kiroAgentSide()).toBeNull()
+    expect(engine('crew_scripts')).toBeChecked()
+    expect(row('Second')).toHaveAttribute('aria-pressed', 'true')
+    expect(sourceBox().value).toBe(TYPED)
+  })
+
+  it('opens the Kiro Agent side on Discard', async () => {
+    await openCrewScripts()
+    type(TYPED)
+    fireEvent.click(engine('kiro_agent'))
+    expect(kiroAgentSide()).toBeNull()
+    await answer(DISCARD_BUTTON)
+    expect(await screen.findByTestId('kas-workflows-panel')).toBeInTheDocument()
+    expect(engine('kiro_agent')).toBeChecked()
+  })
+
+  it('asks about a new script that was never saved', async () => {
+    mockApi.authorWorkflow.mockResolvedValue({ ok: true, meta: { name: 'drafted', description: 'd' }, source: FIRST.source })
+    await openCrewScripts()
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(i18nT('pages.overview.workflowLibrary.new_workflow')) }))
+    fireEvent.change(screen.getByLabelText(i18nT('pages.overview.workflowLibrary.intent')), { target: { value: 'make one' } })
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(i18nT('pages.overview.workflowLibrary.create_draft')) }))
+    await screen.findByLabelText(i18nT('pages.overview.workflowLibrary.source'))
+    type(TYPED)
+    fireEvent.click(engine('kiro_agent'))
+    await answer(CANCEL)
+    expect(sourceBox().value).toBe(TYPED)
+  })
+
+  it.each([
+    ['nothing was changed', []],
+    ['the text is back to its original', [TYPED, FIRST.source]],
+  ])('does not ask when %s', async (_when, edits) => {
+    await openCrewScripts()
+    edits.forEach(type)
+    fireEvent.click(engine('kiro_agent'))
+    expect(await screen.findByTestId('kas-workflows-panel')).toBeInTheDocument()
+    noDialog()
+  })
+
+  it('does not ask when the side already shown is pressed again', async () => {
+    await openCrewScripts()
+    type(TYPED)
+    fireEvent.click(engine('crew_scripts'))
+    noDialog()
+    expect(sourceBox().value).toBe(TYPED)
+  })
+
+  describe('with a save under way', () => {
+    const saved = { ...FIRST, source: TYPED, revision: 3 }
+    async function pressDuringSave() {
+      let finish: (value: { definition: typeof saved }) => void = () => {}
+      mockApi.updateWorkflowDefinition.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+      await openCrewScripts()
+      type(TYPED)
+      fireEvent.click(screen.getByRole('button', { name: i18nT('pages.overview.workflowLibrary.save_revision') }))
+      await waitFor(() => expect(mockApi.updateWorkflowDefinition).toHaveBeenCalledTimes(1))
+      fireEvent.click(engine('kiro_agent'))
+      await askDialog()
+      return () => act(async () => { finish({ definition: saved }) })
+    }
+
+    it('does not ask a second time about the text that save has stored', async () => {
+      const finishSave = await pressDuringSave()
+      await finishSave()
+      await answer(CANCEL)
+      expect(sourceBox().value).toBe(TYPED)
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      fireEvent.click(engine('kiro_agent'))
+      expect(await screen.findByTestId('kas-workflows-panel')).toBeInTheDocument()
+      noDialog()
+    })
+
+    it('stores the text also when the person leaves before the save is done', async () => {
+      const finishSave = await pressDuringSave()
+      await answer(DISCARD_BUTTON)
+      await screen.findByTestId('kas-workflows-panel')
+      mockApi.workflowDefinitions.mockResolvedValue({ definitions: [saved, SECOND] })
+      await finishSave()
+      fireEvent.click(engine('crew_scripts'))
+      await waitFor(() => expect(sourceBox().value).toBe(TYPED))
+    })
+  })
+
+  it('works from the keyboard, and the focus comes back to the switch', async () => {
+    const user = userEvent.setup()
+    await openCrewScripts()
+    type(TYPED)
+    expect(engine('crew_scripts')).toHaveFocus()
+    await user.keyboard('{ArrowLeft}')
+    // The arrow only moves the focus.
+    expect(engine('kiro_agent')).toHaveFocus()
+    noDialog()
+    await user.keyboard('{Enter}')
+    await askDialog()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(engine('kiro_agent')).toHaveFocus()
+    expect(sourceBox().value).toBe(TYPED)
+
+    await user.keyboard(' ')
+    act(() => within(screen.getByRole('dialog')).getByRole('button', { name: DISCARD_BUTTON }).focus())
+    await user.keyboard('{Enter}')
+    await screen.findByTestId('kas-workflows-panel')
+    expect(engine('kiro_agent')).toBeChecked()
+    expect(engine('kiro_agent')).toHaveFocus()
+  })
+
+  it('asks the same way inside Customize on a phone', async () => {
+    phone.value = true
+    await openCrewScripts(renderInRail)
+    type(TYPED)
+    fireEvent.click(engine('kiro_agent'))
+    await answer(CANCEL)
+    expect(sourceBox().value).toBe(TYPED)
+    fireEvent.click(engine('kiro_agent'))
+    await answer(DISCARD_BUTTON)
+    expect(await screen.findByTestId('kas-workflows-panel')).toBeInTheDocument()
   })
 })

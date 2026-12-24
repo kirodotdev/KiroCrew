@@ -8,14 +8,16 @@
  * per-device flag.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor, renderHook } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, renderHook, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import type { ReactNode } from 'react'
 
+import { ApiError } from '../../../api/apiError'
 import { api } from '../../../api/client'
 import { i18nT } from '../../../i18n/t'
 import { FeaturePreviewsSection } from '../../../pages/settings/FeaturePreviewsSection'
+import { attachReport, consumeChatHandoff, recordError } from '../../../utils/errorReport'
 import { useKasWorkflowsEnabled } from './useKasWorkflows'
 
 type Engine = Awaited<ReturnType<typeof api.workflowEngine>>
@@ -72,6 +74,27 @@ describe('Kiro Workflows on Kiro Agent — the single Feature Previews toggle', 
     // Then: under the switch, a notice titled as a settings read failure carries the reason
     const reason = await screen.findByText('engine probe unavailable')
     expect(reason.closest('[role="alert"]')).toHaveTextContent('Could not load the settings.')
+  })
+
+  it('says why a save failed, and hands the agent that failure', async () => {
+    // Given: a gateway that refuses to save the switch
+    const reason = 'This setting is locked by your organization.'
+    const patch = stubCard({ engine: 'crew', backend: 'kas', kas_backend: true, kas_workflows: false })
+    patch.mockRejectedValue(attachReport(
+      new ApiError(403, reason),
+      recordError({ source: 'api', message: reason, status: 403, code: 'policy_locked', endpoint: '/api/config' }),
+    ))
+    renderSection()
+    await waitFor(() => expect(kasSwitch().getAttribute('aria-checked')).toBe('false'))
+    // When: the person turns it on, then asks the agent
+    fireEvent.click(kasSwitch())
+    // Then: the notice names what failed and why, and the agent gets the failed request
+    const notice = (await screen.findByText(reason)).closest<HTMLElement>('[role="alert"]')!
+    expect(notice).toHaveTextContent(i18nT('pages.developer.featurePreviewsTab.kas_workflows_failed'))
+    fireEvent.click(within(notice).getByRole('button', { name: i18nT('components.askAgent.ask_the_agent') }))
+    const prompt = consumeChatHandoff() ?? ''
+    expect(prompt).toContain('HTTP 403')
+    expect(prompt).toContain('policy_locked')
   })
 
   it('says it has no effect until the backend is Kiro Agent', async () => {

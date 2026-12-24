@@ -1303,7 +1303,9 @@ Each draws nothing, or the surface main draws, unless the engine probe answers
   card holds its steps table (`KasStepsTree.tsx`), its step approvals and the
   run and step controls, drawn only from the row's `actions`
   (`KasRunControls.tsx`, `KasParityControls.tsx`); a click on a step opens the
-  run's chat.
+  run's chat. The switch in Customize > Workflows from Crew scripts to Kiro Agent
+  asks before it closes a script with unsaved text, with the question the page's
+  side menu asks (`WorkflowLibraryTab.tsx`).
 
 A row holds at most two controls, its menu's trigger counted as one (`splitRow`
 in `kasModel.ts`): a run's controls, in the order `runControlIds` gives, or an
@@ -1311,6 +1313,12 @@ approval's answers are all buttons when there are two or fewer; otherwise the
 first of them, for an approval its first allow (`approvalButtonOptions`), is the
 row's one button and the rest sit under its menu. A row with a control of its
 own gives the run's controls fewer places (`buttons` in `KasRunControls.tsx`).
+Each approval of a run has an answer call of its own (`KasRunApproval`), so its
+buttons stay inactive until its own answer is in and its failure shows on it,
+whatever else is answered meanwhile. An answer reads as Kiro Agent named it,
+except one whose `grant.scope` is `session`: it reads "Allow for this session"
+with the limits of `grant.sessionLimits`, the chat card's own words
+(`approvalOptionLabel`), but not in a relayed pane, where a yes covers one call.
 A run card's controls sit at its top right, and its Stop run under its "..."
 menu ("More actions for {{name}}"); no row of the steps tree has a Stop,
 whatever a step's `actions` list. Stop reads "Stop run"
@@ -1326,8 +1334,9 @@ its message: "Workflow request failed" for a refused run, step or loop control,
 New workflow or Delete; "Couldn't start the run" for a launch; "Could not send
 that decision." for an approval answer; "Couldn't load the workflow runs" and
 "Couldn't load saved workflows" for those reads; "Could not load the settings."
-under the Kiro Workflows switch when the engine probe fails, where a failed save
-keeps "Couldn't save this setting.". Kiro Agent's own failures are notices too:
+under the Kiro Workflows switch when the engine probe fails, and "Couldn't save
+this setting." when its save fails, with that failure's report for the hand-off.
+Kiro Agent's own failures are notices too:
 a run paused on a temporary error or on a step out of retries (the pause line is
 the title and Kiro Agent's detail the message), a rejected plan change ("Plan
 update rejected", `partial`: the run goes on with its plan), and a failed step's

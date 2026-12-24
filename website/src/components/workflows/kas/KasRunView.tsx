@@ -16,11 +16,13 @@ import type { KasApproval, KasRunRow } from '../../../api/client'
 import { Badge, Btn } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
+import { COMMAND_WRAP } from '../../../components/chat-input/commandWrap'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab, switchSlot } from '../../../store/chatSlice'
 import { i18nT } from '../../../i18n/t'
 import {
   approvalButtonOptions,
+  approvalOptionLabel,
   approvalsFor,
   isRejectOption,
   orderRuns,
@@ -105,7 +107,6 @@ export function KasRunCard({
    *  button, since the reader is already there and the question is above. */
   inChat?: boolean
 }) {
-  const { answer } = useKasRunActions()
   const dispatch = useAppDispatch()
   const openChat = useOpenChat()
   const { controls, failure: controlFailure } = useKasRunControls(row, {
@@ -157,13 +158,7 @@ export function KasRunCard({
       <KasLoopExhaustedControls row={row} />
 
       {approvals.map(approval => (
-        <KasApprovalCard
-          key={approval.key}
-          approval={approval}
-          pending={answer.isPending && answer.variables?.key === approval.key}
-          error={approvalAnswerFailure(answer, approval.key)}
-          onAnswer={optionId => answer.mutate({ key: approval.key, optionId })}
-        />
+        <KasRunApproval key={approval.key} approval={approval} />
       ))}
 
       {row.nodes.length > 0 ? (
@@ -207,12 +202,22 @@ function StateIcon({ display }: { display: string }) {
 /** A plan preview has no step chats to open. */
 const noSelect = () => {}
 
-/** One step permission request: what is asked, then one button per offered option. */
-/** The error of `answer`'s last call when that call answered the approval `key`, else null. */
-export function approvalAnswerFailure(answer: { error: unknown; variables?: { key: string } }, key: string): unknown {
-  return answer.error && answer.variables?.key === key ? answer.error : null
+/** One of a run's permission requests with an answer call of its own: a run can
+ *  hold several, and one call shared by all keeps only the latest answer's
+ *  progress and failure. */
+function KasRunApproval({ approval }: { approval: KasApproval }) {
+  const { answer } = useKasRunActions()
+  return (
+    <KasApprovalCard
+      approval={approval}
+      pending={answer.isPending}
+      error={answer.error}
+      onAnswer={optionId => answer.mutate({ key: approval.key, optionId })}
+    />
+  )
 }
 
+/** One step permission request: what is asked, then one button per offered option. */
 export function KasApprovalCard({
   approval,
   pending,
@@ -221,7 +226,7 @@ export function KasApprovalCard({
 }: {
   approval: KasApproval
   pending: boolean
-  /** The last answer to this approval failed (`approvalAnswerFailure`). */
+  /** Why the last answer to this approval failed. */
   error?: unknown
   onAnswer: (optionId: string) => void
 }) {
@@ -288,9 +293,10 @@ export function KasApprovalCard({
             danger={isRejectOption(option)}
             disabled={pending}
             onClick={() => onAnswer(option.optionId)}
+            className={`text-left ${COMMAND_WRAP}`}
             data-option-kind={option.kind}
           >
-            {option.name}
+            {approvalOptionLabel(option)}
           </Btn>
         ))}
         {answers.more.length > 0 ? (
@@ -303,7 +309,7 @@ export function KasApprovalCard({
             <DropdownMenuContent align="start">
               {answers.more.map(option => (
                 <DropdownMenuItem key={option.optionId} onSelect={() => onAnswer(option.optionId)} data-option-kind={option.kind}>
-                  <span className={isRejectOption(option) ? 'text-danger' : undefined}>{option.name}</span>
+                  <span className={isRejectOption(option) ? 'text-danger' : undefined}>{approvalOptionLabel(option)}</span>
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>

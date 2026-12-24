@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Bot,
@@ -154,36 +154,60 @@ export default function WorkflowLibraryTab() {
 
 type WorkflowEngineView = 'kas' | 'crew'
 
-function KasWorkflowLibrary() {
-  const [engineView, setEngineView] = useState<WorkflowEngineView>('kas')
-  const engineSwitch = (
-    <div className="mb-4">
+/** The switch between the two sides. Each side draws its own, so with
+ *  `takeFocus` (the person picked this side) it takes the focus the other
+ *  side's switch had. */
+function EngineSwitch({
+  value,
+  onChange,
+  takeFocus,
+}: {
+  value: WorkflowEngineView
+  onChange: (view: WorkflowEngineView) => void
+  takeFocus: boolean
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (takeFocus) ref.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus({ preventScroll: true })
+  }, [takeFocus])
+  return (
+    <div className="mb-4" ref={ref}>
       <SegmentedControl<WorkflowEngineView>
         segments={[
           { key: 'kas', label: i18nT('apps.workflows.kas.kiro_agent'), icon: <Bot size={14} /> },
           { key: 'crew', label: i18nT('apps.workflows.kas.crew_scripts'), icon: <Library size={14} /> },
         ]}
-        value={engineView}
-        onChange={setEngineView}
+        value={value}
+        onChange={onChange}
         layoutId="workflow-engine-view"
         collapse={false}
       />
     </div>
   )
-  if (engineView === 'crew') return <CrewWorkflowLibrary engineSwitch={engineSwitch} />
+}
+
+function KasWorkflowLibrary() {
+  /** The side the person picked, null until they pick one. */
+  const [picked, setPicked] = useState<WorkflowEngineView | null>(null)
+  if (picked === 'crew') return <CrewWorkflowLibrary onPickEngine={setPicked} />
   return (
     <Card className="min-h-[520px]">
       <CardTitle className="flex-wrap">
         <Workflow className="lucide-inline" />
         {i18nT('apps.workflows.workflowsPage.workflows')}
       </CardTitle>
-      {engineSwitch}
+      <EngineSwitch value="kas" onChange={setPicked} takeFocus={picked !== null} />
       <KasWorkflowsPanel />
     </Card>
   )
 }
 
-function CrewWorkflowLibrary({ engineSwitch }: { engineSwitch?: ReactNode } = {}) {
+function CrewWorkflowLibrary({
+  onPickEngine,
+}: {
+  /** Given on a Kiro Agent backend, where the switch to its side is drawn. */
+  onPickEngine?: (view: WorkflowEngineView) => void
+} = {}) {
   const queryClient = useQueryClient()
   const [view, setView] = useState<WorkflowManagementView>('library')
   const [filter, setFilter] = useState('')
@@ -607,6 +631,12 @@ function CrewWorkflowLibrary({ engineSwitch }: { engineSwitch?: ReactNode } = {}
     if (current) show(current)
   }
 
+  // The other side takes this editor's place.
+  const pickEngine = async (view: WorkflowEngineView) => {
+    if (view !== 'crew' && editorDirty && !(await askDiscardEdits())) return
+    onPickEngine?.(view)
+  }
+
   const beginCreate = async () => {
     if (editorDirty && !(await askDiscardEdits())) return
     resetEditorOutcomes()
@@ -661,7 +691,7 @@ function CrewWorkflowLibrary({ engineSwitch }: { engineSwitch?: ReactNode } = {}
           </span>
         ) : null}
       </CardTitle>
-      {engineSwitch}
+      {onPickEngine ? <EngineSwitch value="crew" onChange={pickEngine} takeFocus /> : null}
       <div className="mb-4">
         <SegmentedControl<WorkflowManagementView>
           segments={[

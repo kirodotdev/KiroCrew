@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
-import { api } from '../../../api/client'
+import { api, type KasOptionGrant } from '../../../api/client'
 import { createTestStore, renderWithProviders } from '../../../test/helpers'
 import { KasRunCard } from './KasRunView'
 import { kasApproval, kasControls, kasFailedRow, kasRow } from '../../../test/kasFixtures'
+
+const pane = vi.hoisted(() => ({ relayed: false }))
+vi.mock('../../../lib/basePath', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../lib/basePath')>()),
+  isRelayedPane: () => pane.relayed,
+}))
 
 const navigate = vi.fn()
 vi.mock('react-router-dom', async importOriginal => ({
@@ -24,6 +30,7 @@ let answer: ReturnType<typeof vi.spyOn>
 let reconnect: ReturnType<typeof vi.spyOn>
 
 beforeEach(() => {
+  pane.relayed = false
   navigate.mockReset()
   control = vi.spyOn(api, 'kasRunControl').mockResolvedValue({ workflowId: 'wf-1', row: null })
   answer = vi.spyOn(api, 'kasAnswerApproval').mockResolvedValue({ answered: true })
@@ -283,5 +290,128 @@ describe('KasRunCard: each failure under the notice, titled', () => {
     // Then: the approval's notice carries the title and the refusal
     expect(await within(approval).findByText('Could not send that decision.')).toBeInTheDocument()
     expect(within(approval).getByText('That approval was already answered.')).toBeInTheDocument()
+  })
+})
+
+describe('KasRunCard: two permission requests of one run, each with its own answer', () => {
+  const A = kasApproval({ key: 'ap-a', title: 'Request A' })
+  const B = kasApproval({ key: 'ap-b', title: 'Request B' })
+  const card = (approvals = [A, B]) => <KasRunCard row={kasRow()} approvals={approvals} />
+  const request = (title: string) => within(screen.getByRole('region', { name: title }))
+  const allow = (title: string) => request(title).getByRole('button', { name: 'Allow once' })
+  const FAILED = 'Could not send that decision.'
+
+  /** Draws both requests, answers A, and returns what settles each answer. */
+  function answerA() {
+    const settle: Record<string, { ok: () => Promise<void>; fail: (why: string) => Promise<void> }> = {}
+    answer.mockImplementation(((key: string) => new Promise((resolve, reject) => {
+      settle[key] = {
+        ok: () => act(async () => { resolve({ answered: true }) }),
+        fail: why => act(async () => { reject(new Error(why)) }),
+      }
+    })) as never)
+    const { rerender } = renderWithProviders(card())
+    fireEvent.click(allow('Request A'))
+    return { settle, rerender }
+  }
+
+  it("keeps A's buttons inactive until A's own answer is in, also while B is answered", async () => {
+    const { settle } = answerA()
+    await waitFor(() => expect(allow('Request A')).toBeDisabled())
+    expect(allow('Request B')).toBeEnabled()
+    fireEvent.click(allow('Request B'))
+    await waitFor(() => expect(allow('Request B')).toBeDisabled())
+    expect(allow('Request A')).toBeDisabled()
+    await settle['ap-b'].ok()
+    await waitFor(() => expect(allow('Request B')).toBeEnabled())
+    expect(allow('Request A')).toBeDisabled()
+    expect(answer.mock.calls).toEqual([['ap-a', 'o-allow'], ['ap-b', 'o-allow']])
+  })
+
+  it('says on A that its answer failed after B was answered', async () => {
+    const { settle } = answerA()
+    await waitFor(() => expect(settle['ap-a']).toBeDefined())
+    fireEvent.click(allow('Request B'))
+    await waitFor(() => expect(settle['ap-b']).toBeDefined())
+    await settle['ap-b'].ok()
+    await settle['ap-a'].fail('The answer could not be logged, so it was not sent.')
+    expect(await request('Request A').findByText('The answer could not be logged, so it was not sent.')).toBeInTheDocument()
+    expect(request('Request A').getByText(FAILED)).toBeInTheDocument()
+    expect(request('Request B').queryByText(FAILED)).toBeNull()
+    expect(allow('Request A')).toBeEnabled()
+  })
+
+  it('says on each request why its own answer failed', async () => {
+    const { settle } = answerA()
+    await waitFor(() => expect(settle['ap-a']).toBeDefined())
+    fireEvent.click(allow('Request B'))
+    await waitFor(() => expect(settle['ap-b']).toBeDefined())
+    await settle['ap-a'].fail('A was refused.')
+    await settle['ap-b'].fail('B was refused.')
+    expect(await request('Request A').findByText('A was refused.')).toBeInTheDocument()
+    expect(await request('Request B').findByText('B was refused.')).toBeInTheDocument()
+  })
+
+  it('leaves B as it was when A goes away while its answer is on its way', async () => {
+    const { settle, rerender } = answerA()
+    await waitFor(() => expect(settle['ap-a']).toBeDefined())
+    rerender(card([B]))
+    await settle['ap-a'].fail('That approval is no longer waiting.')
+    expect(screen.queryByRole('region', { name: 'Request A' })).toBeNull()
+    expect(allow('Request B')).toBeEnabled()
+    expect(screen.queryByText(FAILED)).toBeNull()
+  })
+
+  it('says so on a request another tab answered first, until that request goes away', async () => {
+    const { settle, rerender } = answerA()
+    await waitFor(() => expect(settle['ap-a']).toBeDefined())
+    await settle['ap-a'].fail('That approval is no longer waiting.')
+    expect(await request('Request A').findByText('That approval is no longer waiting.')).toBeInTheDocument()
+    expect(request('Request B').queryByText(FAILED)).toBeNull()
+    rerender(card([B]))
+    expect(screen.queryByText(FAILED)).toBeNull()
+  })
+})
+
+describe('KasRunCard: an allow names what it covers past the call', () => {
+  const allowOnce = (grant?: KasOptionGrant | null) =>
+    kasApproval({
+      options: [
+        { optionId: 'o-allow', kind: 'allow_once', name: 'Allow', grant },
+        { optionId: 'o-reject', kind: 'reject_once', name: 'Deny', grant: { scope: 'once', match: null } },
+      ],
+    })
+  const labels = () => within(screen.getByTestId('kas-approval')).getAllByRole('button').map(b => b.textContent)
+  const SESSION: KasOptionGrant = { scope: 'session', match: null, sessionLimits: ['ask before a write'] }
+
+  it.each<[string, KasOptionGrant | null | undefined, string]>([
+    ['the Bot limit it covers for the session', SESSION, 'Allow for this session: ask before a write'],
+    ['every limit it covers', { ...SESSION, sessionLimits: ['ask before a write', 'ask before a push'] }, 'Allow for this session: ask before a write and ask before a push'],
+    ['the session alone when the gateway names no limit', { scope: 'session', match: null }, 'Allow for this session'],
+    ['nothing more for a yes to one call', { scope: 'once', match: null }, 'Allow'],
+    ['nothing more from a gateway that sends no grant', undefined, 'Allow'],
+  ])('says %s', (_what, grant, label) => {
+    renderWithProviders(<KasRunCard row={kasRow()} approvals={[allowOnce(grant)]} />)
+    expect(labels()).toEqual([label, 'Deny'])
+  })
+
+  it('keeps Allow in a relayed pane, whose yes covers one call', () => {
+    pane.relayed = true
+    renderWithProviders(<KasRunCard row={kasRow()} approvals={[allowOnce(SESSION)]} />)
+    expect(labels()).toEqual(['Allow', 'Deny'])
+  })
+
+  it('answers with the option it was offered, whatever its words', async () => {
+    renderWithProviders(<KasRunCard row={kasRow()} approvals={[allowOnce(SESSION)]} />)
+    fireEvent.click(button(/^allow for this session: ask before a write$/i))
+    await waitFor(() => expect(answer).toHaveBeenCalledWith('ap-1', 'o-allow'))
+  })
+
+  it("keeps the name of an always allow, whose grant is the step's", async () => {
+    const approval = allowOnce(SESSION)
+    approval.options.splice(1, 0, { optionId: 'o-always', kind: 'allow_always', name: 'Always allow', grant: { ...SESSION, scope: 'step', match: 'command' } })
+    renderWithProviders(<KasRunCard row={kasRow()} approvals={[approval]} />)
+    fireEvent.pointerDown(button(/more answers/i), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    expect((await screen.findAllByRole('menuitem')).map(item => item.textContent)).toEqual(['Always allow', 'Deny'])
   })
 })
