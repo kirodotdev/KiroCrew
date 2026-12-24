@@ -51,7 +51,9 @@ import aiohttp
 
 from kiro_crew.apps.call_json import answer_size, compact_json
 from kiro_crew.apps.connection_call_grants import (
+    CONNECT_BLOCKED,
     app_connection_calls,
+    connect_block,
     connection_call_bindings,
     declared_connection_calls,
     entry,
@@ -134,13 +136,31 @@ def connection_endpoint(slug: str) -> str:
 
 
 def _sign_in_state(slug: str) -> str:
-    """``"ok"``, ``"unavailable"`` (Crew does not hold this sign-in) or ``"sign_in"``. Blocking."""
+    """``"ok"``, ``"sign_in"`` (Connect serves it) or why Connect cannot. Blocking.
+
+    Why Connect cannot is a :func:`connect_block` answer, or ``"unavailable"`` for a
+    key Crew never calls.
+    """
     from kiro_crew.connections import crew_oauth  # noqa: PLC0415
 
-    if crew_oauth.is_custom_key(slug) or not crew_oauth.custody_on(slug):
+    if crew_oauth.is_custom_key(slug):
         return "unavailable"
     # ``None`` (the vault could not be read) is no known absence: the token read decides.
-    return "sign_in" if crew_oauth.holds_grant(slug) is False else "ok"
+    if crew_oauth.custody_on(slug) and crew_oauth.holds_grant(slug) is not False:
+        return "ok"
+    return connect_block(slug) or "sign_in"
+
+
+async def _sign_in_lost(slug: str, said: str) -> ConnectionCallError:
+    """The refusal for a held sign-in the vendor refuses.
+
+    *said* and the Connect hint where Connect gives Crew a new sign-in, else the
+    :func:`connect_block` step, as the app's page names it.
+    """
+    block = await asyncio.to_thread(connect_block, slug)
+    if block is not None:
+        return ConnectionCallError(409, "connection_unavailable", CONNECT_BLOCKED[block])
+    return ConnectionCallError(409, "connection_sign_in_required", f"{said} {SIGN_IN_HINT}")
 
 
 async def _access_token(slug: str, refused: str | None) -> tuple[str, str | None, str]:
@@ -166,9 +186,7 @@ async def _access_token(slug: str, refused: str | None) -> tuple[str, str | None
             # The grant the vendor or its token endpoint refused, as the proxy marks it,
             # so the app's page reads it as not connected and links to Connect.
             await _note_dead(slug, exc.revision if refused is None or exc.rejected else refused)
-            raise ConnectionCallError(
-                409, "connection_sign_in_required", f"Not connected. {SIGN_IN_HINT}"
-            ) from None
+            raise await _sign_in_lost(slug, "Not connected.") from None
         # The grant is neither absent nor refused, so signing in is not the fix.
         # An entry that never opens needs a new one, which only the person can make.
         then = (
@@ -707,11 +725,7 @@ async def _run(
         return await _session_call(url, token, grant, slug, tool, arguments, proxy, sent)
     except _Unauthorized:
         await seams.note_dead(slug, renewed)
-        raise ConnectionCallError(
-            409,
-            "connection_sign_in_required",
-            f"The provider refused the renewed sign-in. {SIGN_IN_HINT}",
-        ) from None
+        raise await _sign_in_lost(slug, "The provider refused the renewed sign-in.") from None
 
 
 class _Refused(Exception):
@@ -849,11 +863,11 @@ async def _call(
     size_out = 0
     try:
         state = await asyncio.to_thread(seams.sign_in_state, slug)
-        if state == "unavailable":
+        if state in CONNECT_BLOCKED or state == "unavailable":
             raise ConnectionCallError(
                 409,
                 "connection_unavailable",
-                "Crew does not hold the sign-in for this Connection.",
+                CONNECT_BLOCKED.get(state, "Crew does not hold the sign-in for this Connection."),
             )
         if state != "ok":
             raise ConnectionCallError(

@@ -20,6 +20,9 @@ export type ConnectionCallsGrant = {
   unreadable?: string[]
   /** Kiro Crew holds no sign-in at all (its MCP sign-in preview is off), so Connect cannot give it one. */
   crewSignInOff?: boolean
+  /** Connections Connect would not give Crew a sign-in for: `not_owned` (the configured
+   *  server keeps its own sign-in) or `harness_sign_in` (the agent harness keeps its own). */
+  connectBlocked?: Record<string, 'not_owned' | 'harness_sign_in'>
 }
 
 /** Whether a held-back entry can be approved now: its Connection's sign-in is held and was read. */

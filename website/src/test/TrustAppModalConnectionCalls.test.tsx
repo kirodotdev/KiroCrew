@@ -148,6 +148,34 @@ describe('Connection tools in the permissions card', () => {
     expect(box.queryAllByRole('link').map(a => a.getAttribute('href'))).toEqual([link.getAttribute('href')])
   })
 
+  it('sends a server that keeps its own sign-in to MCP Servers, not to a dead Connect', () => {
+    render(
+      <MemoryRouter>
+        <ConnectionCallsBox grant={{ approved: [], staged: [READ, NOTION], grants: { atlassian: null, notion: null }, connectBlocked: { atlassian: 'not_owned' } }} />
+      </MemoryRouter>,
+    )
+    const box = within(screen.getByTestId('connection-calls'))
+    expect(box.queryByTestId('connection-calls-not-connected-atlassian')).toBeNull()
+    const line = box.getByTestId('connection-calls-not-owned-atlassian')
+    expect(line.textContent).toBe('Kiro Crew does not sign in for Atlassian. Manage it in MCP Servers.')
+    expect(within(line).getByRole('link').getAttribute('href')).toBe('/capabilities?tab=mcp-servers')
+    expect(box.getByTestId('connection-calls-not-connected-notion').textContent).toBe('Connect Notion, then approve these tools here.')
+  })
+
+  it('links to the harness switch, not to Connect, while the harness keeps its own sign-ins', () => {
+    render(
+      <MemoryRouter>
+        <ConnectionCallsBox grant={{ approved: [], staged: [READ, NOTION], grants: { atlassian: null, notion: null }, connectBlocked: { atlassian: 'harness_sign_in', notion: 'harness_sign_in' } }} />
+      </MemoryRouter>,
+    )
+    const box = within(screen.getByTestId('connection-calls'))
+    expect(box.queryByTestId('connection-calls-not-connected-atlassian')).toBeNull()
+    expect(box.queryByTestId('connection-calls-not-connected-notion')).toBeNull()
+    const line = box.getByTestId('connection-calls-harness-sign-in')
+    expect(line.textContent).toBe('Your agent harness keeps its own sign-ins. Pick another harness.')
+    expect(box.queryAllByRole('link').map(a => a.getAttribute('href'))).toEqual(['/settings/agent'])
+  })
+
   it('renders nothing when the app declares none', () => {
     const { container } = render(<ConnectionCallsBox grant={undefined} />)
     expect(container.innerHTML).toBe('')

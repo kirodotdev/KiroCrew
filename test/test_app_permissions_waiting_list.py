@@ -186,6 +186,7 @@ def held(monkeypatch):
     monkeypatch.setattr(grants, "held_grant_id", _held)
     monkeypatch.setattr(grants, "_grant_refused", lambda _slug: False)
     monkeypatch.setattr(grants, "_crew_sign_in_on", lambda: True)
+    monkeypatch.setattr(grants, "_owner_block", lambda _slug: None)
     return ids
 
 
@@ -381,7 +382,35 @@ def test_an_update_says_to_turn_crew_sign_in_on_while_it_is_off(
     assert result.ok
     assert result.message.endswith(
         "MCP sign-in by Kiro Crew is off. Turn it on in Settings → Developer → Feature "
-        "previews, then connect and approve the new tools on the app page."
+        "previews, then connect and approve these tools."
     )
+    assert "connect it in Settings" not in result.message
+    assert _rows() == {JIRA: False}
+
+
+@pytest.mark.parametrize(
+    ("block", "text"),
+    [
+        (
+            "not_owned",
+            "Kiro Crew does not sign in for this server. Manage it in Customize → MCP Servers.",
+        ),
+        (
+            "harness_sign_in",
+            "Your agent harness keeps its own sign-ins. Pick another in Settings → Agent Harness.",
+        ),
+    ],
+)
+def test_an_update_names_the_step_where_connect_cannot_serve(
+    tmp_path, app_home, held, monkeypatch, block, text
+):
+    from kiro_crew.apps import connection_call_grants as grants
+
+    assert install_app(_jira_source(tmp_path, "v1", [READ])).ok
+    assert enable_app(JIRA).ok
+    held[SLUG] = None
+    monkeypatch.setattr(grants, "_owner_block", lambda _slug: block)
+    result = update_app(_jira_source(tmp_path, "v2", [READ, WRITE], "1.1.0"))
+    assert result.ok and result.message.endswith(text)
     assert "connect it in Settings" not in result.message
     assert _rows() == {JIRA: False}

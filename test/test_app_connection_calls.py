@@ -172,6 +172,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> dict[str, str | None]:
     ids: dict[str, str | None] = {SLUG: GRANT_A, "notion": GRANT_A}
     monkeypatch.setattr(grants, "held_grant_id", lambda slug: ids.get(slug))
     monkeypatch.setattr(grants, "_crew_sign_in_on", lambda: True)
+    monkeypatch.setattr(grants, "_owner_block", lambda _slug: None)
     return ids
 
 
@@ -479,6 +480,7 @@ async def mcp(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[FakeMcp, F
     monkeypatch.setattr(calls, "_in_flight", {})
     seams = FakeSeams(str(server.make_url("/mcp")))
     monkeypatch.setattr(calls, "DEFAULT_SEAMS", seams.seams())
+    monkeypatch.setattr(calls, "connect_block", lambda _slug: None)
     try:
         yield fake, seams
     finally:
@@ -1433,8 +1435,10 @@ def test_every_supported_connection_has_an_https_endpoint() -> None:
 def test_the_sign_in_state_reads_custody_and_the_vault(monkeypatch: pytest.MonkeyPatch) -> None:
     from kiro_crew.connections import crew_oauth
 
-    monkeypatch.setattr(crew_oauth, "custody_on", lambda _s: False)
+    monkeypatch.setattr(calls, "connect_block", lambda _s: None)
+    monkeypatch.setattr(crew_oauth, "is_custom_key", lambda _s: True)
     assert calls._sign_in_state(SLUG) == "unavailable"
+    monkeypatch.setattr(crew_oauth, "is_custom_key", lambda _s: False)
     monkeypatch.setattr(crew_oauth, "custody_on", lambda _s: True)
     for held, state in ((True, "ok"), (False, "sign_in"), (None, "ok")):
         monkeypatch.setattr(crew_oauth, "holds_grant", lambda _s, h=held: h)
@@ -1469,6 +1473,7 @@ async def test_the_real_token_seam_maps_refusals(monkeypatch: pytest.MonkeyPatch
         marked.append(revision)
 
     monkeypatch.setattr(calls, "_note_dead", note)
+    monkeypatch.setattr(calls, "connect_block", lambda _s: None)
     monkeypatch.setattr(crew_oauth, "usable_grant", refuse)
     with pytest.raises(calls.ConnectionCallError) as err:
         await calls._access_token(SLUG, None)

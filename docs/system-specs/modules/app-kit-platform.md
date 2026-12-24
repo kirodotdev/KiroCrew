@@ -19383,13 +19383,20 @@ the revision a refresh needs, and a refresh that loses its commit returns the wi
 pair whole, never its own token under the winner's id. The owner approves a Connection's
 tools only while Crew holds its grant: the row carries `connectionCallsGrant.grants`
 (`{slug: id | null}`), `refused` and `unreadable`, a tool whose Connection is not connected has no
-checkbox and links to its Connections card (while the `crew_oauth` preview is off, Connect gives
-Crew no sign-in: the row carries `crewSignInOff: true` and no `refused`, and the card links to that switch with
-`CrewSignInSettingLink` instead; an update that adds such tools says to turn it on,
-`update_step`), and Approve sends `connectionCallGrants` back
+checkbox and links to its Connections card only where Connect gives Crew the sign-in
+(`connection_call_grants.connect_block`, one rule for the page, the approval, an update's
+message and a call: `crew_oauth.owns`). Otherwise the card names the one real step, in the
+words of `CONNECT_BLOCKED`, and the Connection is never listed as `refused`: while the
+preview is off the row carries `crewSignInOff: true` and the card links to that switch with
+`CrewSignInSettingLink`; while the agent harness keeps its own sign-ins (`crew_oauth.manages`
+false) `connectBlocked` maps the slug to `harness_sign_in` and the card links to Settings →
+Agent Harness; while the configured server keeps its own sign-in (`owns` false) it maps to
+`not_owned` and the card links to MCP Servers. An update that adds such tools says the same
+step (`update_step`), and Approve sends `connectionCallGrants` back
 (`connection_call_grants.connection_consent_bindings`, checked in full before anything is
-written: 409 `connection_not_connected`, 409 `connection_sign_in_off` while the `crew_oauth`
-preview is off, 409 `connection_grant_changed` for a stale page or
+written: 409 `connection_not_connected`, 409 `connection_sign_in_off`,
+`connection_harness_sign_in` or `connection_not_owned` with that step's words, 409
+`connection_grant_changed` for a stale page or
 no id, 503 `connection_grant_unreadable`, nothing stored). The ids checked are stored as
 `app-grants/<app>.connection-grants.json` (`protected_app_state.update_connection_grants`)
 with the approved set: a failed write (`connection_calls_not_saved`) puts the whole set
@@ -19433,8 +19440,10 @@ also writes the body sent; the Kiro call measures with it too), so a lone surrog
 route also caps the raw body at 1 MiB as sent, so a caller that escapes its text reaches that
 cap first; at most 8
 calls of one app in flight (429 `too_many_calls`, `Retry-After: 1`); Crew holds the sign-in
-(`crew_oauth.custody_on` and `holds_grant`: otherwise 409 `connection_unavailable`, or 409
-`connection_sign_in_required` with "Connect it in Settings → Connections."); the
+(`crew_oauth.custody_on` and `holds_grant`: otherwise 409 `connection_unavailable` with the
+`connect_block` step's words, or 409 `connection_sign_in_required` with "Connect it in
+Settings → Connections." where Connect serves it; a held sign-in the vendor refuses answers
+the same way, `_sign_in_lost`); the
 governance ceiling this process composed at boot, with the profile bound to the app, admits
 `@<slug>/<tool>` in the `mcp` scope (403 `connection_governance_denied`; an evaluation error
 denies). Then one MCP session to the slug's registry `mcp_url`, HTTPS only, no redirect

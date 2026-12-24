@@ -63,6 +63,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(grants, "held_grant_id", held_grant_id)
     monkeypatch.setattr(grants, "_crew_sign_in_on", lambda: True)
+    monkeypatch.setattr(grants, "_owner_block", lambda _slug: None)
     return ids
 
 

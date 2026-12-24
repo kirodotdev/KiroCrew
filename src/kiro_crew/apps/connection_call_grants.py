@@ -70,6 +70,43 @@ SIGN_IN_OFF = (
 )
 
 
+def _owner_block(slug: str) -> str | None:
+    """Why Connect leaves *slug* without Crew's sign-in while the preview is on. Blocking.
+
+    ``"harness_sign_in"`` while the agent harness signs in by itself, ``"not_owned"`` while
+    the Connection's server keeps its own sign-in, ``None`` when Connect serves it
+    (``crew_oauth.owns``).
+    """
+    from kiro_crew.connections import crew_oauth  # noqa: PLC0415
+
+    try:
+        if crew_oauth.custody_on(slug) and not crew_oauth.manages(slug):
+            return "harness_sign_in"
+        return None if crew_oauth.owns(slug) else "not_owned"
+    except Exception:  # noqa: BLE001 - an unread config keeps Connect, which the card checks again
+        logger.warning("could not tell whether Connect serves a Connection", exc_info=True)
+        return None
+
+
+def connect_block(slug: str) -> str | None:
+    """Why Connect cannot give Crew *slug*'s sign-in now, ``None`` when it can. Blocking.
+
+    One answer for the app page, the approval, an update's message and a call, so
+    none of them offers a Connect the Connections card cannot finish.
+    """
+    return "sign_in_off" if not _crew_sign_in_on() else _owner_block(slug)
+
+
+#: What the owner is told for each :func:`connect_block` answer: the one real step.
+CONNECT_BLOCKED = {
+    "sign_in_off": SIGN_IN_OFF,
+    "harness_sign_in": "Your agent harness keeps its own sign-ins. "
+    "Pick another in Settings → Agent Harness.",
+    "not_owned": "Kiro Crew does not sign in for this server. "
+    "Manage it in Customize → MCP Servers.",
+}
+
+
 def is_tool_name(value: Any) -> bool:
     """Whether *value* can name an MCP tool: 1 to 128 of ``A-Z a-z 0-9 _ - .``."""
     return (
@@ -270,6 +307,8 @@ def _grant_refused(slug: str) -> bool:
 CONSENT_REFUSAL_STATUS = {
     "connection_not_connected": 409,
     "connection_sign_in_off": 409,
+    "connection_harness_sign_in": 409,
+    "connection_not_owned": 409,
     "connection_grant_changed": 409,
     "connection_grant_unreadable": 503,
 }
@@ -309,8 +348,9 @@ def connection_consent_bindings(entries: list[str], shown: Any) -> dict[str, str
                 "connection_grant_unreadable",
                 "Could not read the sign-in for this Connection. Try again.",
             ) from None
-        if current is None and not _crew_sign_in_on():
-            raise ConnectionConsentRefused(409, "connection_sign_in_off", SIGN_IN_OFF)
+        block = connect_block(slug) if current is None else None
+        if block is not None:
+            raise ConnectionConsentRefused(409, f"connection_{block}", CONNECT_BLOCKED[block])
         if current is None:
             raise ConnectionConsentRefused(
                 409,
@@ -348,7 +388,7 @@ def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
     grants: dict[str, str | None] = {}
     refused: list[str] = []
     unreadable: list[str] = []
-    sign_in_on = _crew_sign_in_on()
+    blocked: dict[str, str] = {}
     for value in declared:
         slug = value.partition("/")[0]
         if slug in grants or slug in unreadable:
@@ -358,8 +398,13 @@ def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
         except HeldGrantUnreadable:
             unreadable.append(slug)
             continue
-        # While the preview is off, Reconnect gives Crew no sign-in either: the switch is the step.
-        if grants[slug] is None and sign_in_on and _grant_refused(slug):
+        if grants[slug] is not None:
+            continue
+        # Where Connect gives Crew no sign-in, Reconnect gives none either: the page names the step.
+        block = connect_block(slug)
+        if block is not None:
+            blocked[slug] = block
+        elif _grant_refused(slug):
             refused.append(slug)
     bound = connection_call_bindings(name)
     approved = [
@@ -376,9 +421,12 @@ def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
         "refused": refused,
         "unreadable": unreadable,
     }
-    if None in grants.values() and not sign_in_on:
-        # Connect gives Crew no sign-in while the preview is off: the page offers the switch.
+    if "sign_in_off" in blocked.values():
+        # The preview is off for every Connection: the page offers the switch.
         row["crewSignInOff"] = True
+    owner = {slug: block for slug, block in blocked.items() if block != "sign_in_off"}
+    if owner:
+        row["connectBlocked"] = owner
     return {"connectionCallsGrant": row}
 
 
@@ -398,8 +446,10 @@ def connection_calls_waiting(name: str, manifest: Any) -> list[str]:
 def update_step(name: str, manifest: Any, widening: dict[str, list[str]]) -> str | None:
     """The step an update's *widening* needs before the page can approve it. Blocking.
 
-    ``"sign_in_off"`` while Crew holds no sign-in at all (the preview is off), ``"connect"``
-    when each added entry belongs to a Connection that is not connected, else ``None``.
+    A :func:`connect_block` answer when it is the same for every added entry's
+    Connection, ``"connect"`` when each added entry belongs to a Connection that is not
+    connected and Connect serves at least one, else ``None``. Mixed steps name the
+    harness switch.
     Only Connection tools count: any other new permission is approved on the page now. One
     whose sign-in cannot be read is not counted: connecting is not known to be what it needs.
     """
@@ -410,10 +460,18 @@ def update_step(name: str, manifest: Any, widening: dict[str, list[str]]) -> str
     grants = row.get("grants", {})
     if not added or not all(grants.get(e.partition("/")[0], "") is None for e in added):
         return None
-    return "sign_in_off" if row.get("crewSignInOff") else "connect"
+    blocks = {
+        "sign_in_off" if row.get("crewSignInOff") else row.get("connectBlocked", {}).get(slug)
+        for slug in {e.partition("/")[0] for e in added}
+    }
+    if None in blocks:
+        return "connect"
+    # Switching the harness can change whether Crew serves the other servers too.
+    return "harness_sign_in" if "harness_sign_in" in blocks else blocks.pop()
 
 
 __all__ = [
+    "CONNECT_BLOCKED",
     "CONSENT_REFUSAL_STATUS",
     "ConnectionConsentRefused",
     "GRANT_FAMILY",
@@ -427,6 +485,7 @@ __all__ = [
     "connection_calls_grant_row",
     "connection_calls_waiting",
     "connection_consent_bindings",
+    "connect_block",
     "declared_connection_calls",
     "declared_entries",
     "held_grant_id",

@@ -1,6 +1,8 @@
 import { Check, EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, Plug, ShieldAlert, Webhook, Wrench } from 'lucide-react'
 import { connectionCallLabel, connectionCallSelectable, connectionName, connectionSlugOf, type ConnectionCallsGrant } from '../components/appstore/connectionCallLabel'
-import { connectionCardHref } from './connections/connectionsLinks'
+import { connectionCardHref, MCP_SERVERS_HREF } from './connections/connectionsLinks'
+import { AGENT_HARNESS_SETTINGS_TAB } from './developer/kiroSignInLink'
+import { settingsPath } from '../components/settingsPath'
 import { CrewSignInSettingLink } from '../components/CrewSignInSettingLink'
 import { fmtList } from '../i18n/format'
 import { Link } from 'react-router-dom'
@@ -365,8 +367,9 @@ export function KiroOperationsBox({ grant }: { grant?: { approved: string[]; sta
 }
 
 /** `permissions.connectionCalls`: every declared `<connection>/<tool>` entry, the held-back ones marked.
- *  A Connection whose sign-in Crew does not hold has nothing to approve yet: the card links to Connect it,
- *  or, while Crew holds no sign-in at all, to the switch that lets it (Connect would give it none). */
+ *  A Connection whose sign-in Crew does not hold has nothing to approve yet: the card links to Connect it
+ *  only where Connect gives Crew the sign-in, and otherwise to the one step that does: the preview switch,
+ *  the harness switch, or MCP Servers for a server that keeps its own sign-in. */
 export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) {
   const entries = [...(grant?.approved || []), ...(grant?.staged || [])]
   if (entries.length === 0) return null
@@ -374,8 +377,12 @@ export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) 
   const slugs = [...new Set(waiting.map(connectionSlugOf))]
   const unreadable = slugs.filter(slug => (grant?.unreadable || []).includes(slug))
   const refused = slugs.filter(slug => !unreadable.includes(slug) && (grant?.refused || []).includes(slug))
-  const notConnected = slugs.filter(slug => !unreadable.includes(slug) && !refused.includes(slug))
-  const signInOff = !!grant?.crewSignInOff && notConnected.length > 0
+  const absent = slugs.filter(slug => !unreadable.includes(slug) && !refused.includes(slug))
+  const blocked = grant?.connectBlocked || {}
+  const signInOff = !!grant?.crewSignInOff && absent.length > 0
+  const harnessSignIn = !signInOff && absent.some(slug => blocked[slug] === 'harness_sign_in')
+  const notOwned = signInOff ? [] : absent.filter(slug => blocked[slug] === 'not_owned')
+  const notConnected = signInOff ? [] : absent.filter(slug => !blocked[slug])
   return (
     <div className="rounded-md border border-border px-2.5 py-2" data-testid="connection-calls">
       <div className="flex items-start gap-2 text-text">
@@ -393,7 +400,7 @@ export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) 
           </div>
           {signInOff && (
             <span data-testid="connection-calls-sign-in-off" className="text-[11px] text-muted">
-              <Trans i18nKey="pages.appDetailPage.connection_calls_sign_in_off" values={{ names: fmtList(notConnected.map(connectionName)) }} />
+              <Trans i18nKey="pages.appDetailPage.connection_calls_sign_in_off" values={{ names: fmtList(absent.map(connectionName)) }} />
             </span>
           )}
           {signInOff && (
@@ -401,7 +408,24 @@ export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) 
               <CrewSignInSettingLink />
             </span>
           )}
-          {[...(signInOff ? [] : notConnected), ...refused].map(slug => (
+          {harnessSignIn && (
+            <span data-testid="connection-calls-harness-sign-in" className="text-[11px] text-muted">
+              <Trans
+                i18nKey="pages.appDetailPage.connection_calls_harness_sign_in"
+                components={{ agentLink: <Link to={settingsPath({ tab: AGENT_HARNESS_SETTINGS_TAB })} className="text-accent underline" /> }}
+              />
+            </span>
+          )}
+          {notOwned.map(slug => (
+            <span key={slug} data-testid={`connection-calls-not-owned-${slug}`} className="text-[11px] text-muted">
+              <Trans
+                i18nKey="pages.appDetailPage.connection_calls_not_owned"
+                values={{ name: connectionName(slug) }}
+                components={{ mcpLink: <Link to={MCP_SERVERS_HREF} className="text-accent underline" /> }}
+              />
+            </span>
+          ))}
+          {[...notConnected, ...refused].map(slug => (
             <span key={slug} data-testid={`connection-calls-${refused.includes(slug) ? 'refused' : 'not-connected'}-${slug}`} className="text-[11px] text-muted">
               <Trans
                 i18nKey={refused.includes(slug) ? 'pages.appDetailPage.connection_calls_refused' : 'pages.appDetailPage.connection_calls_not_connected'}
