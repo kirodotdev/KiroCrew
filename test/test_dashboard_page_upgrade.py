@@ -131,3 +131,63 @@ def test_a_note_that_cannot_be_recorded_raises_nothing(monkeypatch, tmp_path) ->
     folder.mkdir()
     monkeypatch.setattr(page_upgrade, "_book_path", lambda: folder)
     page_upgrade.mark_noted("ada", 4)  # logged, not raised
+
+
+# ── The book: one writer at a time across processes, and an unreadable one is not empty ──
+
+
+def _mp_mark(prefix: str, n: int, drop: bool) -> None:
+    for i in range(n):
+        page_upgrade.mark_noted(f"{prefix}-{i}", i + 1)
+        if drop:
+            page_upgrade.forget(f"{prefix}-{i}")
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="fork and flock are POSIX")
+def test_two_processes_writing_the_book_lose_no_row(page) -> None:
+    import multiprocessing
+
+    # Fork carries the fixture's book path into both children.
+    ctx = multiprocessing.get_context("fork")
+    n = 120
+    marker = ctx.Process(target=_mp_mark, args=("a", n, False))
+    dropper = ctx.Process(target=_mp_mark, args=("b", n, True))
+    marker.start()
+    dropper.start()
+    marker.join(timeout=120)
+    dropper.join(timeout=120)
+    assert marker.exitcode == 0 and dropper.exitcode == 0
+    book = page_upgrade._read_book()
+    assert sorted(book) == sorted(f"a-{i}" for i in range(n))
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["{not json", "[1, 2]", ""],
+    ids=["invalid-json", "not-an-object", "empty-file"],
+)
+def test_an_unreadable_book_skips_the_hint_and_is_left_alone(page, tmp_path, caplog, body) -> None:
+    book = tmp_path / page_upgrade.BOOK_NAME
+    book.write_text(body, encoding="utf-8")
+    with caplog.at_level("WARNING", logger=page_upgrade.__name__):
+        assert page_upgrade.note_for("ada-bot") == ("", 4)
+        assert page_upgrade.note_for("ada-bot") == ("", 4)  # said once
+    assert len([r for r in caplog.records if "not readable" in r.getMessage()]) == 1
+    page_upgrade.mark_noted("ada-bot", 4)
+    page_upgrade.forget("bea-bot")
+    assert book.read_text(encoding="utf-8") == body
+
+
+@pytest.mark.skipif(
+    __import__("os").name == "nt" or __import__("os").geteuid() == 0,
+    reason="POSIX permissions, and root reads any file",
+)
+def test_a_book_that_cannot_be_read_skips_the_hint(page, tmp_path) -> None:
+    book = tmp_path / page_upgrade.BOOK_NAME
+    book.write_text('{"bea-bot": 2}', encoding="utf-8")
+    book.chmod(0)
+    try:
+        assert page_upgrade.note_for("ada-bot") == ("", 4)
+    finally:
+        book.chmod(0o600)
+    assert book.read_text(encoding="utf-8") == '{"bea-bot": 2}'

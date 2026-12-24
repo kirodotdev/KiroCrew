@@ -15,6 +15,7 @@ no note.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import threading
@@ -25,8 +26,12 @@ logger = logging.getLogger(__name__)
 
 #: The book of page versions already noted, ``{slug: instance_version}``.
 BOOK_NAME: Final[str] = "dashboard-upgrade-notes.json"
-#: Serializes the book's read-modify-write across the worker threads that mark it.
+#: Serializes the book's read-modify-write across this process's threads; the file
+#: lock in :func:`_book_locked` does it across processes.
 _BOOK_LOCK = threading.Lock()
+#: The book paths already logged as unreadable, so a broken book is said once, not on
+#: every Heartbeat.
+_UNREADABLE_LOGGED: set[str] = set()
 #: At most this many fields are named; the rest are counted.
 MAX_NAMED: Final[int] = 6
 
@@ -51,15 +56,16 @@ def _read_book_strict() -> dict[str, int]:
 
 
 def _read_book() -> dict[str, int]:
-    try:
-        raw = json.loads(_book_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return (
-        {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, int)}
-        if isinstance(raw, dict)
-        else {}
-    )
+    """The book for a test's look; the code reads it strictly (:func:`_read_book_strict`)."""
+    return _read_book_strict()
+
+
+def _book_locked() -> contextlib.AbstractContextManager[None]:
+    """The book's read-modify-write, held against this process's threads and against
+    another process (``kirocrew agent delete``'s :func:`forget`) with a file lock."""
+    from kiro_crew.dashboard.book_lock import book_locked
+
+    return book_locked(_book_path(), _BOOK_LOCK)
 
 
 def _page_in_force(slug: str) -> tuple[int, dict[str, Any] | None]:
@@ -99,7 +105,19 @@ def note_for(slug: str) -> tuple[str, int]:
     except Exception:
         logger.debug("page upgrade: %r's page is not readable", slug, exc_info=True)
         return "", 0
-    if package is None or _read_book().get(slug) == version:
+    if package is None:
+        return "", version
+    try:
+        noted = _read_book_strict().get(slug)
+    except Exception:
+        # Not "nothing noted": a hint given on every wake breaks once per version. The
+        # file is left for a person to repair, and said once.
+        path = str(_book_path())
+        if path not in _UNREADABLE_LOGGED:
+            _UNREADABLE_LOGGED.add(path)
+            logger.warning("page upgrade: %s is not readable; no hint is given", path)
+        return "", version
+    if noted == version:
         return "", version
     rows = stale_prone_fields(package)
     if not rows:
@@ -121,7 +139,7 @@ def mark_noted(slug: str, version: int) -> None:
     from kiro_crew.atomic_write import atomic_write
 
     try:
-        with _BOOK_LOCK:
+        with _book_locked():
             book = _read_book_strict()
             book[slug] = int(version)
             atomic_write(_book_path(), json.dumps(book, sort_keys=True) + "\n")
@@ -137,7 +155,7 @@ def forget(slug: str) -> None:
     from kiro_crew.atomic_write import atomic_write
 
     try:
-        with _BOOK_LOCK:
+        with _book_locked():
             book = _read_book_strict()
             if book.pop(slug, None) is not None:
                 atomic_write(_book_path(), json.dumps(book, sort_keys=True) + "\n")

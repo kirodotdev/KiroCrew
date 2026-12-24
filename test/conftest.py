@@ -505,6 +505,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _forget_dashboard_plain_caches,
     _forget_open_mcp_questions,
     _forget_page_summary_runs,
+    _forget_page_upgrade_unreadable_log,
     _forget_seen_notifications_file,
     _fresh_kas_workflow_dashboard_state,
     _isolate_builtin_template_scan,

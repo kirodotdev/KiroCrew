@@ -4429,7 +4429,10 @@ view: a stage opened for another of its sessions closes the older one.
   is said once per page version: `page_upgrade.mark_noted` records the version in
   `dashboard-upgrade-notes.json` once the wake is dispatched, and only when
   `dispatch_hidden_turn` started it; deleting the Bot drops its row
-  (`page_upgrade.forget`). A template page, or one
+  (`page_upgrade.forget`). Both writers hold the book with a file lock
+  (`dashboard/book_lock.book_locked`), so the gateway and `kirocrew agent delete`
+  lose no row, and only a missing book reads as empty: one that cannot be read or
+  parsed gives no hint, is left as it is and is logged once. A template page, or one
   with nothing to fix, carries no note. Nothing rewrites a page on its own.
   The quiet end is admitted on that turn because a hidden turn is opened by the
   gateway (`_turn_actor="gateway"`, no user, channel or self-wake origin), and

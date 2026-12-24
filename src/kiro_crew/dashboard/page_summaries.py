@@ -26,7 +26,6 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Iterator
 from typing import Any, Final
 
 logger = logging.getLogger(__name__)
@@ -49,6 +48,8 @@ _RUNNING: set[str] = set()
 #: Bots that got a tick while their run was in flight: the run reads the fold once
 #: more when it ends, so a record that landed meanwhile is not left unsummarized.
 _AGAIN: set[str] = set()
+#: The book paths already logged as unreadable, so a broken book is said once.
+_UNREADABLE_LOGGED: set[str] = set()
 _TASKS: set[asyncio.Task[int]] = set()
 
 
@@ -59,11 +60,8 @@ def _book_path() -> Any:
 
 
 def _read_book() -> dict[str, Any]:
-    try:
-        raw = json.loads(_book_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return raw if isinstance(raw, dict) else {}
+    """The book for a test's look; the code reads it strictly (:func:`_read_book_strict`)."""
+    return _read_book_strict()
 
 
 def _read_book_strict() -> dict[str, Any]:
@@ -282,7 +280,16 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
             return 0
         names = frozenset(str(summary["name"]) for summary in summaries)
         latest = await asyncio.to_thread(latest_records, slot)
-        book = await asyncio.to_thread(_read_book)
+        try:
+            book = await asyncio.to_thread(_read_book_strict)
+        except Exception:
+            # Not "nothing summarized yet": read as empty, every tick would start a
+            # model call. The file is left for a person to repair, and said once.
+            path = str(_book_path())
+            if path not in _UNREADABLE_LOGGED:
+                _UNREADABLE_LOGGED.add(path)
+                logger.warning("page summaries: %s is not readable; none run", path)
+            return 0
         seen = book.get(slug) or {}
         ran = 0
         # Off the loop: ``due`` makes every source page-safe and hashes it, which for
@@ -340,17 +347,12 @@ async def _paused(slot: str) -> bool:
 _BOOK_LOCK = threading.Lock()
 
 
-@contextlib.contextmanager
-def _book_locked() -> Iterator[None]:
+def _book_locked() -> contextlib.AbstractContextManager[None]:
     """The book's read-modify-write, held against this process's threads and against
     another process (``kirocrew agent delete``'s :func:`forget`) with a file lock."""
-    from kiro_crew import platform_compat
+    from kiro_crew.dashboard.book_lock import book_locked
 
-    path = _book_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with _BOOK_LOCK, platform_compat.open_lock_file(f"{path}.lock") as fd:
-        with platform_compat.file_lock(fd, exclusive=True):
-            yield
+    return book_locked(_book_path(), _BOOK_LOCK)
 
 
 def _rows(book: dict[str, Any], slug: str, names: frozenset[str]) -> dict[str, Any]:

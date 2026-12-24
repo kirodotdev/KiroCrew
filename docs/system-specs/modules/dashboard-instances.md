@@ -161,7 +161,7 @@ bar links an off row straight to that job in Schedule (`/schedule?job=<id>`). Ea
 has its own row below the ages and the button. Both steps are the owner's, so the bar shows a teammate (or a viewer not yet
 known to be the owner, `useViewerIsNotOwner`) the ages with no button, and an off job as
 waiting for the Crew's owner. When the page in force, its records or its jobs cannot be read, the read and the press answer 503
-`refresh_state_unreadable` and the bar shows its read-failed notice, never "no scripts" or "no data". A press that answers it after its scripts started (`started` in the body) spent its 30 s, so the bar holds the button and reads the state again rather than saying the press failed. A press that starts no job (each off or already running) answers 409 `refresh_not_started` and does not
+`refresh_state_unreadable` and the bar shows its read-failed notice, never "no scripts" or "no data"; it offers no hand-off, since the bar reads again on its next poll. A press that answers it after its scripts started (`started` in the body) spent its 30 s, so the bar holds the button and reads the state again rather than saying the press failed. A press that starts no job (each off or already running) answers 409 `refresh_not_started` and does not
 spend the 30 s. The bar shows a failing script, a failed read and a refused press as
 error notices.
 
@@ -178,7 +178,7 @@ once per `FLOOR_S` (10 min) per summary and one run per Bot at a time. The answe
 as `custom.latest.<name>` (`data.text`, writer `gateway:summary`), so a page shows it
 with its own `at`. A type with no record yet, unchanged inputs and a failed call run or
 record nothing; the raw fields stay script-fed. A summary name may not hold `__`, which
-the record door reserves for app records. The book holds hashes and times only, never text: it is a file under the data home, so
+the record door reserves for app records. Its writers hold it with a file lock (`dashboard/book_lock.book_locked`), and only a missing book reads as empty: one that cannot be read or parsed runs no summary, is left as it is and is logged once. The book holds hashes and times only, never text: it is a file under the data home, so
 text kept there could reach the page as the gateway's own summary. A summary record
 that leaves the fold (evicted, or overwritten by another writer) over unchanged inputs
 runs again under the same floor. Every summary record is scrubbed and capped at the one

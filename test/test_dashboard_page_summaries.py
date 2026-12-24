@@ -121,6 +121,28 @@ def test_unchanged_inputs_run_no_model(wired) -> None:
     assert len(wired["calls"]) == 1 and wired["records"] == ["CI is green."]
 
 
+@pytest.mark.parametrize(
+    "body", ["{not json", "[1]", ""], ids=["invalid-json", "not-an-object", "empty"]
+)
+def test_an_unreadable_book_runs_no_model_and_is_left_alone(
+    wired, tmp_path, monkeypatch, body
+) -> None:
+    book = tmp_path / page_summaries.BOOK_NAME
+    book.write_text(body, encoding="utf-8")
+    started: list[str] = []
+
+    async def summarize(*args, **kwargs):
+        started.append("x")  # where the real call would start a background session
+        return await wired["summarize"](*args, **kwargs)
+
+    monkeypatch.setattr(page_summaries, "_summarize", summarize)
+    for _ in range(3):
+        assert _tick() == 0
+        wired["clock"].advance(page_summaries.FLOOR_S)
+    assert started == [] and wired["calls"] == []
+    assert book.read_text(encoding="utf-8") == body
+
+
 def test_a_change_runs_the_model_once(wired) -> None:
     _tick()
     wired["clock"].advance(3600)

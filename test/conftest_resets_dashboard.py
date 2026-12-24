@@ -384,6 +384,24 @@ def _forget_background_compaction():
 
 
 @per_test_guard
+def _forget_page_upgrade_unreadable_log():
+    """No book already said unreadable: ``page_upgrade._UNREADABLE_LOGGED`` logs a broken
+    book once a process, so a path one test logged would keep a later test's warning
+    from being said. Read from ``sys.modules``, so it never loads the module."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.page_upgrade")
+        if module is not None:
+            module._UNREADABLE_LOGGED.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_page_summary_runs():
     """No summary run left in flight: ``page_summaries._RUNNING`` marks a Bot whose run
     is going, so a slug one test left there would make a later test's ``run_due`` for it
@@ -403,6 +421,7 @@ def _forget_page_summary_runs():
         module._TASKS.clear()
         module._RUNNING.clear()
         module._AGAIN.clear()
+        module._UNREADABLE_LOGGED.clear()
 
     clear()
     try:
