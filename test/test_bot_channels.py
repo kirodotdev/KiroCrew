@@ -595,9 +595,9 @@ class TestGrant:
     def test_the_kas_projection_mounts_the_grant_on_any_agent(self):
         import inspect
 
-        from kiro_crew.acp.harness import kas
+        from kiro_crew.acp.harness import kas_projection
 
-        src = inspect.getsource(kas.KasHarness)
+        src = inspect.getsource(kas_projection.project)
         assert "spec = granted_chat_spec(spec, session_key)" in src
 
     @pytest.mark.parametrize(
