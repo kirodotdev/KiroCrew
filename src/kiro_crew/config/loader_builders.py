@@ -39,6 +39,8 @@ from kiro_crew.config.sections import (
     LOOP_STALL_EXIT_AFTER_MANAGED_DEFAULT,
     LOOP_STALL_EXIT_AFTER_MAX,
     LOOP_STALL_EXIT_AFTER_MIN,
+    MAX_CREW_LOG_CARRY_PRIME_MAX_UNITS,
+    MAX_CREW_LOG_WRITER_LANES,
     MAX_SUBAGENTS_FIXED_FLOOR,
     MCP_PROBE_TIMEOUT_MAX,
     MCP_PROBE_TIMEOUT_MIN,
@@ -1255,6 +1257,12 @@ def _build_session_config(session_data: dict) -> SessionConfig:
         ),
         eager_spawn=bool(section.get("eager_spawn")),
         archive_retention_days=_archive_retention_days(session_data),
+        crew_log_carry_prime_max_units=section.read(
+            "crew_log_carry_prime_max_units", _safe_int, 0, MAX_CREW_LOG_CARRY_PRIME_MAX_UNITS
+        ),
+        crew_log_writer_lanes=section.read(
+            "crew_log_writer_lanes", _safe_int, 0, MAX_CREW_LOG_WRITER_LANES
+        ),
         # Bounds via the module handle: this module's names are a frozen facade.
         file_changes_keep_turns=section.read(
             "file_changes_keep_turns",

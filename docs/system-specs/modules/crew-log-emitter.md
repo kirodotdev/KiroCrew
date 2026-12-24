@@ -1737,8 +1737,28 @@ read off it, and each refusing rather than guessing:
    fold for the tree the slot roots, and the `status` session fold a gone row reads over the slot)
    is read over the units its reader folds, in the reader's own order
    (`projection_readers._carried_units`: the slot fold's owner, or `tree_fold_units` for the
-   tree fold), from a warm cell or a savepoint where one exists, and the folds left cold are folded
-   together in one pass per distinct unit list (`projection_readers.carried_fold_states`). That
+   tree fold), from a warm cell or a savepoint, which reads only the entries above its watermark
+   (`projection_readers.carried_fold_states`). A fold with neither continues from the slot's previous
+   carry (`projection_readers._continue_from_carry`): the group of `session/carried` entries in the
+   nearest unit before the new one (looked for in at most `CARRY_BASE_PROBES` units), read from its
+   first entry (the seq its successor's `superseded` close records as `carried_at`), then each later unit
+   from its first record. A fold whose list is at most `CARRY_SHORT_LIST` units with no group in reach is
+   folded over that list. A fold the group does not carry starts
+   blank: the writer leaves a blank fold out and names it in the `blank` field of every entry. A group
+   that neither carries a fold nor names it blank (a fold a later build added, or a group written
+   before the `blank` field existed) gives no state to continue from; the other folds of the same group still continue from it.
+   With no group in reach, or no state for a fold, the carry folds ONLY those folds right there
+   (`emit_session._prime_lacking_folds`), over the exact unit lists it asked for, and goes on in the
+   same job: it runs on the carry worker, never on a writer lane or the append path, and it is the one
+   read from the first record the carry makes. It happens once per slot and process: the group the
+   carry writes names every fold, so the next carry continues from it. A slot whose longest list
+   passes `session.crew_log_carry_prime_max_units` (default 4096, `0` never primes), a fold a prime
+   already tried without giving the carry a state, and folds past a 60 s cap are logged and left; the
+   older units stay open until a later unit finds a warm cell, a savepoint or a group to continue
+   from. No other path folds a slot's units from the first record. This is what lets a slot with more than the 512 units its
+   capped folds read carry: the capped list loses its oldest unit on each rollover, which no warm cell or
+   savepoint can follow. A carry records a watermark (`watermark`: its predecessor) and, in `open_units` (at most 32), every unit it queues a close for or could not read the close of; the next carry drops one only after it has seen that unit's durable `superseded` close, so a close that was declined or lost is asked again. When more than 32 are pending the watermark stops at the newest that fits. The next carry looks only at the units after the watermark, through the `previous` links back to that carry (at most 32), and at the retry list; it never reads a unit behind the watermark, closed or kept open for an entry no carry holds. A previous carry with no watermark makes the first carry after the upgrade examine every older unit once, and only when it will be written: a carry that stands down (not ready, over the prime budget) reads no close. The writer's commit reads only the NEW unit's own log, streamed, for what it gained since the fold (nothing when its tail has not moved), because its first turn lands right after the rollover. A unit already closed `superseded` is not closed again, and its
+   tail is not re-checked on the writer's lane (`emit_session._settled_units`). That
    order must END with the new unit, or nothing is carried: it is never moved there, since a reader
    would still fold the units in its own order and read twice whatever the move put before the
    carry. It is never the header clock's either: an owner with a recorded order places a unit the

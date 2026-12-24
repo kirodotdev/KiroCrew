@@ -16,6 +16,11 @@ from conftest_guards import per_test_guard
 _MAPS = {
     "kiro_crew.crew_log.eager": ("_published", "_session_published"),
     "kiro_crew.crew_log.emit_crew": ("_dispatch_indexes",),
+    "kiro_crew.crew_log.emit_session": (
+        "_PRIME_DECLINED",
+        "_TREE_GEN",
+        "_TREE_STATE",
+    ),
     "kiro_crew.crew_log.projection_readers": ("_NEWEST_UNITS", "_WORKERS_REVISIONS"),
     "kiro_crew.crew_log.projection_session_memo": ("_session_memos",),
     "kiro_crew.crew_log.projection_slot_memo": ("_oversize_slot_cells", "_slot_memos"),
@@ -58,7 +63,8 @@ def _forget_crew_log_tracing_caches():
         for name, attrs in _MAPS.items():
             module = sys.modules.get(name)
             for attr in attrs if module is not None else ():
-                getattr(module, attr).clear()
+                # A name a test run without this change's production code lacks is skipped.
+                getattr(getattr(module, attr, None), "clear", lambda: None)()
         for name, attrs in _MEMOS.items():
             module = sys.modules.get(name)
             for attr in attrs if module is not None else ():

@@ -278,6 +278,7 @@ The gateway stopped serving this session, for a stated reason.
 | `reason` | string | required | The gateway's own end reason, verbatim. The format names these four without clamping them, so a reader handles an unlisted one. | `reset`, `destroyed`, `destroyed_sid_retained`, `superseded` |
 | `successor` | string | with `superseded` | The session id of the slot's unit whose `session/carried` entries took over this unit's slot state. | |
 | `by` | string | with `removed`, optional | `self` when the session closed its own tab (`session_close` naming the caller). That close cancels the caller's own turn, so `session_status` does not read that cancelled turn as cut-off work. Absent on every other close. | `self` |
+| `carried_at` | integer | with `superseded`, optional | The seq of the first `session/carried` entry of the successor's carry, so a later carry reads that group without looking for it. Absent on a close written before it existed. | |
 
 **Invariants** — **Not the end of the file.** Entries from turns already in flight
 may land after it. `superseded` is written only once a later unit of the same slot
@@ -302,7 +303,7 @@ One slot fold's state, carried into this unit from the units its slot ran under 
 
 **When written** — In a slot's NEWEST unit, once per slot fold, once for the `status`
 session fold the slot's gone rows read, and once for the `worktree` fold of the board
-tree the slot roots, whose state is not its empty start, after the gateway created
+tree the slot roots, whose state is not its empty start (the folds whose state is, are named in `blank`), after the gateway created
 this unit for a slot that already had units and the unit before it settled. All of
 one carry's entries land in one write. Carries no `turn`.
 
@@ -314,6 +315,9 @@ one carry's entries land in one write. Carries no `turn`.
 | `slot` | string | required | The slot the state belongs to, this unit's own header slot. | |
 | `version` | integer | required | The fold's state version when the state was written. | |
 | `state` | string | required | The fold's state as JSON text, so its key order survives. | |
+| `blank` | array of string | optional | The slot folds this carry left out because their state was still their empty start, on every entry of the carry. A later carry continues from this one: a fold it neither carries nor names here was added after it was written. Absent on a carry written before the writer named them. | |
+| `open_units` | array of string | optional | At most 32 of the slot's earlier crew logs whose close this carry could not do or read, on every entry of the carry: a later carry tries them again. Absent on a carry written before the writer named them. | |
+| `watermark` | string | optional | The newest earlier crew log of the slot this carry dealt with: its predecessor. A later carry looks only at the logs after it, never at the ones behind it. Empty when the unit has no predecessor; absent on a carry written before the writer named it. | |
 
 **Invariants** — A fold that meets this entry for its own fold and the slot it is
 folding (a tree fold folds its root) takes `state` as its state from here on, so the units before this one no longer

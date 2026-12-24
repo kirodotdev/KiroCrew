@@ -852,7 +852,8 @@ def crew_log_executor() -> ThreadPoolExecutor:
     """Return the process-wide append-only crew log writer pool, creating it on first use.
 
     Threads are named ``mc-crewlog``, one per writer lane, so the pool is sized from
-    ``WriterLimits.lanes`` of the default limits and the number exists once. An
+    ``writer_limits.configured_lanes()``, the count the writer is built with, and the
+    number exists once. An
     append-only crew log assigns ``seq`` by reading the file's own tail under its
     lock, and a turn's entries thread under the ``seq`` its ``turn/started``
     returned, so one unit's entries must reach the file in the order they were
@@ -880,10 +881,10 @@ def crew_log_executor() -> ThreadPoolExecutor:
         with _lock:
             if _crew_log_pool is None:
                 # Lazy: the writer module stays off the boot path until the pool exists.
-                from kiro_crew.crew_log.writer import DEFAULT_LIMITS
+                from kiro_crew.crew_log.writer_limits import configured_lanes
 
                 _crew_log_pool = EnqueueOnlyThreadPoolExecutor(
-                    max_workers=DEFAULT_LIMITS.lanes,
+                    max_workers=configured_lanes(),
                     thread_name_prefix="mc-crewlog",
                 )
                 atexit.register(shutdown_maintenance_executor)

@@ -162,6 +162,14 @@ DEFAULT_POOL_SIZE = 0
 # with 57 of them reads 7 GB. A runtime the watchdog finds already over the
 # ceiling is held at that footprint instead (``session_rss_rebound``).
 DEFAULT_WATCHDOG_RSS_MAX_MB = 4096
+# session.crew_log_writer_lanes: most crew log writer lanes any setting may ask for. The
+# writer's own default (``crew_log.writer_limits.auto_lanes``) is held to the same cap.
+MAX_CREW_LOG_WRITER_LANES = 32
+# session.crew_log_carry_prime_max_units: most units one slot fold may span for the one-time
+# prime a carry asks for (``slot_prime.prime_for_carry``). A cron slot measured at 2,624 units
+# folds in about 9 s, so the default holds one and a half times that; 0 never primes.
+DEFAULT_CREW_LOG_CARRY_PRIME_MAX_UNITS = 4096
+MAX_CREW_LOG_CARRY_PRIME_MAX_UNITS = 65536
 # session.reconcile_max_kills — root candidates the runtime reconciler may signal
 # the tree of in one pass. Defaults to the budget the arm ships with, so an
 # unconfigured host keeps that budget; the field's ceiling equals that same

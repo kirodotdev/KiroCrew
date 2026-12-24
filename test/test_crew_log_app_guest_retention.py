@@ -79,7 +79,10 @@ def _entries(unit_id: str) -> list[dict]:
 
 def _newest_lifecycle(unit_id: str) -> dict:
     lifecycle = [e for e in _entries(unit_id) if e["type"] in ("session/opened", "session/closed")]
-    return lifecycle[-1]
+    newest = lifecycle[-1]
+    # ``carried_at`` is the seq of the successor's carry, which these cases do not compare.
+    data = {k: v for k, v in newest.get("data", {}).items() if k != "carried_at"}
+    return {**newest, "data": data}
 
 
 def _opened() -> dict:

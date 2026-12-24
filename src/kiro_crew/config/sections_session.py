@@ -14,6 +14,7 @@ from kiro_crew.config.sections_defaults import (
     COMPACTION_METHODS,
     DEFAULT_AUTOCOMPACT_PCT,
     DEFAULT_COMPACTION_METHOD,
+    DEFAULT_CREW_LOG_CARRY_PRIME_MAX_UNITS,
     DEFAULT_HARNESS_BACKGROUND_HOLD_SECS,
     DEFAULT_MAX_PER_CREATOR,
     DEFAULT_POOL_SIZE,
@@ -21,6 +22,8 @@ from kiro_crew.config.sections_defaults import (
     DEFAULT_SEARCH_SCAN_WINDOW,
     DEFAULT_SESSION_TIMEOUT,
     DEFAULT_WATCHDOG_RSS_MAX_MB,
+    MAX_CREW_LOG_CARRY_PRIME_MAX_UNITS,
+    MAX_CREW_LOG_WRITER_LANES,
     SectionReader,
 )
 
@@ -299,6 +302,33 @@ class SessionConfig:
             "Issue Radar keeps each repository's shared skip memory and its crews' "
             "open work items.",
             nullable=True,
+        ),
+    )
+    crew_log_writer_lanes: int = field(
+        default=0,
+        metadata=_meta(
+            "Crew Log Writer Lanes",
+            "How many crew log units the gateway writes at once. Each lane is a "
+            "thread that holds one unit at a time, and a slot's units share one lane, "
+            "so a slow unit holds one lane, not all. 0, the default, scales with the "
+            "machine: a quarter of its cpus, at least 4 and at most 32. Applies at the "
+            "next gateway start.",
+            min=0,
+            max=MAX_CREW_LOG_WRITER_LANES,
+            restart=True,
+        ),
+    )
+    crew_log_carry_prime_max_units: int = field(
+        default=DEFAULT_CREW_LOG_CARRY_PRIME_MAX_UNITS,
+        metadata=_meta(
+            "Crew Log Carry Prime Budget (units)",
+            "A slot that has no saved state to carry from (after an upgrade that adds a "
+            "carried fold) is read once in the background, so its older crew logs can be "
+            "closed and collected. This is the most units that read may span; a slot "
+            "with more units is skipped and its older crew logs stay open. `0` never "
+            "reads.",
+            min=0,
+            max=MAX_CREW_LOG_CARRY_PRIME_MAX_UNITS,
         ),
     )
     file_changes_keep_turns: int = field(
