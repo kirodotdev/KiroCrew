@@ -342,3 +342,19 @@ async def test_a_shared_start_that_comes_up_marks_its_lease_on_the_gates_table(m
         assert placed.lease not in entry.minted_at, "the start was not marked up"
     finally:
         ro._reset_for_tests()
+
+
+def test_the_servers_that_failed_on_fresh_engines_are_kept_for_their_window_only(monkeypatch):
+    from types import SimpleNamespace
+
+    from kiro_crew.providers import chat_share_fabric as share
+
+    now = [1000.0]
+    kept: dict[str, float] = {}
+    monkeypatch.setattr(share, "_FRESH_MCP_FAILURES", kept)
+    monkeypatch.setattr(share, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    for n in range(50):
+        failure = AcpRuntimeError(f"{share._MCP_INIT_FAILED}server-{n}: exited")
+        share._close_poisoned(object(), False, failure)
+        now[0] += share._FRESH_FAILURE_WINDOW_SECS / 10
+    assert len(kept) <= 11 and "server-49" in kept

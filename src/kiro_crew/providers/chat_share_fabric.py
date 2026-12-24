@@ -817,7 +817,7 @@ _FRESH_FAILURE_WINDOW_SECS = 600.0
 
 
 #: Server name -> monotonic time it last failed MCP init on an engine this start
-#: founded. Process-wide cache of failures, bounded by the servers declared.
+#: founded, for :data:`_FRESH_FAILURE_WINDOW_SECS` after it.
 _FRESH_MCP_FAILURES: dict[str, float] = {}
 
 
@@ -849,6 +849,9 @@ def _close_poisoned(runtime: object, joined: bool, failure: BaseException | None
         return
     now = time.monotonic()
     if server and not joined:
+        for old, at in list(_FRESH_MCP_FAILURES.items()):
+            if now - at > _FRESH_FAILURE_WINDOW_SECS:
+                del _FRESH_MCP_FAILURES[old]
         _FRESH_MCP_FAILURES[server] = now
         return
     if (
