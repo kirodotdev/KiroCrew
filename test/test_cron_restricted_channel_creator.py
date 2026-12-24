@@ -71,15 +71,23 @@ def test_live_tracker_without_a_header_refuses(mark):
     assert job.execution_context is None
 
 
-def test_unreadable_header_under_a_live_carrier_refuses():
-    path = ConversationLog()._path(THREAD)
+UNREADABLE = "session record is unreadable"
+
+
+def _damage_header(session_key: str) -> None:
+    path = ConversationLog()._path(session_key)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("{not json\n", encoding="utf-8")
+
+
+def test_unreadable_header_under_a_live_carrier_refuses_with_the_record_diagnosis():
+    _damage_header(THREAD)
     execution._LIVE_EXECUTIONS[execution._live_key(THREAD)] = execution.execution_for_store(
         "default", template_id="kirocrew"
     )
-    with pytest.raises(ValueError, match=REFUSAL):
+    with pytest.raises(ValueError, match=UNREADABLE) as refused:
         bind_cron_memory(_job(THREAD))
+    assert REFUSAL not in str(refused.value)
 
 
 @pytest.mark.parametrize(
@@ -240,3 +248,14 @@ def test_a_helper_with_an_ordinary_header_still_creates_under_the_bot_thread(
     assert seen == {"folders": ["Fresh"], "chat_folders": [None], "holds": [""]}
     stored = CronService(base_dir=config_dir()).list_jobs()
     assert [job.session_key for job in stored] == [THREAD]
+
+
+def test_cron_add_from_a_damaged_transcript_reads_the_record_diagnosis_and_makes_no_folder(
+    cron_add,
+):
+    call, seen = cron_add
+    _damage_header(THREAD)
+    answer = call(folder="Fresh")
+    assert answer.startswith("Error: ") and UNREADABLE in answer and "start a new chat" in answer
+    assert REFUSAL not in answer
+    assert seen == {"folders": [], "chat_folders": [], "holds": []}
