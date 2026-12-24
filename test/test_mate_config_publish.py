@@ -20,6 +20,7 @@ import kiro_crew.agent as agent_mod
 import kiro_crew.config.paths as paths_mod
 from conftest import requires_symlinks
 from kiro_crew import mate_config, platform_compat
+from kiro_crew.atomic_write import text_bytes
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: Windows publishes with ``os.rename`` (its own tests below); the link and
@@ -390,3 +391,137 @@ def test_an_owner_record_that_is_not_utf8_is_unreadable(kiro: Path, raw: bytes) 
     mate_config._owners_path().write_bytes(raw)
     with pytest.raises(mate_config.MateConfigError):
         mate_config._read_owners()
+
+
+def _stored(owners: dict[str, str]) -> bytes:
+    """The bytes a writer stores for *owners*: its text, as ``atomic_write`` encodes text."""
+    return text_bytes(json.dumps(owners, indent=2, sort_keys=True) + "\n")
+
+
+def _as_crlf(content: str) -> bytes:
+    """``text_bytes`` where text mode writes CRLF for each line feed (Windows)."""
+    return content.encode("utf-8").replace(b"\n", b"\r\n")
+
+
+def test_an_owner_that_would_pass_the_limit_is_refused_and_nothing_changes(
+    kiro: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No writer publishes an owner record that its reader refuses: the write that
+    # would take the record past MAX_OWNERS_BYTES is refused before any file changes.
+    mate_config.write_mate_config("Ana")
+    record = mate_config._owners_path()
+    owners, before = mate_config._read_owners(), record.read_bytes()
+    grown = _stored({**owners, "New": mate_config._this_home()})
+    monkeypatch.setattr(mate_config, "MAX_OWNERS_BYTES", len(grown) - 1)
+    with pytest.raises(mate_config.MateConfigError):
+        mate_config.write_mate_config("New")
+    assert not os.path.lexists(mate_config.mate_config_path("New"))
+    assert record.read_bytes() == before
+    assert mate_config._read_owners() == owners
+
+
+def test_the_writers_bound_is_the_readers_bound(
+    kiro: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A record whose stored bytes are exactly the limit is written and read; one byte
+    # more is refused. Sized with text_bytes, so it holds where text mode writes CRLF.
+    mate_config.write_mate_config("Ana")
+    record = mate_config._owners_path()
+    owners, home = mate_config._read_owners(), mate_config._this_home()
+    exact = _stored({**owners, "Bea": home})
+    monkeypatch.setattr(mate_config, "MAX_OWNERS_BYTES", len(exact))
+    mate_config.write_mate_config("Bea")
+    assert record.read_bytes() == exact
+    assert mate_config._read_owners() == {**owners, "Bea": home}
+    over = _stored({**owners, "Bea": home, "Cy": home})
+    monkeypatch.setattr(mate_config, "MAX_OWNERS_BYTES", len(over) - 1)
+    with pytest.raises(mate_config.MateConfigError):
+        mate_config.write_mate_config("Cy")
+    assert not os.path.lexists(mate_config.mate_config_path("Cy"))
+    assert record.read_bytes() == exact
+    assert mate_config._read_owners() == {**owners, "Bea": home}
+
+
+def test_the_bound_counts_the_stored_bytes_not_the_text(
+    kiro: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The reader bounds the stored file. Where text mode writes CRLF the stored record
+    # is one byte longer per line than its text, so the writer measures the bytes it
+    # stores. The line endings are planted here, so every platform runs the CRLF case.
+    monkeypatch.setattr(mate_config, "text_bytes", _as_crlf)
+    mate_config.write_mate_config("Ana")
+    record = mate_config._owners_path()
+    owners, before = mate_config._read_owners(), record.read_bytes()
+    home = mate_config._this_home()
+    text = json.dumps({**owners, "New": home}, indent=2, sort_keys=True) + "\n"
+    stored = _as_crlf(text)
+    # Under the limit as text, one byte over it as stored: refused, nothing changes.
+    monkeypatch.setattr(mate_config, "MAX_OWNERS_BYTES", len(stored) - 1)
+    assert len(text.encode("utf-8")) < len(stored) - 1
+    with pytest.raises(mate_config.MateConfigError):
+        mate_config.write_mate_config("New")
+    assert not os.path.lexists(mate_config.mate_config_path("New"))
+    assert record.read_bytes() == before
+    assert mate_config._read_owners() == owners
+    # Exactly the limit as stored: written, and the file holds the measured bytes.
+    monkeypatch.setattr(mate_config, "MAX_OWNERS_BYTES", len(stored))
+    mate_config.write_mate_config("New")
+    assert record.read_bytes() == stored
+    assert mate_config._read_owners() == {**owners, "New": home}
+
+
+def test_a_write_that_adds_no_owner_is_not_refused_at_the_limit(
+    kiro: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Only a write that would grow the record past the limit is refused.
+    mate_config.write_mate_config("Ana")
+    record = mate_config._owners_path()
+    before = record.read_bytes()
+    kept = mate_config.mate_config_path("Old")
+    kept.write_text(json.dumps({"name": "Old"}), encoding="utf-8")
+    monkeypatch.setattr(mate_config, "MAX_OWNERS_BYTES", len(before))
+    # A rewrite of the file of a Bot already on record adds nothing to the record.
+    assert mate_config.write_mate_config("Ana") == mate_config.mate_config_path("Ana")
+    # only_if_absent on an existing file returns before the record is touched.
+    assert mate_config.write_mate_config("Old", only_if_absent=True) is None
+    assert json.loads(kept.read_text(encoding="utf-8")) == {"name": "Old"}
+    assert record.read_bytes() == before
+    assert mate_config._read_owners() == {"Ana": mate_config._this_home()}
+
+
+def test_recording_an_unowned_file_past_the_limit_answers_false_and_leaves_the_record(
+    kiro: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A file that predates the record stays unowned this pass, as after a failed write.
+    mate_config.write_mate_config("Ana")
+    record = mate_config._owners_path()
+    owners, before = mate_config._read_owners(), record.read_bytes()
+    mate_config.mate_config_path("Old").write_text(json.dumps({"name": "Old"}), encoding="utf-8")
+    grown = _stored({**owners, "Old": mate_config._this_home()})
+    monkeypatch.setattr(mate_config, "MAX_OWNERS_BYTES", len(grown) - 1)
+    assert mate_config._record_unowned_file("Old") is False
+    assert record.read_bytes() == before
+    assert mate_config._read_owners() == owners
+
+
+def test_a_restore_that_would_pass_the_limit_leaves_the_file_and_the_record(
+    kiro: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # restore_mate_config builds the record's bytes before it puts any part back, so
+    # a put-back that would pass the limit changes neither the file nor the record.
+    mate_config.write_mate_config("Ana")
+    record = mate_config._owners_path()
+    owners, before = mate_config._read_owners(), record.read_bytes()
+    home = mate_config._this_home()
+    path = mate_config.mate_config_path("Cleo")
+    path.write_text(json.dumps({"name": "Cleo", "prompt": "later"}), encoding="utf-8")
+    later = path.read_bytes()
+    prior = {"bytes": b'{"name": "Cleo"}', "owner": home, "published": False}
+    # No config binds the name: the roster check is not what is under test.
+    monkeypatch.setattr(mate_config, "_is_bound", lambda _mate_id: False)
+    grown = _stored({**owners, "Cleo": home})
+    monkeypatch.setattr(mate_config, "MAX_OWNERS_BYTES", len(grown) - 1)
+    mate_config.restore_mate_config("Cleo", prior)
+    assert mate_config._read_owners() == owners
+    assert record.read_bytes() == before
+    assert path.read_bytes() == later

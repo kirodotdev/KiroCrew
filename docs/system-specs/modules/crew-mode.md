@@ -6966,6 +6966,15 @@ own, so a link, a FIFO, another non-regular file or an oversized record at
 never adopted: a plain read would follow a link to whatever JSON it names, and would
 wait forever for a writer on a FIFO, hanging an import whose data home is already
 written.
+No writer stores a record over `MAX_OWNERS_BYTES`. The three writers
+(`write_mate_spec`, `_record_unowned_file` and `restore_mate_config`) build the record
+with `mate_config._owners_bytes`, which counts the bytes the file will hold
+(`atomic_write.text_bytes`, CRLF where text mode writes it) and raises
+`OwnerRecordFull` (a `MateConfigError`) when they are over the limit. The bytes are
+built before any file changes and are the bytes written, so a write that would pass
+the limit changes nothing: `write_mate_spec` raises before it writes the crewmate
+file, `_record_unowned_file` answers `False`, and `restore_mate_config` puts nothing
+back.
 The name must be safe first (`portability_bot_types.safe_path_component`:
 no slash, backslash, NUL, `:`, `<`, `>`, `"`, `|`, `?`, `*` or control character,
 no leading dot, and not a Windows reserved device name: `CON`, `PRN`, `AUX`, `NUL`,
