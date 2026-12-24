@@ -687,7 +687,7 @@ def test_a_refresh_answered_with_an_error_keeps_the_recorded_list(relay: _Relay)
     server = relay.server()
     server.failing.add("tools/list")
     server.tools.append("never")
-    assert relay.lazy.answer_ask() is True
+    assert relay.lazy.answer_ask() is False  # the session start asks another launcher
     assert relay.lazy.lists[kas_mcp_lazy.list_key("tools/list", None)] == {
         "tools": [{"name": "count"}]
     }

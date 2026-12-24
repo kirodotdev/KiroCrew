@@ -7,8 +7,11 @@ module's names (``mcp_gateway.per_chat_record``).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
+import time
 from typing import Any
 
 #: What a launcher keeps of its server's list answers, in memory and in its file: how
@@ -19,6 +22,22 @@ from typing import Any
 MAX_LISTS = 32
 MAX_LIST_KEY_BYTES = 4 << 10
 MAX_ANSWER_BYTES, MAX_RECORD_BYTES = 1 << 20, 2 << 20
+
+
+#: A server's requests its session has not answered: how many are kept, and the length of an
+#: id. Past either a new one is answered with an error (``http_front_events.MAX_OPEN_ASKS``).
+MAX_ASKED = 256
+MAX_ASKED_ID_CHARS = 1024
+
+
+def ask_refused(msg: dict[str, Any], open_asks: int) -> dict[str, Any] | None:
+    """The error a server's request *msg* gets when it cannot be kept, or ``None``."""
+    if open_asks < MAX_ASKED and len(_key(msg.get("id"))) <= MAX_ASKED_ID_CHARS:
+        return None
+    error = {"code": -32603, "message": "too many requests of this server are unanswered"}
+    if open_asks < MAX_ASKED:
+        error["message"] = f"the request id is longer than {MAX_ASKED_ID_CHARS} characters"
+    return {"jsonrpc": "2.0", "id": msg.get("id"), "error": error}
 
 
 def _key(value: Any) -> str:
@@ -98,3 +117,41 @@ def _names_unknown_tool(msg: dict[str, Any]) -> bool:
             if isinstance(part, dict) and "unknown tool" in str(part.get("text", "")).lower():
                 return True
     return False
+
+
+class _DiskCache:
+    """Where this launcher writes its server's answers; nothing here reads them back."""
+
+    def __init__(self, directory: str | None, key: str | None) -> None:
+        valid = bool(directory and key and len(key) <= 128 and key.isalnum())
+        self.path = os.path.join(directory, key + ".json") if valid and directory and key else None
+        #: The last :meth:`save` failed: the file is older than what it was given.
+        self.stale = False
+
+    def save(self, data: dict[str, Any]) -> None:
+        if self.path is None:
+            return
+        self.stale = True
+        tmp = f"{self.path}.{os.getpid()}.tmp"
+        try:
+            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+            # A new file, never one that is there: a link at this name would be written through.
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, separators=(",", ":"))
+            # Windows refuses the rename while a session start reads the file. The next write
+            # may be far off, so a refusal is waited out, for 0.2 s: the caller holds the lock.
+            for left in range(10, -1, -1):
+                try:
+                    os.replace(tmp, self.path)  # rename-ok: -I -S script, imports no kiro_crew
+                    break
+                except PermissionError:
+                    if os.name != "nt" or not left:
+                        raise
+                    time.sleep(0.02)
+            self.stale = False
+        except (OSError, TypeError, ValueError):
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)

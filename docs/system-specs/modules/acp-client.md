@@ -3877,11 +3877,15 @@ generation is what gives a new session a process that lists the current tools,
 while sessions under an unchanged list still share one process. The generation is
 made current at each KAS session start (`kas_mcp_list_ask.scoped_current`, called by
 `create_session` and `load_session`): a launcher whose server runs listens on
-`cache/mcp-lazy/live/<key16>.<pid>` (POSIX `AF_UNIX`, bound only while its server
+`cache/mcp-lazy/live/<key16>.<nonce>` (POSIX `AF_UNIX`, bound only while its server
 runs), and the start connects to up to 3 of them, newest first, each of which asks its
-server every list again and answers once the answers are in the file. A socket nobody
-listens on (its launcher was killed) is removed and does not count: the start looks again
-while it finds one. Starts that
+server every list again and answers yes once every list came and is in the file: an error
+keeps the recorded list and sends the start to the next one. A socket gets its name only
+once it listens, and no launcher takes a name again, so one that refuses the connection
+is a killed launcher's: it is removed through the pinned folder and does not count, and
+the start looks again while it finds one. A server's own requests its session has not
+answered are kept to `kas_mcp_lazy_records.MAX_ASKED` (256), each id to 1,024 characters;
+past either the server gets an error. Starts that
 arrive while an ask is in flight share it, the whole wait is bounded at
 `ASK_WAIT_SECS` (2 s), the shared ask's connect and read to each launcher are each
 bounded by the launcher's own wait for its server plus one second

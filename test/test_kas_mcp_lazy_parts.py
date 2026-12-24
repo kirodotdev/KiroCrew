@@ -146,7 +146,8 @@ def test_a_connection_is_answered_with_whether_the_lists_were_asked(tmp_path: Pa
         first = asker.sock
         asker.open(lambda: True)  # already listening: kept
         assert asker.sock is first
-        assert os.path.basename(asker.path) == f"abc123.{os.getpid()}"
+        assert os.path.basename(asker.path).startswith("abc123.")
+        assert os.listdir(directory / "live") == [os.path.basename(asker.path)]
         got = []
         for _ in range(2):
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:

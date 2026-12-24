@@ -75,6 +75,12 @@ def running_launchers(key: str) -> list[Path]:
     return [p for _, p in sorted(found, key=lambda item: item[0], reverse=True)][:_TRIES]
 
 
+def _remove(path: Path) -> None:
+    """Remove the socket *path* from the folder itself, never through a link at its name."""
+    with platform_compat.pinned_directory(path.parent) as folder:
+        folder.unlink(path.name)
+
+
 async def _ask_one(path: Path) -> bool | None:
     """Whether the launcher at *path* asked its server again; ``None`` when none listens
     there and its socket file is now gone."""
@@ -86,9 +92,10 @@ async def _ask_one(path: Path) -> bool | None:
         connect = asyncio.open_unix_connection(str(path))
         reader, writer = await asyncio.wait_for(connect, bound)
     except ConnectionRefusedError:
-        # A launcher that was killed leaves its socket file behind.
+        # A launcher that was killed leaves its socket file behind. It gave the name only
+        # once it listened, and none takes it again (``kas_mcp_lazy._AskSocket``).
         try:
-            await asyncio.to_thread(path.unlink)
+            await asyncio.to_thread(_remove, path)
         except OSError:
             return False
         return None

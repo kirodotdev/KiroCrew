@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from kiro_crew import kas_mcp_lazy as lazy
+from kiro_crew import kas_mcp_lazy_records as records
 from kiro_crew.mcp_gateway import per_chat_record
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -190,6 +191,66 @@ def test_an_ask_that_times_out_leaves_no_waiter(monkeypatch):
     assert server.ask_waiters == []
 
 
+@pytest.mark.parametrize("answer", [{"result": {"tools": []}}, {"error": {"code": -1}}])
+def test_an_ask_is_answered_yes_only_when_the_server_gave_the_list(answer):
+    """An error keeps the list held and sends the session start to the next launcher."""
+
+    class _Answers(_Backend):
+        def write(self, line: bytes, on_fail: Any = None) -> bool:
+            asked = json.loads(line)
+            reply = {"jsonrpc": "2.0", "id": asked["id"], **answer}
+            server._from_server(self, json.dumps(reply).encode())
+            return True
+
+    server, _out = _server(None)
+    backend: Any = _Answers(takes=True)
+    server.backend = backend
+    server.lock = threading.RLock()  # the server's answer comes on this thread
+    server.lists = {_TOOLS: {"tools": []}}
+    assert server.answer_ask() is ("result" in answer)
+    assert server.lists == {_TOOLS: {"tools": []}} and server.owed == {}
+
+
+# -- asked --
+
+
+def test_what_the_server_may_ask_at_once_is_bounded():
+    """Past the count, or under an id too long to keep, a request of the server gets an
+    error and never reaches the session; those the session holds keep their way back."""
+    written: list[dict[str, Any]] = []
+
+    class _Told(_Backend):
+        def write(self, line: bytes, on_fail: Any = None, capped: bool = True) -> bool:
+            written.append(json.loads(line))
+            return True
+
+    backend: Any = _Told(takes=True)
+    server, out = _server(backend)
+
+    def ask(req_id: Any) -> None:
+        msg = {"jsonrpc": "2.0", "id": req_id, "method": "elicitation/create"}
+        server._from_server(backend, json.dumps(msg).encode())
+
+    ask("x" * records.MAX_ASKED_ID_CHARS)
+    for n in range(records.MAX_ASKED + 1):
+        ask(n)
+    refused = [m["id"] for m in written]
+    assert refused == ["x" * records.MAX_ASKED_ID_CHARS, records.MAX_ASKED]
+    assert all("error" in m for m in written) and len(server.asked) == records.MAX_ASKED
+    assert len(out.getvalue().splitlines()) == records.MAX_ASKED
+
+    server._client_answer({"id": 0, "result": {}}, b'{"id":0,"result":{}}')
+    ask("next")
+    assert len(written) == 3 and len(server.asked) == records.MAX_ASKED
+
+
+def test_the_bounds_are_the_fronts():
+    from kiro_crew.mcp_gateway import http_front_events as front
+
+    assert records.MAX_ASKED == front.MAX_OPEN_ASKS
+    assert records.MAX_ASKED_ID_CHARS == front.MAX_ASK_ID_CHARS
+
+
 # -- this process ending in the middle of a stop --
 
 
@@ -309,6 +370,35 @@ async def test_a_dead_launchers_socket_is_removed_and_told_apart(tmp_path, monke
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.bind(str(path))
     assert await ask._ask_one(path) is None and not path.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the launcher listens on AF_UNIX")
+def test_a_launchers_socket_has_its_name_only_once_it_listens(tmp_path, monkeypatch):
+    """So one that refuses a connection is dead, and its name, never used again, may go."""
+    directory = Path(os.environ.get("TMPDIR", "/tmp")) / f"kn{os.getpid()}"
+    asker = lazy._AskSocket(str(directory), "abc123")
+    if asker.path is None:
+        pytest.skip("temporary directory too long for a socket path")
+    live, seen = directory / lazy.LIVE_DIR, []
+
+    class _Socket(lazy.socket.socket):
+        def listen(self, *args: Any) -> None:
+            seen.append([n for n in os.listdir(live) if n.startswith("abc123.")])
+            super().listen(*args)
+
+    monkeypatch.setattr(lazy.socket, "socket", _Socket)
+    names = []
+    try:
+        for _ in range(2):
+            asker.open(lambda: True)
+            names += os.listdir(live)
+            asker.close()
+        assert seen == [[], []] and os.listdir(live) == []
+        assert len(set(names)) == 2 and all(n.startswith("abc123.") for n in names)
+    finally:
+        asker.close()
+        os.rmdir(live)
+        os.rmdir(directory)
 
 
 # -- a server that ends on its own --

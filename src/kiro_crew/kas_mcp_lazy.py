@@ -121,7 +121,7 @@ _HANDSHAKES = frozenset({"initialize", "server/discover"})
 LIST_RECHECK_SECS = 30.0
 #: The directory under the cache that holds the sockets of launchers whose server runs.
 LIVE_DIR = "live"
-#: How many leading characters of the key name a launcher's socket (``KEY16.PID``).
+#: How many leading characters of the key name a launcher's socket (``KEY16.NONCE``).
 LIVE_KEY_CHARS = 16
 #: The longest socket path bound (``sun_path`` is 104 bytes on macOS, 108 on Linux).
 _SOCKET_PATH_MAX = 100
@@ -137,10 +137,12 @@ from kiro_crew.kas_mcp_lazy_records import (  # noqa: E402 -- once it is loaded
     MAX_LIST_KEY_BYTES,
     MAX_LISTS,
     MAX_RECORD_BYTES,
+    _DiskCache,
     _key,
     _list_key,
     _names_unknown_tool,
     _same_json,
+    ask_refused,
     digest,
     list_key,
     with_handshake,
@@ -297,52 +299,18 @@ def _parsed(line: bytes) -> dict[str, Any]:
     return msg if isinstance(msg, dict) else {}
 
 
-class _DiskCache:
-    """Where this launcher writes its server's answers; nothing here reads them back."""
-
-    def __init__(self, directory: str | None, key: str | None) -> None:
-        valid = bool(directory and key and len(key) <= 128 and key.isalnum())
-        self.path = os.path.join(directory, key + ".json") if valid and directory and key else None
-        #: The last :meth:`save` failed: the file is older than what it was given.
-        self.stale = False
-
-    def save(self, data: dict[str, Any]) -> None:
-        if self.path is None:
-            return
-        self.stale = True
-        tmp = f"{self.path}.{os.getpid()}.tmp"
-        try:
-            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
-            # A new file, never one that is there: a link at this name would be written through.
-            if os.path.lexists(tmp):
-                os.unlink(tmp)
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, separators=(",", ":"))
-            # Windows refuses the rename while a session start reads the file. The next write
-            # may be far off, so a refusal is waited out, for 0.2 s: the caller holds the lock.
-            for left in range(10, -1, -1):
-                try:
-                    os.replace(tmp, self.path)  # rename-ok: -I -S script, imports no kiro_crew
-                    break
-                except PermissionError:
-                    if os.name != "nt" or not left:
-                        raise
-                    time.sleep(0.02)
-            self.stale = False
-        except (OSError, TypeError, ValueError):
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-
-
 class _AskSocket:
     """Where a session start asks this launcher's running server for its lists now.
 
     Bound only while the server runs, so a session start connects to launchers that
     can answer, never to every idle one of a key.
+
+    Its name appears once it listens and is never used again (:meth:`open`), so one that
+    refuses a connection has no launcher, and a session start may remove it.
     """
 
     def __init__(self, directory: str | None, key: str | None) -> None:
+        self.stem = ""
         self.path: str | None = None
         self.sock: socket.socket | None = None
         #: Closed with the socket: its other end wakes the accept loop, which otherwise
@@ -352,7 +320,8 @@ class _AskSocket:
             return
         if not hasattr(socket, "AF_UNIX"):
             return
-        path = os.path.join(directory, LIVE_DIR, f"{key[:LIVE_KEY_CHARS]}.{os.getpid()}")
+        self.stem = os.path.join(directory, LIVE_DIR, f"{key[:LIVE_KEY_CHARS]}.")
+        path = self.stem + os.urandom(4).hex()
         if len(path.encode("utf-8")) <= _SOCKET_PATH_MAX:
             self.path = path
 
@@ -361,20 +330,22 @@ class _AskSocket:
         if self.path is None or self.sock is not None:
             return
         sock: socket.socket | None = None
+        self.path = self.stem + (nonce := os.urandom(4).hex())
+        bound = os.path.join(os.path.dirname(self.path), f".{nonce}")
         try:
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
-            with contextlib.suppress(OSError):
-                os.unlink(self.path)
-            sock.bind(self.path)
+            sock.bind(bound)
             sock.listen(16)
+            os.rename(bound, self.path)  # rename-ok: -I -S script, imports no kiro_crew
             sock.setblocking(False)
             self.closing, closed = socket.socketpair()
         except OSError:  # no descriptor left, say: the server is used without a listener
             if sock is not None:
                 sock.close()
-                with contextlib.suppress(OSError):
-                    os.unlink(self.path)
+                for left in (bound, self.path):
+                    with contextlib.suppress(OSError):
+                        os.unlink(left)
             return
         self.sock = sock
         if _started(self._accept, sock, closed, on_ask) is None:
@@ -761,6 +732,8 @@ class LazyServer:
         self.refresh_asked_at = 0.0
         #: How many of this launcher's own requests the server was never sent.
         self.unsent = 0
+        #: How many list refreshes the server answered with an error.
+        self.lists_refused = 0
         #: How often a running server is asked its lists again (``--recheck``): a
         #: server that changes its own tools without ``list_changed`` would
         #: otherwise keep the old list for every session KAS serves through it.
@@ -1133,6 +1106,9 @@ class LazyServer:
                     self._recheck_lists(backend)
                 self.last_activity = self.clock()
             elif method is not None and has_id:
+                if (refused := ask_refused(msg, len(self.asked))) is not None:
+                    backend.write(json.dumps(refused).encode("utf-8"))
+                    return
                 self.asked.add(_key(msg.get("id")))
             elif method == _CANCELLED:
                 self.asked.discard(_cancelled_id(msg))  # the client owes no answer now
@@ -1149,6 +1125,7 @@ class LazyServer:
     def _refreshed(self, list_key: str, msg: dict[str, Any]) -> None:
         """The server's own answer to a list served from memory. Holds the lock."""
         if "result" not in msg:
+            self.lists_refused += 1
             return
         result = msg["result"]
         self.lists_checked_at = self.clock()
@@ -1190,15 +1167,15 @@ class LazyServer:
             if running is None or not running.ready_ok or not self._known_lists():
                 return False
             self.ask_waiters.append(done)
-            unsent = self.unsent
+            missed = self.unsent, self.lists_refused
             self._recheck_lists(running)
             self._wake_asks()
         answered = done.wait(_ASK_ANSWER_SECS)
         with self.lock:
             if done in self.ask_waiters:
                 self.ask_waiters.remove(done)
-            written = not self.cache.stale
-        return answered and written and self.exit_code is None and self.unsent == unsent
+            recorded = not self.cache.stale and (self.unsent, self.lists_refused) == missed
+        return answered and recorded and self.exit_code is None
 
     # -- input from KAS -------------------------------------------------------
     def from_client(self, line: bytes) -> None:
