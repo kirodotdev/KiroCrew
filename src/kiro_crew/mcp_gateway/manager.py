@@ -1690,15 +1690,15 @@ class GatewayManager:
                 elif ping_task in done:
                     # Liveness probe decided the daemon is a zombie.
                     exit_reason = ping_task.result() or "liveness probe failed"
-                    # Kill the zombie so respawn gets a clean PID. We use
-                    # _terminate_process so the usual SIGTERM→SIGKILL
-                    # grace applies — a zombie won't respond to SIGTERM
-                    # but SIGKILL always lands.
+                    # Kill the zombie so respawn gets a clean PID, with the usual
+                    # SIGTERM→SIGKILL grace: it won't respond to SIGTERM, but
+                    # SIGKILL always lands.
                     logger.warning(
                         "mcp-gateway: %s — killing zombie pid=%s",
                         exit_reason, proc.pid,
                     )
-                    await self._terminate_process(grace_secs=_SHUTDOWN_GRACE_SECS + copy_scope_stops_secs())
+                    grace = _regrant.zombie_grace_secs(proc.pid, _SHUTDOWN_GRACE_SECS + copy_scope_stops_secs())
+                    await self._terminate_process(grace_secs=grace)
                     rc = proc.returncode
             except asyncio.CancelledError:
                 for t in (wait_task, ping_task):
@@ -1825,13 +1825,13 @@ class GatewayManager:
         ``_LIVENESS_MAX_CONSECUTIVE_FAILURES`` consecutive cycles miss BOTH
         probes: each cycle is the fast ping and then, only if it missed, one
         escalated probe (see :meth:`_ping_with_escalation`), and a daemon that
-        answers either one is alive. Never returns normally — either the
-        coroutine is cancelled by the outer watchdog race (daemon exited
-        first) or it returns a failure reason.
+        answers either one is alive. Never returns normally — the outer watchdog
+        race cancels it (daemon exited first) or it returns a failure reason.
         """
         consecutive_failures = 0
         while True:
-            await asyncio.sleep(_LIVENESS_PING_INTERVAL_SECS)
+            if dead := await _regrant.wait_between_pings(self, _LIVENESS_PING_INTERVAL_SECS):
+                return dead
             if self._stopping:
                 # Outer loop will notice _stopping and exit; yield a
                 # benign reason that gets ignored on stop.

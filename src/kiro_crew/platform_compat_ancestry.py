@@ -183,6 +183,10 @@ class _SystemProcessEntry(ctypes.Structure):
 
 def _windows_process_table() -> dict[int, tuple[int, int]]:
     """``{pid: (parent pid, creation time)}`` of every process, from one snapshot."""
+    return _parse_process_table(_windows_process_snapshot())
+
+
+def _windows_process_snapshot() -> ctypes.Array[ctypes.c_char]:
     query = ctypes.WinDLL("ntdll").NtQuerySystemInformation  # type: ignore[attr-defined]
     query.argtypes = [
         ctypes.c_int,
@@ -197,7 +201,7 @@ def _windows_process_table() -> dict[int, tuple[int, int]]:
         filled = ctypes.c_uint32(0)
         status = query(_SYSTEM_PROCESS_INFORMATION, buf, size, ctypes.byref(filled))
         if status == 0:
-            return _parse_process_table(buf)
+            return buf
         if status != _STATUS_INFO_LENGTH_MISMATCH:
             raise OSError(f"NtQuerySystemInformation failed with status {status:#x}")
         size *= 2
