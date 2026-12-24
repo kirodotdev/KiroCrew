@@ -130,7 +130,7 @@ BYTE_MOVE: dict[str, str] = {
     "kiro_crew.acp.session_handle_mcp_queue_wait": "L5a",
     "kiro_crew.context_assembly.turn_message_rails": "L9",
     "kiro_crew.acp.harness.kas_projection": "L1",
-    "kiro_crew.acp.runtime_late_probe": "L6b",
+    "kiro_crew.acp.session_late_probe": "L6b",
     "kiro_crew.acp.session_mode_refusal": "L6b",
     "kiro_crew.acp.session_provider_lifecycle": "L6b",
     "kiro_crew.acp.session_provider_mcp_hooks": "L6b",

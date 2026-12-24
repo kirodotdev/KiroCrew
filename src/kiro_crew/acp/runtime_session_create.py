@@ -59,7 +59,6 @@ from kiro_crew.acp.mcp_prune import PruneResult, prune_session_servers, record_p
 from kiro_crew.acp.mcp_reattempt import retried_over_loopback
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
-from kiro_crew.acp.runtime_late_probe import _close_late_probe
 from kiro_crew.acp.runtime_models import _substitute_model_from_advisory
 from kiro_crew.acp.runtime_session_setup import (
     _disable_check_scope,
@@ -84,6 +83,7 @@ from kiro_crew.acp.session_handle_agent_turns import frame_queue_for, new_sessio
 from kiro_crew.acp.session_handle_model_selection import START_WAIT_END
 from kiro_crew.acp.session_handle_runtime_contract import host_refused
 from kiro_crew.acp.session_handle_watchdog import start_watchdog_settings
+from kiro_crew.acp.session_late_probe import _close_late_probe
 from kiro_crew.acp.session_mcp import session_mcp_server_is_disabled
 from kiro_crew.acp.session_mode_refusal import _known_mode_refusal
 from kiro_crew.acp.types import (

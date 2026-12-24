@@ -37,7 +37,6 @@ src/kiro_crew/acp/mcp_spawn_gate_read.py	L5b-1
 src/kiro_crew/acp/mcp_start_wait.py	L5b-1
 src/kiro_crew/acp/person_background.py	L6b
 src/kiro_crew/acp/runtime_host_requests.py	L5b-1
-src/kiro_crew/acp/runtime_late_probe.py	L6b
 src/kiro_crew/acp/runtime_liveness.py	L6a
 src/kiro_crew/acp/runtime_process_tree.py	L6a
 src/kiro_crew/acp/runtime_reader_loop.py	L6b
@@ -59,6 +58,7 @@ src/kiro_crew/acp/session_handle_permissions.py	L6b
 src/kiro_crew/acp/session_handle_turn.py	L6b
 src/kiro_crew/acp/session_handle_updates.py	L6a
 src/kiro_crew/acp/session_handle_watchdog.py	L1
+src/kiro_crew/acp/session_late_probe.py	L6b
 src/kiro_crew/acp/session_mcp_crewmate.py	L5b-1
 src/kiro_crew/acp/session_mode_refusal.py	L6b
 src/kiro_crew/acp/session_provider.py	L6b
