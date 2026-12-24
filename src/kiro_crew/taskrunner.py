@@ -380,6 +380,7 @@ class TaskRunner:
         auto_approve: bool = False,
         adopting: bool = False,
         app_agent: str = "",
+        agent_checked: Callable[[], Awaitable[None]] | None = None,
     ) -> str:
         self._require_workflow_ready()
         run = self._runs.get(task_id)
@@ -425,15 +426,16 @@ class TaskRunner:
             # Resume too) or adopting it after a restart cannot switch it.
             if agent and run.status == "planned":
                 run.agent = agent
-            # *app_agent* is the one agent an app's execute may run (the route proved it is
-            # the app's own). Compared here, under the reservation: no cancel and no other
-            # start can change the run's status or agent from this point on.
+            # *app_agent* is the one agent an app's execute may run. Compared here, under the
+            # reservation: no cancel or other start can change the run's status or agent now.
             if app_agent and run.agent != app_agent:
                 from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
 
                 raise AgentTurnRefused(
                     f"run {task_id} keeps agent {run.agent!r}, not {app_agent!r}"
                 )
+            if agent_checked is not None:  # the caller's audit row, before any later refusal
+                await agent_checked()
 
             # Guard: limit concurrent running tasks — check BEFORE mutating state.
             # With the task queue attached the cap is the lane's: excess steps

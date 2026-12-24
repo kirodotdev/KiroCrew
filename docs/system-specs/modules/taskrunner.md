@@ -927,20 +927,19 @@ screens it through `_validate_spec_path` (`hooks.validate_file_path`, off the ev
 loop): a traversal, a missing file or a UNC/laundered link answers
 `400 invalid_spec_path`, and a sensitive credential path answers `403 access_denied`.
 
-An app caller (a non-empty `app` claim) that names an `agent` on `POST /api/taskrunner`,
-`POST /api/taskrunner/plan` or `POST /api/taskrunner/{task_id}/execute` must name one of its
-own agents: `_foreign_agent_refusal` runs the proof `ctx.turns` holds a turn to
-(`agent_turn_sdk._not_own_denial`, off the event loop): the file the session resolver picks
-for the name, `agent.spec_pins` applied, must be the `<app>--<agent>.json` the app bridge
-wrote. Any other name, a name pinned to another file, a name two specs declare with no pin,
-a non-string value or a proof that cannot run answers `403 not_own_agent` before fair
-admission, the inline spec write and the runner. On execute, a run that has begun keeps its
-agent, so the name must also be the one the run keeps: the route refuses a mismatch early
-(`_kept_agent`), and `execute_plan(app_agent=)` compares again under its start reservation
-and raises `AgentTurnRefused`, answered the same way. Either answer files one
-`app_isolation` SEL row (`taskrunner.start`, `.plan`, `.execute`): `denied` as a refused
-spawn's is, `allowed` with the agent named (on execute, after the runner's compare). A
-request that names no agent and a caller with no app claim are not judged there.
+An app caller (a non-empty `app` claim) that names an `agent` on `POST /api/taskrunner`, `POST
+/api/taskrunner/plan` or `POST /api/taskrunner/{task_id}/execute` must name one of its own agents:
+`_foreign_agent_refusal` runs the proof `ctx.turns` holds a turn to
+(`agent_turn_sdk._not_own_denial`, off the event loop): the file the session resolver picks for the
+name, `agent.spec_pins` applied, must be the `<app>--<agent>.json` the app bridge wrote. Any other
+name, a name pinned to another file, a name two specs declare with no pin, a non-string or a proof
+that cannot run answers `403 not_own_agent` before fair admission, the inline spec write and the
+runner. On execute, a run that has begun keeps its agent, so the name must also be the one the run
+keeps: the route refuses a mismatch early (`_kept_agent`), and `execute_plan(app_agent=)` compares
+again under its start reservation: a mismatch raises `AgentTurnRefused`, answered the same way, and
+a match awaits `agent_checked`, the route's allow row. Either answer files one `app_isolation` SEL
+row (`taskrunner.start`, `.plan`, `.execute`): `denied` as a refused spawn's is, `allowed` with the
+agent named. A request that names no agent and a caller with no app claim are not judged there.
 
 Task Runner is off by default (`taskrunner.enabled` defaults to `false`, and only a
 literal `true` turns it on), so a new install shows no Task Runner. An upgraded
