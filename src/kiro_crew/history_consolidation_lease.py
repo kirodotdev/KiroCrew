@@ -117,8 +117,12 @@ def _lease_holder_is_live(meta: dict, *, now: float) -> bool:
     live_incarnation = platform_compat.process_incarnation_id(pid)
     if stored_incarnation and live_incarnation and stored_incarnation != live_incarnation:
         return False
-    # A future monotonic stamp is incomparable (for example after a reboot
-    # with unavailable identity). Do not infer expiry from it.
+    # Every process on one boot reads the same monotonic clock, so a stamp
+    # more than one ceiling AHEAD of it was written in an earlier boot: its
+    # holder is gone even when the PID now names an unreadable process. A
+    # smaller lead may be another interpreter's clock source, so it is kept.
+    if heartbeat - now > _CONSOLIDATION_LEASE_CEILING_SECS:
+        return False
     return now - heartbeat < _CONSOLIDATION_LEASE_CEILING_SECS
 
 
