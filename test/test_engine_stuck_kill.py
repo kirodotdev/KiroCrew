@@ -190,15 +190,24 @@ async def test_a_windows_tree_is_suspended_whole(engine, tmp_path):  # noqa: F81
 
     log = tmp_path / "log"
     inner = f"import time; open({str(log)!r}, 'a').write('begin'); time.sleep(300)"
+    # A Python that shares the pipe the engine is reading waits for that read as it starts.
     rt = await engine(
-        prelude="import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', " f"{inner!r}])\n"
+        prelude="import subprocess, sys\n"
+        f"subprocess.Popen([sys.executable, '-c', {inner!r}],"
+        " stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n"
     )
     await async_wait_until(lambda: log.exists())
     with platform_compat.windows_lineage_tree_pids(rt.pid) as tree:
         members = set(tree or ())
-    assert len(members) >= 2
-    platform_compat_tree_end.freeze_tree(rt.pid, rt._start_time)
-    assert all(process_is_stopped(pid) for pid in members)
+    try:
+        assert len(members) >= 2
+        platform_compat_tree_end.freeze_tree(rt.pid, rt._start_time)
+        # A thread inside a blocking read stops as the read returns, before it runs again.
+        rt._process.stdin.write(b"\n")
+        await async_wait_until(lambda: all(process_is_stopped(pid) for pid in members))
+    finally:  # the fixture ends the engine alone, and nothing resumes what it ran
+        for pid in members - {rt.pid}:
+            os.kill(pid, signal.SIGTERM)
 
 
 def test_the_retried_turn_is_told_its_commands_were_cut(runtime_fabric_on, monkeypatch):
