@@ -49,6 +49,7 @@ vi.mock('framer-motion', async () => {
 vi.mock('../components/ProjectPicker', () => ({ default: () => null }))
 
 const deleteChatSlotMock = vi.hoisted(() => vi.fn())
+const closePreviewMock = vi.hoisted(() => vi.fn())
 const viewerIdsMock = vi.hoisted(() => vi.fn((): string[] => []))
 
 vi.mock('../hooks/sharedCrew/cachedViewer', async importOriginal => ({
@@ -61,6 +62,7 @@ vi.mock('../api/client', () => ({
   api: new Proxy({} as Record<string, unknown>, {
     get: (_t, prop: string) => {
       if (prop === 'deleteChatSlot') return deleteChatSlotMock
+      if (prop === 'chatSlotClosePreview') return closePreviewMock
       return vi.fn().mockResolvedValue([])
     },
   }),
@@ -77,6 +79,7 @@ Object.defineProperty(window, 'matchMedia', {
 
 import ChatSidebar from '../pages/ChatSidebar'
 import { sleepingCloseTargets } from '../pages/chat-sidebar/CloseSleepingDialog'
+import { i18nT } from '../i18n/t'
 import type { Slot } from '../pages/chat-sidebar/types'
 
 const PIN = new Date('2026-12-01T12:00:00Z')
@@ -125,6 +128,7 @@ beforeEach(() => {
   localStorage.clear()
   deleteChatSlotMock.mockResolvedValue(undefined)
   viewerIdsMock.mockReturnValue([])
+  closePreviewMock.mockRejectedValue(new Error('no preview'))
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -167,6 +171,25 @@ describe('chat sidebar — close all sleeping sessions', () => {
     expect(rows.map(r => r.firstChild?.textContent)).toEqual(['old conductor', 'old quiet one'])
     expect(within(rows[0]).getByTestId('stale-close-all-busy')).toHaveTextContent('It has open workers, which close with it.')
     expect(within(rows[1]).queryByTestId('stale-close-all-busy')).toBeNull()
+  })
+
+  it("takes a conductor's worker line from the server's close preview", async () => {
+    closePreviewMock.mockImplementation(async (key: string) => ({ workers: key === 'old-1' ? 2 : 0 }))
+    const { getByTestId, findByTestId } = renderSidebar([
+      slot('w1', 'fresh worker', 2, { crew_root: 'old-1' }),
+      slot('w2', 'adopted worker', 2, { crew_root: 'old-2' }),
+      slot('old-1', 'old conductor', 10 * 24),
+      slot('old-2', 'old adopter', 12 * 24),
+    ])
+    fireEvent.click(getByTestId('stale-close-all-root'))
+    const dialog = await findByTestId('stale-close-all-dialog')
+    const rows = within(dialog).getAllByTestId('stale-close-all-row')
+    expect(rows.map(r => r.firstChild?.textContent)).toEqual(['old conductor', 'old adopter'])
+    await vi.waitFor(() => expect(within(rows[0]).getByTestId('stale-close-all-busy')).toHaveTextContent(
+      i18nT('hooks.useSessionActions.close_confirm.reason_workers', { count: 2 })))
+    // The server keeps the adopted worker open, so its conductor's row warns of nothing.
+    expect(within(rows[1]).queryByTestId('stale-close-all-busy')).toBeNull()
+    expect(closePreviewMock.mock.calls.map(c => c[0]).sort()).toEqual(['old-1', 'old-2'])
   })
 
   it('says who started a listed chat when it is another person, as the row ✕ does', async () => {

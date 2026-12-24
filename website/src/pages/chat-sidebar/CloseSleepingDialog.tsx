@@ -14,7 +14,7 @@ import { cachedViewerIds } from '../../hooks/sharedCrew/cachedViewer'
 import { joinSentences } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { closeBusyReasons, openWorkerCount } from '../../lib/closeBusyGate'
-import { jobsLine, otherStarter, reasonLine, reportingJobNames, workersLine } from '../../lib/closeConfirmPrompt'
+import { closeWorkerCount, jobsLine, otherStarter, reasonLine, reportingJobNames, workersLine } from '../../lib/closeConfirmPrompt'
 import { closeSessionsForReopen } from '../../lib/closedSessionUndo'
 import { store, useAppDispatch, useAppSelector } from '../../store'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
@@ -52,13 +52,32 @@ export function CloseSleepingDialog({ sessions, onClose }: { sessions: readonly 
   const busy = useAppSelector(state => sessions.map(s => joinSentences([
     ...starterLine(otherStarter(state, s.key, viewerIds)),
     ...closeBusyReasons(state, s.key).map(reasonLine),
-    // The server's count is not read here; the line says workers close with it.
-    ...(openWorkerCount(state, s.key) > 0 ? [workersLine(null)] : []),
   ])), shallowEqual)
+  // A stamp only says a close MAY take workers: the server's close preview
+  // says how many it does (a worker adopted from another manager stays open),
+  // as the row ✕ and the folder Close sessions panel ask it.
+  const conductors = useAppSelector(state => sessions.filter(s => openWorkerCount(state, s.key) > 0).map(s => s.key), shallowEqual)
+  // Keyed on the stamped sessions: a worker dispatched meanwhile re-reads the count.
+  const stamped = useAppSelector(state => conductors.map(key => `${key}:${state.dashboard.slots
+    .filter(s => s.key !== key && (s.crew_root === key || s.mate_root === key)).map(s => s.key).sort().join(',')}`), shallowEqual)
+  const workerCounts = useQuery({
+    queryKey: ['stale-close-all-close-preview', ...stamped],
+    queryFn: async () => Object.fromEntries(await Promise.all(conductors.map(async key => [key, await closeWorkerCount(key)] as const))),
+    enabled: conductors.length > 0,
+    gcTime: 0,
+  })
+  // Until the count is read, and when the read fails, the line says workers
+  // close with it without a count; a count of zero says nothing.
+  const workers = (key: string): string[] => {
+    if (!conductors.includes(key)) return []
+    const count = workerCounts.data?.[key]
+    if (count === 0) return []
+    return [workersLine(count === undefined ? null : count)]
+  }
   // The cached job list, never fetched from here: a row names the scheduled
   // jobs that report to it.
   const { data: cronJobs } = useQuery({ ...cronJobsQuery, enabled: false })
-  const notes = sessions.map((s, i) => joinSentences([busy[i], jobsLine(reportingJobNames(s.key, cronJobs), 'close')]))
+  const notes = sessions.map((s, i) => joinSentences([busy[i], ...workers(s.key), jobsLine(reportingJobNames(s.key, cronJobs), 'close')]))
   const title = i18nT('pages.chatSidebar.stale_close_all_title', { count: sessions.length })
   const closeAll = () => {
     closeSessionsForReopen(dispatch, store.getState, sessions.map(s => s.key))
