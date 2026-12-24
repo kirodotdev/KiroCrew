@@ -777,3 +777,10 @@ class _WindowsTreeOverflow(WindowsCleanupCapacityError):
 # Named by the path callers import it from, so a traceback, a pickle or any
 # ``module.qualname`` rendering of the class says ``kiro_crew.platform_compat``.
 _WindowsTreeOverflow.__module__ = "kiro_crew.platform_compat"
+
+
+class _WindowsDescendantsUnavailable(OSError):
+    pass
+
+
+_WindowsDescendantsUnavailable.__module__ = "kiro_crew.platform_compat"
