@@ -53,9 +53,9 @@ logger = logging.getLogger(__name__)
 # route, never by anything outside this module.
 _MEMBER_ADMITTED = "session_control_member_admitted"
 
-# Request-scoped answer :func:`_require_internal` takes before the route's first await:
-# the calling chat's wake mark was clean when its call arrived. Read back by
-# :func:`_carried_clean` on every route that delivers the caller's text.
+# Request-scoped: the calling chat's wake mark was clean when its call arrived. Set by
+# :func:`_note_sender` and read back by :func:`_carried_clean`, on the routes that
+# deliver the caller's text.
 _SENDER_CLEAN = "session_control_sender_clean"
 
 
@@ -70,6 +70,16 @@ def _carried_fence(request: web.Request) -> bool | None:
     other caller (owner / Global-V1), whose fence is evaluated inline as before.
     """
     return True if request.get(_MEMBER_ADMITTED) is True else None
+
+
+def _note_sender(request: web.Request) -> None:
+    """Keep whether the calling chat's wake mark is clean, before the route's first await."""
+    try:
+        state: DashboardState = request.app["state"]
+        clean = wake_mark_is_clean(state, sc.caller_slot_key(state, _read_session_key(request)))
+    except Exception:  # noqa: BLE001 -- unreadable: the text marks the chat it reaches
+        clean = False
+    request[_SENDER_CLEAN] = clean
 
 
 def _carried_clean(request: web.Request) -> bool:
@@ -195,9 +205,6 @@ async def _require_internal(request: web.Request) -> web.Response | None:
     exactly as before.
     """
     if request.get("internal_auth") is True:
-        state: DashboardState = request.app["state"]
-        caller_key = sc.caller_slot_key(state, _read_session_key(request))
-        request[_SENDER_CLEAN] = wake_mark_is_clean(state, caller_key)
         return await _private_caller_refusal(request)
     # Best-effort, the property `_audit_denied` exists to carry for exactly this
     # shape of site: a refusal logged BEFORE the audit middleware has run.
@@ -465,6 +472,7 @@ async def api_session_control_create(request: web.Request) -> web.Response:
     A resend of the same ``request_id`` gets the first create's reply rather than a
     second session (``session_control_replay``).
     """
+    _note_sender(request)
     mark_session_control_path(request, "unknown")
     refused = await _require_internal(request)
     if refused is not None:
@@ -1121,6 +1129,7 @@ async def api_session_control_send(request: web.Request) -> web.Response:
     A resend of the same ``request_id`` gets the first send's reply rather than a
     second delivery (``session_control_replay``).
     """
+    _note_sender(request)
     mark_session_control_path(request, "unknown")
     refused = await _require_internal(request)
     if refused is not None:
@@ -1217,6 +1226,7 @@ async def api_session_control_broadcast(request: web.Request) -> web.Response:
     A resend of the same ``request_id`` gets the first broadcast's reply rather than
     a second delivery to every target (``session_control_replay``).
     """
+    _note_sender(request)
     refused = await _require_internal(request)
     if refused is not None:
         return refused
