@@ -1065,6 +1065,8 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/acp/skill_projection_parts/preparation.py": [
         ("native_skill_projection", "acp"),
     ],
+    # The fabric reads the folder once for every name the projection would look up.
+    "kiro_crew/acp/kas_deferral_share_fabric.py": [("kas_agent_projection", "unknown")],
     # The zero-tool confirmation reads the published alias file the harness loaded
     # after start; a link or an oversized file at the alias reads as unconfirmed.
     # A claude session's pinned spec, read for the prompt its envelope carries.
@@ -1541,6 +1543,8 @@ _EXPECTED_DECLARED_ENTRY_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
 
 
 _EXPECTED_DECLARED_CLAIM_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
+    # The fabric reads the folder once for every name the projection would look up.
+    "kiro_crew/acp/kas_deferral_share_fabric.py": [("kas_agent_projection", "unknown")],
     # The KAS session start's held-file refusal, under the projection's label.
     "kiro_crew/acp/kas_agents.py": [("kas_agent_projection", "unknown")],
     # The kiro-cli view's source for a contested name, and the launch refusal for

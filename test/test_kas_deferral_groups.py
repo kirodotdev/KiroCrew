@@ -25,14 +25,13 @@ from test_chat_runtime_sharing_cleanup import fresh_table_fixture  # noqa: F401
 from test_kas_deferral_share import _CHAT, _ON, _Admitted, _Specs
 from test_kas_engine_loader import _Gate
 
-from kiro_crew import fabric_session_verdict, runtime_ownership
+from kiro_crew import agent_discovery, fabric_session_verdict, runtime_ownership
 from kiro_crew.acp import chat_runtime_sharing_fabric
 from kiro_crew.acp import kas_deferral_share_fabric as share
 from kiro_crew.acp import kas_engine_loader, kas_secret_storage, runtime_spawn_launch
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
-from kiro_crew.agent_discovery_parts import spec_reads
 from kiro_crew.agent_sdk.kas_engine_native import warm_tool_lists
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
 from kiro_crew.config import paths as paths_mod
@@ -464,13 +463,14 @@ class TestThePassOverTheInstalledAgents(_Gate):
         return calls
 
     def test_it_reads_each_file_and_each_shared_answer_once(self, monkeypatch):
-        files = self.counted(monkeypatch, spec_reads, "_read_agent_spec")
+        files = self.counted(monkeypatch, agent_discovery, "_read_agent_spec")
         settings = self.counted(monkeypatch, kas_engine_loader, "_server_named_as_a_loader_tag")
         dashboard = self.counted(monkeypatch, kas_engine_loader, "_is_dashboard_chat")
         engine = self.counted(monkeypatch, chat_runtime_sharing_fabric, "_bundle_engine_version")
         found = share._installed(_ON, _CHAT.format(1))
         assert len(found) == 13
-        assert len(files) == len(list(self.folder.iterdir()))
+        # Once for the list of agents and once for the look-up of every name.
+        assert len(files) == 2 * len(list(self.folder.iterdir()))
         assert len(settings) == len(engine) == 1
         assert len(dashboard) == 2  # the kind of chat, then the gate's own row
 

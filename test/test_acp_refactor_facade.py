@@ -1819,6 +1819,8 @@ _UNRESOLVED_FACADE_PATCHES: dict[tuple[str, str], int] = {
     ("test/test_subagent_shared_scratch.py", "TestSpawnersMountTheTreeWindow._install_capture"): 5,
     # The running event loop's own clock, handed in by the test: no facade, no module binding.
     ("test/test_runtime_found_price.py", "_Shifted.on"): 1,
+    # A loop over (module, name) pairs of the agent scan, none of them this facade.
+    ("test/test_kas_deferral_groups.py", "TestThePassOverTheInstalledAgents.counted"): 1,
 }
 
 

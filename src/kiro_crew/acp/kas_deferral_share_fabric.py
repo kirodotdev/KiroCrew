@@ -306,8 +306,7 @@ def _installed(tool_search: "ToolSearchSettings", session_key: str) -> dict[str,
     """The surface of every agent of the user's own folder that has one. What every agent
     asks alike is read once, and an agent nothing changed for keeps its last answer."""
     from kiro_crew.acp.default_crew_servers import one_pass
-    from kiro_crew.agent_discovery import list_agents
-    from kiro_crew.agent_discovery_parts.dir_revision import agents_dir_revision_scope
+    from kiro_crew.agent_discovery import agents_dir_revision_scope, list_agents
     from kiro_crew.config.paths import kiro_agents_dir
 
     found: dict[str, Surface] = {}
@@ -331,36 +330,44 @@ def _scan_once(agents_dir: Path, names: list[str]) -> None:
     """Answer the KAS projection's look-up of every one of *names* from one read of the
     folder. Its memo (``kas_agents._SPEC_SCAN_MEMO``) otherwise reads every file again for
     each name it has not seen: for 87 agents, 7,569 reads."""
-    from kiro_crew import agent_spec_pins
+    from kiro_crew import agent_discovery, agent_spec_pins
     from kiro_crew.acp import kas_agents
-    from kiro_crew.agent_discovery_parts import spec_reads
 
     if not names:
         return
     pins = agent_spec_pins.spec_pins()
-    # The label of the look-up this answers for (``kas_agents._declared_spec``).
-    asks = "kas_agent_projection"
 
+    # Labelled as the look-up it answers for (``kas_agents._declared_spec``).
     def one(name: str, rows: Any = None) -> tuple[Path, dict[str, Any]] | None:
-        claim = spec_reads.declared_spec_claim(
-            agents_dir, name, operation=asks, source="unknown", pins=pins, parsed_rows=rows
+        claim = agent_discovery.declared_spec_claim(
+            agents_dir,
+            name,
+            operation="kas_agent_projection",
+            source="unknown",
+            pins=pins,
+            parsed_rows=rows,
         )
         return None if claim is None else (claim.path, claim.spec)
 
     def every() -> dict[str, tuple[Path, dict[str, Any]] | None]:
         rows = [
-            (spec_reads._read_agent_spec(path, operation=asks, source="unknown"), path)
-            for path in spec_reads.iter_agent_spec_files(agents_dir)
+            (
+                agent_discovery._read_agent_spec(
+                    path, operation="kas_agent_projection", source="unknown"
+                ),
+                path,
+            )
+            for path in agent_discovery.iter_agent_spec_files(agents_dir)
         ]
         found = {}
         for name in names:
             # A name two files contest is left to its own look-up, which refuses it.
-            with contextlib.suppress(spec_reads.AmbiguousAgentSpecError):
+            with contextlib.suppress(agent_discovery.AmbiguousAgentSpecError):
                 found[agent_spec_pins.pinned_memo_key(name, pins)] = one(name, rows)
         return found
 
     first = names[0]
-    with contextlib.suppress(OSError, spec_reads.AmbiguousAgentSpecError):
+    with contextlib.suppress(OSError, agent_discovery.AmbiguousAgentSpecError):
         kas_agents._SPEC_SCAN_MEMO.get(
             agents_dir,
             agent_spec_pins.pinned_memo_key(first, pins),

@@ -213,7 +213,7 @@ _SHORTAGE = re.compile(
 _SHORTAGE_OR_BROKEN = re.compile(
     r"^MCP gateway at capacity for .*circuit breaker OPEN"
     r"|^(?:the MCP server '.*' did not start: )?backend gone: "
-    r"|^Connection closed$|^the MCP server is not accepting requests$"
+    r"|^Connection closed\Z|^the MCP server is not accepting requests\Z"
 )
 #: :func:`start_reattempt_reason`'s answer for a lost front connection, the one failure
 #: that is over within seconds and so is re-attempted at once (:func:`reattempt_front_now`).

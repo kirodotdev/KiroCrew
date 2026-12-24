@@ -145,11 +145,10 @@ def hand_over(socket_path: str, process: Any) -> None:
     try:
         if held is not None:
             pipe.write(held.sock.share(process.pid))  # type: ignore[attr-defined,unused-ignore]
-        pipe.close()  # buffered: a daemon already gone fails the write here
     except OSError:
         logger.warning("gatewayd gets no HTTP listener; new sessions keep stubs", exc_info=True)
     finally:
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError):  # buffered: a daemon already gone fails here
             pipe.close()
 
 

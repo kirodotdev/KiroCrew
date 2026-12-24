@@ -637,6 +637,9 @@ def test_only_the_kas_projection_and_the_contract_read_the_switch():
         and p.name != "kas_engine_subagents.py"
     )
     assert readers == [
+        # The fabric's grouping of agents by the tool list their engine is sent: the
+        # preview on keeps every MCP tool loaded, so each agent's list is its own.
+        "acp/kas_deferral_share_fabric.py",
         # The KAS ``toolsSettings`` translation: three ``deniedCommands`` entries
         # travel as kiro-cli sends them while the preview is on.
         "acp/kas_deny_cli_forms.py",
