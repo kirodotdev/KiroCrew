@@ -3347,8 +3347,17 @@ while a session of it opened, on this path or a first `initialize`, keeps nothin
 session is closed and the request answered `401`. A restart the gateway itself starts (a
 server added, edited or deleted: `mcp_broker._keep_mcp_handshakes` before
 `_stop_mcp_broker` when the broker starts again) first asks the old daemon, and each
-liveness pong (30 s) asks the running one, so that a crash loses at most what one interval
-brought (`http_session.regrant_after_restart`). The ask goes over the
+liveness pong (30 s) asks the running one (`http_session.regrant_after_restart`). Between
+pongs the gateway asks once a second (`_FOLLOW_GAP_SECS`) from a grant, a re-grant or a
+change it heard of until nothing changed for 35 s (`_FOLLOW_SECS`,
+`http_session._follow_handshakes`), so a crash loses what about the last second brought.
+A session it loses meets a `404`, and the engine reports that call's outcome as unknown.
+There is one line of these asks for each daemon, one at a time, never one per chat or
+session: at most 60 short-lived control connections a minute with any number of chats
+opening, about 35 after a lone chat's last change, and none at rest. They end when the
+daemon does not answer, and start again with the next grant or change. Up to one pong
+interval is still lost for a session that opens after 35 s with no grant and no change,
+as one whose server takes longer than that to answer its handshake. The ask goes over the
 owner-checked control socket, names the last change the gateway heard of (`since`, so an
 unchanged grant is not sent again), and is for the `initialize` params each engine process sent it
 (`http_grant` with `handshakes`; KAS 0.66.117 sends the same params from every MCP client of

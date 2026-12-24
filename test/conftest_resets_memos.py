@@ -74,6 +74,8 @@ _CONTAINERS = (
     ("kiro_crew.mcp_gateway.http_per_chat", "_HOLDERS"),
     ("kiro_crew.mcp_gateway.http_front_probes", "_STARTS"),
     ("kiro_crew.mcp_gateway.http_session", "_GRANTED"),
+    ("kiro_crew.mcp_gateway.http_session", "_FOLLOWING"),
+    ("kiro_crew.mcp_gateway.http_session", "_FOLLOW_UNTIL"),
     ("kiro_crew.mcp_gateway.http_session", "_HEARD"),
     ("kiro_crew.acp.abandoned_load_fabric", "_CLOSING"),
     ("kiro_crew.agent_scratch_trees_fabric", "_FILES_UNSAVED"),
