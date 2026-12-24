@@ -22058,7 +22058,8 @@
         "script_failed_title": "Falló la actualización de {{source}}. Pide al agente que corrija el script.",
         "changed_title": "La actualización de {{source}} está detenida. Pide al agente que vuelva a aplicar la página.",
         "off_failed": "La actualización de {{source}} se desactivó tras fallar",
-        "off_failed_updated": "La actualización de {{source}} se desactivó tras fallar · actualizado {{ago}}"
+        "off_failed_updated": "La actualización de {{source}} se desactivó tras fallar · actualizado {{ago}}",
+        "not_recording": "Las actualizaciones están en pausa: Crew no está registrando los datos de la página ahora."
       }
     },
     "tasksCapacityCard": {

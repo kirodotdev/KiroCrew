@@ -160,6 +160,25 @@ describe('DashboardRefreshBar', () => {
     expect(staged).toEqual([expect.stringContaining('upstream 503')])
   })
 
+  it('says refreshes are paused and holds the button while nothing can record', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci', { off: true, job: 'j1' })], wait_s: 0, recording: false })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    expect(await screen.findByTestId('dashboard-refresh-not-recording')).toHaveTextContent("Refreshes are paused: Crew isn't recording page data right now.")
+    expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled()
+    expect(screen.queryByTestId('dashboard-refresh-all-off')).toBeNull()
+  })
+
+  it('a press refused because nothing records shows no failure notice', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci')], wait_s: 0 })
+    const press = vi.spyOn(api, 'memberDashboardRefresh').mockRejectedValue(
+      new ApiError(409, 'refresh_not_recording', JSON.stringify({ error: 'x', code: 'refresh_not_recording' })),
+    )
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    fireEvent.click(await screen.findByTestId('dashboard-refresh-button'))
+    await waitFor(() => expect(press).toHaveBeenCalled())
+    expect(screen.queryByTestId('dashboard-refresh-press-failed')).toBeNull()
+  })
+
   it('a failed read retries by itself and hands nothing to the agent', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockRejectedValue(new ApiError(503, 'refresh_state_unreadable', '{}'))
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)

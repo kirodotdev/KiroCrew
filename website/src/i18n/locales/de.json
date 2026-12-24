@@ -21553,7 +21553,8 @@
         "script_failed_title": "Aktualisierung von {{source}} fehlgeschlagen. Bitte den Agenten, das Skript zu reparieren.",
         "changed_title": "Aktualisierung von {{source}} ist angehalten. Bitte den Agenten, die Seite erneut anzuwenden.",
         "off_failed": "Aktualisierung von {{source}} wurde nach einem Fehler ausgeschaltet",
-        "off_failed_updated": "Aktualisierung von {{source}} wurde nach einem Fehler ausgeschaltet · aktualisiert {{ago}}"
+        "off_failed_updated": "Aktualisierung von {{source}} wurde nach einem Fehler ausgeschaltet · aktualisiert {{ago}}",
+        "not_recording": "Aktualisierungen sind pausiert: Crew zeichnet gerade keine Seitendaten auf."
       }
     },
     "tasksCapacityCard": {

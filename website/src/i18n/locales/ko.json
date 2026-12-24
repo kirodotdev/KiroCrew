@@ -21048,7 +21048,8 @@
         "script_failed_title": "{{source}} 새로 고침에 실패했습니다. 에이전트에게 스크립트 수정을 요청하세요.",
         "changed_title": "{{source}} 새로 고침이 멈췄습니다. 에이전트에게 페이지를 다시 적용해 달라고 요청하세요.",
         "off_failed": "{{source}} 새로 고침이 실패한 뒤 꺼졌습니다",
-        "off_failed_updated": "{{source}} 새로 고침이 실패한 뒤 꺼졌습니다 · {{ago}} 업데이트됨"
+        "off_failed_updated": "{{source}} 새로 고침이 실패한 뒤 꺼졌습니다 · {{ago}} 업데이트됨",
+        "not_recording": "새로 고침이 일시 중지되었습니다. Crew가 지금 페이지 데이터를 기록하지 않습니다."
       }
     },
     "tasksCapacityCard": {

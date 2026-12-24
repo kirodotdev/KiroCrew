@@ -7064,7 +7064,8 @@
         "script_failed_title": "{{source}} refresh failed. Ask the agent to fix the script.",
         "changed_title": "{{source}} refresh is stopped. Ask the agent to apply the page again.",
         "off_failed": "{{source}} refresh was switched off after it failed",
-        "off_failed_updated": "{{source}} refresh was switched off after it failed · updated {{ago}}"
+        "off_failed_updated": "{{source}} refresh was switched off after it failed · updated {{ago}}",
+        "not_recording": "Refreshes are paused: Crew isn't recording page data right now."
       }
     },
     "migrationPage": {

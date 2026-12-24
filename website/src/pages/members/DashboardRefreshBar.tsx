@@ -120,7 +120,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
         setWaitUntil(Date.now() + 30_000)
         setNow(Date.now())
       }
-      if (code === 'refresh_too_soon' || code === 'refresh_state_unreadable') void queryClient.invalidateQueries({ queryKey: key })
+      if (code === 'refresh_too_soon' || code === 'refresh_state_unreadable' || code === 'refresh_not_recording') void queryClient.invalidateQueries({ queryKey: key })
     },
   })
   const pressCode = press.isError ? apiErrorCode(press.error) : ''
@@ -143,6 +143,9 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
   // Turning one on helps only when an intact script is off; a changed one needs the
   // page applied again, which its own notice says.
   const canTurnOn = sources.some((source) => source.off && !source.changed)
+  // Nothing can record (the Crew Dashboard or the crew log is off): every run is
+  // skipped, not failed, so the button waits with that reason beside it.
+  const notRecording = state.data?.recording === false
   return (
     <div className="flex flex-col gap-1 px-3 py-1.5 text-xs text-[var(--muted)] border-b border-[var(--border)]" data-testid="dashboard-refresh-bar">
       {/* The ages and the one Refresh button share a row; each notice below has its
@@ -166,10 +169,11 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           its place when the ages wrap or a hint comes and goes. */}
       {owner && (
         <span className="ml-auto flex items-center gap-x-3" data-testid="dashboard-refresh-actions">
-          {waitS > 0 && <span aria-live="polite">{t('pages.membersPage.dashboardRefresh.too_soon', { seconds: waitS })}</span>}
+          {notRecording && <span data-testid="dashboard-refresh-not-recording">{t('pages.membersPage.dashboardRefresh.not_recording')}</span>}
+          {!notRecording && waitS > 0 && <span aria-live="polite">{t('pages.membersPage.dashboardRefresh.too_soon', { seconds: waitS })}</span>}
           {/* A greyed button says why: every refresh waits to be turned on or restored. */}
-          {allOff && canTurnOn && waitS === 0 && <span data-testid="dashboard-refresh-all-off">{t('pages.membersPage.dashboardRefresh.all_off')}</span>}
-          <Btn type="button" disabled={allOff || waitS > 0 || press.isPending} onClick={() => press.mutate()} data-testid="dashboard-refresh-button">
+          {!notRecording && allOff && canTurnOn && waitS === 0 && <span data-testid="dashboard-refresh-all-off">{t('pages.membersPage.dashboardRefresh.all_off')}</span>}
+          <Btn type="button" disabled={notRecording || allOff || waitS > 0 || press.isPending} onClick={() => press.mutate()} data-testid="dashboard-refresh-button">
             {t('pages.membersPage.dashboardRefresh.button')}
           </Btn>
         </span>
@@ -201,15 +205,21 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           testId="dashboard-refresh-script-failed"
         />
       ))}
-      {press.isError && pressCode !== 'refresh_too_soon' && pressCode !== 'refresh_state_unreadable' && (
+      {press.isError && pressCode === 'refresh_not_started' && (
         <ErrorNotice
           variant="inline"
-          message={pressCode === 'refresh_not_started'
-            ? t('pages.membersPage.dashboardRefresh.not_started')
-            : t('pages.membersPage.dashboardRefresh.press_failed')}
-          {...(pressCode === 'refresh_not_started'
-            ? { noHandoffReason: 'The next step is the owner’s own: turn a refresh on in Schedule, or wait for the running one.' }
-            : { report: reportForError(press.error), askAgent: true, onStage })}
+          message={t('pages.membersPage.dashboardRefresh.not_started')}
+          noHandoffReason="The next step is the owner's own: turn a refresh on in Schedule, or wait for the running one."
+          testId="dashboard-refresh-press-failed"
+        />
+      )}
+      {press.isError && !['refresh_too_soon', 'refresh_state_unreadable', 'refresh_not_started', 'refresh_not_recording'].includes(pressCode) && (
+        <ErrorNotice
+          variant="inline"
+          message={t('pages.membersPage.dashboardRefresh.press_failed')}
+          report={reportForError(press.error)}
+          askAgent
+          onStage={onStage}
           testId="dashboard-refresh-press-failed"
         />
       )}

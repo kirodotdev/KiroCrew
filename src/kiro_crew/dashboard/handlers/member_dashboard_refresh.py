@@ -221,7 +221,10 @@ async def api_member_dashboard_refresh_read(request: web.Request) -> web.Respons
             {"error": _UNREADABLE_ERROR, "code": "refresh_state_unreadable"}, status=503
         )
     wait = _wait_s(_presses(request), slug, time.monotonic())
-    return web.json_response({"sources": sources, "wait_s": wait})
+    # False while a refresh has nowhere to record (the Crew Dashboard or the crew log
+    # is off): every run is skipped then, and the bar says so instead of an error.
+    recording = not await asyncio.to_thread(page_refresh.recording_off)
+    return web.json_response({"sources": sources, "wait_s": wait, "recording": recording})
 
 
 async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
@@ -240,6 +243,17 @@ async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
     if owner_denied is not None:
         return owner_denied
     slug, member = resolved
+    off = await asyncio.to_thread(page_refresh.recording_off)
+    if off:
+        # A run would be skipped, so the press starts nothing and spends nothing.
+        return web.json_response(
+            {
+                "error": f"{off} is off, so a refresh has nowhere to record",
+                "code": "refresh_not_recording",
+                "wait_s": 0,
+            },
+            status=409,
+        )
     presses = _presses(request)
     now = time.monotonic()
     wait = _wait_s(presses, slug, now)

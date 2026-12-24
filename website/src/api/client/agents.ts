@@ -497,6 +497,9 @@ export interface DashboardRefreshState {
   sources: DashboardRefreshSource[]
   /** Seconds until a press is accepted again; 0 when it is now. */
   wait_s: number
+  /** False while a refresh has nowhere to record (the Crew Dashboard or the crew log
+   *  is off): every run is skipped, never counted as a failure. */
+  recording?: boolean
 }
 
 export interface DashboardRead {

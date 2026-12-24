@@ -255,6 +255,27 @@ OFF_ERROR: Final[str] = (
 
 
 #: The deny reason a run of a refresh job the page in force does not declare fails with.
+#: The skip reason while a refresh has nowhere to record. A skip, not a failure: the
+#: fire-time gate's refusals feed no auto-pause, so switching back on resumes the job.
+NOT_RECORDING_SKIP: Final[str] = (
+    "Skipped: {what} is off, so this Dashboard refresh has nowhere to record. It runs "
+    "again on its schedule once it is on"
+)
+
+
+def recording_off() -> str:
+    """What stops a page refresh from recording now: ``"the Crew Dashboard"``, ``"the
+    crew log"``, or ``""`` when both are on. Config and env reads: blocking."""
+    from kiro_crew.crew_log import emit as crew_log_emit
+    from kiro_crew.members import crew_panel_enabled
+
+    if not crew_panel_enabled():
+        return "the Crew Dashboard"
+    if not crew_log_emit.enabled():
+        return "the crew log"
+    return ""
+
+
 RETIRED_ERROR: Final[str] = (
     "Error: the Dashboard page in force does not run this refresh script; the next "
     "sync removes the job"
@@ -273,6 +294,9 @@ def run_refusal(job: Any) -> str | None:
         return None
     if getattr(job, "enabled", False) is not True:
         return OFF_ERROR
+    off = recording_off()
+    if off:
+        return NOT_RECORDING_SKIP.format(what=off)
     slug, type_name = owner
     try:
         _version, entries = applied_refresh(slug)

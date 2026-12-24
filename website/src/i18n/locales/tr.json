@@ -16307,7 +16307,8 @@
         "script_failed_title": "{{source}} yenilemesi başarısız oldu. Betiği düzeltmesini ajandan isteyin.",
         "changed_title": "{{source}} yenilemesi durdu. Sayfayı yeniden uygulamasını ajandan isteyin.",
         "off_failed": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı",
-        "off_failed_updated": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı · {{ago}} güncellendi"
+        "off_failed_updated": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı · {{ago}} güncellendi",
+        "not_recording": "Yenilemeler duraklatıldı: Crew şu anda sayfa verilerini kaydetmiyor."
       }
     },
     "migrationPage": {

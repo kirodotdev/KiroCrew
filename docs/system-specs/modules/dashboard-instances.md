@@ -156,6 +156,15 @@ jobs of a Bot that is gone (its binding file absent; a binding that does not res
 right now keeps its jobs, and a pinned page that cannot be read, or a record whose `package` pin is not well formed (`Instance.package_malformed`), or one behind a link (which the store reads as no record), changes no job; one Bot's failure is logged and the rest go on; a gone Bot's scripts folder with no job left is removed too), and deleting a Bot removes its jobs with its goal
 check-ins. A failed sync does not undo the apply: the reply's `refresh` names it.
 
+A run that cannot record is skipped, not failed, when the cause is a setting or the page
+itself, so no switch or page change pauses a healthy job for good: the Crew Dashboard or
+the crew log switched off (`page_refresh.recording_off`, checked in `run_refusal` before
+launch; Schedule shows the skip and the bar says refreshes are paused), a job of a page no
+longer in force or of a Bot that is gone (`RETIRED_ERROR`), a job that is off, a changed
+file, and a policy refusal at fire time. None of these feeds the auto-pause counter. A
+real script error, a record the door refuses for its content, and an outage that outlasts
+five runs (the Bot's identity unresolvable, a crew-log append failing) still count.
+
 The jobs run on their schedule, on each Heartbeat (`run_page_refresh`; a Heartbeat whose
 model wake waits for a host sign-in still runs them, `goal_reminder.refresh_without_wake`), and when the
 person presses the Dashboard tab's **Refresh data** button (`POST

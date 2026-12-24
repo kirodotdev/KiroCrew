@@ -18,6 +18,12 @@ from kiro_crew.testing.clock import ManualClock
 _REAL_SOURCES = route._sources
 
 
+@pytest.fixture(autouse=True)
+def _recording_on(monkeypatch):
+    """The suite runs with the crew log off; these tests are about a page that can
+    record, and the ones about a switch that is off set it themselves."""
+    monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
+
 def _wire(monkeypatch) -> list[tuple]:
     ran: list[tuple] = []
 
@@ -309,3 +315,30 @@ def test_the_state_read_takes_no_foreign_key_under_the_prefix_as_a_source(monkey
 
     request = make_mocked_request("GET", "/", app={"state": SimpleNamespace(crons=_Store())})
     assert asyncio.run(route._job_types(request, "ada-bot")) == {"j1": "ci", "off:ci": "ci"}
+
+
+@pytest.mark.parametrize("off", ["the Crew Dashboard", "the crew log"])
+def test_a_press_while_nothing_records_starts_nothing_and_says_why(monkeypatch, off) -> None:
+    ran = _wire(monkeypatch)
+    monkeypatch.setattr(page_refresh, "recording_off", lambda: off)
+    status, body = _press({"state": SimpleNamespace(crons=object())})
+    assert status == 409 and body["code"] == "refresh_not_recording" and off in body["error"]
+    assert ran == []
+    monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
+    status, _body = _press({"state": SimpleNamespace(crons=object())})
+    assert status == 200  # the refused press did not spend the 30 s
+
+
+def test_the_state_read_says_whether_a_refresh_can_record(monkeypatch) -> None:
+    _wire(monkeypatch)
+    request = make_mocked_request(
+        "GET",
+        "/api/members/ada-bot/dashboard/refresh?member=ada",
+        app={"state": SimpleNamespace(crons=object())},
+    )
+    monkeypatch.setattr(page_refresh, "recording_off", lambda: "the crew log")
+    body = json.loads(asyncio.run(route.api_member_dashboard_refresh_read(request)).body)
+    assert body["recording"] is False
+    monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
+    body = json.loads(asyncio.run(route.api_member_dashboard_refresh_read(request)).body)
+    assert body["recording"] is True
