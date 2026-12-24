@@ -141,6 +141,23 @@ def test_a_retained_record_written_beside_the_apps_does_not_unseal_an_app(
 
 
 @BOTH
+def test_a_retained_mask_inside_data_keeps_data_writable_and_its_target_masked(
+    crew: Path, backend: str
+) -> None:
+    """A stale or written record seals the app, but its mask no longer refuses ``data/``."""
+    a = _app(crew, "alpha")
+    (a / "data" / "token.json").write_text("{}", encoding="utf-8")
+    (crew / "apps" / ".alpha-credential-masks.json").write_text(
+        json.dumps({"name": "alpha", "credentialMasks": ["token.json"]}), encoding="utf-8"
+    )
+    plan = sandbox._spawn_plan(backend, "standard")
+    assert a.as_posix() in plan.operator_readonly
+    assert os.path.realpath(a / "data") in plan.operator_writable
+    assert plan.refusals == ()
+    assert any(m.path.endswith("apps/alpha/data/token.json") for m in plan.masks)
+
+
+@BOTH
 def test_an_app_without_a_real_data_folder_or_a_move_aside_name_is_not_sealed(
     crew: Path, backend: str
 ) -> None:
