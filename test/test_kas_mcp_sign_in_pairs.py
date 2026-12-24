@@ -766,12 +766,34 @@ async def test_dead_tokens_are_cleared_by_the_engine_that_read_them(tmp_path, ca
 
 
 @pytest.mark.asyncio
-async def test_a_client_given_up_stays_given_up_when_another_engine_stores_it_again(tmp_path):
+@_PAIR_CASES
+async def test_storing_the_saved_client_again_writes_nothing(tmp_path, tokens_key):
+    """Its new stamp is no change, and a new revision would fail other engines' deletes."""
+    client_key = _CLIENT_OF[tokens_key]
+    await _signed_in(tmp_path, "C1", "R1", tokens_key)
+    store, engine = kss.McpGrantStore(tmp_path), _server(tmp_path)
+    saved = store.get(client_key)
+    await _put(engine, client_key, await _get(engine, client_key))
+    assert store.get(client_key) == saved
+    # The engine's own delete still finds the entry it read.
+    await _drop(engine, tokens_key)
+    await _drop(engine, client_key)
+    assert _vault(tmp_path) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["before", "after"])
+async def test_a_client_given_up_stays_given_up_when_another_engine_stores_it_again(
+    tmp_path, stored
+):
     await _signed_in(tmp_path, "C1", "R1")
     engine, other = _server(tmp_path), _server(tmp_path)
     await _get(engine, _CLIENT_KEY)
-    await _drop(engine, _CLIENT_KEY)
+    if stored == "after":
+        await _drop(engine, _CLIENT_KEY)
     await _put(other, _CLIENT_KEY, await _get(other, _CLIENT_KEY))
+    if stored == "before":
+        await _drop(engine, _CLIENT_KEY)
     assert await _get(engine, _CLIENT_KEY) is None
     assert await _get(_server(tmp_path), _CLIENT_KEY) == _registration("C1")
 

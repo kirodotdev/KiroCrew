@@ -999,21 +999,27 @@ class SecretStorageServer:
         """Keep a registration until its tokens arrive.
 
         The client of saved tokens is written now: the engine moves a saved
-        registration to the other name and then deletes the first. A saved client
-        no read is given does not count, or the new one would be given to nobody.
-        A store that fails leaves the registration held before: the engine is taken
-        to give up a sign-in whose store was refused.
+        registration to the other name and then deletes the first. Saved under this
+        name already, it stays as it is: a new revision would make another engine's
+        delete of it miss. A saved client no read is given does not count, or the new
+        one would be given to nobody. A store that fails leaves the registration held
+        before: the engine is taken to give up a sign-in whose store was refused.
         """
         key = names.client
         both = (key, names.other_client)
+        kept: dict[str, str | None] = {}
 
         def decide(saved: _SavedEntries) -> dict[str, str | None]:
-            keep = saved.takes(names, value) and not self._replaced(saved, key)
-            return {key: value} if keep else {}
+            if not saved.takes(names, value) or self._replaced(saved, key):
+                return {}
+            if saved.same_client(key, value):
+                kept[key] = saved.revision(key)
+                return {}
+            return {key: value}
 
         self._storing[key] = value
         try:
-            revisions = await self._guarded(self._store.change(decide))
+            revisions = await self._guarded(self._store.change(decide)) or kept
         finally:
             del self._storing[key]
         self._hold(key, value)
