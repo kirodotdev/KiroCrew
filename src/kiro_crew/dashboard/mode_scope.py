@@ -995,7 +995,14 @@ async def _end_yolo_not_back(state: DashboardState) -> None:
     saved = chat_yolo.Saved()
     for grant in owed:
         if grant.slot not in crewmates:
-            await asyncio.to_thread(chat_yolo.end, grant.session, reason="all_chats", saved=saved)
+            # Only the grant read above: a YOLO picked in the chat since is newer and stays.
+            await asyncio.to_thread(
+                chat_yolo.end,
+                grant.session,
+                reason="all_chats",
+                after_pick=grant.pick,
+                saved=saved,
+            )
     if not saved.ok:
         from kiro_crew import kept_grants
 

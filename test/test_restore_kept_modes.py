@@ -301,6 +301,33 @@ async def test_a_press_ends_only_the_yolo_it_would_end_in_an_open_chat(
 
 
 @pytest.mark.asyncio
+async def test_a_press_keeps_a_newer_yolo_picked_while_it_reads_the_chats(
+    boot, press, monkeypatch
+) -> None:
+    session = _history_key_for(LATE)
+    held = {session: 1}
+
+    def _end(key, *, after_pick=None, **_k) -> bool:
+        # As ``chat_yolo.end`` reads it under its lock: a newer pick's grant stays.
+        if key in held and (after_pick is None or held[key] <= after_pick):
+            del held[key]
+        return True
+
+    def _picked_meanwhile(chats):
+        held[session] = 2  # the owner picks YOLO in the chat while the press reads
+        return {}
+
+    monkeypatch.setattr(chat_yolo, "end", _end)
+    monkeypatch.setattr(chat_trust_restart, "profile_modes_of", _picked_meanwhile)
+    monkeypatch.setattr(
+        chat_yolo, "grants", lambda: [chat_yolo.ChatGrant(session, LATE, 0, 0, pick=1)]
+    )
+    async with boot({}) as run:
+        await press(run.state, "normal")
+        assert held == {session: 2}
+
+
+@pytest.mark.asyncio
 async def test_a_press_the_disk_refuses_leaves_a_late_chat_its_kept_mode(
     boot, press, monkeypatch
 ) -> None:
