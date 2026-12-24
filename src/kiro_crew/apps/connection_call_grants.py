@@ -371,6 +371,20 @@ def connection_calls_waiting(name: str, manifest: Any) -> list[str]:
     return [e for e in row.get("staged", []) if grants.get(e.partition("/")[0]) is not None]
 
 
+def only_unconnected(name: str, manifest: Any, widening: dict[str, list[str]]) -> bool:
+    """Whether an update's *widening* is only Connection tools the page cannot approve yet.
+
+    Each of them belongs to a Connection that is not connected. One whose sign-in cannot
+    be read is not counted: connecting is not known to be what it needs. Blocking.
+    """
+    if any(entries for family, entries in widening.items() if family != GRANT_FAMILY):
+        return False
+    added = widening.get(GRANT_FAMILY) or []
+    row = connection_calls_grant_row(name, manifest).get("connectionCallsGrant", {})
+    grants = row.get("grants", {})
+    return bool(added) and all(grants.get(e.partition("/")[0], "") is None for e in added)
+
+
 __all__ = [
     "CONSENT_REFUSAL_STATUS",
     "ConnectionConsentRefused",
@@ -391,4 +405,5 @@ __all__ = [
     "entry",
     "is_connection_slug",
     "is_tool_name",
+    "only_unconnected",
 ]

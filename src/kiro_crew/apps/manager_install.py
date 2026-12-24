@@ -1264,13 +1264,21 @@ def update_app(
             resources=f"name={name!r}",
             error="update added permissions.api/events entries; approve to grant them",
         )
+        # Deferred: it reaches crew_oauth, which the MCP listing path must not load.
+        from kiro_crew.apps.connection_call_grants import only_unconnected  # noqa: PLC0415
+
+        asks = (
+            "this version adds tools of a Connection that is not connected; they stay off "
+            "until you connect it in Settings → Connections and approve them on the app page"
+            if only_unconnected(name, manifest, grant_widening)
+            else "this version requests new permissions, which stay off until you "
+            "approve them on the app page"
+        )
         return AppResult(
             ok=True,
             name=name,
             message=(
-                f"updated {name} v{old_version} -> v{manifest.version}; "
-                "this version requests new permissions, which stay off until you "
-                "approve them on the app page" + startup_notice
+                f"updated {name} v{old_version} -> v{manifest.version}; {asks}" + startup_notice
             ),
         )
     return AppResult(

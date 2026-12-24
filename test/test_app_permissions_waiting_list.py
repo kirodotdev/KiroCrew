@@ -327,7 +327,9 @@ async def test_an_update_that_adds_a_tool_rings_only_when_the_owner_can_approve_
 
     held[SLUG] = None
     before = await permissions_waiting_note.snapshot(JIRA)
-    assert update_app(_jira_source(tmp_path, "v2", [READ, WRITE], "1.1.0")).ok
+    result = update_app(_jira_source(tmp_path, "v2", [READ, WRITE], "1.1.0"))
+    assert result.ok
+    assert "connect it in Settings" in result.message
     assert await permissions_waiting_note.publish(state, JIRA, before=before) is False
     assert _rows() == {JIRA: False}
 
@@ -335,5 +337,7 @@ async def test_an_update_that_adds_a_tool_rings_only_when_the_owner_can_approve_
     assert _rows() == {JIRA: True}
     more = f"{SLUG}/editJiraIssue"
     before = await permissions_waiting_note.snapshot(JIRA)
-    assert update_app(_jira_source(tmp_path, "v3", [READ, WRITE, more], "1.2.0")).ok
+    result = update_app(_jira_source(tmp_path, "v3", [READ, WRITE, more], "1.2.0"))
+    assert result.ok
+    assert "stay off until you approve them on the app page" in result.message
     assert await permissions_waiting_note.publish(state, JIRA, before=before) is True
