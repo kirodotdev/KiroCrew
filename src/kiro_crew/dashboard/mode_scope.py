@@ -150,7 +150,9 @@ def not_saved_response() -> web.Response:
 
 
 #: The bell and the 503 for a pick whose older, wider mode is still on disk.
-OLD_MODE_MAY_RETURN = "The mode changed, but a restart may bring the old one back."
+OLD_MODE_MAY_RETURN = (
+    "The mode changed, but it was not saved. Pick it again to keep it after a restart."
+)
 
 
 def kept_record_response() -> web.Response:

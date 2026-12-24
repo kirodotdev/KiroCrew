@@ -13,7 +13,7 @@ import { chatLaunchMemoryMode, chatLaunchOpensDraft } from '../../app-sdk/chatLa
 import { i18nT } from '../../i18n/t'
 import { useSessionTabs } from '../../hooks/useSessionTabs'
 import { useAppSelector, useAppStore, type AppDispatch } from '../../store'
-import { selectSlotListComplete, selectSlotListWaiting } from '../../store/dashboardSlice'
+import { selectSlotListComplete, selectSlotListMayBeShort, selectSlotListWaiting } from '../../store/dashboardSlice'
 import {
   clearSwitchSlotGone,
   createSlot,
@@ -178,7 +178,8 @@ export function useChatPageSessionController({
   // A chat the list leaves out while this holds may still come back, so nothing
   // below calls it missing or opens another one in its place.
   const listWaiting = useAppSelector(selectSlotListWaiting)
-  const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs, lastCreatedActivation, createdChatOpensTab, lastOwnTabOpen, listWaiting)
+  const listMayBeShort = useAppSelector(selectSlotListMayBeShort)
+  const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs, lastCreatedActivation, createdChatOpensTab, lastOwnTabOpen, listMayBeShort)
   /**
    * Every tab path that activates a session is gated on `connected`, for the
    * reason the sidebar row's own click already documents: an offline

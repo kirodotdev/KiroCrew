@@ -32,6 +32,7 @@ from kiro_crew.dashboard import server as srv
 from kiro_crew.dashboard import token_secret
 from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
 from kiro_crew.dashboard.chat_api import resume
+from kiro_crew.dashboard.chat_handlers import ResumeRefusal
 from kiro_crew.dashboard.chat_utils import _history_key_for
 from kiro_crew.testing.wait import async_wait_until
 
@@ -72,12 +73,12 @@ def boot(tmp_path, monkeypatch):
     monkeypatch.setattr(chat_persistence, "_prefetch_open_slot_inputs", _read)
 
     @contextlib.asynccontextmanager
-    async def _boot(kept: dict[str, str]):
+    async def _boot(kept: dict[str, str], *, sessions: dict[str, str] | None = None):
         chats = [
             {
                 "key": key,
                 "mode": mode,
-                "session": _history_key_for(key),
+                "session": (sessions or {}).get(key, _history_key_for(key)),
                 "keep": True,
                 "owner_set": mode == "trust",
                 "own_pick": True,
@@ -156,18 +157,75 @@ async def test_a_chat_built_by_something_else_meanwhile_comes_in_its_kept_mode(
         if how == "delivery":
             await chat_persistence.rehydrate_slot_from_history_async(run.state, LATE)
         else:
-            resume._materialise_slot_from_history(
-                run.state,
-                name=LATE,
-                meta=run.state.conversation_log.get_metadata(_history_key_for(LATE)),
-                all_messages=[],
-                history_key=_history_key_for(LATE),
+            await resume.resume_slot_from_history(
+                run.state, name=LATE, history_key=_history_key_for(LATE)
             )
-            run.state.end_slot_construction(LATE)
         # Never in the mode the press replaced; the press reaches it with the restore.
         assert _mode(run.state, LATE) == ("normal" if pressed else "trust")
         await run.finish()
         assert _mode(run.state, LATE) == ("trust_reads" if pressed else "trust")
+
+
+@pytest.mark.asyncio
+async def test_a_reopened_channel_chat_keeps_its_mode_under_its_channel_link(boot) -> None:
+    """The record names the channel session, which the reopen links after it builds the chat."""
+    linked = "slack:1700000000.000100"
+    async with boot({LATE: "trust"}, sessions={LATE: linked}) as run:
+        await asyncio.to_thread(
+            run.state.conversation_log.update_metadata,
+            _history_key_for(LATE),
+            {"linked_session_key": linked},
+        )
+        outcome = await resume.resume_slot_from_history(
+            run.state, name=LATE, history_key=_history_key_for(LATE)
+        )
+        assert outcome.slot is not None and outcome.slot.linked_session_key == linked
+        assert _mode(run.state, LATE) == "trust"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_reopen_leaves_the_kept_mode_for_the_restore(boot) -> None:
+    async def _refuse(_slot):
+        return ResumeRefusal("no", "resume_conflict", 409)
+
+    async with boot({LATE: "trust"}) as run:
+        outcome = await resume.resume_slot_from_history(
+            run.state, name=LATE, history_key=_history_key_for(LATE), containment=_refuse
+        )
+        assert outcome.refusal is not None and LATE not in run.state._slots
+        await run.finish()
+        assert _mode(run.state, LATE) == "trust"
+
+
+@pytest.mark.asyncio
+async def test_a_reopen_still_in_flight_when_the_restore_ends_keeps_its_mode(
+    boot, monkeypatch
+) -> None:
+    ending, entered, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    real = chat_trust_restart._restore
+
+    async def _restore(state, held):
+        ending.set()
+        return await real(state, held)
+
+    async def _hold(_slot):
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(chat_trust_restart, "_restore", _restore)
+    async with boot({LATE: "trust"}) as run:
+        reopen = asyncio.create_task(
+            resume.resume_slot_from_history(
+                run.state, name=LATE, history_key=_history_key_for(LATE), containment=_hold
+            )
+        )
+        await entered.wait()
+        finishing = asyncio.create_task(run.finish())
+        await ending.wait()
+        release.set()
+        assert (await reopen).refusal is None
+        await finishing
+        assert _mode(run.state, LATE) == "trust"
 
 
 @pytest.mark.asyncio

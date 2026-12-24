@@ -2554,7 +2554,7 @@
       "gateway_yolo_locked": "YOLO è attivo per l’intero gateway. Disattivalo nelle Impostazioni per scegliere una modalità qui.",
       "open_settings": "Apri Impostazioni",
       "chat_yolo_failed": "Impossibile attivare YOLO in questa chat. Riprova.",
-      "mode_change_not_saved": "La modalità è cambiata, ma non è stata salvata. Dopo un riavvio può tornare la modalità precedente.",
+      "mode_change_not_saved": "La modalità è cambiata, ma non è stata salvata. Selezionala di nuovo per mantenerla dopo un riavvio.",
       "mode_not_saved": "Non è stato possibile salvare la modalità, quindi non è cambiata. Riprova.",
       "pick_superseded": "Una scelta di modalità più recente in questa chat ha sostituito questa.",
       "yolo_confirm_title": "Attivare YOLO?",

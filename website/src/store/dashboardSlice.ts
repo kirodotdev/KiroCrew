@@ -71,6 +71,7 @@ const initialState: DashboardState = {
   slotsListPartial: false,
   slotsRestoring: null,
   slotsAwaitSocketList: false,
+  slotsListUnconfirmed: false,
   slotsHeldKeys: [],
   slotsHoldChannels: false,
   slotsLoaded: false,
@@ -930,6 +931,7 @@ const dashboardSlice = createSlice({
       relayUnreadIfHolding(state, hadUnreadRelayHold)
     },
     sseDisconnected(state, action: PayloadAction<OfflineCause | null | undefined>) {
+      if (state.slotsAwaitSocketList || state.firstSocketPending) state.slotsListUnconfirmed = true
       state.connected = false
       state.firstSocketPending = false
       state.offlineCause = action.payload ?? null
@@ -942,6 +944,7 @@ const dashboardSlice = createSlice({
      *  older gateway and reads as complete. */
     sseSlotsPartial(state, action: PayloadAction<boolean>) {
       state.unreadDrainHeld = action.payload
+      state.slotsListUnconfirmed = false
       if (state.slotsAwaitSocketList) state.slotsAwaitSocketList = false
       if (state.slotsListPartial === action.payload) return
       state.slotsListPartial = action.payload
@@ -1929,6 +1932,12 @@ const listRestoring = (d: DashboardState): boolean => d.slotsListPartial && d.sl
  */
 export const selectAwaitsSocketList = (state: { dashboard: DashboardState }): boolean =>
   (!state.dashboard.connected && !!state.dashboard.firstSocketPending) || !!state.dashboard.slotsAwaitSocketList
+/**
+ * True while a chat the list leaves out may still exist: ask this before deleting
+ * anything saved for a chat that is not listed.
+ */
+export const selectSlotListMayBeShort = (state: { dashboard: DashboardState }): boolean =>
+  selectSlotListWaiting(state) || !!state.dashboard.slotsListUnconfirmed
 /**
  * True while the list on screen was read over HTTP and the socket has not sent its first
  * list: an HTTP reply carries no label. A plain reconnect clears `slotsLoaded`, so the list

@@ -21,7 +21,7 @@ import SessionGridView from '../components/SessionGridView'
 import PaneDim from '../components/PaneDim'
 import { loadChatConfig, saveChatConfig } from '../pages/chat/ChatSettings'
 import { renderWithProviders, createConnectedTestStore } from './helpers'
-import { fetchSlots, sseConnected, sseSlots, sseSlotsPartial, addSlotOptimistic } from '../store/dashboardSlice'
+import { fetchSlots, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, addSlotOptimistic } from '../store/dashboardSlice'
 import type { ChatSlot } from '../types'
 import { api, ApiError } from '../api/client'
 import { emitSlotFocused } from '../hooks/useWebSocket'
@@ -490,6 +490,22 @@ describe('SessionGridView — healing a restored layout', () => {
     await act(async () => {
       store.dispatch(sseSlotsPartial(false))
       store.dispatch(sseSlots([{ key: 'a' }, { key: 'b' }] as unknown as ChatSlot[]))
+    })
+    expect(screen.getByTestId('pane-b')).toBeTruthy()
+    expect(onCollapse).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['closes before its first list', true],
+    ['never opens', false],
+  ])('does not prune against an HTTP list when the socket %s', async (_name, opened) => {
+    seedStore('a', splitOf([leaf('l-a', 'a'), leaf('l-b', 'b')]))
+    seedApi([])
+    const { store, onCollapse } = renderGrid('a')
+    await act(async () => {
+      if (opened) store.dispatch(sseConnected())
+      store.dispatch(fetchSlots.fulfilled([{ key: 'a' }] as unknown as ChatSlot[], 'r1'))
+      store.dispatch(sseDisconnected(null))
     })
     expect(screen.getByTestId('pane-b')).toBeTruthy()
     expect(onCollapse).not.toHaveBeenCalled()

@@ -199,6 +199,9 @@ export interface DashboardState extends CloseWatchState {
    *  over HTTP meanwhile fills the rows but may predate the restore, so it does not
    *  make the list complete. False at boot: a store with no socket reads as before. */
   slotsAwaitSocketList: boolean
+  /** True when the socket closed, or never opened, before it sent a list: what is on
+   *  screen may still be a part of the chats, so nothing is deleted for being left out. */
+  slotsListUnconfirmed: boolean
   /** Known omitted keys that remain unsafe to drain after the global hold clears. */
   slotsHeldKeys: string[]
   /** Hold every channel-origin key when the gateway could not list channel sessions. */

@@ -1526,6 +1526,11 @@ async def _restore(state: Any, held: tuple[HeldMode, ...]) -> list[tuple[HeldMod
     if not isinstance(getattr(state, _BACK_ATTR, None), _Back):
         setattr(state, _BACK_ATTR, _Back())
     back = getattr(state, _BACK_ATTR)
+    # A History reopen holds its chat out of the list until it publishes; the restore
+    # stays open for it, so it still gets its mode or its report.
+    building = getattr(state, "_slots_under_construction", ())
+    while any(entry.key in building for entry in held):
+        await asyncio.sleep(0.05)
     for entry in held:
         slot = state.get_slot(entry.key)
         if slot is not None:

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { matchPath, useLocation, useNavigate } from 'react-router-dom'
 import { useMutation } from '@tanstack/react-query'
 import { useAppSelector, useAppDispatch, useAppStore } from '../store'
-import { selectSlotListWaiting } from '../store/dashboardSlice'
+import { selectSlotListMayBeShort } from '../store/dashboardSlice'
 import { createChatForView, type CreatedChatView } from '../lib/createdChatView'
 import { X, Plus } from 'lucide-react'
 import ErrorNotice from './ErrorNotice'
@@ -202,7 +202,7 @@ export default function EmbedTabStrip() {
 
   // Remove tabs whose slots were deleted (skip if slots not yet hydrated). While the
   // list may still be missing sessions, only one that was listed and has left it is gone.
-  const listWaiting = useAppSelector(selectSlotListWaiting)
+  const listWaiting = useAppSelector(selectSlotListMayBeShort)
   const prevKeysRef = useRef<ReadonlySet<string>>(new Set())
   useEffect(() => {
     // An empty list prunes nothing, so what was listed before it still counts next time.

@@ -278,7 +278,6 @@ def _materialise_slot_from_history(
     # consumes capacity for the process lifetime. ``slot`` may be unbound if
     # ``get_or_create_slot`` itself raised (e.g. the under-construction create
     # guard), so the rollback is conditional on it existing.
-    from kiro_crew.dashboard import chat_trust_restart
     from kiro_crew.dashboard.relay_archive import mark_cron_run_read_only
     from kiro_crew.dashboard.slot_persistence import metadata_codec
 
@@ -355,7 +354,6 @@ def _materialise_slot_from_history(
     # A slot built here has no creator (RESUME leaves ``created_by`` to a revive), so it is not
     # thread-born: an older mark is dropped, and a revive marks it again from its verified creator.
     members_mod.note_worker_lineage(slot.key, "")
-    chat_trust_restart.give_back(state, slot)  # its kept mode, while the boot restore runs
     # DELIBERATELY does NOT end construction on success -- the caller ends it at
     # its own tail, after its finalization (import awaits Layer B write/join + a
     # durable save with the slot RETRACTED from ``_slots``). This asymmetry is
@@ -1970,11 +1968,13 @@ async def _resume_slot_from_history_noted(
         from kiro_crew.dashboard.transcript_binding import bind_transcript
 
         bind_transcript(state, slot)
-    # The slot was registered throughout hydration (so a concurrent same-key
-    # resume resolved it and hit the idempotency guard) but hidden from the
-    # payload while under construction. End construction and push once: this is
-    # the first frame any client sees, and it shows a fully hydrated session.
+    # The slot was registered throughout hydration (so a concurrent same-key resume
+    # hit the idempotency guard) but hidden from the payload while under construction.
+    # End construction and push once: clients first see a fully hydrated session.
     state.end_slot_construction(slot.key)
+    from kiro_crew.dashboard import chat_trust_restart
+
+    chat_trust_restart.give_back(state, slot)  # its kept mode: linked, past every refusal
     if relinked and slot.autocompact_pct is not None and state.sessions:
         # The materialiser seeded the restored compaction override under the
         # pre-link key, and the link moves ``effective_session_key`` to the

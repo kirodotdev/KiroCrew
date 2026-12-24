@@ -2141,7 +2141,7 @@
       "gateway_yolo_locked": "YOLO tüm ağ geçidi için açık. Burada mod seçmek için Ayarlar'dan kapatın.",
       "open_settings": "Ayarları aç",
       "chat_yolo_failed": "YOLO bu sohbette açılamadı. Tekrar deneyin.",
-      "mode_change_not_saved": "Mod değişti ama kaydedilmedi. Yeniden başlattıktan sonra eski mod geri gelebilir.",
+      "mode_change_not_saved": "Mod değişti ama kaydedilmedi. Yeniden başlatmadan sonra da kalması için tekrar seçin.",
       "mode_not_saved": "Mod kaydedilemedi, bu yüzden değişmedi. Tekrar deneyin.",
       "pick_superseded": "Bu sohbetteki daha yeni bir mod seçimi bunun yerini aldı.",
       "yolo_confirm_title": "YOLO açılsın mı?",

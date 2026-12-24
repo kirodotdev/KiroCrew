@@ -164,7 +164,7 @@ export default function SessionGridView({
   // list the gateway labels partial while it restores, names too few sessions to prune by.
   // So may a list read over HTTP before this socket sent its own: it carries no label.
   const slotsComplete = useAppSelector((s) =>
-    s.dashboard.slotsLoaded && !s.dashboard.slotsListPartial && !selectAwaitsSocketList(s))
+    s.dashboard.slotsLoaded && !s.dashboard.slotsListPartial && !selectAwaitsSocketList(s) && !s.dashboard.slotsListUnconfirmed)
 
   // Once the slot list loads, heal a restored layout: drop panes whose session was
   // deleted/archived while away. Runs once (the first complete, non-empty list).
