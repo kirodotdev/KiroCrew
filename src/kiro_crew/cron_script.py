@@ -247,7 +247,14 @@ def run_script_sandboxed(
         try:
             script_body = _read_script_body(file_path_str)
         except ValueError as exc:
+            if expected_sha256:
+                # A page-pinned body it cannot read: the integrity refusal, not a failure.
+                return {"status": "error", "error": CHANGED_ERROR, "integrity_refused": True}
             return {"status": "error", "error": f"Script unreadable: {exc}"}
+        if expected_sha256 and verified_body(file_path_str, expected_sha256, script_body)[1]:
+            # The page's digest before the grant's pin: changed bytes are a refusal the
+            # owner is told of, never a stale grant to re-approve.
+            return {"status": "error", "error": CHANGED_ERROR, "integrity_refused": True}
         resolved_secret_env, secret_err = _secret_env_precheck(
             secret_env,
             secret_env_pin,

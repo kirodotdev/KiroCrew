@@ -173,6 +173,16 @@ def test_setting_an_attribute_or_key_on_refresh_still_saves(tail: str):
     )
 
 
+def test_a_script_the_schedule_page_would_mask_is_refused() -> None:
+    """The owner reviews it in Schedule, which masks credential-shaped text: a script
+    shown masked could be turned on for bytes nobody saw."""
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    script = f"TOKEN = {github_classic()!r}\n\ndef refresh(ctx):\n    pass\n"
+    with pytest.raises(ArtifactValidationError, match="masks"):
+        _canon([{"type": "ci", "every_min": 10, "script": script}])
+
+
 def test_two_entries_for_one_type_and_too_many_entries_are_refused():
     one = {"type": "ci", "every_min": 10, "script": SCRIPT}
     with pytest.raises(ArtifactValidationError, match="already refreshed"):

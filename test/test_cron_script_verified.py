@@ -148,6 +148,34 @@ def test_a_started_script_cannot_claim_the_launchers_integrity_refusal(spawned) 
     assert "integrity_refused" not in result, result
 
 
+def test_a_granted_pinned_script_that_changed_is_a_refusal_not_a_stale_grant(
+    monkeypatch, spawned
+) -> None:
+    """The page's digest is checked before the grant's pin: changed bytes are the
+    integrity refusal, never a grant to re-approve or a counted failure."""
+    path = _script(_SWAP)
+    called: list[str] = []
+
+    def precheck(*_a, **_k):
+        called.append("grant")
+        return {}, "stale"
+
+    monkeypatch.setattr(cron_script, "_secret_env_precheck", precheck)
+    result = run_script_sandboxed(
+        f"{path}:run",
+        "job9",
+        timeout=FALLBACK_TIMEOUT_SECS,
+        expected_sha256=_digest(_GOOD),
+        secret_env={"API_TOKEN": "vault:api"},
+    )
+    assert result == {
+        "status": "error",
+        "error": cron_script.CHANGED_ERROR,
+        "integrity_refused": True,
+    }
+    assert called == [] and spawned == []
+
+
 def test_a_job_naming_no_digest_runs_the_live_file(spawned) -> None:
     path = _script(_GOOD)
     result = run_script_sandboxed(f"{path}:run", "job3", timeout=FALLBACK_TIMEOUT_SECS)

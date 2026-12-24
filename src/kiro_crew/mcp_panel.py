@@ -470,7 +470,11 @@ def _refresh_tail(reply: dict[str, Any]) -> str:
     if not isinstance(refresh, dict):
         return ""
     if refresh.get("error"):
-        return f" Refresh scripts: NOT reconciled ({refresh['error']}); apply again to retry."
+        # No "apply again": after a rollback that would put the saved draft live.
+        return (
+            f" Refresh scripts: NOT reconciled ({refresh['error']}); the next apply, "
+            "rollback or gateway start reconciles them."
+        )
     waiting = int(refresh.get("added") or 0) + int(refresh.get("turned_off") or 0)
     if waiting:
         return (
