@@ -1,13 +1,13 @@
 /**
- * A Bot's home channel drawn as today's Bot chat (the owner's call, 12-21): the
- * same bubbles, from the same components. The Bot's messages are its chat's
+ * A Bot's home channel drawn as the Bot chat: the same bubbles, from the same
+ * components. The Bot's messages are its chat's
  * gray bubbles on the left (`AssistantMessage` in `CrewmateMessage`, grouped
  * corners along a run), the reader's own are the accent bubbles on the right
  * (`UserMessage`), and the time shows as a line between messages
  * (`CrewmateTimeDivider`). A teammate's message sits on the left as the Bot
  * chat draws a Shared Crew teammate's (an outlined bubble under their name).
  * With more than one person in the channel (a team chat) each left-side run
- * opens with its author's face and name; with one, it reads exactly as today.
+ * opens with its author's face and name; with one, it reads as the Bot chat.
  */
 import CrewAvatar from '../../../components/CrewAvatar'
 import CrewmateTimeDivider, { opensTimeGroup } from '../../../components/chat/CrewmateTimeDivider'

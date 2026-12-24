@@ -31,8 +31,8 @@ import { Conversation } from './BotMessagingView'
 import { BotHomeUnanswered } from './BotHomeUnanswered'
 import { botMessagingView, useBotHome, useBotHomeOn, useBotMessagingUsers, useBotMessagingView, useOpenChannel } from './useBotMessaging'
 
-/** What the Bot page asks: show the home stream, today's chat (a gateway with no
- *  home channels), or the open's failure with a retry. Once the Bot's own chat
+/** What the Bot page asks: show the home stream, the Bot's chat (a gateway with
+ *  no home channels), or the open's failure with a retry. Once the Bot's own chat
  *  has stood in for a failed open this visit, it stays on screen until the
  *  reader presses Open (*ready*: the channel is there now): no Retry, refetch
  *  or later open swaps it out from under a draft. */
@@ -43,9 +43,10 @@ export function useBotHomeStream(bot: string): { channel: string | null; pending
   const standIn = on && !!bot && !home.unsupported && !home.pending && !home.id
   useEffect(() => { if (standIn) botMessagingView.showFallback(bot) }, [standIn, bot])
   if (home.unsupported) return { channel: null, pending: false, transcript: false, error: null, ready: false, ownChat: false, retry: home.retry }
+  // The Bot's own chat, editable, after the reader's click put a draft there:
+  // shown at once, while the channel still opens too.
+  if (on && ownChat === bot && !fallback.includes(bot)) return { channel: null, pending: false, transcript: false, error: null, ready: false, ownChat: true, retry: home.retry }
   if (on && (standIn || fallback.includes(bot))) return { channel: null, pending: false, transcript: false, error: home.id ? null : home.error, ready: !!home.id, ownChat: false, retry: home.retry }
-  // The Bot's own chat, editable, after the reader's click put a draft there.
-  if (on && home.id && ownChat === bot) return { channel: null, pending: false, transcript: false, error: null, ready: false, ownChat: true, retry: home.retry }
   return { channel: home.id, pending: home.pending, transcript: !!home.id && transcript === bot, error: home.error, ready: false, ownChat: false, retry: home.retry }
 }
 
@@ -207,7 +208,7 @@ export function WorkingTranscriptMenuRow({ bot }: { bot: string }) {
   const on = useBotMessagingView().transcript === bot
   return (
     <DropdownMenuItem onSelect={() => botMessagingView.setTranscript(on ? null : bot)} data-testid="bot-home-transcript-menu-row">
-      <ScrollText size={13} className="shrink-0 text-muted" aria-hidden="true" />
+      {on ? <MessagesSquare size={13} className="shrink-0 text-muted" aria-hidden="true" /> : <ScrollText size={13} className="shrink-0 text-muted" aria-hidden="true" />}
       <span className="flex-1">{t(on ? 'pages.botMessaging.back_to_messages' : 'pages.botMessaging.working_transcript')}</span>
     </DropdownMenuItem>
   )
@@ -257,7 +258,8 @@ export function WorkingTranscriptOpener({ bot, inBar }: { bot: string; inBar: bo
       aria-pressed={on}
       data-testid="bot-home-transcript-toggle"
     >
-      <ScrollText size={inBar ? 18 : 14} aria-hidden="true" />
+      {/* Back to messages wears the messages icon wherever it shows. */}
+      {on ? <MessagesSquare size={inBar ? 18 : 14} aria-hidden="true" /> : <ScrollText size={inBar ? 18 : 14} aria-hidden="true" />}
       {/* On, it says where it leads: back to the home channel. Icon only on a
           narrow window, where the label would run under the identity pill. */}
       <span className={inBar ? 'sr-only' : 'sr-only sm:not-sr-only'}>{t(on ? 'pages.botMessaging.back_to_messages' : 'pages.botMessaging.working_transcript')}</span>
@@ -265,11 +267,12 @@ export function WorkingTranscriptOpener({ bot, inBar }: { bot: string; inBar: bo
   )
 }
 
-/** Bring the read-only transcript's answer cards (`data-answer-cards`, drawn by
- *  ChatPane) into view and focus the first control in them. Whether one was there. */
 /** How long the answer jump waits for a card: the pane's first page plus the
  *  approval card's fade-in, with room for a slow load. */
 const ANSWER_FOCUS_WAIT_MS = 5000
+
+/** Bring the read-only transcript's answer cards (`data-answer-cards`, drawn by
+ *  ChatPane) into view and focus the first control in them. Whether one was there. */
 
 function focusAnswerCards(from: HTMLElement | null): boolean {
   // Only this transcript's own pane: another chat on the page (a session in the

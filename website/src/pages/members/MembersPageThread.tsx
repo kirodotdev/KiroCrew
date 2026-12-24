@@ -700,10 +700,9 @@ export function MembersPageThreadColumn({
   // Not over the read-only Working transcript, which moves nothing.
   useMoveToBackgroundShortcut(activeSlot && threadView.chatUncovered && !sidePanel.panelSessionFocused && !home.transcript ? activeSlot : null)
   const { patrol, isNeedsYou } = rosterSignals
-  // The Bot's turn waits on an approval or a question: the home stream says so.
-  // shortcut: the card is answered where the dashboard already shows it (its
-  // notification, the Sessions page); in the home channel itself once
-  // approvals post there as cards (PR 3).
+  // The Bot's turn waits on an approval or a question: the home stream says so,
+  // and its line opens the Working transcript at the card.
+  // shortcut: approvals do not post in the channel as cards; upgrade when they do.
   const homeNeedsYou = !!active && !!home.channel && isNeedsYou(active)
   const { openMember, openArtifactInThread } = navigation
   const { closeTeamView, teamMembers } = teamView
@@ -1228,7 +1227,7 @@ export function MembersPageThreadColumn({
                         slotKey={activeSlot}
                         agentLocked
                         composerInput={CrewComposer}
-                        // The Working transcript is a read-only debug view (owner's call).
+                        // The Working transcript is a read-only debug view.
                         readOnly={home.transcript}
                         readOnlyFooter={<TranscriptReadOnlyBar />}
                         frameless

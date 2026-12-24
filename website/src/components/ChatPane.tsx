@@ -1650,7 +1650,7 @@ export default function ChatPane({
         <div ref={inputAreaRef} className="relative z-10 dock-inert">
         {readOnly ? (
           <div data-testid="chat-pane-read-only-footer">
-            {/* What answers a waiting turn stays answerable, as today. */}
+            {/* What answers a waiting turn stays answerable. */}
             <div className="px-4 mx-auto w-full" style={{ maxWidth: 'var(--mc-input-width, 900px)' }} data-answer-cards="approval">
               <ReadOnlyApprovalCard slotKey={slotKey} approvalMode={displayMode} />
               {crewModeRoot(paneSlot) && <CrewApprovalCards root={slotKey} />}

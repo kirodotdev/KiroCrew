@@ -411,6 +411,28 @@ describe('Bot home stream', () => {
     expect(result.current.error).not.toBeNull()
   })
 
+  it('a team inbox answer shows the Bot\'s own chat at once, while the channel still opens', async () => {
+    let open: (c: Conversation) => void = () => {}
+    vi.spyOn(botMessagingApi, 'openHome').mockImplementation(() => new Promise(r => { open = r }))
+    act(() => { botMessagingView.showOwnChat('momo', true) })
+    const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
+    expect(result.current).toMatchObject({ channel: null, pending: false, ownChat: true })
+    await act(async () => { open(HOME) })
+    expect(result.current).toMatchObject({ channel: null, ownChat: true })
+    act(() => { botMessagingView.backToMessages() })
+    expect(result.current).toMatchObject({ channel: 'home-momo', ownChat: false })
+  })
+
+  it('leaving the page ends a Working transcript, so the next visit opens the channel', async () => {
+    const { result } = renderHook(() => useBotHomeStream('momo'), { wrapper: wrap })
+    await waitFor(() => expect(result.current.channel).toBe('home-momo'))
+    act(() => { botMessagingView.answerInTranscript('momo') })
+    expect(result.current.transcript).toBe(true)
+    act(() => { botMessagingView.endVisit() })
+    expect(result.current.transcript).toBe(false)
+    expect(renderHook(() => useBotMessagingView()).result.current).toMatchObject({ transcript: null, answer: false })
+  })
+
   it('the header offers the Working transcript switch over the Bot\'s own chat too', () => {
     expect(transcriptSwitchShown({ channel: null, ownChat: true })).toBe(true)
     expect(transcriptSwitchShown({ channel: 'home-momo', ownChat: false })).toBe(true)

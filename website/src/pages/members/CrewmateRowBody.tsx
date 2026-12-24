@@ -208,7 +208,7 @@ export default function CrewmateRowBody({
           preview's width, and so where its ellipsis cuts, does not move as the
           row turns unread and read again. */}
       {/* Bot messaging on: the count comes from the Bot's home channel, where
-          its messages now are. With no count, the row keeps its unread dot for
+          its messages are. With no count, the row keeps its unread dot for
           the Bot's own chat (a failed turn only the transcript shows). */}
       {signals.homeUnread !== undefined && (signals.homeUnread > 0 || !signals.unread) ? (
         <BotHomeUnreadBadge count={signals.homeUnread} testId={testIdPrefix} />

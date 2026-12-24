@@ -151,7 +151,7 @@ export interface BotHome {
   id: string | null
   pending: boolean
   /** This gateway has no home channels (the route answers 404): the page keeps
-   *  today's Bot chat. */
+   *  the Bot's chat. */
   unsupported: boolean
   /** Any other failed open (the server still starting): the page says so and
    *  offers `retry`, rather than send the reader to the Bot's own chat. */
@@ -399,7 +399,7 @@ export const botMessagingView = {
   /** The page closed: the next visit opens each home channel as usual. */
   endVisit() {
     shownBot = null
-    if (view.fallback.length || view.ownChat) setView({ fallback: [], ownChat: null })
+    if (view.fallback.length || view.ownChat || view.transcript || view.answer) setView({ fallback: [], ownChat: null, transcript: null, answer: false })
   },
 }
 

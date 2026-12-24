@@ -494,7 +494,7 @@ longer its parent.
   Bot's chat column; members, listen modes and delivery status are a drawer behind
   the header's (i), and the side panel is hidden while a channel is open.
   With the preview on, a Bot's page keeps its header, Profile and side panel, and
-  the stream under the header is its home channel, drawn as today's Bot chat
+  the stream under the header is its home channel, drawn as the Bot chat
   (`BotHomeRows.tsx`: the chat's bubbles in its content width, a teammate's outlined on the left, and each
   left-side run under its author's face and name once two people or more are in it,
   and no system row; `BotHomeStream.tsx`). A reply the Bot wrote only in its own
@@ -513,7 +513,7 @@ longer its parent.
   press protocol as the transcript's, `chat-core/stop/useSlotStop.ts`, each surface
   holding its own press) and its
   Background tasks bar sit over the composer, its roster row shows the channel's
-  unread, the Bot's own chat is read only while it or its Working transcript is on
+  unread, the Bot's own chat is marked read only while it or its Working transcript is on
   screen (the home stream does not draw its rows),
   home channels stay out of the Channels list, and the header's Working
   transcript switch shows the Bot's own chat through ChatPane's opt-in `readOnly`
@@ -522,14 +522,14 @@ longer its parent.
   shows its picture with no control over the browser; the pending question and tool approval
   cards stay and answer the waiting turn with no chat message). The home stream's
   "Waiting for your answer" opens the transcript at those cards. A
-  `PUT bots/{bot}/home` answered 404 (a gateway without home channels) keeps today's
+  `PUT bots/{bot}/home` answered 404 (a gateway without home channels) keeps the Bot's
   chat; any other failure shows that chat under one plain sentence ("Couldn't open
   radar's messages. Showing its working transcript instead.") and Retry, with no
   Ask the agent. Once that chat has stood in during a visit of the page, it
   stays until the reader presses Open: a Retry, a refetch or a reopen that opens
   the channel only shows "radar's messages are ready." with Open
   (`useBotHomeStream`'s `ready`, `botMessagingView.fallback`). Leaving by Open is
-  leaving a chat as on main: its draft stays parked in that chat, and its
+  leaving a chat as any switch does: its draft stays parked in that chat, and its
   read-only transcript footer lists it (collapsed pastes spelled out, files
   named); a staged quote is dropped, as `useMessageQuote` drops it on any switch.
   Nothing hands a draft from the Bot's chat to the home composer. A reader's click
@@ -544,7 +544,7 @@ longer its parent.
   above the composer, never over the rows. The
   read-only footer names the draft: "Unsent draft in radar's chat". The home composer's draft is kept
   per channel in the tab's sessionStorage, so a reload keeps it. The header's
-  switch is the only Working transcript control (the owner's call in review); the
+  switch is the only Working transcript control; the
   transcript's footer draws no label of its own. A post goes out as typed
   (only the blank check trims, and trailing blank lines are left out), so an
   indented first line stays code.
