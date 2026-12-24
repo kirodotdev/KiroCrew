@@ -702,6 +702,31 @@ def test_a_streamed_marker_line_reads_as_the_finished_message_reads_it(monkeypat
     assert "".join(text for _ts, text in _appends(slack)) == OPTIONS_RE_LINE.sub("", reply)
 
 
+_QUOTE_CASES = [
+    case
+    for case in json.loads(
+        (Path(__file__).parent / "fixtures" / "options_marker_quote_cases.json").read_text(
+            encoding="utf-8"
+        )
+    )["cases"]
+    if case["kept"] is not None or case["name"] == "blockquote, last line"
+]
+
+
+@pytest.mark.parametrize("size", [1, 7, 1_000], ids=["by-character", "by-7", "whole"])
+@pytest.mark.parametrize("case", _QUOTE_CASES, ids=lambda c: c["name"])
+def test_a_streamed_quoted_marker_line_reads_as_the_finished_message_reads_it(
+    monkeypatch, case, size
+):
+    # A block quote or list item marker line that more text follows streams as written;
+    # one that ends the reply is its footer and is kept off the stream.
+    monkeypatch.setattr(slack_handler, "_EDIT_INTERVAL", 0.0)
+    reply = case["reply"]
+    slack, _sessions = _run([_text(reply[i : i + size]) for i in range(0, len(reply), size)])
+
+    assert "".join(text for _ts, text in _appends(slack)) == OPTIONS_RE_LINE.sub("", reply)
+
+
 def test_a_fence_left_open_at_a_wait_does_not_reach_the_next_message():
     slack = _StoredSlack()
     _run_on(

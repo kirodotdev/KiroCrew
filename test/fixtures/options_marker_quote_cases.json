@@ -16,6 +16,18 @@
     {"name": "wrapped marker line, text after", "reply": "**[OPTIONS: Delete all | Keep]**\nmore text", "options": ["Delete all", "Keep"], "kept": null},
     {"name": "a dash with no space is not a list item", "reply": "-[OPTIONS: Delete all | Keep]\nmore text", "options": ["Delete all", "Keep"], "kept": null},
     {"name": "indented four spaces is not a quote", "reply": "    > [OPTIONS: Delete all | Keep]\nmore text", "options": ["Delete all", "Keep"], "kept": null},
-    {"name": "ten digits is not a list item", "reply": "1234567890. [OPTIONS: Delete all | Keep]\nmore text", "options": ["Delete all", "Keep"], "kept": null}
+    {"name": "ten digits is not a list item", "reply": "1234567890. [OPTIONS: Delete all | Keep]\nmore text", "options": ["Delete all", "Keep"], "kept": null},
+    {"name": "list item, a keep-visible tag after", "reply": "- [OPTIONS: Delete all | Keep]\n<!-- keep-visible -->", "options": ["Delete all", "Keep"], "kept": null},
+    {"name": "blockquote, a no-break space after", "reply": "> [OPTIONS: Delete all | Keep]\n\u00a0", "options": ["Delete all", "Keep"], "kept": null},
+    {"name": "list item, a deliver tag after", "reply": "- [OPTIONS: Delete all | Keep]\n<!-- deliver:dashboard -->", "options": ["Delete all", "Keep"], "kept": null},
+    {"name": "blockquote, a plain comment after", "reply": "> [OPTIONS: Delete all | Keep]\n\n<!-- note -->\n", "options": ["Delete all", "Keep"], "kept": null},
+    {"name": "list item, a comment then text after", "reply": "- [OPTIONS: Delete all | Keep]\n<!-- note -->\nmore", "options": [], "kept": "- [OPTIONS: Delete all | Keep]"},
+    {"name": "list item, a zero-width no-break space after", "reply": "- [OPTIONS: Delete all | Keep]\n\ufeff", "options": [], "kept": "- [OPTIONS: Delete all | Keep]"},
+    {"name": "list item, text between two comments after", "reply": "- [OPTIONS: Delete all | Keep]\n<!-- a --> x <!-- b -->", "options": [], "kept": "- [OPTIONS: Delete all | Keep]"},
+    {"name": "list item, an unclosed comment after", "reply": "- [OPTIONS: Delete all | Keep]\n<!--x", "options": [], "kept": "- [OPTIONS: Delete all | Keep]"},
+    {"name": "list item, an ideographic space after", "reply": "- [OPTIONS: Delete all | Keep]\n\u3000", "options": ["Delete all", "Keep"], "kept": null},
+    {"name": "list item after a U+2028 break, text after", "reply": "intro\u2028- [OPTIONS: Delete all | Keep]\nmore", "options": [], "kept": "- [OPTIONS: Delete all | Keep]"},
+    {"name": "list item, U+2028 then text", "reply": "- [OPTIONS: Delete all | Keep]\u2028more", "options": [], "kept": "- [OPTIONS: Delete all | Keep]"},
+    {"name": "list item, two U+2029 then text", "reply": "- [OPTIONS: Delete all | Keep]\u2029\u2029more", "options": [], "kept": "- [OPTIONS: Delete all | Keep]"}
   ]
 }
