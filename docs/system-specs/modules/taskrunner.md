@@ -505,6 +505,7 @@ one that ended on a tool result: each prompt of the step streams through
 - `_start_lock` serializes concurrency admission, completed-run pruning, ID allocation, durable planning-placeholder persistence, and `_tasks` registration
 - Step, review and decompose sessions are opened through `sessions.open_task_session(..., agent=...)` so the task runs with the run's explicit `run.agent`, or, when there is none, the template its own captured carrier names, resolved per run as each session opens (`inherited_step_agent`, § Module Architecture); `get_or_create()` is only the lesson-extraction fallback when there is no runtime key
 - A fresh Codex session on the run's shared runtime applies Crew's model and reasoning settings before it is registered for a turn. When Crew's model resolution yields no pin, the adapter selects the model. Crew applies the configured effort if that model offers it and leaves the adapter's effort in place otherwise. If Codex refuses a model pin or an offered effort, startup closes the session and reports the setting that failed before sending a prompt.
+- A fresh KAS session on the run's shared runtime (planner, step, review, lesson) starts on the model and effort a chat on the same agent gets, applied before the session is registered. A pin the account is not served, or an effort KAS refuses, is logged as a warning and the run goes on with the model the session has.
 - Each step gets its own session: `taskrunner:{task_id}:task{N}` (fresh per step, reset after)
 - Each task gets its own work dir: `{work_dir}/{spec_stem}/`
 - `cancel(task_id)` cancels specific task; `cancel()` cancels all. A cancel sent while a pause is still in progress (`pausing`) wins: the run ends `cancelled` with its unfinished steps cancelled, as a cancel on a running run does. A stop-frozen run whose pause `_settle_stopped_run` is already writing keeps that pause
@@ -896,7 +897,7 @@ The `/api/projects` alias (list, get, rename, delete) answers only the owner and
 | GET | `/api/taskrunner` | Status with all runs, each with its `task_details` |
 | POST | `/api/taskrunner` | Start from file path or inline (`__inline__:` prefix) |
 | POST | `/api/taskrunner/cancel` | Cancel specific (`{task_id}` in body) or all |
-| POST | `/api/taskrunner/plan` | Decompose input into a planned project |
+| POST | `/api/taskrunner/plan` | Decompose input into a planned project. `"include_memory": false` plans and later runs every step without the memory group |
 | POST | `/api/taskrunner/plan/cancel` | Cancel planning |
 | POST | `/api/taskrunner/from-chat` | Create or update a plan from chat-provided steps |
 | DELETE | `/api/taskrunner/{task_id}` | Delete finished run from memory + disk |

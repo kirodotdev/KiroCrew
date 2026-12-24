@@ -1084,6 +1084,18 @@ edited on Settings → Browser and applies without a restart.
 | `pods.sign_in` | How a pod that `kirocrew pod up` starts signs in to Kiro. `host` changes nothing: the pod signs in as it did before. `api_key` starts each new pod signed in with the Kiro API key saved for pods (`POD_KIRO_API_KEY` in the data home's `.env`), with no setup in the pod. `host_login` lets each new pod borrow this computer's Kiro Crew sign-in (`kirocrew kas login`; access tokens only), once the machine owner chose it from their own dashboard. Only the machine owner saves that key, through `POST /api/pods/sign-in`; it is never stored in `config.json` and no route returns it. With no key saved a pod signs in as with `host`. `kirocrew pod up --sign-in host\|api-key\|host-login\|none` overrides it for one pod. Read when a pod boots, so `pod restart` applies a change on Linux and macOS; on Windows, where `pod restart` is not available, a change reaches the next pod `pod up` starts | `"host"` |
 | `pods.host_login_allowed` | `true` once the machine owner chose `host_login` for pods through `POST /api/pods/sign-in` from their own dashboard: a pod in `host_login` mode then borrows this computer's sign-in without the `pod_host_sign_in` Feature Preview, and an app may switch pods to `host_login`. Only the owner turns it off (`host_login_allowed: false`). Ignored in an LTS build. Read when a pod boots and on each lend | `false` |
 
+### App hosts
+
+Limits on the remote hosts an app launches through its hosts grant (`permissions.hosts`;
+an app's agent tools use it). An agent cannot change these: `config.json` is read-only
+inside its sandbox.
+
+| Key | Description | Default |
+|-----|-------------|---------|
+| `app_hosts.max_live_per_app` | The most hosts one app may have launched and not removed at once. `0` stops apps from launching hosts. Loads clamped to 0 to 20. Read at each launch | `2` |
+| `app_hosts.lifetime_hours` | How long a host an app launched stands before Kiro Crew removes it (the gateway checks every 5 minutes). An app may ask for less, never more. Loads clamped to 1 to 72. A host keeps the lifetime it was launched with | `4` |
+| `app_hosts.sizes` | The size keys an app may launch a host with, one list for every lane. The EC2 tiers are `light`, `balanced`, `power` and their `-x86` forms; another lane an edition offers has its own size keys, which that lane documents. To let apps use another lane, add its keys to the list, for example `kirocrew config set app_hosts.sizes '["light", "light-x86", "<that lane's key>"]'`. A key a lane does not know fails that lane's launch. Empty stops apps from launching hosts | `["light", "light-x86"]` |
+
 ### Skills
 
 | Key | Description | Default |

@@ -93,7 +93,7 @@ def _setup_fake_kirocrew(d: Path) -> None:
                         "id": "abc123",
                         "name": "test-job",
                         "message": "hello",
-                        "cron_expr": "0 9 * * *",
+                        "schedule": {"kind": "cron", "cron_expr": "0 9 * * *"},
                     }
                 ],
             }

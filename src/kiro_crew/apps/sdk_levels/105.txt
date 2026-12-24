@@ -1,0 +1,2 @@
+#57096
+`permissions.hosts` and the gateway-only `ctx.hosts`: list, launch and remove the remote hosts the app launched through core's cloud launcher, inside the owner's app_hosts limits.
