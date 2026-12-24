@@ -1,0 +1,230 @@
+"""A credential given as its own ``args`` element refuses the export.
+
+Two places read an MCP server's ``args`` for a credential: ``mcp_candidates`` when the
+plan is written, which marks the server blocked, and ``_clean_mcp_server`` when the bundle
+is built, which refuses because that field cannot be stripped without breaking the server.
+Both read the JSON text of the list, where a flag and its value are separate strings with
+``", "`` between them, and the detectors need the label next to the value. So
+``["--token=<value>"]`` is caught, and ``["--token", "<value>"]``, the usual way to write
+an argv, needs a second view.
+
+Both places also scan the list as the command line it becomes. These tests pin both
+directions at each place: the two-element form answers like the one-element form, and
+args with no credential read exactly as before.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+
+import pytest
+
+from .test_producer import load_build, make_crew, sign_plan
+
+_posix_only = pytest.mark.skipif(
+    os.name != "posix",
+    reason="the crew bundle builder is POSIX-only; guarded off on platforms without an "
+    "atomic no-follow primitive (Windows). See the POSIX-only entry guard.",
+)
+
+# Built at run time and plainly not a real credential: 32 hex characters is the shape of
+# the value in the report, and no source line here carries it next to a label.
+_DUMMY = "0123456789abcdef" * 2
+# A value that holds a space and starts with a short word. The detectors end a value at
+# a space, so only the shell-quoted reading of the command line sees it whole.
+_SPACED = "ab 12cd34ef56"
+
+
+def _clean(args: object) -> dict:
+    mod = load_build()
+    return mod._clean_mcp_server("gh", {"command": "npx", "args": args}, [])
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-y", "@acme/mcp-server", "--token", _DUMMY],
+        ["--password", _DUMMY],
+        ["--api-key", _DUMMY],
+        ["--user", "someone", "--token", _DUMMY, "--verbose"],
+        ["--password", _SPACED],
+    ],
+    ids=["token", "password", "api-key", "between-other-flags", "value-with-a-space"],
+)
+def test_a_credential_in_its_own_element_refuses(args: list) -> None:
+    mod = load_build()
+    with pytest.raises(mod.ExportRefused) as caught:
+        mod._clean_mcp_server("gh", {"command": "npx", "args": args}, [])
+    message = str(caught.value)
+    assert "'gh'" in message and "'args'" in message, message
+    assert "env var" in message, message
+    assert (
+        _DUMMY not in message and _SPACED not in message
+    ), "the refusal must not print the value it found"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        _DUMMY,
+        "ab\n12cd34ef56",
+        "a\\b12345678cd",
+        "`whoami`12345678",
+        "caf\u00e9-pass-12345",
+    ],
+    ids=["hex", "line-break", "backslash", "backtick", "non-ascii"],
+)
+@pytest.mark.parametrize("flag", ["--password", "--token"])
+def test_the_two_element_form_is_caught_wherever_the_one_element_form_is(
+    flag: str, value: str
+) -> None:
+    """The rule this change keeps: splitting ``--flag=value`` in two must not hide it.
+
+    Stated against the one-element form rather than as a list of verdicts, because what
+    the detectors make of a value is theirs to decide. Each value here is one the
+    one-element form refuses, which the first assertion checks so no row passes idly.
+    """
+    mod = load_build()
+
+    def refused(args: list) -> bool:
+        try:
+            mod._clean_mcp_server("gh", {"command": "npx", "args": args}, [])
+        except mod.ExportRefused:
+            return True
+        return False
+
+    def blocked(args: list) -> bool:
+        (candidate,) = mod.mcp_candidates({"mcpServers": {"gh": {"command": "npx", "args": args}}})
+        return bool(candidate.blocked)
+
+    one, two = [f"{flag}={value}"], [flag, value]
+    assert refused(one) and blocked(one), "the control: the one-element form is caught"
+    assert refused(two), "the build must refuse the two-element form too"
+    assert blocked(two), "the plan must block the two-element form too"
+
+
+def test_the_one_element_form_still_refuses() -> None:
+    """The control from the report: the form the scan already caught."""
+    mod = load_build()
+    with pytest.raises(mod.ExportRefused, match="carries a credential in 'args'"):
+        mod._clean_mcp_server("gh", {"command": "npx", "args": [f"--token={_DUMMY}"]}, [])
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-y", "@acme/mcp-server", "--port", "8080"],
+        ["-y", "@modelcontextprotocol/server-filesystem", "/home/someone/project"],
+        ["--directory", "/srv/mcp", "run", "server.py"],
+        ["--token-file", "/run/secrets/token"],
+        ["--token-env", "GITHUB_TOKEN"],
+        ["--token", "${GITHUB_TOKEN}"],
+        ["--token-file", "/run/my secrets/token"],
+        ["--title", "My Dog Project"],
+        ["--password", "", "--port=8080"],
+        ["--port", 8080],
+        "--port 8080",
+    ],
+    ids=[
+        "port",
+        "path",
+        "subcommand",
+        "token-file",
+        "token-env",
+        "env-reference",
+        "token-file-with-a-space",
+        "plain-value-with-spaces",
+        "empty-value-then-flag",
+        "int-element",
+        "string-not-list",
+    ],
+)
+def test_args_with_no_credential_are_kept_as_written(args: object) -> None:
+    """Non-vacuity: the second view must not refuse an ordinary server.
+
+    The env reference is the case worth having. The refusal tells the owner to move the
+    value into an env var, so the argv that does exactly that has to export.
+    """
+    assert _clean(args) == {"command": "npx", "args": args}
+
+
+def _plan_entry(args: object) -> object:
+    mod = load_build()
+    (candidate,) = mod.mcp_candidates({"mcpServers": {"gh": {"command": "npx", "args": args}}})
+    return candidate
+
+
+def test_the_plan_blocks_a_credential_in_its_own_element() -> None:
+    """The plan must not list as includable a server the build then refuses."""
+    candidate = _plan_entry(["-y", "@acme/mcp-server", "--token", _DUMMY])
+    assert candidate.blocked.startswith("contains a credential"), candidate.blocked
+    assert _DUMMY not in candidate.blocked, "the plan must not print the value it found"
+    spaced = _plan_entry(["--password", _SPACED])
+    assert spaced.blocked.startswith("contains a credential"), spaced.blocked
+    assert _SPACED not in spaced.blocked
+
+
+def test_the_plan_answer_for_the_other_forms_is_unchanged() -> None:
+    """The one-element form reads as it did, and a clean server is still includable."""
+    one_element = _plan_entry([f"--token={_DUMMY}"])
+    assert one_element.blocked.startswith("contains a credential -- mcp/gh:"), one_element.blocked
+    assert _plan_entry(["-y", "@acme/mcp-server", "--port", "8080"]).blocked == ""
+    assert _plan_entry(["--token", "${GITHUB_TOKEN}"]).blocked == ""
+    assert _plan_entry("--port 8080").blocked == ""
+    assert _plan_entry(["--title", "My Dog Project"]).blocked == ""
+    assert _plan_entry(["--password", "", "--port=8080"]).blocked == ""
+
+
+@_posix_only
+def test_the_real_build_refuses_and_ships_nothing(tmp_path: pathlib.Path) -> None:
+    """The report's own path: a signed plan that includes the server, then the build.
+
+    The plan check answers first, as it does for the one-element form. The build's own
+    guard is then driven without it, so a plan that reaches the build some other way is
+    refused there and nothing is written.
+    """
+    mod = load_build()
+    src = make_crew(
+        tmp_path / "home",
+        mcp_servers={
+            "gh": {"command": "npx", "args": ["-y", "@acme/mcp-server", "--token", _DUMMY]}
+        },
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+    crew = mod.resolve_crew("frontdesk", src)
+    spec = mod.read_agent_spec(crew)
+    plan_path = sign_plan(mod, crew, spec, work, select={"mcp": {"gh"}})
+    plan = mod.merge_plans([plan_path], "frontdesk")
+    candidates = mod.enumerate_all(crew, spec)
+    with pytest.raises(mod.ExportRefused, match="cannot be included: contains a credential"):
+        mod.verify(plan, "frontdesk", candidates)
+    with pytest.raises(mod.ExportRefused, match="carries a credential in 'args'"):
+        mod.build_bundle(crew, spec, candidates, plan, work / "bundle")
+    # Everything the build wrote sits under ``work``: the plan, and any staged or
+    # promoted bundle file. None of it may hold the value.
+    written = [p for p in work.rglob("*") if p.is_file()]
+    assert plan_path in written
+    assert not any(_DUMMY in p.read_text(encoding="utf-8") for p in written), written
+
+
+@_posix_only
+def test_the_real_build_ships_a_clean_server_unchanged(tmp_path: pathlib.Path) -> None:
+    mod = load_build()
+    server = {"command": "npx", "args": ["-y", "@acme/mcp-server", "--port", "8080"]}
+    src = make_crew(tmp_path / "home", mcp_servers={"gh": server})
+    work = tmp_path / "work"
+    work.mkdir()
+    out = work / "bundle"
+    crew = mod.resolve_crew("frontdesk", src)
+    spec = mod.read_agent_spec(crew)
+    plan_path = sign_plan(mod, crew, spec, work, select={"mcp": {"gh"}})
+    plan = mod.merge_plans([plan_path], "frontdesk")
+    mod.build_bundle(crew, spec, mod.enumerate_all(crew, spec), plan, out)
+    assert json.loads((out / "mcp.json").read_text(encoding="utf-8")) == {
+        "mcpServers": {"gh": server}
+    }
+    agent = json.loads((out / "agent.json").read_text(encoding="utf-8"))
+    assert agent["mcpServers"] == {"gh": server}

@@ -9,6 +9,7 @@ tools that survive.
 from __future__ import annotations
 
 import json
+import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -43,7 +44,17 @@ def _clean_mcp_server(name: str, server: dict, notes: list[str]) -> dict:
 
     ``args`` and ``url`` are LOAD-BEARING: a credential there refuses the export
     rather than being edited out, because a server minus one arg connects and
-    misbehaves. (Ported unchanged from spec.py.)
+    misbehaves. A list of ``args`` is scanned as the JSON text the bundle ships, and
+    as the command line the server is started with. The JSON text puts ``", "``
+    between a flag and its value, and the detectors need the label next to the
+    value, so ``["--token", "<value>"]`` is only a finding as a command line.
+
+    That line is read in two spellings, the same two ``candidates.mcp_candidates``
+    reads for the plan. Plain, with each word spelled as the JSON text spells it, so
+    a value reads exactly as it does in the one-element ``--flag=value`` form; an
+    empty word is written ``''``, because left out the next word would be read as
+    the value of the flag before it. And shell-quoted, because the detectors end a
+    value at a space, so a value that holds one is only read whole inside its quotes.
     """
     out = dict(server)
     for field_name in ("env", "headers"):
@@ -71,7 +82,12 @@ def _clean_mcp_server(name: str, server: dict, notes: list[str]) -> dict:
         value = out.get(field_name)
         if not value:
             continue
-        if _scan.scan_text(json.dumps(value, ensure_ascii=False), f"mcp/{name}/{field_name}"):
+        views = [json.dumps(value, ensure_ascii=False)]
+        if field_name == "args" and isinstance(value, list):
+            words = [str(element) for element in value]
+            spelled = [json.dumps(word, ensure_ascii=False)[1:-1] or "''" for word in words]
+            views += [" ".join(spelled), shlex.join(words)]
+        if any(_scan.scan_text(view, f"mcp/{name}/{field_name}") for view in views):
             raise ExportRefused(
                 f"MCP server {name!r} carries a credential in {field_name!r}. That "
                 f"field cannot be stripped without breaking the server, so the export "
