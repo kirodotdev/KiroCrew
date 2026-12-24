@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import random
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,7 +19,7 @@ import pytest
 from chat_runtime_sharing_helpers import _PlacementProvider
 from test_chat_runtime_sharing import spawner
 from test_chat_runtime_sharing_cleanup import fresh_table_fixture  # noqa: F401
-from test_kas_deferral_share import _CHAT, _ON, _Specs
+from test_kas_deferral_share import _CHAT, _ON, _Admitted, _Specs
 
 from kiro_crew import fabric_session_verdict, runtime_ownership
 from kiro_crew.acp import kas_deferral_share_fabric as share
@@ -97,7 +99,7 @@ class TestGroups:
         assert lists["whole"] == frozenset() and len(set(lists.values())) == 2
 
 
-class TestTheInstalledAgents(_Specs):
+class TestTheInstalledAgents(_Admitted):
     @pytest.fixture(autouse=True)
     def _roster(self, _world):
         self.specs.clear()
@@ -179,6 +181,52 @@ class TestTheInstalledAgents(_Specs):
         texts = {a: share.deferral_surface(_ON, a, "/work", chat) for a in self.specs}
         assert len(set(texts.values())) == 1
         assert share._listed(texts["whole"]) == {"srv::one", "srv::two", "other::x"}
+
+    def _reads(self, monkeypatch) -> list[str]:
+        """The threads the installed agents' files were read on, one entry per read."""
+        read, real = [], share._installed
+
+        def counted(*args):
+            read.append(threading.current_thread().name)
+            return real(*args)
+
+        monkeypatch.setattr(share, "_installed", counted)
+        return read
+
+    def test_chats_starting_together_read_the_agent_files_once(self, monkeypatch):
+        reads = self._reads(monkeypatch)
+        self.specs["local"] = self.spec(tools=["@srv/one"])
+        self.specs["local-2"] = self.spec(tools=["@srv/two"])
+        installed = [SimpleNamespace(name=n) for n in ("one", "two", "whole")]
+        monkeypatch.setattr("kiro_crew.agent_discovery.list_agents", lambda *a, **k: installed)
+        together = threading.Barrier(9)
+
+        def start(agent: str) -> str:
+            together.wait(timeout=30)
+            return self.surface(agent)
+
+        with ThreadPoolExecutor(9) as pool:
+            started = [pool.submit(start, a) for a in ["one", "two", "whole"] * 3]
+            assert len({s.result(timeout=30) for s in started}) == 2
+        assert len(reads) == 1
+        # A file of a chat's own folder is on no such list: asked once, then known.
+        for agent in ("local", "local-2") * 3:
+            self.surface(agent)
+        assert len(reads) == 3
+        self.surface("one")
+        assert len(reads) == 3
+
+    def test_the_agent_files_are_read_off_the_event_loop(self, monkeypatch, tmp_path):
+        reads = self._reads(monkeypatch)
+        placed = self._resolved(monkeypatch, tmp_path, "one", 1)
+        assert len(reads) == 1 and threading.main_thread().name not in reads
+        first = self.engine("one")
+        self.specs["one"] = self.spec(tools=["@srv/moved"])  # moves the placement
+        second = self.engine("one", 7002)
+        share._GROUPS.clear()
+        reads.clear()
+        assert asyncio.run(placed.place(spawner(first, second))) is second
+        assert len(reads) == 1 and threading.main_thread().name not in reads
 
     def _handshaken(self, monkeypatch, agent: str, placed: str) -> AcpRuntime:
         monkeypatch.setattr(kas_secret_storage, "persistence_enabled", lambda: False)

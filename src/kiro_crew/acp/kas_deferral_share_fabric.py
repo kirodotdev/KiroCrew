@@ -210,10 +210,22 @@ def groups(surfaces: dict[str, Surface]) -> dict[str, frozenset[str]]:
     return {name: listed for members, listed in joined for name in members}
 
 
-#: The groups of the installed agents, per settings and kind of chat, with the surfaces they
-#: were made from. Made again only when a starting agent's own surface is not in them.
-_GROUPS: dict[tuple[Any, bool], tuple[dict[str, Surface], dict[str, frozenset[str]]]] = {}
+@dataclass(frozen=True)
+class _Groups:
+    """One read of the installed agents' files: their surfaces and the lists made of them.
+    *others* are the agents a start asked for that are not among them as it runs them."""
+
+    surfaces: dict[str, Surface]
+    lists: dict[str, frozenset[str]]
+    others: frozenset[tuple[str, Surface]] = frozenset()
+
+
+#: The last read, per settings and kind of chat. Read again when an agent starts with a
+#: surface that neither it nor its ``others`` holds; the lock has the chats that start
+#: together wait for one read. Every caller is on a worker thread.
+_GROUPS: dict[tuple[Any, bool], _Groups] = {}
 _GROUPS_LOCK = threading.Lock()
+_MAX_OTHERS: Final = 256
 
 
 def _group_list(
@@ -221,15 +233,18 @@ def _group_list(
 ) -> frozenset[str]:
     key = (tool_search, kas_engine_loader._is_dashboard_chat(session_key))
     with _GROUPS_LOCK:
-        surfaces, lists = _GROUPS.get(key, ({}, {}))
-        if surfaces.get(agent) != mine:
+        held = _GROUPS.get(key)
+        if held is None or (held.surfaces.get(agent) != mine and (agent, mine) not in held.others):
             surfaces = _installed(tool_search, session_key)
-            lists = groups(surfaces)
-            _GROUPS[key] = surfaces, lists
-        if surfaces.get(agent) == mine:
-            return lists[agent]
+            others = held.others if held and len(held.others) < _MAX_OTHERS else frozenset()
+            if surfaces.get(agent) != mine:
+                others |= {(agent, mine)}
+            held = _GROUPS[key] = _Groups(surfaces, groups(surfaces), others)
+    if held.surfaces.get(agent) == mine:
+        return held.lists[agent]
     # Its folder's own file, not an installed one: any group whose list fits, else alone.
-    return next((g for g in sorted(set(lists.values()), key=sorted) if mine.fits(g)), mine.own)
+    fitting = (g for g in sorted(set(held.lists.values()), key=sorted) if mine.fits(g))
+    return next(fitting, mine.own)
 
 
 def _installed(tool_search: "ToolSearchSettings", session_key: str) -> dict[str, Surface]:

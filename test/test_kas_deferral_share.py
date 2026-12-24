@@ -221,7 +221,7 @@ def test_the_spawn_opens_a_deferring_engine_only_with_the_fabric_on(
     assert rt.chat_joinable is joinable
 
 
-class TestTheAdmission(_Specs):
+class _Admitted(_Specs):
     """``resolve_chat_share`` on real agent files, as a chat's start asks it."""
 
     def _resolved(self, monkeypatch, tmp_path, agent: str, n: int):
@@ -253,6 +253,8 @@ class TestTheAdmission(_Specs):
             )
         )
 
+
+class TestTheAdmission(_Admitted):
     def test_two_agents_with_one_list_get_one_key(self, monkeypatch, tmp_path):
         first = self._resolved(monkeypatch, tmp_path, "agent-a", 1)
         second = self._resolved(monkeypatch, tmp_path, "agent-same", 2)
