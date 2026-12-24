@@ -190,7 +190,13 @@ async def save_regenerated_title(
 
     try:
         persist = asyncio.ensure_future(
-            _persist_title(state, slot, still_current=still_current, may_overwrite=_write_gate)
+            _persist_title(
+                state,
+                slot,
+                still_current=still_current,
+                require_write=True,
+                may_overwrite=_write_gate,
+            )
         )
         while True:
             try:
