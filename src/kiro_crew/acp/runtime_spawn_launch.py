@@ -1504,8 +1504,7 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     loader when every row of :func:`kas_engine_loader.defers_behind_engine_loader`
     is sure; it then keeps loaded only its one-by-one picks, the still-starting
     wait and its job tools (:func:`kas_engine_loader.never_defer_ids`), and the
-    process takes no other chat (``defers_mcp_tools``), or with the runtime fabric on
-    only one that would send the same settings (``kas_deferral_share_fabric``). KAS's deferral path
+    process takes no other chat (``defers_mcp_tools``). KAS's deferral path
     ignores ``enabled`` and defers every MCP tool not on ``toolSearch.neverDefer``, so for a spec without the grant the
     payload lists every MCP tool that spec can call there
     (``kas_never_defer_ids``, expanding whole-server grants from

@@ -1,8 +1,7 @@
 """Main's answer with the runtime fabric off, for a third set of gated rows.
 
-B12: a failed ``session/load`` on a host in ``ACP_BACKENDS_SESSION_EVICTION`` is
-closed (``session/close``) only with the fabric on; off, it is only unregistered
-locally and nothing is sent, as on main.
+B12: a failed ``session/load`` is closed (``session/close``) in both states, as on main;
+only with the fabric on is a close the engine did not confirm remembered for the next start.
 
 B16: a followed board's ``crew_work`` row patch is sent at once with the fabric off,
 as on main; with it on, one patch per row per ``CREW_WORK_COALESCE_SECONDS``.
@@ -20,6 +19,7 @@ from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _stub_sel_for_permission_tests  # noqa: F401
 from acp_runtime_helpers import _make_runtime
 
+from kiro_crew.acp import abandoned_load_fabric
 from kiro_crew.acp import runtime_session_registry as registry
 from kiro_crew.acp.runtime import AcpRuntimeError
 from kiro_crew.acp.types import ACP_BACKENDS_SESSION_EVICTION
@@ -34,14 +34,14 @@ def _failing_handle(sid: str) -> MagicMock:
     return handle
 
 
-async def _failed_load(monkeypatch, backend: str) -> tuple[MagicMock, list]:
+async def _failed_load(monkeypatch, backend: str, answer: Exception) -> tuple[MagicMock, list]:
     rt, _, _ = _make_runtime()
     rt._acp_backend = backend
     sent: list = []
 
     async def _fake_send(method, params, timeout=None):
         sent.append(method)
-        return {}
+        raise answer
 
     unregister = MagicMock()
     monkeypatch.setattr(rt, "_send_and_await", _fake_send)
@@ -54,19 +54,23 @@ async def _failed_load(monkeypatch, backend: str) -> tuple[MagicMock, list]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fabric", ["off", "on"])
 @pytest.mark.parametrize("backend", sorted(ACP_BACKENDS_SESSION_EVICTION))
-async def test_b12_off_a_failed_load_sends_nothing_and_unregisters(monkeypatch, backend):
-    monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
-    unregister, sent = await _failed_load(monkeypatch, backend)
-    assert sent == []
-    unregister.assert_called_once_with("sid-a")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("backend", sorted(ACP_BACKENDS_SESSION_EVICTION))
-async def test_b12_on_a_failed_load_is_closed(monkeypatch, backend, runtime_fabric_on):
-    unregister, sent = await _failed_load(monkeypatch, backend)
+async def test_b12_a_failed_load_is_closed_and_only_on_remembered(monkeypatch, backend, fabric):
+    if fabric == "on":
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
+    remembered: list[str] = []
+    monkeypatch.setattr(
+        abandoned_load_fabric,
+        "close_after_unconfirmed_close",
+        lambda _rt, _key, sid: remembered.append(sid),
+    )
+    unregister, sent = await _failed_load(monkeypatch, backend, TimeoutError())
     assert sent == ["session/close"]
+    unregister.assert_called_once_with("sid-a")
+    assert remembered == (["sid-a"] if fabric == "on" else [])
 
 
 def _crew_work_publisher(monkeypatch):
