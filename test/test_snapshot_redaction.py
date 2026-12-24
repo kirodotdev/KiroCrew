@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import tarfile
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -191,143 +192,115 @@ class TestTheProductsOwnKnowledgeLibraryCanLeave:
     """The library is made by its own class, so a table or trigger it gains is judged here."""
 
     LIBRARY = "workspace/knowledge/knowledge.db"
+    WRITERS = "SELECT entity_id, audience FROM entity_text_writers"
+
+    @pytest.fixture
+    def library(self, tmp_path, opened):
+        """Opens the library at a path, or the live one, and closes it after the test."""
+        from kiro_crew.knowledge.store import KnowledgeStore
+
+        def _open(path: Path = tmp_path / "live.db"):
+            return opened(KnowledgeStore(str(path)))
+
+        return _open
+
+    @pytest.fixture
+    def staged(self, tmp_path, library):
+        """Copies the live library, with a token in it, as a snapshot does."""
+
+        def _stage(rel: str = self.LIBRARY, *, script: str = "") -> Path:
+            store = library()
+            store.ensure_fts_index_current()
+            store.add_item("東京都", f"key {_TOKEN} here", "note")
+            store.db.execute("UPDATE items SET embedding_sig = ?", (f"sig {_TOKEN}",))
+            store.db.execute(
+                "INSERT INTO entities (id, name, entity_type, description, created_at, "
+                "updated_at) VALUES ('e1', 'n', 'x', ?, 'now', 'now')",
+                (f"about {_TOKEN}",),
+            )
+            store.db.execute("INSERT INTO entity_text_writers VALUES ('e1', 'bot:one')")
+            store.db.executescript(script)
+            staged = tmp_path / "stage" / rel
+            staged.parent.mkdir(parents=True)
+            with closing(snap.sqlite3.connect(str(staged))) as copy:
+                store.db.backup(copy)
+            return staged
+
+        return _stage
 
     @staticmethod
-    def _staged(tmp_path: Path, rel: str, *, script: str = "") -> Path:
-        """A library with a token in an item, an entity and its writer, copied as a snapshot does."""
-        from kiro_crew.knowledge.store import KnowledgeStore
+    def _schema(db: Path) -> list[tuple]:
+        with closing(snap.sqlite3.connect(str(db))) as conn:
+            return conn.execute(
+                "SELECT type, name, sql FROM sqlite_schema ORDER BY name"
+            ).fetchall()
 
-        store = KnowledgeStore(str(tmp_path / "live.db"))
-        store.add_item("t", f"key {_TOKEN} here", "note")
-        store.db.execute("UPDATE items SET embedding_sig = ?", (f"sig {_TOKEN}",))
-        store.db.execute(
-            "INSERT INTO entities (id, name, entity_type, description, created_at, updated_at) "
-            "VALUES ('e1', 'n', 'x', ?, 'now', 'now')",
-            (f"about {_TOKEN}",),
-        )
-        store.db.execute("INSERT INTO entity_text_writers VALUES ('e1', 'bot:one')")
-        store.db.executescript(script)
-        staged = tmp_path / "stage" / rel
-        staged.parent.mkdir(parents=True)
-        copy = snap.sqlite3.connect(str(staged))
-        store.db.backup(copy)
-        copy.close()
-        store.close()
-        return staged
-
-    def test_it_is_redacted_and_opens_as_a_whole_library(self, tmp_path):
-        from kiro_crew.knowledge.store import KnowledgeStore
-
-        db = self._staged(tmp_path, self.LIBRARY)
+    def test_it_is_redacted_and_opens_as_a_whole_library(self, tmp_path, library, staged):
+        db = staged()
+        schema = self._schema(db)
 
         snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
 
         assert _TOKEN.encode() not in db.read_bytes()
-        columns = "PRAGMA table_info(entity_text_writers)"
-        store = KnowledgeStore(str(tmp_path / "live.db"))
-        live = [tuple(row) for row in store.db.execute(columns)]
-        store.close()
-        store = KnowledgeStore(str(db))
-        assert live and [tuple(row) for row in store.db.execute(columns)] == live
+        assert self._schema(db) == schema, "nothing is taken out of the copy"
+        store = library(db)
         assert store.db.execute("SELECT count(*) FROM items").fetchone()[0] == 1
-        before = store.vector_generation()
-        store.db.execute("UPDATE items SET status = 'archived'")
-        assert before is not None and store.vector_generation() != before
-        writers = "SELECT entity_id, audience FROM entity_text_writers"
-        assert [tuple(row) for row in store.db.execute(writers)] == [("e1", "bot:one")]
-        store.db.execute("INSERT OR IGNORE INTO entity_text_writers VALUES ('e1', 'bot:one')")
-        assert len(store.db.execute(writers).fetchall()) == 1, "the key still holds"
-        store.db.execute("DELETE FROM entities WHERE id = 'e1'")
-        assert store.db.execute(writers).fetchall() == []
-        store.close()
+        assert [tuple(row) for row in store.db.execute(self.WRITERS)] == [("e1", "bot:one")]
 
-    def test_the_same_library_under_the_operators_own_path_refuses(self, tmp_path):
-        self._staged(tmp_path, "workspace/mine/knowledge.db")
+    def test_a_cjk_word_inside_a_run_is_still_found(self, tmp_path, library, staged):
+        db = staged()
+        assert len(library().search_items_fts("東京")) == 1
+
+        snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+
+        assert len(library(db).search_items_fts("東京")) == 1
+
+    def test_the_same_library_under_the_operators_own_path_refuses(self, tmp_path, staged):
+        staged("workspace/mine/knowledge.db")
         with pytest.raises(snapshot_redact.OpaqueFilesPresent):
             snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
 
-    def test_another_trigger_in_the_library_still_refuses(self, tmp_path):
-        clobber = (
-            "CREATE TABLE mine (id INTEGER PRIMARY KEY, note TEXT);"
-            "CREATE TRIGGER clobber AFTER UPDATE ON items BEGIN UPDATE mine SET note = 'x'; END;"
-        )
-        self._staged(tmp_path, self.LIBRARY, script=clobber)
+    @pytest.mark.parametrize(
+        "changed",
+        [
+            "CREATE TRIGGER clobber AFTER UPDATE ON items BEGIN UPDATE notes SET n = 'x'; END",
+            "CREATE TRIGGER clobber AFTER UPDATE ON vector_generation BEGIN DELETE FROM notes; END",
+            "DROP TRIGGER vector_gen_items_upd; CREATE TRIGGER vector_gen_items_upd "
+            "AFTER UPDATE ON items BEGIN UPDATE notes SET n = 'x'; END",
+            "ALTER TABLE vector_generation ADD COLUMN mine",
+        ],
+    )
+    def test_a_trigger_or_counter_that_is_not_the_librarys_refuses(self, tmp_path, staged, changed):
+        staged(script=f"CREATE TABLE notes (n); {changed};")
         with pytest.raises(snapshot_redact.PayloadDatabaseUnprovable):
             snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
 
-    @pytest.mark.parametrize("table", ["entity_text_writers", "vector_generation"])
     @pytest.mark.parametrize(
         "added",
         [
-            "ALTER TABLE {table} ADD COLUMN mine",
-            "CREATE INDEX mine ON {table} ({column})",
-            "CREATE TABLE notes (n); CREATE TRIGGER mine AFTER UPDATE ON {table} "
-            "BEGIN DELETE FROM notes; END",
-            "ALTER TABLE {table} ADD COLUMN mine GENERATED ALWAYS AS (1) VIRTUAL",
-            "CREATE TABLE notes (n); DROP TRIGGER vector_gen_items_upd; "
-            "CREATE TRIGGER vector_gen_items_upd AFTER UPDATE ON items "
-            "BEGIN INSERT INTO notes VALUES ('{table}'); END",
+            "ALTER TABLE entity_text_writers ADD COLUMN mine DEFAULT 'kept'",
+            "CREATE INDEX mine ON entity_text_writers (audience)",
+            "CREATE INDEX mine ON vector_generation (gen)",
         ],
     )
-    def test_a_changed_or_added_definition_refuses(self, tmp_path, table, added):
-        column = "audience" if table == "entity_text_writers" else "gen"
-        self._staged(tmp_path, self.LIBRARY, script=added.format(table=table, column=column))
-        with pytest.raises(snapshot_redact.PayloadDatabaseUnprovable):
-            snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
+    def test_what_was_added_to_a_table_leaves_with_it(self, tmp_path, staged, added):
+        db = staged(script=added)
+        schema = self._schema(db)
 
-    def test_a_restored_library_can_leave_again(self, tmp_path):
-        from kiro_crew.knowledge.store import KnowledgeStore
-
-        db = self._staged(tmp_path, self.LIBRARY)
         snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
-        again = tmp_path / "again" / self.LIBRARY
-        again.parent.mkdir(parents=True)
-        store = KnowledgeStore(str(db))
-        copy = snap.sqlite3.connect(str(again))
-        store.db.backup(copy)
-        copy.close()
-        store.close()
 
-        snapshot_redact.redact_bundle_for_egress(tmp_path / "again")
+        assert self._schema(db) == schema
 
-        store = KnowledgeStore(str(again))
-        assert store.db.execute("SELECT count(*) FROM entity_text_writers").fetchone()[0] == 1
-        store.close()
-
-    def test_a_restored_library_still_finds_a_cjk_word_inside_a_run(self, tmp_path):
-        from kiro_crew.knowledge.store import KnowledgeStore
-
-        store = KnowledgeStore(str(tmp_path / "live.db"))
-        store.ensure_fts_index_current()
-        store.add_item("東京都", f"key {_TOKEN}", "note")
-        assert len(store.search_items_fts("東京")) == 1
+    def test_a_library_without_an_index_keeps_its_version(self, tmp_path):
         db = tmp_path / "stage" / self.LIBRARY
         db.parent.mkdir(parents=True)
-        copy = snap.sqlite3.connect(str(db))
-        store.db.backup(copy)
-        copy.close()
-        store.close()
+        with closing(snap.sqlite3.connect(str(db))) as conn:
+            conn.executescript("CREATE TABLE mine (n); PRAGMA user_version = 7;")
 
         snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
 
-        store = KnowledgeStore(str(db))
-        assert len(store.search_items_fts("東京")) == 1
-        store.close()
-
-    def test_a_memory_store_keeps_its_own_table_of_that_name(self, tmp_path):
-        (tmp_path / "stage").mkdir()
-        db = tmp_path / "stage" / "memory.db"
-        conn = snap.sqlite3.connect(str(db))
-        conn.executescript(
-            "CREATE TABLE vector_generation (n); INSERT INTO vector_generation VALUES (7);"
-        )
-        conn.close()
-
-        snapshot_redact.redact_bundle_for_egress(tmp_path / "stage")
-
-        conn = snap.sqlite3.connect(str(db))
-        assert conn.execute("SELECT n FROM vector_generation").fetchall() == [(7,)]
-        conn.close()
+        with closing(snap.sqlite3.connect(str(db))) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
 
 
 class TestTheOptOut:

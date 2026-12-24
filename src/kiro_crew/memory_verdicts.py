@@ -56,8 +56,8 @@ RATE_HINT: Final = (
     "in your next tool step."
 )
 
-# A rowid table on purpose, as ``memory_usage``: ``snapshot_redact`` cannot prove a
-# WITHOUT ROWID table clean and would drop the whole database from an outbound copy.
+# A rowid table on purpose, as ``memory_usage``: ``snapshot_redact`` cannot rewrite a
+# WITHOUT ROWID table, so a credential in one refuses the whole outbound copy.
 _SCHEMA_SQL: Final = (
     "CREATE TABLE IF NOT EXISTS memory_verdicts ("
     "ident TEXT PRIMARY KEY, rev TEXT NOT NULL, helped REAL NOT NULL, wrong REAL NOT NULL, "

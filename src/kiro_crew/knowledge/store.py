@@ -65,7 +65,7 @@ from .store_parts.item_ownership import _DOC_STATE_TABLES  # noqa: F401
 from .store_parts.item_ownership import _OWNERSHIP_HASH_COL  # noqa: F401
 from .store_parts.item_ownership import LiveSourceHoldsNoItems  # noqa: F401
 from .store_parts.maintenance_sweeps import _RECLAIM_CHUNK  # noqa: F401
-from .store_parts.schema_migrations import make_staged_copy_rewritable  # noqa: F401
+from .store_parts.schema_migrations import vector_generation_definitions  # noqa: F401
 from .store_parts.source_rows import _ACCOUNT_BOUND_SOURCE_TYPE  # noqa: F401
 from .store_parts.source_rows import _ACCOUNT_BOUND_URI_PREFIX  # noqa: F401
 from .store_parts.source_rows import _WALKING_SOURCE_TYPES  # noqa: F401

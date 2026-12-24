@@ -549,8 +549,8 @@ class TestASiloIsBornOnTheCrewLineage:
         """``WITHOUT ROWID`` would cost the whole product database its backup.
 
         ``snapshot_redact._rowid_alias`` needs a unique row handle to rewrite a row
-        by, and a table it cannot update that way is refused — which DROPS the
-        database from the archive rather than skipping the one table. So the
+        by. A table without one can only be read, so a single credential in it
+        refuses the database's outbound copy instead of being redacted. So the
         requirement is on every relation in the file, not only on ``memory_items``.
         """
         _declare_silos(_FINANCE)

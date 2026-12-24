@@ -8,6 +8,7 @@ continue rather than refuse. The redaction pass exists to keep credentials off t
 from __future__ import annotations
 
 import argparse
+import contextlib
 import inspect
 import json
 import os
@@ -246,24 +247,65 @@ class TestATableThatCannotBeInspectedRefusesTheUpload:
         ), "redaction broke ordinary search"
         conn.close()
 
-    def test_an_unrecognised_rowidless_table_still_refuses(self, tmp_path):
-        """The exemption is for identified FTS shadow storage, not for rowid-less tables."""
+    @pytest.mark.parametrize(
+        "value, clean",
+        [
+            ("b", True),
+            (f"token {TOKEN}", False),
+            (f"token {TOKEN}".encode(), False),
+            (f"token {TOKEN}".encode("utf-16-le"), False),
+        ],
+    )
+    def test_a_rowidless_table_leaves_only_when_every_value_reads_clean(
+        self, tmp_path, value, clean
+    ):
+        """It cannot be rewritten, but it can be read, so it is never skipped unread."""
         stage = tmp_path / "stage"
         stage.mkdir()
         db = stage / "memory.db"
-        conn = redact.sqlite3.connect(str(db))
-        conn.execute("CREATE TABLE odd (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID")
-        conn.execute("INSERT INTO odd VALUES ('a', 'b')")
-        conn.commit()
-        conn.close()
+        with contextlib.closing(redact.sqlite3.connect(str(db))) as conn:
+            conn.execute("CREATE TABLE odd (k TEXT PRIMARY KEY, v) WITHOUT ROWID")
+            conn.executemany("INSERT INTO odd VALUES (?, ?)", [("a", "b"), ("c", value)])
+            conn.commit()
 
-        # Refused, not dropped: deleting the database this backup exists to carry and
-        # uploading the remainder yields an off-host copy that reports success and
-        # restores nothing, discovered only once the machine it came from is gone.
+        if clean:
+            redact.redact_bundle_for_egress(stage)
+            with contextlib.closing(redact.sqlite3.connect(str(db))) as conn:
+                assert conn.execute("SELECT count(*) FROM odd").fetchone()[0] == 2
+            return
         with pytest.raises(redact.PayloadDatabaseUnprovable) as e:
             redact.redact_bundle_for_egress(stage)
-        assert "memory.db" in e.value.paths, "a rowid-less table outside FTS was silently skipped"
+        assert "memory.db" in e.value.paths, "a rowid-less table was silently skipped"
         assert db.exists()
+
+    def test_a_token_a_trigger_copies_into_a_rowidless_table_refuses(self, tmp_path):
+        """The table is read again after the rows that feed it were rewritten."""
+        stage = tmp_path / "stage"
+        stage.mkdir()
+        with contextlib.closing(redact.sqlite3.connect(str(stage / "memory.db"))) as conn:
+            conn.executescript(
+                "CREATE TABLE a_log (k TEXT PRIMARY KEY, v) WITHOUT ROWID;"
+                "CREATE TABLE src (v);"
+                "CREATE TRIGGER keep AFTER UPDATE ON src BEGIN "
+                "INSERT INTO a_log VALUES (hex(randomblob(4)), OLD.v); END;"
+            )
+            conn.execute("INSERT INTO src VALUES (?)", (f"token {TOKEN}",))
+            conn.commit()
+
+        with pytest.raises(redact.PayloadDatabaseUnprovable):
+            redact.redact_bundle_for_egress(stage)
+
+    def test_an_sqlite_that_cannot_name_such_tables_refuses(self, tmp_path, monkeypatch):
+        stage = tmp_path / "stage"
+        stage.mkdir()
+        with contextlib.closing(redact.sqlite3.connect(str(stage / "memory.db"))) as conn:
+            conn.execute("CREATE TABLE odd (k TEXT PRIMARY KEY, v) WITHOUT ROWID")
+            conn.execute("INSERT INTO odd VALUES ('a', 'b')")
+            conn.commit()
+        monkeypatch.setattr(redact, "_tables_without_row_ids", lambda conn: set())
+
+        with pytest.raises(redact.PayloadDatabaseUnprovable):
+            redact.redact_bundle_for_egress(stage)
 
 
 class TestADeclaredRowidColumnDoesNotBecomeTheUpdateHandle:
