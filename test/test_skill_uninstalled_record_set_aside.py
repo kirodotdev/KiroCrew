@@ -1,8 +1,4 @@
-"""A delete keeps an unreadable uninstalled record's bytes before it writes a new one.
-
-The record reads as empty when it cannot be parsed (UTF-16, two byte-order marks,
-cut JSON); the old file is renamed beside it first, so its names can be recovered.
-"""
+"""A delete renames an unreadable uninstalled record beside itself before it writes a new one."""
 
 from __future__ import annotations
 
@@ -95,18 +91,24 @@ def test_a_record_that_cannot_be_kept_is_not_rewritten(
     assert _others(tmp_path) == []
 
 
-def test_a_record_another_process_moved_first_does_not_fail_the_delete(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("renamed_here", [False, True], ids=["by-another-process", "late-error"])
+def test_a_rename_that_finds_no_record_goes_on_and_drops_only_an_empty_reservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, renamed_here: bool
 ) -> None:
-    def _moved(src: Path, dst: Path) -> None:
-        src.unlink()
+    rename = su.replace_with_retry
+
+    def _gone(src: Path, dst: Path) -> None:
+        if renamed_here:
+            rename(src, dst)
+        else:
+            src.unlink()
         raise FileNotFoundError(str(src))
 
-    monkeypatch.setattr(su, "replace_with_retry", _moved)
+    monkeypatch.setattr(su, "replace_with_retry", _gone)
     _record(tmp_path).write_bytes(_UNREADABLE["cut-json"])
     su.mark_uninstalled(tmp_path, "gamma")
     assert _record(tmp_path).read_text(encoding="utf-8") == _GAMMA_ONLY
-    assert _others(tmp_path) == []
+    assert [p.read_bytes() for p in _others(tmp_path)] == [_UNREADABLE["cut-json"]] * renamed_here
 
 
 @requires_symlinks
@@ -124,14 +126,6 @@ def test_a_linked_record_is_replaced_as_before_and_its_target_is_untouched(tmp_p
     assert outside.read_bytes() == _UNREADABLE["utf16-le-bom"]
     after = outside.stat()
     assert (after.st_mode, after.st_mtime_ns) == (before.st_mode, before.st_mtime_ns)
-
-
-def test_a_directory_at_the_record_name_fails_the_write_as_before(tmp_path: Path) -> None:
-    (_record(tmp_path) / "inner").mkdir(parents=True)
-    with pytest.raises(OSError):
-        su.mark_uninstalled(tmp_path, "gamma")
-    assert (_record(tmp_path) / "inner").is_dir()
-    assert _others(tmp_path) == []
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes")

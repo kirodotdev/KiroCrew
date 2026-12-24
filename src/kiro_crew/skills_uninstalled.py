@@ -27,6 +27,7 @@ its names can be recovered by hand; the next start still reinstalls them.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import stat
@@ -109,9 +110,13 @@ def _set_aside_unreadable(path: Path) -> None:
     try:
         replace_with_retry(path, target)
     except BaseException as exc:
-        target.unlink(missing_ok=True)
+        # A rename can report failure after it happened, so only a file that is
+        # still empty is the reservation; one that holds bytes is the record.
+        with contextlib.suppress(OSError):
+            if not target.lstat().st_size:
+                target.unlink()
         if isinstance(exc, FileNotFoundError):
-            return  # another process moved the record first
+            return  # the record left its name: another process moved it, or this one
         raise
     logger.warning("Kept the unreadable %s as %s before writing a new record", path, target)
 
