@@ -667,20 +667,16 @@ def test_a_segment_is_retained_only_once_its_new_header_is_on_disk(tmp_path, mon
 # -- segments keep the order they were written in ------------------------------
 
 
-def _clock(monkeypatch, *times: str) -> None:
-    """Each archive write from here on reads the next of *times*, ``HH:MM:SS`` of one day."""
+def _clock(monkeypatch, time: str) -> None:
+    """The local clock says *time*, ``HH:MM:SS`` of one day, from here on."""
     from datetime import datetime
-
-    from kiro_crew import history_files
-
-    left = iter(times)
 
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
-            return datetime.fromisoformat(f"2026-11-01T{next(left)}")
+            return datetime.fromisoformat(f"2026-11-01T{time}")
 
-    monkeypatch.setattr(history_files, "datetime", Clock)
+    monkeypatch.setattr("kiro_crew.history.datetime", Clock)
 
 
 def _archived(base: Path, content: str, reason: str = "rotate") -> Path:
@@ -697,8 +693,9 @@ def _rotated_after_the_clock_went_back(log, monkeypatch, sender: str) -> list[di
     rows = [recent._request(0, "owner"), recent._row(1, "assistant", "done")]
     rows += [recent._request(2, sender), *recent._tools(3, 100)]
     rows.append(recent._row(103, "assistant", "so far"))
-    _clock(monkeypatch, "01:55:00", "01:05:00")
+    _clock(monkeypatch, "01:55:00")
     recent._write_rows(log, rows, drop=2)
+    _clock(monkeypatch, "01:05:00")
     recent._rotate(log, 1)
     return rows
 
@@ -739,8 +736,12 @@ def _order(base: Path) -> list[str]:
 def test_a_segment_sorts_after_those_before_it_whatever_the_clock_says(
     tmp_path, monkeypatch, reason
 ):
-    _clock(monkeypatch, "01:55:00", "01:05:00", "01:05:01", "01:55:00", "01:55:01", "01:55:01")
-    names = [_archived(tmp_path, str(n), reason if n == 1 else "rotate").stem for n in range(6)]
+    names = []
+    for n, at in enumerate(
+        ["01:55:00", "01:05:00", "01:05:01", "01:55:00", "01:55:01", "01:55:01"]
+    ):
+        _clock(monkeypatch, at)
+        names.append(_archived(tmp_path, str(n), reason if n == 1 else "rotate").stem)
 
     assert _order(tmp_path) == list("012345")
     assert [name.partition("__20261101-")[2] for name in names] == [
@@ -752,8 +753,9 @@ def test_a_segment_sorts_after_those_before_it_whatever_the_clock_says(
 def test_a_long_run_of_suffixes_is_no_failure_and_a_foreign_name_is_not_followed(
     tmp_path, monkeypatch
 ):
-    _clock(monkeypatch, "01:55:00", "01:05:00", "01:05:00")
+    _clock(monkeypatch, "01:55:00")
     first = _archived(tmp_path, "0")
+    _clock(monkeypatch, "01:05:00")
     first.rename(first.with_name("chat-1__20261101-015500-5000.jsonl"))
     (first.parent / "chat-1__saved by hand.jsonl").write_text("", encoding="utf-8")
 
@@ -767,26 +769,25 @@ def test_a_segment_that_is_gone_keeps_its_name(tmp_path, monkeypatch):
 
     log = history_mod.ConversationLog(base_dir=tmp_path)
     log.append("chat-1", "user", "newer")
-    _clock(monkeypatch, "01:55:00", "01:55:00", "01:05:00")
+    _clock(monkeypatch, "01:55:00")
     _archived(tmp_path, "0")
     gone = _archived(tmp_path, "1")
     log.read_messages_chained_full("chat-1")
     gone.unlink()
 
+    _clock(monkeypatch, "01:05:00")
     assert _archived(tmp_path, "2").name == "chat-1__20261101-015500-2.jsonl"
     assert lost_segment_paths(tmp_path, "chat-1") == [gone]
 
 
 def test_an_archive_folder_that_cannot_be_listed_writes_no_segment(tmp_path, monkeypatch):
-    from kiro_crew import history_files
-
     _archived(tmp_path, "0")
 
     def refused(*_args):
         raise PermissionError("not listed")
 
     with monkeypatch.context() as patch:
-        patch.setattr(history_files, "archive_segments_listed", refused)
+        patch.setattr("kiro_crew.history.archive_segments_listed", refused)
         with pytest.raises(PermissionError):
             _archived(tmp_path, "1")
     assert _order(tmp_path) == ["0"]

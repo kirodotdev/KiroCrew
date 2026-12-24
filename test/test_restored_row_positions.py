@@ -43,7 +43,6 @@ from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
 from kiro_crew.dashboard.chat_handlers import resume_slot_from_history
 from kiro_crew.dashboard.handlers.cron import api_cron_to_chat
-from kiro_crew.dashboard.session_control_parts import session_status
 from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.history import ConversationLog
 from kiro_crew.history_archive_text import RECORD_DIR, rotated_segment_paths
@@ -623,7 +622,7 @@ def _read_cron(state, monkeypatch, **kwargs):
     position arithmetic runs here, past the refusal."""
     slot = state._slots[f"cron-{CRON_JOB}"]
     with monkeypatch.context() as patch:
-        patch.setattr(session_status, "authorize_target", lambda *_args, **_kwargs: slot)
+        patch.setattr(sc, "authorize_target", lambda *_args, **_kwargs: slot)
         return sc.read_messages(state, caller_session_key="", target=slot.key, **kwargs)
 
 

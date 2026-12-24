@@ -811,8 +811,6 @@ def _segments_a_second_apart(monkeypatch) -> None:
     """A segment's name is its second, and one that is gone frees it for the next."""
     from datetime import datetime, timedelta
 
-    from kiro_crew import history_files
-
     seconds = iter(range(100))
 
     class Clock(datetime):
@@ -820,7 +818,7 @@ def _segments_a_second_apart(monkeypatch) -> None:
         def now(cls, tz=None):
             return datetime(2026, 1, 1) + timedelta(seconds=next(seconds))
 
-    monkeypatch.setattr(history_files, "datetime", Clock)
+    monkeypatch.setattr("kiro_crew.history.datetime", Clock)
 
 
 def _steered(row: dict) -> bool:
