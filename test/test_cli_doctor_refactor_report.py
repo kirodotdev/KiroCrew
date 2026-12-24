@@ -187,6 +187,7 @@ class _Host:
             "SSH_CONNECTION",
             "SSH_CLIENT",
             "KIROCREW_PORT",
+            "KIROCREW_BIND",
             "LLAMA_CPP_LIB_PATH",
             "KIRO_CHAT_LOG_FILE",
         ):
