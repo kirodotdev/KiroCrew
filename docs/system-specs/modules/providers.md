@@ -2345,6 +2345,12 @@ owner of its responsibility:
 | `turn_stream` | `stream_and_collect` and `stream_and_collect_json` |
 | `background_turns` | `run_bg_oneliner` and `background_turn` |
 
+A turn that ends at `timeout` or `stale_recover` raises in both collectors. One cut at a
+limit (`max_tokens`, `max_turn_requests`) returns its text from `stream_and_collect` and
+`run_bg_oneliner`, and raises the same non-transient `AcpTimeoutError` from
+`stream_and_collect_json` and from `run_bg_oneliner(limits_fail=True)`: a record nested in
+a cut JSON object would otherwise parse as the answer.
+
 While the memory posture is critical, `background_turns` skips helper work:
 `run_bg_oneliner` at `BACKGROUND` start priority and every `background_turn` raise
 before acquiring a session, on the same `resource_status.admission_check` verdict that
@@ -2352,8 +2358,9 @@ defers cron firings and task-runner steps (fail-open, off with
 `agent.admission_gate: false`), and the gate logs one INFO line per skip. The raise
 lands where a failed acquisition already does, so the skipped call sends and bills
 nothing and each caller's own failure path runs (history consolidation backs off and
-retries). A one-liner its caller starts at `FOREGROUND` is never skipped, and neither
-is a call passing `memory_gate=False`: the `nudge.wake` judge, whose refusal would fire the
+retries). The automatic title paths (`chat_title.py`, `messaging/auto_title.py`) log it as
+one WARNING line with the reason and no traceback. A one-liner its caller starts at
+`FOREGROUND` is never skipped, and neither is a call passing `memory_gate=False`: the `nudge.wake` judge, whose refusal would fire the
 full wake turn it exists to suppress, and an explicit retitle (`chat_title_explicit`), which a
 person is waiting on.
 

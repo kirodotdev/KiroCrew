@@ -72,7 +72,7 @@ from kiro_crew.credential_cut import cut_head, without_unread_keys
 from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.local_models import is_loopback_endpoint
-from kiro_crew.decisions.points import MAX_KEY_CHARS, build_history
+from kiro_crew.decisions.points import MAX_KEY_CHARS, build_history, clip_message
 from kiro_crew.decisions.points import history_budget as _history_budget
 from kiro_crew.decisions.points import prior_turns as _prior_turns
 from kiro_crew.decisions.types import Answer, Choice, Question
@@ -127,6 +127,9 @@ CHARS_PER_TOKEN = 4
 #: ``none`` or ``(no skill applies)``; picking it must stay distinguishable from
 #: declining to pick one.
 NONE_OPTION = "/no skill applies"
+
+#: The rubric sent for :data:`NONE_OPTION`, beside each skill's own description.
+NONE_CRITERION = "None of the listed skills fits this message."
 
 #: Scheduling slack added to the provider budget. The coroutine is submitted to a
 #: loop that may be mid-task, so a wait of exactly ``timeout_ms`` would expire on
@@ -362,19 +365,33 @@ async def _ask_one(
         return None, None
     keys = [row["key"] for row in batch]
     state = build_state_rows(text, batch, history_rows)
-    questions: list[Question] = [
-        Choice(
-            "pick",
-            "Which skill should be loaded for this message? "
-            f"Answer {NONE_OPTION} if none of them apply.",
-            options=keys + [NONE_OPTION],
-        )
-    ]
+    questions = build_questions(batch)
     answers = await core.decide(
         POINT, state, questions, session_key=session_key, extra=extra, unclipped=text
     )
     picked = read_answer(answers, keys)
     return picked, (_probability_of(answers) if picked is not None else None)
+
+
+def build_questions(rows: Sequence[Mapping[str, str]]) -> list[Question]:
+    """The one question over screened *rows*, each description as its option's rubric.
+
+    A model reads an option's ``criteria`` beside its name, and a local server that
+    clips its state would cut a menu carried there. A skill with no description has
+    no rubric, which the wire sends as ``None``.
+    """
+    keys = [row["key"] for row in rows]
+    criteria = {row["key"]: row["description"] for row in rows if row["description"].strip()}
+    criteria[NONE_OPTION] = NONE_CRITERION
+    return [
+        Choice(
+            "pick",
+            "Which skill should be loaded for this message? "
+            f"Answer {NONE_OPTION} if none of them apply.",
+            options=keys + [NONE_OPTION],
+            criteria=criteria,
+        )
+    ]
 
 
 def _probability_of(answers: Any) -> float | None:
@@ -473,7 +490,7 @@ def build_state(
     history_budget_chars: int | None = None,
     trace: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The state sent to the oracle: this message, the prior turns, and the menu.
+    """The state sent to the oracle: this message, the prior turns, and the menu's keys.
 
     Nothing else, and ``history`` only when there are prior turns to send -- see
     :func:`build_state_rows` for why absence is the right default shape.
@@ -492,7 +509,7 @@ def message_excerpt(text: str) -> str:
     cannot disagree: :func:`build_state_rows` sends this, and
     :func:`message_chars` measures the same call.
     """
-    return (text or "")[:MAX_MESSAGE_CHARS]
+    return clip_message(text, MAX_MESSAGE_CHARS)
 
 
 def message_chars(text: str) -> int:
@@ -512,6 +529,8 @@ def build_state_rows(
 ) -> dict[str, Any]:
     """The state sent to the oracle, over already-screened rows and history.
 
+    Each candidate carries its key alone: :func:`build_questions` sends its description.
+
     ``history`` is OMITTED when there is none, so the request at the shipped
     default carries exactly the shape that shipped before prior turns existed.
     An always-present empty list would change the wire for every consented owner
@@ -521,7 +540,7 @@ def build_state_rows(
     """
     state: dict[str, Any] = {
         "message": message_excerpt(text),
-        "candidates": [dict(row) for row in rows],
+        "candidates": [{"key": row["key"]} for row in rows],
     }
     if history_rows:
         state["history"] = [dict(entry) for entry in history_rows]

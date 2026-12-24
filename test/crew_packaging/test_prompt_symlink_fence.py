@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew import platform_compat_links
+
 from .test_producer import load_build, make_crew
 
 
@@ -179,6 +181,35 @@ def test_an_absolute_symlink_cycle_is_refused_not_a_traceback(tmp_path: pathlib.
     with pytest.raises(mod.ExportRefused) as caught:
         mod._inline_prompt(spec, crew.name, crew.agent_spec_path.parent, [])
     assert "symlink loop" in str(caught.value)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs symlink semantics")
+@pytest.mark.parametrize("cycle_at", ["prompt", "agents", "agents-inline"])
+def test_a_cycle_is_refused_where_resolve_reports_none(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, cycle_at: str
+) -> None:
+    """From Python 3.13 a non-strict ``resolve()`` returns the loop instead of raising."""
+    mod = load_build()
+    first, second = tmp_path / "cycle_a", tmp_path / "cycle_b"
+    first.symlink_to(second)
+    second.symlink_to(first)
+    persona = tmp_path / "persona.md"
+    persona.write_text("You are the front desk.\n", encoding="utf-8")
+    prompt, agents_dir = (first, tmp_path) if cycle_at == "prompt" else (persona, first)
+
+    resolve = Path.resolve
+
+    def resolve_reporting_no_loop(self: Path, strict: bool = False) -> Path:
+        return resolve(self, strict=True) if strict else type(self)(os.path.realpath(self))
+
+    monkeypatch.setattr(Path, "resolve", resolve_reporting_no_loop)
+    monkeypatch.setattr(platform_compat_links, "_RESOLVE_RETURNS_LOOPS", True)
+
+    with pytest.raises(mod.ExportRefused, match="symlink loop|Symlink loop"):
+        if cycle_at == "agents-inline":
+            mod._inline_prompt({"prompt": f"file://{prompt}"}, "frontdesk", agents_dir, [])
+        else:
+            mod._resolve_prompt_path(f"file://{prompt}", agents_dir)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="needs symlink semantics")

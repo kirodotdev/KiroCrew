@@ -1423,7 +1423,13 @@ def stale_line(
     rest = len(stale) - shown
     if rest > 0:
         listed += " " + crewmate_prompts.fill("dashboard.unresolved_more", n=str(rest))
-    return crewmate_prompts.fill("dashboard.stale", fields=listed)
+    line = crewmate_prompts.fill("dashboard.stale", fields=listed)
+    # Only the Bot's own saved package can change a field's limit in place: saving one
+    # over a template page would replace the template the person chose. The source
+    # decides, not the id: a user template may be named like a package.
+    if manifest.source == "package":
+        line += " " + crewmate_prompts.text("dashboard.stale_final")
+    return line
 
 
 def _agentic_written_at(slot: str) -> dict[str, str] | None:

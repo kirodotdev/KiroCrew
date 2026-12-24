@@ -321,7 +321,11 @@ from kiro_crew.dashboard.server_runtime.listener_claims import (  # noqa: F401
     _close_entry_port,
     _entry_listener_probe,
     _listener_closed_before_arming,
+    _listener_lost,
+    _listener_restored,
     _live_sibling_port,
+    _login_host_lock,
+    _loopback_literal,
     _note_listener_sidecar,
     _reclose_entry_listeners,
     _reconcile_listener_publication,
@@ -329,6 +333,7 @@ from kiro_crew.dashboard.server_runtime.listener_claims import (  # noqa: F401
     _republish_listener_sidecar,
     _request_listener_lost_exit,
     _secondary_listener_given_up,
+    _sync_login_host,
     _withdraw_listener_sidecar,
     _write_instance_credentials,
     _write_secret_file,
@@ -1563,7 +1568,7 @@ async def start_dashboard(
     # (no-new-work-on-gateway-boot-path).
     _kick_workflow_initialization(state)
     _kick_connections_warm_scavenge(state)
-    _kick_session_search_index(state)
+    _kick_session_search_index(state, after=state.startup_tabs_rebuilt)
     _kick_config_watch(app, state)
     _kick_local_decision_model(state)
     # Same shape for the knowledge store's writer-locked orphan sweep: it left
@@ -1571,8 +1576,9 @@ async def start_dashboard(
     # worker thread once requests are already being served.
     _kick_knowledge_orphan_reclaim(state)
     # And for the data home's owner-only mode repair, whose walk grows with the
-    # files the user has accumulated.
-    _kick_owner_only_sweep(state)
+    # files the user has accumulated. Both this and the search warm-up walk that
+    # history, so they start once the saved chats are back.
+    _kick_owner_only_sweep(state, after=state.startup_tabs_rebuilt)
     _kick_display_verdicts(state)
     _kick_kiro_cli_carry_over(state)
     # Bind the crew-log push to this loop and register it with the session emitter,
@@ -1804,6 +1810,12 @@ async def start_dashboard(
     _notice_task = asyncio.create_task(offer_upgrade_notices(state))
     state._background_tasks.add(_notice_task)
     _notice_task.add_done_callback(state._background_tasks.discard)
+
+    # Remove the hosts apps launched once their lifetime passes (``ctx.hosts``); the
+    # first pass waits two minutes, off the boot path.
+    from kiro_crew.dashboard import cloud_app_hosts_sweep
+
+    cloud_app_hosts_sweep.start(state)
 
     # Relaunch agents in non-archived channels. A gateway defers this batch
     # until its restore/open task completes; a standalone dashboard preserves

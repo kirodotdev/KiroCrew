@@ -763,13 +763,23 @@ class PRWatcherRegistry:
 
     def _start_item(self, item: dict[str, Any]) -> WatcherState:
         """Start a watcher from a reconcile/deferred record (explicit fields, so the
-        call cannot drift from ``start``'s signature)."""
+        call cannot drift from ``start``'s signature).
+
+        The shared clone and base branch come from config, the same values the Start
+        route passes. Without them the watcher's clone is ``""`` and the first fix pass
+        refuses isolation ("shared clone is not a directory"), so a reconcile could
+        never fix a red PR. Callers run off the event loop (the sweep is
+        ``asyncio.to_thread``), so the config read here is safe.
+        """
+        config = store.read_json(store.config_path(), {}) or {}
         return self.start(
             fp=str(item.get("fp") or ""),
             pr=str(item.get("pr") or ""),
             kind=str(item.get("kind") or ""),
             target=str(item.get("target") or ""),
             title=str(item.get("title") or ""),
+            base_ref=str(config.get("branch") or "origin/main"),
+            clone=str(config.get("clone") or ""),
         )
 
     def _live_fps(self) -> list[str]:
@@ -898,11 +908,18 @@ class PRWatcherRegistry:
                 self._defer(item)
                 deferred.append(fp)
                 continue
+            with self._lock:
+                previous = self._watchers.get(fp)
             try:
-                self._start_item(item)
-                started.append(fp)
+                st = self._start_item(item)
             except Exception:  # noqa: BLE001
                 logger.warning("watchers: could not start %s", fp, exc_info=True)
+                continue
+            # ``start`` hands back the EXISTING entry when it is terminal and not
+            # relaunchable (error, exhausted, operator stop). Nothing new runs then, so
+            # listing it under ``started`` would report a PR as driven when it is not.
+            if st is not previous:
+                started.append(fp)
         promoted = self.promote_deferred()
         # NOTE the key names: ``deferredNow`` is the list of fingerprints THIS sweep held
         # back, while ``active_summary``'s ``deferred`` is the total queue DEPTH. Naming
@@ -1190,7 +1207,9 @@ class PRWatcherRegistry:
             st.clone = clone
             if branch and not st.branch:
                 st.branch = branch
-            if base and not st.base_ref:
+            # The base this clone fetched, so the patch export diffs against a ref the
+            # clone holds: the live PR's base wins over a configured default.
+            if base:
                 st.base_ref = base
         self._log(st, "stage", f"isolated clone ready at {clone} (origin disabled)")
         return clone, True
@@ -1404,7 +1423,15 @@ class PRWatcherRegistry:
             # reading stdout alone turned "cannot tell" into "no work" and deleted the clone
             # holding the only copy of the agent's commits. That is the data loss D-83 exists
             # to prevent, reintroduced by D-83's own guard.
-            proc = _git("-C", clone, "diff", f"{self._base_rev(st)}...HEAD", timeout=60)
+            proc = _git(
+                "-C",
+                clone,
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                f"{self._base_rev(st)}...HEAD",
+                timeout=60,
+            )
             if proc.returncode != 0:
                 self._log(
                     st,
@@ -1453,7 +1480,15 @@ class PRWatcherRegistry:
         if not clone:
             return
         try:
-            proc = _git("-C", clone, "diff", f"{self._base_rev(st)}...HEAD", timeout=60)
+            proc = _git(
+                "-C",
+                clone,
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                f"{self._base_rev(st)}...HEAD",
+                timeout=60,
+            )
             if proc.returncode != 0 or not (proc.stdout or "").strip():
                 return
             path = store.pr_queue_dir() / f"{st.fp}.nudge-{st.export_base + attempt}.diff"

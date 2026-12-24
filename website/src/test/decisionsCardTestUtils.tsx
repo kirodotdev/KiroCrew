@@ -79,6 +79,7 @@ export const pointsOf = (
       needs_scope: 'nudge_evidence',
       lane: judgeLane,
       status: judgeLane === 'jev' ? status('nudge_evidence') : 'active',
+      every_loop: judgeLane === 'llm' && jevArmed,
     },
     // The browser point. Its outline scope is the one the gateway reports granted when
     // the keystone does not mention it, so the fixture's default is `true`.
@@ -112,6 +113,8 @@ export const consentOf = (enabled: boolean, overrides: Partial<DecisionsConsentD
   // The browser point's two scopes: both on by default once consent stands.
   browser: true,
   browser_images: true,
+  browser_sends: { outlines: true, screenshots: true },
+  lapsed_scopes: [],
   points: pointsOf(
     enabled,
     overrides.compaction === true,
@@ -146,7 +149,7 @@ export const SCOPE_SWITCH: Record<string, string> = {
   compaction: 'Also send the conversation and tool-call inputs so the decision model can score compaction',
   memory_text:
     'Also send snippets of recalled memories so the decision model can drop the ones that do not help',
-  nudge_evidence: 'Also send what a watching loop has found so the decision model can skip a turn',
+  nudge_evidence: 'Also send what a loop reads from the session or pull request it watches',
   desktop_text:
     'Also send what Kiro Crew hears on the desktop so the decision model can tell whether it was meant for it',
   browser: "Send outlines of the agent's browser tab",
@@ -226,3 +229,10 @@ export const stubHostedProvider = (overrides: Record<string, unknown> = {}) =>
     sagemaker_permitted: true,
     ...overrides,
   } as never)
+
+/** The note beside the main switch as it reads for an address that nothing holds: the lead,
+ *  the list, *browser* (the line about the browser's switches, where it comes after the
+ *  list) and what ends it. */
+export const egressNote = (copy: Record<string, string>, local: boolean, browser = '') =>
+  `${local ? copy.decisions_egress_local : copy.decisions_egress}${copy.decisions_egress_own}${copy.decisions_egress_others}${copy.decisions_egress_skills}${browser}` +
+  `${local ? `${copy.decisions_egress_local_use} ` : ''}${copy.decisions_egress_stop}`

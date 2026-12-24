@@ -172,6 +172,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     NEVER_SNAPSHOT_FILES,
     PRODUCT_TREE_DATABASES,
     SECURITY_SENSITIVE_FILES,
+    SETTINGS_PICK_FILES,
     VALID_COMPONENTS,
     ArchiveCronsUnplaceable,
     ComponentRefused,
@@ -252,6 +253,7 @@ from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
     _do_replace_mutations,
     _drop_derived_indexes_absent_from_bundle,
     _install_locked_document,
+    _keeps_live_settings,
     _lock_down_restored,
     _refuse_corrupt_source_databases,
     _refuse_dropped_entries,
@@ -265,6 +267,9 @@ from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
     _restore_locked_document,
     _rmtree_or_raise,
     _save_locked_document_to,
+    _settings_installed_by_replace,
+    _settings_kept_by_replace,
+    _settings_withheld_by_replace,
     _trees_absent_from_bundle,
     host_local_installable,
 )
@@ -1121,21 +1126,48 @@ def _is_gateway_running() -> bool:
     return False
 
 
+def _same_regular_file_contents(source: Path, live: Path) -> bool:
+    from kiro_crew.jsonl_util import open_regular_nofollow
+
+    try:
+        size = source.lstat().st_size
+        with (
+            open_regular_nofollow(source, max_bytes=size) as left,
+            open_regular_nofollow(live, max_bytes=size) as right,
+        ):
+            while True:
+                chunk = left.read(64 * 1024)
+                if chunk != right.read(64 * 1024):
+                    return False
+                if not chunk:
+                    return True
+    except OSError:
+        return False
+
+
 def _hold_back_executables(
-    snap: Path, mc: Path, components: list[str] | None, mode: str
+    snap: Path,
+    mc: Path,
+    components: list[str] | None,
+    mode: str,
+    include_config: bool = False,
 ) -> dict[str, list[str]]:
-    """Switch off, in the staged bundle, every cron and hook that would run a command.
+    """Switch off, in the staged bundle, every cron, hook and MCP server that would run.
 
     Uses the dashboard import's own helpers, so both ways in apply one rule: a
     command or script cron is restored paused (a command failing the ``cron_add``
-    vet is dropped), and a script hook is restored disabled. Message-only crons and
-    skill-only hooks run nothing and stay on. Returns the names, for
-    :func:`_report_held_back`, keyed ``dropped`` / ``paused`` / ``unrunnable`` /
-    ``hooks``, plus ``kept_crons``: the names a merge's destination already has.
+    vet is dropped), and a script hook and a data-home ``mcp.json`` server entry
+    that can start or change a server are restored disabled. Message-only crons,
+    skill-only hooks and placeholder server entries run nothing and stay on. Returns
+    the names, for :func:`_report_held_back`, keyed ``dropped`` / ``paused`` /
+    ``unrunnable`` / ``hooks`` / ``mcp_servers``, plus ``kept_crons``: the names a
+    merge's destination already has, and ``unloadable``: a line for each job taken
+    out because the scheduler cannot load it.
     """
     # Imported here: the portability family imports this module at load time.
     from kiro_crew import portability
 
+    _disable_imported_mcp_servers = portability._disable_imported_mcp_servers
     _disable_imported_script_hooks = portability._disable_imported_script_hooks
     _sanitize_imported_crons = portability._sanitize_imported_crons
 
@@ -1144,13 +1176,19 @@ def _hold_back_executables(
         "paused": [],
         "unrunnable": [],
         "hooks": [],
+        "mcp_servers": [],
         "kept_crons": [],
+        "unloadable": [],
     }
     if _want(components, "crons"):
         # The restore judges the store's shape itself (merge skips an unusable one,
         # replace validates it), so only the per-job rules apply here, not the shape drops.
+        # A merge into an existing store leaves out and names an unloadable job itself.
+        installs_whole = mode == "replace" or not (mc / CRONS_HOME_FILE).is_file()
         held["dropped"], held["paused"], held["unrunnable"] = _sanitize_imported_crons(
-            snap / CRONS_HOME_FILE, drop_malformed=False
+            snap / CRONS_HOME_FILE,
+            drop_malformed=False,
+            unloadable=held["unloadable"] if installs_whole else None,
         )
         if mode == "merge":
             # A merge skips a bundle job whose name the home already has, so those
@@ -1159,10 +1197,30 @@ def _hold_back_executables(
     if _want(components, "config"):
         # Merge keeps an existing hooks.json, so the bundle's hooks only land where
         # there is none. Still switched off either way; only named when installed.
-        installs_hooks = mode == "replace" or not os.path.lexists(mc / "hooks.json")
+        if mode == "replace":
+            # A Replace keeps a live hooks.json unless it is picked (--include-config).
+            installs_hooks = not _keeps_live_settings(mc, "hooks.json", include_config)
+        else:
+            installs_hooks = not os.path.lexists(mc / "hooks.json")
         hooks = _disable_imported_script_hooks(snap / "hooks.json")
         if installs_hooks:
             held["hooks"] = hooks
+        # A Replace installs mcp.json whole (it is not one of the picked documents); a
+        # merge only where there is none.
+        if mode == "replace" or not os.path.lexists(mc / "mcp.json"):
+            held["mcp_servers"] = _disable_imported_mcp_servers(snap / "mcp.json")
+        elif _same_regular_file_contents(snap / "mcp.json", mc / "mcp.json"):
+            # Merge has nothing to install. Rewriting first would create a false conflict.
+            with platform_compat.pinned_directory(snap) as staged:
+                staged.unlink("mcp.json")
+        else:
+            # Keep the staged copy for the merge driver's conflict report.
+            # If the live file disappears before copy time, only disabled servers
+            # (or an empty registry when the rewrite was refused) can be installed.
+            try:
+                _disable_imported_mcp_servers(snap / "mcp.json")
+            except OSError:
+                portability._publish_staged_cron_store(snap / "mcp.json", None, {"mcpServers": {}})
     return held
 
 
@@ -1194,6 +1252,8 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
         installed = _cron_names(mc / CRONS_HOME_FILE) - set(held["kept_crons"])
         for key in ("paused", "unrunnable"):
             held[key] = [name for name in held[key] if name in installed]
+    for line in held["unloadable"]:
+        print(f"⚠️  {line}")
     if held["dropped"]:
         print(
             "⚠️  Not restored: these cron jobs have a command that fails the check "
@@ -1216,6 +1276,11 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
         for name in held["hooks"]:
             print(f"     {_safe_name(_terminal_safe(name))}")
         print("   Check each one, then enable it on the dashboard's Hooks page.")
+    if held.get("mcp_servers"):
+        print("⏸  Restored DISABLED: these MCP servers can run a command or connect to a URL:")
+        for name in held["mcp_servers"]:
+            print(f"     {_safe_name(_terminal_safe(name))}")
+        print("   Check each one, then enable it on the dashboard's MCP Servers page.")
     if held.get("agent_config"):
         # The held list names what the ARCHIVE carried; a current copy exists only where
         # the live tree has one, so the two cases are not worded alike.
@@ -1277,6 +1342,50 @@ def _resolve_mode(explicit: str | None) -> str | None:
     return answer
 
 
+def _print_replace_settings_notice(
+    snap: Path, mc: Path, components: list[str] | None, include_config: bool
+) -> None:
+    """Say which settings files a Replace installs and which it keeps, before it writes.
+
+    Printed ahead of the dry-run branch so ``--dry-run`` shows it too. A document is
+    installed when it is picked or when this install has no live file; the warning about a
+    foreign archive follows whenever any is installed. Nothing is said when the archive
+    carries none of the three files or the config component is not selected.
+    """
+    installing = _settings_installed_by_replace(snap, mc, components, include_config)
+    kept = _settings_kept_by_replace(snap, mc, components, include_config)
+    withheld = _settings_withheld_by_replace(snap, mc, components, include_config)
+    if kept:
+        print(
+            f"Settings: a Replace keeps this install's live {', '.join(kept)}. "
+            "Add --include-config to overwrite them with the archive's."
+        )
+    if withheld:
+        print(
+            f"Settings: {', '.join(withheld)} will not be installed because this install's "
+            "config.json is kept. Add --include-config to install it."
+        )
+    if not installing:
+        return
+    if include_config:
+        print(
+            f"Settings: --include-config overwrites {', '.join(installing)} with the "
+            "archive's. Hooks that run commands, and cron jobs that run commands or scripts, "
+            "come back disabled or paused."
+        )
+    else:
+        print(
+            f"Settings: this install has no {', '.join(installing)}, so the archive's "
+            "will be installed. Hooks that run commands, and cron jobs that run commands or "
+            "scripts, come back disabled or paused."
+        )
+    print(
+        "Warning: This archive may not come from this install. Its config can change sandbox, "
+        "approval and channel settings, and a running gateway applies it within seconds "
+        "(agent.approval_mode, agent.jail and agent.dangerously_skip_permissions need a restart)."
+    )
+
+
 def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | None = None) -> int:
     if parsed is None:
         p = argparse.ArgumentParser(
@@ -1297,6 +1406,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         )
         p.add_argument("--components")
         p.add_argument("--list-components", action="store_true")
+        p.add_argument("--include-config", action="store_true")
         p.add_argument(
             "--allow-unpinned-staging",
             action="store_true",
@@ -1317,6 +1427,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         parsed = p.parse_args(argv)
     args = parsed
     allow_unpinned = bool(getattr(args, "allow_unpinned", False))
+    include_config = bool(getattr(args, "include_config", False))
 
     if args.list_components:
         _list_components()
@@ -1656,6 +1767,8 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         if components:
             print(f"🔧 Components: {','.join(components)}")
         _warn_if_transcripts_left_behind(mc, components)
+        if mode == "replace":
+            _print_replace_settings_notice(snap, mc, components, include_config)
 
         if args.dry_run:
             print(f"\n🔍 Dry run — would restore to {mc} in {mode} mode")
@@ -1695,7 +1808,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         # import applies. Done on the staged copy, after the source checks above have
         # judged the files as the archive carried them, and before either mode reads it.
         try:
-            held_back = _hold_back_executables(snap, mc, components, mode)
+            held_back = _hold_back_executables(snap, mc, components, mode, include_config)
             held_back["agent_config"], held_back["notes"] = _hold_back_agent_config(
                 snap, mc, components, mode, allow_unpinned=allow_unpinned
             )
@@ -1733,7 +1846,13 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         # bury the one sentence saying what to do about it.
         try:
             if mode == "replace":
-                _do_replace(snap, mc, components, allow_unpinned=allow_unpinned)
+                _do_replace(
+                    snap,
+                    mc,
+                    components,
+                    allow_unpinned=allow_unpinned,
+                    include_settings=include_config,
+                )
             else:
                 _do_merge(snap, mc, components, allow_unpinned=allow_unpinned)
         except pinned_fs.PinnedPathRefusal as exc:

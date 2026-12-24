@@ -486,7 +486,10 @@ gated read: a pass skipped for `memory_mode` is answered `409 summary_unavailabl
 never with a `.intents` sidecar the key wrote in an earlier persistent life.
 
 `generate_state` on the GET tells the panel which affordance to offer:
-`ready` / `too_few_turns` / `unavailable`. `too_few_turns` is claimed only when the
+`ready` / `too_few_turns` / `private` / `unavailable`. `private` is an incognito or
+temporary session: the panel says such chats are not summarized, and offers no
+button and asks for no message. It is decided before `unavailable`'s pass already
+running. `too_few_turns` is claimed only when the
 whole session holds fewer user turns than the minimum, with one exception named
 below: the slot's in-memory window has no older live rows, and for a chat with
 archived rows, which a restored window does not hold, the count is the generator's:
@@ -505,7 +508,7 @@ that save drops, and a save or a rewind under way during the read can leave a ro
 in both lists, so the count can run high and the POST's count decides. The one
 exception runs low: a row the join takes for another writer's row is missed when it
 sits below a boundary that a mid-stream flush left ahead of the window. On that
-read, a line the seam withholds answers `unavailable`, as the slot's own incognito
+read, a line the seam withholds answers `private`, as the slot's own incognito
 mode does, and a transcript it could not lock, or an archive that cannot be read,
 answers `ready` and leaves the decision to the POST; a window that holds
 the minimum answers `ready` with no read. It is decided server-side so the frontend

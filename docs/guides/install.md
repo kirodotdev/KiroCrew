@@ -294,7 +294,9 @@ interpreter cannot be downloaded and a usable system Python 3.12+ exists, the
 run falls back to it with a warning (and retries the managed default next
 time); air-gapped hosts can point `KIROCREW_UV_URL` at a mirror of the uv
 release tree and `UV_PYTHON_INSTALL_MIRROR` at a mirror of the interpreter
-archives — the pinned SHA-256 digests are enforced either way. Behind a
+archives — the pinned SHA-256 digests are enforced either way. With no usable
+system Python, a failed download stops the install, and its last line names the
+download that failed and these settings. Behind a
 TLS-intercepting proxy, uv's own bundled certificate roots refuse the
 interpreter download (`UnknownIssuer`) even when the system trusts the proxy's
 CA, so the installer retries that download once on the system certificate store
@@ -437,6 +439,9 @@ resolution backtrack or the package fail at import. `ensure-python.sh` also
 skips any interpreter whose throwaway `--without-pip` venv cannot run python,
 such as a shared-libpython build behind a launcher wrapper (Toolbox's kirocrew
 Python), and moves on to the next candidate or mise.
+
+`setup.sh` asks before it adds `~/.local/bin` to `~/.bashrc` or `~/.zshrc`; it
+only ever appends to them, and on `n` leaves them untouched.
 
 `make.ps1` resolves the same toolchain but installs none of it: the bootstrap
 scripts' install paths are `curl … | sh`, so on Windows it searches (`py`
@@ -649,9 +654,12 @@ step is required. The fixed install path is what makes all of that durable.
 Updates arrive through the app's updater described above (or **Check for
 updates** on the About page), which hands the package to `dpkg` / `rpm`. That needs root, so expect one
 elevation prompt (`pkexec` or `sudo`) at install time — it is the package
-manager doing the write, not the app. If that install fails, the app says so
-before it quits and shows the `sudo dpkg -i` / `sudo rpm -U` command that
-installs the downloaded package by hand. `sudo apt remove kirocrew` /
+manager doing the write, not the app. If that install fails, the app
+quits without installing and without a message (updates never pop up). The
+`sudo dpkg -i` / `sudo rpm -U` command that installs the downloaded package by
+hand is written to `gateway-launch.log` in the app's log folder
+(`~/.config/kirocrew-desktop/logs/` for the stable app), and the same update is
+offered again at the next launch. `sudo apt remove kirocrew` /
 `sudo dnf remove kirocrew` uninstalls; see
 [Uninstalling](#uninstalling) for what happens to your data.
 
@@ -965,6 +973,12 @@ sudo loginctl disable-linger <uid>
 If that step fails, the install still succeeds and prints the command to run by
 hand, `sudo loginctl enable-linger <uid>`. `kirocrew service uninstall` leaves
 linger as it is.
+
+When a gateway you started yourself (`kirocrew gateway` in another shell) already
+serves the same data home, `kirocrew service install` refuses before anything is
+written and says to stop that gateway first (Ctrl+C where it runs, or
+`kirocrew stop --port <port>`). On Linux it also checks that the unit stays up for
+the first two seconds, and exits 1 with the journal command when it does not.
 
 When another gateway already serves the same data home, the unit exits 78 and
 goes `failed` once instead of restarting, because the unit's

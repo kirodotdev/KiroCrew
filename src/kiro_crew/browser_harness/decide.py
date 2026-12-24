@@ -52,7 +52,7 @@ POINT = "browser.step"
 #: The keystone request scope that authorizes screenshots (``consent.STATE_KEY_BROWSER_IMAGES``).
 IMAGE_SCOPE = "browser_images"
 #: The request scope a request carrying site notes from earlier runs needs
-#: (``consent.STATE_KEY_MEMORY_TEXT``): retained text, like a recalled memory.
+#: (``consent.SCOPE_MEMORY_TEXT``): retained text, like a recalled memory.
 NOTES_SCOPE = "memory_text"
 #: The state key those notes ride under (``browser_harness.judge``).
 NOTES_KEY = "earlier_runs_on_this_site"
@@ -636,6 +636,13 @@ async def _ask(state: dict[str, Any], questions: list[Any], **asked: Any) -> Any
 
     state = await asyncio.to_thread(state_without_unread_keys, state)
     return await gate.decide(POINT, state, questions, **asked)
+
+
+def clip(text: str, limit: int) -> str:
+    """The first *limit* characters of *text* as a decision point cuts them (``gate.clip``)."""
+    from kiro_crew.decisions import gate
+
+    return gate.clip(text, limit)
 
 
 def notes_may_leave() -> bool:

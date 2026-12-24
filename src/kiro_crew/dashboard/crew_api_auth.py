@@ -27,7 +27,7 @@ would get now, or ``None`` while it still holds.
 ``/v1/responses``, the two that read a response back and the one that cancels it,
 the two conversation routes, the event stream, the two read-only approval routes,
 ``/v1/crew/capabilities``, ``/v1/crew/info``, the Bot and artifact routes, the chat
-list, one chat's items, the knowledge search, the memory recall, the notification
+list, one chat's items, the change of one chat, the knowledge search, the memory recall, the notification
 send, the two file routes and the schedules) served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 
@@ -118,8 +118,12 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     crew_api_chat_names.PATH: "crew_api.chats.list",
     # The machine owner alone: no app is served it (not in APP_SERVED_ROUTES).
     crew_api_chat_names.ITEMS_PATH: "crew_api.chats.items.list",
+    # One change to one chat (crew_api_chat_edit), the owner only.
+    crew_api_chat_names.CHAT_PATH: "crew_api.chats.update",
     # The running turn of one chat (crew_api_chat_stream_route), the owner only.
     crew_api_chat_names.PATH + "/{chat_id}/stream": "crew_api.chats.stream.read",
+    # Sends a message to one chat (crew_api_chat_send), the owner only.
+    crew_api_chat_names.MESSAGES_PATH: "crew_api.chats.messages.create",
     # Bot messaging for the Bot page (crew_api_bot_messaging): owner only, never an app.
     # Each path's handlers audit under their own names (crew_api_bot_messaging.OPERATIONS).
     "/v1/crew/bot-messaging/users": "crew_api.bot_messaging.users.list",

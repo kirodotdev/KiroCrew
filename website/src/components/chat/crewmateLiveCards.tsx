@@ -59,8 +59,9 @@ export function filterCrewmateChatWithLiveCards(messages: ChatMessage[]): ChatMe
 }
 
 /** Draws the card rows. Each is the turn's live card while the slot runs and no
- *  later turn has started. */
-export function crewmateLiveCardRenderers(sessionKey: string): MessageRenderer[] {
+ *  later turn has started. *viewOnly*: a read-only transcript's browser card
+ *  (`BrowserLiveCardProps.viewOnly`); the Computer Use card only reads already. */
+export function crewmateLiveCardRenderers(sessionKey: string, viewOnly = false): MessageRenderer[] {
   return [
     {
       id: CREWMATE_BROWSER_ROLE,
@@ -68,7 +69,7 @@ export function crewmateLiveCardRenderers(sessionKey: string): MessageRenderer[]
       render: (m, ctx) => {
         const anchor = browserLiveAnchor(m)
         const running = ctx.running && !m.meta?.cardTurnOver
-        return ctx.row(<BrowserLiveCard sessionKey={sessionKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} />)
+        return ctx.row(<BrowserLiveCard sessionKey={sessionKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} viewOnly={viewOnly} />)
       },
     },
     {

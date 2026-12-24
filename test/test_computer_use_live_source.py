@@ -12,8 +12,9 @@ Nothing here starts a thread or sleeps: the clock is a value the test moves.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -64,6 +65,7 @@ class Facts:
     max_fps: int = 5
     consent_ready: bool = True
     backend_streams: bool = True
+    computer_use_locked: bool = False
 
     def __call__(self) -> ls.LiveFacts:
         return ls.LiveFacts(
@@ -72,10 +74,12 @@ class Facts:
             max_fps=self.max_fps,
             consent_ready=self.consent_ready,
             backend_streams=self.backend_streams,
+            computer_use_locked=self.computer_use_locked,
         )
 
 
 APP = AppRef(name="TextEdit", pid=UNALLOCATABLE_PID, bundle_id="com.apple.TextEdit", window_id=7)
+OTHER = replace(APP, window_id=8)
 BUDGET = SnapshotRequest(max_nodes=4000, max_depth=20, text_limit=100, want_image=False)
 
 
@@ -92,7 +96,15 @@ class Harness:
             registry=self.registry,
             clock=self.clock,
             new_stream_id=lambda: next(ids),
+            blocked=self._blocked,
         )
+        #: What keeps the session's frames back, and the sessions that was asked for.
+        self.block = ""
+        self.asked: list[str] = []
+
+    def _blocked(self, view: ls.DrivingView) -> str:
+        self.asked.append(view.session_key)
+        return self.block
 
     def drive(self, session_key: str = "chat-1", *, app: AppRef = APP) -> None:
         """One finished dispatch that walked *app*."""
@@ -668,6 +680,132 @@ class TestPauseAndStall:
         h.drive()
         assert isinstance(h.source.step(), ls.Tick)
 
+    @pytest.mark.parametrize("ended", ["told", "never told", "in flight"])
+    def test_a_new_turn_starts_with_no_window_however_the_last_one_ended(self, h, ended):
+        first = h.registry.dispatch_started("chat-1")
+        h.registry.target_published("chat-1", APP, BUDGET, had_image=True, turn=first)
+        if ended != "in flight":
+            h.registry.dispatch_ended("chat-1")
+        if ended == "told":
+            h.registry.turn_ended("chat-1")
+        # What the last turn reached can still be read once it is over.
+        assert h.registry.view("chat-1").target == APP
+        h.registry.turn_began("chat-1")
+        # A first call that reaches no window (a list of apps, a refusal) shows none.
+        second = h.registry.dispatch_started("chat-1")
+        assert h.registry.view("chat-1").target is None
+        assert not h.registry.view("chat-1").driving(h.clock.now)
+        # Nor does a slow walk of the last turn that returns now; its image still counts.
+        h.registry.target_published("chat-1", OTHER, BUDGET, had_image=True, turn=first)
+        assert h.registry.view("chat-1").target is None
+        assert h.registry.model_image_since(OTHER.window_key, h.clock.now - 1)
+        h.registry.target_published("chat-1", APP, BUDGET, had_image=False, turn=second)
+        assert h.registry.view("chat-1").driving(h.clock.now)
+
+    def test_the_start_of_a_turn_never_raises_into_the_prompt(self, h, monkeypatch):
+        monkeypatch.setattr(ls, "_shared_driving", None)
+        frame = SimpleNamespace()
+        ls.prompt_began("chat-1")
+        ls.prompt_began(None)
+        ls.wake_began("chat-1", frame)
+        ls.own_turn("chat-1", frame)
+        assert vars(frame) == {}
+
+    def test_a_session_let_go_and_kept_again_never_repeats_a_turn(self, h):
+        """A call that waited meanwhile must not read as one of the turn that came since."""
+        waits = h.registry.turn_of("chat-1")
+        for n in range(ls.MAX_TRACKED_SESSIONS):
+            h.registry.turn_of(f"other-{n}")
+        assert h.registry.view("chat-1") is None
+        h.registry.turn_began("chat-1")
+        h.registry.dispatch_started("chat-1", turn=waits)
+        h.registry.target_published("chat-1", APP, BUDGET, had_image=True, turn=waits)
+        assert h.registry.view("chat-1").target is None
+
+    def test_a_new_turn_that_reached_no_window_never_captures_the_last_ones(self, h):
+        h.drive()
+        h.watch()
+        h.frame(h.tick())
+        h.source.step()
+        h.registry.turn_began("chat-1")
+        h.registry.dispatch_started("chat-1")
+        h.registry.dispatch_ended("chat-1")
+        for _ in range(3):
+            h.clock.advance(1)
+            h.watch()
+            assert isinstance(h.source.step(), ls.Wait)
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NOT_DRIVING)
+
+    @pytest.mark.parametrize("over", ["ended", "the next one began"])
+    def test_a_capture_of_a_turn_that_is_over_is_dropped(self, h, over):
+        h.drive()
+        h.watch()
+        late = h.tick()
+        if over == "ended":
+            h.registry.turn_ended("chat-1")
+        else:
+            h.registry.turn_began("chat-1")
+        h.frame(late)
+        assert h.sink.frames == []
+        # The new turn reaches the same window, and its own capture shows.
+        h.drive()
+        h.clock.advance(1)
+        tick = h.tick()
+        h.frame(tick)
+        assert [out.stream for out in h.sink.frames] == [tick.stream]
+        # A stream of its own: the last one's unanswered frame holds nothing up.
+        assert (tick.stream != late.stream) is (over != "ended")
+
+    def test_a_tick_takes_no_window_of_a_turn_that_starts_during_the_step(self, h):
+        """The gateway's threads feed the registry while the step runs."""
+        h.drive()
+        h.watch()
+        h.frame(h.tick())
+        h.clock.advance(ls.LIVE_ACK_TIMEOUT_SECS + 1)
+        h.watch()
+        in_turn = h.registry.in_turn
+
+        def then_the_next_turn(session: str, turn: int) -> bool:
+            answer = in_turn(session, turn)
+            h.registry.in_turn = in_turn
+            h.registry.turn_began("chat-1")
+            h.drive()
+            h.registry.target_published("chat-1", OTHER, BUDGET, had_image=True)
+            return answer
+
+        h.registry.in_turn = then_the_next_turn
+        assert isinstance(h.source.step(), ls.Wait)
+        assert h.tick().app == OTHER
+
+    def test_a_call_that_never_returned_holds_up_no_later_turn(self, h):
+        h.watch()
+        stuck = h.registry.dispatch_started("chat-1")
+        h.registry.turn_began("chat-1")
+        h.drive()
+        assert h.tick().app == APP
+        # It returns at last, while a call of this turn runs: that one still counts.
+        h.registry.dispatch_started("chat-1")
+        h.registry.dispatch_ended("chat-1", turn=stuck)
+        assert h.registry.view("chat-1").in_flight == 1
+
+    def test_a_new_turn_is_not_told_what_kept_the_last_ones_frames_back(self, h):
+        """Until it acts itself, and nobody may have seen the last one end."""
+        h.block = ls.REASON_NO_DESKTOP_SESSION
+        h.watch()
+        h.registry.dispatch_started("chat-1")
+        h.registry.dispatch_ended("chat-1")
+        h.source.step()
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NO_DESKTOP_SESSION)
+        late = h.registry.turn_of("chat-1")
+        h.registry.turn_began("chat-1")
+        h.clock.advance(ls.LIVE_RECHECK_SECS)
+        h.watch()
+        # Nor does a call of the last turn that comes late speak for this one.
+        h.registry.dispatch_started("chat-1", withheld=True, turn=late)
+        h.registry.dispatch_ended("chat-1")
+        h.source.step()
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NOT_DRIVING)
+
     def test_a_slow_call_stalls_the_stream_until_a_model_capture_returns_an_image(self, h):
         h.drive()
         h.watch()
@@ -687,6 +825,43 @@ class TestPauseAndStall:
         assert _wait(h.source.step()) == pytest.approx(ls.LIVE_RECHECK_SECS)
         h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY - 2.0)
         assert isinstance(h.source.step(), ls.Tick)
+
+    @pytest.mark.parametrize("next_turn", [True, False])
+    def test_a_stall_holds_its_own_window_alone(self, h, next_turn):
+        h.drive()
+        h.watch()
+        slow = h.tick()
+        if next_turn:
+            h.registry.turn_began("chat-1")
+        h.drive(app=OTHER)
+        h.frame(slow, elapsed=ls.LIVE_SLOW_CALL_SECS + 0.1)
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY)
+        tick = h.tick()
+        assert tick.app is OTHER
+        h.frame(tick)
+        assert h.sink.last_state("chat-1") == (ls.STATE_LIVE, "")
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY)
+        h.acked()
+        h.drive(app=OTHER)
+        h.frame(h.tick(), elapsed=ls.LIVE_SLOW_CALL_SECS + 0.1)
+        # Back on the first slow window with no image of it yet: its own stall still holds.
+        h.registry.dispatch_started("chat-1")
+        h.registry.target_published("chat-1", APP, BUDGET, had_image=False)
+        h.registry.dispatch_ended("chat-1")
+        assert isinstance(h.source.step(), ls.Wait)
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_STALLED)
+
+    def test_a_new_turn_is_not_told_the_last_ones_stall(self, h):
+        h.drive()
+        h.watch()
+        slow = h.tick()
+        h.registry.turn_began("chat-1")
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS + 0.1)
+        h.source.held_check()
+        h.watch()
+        h.frame(slow, elapsed=ls.LIVE_SLOW_CALL_SECS + 0.1)
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NOT_DRIVING)
+        assert ls.REASON_STALLED not in [state[-1] for state in h.sink.states]
 
     def test_a_held_tick_answers_only_its_own_chat_stalled(self, h):
         h.drive("chat-1")
@@ -1208,8 +1383,8 @@ class TestHelpers:
 
     def test_the_reason_sets_split_the_closed_set(self):
         assert ls.PAUSE_REASONS.isdisjoint(ls.END_REASONS)
-        assert ls.WAIT_REASONS.isdisjoint(ls.PAUSE_REASONS | ls.END_REASONS)
-        assert ls.LIVE_REASONS == ls.PAUSE_REASONS | ls.END_REASONS | ls.WAIT_REASONS
+        waits = ls.LIVE_REASONS - (ls.PAUSE_REASONS | ls.END_REASONS)
+        assert waits == {ls.REASON_ANOTHER_WINDOW}
 
     def test_a_window_that_does_not_answer_pauses_the_stream(self):
         assert ls.REASON_NOT_RESPONDING in ls.PAUSE_REASONS
@@ -1291,6 +1466,78 @@ class TestSeveralPanels:
         # A heartbeat of a panel that already watches says nothing new.
         h.source.set_visible("chat-1", True, "tab-b")
         assert len(h.sink.states) == told + 1
+
+
+class TestASwitchTurnedOnAgain:
+    """The route lets a visible post through only while both switches are on."""
+
+    @pytest.mark.parametrize(
+        ("fact", "reason"),
+        [("computer_use_enabled", ls.REASON_DISABLED), ("live_enabled", ls.REASON_LIVE_OFF)],
+    )
+    def test_a_panel_that_joins_while_the_agent_is_idle_is_not_told_it_is_off(
+        self, h, fact, reason
+    ):
+        h.drive()
+        h.source.set_visible("chat-1", True, "tab-a")
+        h.tick()
+        setattr(h.facts, fact, False)
+        h.source.step()
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, reason)
+        h.registry.turn_ended("chat-1")
+        setattr(h.facts, fact, True)
+        told = len(h.sink.states)
+        # tab-a still counts as watching, so the session's last state is kept.
+        h.source.set_visible("chat-1", True, "tab-b")
+        h.source.step()
+        assert h.sink.states[told:] == []
+
+    def test_a_policy_over_the_switch_is_told_as_one_and_forgotten_the_same_way(self, h):
+        h.drive()
+        h.watch()
+        h.tick()
+        h.facts.computer_use_enabled, h.facts.computer_use_locked = False, True
+        h.source.step()
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NOT_ALLOWED)
+        h.registry.turn_ended("chat-1")
+        h.facts.computer_use_enabled, h.facts.computer_use_locked = True, False
+        told = len(h.sink.states)
+        h.source.set_visible("chat-1", True, "tab-b")
+        h.source.step()
+        assert h.sink.states[told:] == []
+
+    @pytest.mark.parametrize("off", ["disabled", "not_allowed"])
+    def test_a_tick_that_found_computer_use_off_does_not_hold_the_stream_once_it_is_on(
+        self, h, off
+    ):
+        h.drive()
+        h.watch()
+        h.source.tick_done(h.tick(), ls.held(off), 0.01)
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, off)
+        assert isinstance(h.source.step(), ls.Wait)
+        # The next post passed on a newer read than that tick, also right after it.
+        h.watch()
+        h.source.step()
+        assert h.sink.last_state("chat-1") == (ls.STATE_LIVE, "")
+
+    @pytest.mark.parametrize("leaves", [False, True], ids=["stays", "leaves"])
+    def test_a_withheld_screenshot_line_ends_by_itself_once_the_agent_is_idle(self, h, leaves):
+        h.drive()
+        h.watch()
+        h.source.tick_done(h.tick(), ls.held(ls.REASON_OBSERVATION_WITHHELD), 0.01)
+        assert h.sink.last_state("chat-1") == (ls.STATE_PAUSED, ls.REASON_OBSERVATION_WITHHELD)
+        if leaves:
+            h.source.set_visible("chat-1", False)
+            assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NOT_WATCHED)
+            told = len(h.sink.states)
+            h.registry.turn_ended("chat-1")
+            h.watch()
+            h.source.step()
+            assert h.sink.states[told:] == []
+            return
+        h.clock.advance(ls.LIVE_IDLE_STOP_SECS + 0.1)
+        h.source.step()
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NOT_DRIVING)
 
 
 class TestAHeldTick:
@@ -1442,6 +1689,202 @@ class TestAHeldTick:
         assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_STALLED)
 
 
+class TestWhatKeepsFramesBackWithNoStream:
+    """No desktop session, or screenshots withheld: told between calls, with no capture."""
+
+    def _refused(self, h, session_key: str = "chat-1") -> None:
+        """One call that was refused before it reached a window."""
+        h.registry.dispatch_started(session_key)
+        h.registry.dispatch_ended(session_key)
+
+    def test_a_refused_first_call_is_told_at_once_and_captures_nothing(self, h):
+        h.block = ls.REASON_NO_DESKTOP_SESSION
+        h.facts.backend_streams = False
+        h.watch()
+        h.source.step()
+        assert h.sink.states == [], "nothing is known before the session acts"
+        self._refused(h)
+        assert isinstance(h.source.step(), ls.Wait)
+        assert h.sink.states == [("chat-1", "", ls.STATE_ENDED, ls.REASON_NO_DESKTOP_SESSION)]
+        assert (h.sink.audits, h.sink.frames) == ([], [])
+
+    def test_withheld_screenshots_start_no_stream_and_wait_for_no_consent(self, h):
+        h.block = ls.REASON_OBSERVATION_WITHHELD
+        h.facts.consent_ready = False
+        h.drive()
+        h.watch()
+        for _ in range(3):
+            assert isinstance(h.source.step(), ls.Wait)
+            h.clock.advance(ls.LIVE_IDLE_STOP_SECS)
+        # Still said long after the last call: the turn goes on, and so does the reason.
+        assert h.sink.states == [("chat-1", "", ls.STATE_ENDED, ls.REASON_OBSERVATION_WITHHELD)]
+        assert h.sink.audits == []
+
+    def test_a_running_stream_ends_with_it(self, h):
+        h.drive()
+        h.watch()
+        h.frame(h.tick())
+        h.acked()
+        h.block = ls.REASON_OBSERVATION_WITHHELD
+        h.clock.advance(ls.LIVE_RECHECK_SECS)
+        assert isinstance(h.source.step(), ls.Wait)
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_OBSERVATION_WITHHELD)
+        assert h.sink.audits[-1][1]["reason"] == ls.REASON_OBSERVATION_WITHHELD
+
+    @pytest.mark.parametrize("acts", [True, False], ids=["acting", "idle"])
+    def test_once_it_is_over_the_stream_starts_or_the_card_hears_the_agent_is_idle(self, h, acts):
+        h.block = ls.REASON_OBSERVATION_WITHHELD
+        h.drive()
+        h.watch()
+        h.source.step()
+        h.clock.advance(ls.LIVE_IDLE_STOP_SECS + 1)
+        h.block = ""
+        if acts:
+            h.drive()
+            assert isinstance(h.source.step(), ls.Tick)
+            assert h.sink.last_state("chat-1") == (ls.STATE_LIVE, "")
+        else:
+            h.source.step()
+            assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NOT_DRIVING)
+
+    def test_it_is_asked_as_the_session_acts_and_again_each_recheck(self, h):
+        h.watch()
+        h.source.step()
+        assert h.asked == []
+        for act in (h.registry.dispatch_started, h.registry.dispatch_ended):
+            h.clock.advance(0.1)
+            act("chat-1")
+            h.source.step()
+            h.source.step()
+        assert h.asked == ["chat-1"] * 2
+        h.clock.advance(ls.LIVE_RECHECK_SECS)
+        h.source.step()
+        assert h.asked == ["chat-1"] * 3
+
+    @pytest.mark.parametrize(
+        ("switch", "reason"),
+        [("computer_use_enabled", ls.REASON_DISABLED), ("live_enabled", ls.REASON_LIVE_OFF)],
+    )
+    def test_nothing_is_looked_for_while_a_switch_is_off(self, h, switch, reason):
+        h.block = ls.REASON_NO_DESKTOP_SESSION
+        h.watch()
+        h.registry.dispatch_started("chat-1")
+        h.registry.dispatch_ended("chat-1")
+        h.source.step()
+        asked = list(h.asked)
+        setattr(h.facts, switch, False)
+        for _ in range(3):
+            h.clock.advance(ls.LIVE_RECHECK_SECS)
+            h.source.step()
+            assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, reason)
+        assert h.asked == asked
+        # On again, it is asked at once.
+        setattr(h.facts, switch, True)
+        h.source.step()
+        assert len(h.asked) == len(asked) + 1
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NO_DESKTOP_SESSION)
+        # Also when it was off for less than one recheck.
+        setattr(h.facts, switch, False)
+        h.source.step()
+        setattr(h.facts, switch, True)
+        h.source.step()
+        assert len(h.asked) == len(asked) + 2
+
+    def test_no_desktop_counts_only_once_no_call_runs(self, h):
+        # The call may be what starts the private desktop.
+        h.block = ls.REASON_NO_DESKTOP_SESSION
+        h.watch()
+        h.registry.dispatch_started("chat-1")
+        h.source.step()
+        assert h.sink.states == []
+        h.clock.advance(0.1)
+        h.registry.dispatch_ended("chat-1")
+        h.source.step()
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NO_DESKTOP_SESSION)
+        # Known before a call, it stands while that call runs.
+        h.clock.advance(ls.LIVE_RECHECK_SECS)
+        h.registry.dispatch_started("chat-1")
+        h.source.step()
+        assert len(h.sink.states) == 1
+
+    def test_a_withheld_call_leaves_no_window_to_stream(self, h):
+        h.drive()
+        h.watch()
+        h.block = ls.REASON_OBSERVATION_WITHHELD
+        h.registry.dispatch_started("chat-1", withheld=True)
+        assert isinstance(h.source.step(), ls.Wait)
+        assert h.sink.states == [("chat-1", "", ls.STATE_ENDED, ls.REASON_OBSERVATION_WITHHELD)]
+        h.registry.dispatch_ended("chat-1")
+        # Allowed again, the earlier window does not stream before a call reaches one.
+        h.block = ""
+        h.clock.advance(ls.LIVE_RECHECK_SECS)
+        assert isinstance(h.source.step(), ls.Wait)
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NOT_DRIVING)
+        assert h.sink.audits == []
+        h.drive()
+        assert isinstance(h.source.step(), ls.Tick)
+
+    @pytest.mark.parametrize("leaves", ["says-so", "goes-silent"])
+    def test_a_card_that_leaves_takes_the_reason_back(self, h, leaves):
+        # The page keeps the state it was told; it may come back once this is over.
+        h.block = ls.REASON_OBSERVATION_WITHHELD
+        h.drive()
+        h.watch()
+        h.source.step()
+        if leaves == "says-so":
+            h.source.set_visible("chat-1", False)
+        else:
+            h.clock.advance(ls.LIVE_WATCH_TIMEOUT_SECS + 1)
+            h.source.step()
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NOT_WATCHED)
+        h.block = ""
+        told = len(h.sink.states)
+        h.clock.advance(ls.LIVE_IDLE_STOP_SECS + 1)
+        h.watch()
+        h.source.step()
+        assert h.sink.states[told:] == []
+
+    def test_a_card_that_comes_back_hears_it_again(self, h):
+        h.block = ls.REASON_OBSERVATION_WITHHELD
+        h.drive()
+        h.watch()
+        h.source.step()
+        h.source.set_visible("chat-1", False)
+        h.watch()
+        h.source.step()
+        told = [(state, reason) for _k, _s, state, reason in h.sink.states]
+        withheld = (ls.STATE_ENDED, ls.REASON_OBSERVATION_WITHHELD)
+        assert told == [withheld, (ls.STATE_ENDED, ls.REASON_NOT_WATCHED), withheld]
+
+    def test_a_switch_that_is_off_and_a_backend_that_cannot_stream_come_first(self, h):
+        h.block = ls.REASON_OBSERVATION_WITHHELD
+        h.facts.backend_streams = False
+        h.drive()
+        h.watch()
+        h.source.step()
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_UNSUPPORTED)
+        h.facts.live_enabled = False
+        h.source.step()
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_LIVE_OFF)
+
+    def test_a_reason_of_another_kind_says_nothing(self, h):
+        h.block = ls.REASON_BUSY
+        h.watch()
+        self._refused(h)
+        h.source.step()
+        assert h.asked == ["chat-1"]
+        assert h.sink.states == []
+
+    def test_a_turn_that_ended_is_not_asked_about(self, h):
+        h.block = ls.REASON_OBSERVATION_WITHHELD
+        h.watch()
+        self._refused(h)
+        h.registry.turn_ended("chat-1")
+        h.source.step()
+        assert h.asked == []
+        assert h.sink.states == []
+
+
 class TestATickThatEnds:
     def test_computer_use_turned_off_under_a_tick_ends_the_stream_until_the_next_dispatch(self, h):
         h.drive()
@@ -1481,15 +1924,25 @@ class TestBounds:
         newest = AppRef(name="TextEdit", pid=UNALLOCATABLE_PID, window_id=100 + n)
         assert h.registry.model_image_since(newest.window_key, h.clock.now - 0.5)
 
+    def test_the_stalls_are_remembered_for_a_bounded_number_of_windows(self, h, monkeypatch):
+        monkeypatch.setattr(ls, "MAX_TRACKED_SESSIONS", 2)
+        h.watch()
+        for n in range(4):
+            h.drive(app=replace(APP, window_id=100 + n))
+            h.frame(h.tick(), elapsed=ls.LIVE_SLOW_CALL_SECS + 0.1)
+            h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY)
+        kept = [replace(APP, window_id=100 + n).window_key for n in (2, 3)]
+        assert [window for _session, window in h.source._stalls] == kept
+
     def test_a_held_reason_is_forgotten_with_the_session(self, h):
         h.drive()
         h.watch()
         h.frame(h.tick(), elapsed=ls.LIVE_SLOW_CALL_SECS + 0.1)
-        assert "chat-1" in h.source._sticky
+        assert h.source._stalls
         for n in range(ls.MAX_TRACKED_SESSIONS):
             h.clock.advance(1)
             h.registry.dispatch_started(f"k{n}")
             h.registry.dispatch_ended(f"k{n}")
         assert h.registry.view("chat-1") is None
         h.source.step()
-        assert "chat-1" not in h.source._sticky
+        assert not h.source._stalls

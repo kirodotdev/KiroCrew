@@ -362,10 +362,15 @@ the tab calls made for it are governed by the producing agent's profile too. A c
 indices are its own, listings in replies show only its tabs renumbered from 0,
 and the sibling close tool closes only its tabs. The tab a caller was on is
 kept by index while another chat holds the page; after the caller closes an
-earlier tab of its own, that index moves down by one. A browser server with one page and no tab a caller could own (a
-`*navigate` tool taking `url`, and no tabs tool of that shape: puppeteer) is
-recorded as `single_page_browser` from its tool list, and the next chat gets its
-own copy through the hazard retreat. Tabs a departed chat left open
+earlier tab of its own, that index moves down by one. A browser server with one page and no tab a caller could own (no
+tabs tool of that shape, and either a `*navigate` tool taking `url`: puppeteer,
+or a `*navigate_page` taking `url` and no `pageId` beside a `*select_page`:
+chrome-devtools-mcp without page ids, whose tools act on the page selected last)
+is recorded as `single_page_browser` from its tool list, and the next chat gets its
+own copy through the hazard retreat. chrome-devtools-mcp started directly on its
+saved profile folder (its default, or `--userDataDir`) stays shared: Chrome
+refuses a second copy on that folder, so only the first chat would have a browser.
+`--isolated` in its arguments gives each chat its own copy. Tabs a departed chat left open
 stay until the backend goes (shortcut: closed on detach once a detach can queue
 work on the gate).
 

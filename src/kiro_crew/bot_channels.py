@@ -42,6 +42,7 @@ import importlib.util
 import json
 import re
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -62,8 +63,8 @@ from kiro_crew.channel_host.slack_relay import lacks_own_app, relay_carries
 MANAGED_BY = "bots_page"
 _TOKEN_MAX = 500
 SECRET_PREFIX = "secret://"
-#: Among a Bot's senders: every person in the conversations the Bot lists, never a
-#: bot. Saved only beside at least one such conversation (:func:`build_entry`).
+#: Among a Bot's senders: everyone in the conversations the Bot lists, a person or
+#: another bot. Saved only beside at least one such conversation (:func:`build_entry`).
 EVERYONE = "*"
 
 
@@ -434,12 +435,14 @@ def refuse_shared_claims(
                 )
 
 
-def _running(state_dir: Path, server: str, bot: str) -> bool:
-    """Whether the host runs *server* for *bot*: its key file exists."""
+def _running(state_dir: Path, server: str, bot: str, listening: Callable[[str], bool]) -> bool:
+    """Whether the host runs *server* for *bot*: it listens and the bot's key file exists."""
     from kiro_crew.channel_host.host import runtime_file
 
-    # One key file per bot, written once the server listens and removed at stop.
-    return runtime_file(state_dir, server, bot).is_file()
+    # One key file per bot, written once the server listens and removed at stop. A
+    # file alone says nothing: one left by an earlier start (a child that exited
+    # since, a folder the host cannot write) has no server behind it.
+    return listening(server) and runtime_file(state_dir, server, bot).is_file()
 
 
 def connections_for(
@@ -450,12 +453,15 @@ def connections_for(
     applied: dict[str, str],
     denied: frozenset[str] = frozenset(),
     shared: dict[str, dict[str, Any]] | None = None,
+    listening: Callable[[str], bool] = lambda server: True,
 ) -> list[dict[str, Any]]:
     """What the Bots page shows for Bot *bot*: every entry given to it. Blocking.
 
     Never a token: each secret field reads as ``has_<id>``, true when the entry
     references one. ``restart_needed`` is true until the host runs the entry as it
-    is now: no key file for the Bot, or an entry that differs from the one the
+    is now: no key file for the Bot, a server the host says does not listen
+    (*listening*, ``boot.server_listening``; left out, the key file alone is read),
+    or an entry that differs from the one the
     running host last read (*applied*, ``boot.config_applied``: at its start, and at
     each ``boot.apply_config`` since). A respawn of a server rewrites its key file
     but still runs the entry the host read, and an entry written by hand since is
@@ -520,7 +526,9 @@ def connections_for(
                     not current
                     or not (
                         refused
-                        or _running(state_dir, str(group["server"]) if group else name, str(key))
+                        or _running(
+                            state_dir, str(group["server"]) if group else name, str(key), listening
+                        )
                     )
                 ),
             }

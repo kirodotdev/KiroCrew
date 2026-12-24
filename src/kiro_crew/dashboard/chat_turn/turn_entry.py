@@ -819,6 +819,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         _is_refusal_retry_turn=_is_refusal_retry_turn,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _synthetic_payload=_synthetic_payload,
+        _replay=_replay,
     )
     # tool_call_id -> DISPLAY TITLE (LLM-authored prose for shell tools; used
     # only for PostToolUse hook name-matching — NOT trustworthy for security).
@@ -886,6 +887,14 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     turn._tcid_first_source = _tcid_first_source
     _tcid_collapsed: set[str] = set()
     turn._tcid_collapsed = _tcid_collapsed
+    # What the engine said of each call, redacted (``chat_tool_data``), and the calls whose
+    # row does not hold the latest of it yet.
+    turn._tool_data = {}
+    turn._tool_data_unsaved = set()
+    # The digest of the long parts each call's last frame sent: a repeat is not read again.
+    turn._tool_data_sent = {}
+    # By digest of the form an id is shown in, the first id shown so ("" once two are).
+    turn._tool_data_ids = {}
     # Identified failed calls only: bounded by the turn's first-source map.
     _failed_write_calls: set[str] = set()
     turn._failed_write_calls = _failed_write_calls

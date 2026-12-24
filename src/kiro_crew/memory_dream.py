@@ -59,8 +59,10 @@ Candidates, by code:
 * ``work_state`` -- a ``project.*`` row whose key names a PR, issue, CI run,
   branch, round, SHA, status, next step or worktree, which GitHub, git or the work
   ledger already holds (the classes kind routing tags ``state``). A key that names
-  only a topic (PR, CI, issue) and ends in a decision, rule, gate or contract word,
-  with no status word and no number, is a lasting fact and is not proposed.
+  only a topic (PR, CI, issue) is read with its value (:func:`is_work_state`): a
+  decision, rule, gate or contract word anywhere in the key, or a lasting
+  conclusion in the value, makes it a lasting fact, which is not proposed unless
+  the value says it is still open or records one item's progress.
 * ``numbered_family`` -- ``project.*`` keys that differ only by their numbers,
   grouped for review; nothing would change.
 * ``legacy_tier`` -- an agent-inferred lesson (L3) in the rule tier, which would
@@ -146,6 +148,7 @@ from kiro_crew import memory_kind_routing as _kind_log
 from kiro_crew import memory_lesson_dedup as _dedup
 from kiro_crew.config.memory_sections import dream_mode_from
 from kiro_crew.lesson_validation import _relevance_tokens
+from kiro_crew.memory_dream_work_state import is_work_state
 from kiro_crew.memory_item_identity import (
     SAME_ITEM_COSINE,
     TIER_RULE,
@@ -291,65 +294,6 @@ _LESSON_UPDATED_SQL: Final = (
     "SELECT key, updated_at FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
 )
 
-#: Key words that mark a ``project.*`` row as work state: the status of a PR, issue,
-#: CI run, branch, round or SHA, a next step, a blocker, a worktree or scratch path.
-_STATE_WORDS: Final = frozenset(
-    {
-        "pr",
-        "prs",
-        "issue",
-        "issues",
-        "ci",
-        "checks",
-        "branch",
-        "round",
-        "sha",
-        "head",
-        "status",
-        "pending",
-        "blocked",
-        "blocker",
-        "worktree",
-        "scratch",
-        "wip",
-    }
-)
-_STATE_PAIRS: Final = frozenset(
-    {"pr_number", "pr_status", "next_action", "next_step", "next_steps", "in_progress"}
-)
-#: The words of :data:`_STATE_WORDS` that name a status itself, not a topic.
-_STATUS_WORDS: Final = frozenset({"status", "pending", "blocked", "blocker", "sha", "head", "wip"})
-#: Last key words that name a lasting decision, rule or contract (a kind routing
-#: ``fact``), as in ``ci.error_code_contract_gate`` or ``prepare_pr.rule_files_decision``.
-_DURABLE_HEADS: Final = frozenset(
-    {
-        "decision",
-        "decisions",
-        "contract",
-        "contracts",
-        "rule",
-        "rules",
-        "policy",
-        "convention",
-        "conventions",
-        "gate",
-        "gates",
-        "invariant",
-        "invariants",
-        "design",
-        "pattern",
-        "protocol",
-        "workflow",
-        "approval",
-        "guideline",
-        "guidelines",
-        "principle",
-        "principles",
-        "approach",
-        "strategy",
-        "rationale",
-    }
-)
 _ASCII_DIGITS: Final = "0123456789"
 
 #: The day consolidation's source label was fixed. Before it, history consolidation
@@ -446,6 +390,10 @@ class Snapshot:
     read_at: str = ""
     #: Signatures of clusters the model declined (:func:`cluster_signature`).
     declined: frozenset[str] = frozenset()
+    #: Rows whose only open proposal is ``legacy_tier``: they may still join a merge.
+    tier_held: frozenset[str] = frozenset()
+    #: Of those, the ones this run already put in a merge: no later batch frees them.
+    tier_merged: set[str] = field(default_factory=set)
 
     @property
     def read_ids(self) -> set[str]:
@@ -547,39 +495,6 @@ def _rule_text(row: Row) -> str:
     return _lessons._lesson_embed_text(row.value) or ""
 
 
-def is_work_state_key(key: str) -> bool:
-    """Whether ``project.*`` *key* names work state another system already holds.
-
-    A key that only names a topic word (a PR, CI, an issue) and ends in a durable
-    word (:data:`_DURABLE_HEADS`) is a decision or contract about that topic, not
-    its status, so it is not work state. A status word or a number (a work-item
-    number, a date) anywhere in the key keeps it work state: like kind routing's
-    mixed-item rule, it reads true only while that item is open.
-    """
-    if not key.startswith("project."):
-        return False
-    parts = key[len("project.") :].replace(".", "_").split("_")
-    topic = False
-    for i, part in enumerate(parts):
-        word = _before_digit(part)
-        if word in _STATUS_WORDS:
-            return True
-        if i + 1 < len(parts) and f"{part}_{_before_digit(parts[i + 1])}" in _STATE_PAIRS:
-            return True
-        topic = topic or word in _STATE_WORDS
-    if not topic:
-        return False
-    return parts[-1] not in _DURABLE_HEADS or any(c in _ASCII_DIGITS for c in key)
-
-
-def _before_digit(part: str) -> str:
-    """*part* up to its first ASCII digit."""
-    for i, c in enumerate(part):
-        if c in _ASCII_DIGITS:
-            return part[:i]
-    return part
-
-
 def family_of(key: str) -> str | None:
     """*key* with every number replaced by ``#``, or ``None`` when it has no number."""
     out: list[str] = []
@@ -625,6 +540,8 @@ def find_candidates(
     this run) and grows with each candidate, so a row lands in at most one.
     """
     proposals: list[Proposal] = []
+    held = (snap.tier_held - snap.tier_merged) & claimed
+    claimed -= held
     in_batch = {r.key for r in batch}
     rows = {r.key: r for r in snap.pool}
     items = [i for i in (_item(r, snap.dim, snap.space) for r in snap.pool) if i is not None]
@@ -673,11 +590,13 @@ def find_candidates(
         if best is not None:
             pairs.append(Pair(rows[best[1].key], rows[item.key], best[0]))
             claimed.update({item.key, best[1].key})
+    snap.tier_merged |= held & claimed
+    claimed |= held
 
     for row in batch:
         if row.key in claimed or row.is_lesson or row.protected:
             continue
-        if is_work_state_key(row.key):
+        if is_work_state(row.key, row.value):
             proposals.append(Proposal(KIND_STATE, [row.key], [row.key]))
             claimed.add(row.key)
 
@@ -1176,7 +1095,7 @@ def _stale_reason(
     protect = keys if kind == KIND_UNCERTAIN else changes
     if any(k in live and live[k].protected for k in protect):
         return DROP_PROTECTED
-    if kind == KIND_STATE and not all(is_work_state_key(k) for k in keys):
+    if kind == KIND_STATE and not all(is_work_state(k, live[k].value) for k in keys):
         return DROP_RULES
     if kind == KIND_TIER:
         if keys[0] not in servable:
@@ -1290,6 +1209,9 @@ def persist(
             # A rolled-off proposal's rows stay claimed for this run: this run's
             # candidates were found without them, so nothing here can cite them.
             claimed = proposed_keys(listed)
+            from kiro_crew.memory_dream_tier import MERGE_KINDS, tier_held
+
+            held = set(tier_held(listed))
             live = _live_rows(db, (k for p in candidates for k in p.keys))
             sizes = [len(json.dumps(e)) for e in listed]
             # ``json.dumps`` of a list is its entries joined by ", " inside "[]",
@@ -1297,7 +1219,8 @@ def persist(
             body = sum(sizes) + 2 * len(sizes)
             head = 0
             for index, proposal in enumerate(candidates):
-                reason = gate(proposal, read=read, live=live, claimed=claimed)
+                blocked = claimed - held if proposal.kind in MERGE_KINDS else claimed
+                reason = gate(proposal, read=read, live=live, claimed=blocked)
                 if reason is not None:
                     receipt.refuse(proposal, reason)
                     if (
@@ -1336,6 +1259,7 @@ def persist(
                 added.append(entry)
                 body += one + 2
                 claimed.update(proposal.keys)
+                held.difference_update(proposal.keys)
                 receipt.proposed[proposal.kind] = receipt.proposed.get(proposal.kind, 0) + 1
             if added or head or len(listed) != len(before):
                 _kind_log._upsert(db, PROPOSALS_KEY, json.dumps(listed[head:] + added), stamp)
@@ -1486,7 +1410,10 @@ async def run_store(
                 )
             else:
                 # No merge: each row of the pair is still judged on its own tier.
-                candidates.extend(_tier_proposals((pair.keep, pair.other), snap))
+                from kiro_crew.memory_dream_tier import tier_proposals
+
+                snap.tier_merged.difference_update((pair.keep.key, pair.other.key))
+                candidates.extend(tier_proposals((pair.keep, pair.other), snap))
         if interrupted is not None:
             receipt.stopped, completed = interrupted, False
             break
@@ -1665,21 +1592,6 @@ async def _ask_model(
     return text
 
 
-def _tier_proposals(rows: Iterable[Row], snap: Snapshot) -> list[Proposal]:
-    """A ``legacy_tier`` proposal for each of *rows* in the rule tier.
-
-    Called for an uncertain pair that produced no merge: :func:`find_candidates`
-    held both rows for the pair, so their tier was not judged there. Pair rows are
-    leaders of the servable pool and never protected.
-    """
-    out = []
-    for row in rows:
-        item = _item(row, snap.dim, snap.space)
-        if item is not None and item.tier == TIER_RULE and not row.protected:
-            out.append(Proposal(KIND_TIER, [row.key], [row.key]))
-    return out
-
-
 def _start_state(
     store: "VectorMemoryStore",
     now: Callable[[], datetime],
@@ -1699,6 +1611,9 @@ def _start_state(
         snap = read_snapshot(store, cursor, ROWS_PER_RUN)
         snap.read_at = read_at
         snap.declined = frozenset(_declined_of(read_state(store.db)))
+        from kiro_crew.memory_dream_tier import tier_held
+
+        snap.tier_held = tier_held(listed)
         return cursor, proposed_keys(listed), snap
 
 

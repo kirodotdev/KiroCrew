@@ -95,6 +95,12 @@ def _make_pack(root: Path, *, slug: str = "lcars", level: int = 0) -> Path:
     return root
 
 
+@pytest.fixture(autouse=True)
+def _no_official_packs(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests list the person's own themes; ``test_official_themes.py`` lists ours."""
+    _floor_monkeypatch.setattr(th, "_OFFICIAL_THEME_SLUGS", ())
+
+
 @pytest.fixture
 def themes_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Redirect KIROCREW_HOME into tmp_path and return the themes directory."""
@@ -1359,6 +1365,21 @@ class TestApiThemeDetailGet:
         assert payload["level"] == 1
         assert payload["dark"]["--bg"] == "#000000"
         assert payload["assets"]["loaderIcons"] == manifest["loaderIcons"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "value, expected", [("palette", "palette"), ("fixed", None), (None, None), ("neon", None)]
+    )
+    async def test_installed_pack_detail_carries_settings_tiles_only_when_it_opts_in(
+        self, themes_dir: Path, value: object, expected: str | None
+    ) -> None:
+        pack = _make_pack(themes_dir / "lcars", level=0)
+        if value is not None:
+            manifest = json.loads((pack / "theme.json").read_text("utf-8"))
+            _write_json(pack / "theme.json", {**manifest, "settingsTiles": value})
+        resp = await th.api_theme_detail(_detail("GET", "lcars"))
+        assert resp.status == 200
+        assert _body(resp).get("settingsTiles") == expected
 
     @pytest.mark.asyncio
     async def test_invalid_installed_pack_is_500(self, themes_dir: Path) -> None:

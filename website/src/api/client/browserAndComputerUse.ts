@@ -142,6 +142,8 @@ export interface DesktopAgentState {
   reason: string
   screenshots: boolean
   speak_replies: boolean
+  /** The gateway's answer for the Ask Kiro Crew feature preview. */
+  preview: boolean
   /** The current desktop chat, empty when there is none yet. */
   slot: string
   session_key: string
@@ -312,6 +314,9 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     /** Tell the gateway the person just pressed a key or the pointer in the panel, so
      *  the run does not read that input as a takeover of the app it drives. */
     noteDesktopAgentPanelInput: () => post('/api/computer-use/desktop-agent/panel-input', {}).then(j) as Promise<{ ok: true }>,
+    /** The panel's answer to a `desktop_agent_open` frame: whether the app showed it. */
+    desktopAgentOpened: (id: string, opened: boolean) =>
+      post('/api/computer-use/desktop-agent/opened', { id, opened }).then(j) as Promise<{ ok: true }>,
     /** Whether an utterance the voice session heard was meant for the agent. Every
      *  failure reads as `none`, a check past `ADDRESSED_DEADLINE_MS` included: an
      *  utterance nobody judged is not taken. */

@@ -119,6 +119,14 @@ def register_restore_parser(sub: _Commands) -> None:
         "--force", action="store_true", help="Restore even if gateway is running"
     )
     rest_parser.add_argument(
+        "--include-config",
+        action="store_true",
+        help=(
+            "With --mode replace, also overwrite this install's config.json, "
+            "config.local.json and hooks.json with the archive's (kept by default)"
+        ),
+    )
+    rest_parser.add_argument(
         "--allow-unpinned-staging",
         action="store_true",
         dest="allow_unpinned",
@@ -725,6 +733,16 @@ def register_pod_parser(sub: _Commands) -> None:
         metavar="SECS",
         default=None,
         help="Health-wait budget in seconds (same default and bounds as `pod up`)",
+    )
+    pod_restart.add_argument(
+        "--expect-checkout",
+        dest="expect_checkout",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Restart only if the pod's env file pins this checkout, read under the "
+            "pod's lock before anything is written or stopped"
+        ),
     )
     _add_pod_limit_args(pod_restart)
     pod_down = pod_sub.add_parser("down", help="Evict a pod (zero residue)")

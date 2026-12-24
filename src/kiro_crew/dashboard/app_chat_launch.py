@@ -64,6 +64,12 @@ def _refused(app: str, resource: str, reason: str) -> web.Response:
     )
 
 
+def launch_name_refusal() -> web.Response:
+    """The 403 for a launch whose key holds a credential. Its audit row has neither the key nor
+    the app, whose name nothing has checked yet."""
+    return _refused("", "session=?", "the key holds a credential")
+
+
 def _live_slot_reason(state: Any, key: str) -> str:
     """Why the live slots leave *key* not one a launch may open, or ``""``.
 
@@ -218,4 +224,4 @@ async def app_launch_refusal(
     return None
 
 
-__all__ = ["APP_LAUNCH_FIELD", "app_launch_refusal", "live_slot_refusal"]
+__all__ = ["APP_LAUNCH_FIELD", "app_launch_refusal", "launch_name_refusal", "live_slot_refusal"]

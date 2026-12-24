@@ -159,8 +159,12 @@ seam sends message excerpts and skill descriptions under the base consent, and
 four scopes widen it (`decisions/consent.py`): `tool_args` sends tool
 arguments, `compaction` a whole slot transcript with every tool input in it,
 `memory_text` the text of recalled memories, and `nudge_evidence` a watched
-session's new evidence. Every one of those is text the agent itself produced
-or stored. None of them has ever sent the text of a page or the value of a field in a
+session's new evidence and a watched pull request's facts, comments and reviews.
+All but those comments and reviews is text the agent itself produced or stored.
+`nudge_evidence` covers what the decision model gets, and what the small model gets
+of a loop with no criteria: the record names no judge, so its description names
+both recipients. A loop with criteria of its own is judged by the small model, on
+the session's own provider, without it. None of them has ever sent the text of a page or the value of a field in a
 desktop app, and a desktop field can be more sensitive than a public page. So
 the keystone `decisions_consent.json` gains two scopes, `browser_text` and
 `desktop_text`, placed exactly the way `tool_args`, `memory_text` and

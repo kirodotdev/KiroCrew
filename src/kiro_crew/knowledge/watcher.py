@@ -39,6 +39,10 @@ logger = logging.getLogger(__name__)
 
 FOLDER_SOURCE_TYPES = {"local_folder", "obsidian_vault"}
 
+# sync_status values the sweep leaves alone, for folders and single files alike:
+# the owner paused the source, or has not confirmed it yet.
+_UNSWEPT_STATUSES = ("paused", "pending_confirmation")
+
 # Stale-item count at which the watcher's self-heal rebuild logs a prominent
 # warning before starting: a count this large usually means an embedder
 # signature change invalidated the whole corpus, and the ensuing full re-embed
@@ -229,7 +233,7 @@ class KnowledgeWatcher:
                     # inside the properties JSON instead would let a pause recorded
                     # only in the column keep walking and delete-reconciling the
                     # whole folder every sweep.
-                    if source.get("sync_status") in ("paused", "pending_confirmation"):
+                    if source.get("sync_status") in _UNSWEPT_STATUSES:
                         continue
                     # Every folder source is one the user added by hand, and it is
                     # paced: the whole folder still arrives -- newest files first,
@@ -297,6 +301,11 @@ class KnowledgeWatcher:
             harness_refused = False
             for row in rows:
                 try:
+                    # The folder loop's gate, on the same column. First, so the
+                    # file of a paused or unconfirmed source is not even stat-ed
+                    # and a pause is not replaced by the 'missing' marker below.
+                    if row["sync_status"] in _UNSWEPT_STATUSES:
+                        continue
                     uri = row["uri"]
                     if not uri or uri.startswith(("upload://", "code://", "http://", "https://")):
                         continue
@@ -355,11 +364,15 @@ class KnowledgeWatcher:
                             # sweep, read outside the hold; the orphan sweep can
                             # take it in between. Re-read it under the hold and
                             # leave a row that is gone alone, so the ingest below
-                            # cannot re-create items for a deleted source.
-                            if await self._store_rows(
-                                "SELECT id FROM sources WHERE id = ?", (row["id"],)
-                            ) == []:
+                            # cannot re-create items for a deleted source. A row
+                            # paused since the snapshot is left alone the same way.
+                            current = await self._store_rows(
+                                "SELECT sync_status FROM sources WHERE id = ?", (row["id"],)
+                            )
+                            if not current:
                                 logger.info("Source %s removed before its sync; skipping", row["id"])
+                                continue
+                            if current[0]["sync_status"] in _UNSWEPT_STATUSES:
                                 continue
                             # Check content hash to avoid re-ingesting touched-but-unchanged files
                             content_hash = await asyncio.get_running_loop().run_in_executor(
@@ -422,9 +435,14 @@ class KnowledgeWatcher:
                                     # (config is read live) then recovers it automatically.
                                     # Stamped as an attempt below, so the oversized row
                                     # rotates to the back instead of being re-hashed at
-                                    # the front of every sweep.
+                                    # the front of every sweep. ``if_sync_status``
+                                    # because the size guard writes no status of its
+                                    # own: a row paused while its file was hashed
+                                    # keeps the pause.
                                     await asyncio.to_thread(
-                                        self.store.update_source, row["id"], sync_status="error")
+                                        self.store.update_source, row["id"],
+                                        sync_status="error",
+                                        if_sync_status=current[0]["sync_status"])
                                     await self._stamp_attempt(row["id"])
                                     continue
                                 except Exception:

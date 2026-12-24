@@ -22,6 +22,7 @@ from kiro_crew.dashboard.state import (
     TOOL_STALL_RECOVERY_PREFIX,
     build_tool_stall_recovery_prompt,
 )
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.recovery.ladder import L1_TOOL_CALL, SESSION_RECOVERY_MAX_ATTEMPTS, default_ladder
 from kiro_crew.timed_out_call import is_silence_timeout
 
@@ -89,7 +90,7 @@ def _user_intent_blocks_replay(turn: _ChatTurn) -> bool:
     return (
         _should_suppress_requeue(slot)
         or _stop_pressed(turn)
-        or bool(getattr(slot, "_pending_steers", None))
+        or bool(person_pending_steers(slot))
         or turn._person_steered_turn
         or _has_user_queued_followup(slot)
     )
@@ -594,30 +595,35 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
     _turn_start_mid = turn._turn_start_mid
     slot = turn.slot
     state = turn.state
+    # Attach per-turn stats (elapsed / credits) to the reply this turn
+    # recorded so the footer can show them (parity with kiro-cli).
+    # Scoped to this turn's rows via _turn_msg_boundary and
+    # _turn_start_mid, like the file-change flush below. A turn that the
+    # empty-response ladder or the capacity retry continues gets it only on a
+    # reply it recorded: text it showed before its last tool call is a reply the
+    # user read, and the continuation's footer covers only the continuation. With
+    # none recorded the position rule could name a workflow's row.
+    _reply_mids = getattr(slot, "_turn_reply_mids", None)
+    _continued = _retrying_empty or _recovering_infra
+    _stats_attached = (not _continued or bool(_reply_mids)) and _attach_turn_stats(
+        slot,
+        _turn_elapsed_ms,
+        _turn_credits,
+        _turn_cost_usd,
+        turn_boundary=_turn_msg_boundary,
+        model=_turn_model,
+        ttft_ms=_ttft_visible.ms,
+        first_event_ms=turn._first_event.ms,
+        first_visible_ms=_ttft_visible.visible_ms,
+        turn_start_mid=_turn_start_mid,
+        retries=sum(slot._turn_retries.values()) if _prompt_depth == 0 else 0,
+        cache_rewrite=turn._turn_cache_rewrite,
+        cache_likely=turn._turn_cache_likely,
+    )
+    turn._turn_footer_attached = True
+    if _prompt_depth == 0 and _stats_attached:
+        slot._carried_ttft_clock = None
     if not _retrying_empty:
-        # Attach per-turn stats (elapsed / credits) to the reply this turn
-        # recorded so the footer can show them (parity with kiro-cli).
-        # Scoped to this turn's rows via _turn_msg_boundary and
-        # _turn_start_mid, like the file-change flush below.
-        _reply_mids = getattr(slot, "_turn_reply_mids", None)
-        _stats_attached = _attach_turn_stats(
-            slot,
-            _turn_elapsed_ms,
-            _turn_credits,
-            _turn_cost_usd,
-            turn_boundary=_turn_msg_boundary,
-            model=_turn_model,
-            ttft_ms=_ttft_visible.ms,
-            first_event_ms=turn._first_event.ms,
-            first_visible_ms=_ttft_visible.visible_ms,
-            turn_start_mid=_turn_start_mid,
-            retries=sum(slot._turn_retries.values()) if _prompt_depth == 0 else 0,
-            cache_rewrite=turn._turn_cache_rewrite,
-            cache_likely=turn._turn_cache_likely,
-        )
-        turn._turn_footer_attached = True
-        if _prompt_depth == 0 and _stats_attached:
-            slot._carried_ttft_clock = None
         # Attach accumulated file changes to this turn's assistant row before
         # persist. Awaited: the turn-end disk reads, diffs (a whole file of up
         # to two megabytes for a large edited file), redaction and budget run
@@ -722,6 +728,7 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
                 _turn_retry_outcomes(slot, "recovered")
         slot._empty_response_retries = 0
         slot._empty_episode_productive = False
+        slot._empty_episode_refused = False
         slot._prompt_busy_retries = 0
         slot._acp_pipe_death_retries = 0
         slot._stale_recovery_retries = 0

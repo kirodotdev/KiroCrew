@@ -10,6 +10,15 @@
 // gateway act under this app's grants. Until the person turns it on in setup,
 // nothing is registered.
 //
+// It is also a feature preview (Settings > Developer > Feature Previews), off
+// by default, that the gateway answers for (run-stop.js `previewOn`): off or
+// unread is not offered, whatever is stored, and the stored settings stay. A
+// run that was live keeps its Stop, which asks only that this app still runs
+// the gateway (`owned`). The dashboard has the shell read it again as the switch
+// is saved; on its own the shell reads it every PREVIEW_READ_MS while a turned-on
+// agent waits on the answer, and sooner after a read that failed, so a change
+// nobody told it of (an edited or repaired config file, a slow gateway) is heard.
+//
 // Settings live in the app's electron-store: `desktopAgent.enabled` (only a
 // stored true is on) and `desktopAgent.hotkey` (an accelerator, "" for none).
 //
@@ -39,6 +48,13 @@
 // reports listening while the window is hidden or the screen is locked (a
 // press it heard only after either) is told the same.
 //
+// The menu bar item shows the panel's state as a face (tray-face.js): the
+// panel's document rules it and reports it with its state, and the owner
+// keeps the last one and puts it on the item each time the tray rebuilds,
+// so a tray made again gets it back. While the agent cannot show the panel
+// and no run is live, and while a lost panel's run waits for the shell's
+// stop, the face is `rest`.
+//
 // The Ask app (native/ask-app/) reaches the panel through one link the
 // deep-link handler hands here: `kirocrew://ask` is `ask()`, which shows the
 // panel as the tray's Ask does, but the panel hears `desktop-agent:summon`,
@@ -60,9 +76,15 @@ const { createMicOwner } = require("./mic-owner");
 const { createRunStopper } = require("./run-stop");
 const { ownsSpawnedGateway } = require("../../computer-use-grant");
 const { sameFrontApp } = require("./front-app");
+const { reportedTrayFace } = require("./tray-face");
 
 const ENABLED_KEY = "desktopAgent.enabled";
 const HOTKEY_KEY = "desktopAgent.hotkey";
+/** How long after an answer the shell reads the preview again. */
+const PREVIEW_READ_MS = 30_000;
+/** How long after a read with no answer it tries again: doubled for each more in a
+ *  row, up to PREVIEW_READ_MS. */
+const PREVIEW_RETRY_MS = 2_000;
 
 /**
  * @param {object} deps
@@ -82,6 +104,10 @@ const HOTKEY_KEY = "desktopAgent.hotkey";
  * @param {(value: unknown) => (string|null)} deps.parseRecordedHotkey
  * @param {{ reserve: Function, isReserved: Function }} deps.reservations
  * @param {() => void} deps.refreshTrayMenu
+ * @param {{ apply: (face: string) => boolean }} [deps.trayFace] the menu bar
+ *   item's face (tray-face.js `createTrayFace`)
+ * @param {(request: unknown) => boolean} [deps.openInApp] bring the main window up
+ *   on a session or a dashboard page (open-in-app.js `createOpenInApp`)
  * @param {(url: string) => void} [deps.openExternal]
  * @param {() => Promise<string|null>} [deps.frontApp] the app in front now
  *   (front-app.js `readFrontApp`)
@@ -91,10 +117,14 @@ const HOTKEY_KEY = "desktopAgent.hotkey";
  *   a build may ship without it, and Settings then draws no Open button
  * @param {(url: string, init: object) => Promise<object>} [deps.fetchFn] the
  *   shell's own requests to the gateway (run-stop.js)
+ * @param {(url: string) => boolean} [deps.holdsListener] whether this app's gateway holds
+ *   every listener the URL can reach (run-stop.js)
+ * @param {() => Promise<boolean|null>} [deps.previewOn] whether the feature preview
+ *   is on, null when unread; the gateway's own answer (run-stop.js) unless given
  * @param {(line: string) => void} [deps.log]
  * @returns {{ refresh: () => Promise<void>, trayItems: () => object[],
  *   isPanelContents: (webContents: object) => boolean, ask: (request?: object) => boolean,
- *   askAppQuit: () => void, whenAskSettled: () => Promise<void>,
+ *   askAppQuit: () => void, previewOff: () => boolean, whenAskSettled: () => Promise<void>,
  *   whenStopSettled: () => Promise<void>, dispose: () => void }}
  */
 function init({
@@ -104,6 +134,7 @@ function init({
   backendUrl,
   preloadPath,
   mintLocalToken,
+  holdsListener,
   assertLocalDashboard,
   admitLocalSurface,
   isLocalSurface,
@@ -113,16 +144,24 @@ function init({
   parseRecordedHotkey,
   reservations,
   refreshTrayMenu,
+  trayFace = { apply: () => false },
+  openInApp = () => false,
   openExternal = () => {},
   frontApp = async () => null,
   openAskApp = async () => false,
   hasAskApp = () => false,
   fetchFn,
+  previewOn,
   log = () => {},
 }) {
   const { app, ipcMain, globalShortcut, BrowserWindow, screen, webContents, systemPreferences, powerMonitor } = electron;
 
   let offered = false;
+  /** This app runs the gateway it spawned, whether or not the preview is on. */
+  let owned = false;
+  /** Reads of the preview in a row that gave no answer. */
+  let missed = 0;
+  let previewTimer = null;
   let live = false;
   let disposed = false;
   // The panel's document went away while it reported a run: until the stop
@@ -141,8 +180,30 @@ function init({
   let listening = false;
   /** The screen is locked: from `lock-screen` until `unlock-screen`. */
   let locked = false;
+  /** The panel's document that reported last (`panelDocument`). */
+  let reported = null;
+  /** The menu bar item's face the panel's document reported last (tray-face.js). */
+  let face = "rest";
 
-  const stopper = createRunStopper({ backendUrl, mintLocalToken, fetchFn, log });
+  const stopper = createRunStopper({ backendUrl, mintLocalToken, holdsListener, fetchFn, log });
+  const readPreview = previewOn || stopper.previewOn;
+
+  /** The face the menu bar item shows: the panel's, except while the
+   *  agent cannot show the panel and nothing is live. A lost panel's face is
+   *  `rest` (`panelGone`). */
+  function faceNow() {
+    if (disposed) return "rest";
+    if (!live && !usable()) return "rest";
+    return face;
+  }
+
+  function showFace() {
+    try {
+      trayFace.apply(faceNow());
+    } catch (err) {
+      log(`desktop agent: tray face failed: ${err && err.message}`);
+    }
+  }
 
   const rebuildTray = () => {
     try {
@@ -150,6 +211,7 @@ function init({
     } catch (err) {
       log(`desktop agent: tray rebuild failed: ${err && err.message}`);
     }
+    showFace();
   };
 
   const panel = createPanelWindow({
@@ -165,6 +227,9 @@ function init({
     log,
     onGone: () => panelGone(),
     onHidden: () => tellHidden(),
+    // After what was sent as it was shown (a summon), so the page opens an
+    // ending nobody saw before it counts what it shows as seen.
+    onShown: () => setImmediate(tellShown),
   });
   const mic = createMicOwner({ webContents, systemPreferences, platform, backendUrl, log });
   const hotkey = createDesktopAgentHotkey({
@@ -185,6 +250,7 @@ function init({
   };
   const onScreenUnlocked = () => {
     locked = false;
+    tellShown();
   };
   let unwatchLock = () => {};
   try {
@@ -208,12 +274,19 @@ function init({
   // The panel's document is gone. During a run nothing on screen can stop it
   // now, so the shell stops it; Stop stays in the tray until that answers.
   // `live` holds every run that document started: it asked only after this
-  // shell applied its live report.
+  // shell applied its live report. The run is lost before the face is shown,
+  // so the tray goes from the document's face straight to rest.
   function panelGone() {
     listening = false;
-    if (disposed || !live) return;
-    orphaned = true;
-    void settle();
+    // The face was that document's to say.
+    face = "rest";
+    const lost = !disposed && live;
+    if (lost) orphaned = true;
+    showFace();
+    if (lost) {
+      void settle();
+      watchPreview();
+    }
   }
 
   /**
@@ -223,23 +296,23 @@ function init({
    * reported says nothing about that document's run, so when that one is lost
    * too the run is stopped once more. Never rejects.
    */
-  function settle() {
+  function settle(again = false) {
     if (!settling) {
-      settling = settleOnce().finally(() => {
+      settling = settleOnce(again).finally(() => {
         settling = null;
       });
     }
     return settling;
   }
 
-  async function settleOnce() {
+  async function settleOnce(again) {
     // Goes round again only after a newer document reported and was lost in
     // turn, so it cannot spin on its own.
     for (;;) {
       const seen = reports;
       let notGoing = false;
       try {
-        notGoing = await stopper.stop();
+        notGoing = await stopper.stop({ mayHaveEnded: again });
       } catch (err) {
         log(`desktop agent: stop failed: ${err && err.message}`);
       }
@@ -261,6 +334,12 @@ function init({
   function tellHidden() {
     panel.drop("desktop-agent:shortcut");
     panel.notify("desktop-agent:panel-hidden");
+  }
+
+  /** The panel's document is in the person's view again: its window shows and
+   *  no lock covers it. */
+  function tellShown() {
+    if (!locked && panel.isVisible()) panel.notify("desktop-agent:panel-shown");
   }
 
   // The agent turned off, or this app no longer runs its gateway: the panel
@@ -285,14 +364,24 @@ function init({
   const configured = (settings) => (settings.enabled && settings.hotkey ? settings.hotkey : "");
 
   async function readOffered() {
-    const next = !disposed && platform === "darwin"
+    const runsGateway = !disposed && platform === "darwin"
       && (await ownsSpawnedGateway(getGatewayOwnership, ownsLocalListener)) === true;
-    if (next !== offered) {
+    if (!runsGateway) stopper.signOut();
+    const answer = runsGateway ? await readPreview() : false;
+    missed = !runsGateway || answer === null ? missed + 1 : 0;
+    const next = answer === true;
+    if (next !== offered || runsGateway !== owned) {
+      // A panel already hidden hears of no hide, and may still be reading a reply out.
+      if (offered && !next && !live && !panel.isVisible()) tellHidden();
+      owned = runsGateway;
       offered = next;
       rebuildTray();
     }
     return offered;
   }
+
+  /** This app runs the gateway, and the feature preview is off or unread. */
+  const previewOff = () => owned && !offered;
 
   // Settings changes and re-checks run one at a time, so two overlapping
   // calls never interleave a release and a register.
@@ -303,19 +392,47 @@ function init({
     return run;
   }
 
-  /** Match what is registered to the stored settings and the gateway's owner. Never rejects. */
-  function refresh() {
+  /** This app started the gateway, whether or not the listener could be read just now. */
+  function spawnedGateway() {
+    try {
+      return platform === "darwin" && getGatewayOwnership() === "spawned";
+    } catch {
+      return false;
+    }
+  }
+
+  /** The next read of the preview by the shell itself, the one timer: only while
+   *  the gateway is one this app started and the agent is turned on, or a run is live,
+   *  whose lost panel's stop is tried again then. */
+  function watchPreview() {
+    clearTimeout(previewTimer);
+    previewTimer = null;
+    if (disposed || !spawnedGateway() || !(stored().enabled || live)) return;
+    const delay = missed === 0 ? PREVIEW_READ_MS : Math.min(PREVIEW_READ_MS, PREVIEW_RETRY_MS * 2 ** (missed - 1));
+    previewTimer = setTimeout(() => { void refresh({ quiet: true }); }, delay);
+    previewTimer.unref?.();
+  }
+
+  /** Match what is registered to the stored settings and the gateway's owner. Never
+   *  rejects. *quiet*: the shell's own read, which touches nothing while the answer
+   *  and the held chord stay, so an open tray menu is not rebuilt under the person. */
+  function refresh({ quiet = false } = {}) {
     return serial(async () => {
       if (disposed) return;
+      const was = offered;
       const active = await readOffered();
-      const settings = stored();
-      hotkey.apply({ configured: configured(settings), active });
-      rebuildTray();
-      hideIfUnusable();
       // A lost panel's stop that could not reach the gateway tries again once
       // this app runs it. Not awaited: a slow gateway must not hold settings.
-      if (active && orphaned) void settle();
-    }).catch((err) => log(`desktop agent: refresh failed: ${err && err.message}`));
+      if (owned && orphaned) void settle(true);
+      const chord = configured(stored());
+      const held = hotkey.live();
+      // A stored chord another program holds stays reserved for the person, and is
+      // asked for again at each read, since nobody says when it is free.
+      hotkey.apply({ configured: chord, active, previous: chord });
+      if (quiet && active === was && hotkey.live() === held) return;
+      rebuildTray();
+      hideIfUnusable();
+    }).catch((err) => log(`desktop agent: refresh failed: ${err && err.message}`)).finally(watchPreview);
   }
 
   /** The request `setConfig` may apply, or null when it is malformed. */
@@ -339,7 +456,7 @@ function init({
   async function getConfig() {
     await refresh();
     const settings = stored();
-    return { enabled: settings.enabled, hotkey: settings.hotkey, suggested: SUGGESTED_HOTKEY, offered, askApp: hasAskApp() };
+    return { enabled: settings.enabled, hotkey: settings.hotkey, suggested: SUGGESTED_HOTKEY, offered, owned, askApp: hasAskApp() };
   }
 
   function setConfig(cfg) {
@@ -364,7 +481,7 @@ function init({
       rebuildTray();
       hideIfUnusable();
       return { ok: true, error: "" };
-    });
+    }).finally(watchPreview);
   }
 
   /** May the panel be shown now: the agent is on and offered. */
@@ -401,12 +518,15 @@ function init({
   }
 
   function trayItems() {
+    // The tray rebuilds its menu from these items, a tray made again included
+    // (the person turned the icon off and on), so its face goes on it here.
+    showFace();
     return desktopAgentTrayItems({
       shown: usable(),
       accelerator: hotkey.live(),
       // Stop stays while a run is live and this app runs the gateway that can
-      // stop it, even with the agent turned off or its panel gone.
-      live: live && offered && !disposed,
+      // stop it, even with the agent or its preview turned off or its panel gone.
+      live: live && owned && !disposed,
       onAsk: () => {
         if (!usable() || locked) return;
         present();
@@ -427,45 +547,61 @@ function init({
       setConfig,
       micStatus: () => mic.status(),
       askMic: async (arrival) => {
-        if (!(await readOffered())) return { granted: false, error: "unavailable" };
+        await refresh();
+        if (!offered) return { granted: false, error: "unavailable" };
         return mic.ask(arrival);
       },
-      reportState: ({ live: running, listening: hearing }) => {
+      reportState: ({ live: running, listening: hearing, tray }) => {
         // A panel document that reports owns the run's state again. Applied
         // before the report is answered, so a live report the panel was told
         // the shell took is live here whatever happens to the panel next.
         reports += 1;
         orphaned = false;
         listening = hearing === true;
+        face = reportedTrayFace(tray);
         const hidden = !panel.isVisible();
         setLive(running === true);
+        showFace();
         // A window hidden, or a screen locked, before this report did so while
         // its document was not listening yet, so the one listening now is told
-        // here. A hide setLive makes tells the document itself.
-        if (listening && (hidden || locked)) tellHidden();
+        // here. A hide setLive makes tells the document itself. So is a document
+        // that reports for the first time: what was said before it heard is lost.
+        const reporting = panel.panelDocument(panel.webContents());
+        const first = reporting !== reported;
+        reported = reporting;
+        if ((listening || first) && (hidden || locked)) tellHidden();
       },
       hidePanel: () => panel.hide(),
       // Settings' Open: only while the panel could show, as the button reads it.
       openAskApp: async () => {
-        if (!(await readOffered()) || !usable()) return false;
+        await refresh();
+        if (!usable()) return false;
         return openAskApp();
       },
       claimMic: (sender) => mic.claim(sender),
-      fitPanel: (size) => panel.fitSize(size),
+      fitPanel: (size) => {
+        panel.fitSize(size);
+        return panel.room();
+      },
       isPanelContents: (wc) => panel.isPanelContents(wc),
       panelDocument: (wc) => panel.panelDocument(wc),
+      // Asked of the gateway when the open's turn comes: while it waited the person may have
+      // paused, stopped or replaced the run, or closed the session.
+      openInApp: async (request) => (await stopper.mayOpen(request && request.id)) && openInApp(request),
     },
   });
 
   return {
     refresh,
     trayItems,
+    previewOff,
     isPanelContents: (wc) => panel.isPanelContents(wc),
     /**
      * `kirocrew://ask`: show the panel as the tray's Ask does. Outside a run
      * the panel hears a summon, which records it and focuses the field but
      * never listens or sends; during one it only shows. False when the panel
-     * may not show now, and the link opens the agent's setup page instead.
+     * may not show now, and the link opens the agent's setup page instead, or
+     * the feature preview's switch while `previewOff()`.
      * *request.front* is the app in front when the link arrived: the panel
      * takes the keys only while that app is still in front, since a cold
      * launch can show it long after the click. They go only to the panel the
@@ -497,6 +633,8 @@ function init({
     askAppQuit() {
       if (disposed) return;
       tellHidden();
+      // The panel stays in view.
+      tellShown();
     },
     /** Resolves once the last ask's front check has acted (tests await it). */
     whenAskSettled: () => asking || Promise.resolve(),
@@ -513,6 +651,8 @@ function init({
       }
       disposed = true;
       offered = false;
+      owned = false;
+      watchPreview();
       unwatchLock();
       try {
         hotkey.dispose();
@@ -528,4 +668,4 @@ function init({
   };
 }
 
-module.exports = { init, ENABLED_KEY, HOTKEY_KEY };
+module.exports = { init, ENABLED_KEY, HOTKEY_KEY, PREVIEW_READ_MS, PREVIEW_RETRY_MS };

@@ -157,7 +157,13 @@ function createFallbackPageRestart({
     const stillWanted = () => eligible(window) && getGatewayProcess() === child && splashShown(window);
     if (!stillWanted()) return withdraw("the window left the restart splash or the gateway changed");
     const { answer, why } = await post({ commit: true }, commitTimeoutMs);
-    if (answer && answer.idle === true && !answer.held_off && stillWanted()) {
+    // A claimed cron run (one waiting out its jitter included) is work the stop
+    // would cancel with nothing to rerun it, and an older gateway's `idle` does
+    // not count it: only `cron_claims` does. This stop asks nobody, so only a
+    // count of 0 proves there is none (as `provenCronFree` rules); an answer
+    // without the count proves nothing.
+    const cronClaims = answer && Number.isInteger(answer.cron_claims) ? answer.cron_claims : null;
+    if (answer && answer.idle === true && !answer.held_off && cronClaims === 0 && stillWanted()) {
       restartedThisIncident = true;
       withdrawn = 0;
       return true;
@@ -166,6 +172,10 @@ function createFallbackPageRestart({
     // here may still be granted, and one with held-off work took the hold.
     // The gateway releases only a hold this endpoint armed.
     await release();
+    if (cronClaims > 0) return withdraw(`busy: ${cronClaims} cron run(s) claimed or firing`);
+    if (answer && answer.idle === true && !answer.held_off && cronClaims === null) {
+      return withdraw("the gateway's idle answer does not count cron runs");
+    }
     return withdraw(why || (answer && answer.idle === true ? "held-off work or the window changed" : "busy"));
   }
 

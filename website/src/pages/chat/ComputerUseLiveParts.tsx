@@ -5,9 +5,9 @@ import { AppWindow } from 'lucide-react'
 import { Dialog, DialogContent, DialogTitle } from '../../components/ui/dialog'
 import InfoTip from '../../components/InfoTip'
 import { SettingsLink } from '../../components/SettingsLink'
+import { useDesktopAgentOffered } from '../../hooks/useDesktopAgent'
 import { i18nT } from '../../i18n/t'
-import { fmtTimeNumeric } from '../../i18n/format'
-import type { CardCaption } from './computerUseLiveCaption'
+import { COMPUTER_USE_SETTING_ID, SCREENSHOTS_SETTING_ID, type CardCaption } from './computerUseLiveCaption'
 import { LiveBadge } from './liveCardShell'
 
 /**
@@ -67,27 +67,31 @@ export function DesktopPicture({ canvasRef, canvasTestId, canvas, relayFrame, on
   )
 }
 
-/** The Settings row a search for the live view lands on (`settingsRegistry.gen.ts`). */
-export const LIVE_VIEW_SETTING_ID = 'computer-use.live-view-of-the-agent-s-window'
-
-/** The line under the picture: what it shows and why, the time it was taken while it
- *  is not live, and, for a view the gateway turned away as off, the way to turn it on:
- *  a link to the live view switch in Settings, flashed as a search hit is. The chat
+/** The line under the picture: what the live view does, which picture shows and when it
+ *  was taken while it is not live, and, for a view that is off or stopped because a
+ *  switch went off, a link to that switch in Settings, flashed as a search hit is. The link
+ *  names Computer Use when that is the switch, since it allows more than a live view, and
+ *  screenshots when it is that one, which only the desktop agent's Mac app shows. The chat
  *  never turns the setting on itself. In a narrow card the row wraps, so the line keeps
  *  its words and the link and the time move under it. */
-export function CaptionLine({ caption, liveOff }: { caption: CardCaption; liveOff: boolean }) {
+export function CaptionLine({ caption }: { caption: CardCaption }) {
   const routed = useInRouterContext()
+  const desktopAgent = useDesktopAgentOffered()
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 border-t border-border text-[12px] text-muted">
-      <span className="min-w-0 truncate" data-testid="cu-live-status" title={caption.line}>{caption.line}</span>
-      {liveOff && routed && (
-        <SettingsLink tab="computer-use" highlight={LIVE_VIEW_SETTING_ID} data-testid="cu-live-settings" className="shrink-0 whitespace-nowrap underline underline-offset-2 hover:text-text focus-visible:text-text">
-          {i18nT('components.computerUseLive.turn_on_in_settings')}
+      {caption.line !== null && <span className="min-w-0" data-testid="cu-live-status">{caption.line}</span>}
+      {caption.link !== null && routed && (caption.link !== SCREENSHOTS_SETTING_ID || desktopAgent) && (
+        <SettingsLink tab="computer-use" highlight={caption.link} data-testid="cu-live-settings" className="min-w-0 underline underline-offset-2 hover:text-text focus-visible:text-text">
+          {caption.link === COMPUTER_USE_SETTING_ID
+            ? i18nT('components.computerUseLive.turn_on_computer_use_in_settings')
+            : caption.link === SCREENSHOTS_SETTING_ID
+              ? i18nT('components.computerUseLive.allow_screenshots_in_settings')
+              : i18nT('components.computerUseLive.turn_on_in_settings')}
         </SettingsLink>
       )}
-      {caption.at !== null && (
-        <span className="ml-auto shrink-0 whitespace-nowrap" data-testid="cu-live-time">
-          {i18nT('components.computerUseLiveView.updated')} {fmtTimeNumeric(caption.at)}
+      {caption.taken !== null && (
+        <span className={caption.line === null ? undefined : 'ml-auto shrink-0 whitespace-nowrap'} data-testid="cu-live-time">
+          {caption.taken}
         </span>
       )}
     </div>
@@ -99,7 +103,7 @@ export function CaptionLine({ caption, liveOff }: { caption: CardCaption; liveOf
  *  own canvas takes the last frame back when it closes. A Radix dialog: it owns the
  *  focus trap and Escape. Its focus restore would aim at the button that opened it,
  *  which left the card meanwhile, so the sheet hands focus to `returnFocus`. */
-export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption, relayFrame, live, liveOff, oneLine }: {
+export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption, relayFrame, live, oneLine }: {
   onClose: () => void
   /** The card's button that takes keyboard focus once the sheet is closed. */
   returnFocus: RefObject<HTMLButtonElement>
@@ -107,7 +111,6 @@ export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption,
   caption: CardCaption
   relayFrame: string | null
   live: boolean
-  liveOff: boolean
   /** No picture yet and the caption's line says all there is: it takes the
    *  picture's place and the caption line goes (`EmptyPicture`'s `line`). */
   oneLine: boolean
@@ -146,10 +149,10 @@ export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption,
             canvas={caption.canvas}
             relayFrame={relayFrame}
             fit="contain"
-            empty={<EmptyPicture line={oneLine ? caption.line : undefined} />}
+            empty={<EmptyPicture line={oneLine ? caption.line ?? undefined : undefined} />}
           />
         </div>
-        {!oneLine && <CaptionLine caption={caption} liveOff={liveOff} />}
+        {!oneLine && <CaptionLine caption={caption} />}
       </DialogContent>
     </Dialog>
   )

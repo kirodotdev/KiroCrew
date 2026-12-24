@@ -226,14 +226,17 @@ function distinctNames(raw: unknown): string[] {
   return [...new Set(raw.filter((n): n is string => typeof n === 'string' && n !== ''))]
 }
 
+/** The kept files that only the Replace settings box brings over (`SETTINGS_PICK_FILES`). */
+const SETTINGS_BOX_FILES = ['config.json', 'config.local.json', 'hooks.json']
+
 /**
  * The summary's `settings_kept`: the archive's settings documents a Merge left
- * alone because this install keeps its own. The server only ever names its four
- * fixed settings files, so four is the bound by construction; the cap here keeps
+ * alone because this install keeps its own. The server only ever names its five
+ * fixed settings files, so five is the bound by construction; the cap here keeps
  * a malformed response from growing the line.
  */
 export function keptSettingsFiles(raw: unknown): string[] {
-  return distinctNames(raw).slice(0, 4)
+  return distinctNames(raw).slice(0, 5)
 }
 
 /**
@@ -245,6 +248,7 @@ export function settingsFileLabel(file: string): string {
   switch (file) {
     case 'config.json': return i18nT('pages.overview.portabilityTab.settings_kept_name_config')
     case 'config.local.json': return i18nT('pages.overview.portabilityTab.settings_kept_name_config_local')
+    case 'hooks.json': return i18nT('pages.overview.portabilityTab.settings_kept_name_hooks')
     case 'ui-prefs.json': return i18nT('pages.overview.portabilityTab.settings_kept_name_ui_prefs')
     case 'notification_settings.json': return i18nT('pages.overview.portabilityTab.settings_kept_name_notifications')
     default: return file
@@ -347,6 +351,8 @@ export default function PortabilityTab() {
   const [bundledTemplatesMore, setBundledTemplatesMore] = useState(0)
   const [memoryOnly, setMemoryOnly] = useState(false)
   const [importMemoryOnly, setImportMemoryOnly] = useState(false)
+  // The explicit pick for config.json, config.local.json and hooks.json under Replace.
+  const [includeSettings, setIncludeSettings] = useState(false)
   const [chatLines, setChatLines] = useState<string[]>(carried?.chats ?? [])
   const fileRef = useRef<HTMLInputElement>(null)
   const { confirm, confirmDialog } = useConfirm()
@@ -457,12 +463,28 @@ export default function PortabilityTab() {
   }
 
   const handleImport = async () => {
+    // The box as it was when Import was pressed; the result below is read after awaits.
+    const pickedSettings = effectiveMode === 'replace' && includeSettings
     const file = fileRef.current?.files?.[0]
     if (!file) return
     if (effectiveMode === 'replace') {
       const ok = await confirm({
         title: i18nT('pages.overview.portabilityTab.import'),
-        body: <p className="m-0" style={{ overflowWrap: 'anywhere' }}>{i18nT('pages.overview.portabilityTab.replace_mode_will_overwrite_existing_data_contin')}</p>,
+        body: (
+          <>
+            <p className="m-0" style={{ overflowWrap: 'anywhere' }}>{i18nT('pages.overview.portabilityTab.replace_confirm_lead')}</p>
+            <p className="m-0 mt-2" style={{ overflowWrap: 'anywhere' }}>
+              {includeSettings
+                ? i18nT('pages.overview.portabilityTab.replace_overwrites_settings_dialog')
+                : i18nT('pages.overview.portabilityTab.replace_keeps_settings')}
+            </p>
+            {includeSettings && (
+              <p className="m-0 mt-2" style={{ overflowWrap: 'anywhere' }}>{i18nT('pages.overview.portabilityTab.replace_settings_foreign_archive')}</p>
+            )}
+            {/* Both paths: Replace never pauses the archive's message schedules. */}
+            <p className="m-0 mt-2" style={{ overflowWrap: 'anywhere' }}>{i18nT('pages.overview.portabilityTab.replace_import_only_backup')}</p>
+          </>
+        ),
         confirmLabel: i18nT('pages.overview.portabilityTab.import'),
       })
       if (!ok) return
@@ -483,6 +505,7 @@ export default function PortabilityTab() {
       const params = new URLSearchParams({ mode: effectiveMode })
       if (memoryImport && effectiveMode === 'merge') params.set('components', 'memory')
       if (!memoryImport && pickedTemplates.length) params.set('agent_templates', pickedTemplates.join(','))
+      if (effectiveMode === 'replace' && includeSettings) params.set('include_settings', '1')
       const resp = await apiTransport.request(`/api/portability/import?${params}`, { method: 'POST', body: fd })
       const data = await resp.json()
       if (data.ok) {
@@ -534,12 +557,46 @@ export default function PortabilityTab() {
         if (refused.names.length) {
           errors.push(i18nT('pages.overview.portabilityTab.import_items_refused', { names: joinWithMore(refused.names, refused.more) }))
         }
+        // The jobs the import's cron check dropped, by name. Jobs can share a name, so
+        // "N more" counts every dropped job not named, not only the distinct names.
+        const { names: droppedJobs } = refusedItems(summary.rejected_crons)
+        if (droppedJobs.length) {
+          errors.push(i18nT('pages.overview.portabilityTab.import_crons_not_imported', { names: joinWithMore(droppedJobs, summary.rejected_crons.length - droppedJobs.length) }))
+        }
         if (failedTemplates.length) {
           errors.push(i18nT('pages.overview.portabilityTab.import_agent_templates_skipped', { names: describeSkipped(failedTemplates) }))
         }
+        const installedFiles = keptSettingsFiles(summary.settings_installed)
+        if (installedFiles.length) {
+          // Picked in Replace: the archive's files replaced this install's. Otherwise they
+          // only filled files this install did not have, which must not read as the box
+          // having been ignored.
+          const files = fmtList(installedFiles.map(settingsFileLabel))
+          warnings.push(
+            pickedSettings
+              ? i18nT('pages.overview.portabilityTab.import_settings_installed', { files })
+              : i18nT('pages.overview.portabilityTab.import_settings_added', { files }),
+          )
+        }
+        // Files this install lacks that a Replace left uninstalled, so none is "kept".
+        const notInstalled = keptSettingsFiles(summary.settings_not_installed)
+        if (notInstalled.length) {
+          warnings.push(i18nT('pages.overview.portabilityTab.import_settings_not_installed', { files: fmtList(notInstalled.map(settingsFileLabel)) }))
+        }
         const keptFiles = keptSettingsFiles(summary.settings_kept)
         if (keptFiles.length) {
-          warnings.push(i18nT('pages.overview.portabilityTab.import_settings_kept', { files: fmtList(keptFiles.map(settingsFileLabel)) }))
+          // The settings box only controls the files a Replace holds back; the other kept
+          // files come back with a plain Replace, so naming the box for them would
+          // overwrite the live config as well.
+          const files = fmtList(keptFiles.map(settingsFileLabel))
+          // A Replace is already in Replace: the only step left is the box.
+          warnings.push(
+            summary.mode === 'replace'
+              ? i18nT('pages.overview.portabilityTab.import_settings_kept_in_replace', { files })
+              : keptFiles.some(file => SETTINGS_BOX_FILES.includes(file))
+                ? i18nT('pages.overview.portabilityTab.import_settings_kept', { files })
+                : i18nT('pages.overview.portabilityTab.import_settings_kept_replace', { files }),
+          )
         }
         // An install whose home is unknown (Windows) moves no saved folder.
         const unmoved = summaryCount(summary.home_paths_unmoved)
@@ -726,6 +783,29 @@ export default function PortabilityTab() {
             ? i18nT('pages.overview.portabilityTab.archive_memory_only')
             : i18nT('pages.overview.portabilityTab.import_memory_only_hint')} />
         </div>
+        {effectiveMode === 'replace' && (
+          <>
+            {/* Off by default: a Replace keeps this install's config.json, config.local.json
+                and hooks.json unless this is ticked. */}
+            <div className="flex items-center gap-1.5 mb-3">
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]">
+                <input
+                  type="checkbox"
+                  aria-label={i18nT('pages.overview.portabilityTab.import_include_settings')}
+                  className="h-4 w-4 shrink-0 accent-accent"
+                  checked={includeSettings}
+                  disabled={importStatus.type === 'loading'}
+                  onChange={event => setIncludeSettings(event.target.checked)}
+                />
+                {i18nT('pages.overview.portabilityTab.import_include_settings')}
+              </label>
+              <InfoTip text={i18nT('pages.overview.portabilityTab.import_include_settings_tip')} />
+            </div>
+            {includeSettings && preview && (
+              <p className="text-text text-[12px] mb-3">{i18nT('pages.overview.portabilityTab.replace_settings_foreign_archive')}</p>
+            )}
+          </>
+        )}
         <div className="flex items-center gap-3 flex-wrap">
           <label {...uiLocation('backup.import-file')} htmlFor="portability-import-file" className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[13px] font-semibold font-body bg-bg-elevated border border-border transition-colors ${checking ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:border-accent'}`}>
             <Upload size={14} />
@@ -751,6 +831,7 @@ export default function PortabilityTab() {
             onChange={v => {
               setMode(v as 'merge' | 'replace')
               if (v === 'replace') setImportMemoryOnly(false)
+              else setIncludeSettings(false)
             }}
           />
           <button

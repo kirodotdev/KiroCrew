@@ -819,6 +819,7 @@ class CronService:
     get_history = _run_registry.get_history
     is_running = _run_registry.is_running
     claimed_run_count = _run_registry.claimed_run_count
+    claimed_job_ids = _run_registry.claimed_job_ids
     hold_claims = _run_registry.hold_claims
     claims_held = _run_registry.claims_held
     _claim_run = _run_registry._claim_run

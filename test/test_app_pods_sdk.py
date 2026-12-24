@@ -8,9 +8,10 @@ before the pod's lock and again once it holds it; the pin is compared with
 ``expected_checkout`` under the pod's lock in the hold the call runs in, and a mismatch
 or a missing pin refuses with nothing sent; ``api`` returns the pod's answer with the
 credential the gateway minted scrubbed out, and the credential is in no log or audit
-row; a route that mints, returns or manages a credential is refused with nothing sent;
-``api`` sends reads only, so a method outside ``API_READ_METHODS`` is refused before the
-lock, the mint or the send; a hold of the pod's lock ends by one budget however the pod
+row; a route that mints, returns or manages a credential is refused with nothing sent,
+read or write; ``api`` sends the reads as ``GET`` and, per the owner's ruling that
+trusting the app is the consent, the writes as named with their body, and a method
+outside ``METHODS`` is refused before the lock, the mint or the send; a hold of the pod's lock ends by one budget however the pod
 paces its answer, the mint's included, with the socket closed and the lock free;
 ``mint_token`` hands the token only to the machine owner's own request, never to an app
 token, a teammate or a call with no request; every call writes one Security Event Log
@@ -48,7 +49,7 @@ from test_pod_api import stub_gateway  # noqa: F401 - a fixture: the pod's priva
 import kiro_crew.platform as crew_platform
 from kiro_crew import loopback_http
 from kiro_crew.apps import backend_sdk as sdk
-from kiro_crew.apps import execution, flag_grant, host_exec_grants, manager, pods_grant
+from kiro_crew.apps import execution, flag_grant, host_exec_grants, manager, pods_cli, pods_grant
 from kiro_crew.apps import pods_sdk as pods
 from kiro_crew.apps import point_grants
 from kiro_crew.apps.app_redaction import redacted_for_app
@@ -152,6 +153,9 @@ def events(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return real_pin(cfg, name)
 
     def _pod_api(cfg: PodConfig, name: str, method: str, path: str, **kw: Any) -> tuple[int, str]:
+        if path == "/api/version":
+            seen.append("version")
+            return 200, json.dumps({"version": POD_VERSION[0]})
         seen.append(f"pod_api {method} {path} write={kw['allow_write']} data={kw['data']}")
         return 200, '{"ok": true}'
 
@@ -164,7 +168,15 @@ def events(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(rt, "pod_api", _pod_api)
     monkeypatch.setattr(rt, "mint_token", _mint)
     monkeypatch.setattr(rt, "derive_port", lambda cfg, name: 18423)
+    monkeypatch.setattr(pods, "_send_id", lambda: "pod-sid")
     return seen
+
+
+#: The gateway version the test pod reports; a test sets it to try an older pod.
+POD_VERSION = ["0.18.0"]
+
+#: The marks every message the seam sends carries: no person typed it.
+_MARKS = {"launch_origin": "software", "turn_origin": "agent"}
 
 
 def _run(coro: Any) -> Any:
@@ -228,7 +240,8 @@ def test_the_grant_is_an_explicit_only_staged_family() -> None:
     family = pods_grant.GRANT_FAMILY
     assert family in point_grants.point_grant_families()
     assert family in point_grants.explicit_only_grant_families()
-    assert pods_grant.pods_grant_entries({"pods": True}) == {family: [pods_grant.GRANT_ENTRY]}
+    assert pods_grant.pods_grant_entries({"pods": True}) == {family: list(pods_grant.GRANT_ENTRIES)}
+    assert pods_grant.GRANT_ENTRIES == (pods_grant.GRANT_ENTRY, pods_grant.LIFECYCLE_ENTRY)
     for loose in ({"pods": "true"}, {"pods": 1}, {}):
         assert pods_grant.pods_grant_entries(loose) == {family: []}
 
@@ -269,6 +282,7 @@ def test_the_trust_prompt_the_install_summary_and_an_update_show_it() -> None:
         assert "pods" not in ((disclosed or {}).get("permissions") or {})
     summary = format_permissions_summary(_manifest(pods=True))
     assert "Pods:" in summary and "checkout it" in summary
+    assert "an agent can" in summary and "writes" in summary
     assert "Pods:" not in format_permissions_summary(_manifest())
     assert "pods" in widened_permissions({}, {"pods": True})
     assert "pods" not in widened_permissions({"pods": True}, {"pods": True})
@@ -326,10 +340,127 @@ def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert meta is not None
     meta.enabled = True
     manager._write_installed(APP, meta)
-    consent = {pods_grant.GRANT_FAMILY: [pods_grant.GRANT_ENTRY]}
+    consent = {pods_grant.GRANT_FAMILY: list(pods_grant.GRANT_ENTRIES)}
     result = manager.enable_app(APP, grants_consent=consent)
     assert result.ok, result.error
     assert pods.grant_refusal(APP) == ""
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [None, {"pods": ["pinnedCheckouts"]}, {"pods": ["pinnedCheckouts", "detachedLifecycle"]}],
+    ids=["no-card", "older-card", "card"],
+)
+def test_an_install_approves_the_lifecycle_entry_only_when_its_card_showed_it(
+    tmp_path: Path, monkeypatch, shown
+) -> None:
+    """A CLI install, or a card a dashboard rendered before the entry, leaves it waiting."""
+    (tmp_path / "home" / "config.json").write_text(
+        json.dumps({"agent": {"apps_allow_third_party": True}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(execution, "third_party_ceiling_closed", lambda name: None)
+    source = tmp_path / "source" / APP
+    source.mkdir(parents=True)
+    declared = {"name": APP, "version": "1.0.0", "displayName": "Pod app"}
+    declared |= {"description": "runs its pods", "permissions": {"pods": True}}
+    (source / manager.APP_MANIFEST_FILENAME).write_text(json.dumps(declared), encoding="utf-8")
+    assert manager.install_app(source, held_consent=shown).ok
+    stored = manager._read_approved_grants(APP)
+    assert stored is not None
+    family = pods_grant.GRANT_FAMILY
+    want = (
+        list(pods_grant.GRANT_ENTRIES)
+        if shown and len(shown["pods"]) == 2
+        else [pods_grant.GRANT_ENTRY]
+    )
+    assert stored[family] == want
+    monkeypatch.setattr(pods_cli, "required", lambda: True)
+    row = pods_grant.pods_grant_row(APP, manager.get_app_manifest(APP))["podsGrant"]
+    assert row["staged"] is (len(want) == 1)
+
+
+def test_a_file_planted_in_the_apps_tree_never_carries_the_lifecycle_entry(installed) -> None:
+    """The one-time import of a legacy set from the app's own tree keeps the reads'
+    entry and drops ``detachedLifecycle``, which no build wrote there."""
+    from kiro_crew import member_records
+    from kiro_crew.apps import manager_records, protected_app_state
+
+    family = pods_grant.GRANT_FAMILY
+    stored = manager._read_approved_grants(APP)
+    assert stored is not None
+    protected_app_state.grants_path(APP).unlink()
+    records = member_records.records_dir(protected_app_state.APP_GRANTS_KIND)
+    (records / protected_app_state.GRANTS_IMPORT_MARKER).unlink(missing_ok=True)
+    planted = {**stored, family: list(pods_grant.GRANT_ENTRIES)}
+    legacy = manager.app_dir(APP) / manager.APPROVED_GRANTS_FILENAME
+    legacy.write_text(json.dumps(planted), encoding="utf-8")
+
+    manager_records._import_app_tree_grants()
+
+    assert protected_app_state.grants_imported()
+    assert manager._read_approved_grants(APP)[family] == [pods_grant.GRANT_ENTRY]
+    assert pods.grant_refusal(APP) == ""
+    assert pods.lifecycle_refusal(APP) == flag_grant.NOT_APPROVED
+
+
+def test_an_approval_from_before_the_lifecycle_entry_keeps_the_reads_and_asks_again(
+    installed, monkeypatch
+) -> None:
+    """A stored set that holds only the reads' entry: reads go on, ``cli`` waits for the owner.
+
+    The set an install stored before level 107 named ``pinnedCheckouts`` alone. The pod
+    CLI's start, restart and delete need the second entry, so they refuse until the
+    owner approves it on the app's page, where the row reads ``staged``.
+    """
+    family = pods_grant.GRANT_FAMILY
+    assert pods.lifecycle_refusal(APP) == ""
+    assert pods_grant.pods_grant_row(APP, manager.get_app_manifest(APP)) == {
+        "podsGrant": {"approved": True, "staged": False}
+    }
+    stored = manager._read_approved_grants(APP)
+    assert stored is not None
+    assert sorted(stored[family]) == sorted(pods_grant.GRANT_ENTRIES)
+    manager._write_approved_grants(APP, {**stored, family: [pods_grant.GRANT_ENTRY]})
+    assert pods.grant_refusal(APP) == ""
+    assert pods.lifecycle_refusal(APP) == flag_grant.NOT_APPROVED
+    # Asked again only where ctx.pods.cli can run; elsewhere nothing waits: not the
+    # app page's row, not the waiting list the app list and GET /api/apps read, and not
+    # the widening an update or a re-registration reports.
+    from kiro_crew.apps import permissions_waiting_note
+    from kiro_crew.apps.manager_records import _held_back_entries
+    from kiro_crew.apps.point_grants import grant_source
+
+    manifest = manager.get_app_manifest(APP)
+    approved = manager._read_approved_grants(APP)
+    monkeypatch.setattr(pods_cli, "required", lambda: False)
+    assert pods_grant.pods_grant_row(APP, manifest) == {
+        "podsGrant": {"approved": True, "staged": False}
+    }
+    assert family not in (permissions_waiting_note.waiting_permissions(APP) or {})
+    assert _held_back_entries(approved, grant_source(manifest))[family] == []
+    monkeypatch.setattr(pods_cli, "required", lambda: True)
+    assert pods_grant.pods_grant_row(APP, manifest) == {
+        "podsGrant": {"approved": False, "staged": True}
+    }
+    assert (permissions_waiting_note.waiting_permissions(APP) or {}).get(family) == [
+        pods_grant.LIFECYCLE_ENTRY
+    ]
+    assert _held_back_entries(approved, grant_source(manifest))[family] == [
+        pods_grant.LIFECYCLE_ENTRY
+    ]
+
+    def unknown() -> bool:
+        raise OSError("backend unreadable")
+
+    monkeypatch.setattr(pods_cli, "required", unknown)
+    assert _held_back_entries(approved, grant_source(manifest))[family] == [
+        pods_grant.LIFECYCLE_ENTRY
+    ]
+    monkeypatch.setattr(pods_cli, "required", lambda: True)
+    result = manager.enable_app(APP, grants_consent={family: list(pods_grant.GRANT_ENTRIES)})
+    assert result.ok, result.error
+    assert pods.lifecycle_refusal(APP) == ""
+    assert pods_grant.pods_grant_row(APP, manager.get_app_manifest(APP))["podsGrant"]["approved"]
 
 
 @pytest.mark.parametrize("disabled", [True, False], ids=["disabled", "kept"])
@@ -498,22 +629,21 @@ class _LooseGet(str):
     __hash__ = str.__hash__
 
 
-#: Every method the seam refuses: the writes, the other verbs, and each spelling of a
-#: read that is not the exact ``str`` (folded, padded, a subclass, not a ``str``).
-_NOT_READS = [
-    "POST",
-    "PUT",
-    "PATCH",
-    "DELETE",
+#: Every method the seam refuses: the other verbs, and each spelling of a method that is
+#: not the exact ``str`` (folded, padded, a subclass, not a ``str``).
+_NOT_SENT = [
     "OPTIONS",
     "TRACE",
     "CONNECT",
     "get",
     "Get",
     "head",
+    "post",
+    "Patch",
     "GET ",
     " GET",
     "GET\n",
+    "DELETE ",
     "",
     _LooseGet("POST"),
     None,
@@ -530,23 +660,20 @@ def minted(monkeypatch: pytest.MonkeyPatch, events: list[str]) -> list[str]:
     return events
 
 
-@pytest.mark.parametrize("method", _NOT_READS, ids=repr)
-def test_anything_but_an_exact_read_is_refused_with_no_mint_and_no_send(
+@pytest.mark.parametrize("method", _NOT_SENT, ids=repr)
+def test_anything_but_an_exact_method_is_refused_with_no_mint_and_no_send(
     granted, rows, events, checkout, minted, method: Any
 ) -> None:
     assert _refused(_api(checkout, method)) == pods.WRITE_NOT_ALLOWED
     assert events == []
     assert [(r["outcome"], r["error"]) for r in rows] == [("denied", pods.WRITE_NOT_ALLOWED)]
-    shown = method if method in ("POST", "PUT", "PATCH", "DELETE") and type(method) is str else None
-    if shown:
-        assert rows[0]["resources"] == f"name=wt method={shown} path=/api/status status=0"
 
 
-def test_a_write_is_refused_before_its_path_or_the_grant_is_read(
+def test_an_unsent_method_is_refused_before_its_path_or_the_grant_is_read(
     granted, rows, events, checkout, minted
 ) -> None:
     granted["refusal"] = pods.NOT_DECLARED
-    assert _refused(_api(checkout, "POST", "/x?token=secret")) == pods.WRITE_NOT_ALLOWED
+    assert _refused(_api(checkout, "OPTIONS", "/x?token=secret")) == pods.WRITE_NOT_ALLOWED
     assert events == []
     assert "secret" not in repr(rows)
 
@@ -567,35 +694,176 @@ def test_the_seam_has_no_write_switch_and_no_header() -> None:
             **{"headers": {"X-HTTP-Method-Override": "PUT"}},
         )
     assert pods.READ_METHODS == ("GET", "HEAD")
+    assert pods.METHODS == pods.READ_METHODS + pods.WRITE_METHODS
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("POST", "/chat/mode", '{"mode": "yolo"}'),
+        ("POST", "/chat/mode", '{"mode": "trust", "slot": "s1"}'),
+        ("POST", "/chat/yolo-scope", '{"scope": "gateway"}'),
+        ("POST", "/chat", '{"message": "hi", "slot": "s1"}'),
+        ("POST", "/chat", '{"message": "hi", "slot": "new-chat"}'),
+        ("PATCH", "/chat/slots/s1/title", '{"title": "t"}'),
+        ("PATCH", "/chat/slots/.smoke/title", '{"title": "t"}'),
+    ],
+)
+def test_a_write_reaches_the_pinned_pod_as_named_with_its_body(
+    granted, rows, events, checkout, method: str, path: str, body: str | None
+) -> None:
+    # The owner's ruling: an agent drives a pod its Dev Fleet pinned (YOLO on, a chat
+    # opened, a message sent) with no click per write. Same lock, pin and mint as a read.
+    fields = json.loads(body or "{}")
+    message = (method, path) == ("POST", "/chat")
+    sent = f"/api{path}?ws=1" if message else f"/api{path}"
+    data = json.dumps({**fields, **_MARKS, "meta": {"sendId": "pod-sid"}} if message else fields)
+    answer = _run(_api(checkout, method, path, body=body))
+    assert answer == pods.PodApiAnswer(200, '{"ok": true}')
+    asked = ["version"] if message else []
+    assert events == [
+        "lock",
+        "pin",
+        *asked,
+        f"pod_api {method} {sent} write=True data={data}",
+        "unlock",
+    ]
+    assert [(r["outcome"], r["resources"]) for r in rows] == [
+        ("allowed", f"name={POD} method={method} path=/api{path} status=200")
+    ]
+
+
+def test_the_listed_writes_are_real_routes_the_relay_classifies() -> None:
+    """Each write is a route the relay classifies: a pane keeps it, or it is the mode
+    route a pane is refused."""
+    from kiro_crew.dashboard.instance_pane_route_class import (
+        _ALLOW,
+        _RELAYED_WRITE_EXCLUDED,
+        POD_WRITE_FIELDS,
+    )
+
+    assert set(POD_WRITE_FIELDS) <= _ALLOW | _RELAYED_WRITE_EXCLUDED
 
 
 @pytest.mark.parametrize(
     ("method", "path"),
     [
+        # Routes that do more than drive the pod's chats.
         ("POST", "/file-write"),
-        ("POST", "/upload/file"),
         ("PATCH", "/config/kirocrew"),
         ("PUT", "/security/safety-switches"),
-        ("PATCH", "/security/denied-commands/disable-all"),
-        ("POST", "/mcp/toggle"),
-        ("PUT", "/project-hooks/consent"),
         ("POST", "/skills"),
-        ("PUT", "/apps/other/owner-ceilings/security_policy.json"),
-        ("POST", "/hooks/h1/toggle"),
         ("POST", "/portability/import"),
-        ("POST", "/onboarding/import/apply"),
+        ("POST", "/chat/slots/import"),
+        ("POST", "/chat/slots/s1/workspace"),
+        ("PUT", "/notifications/dnd"),
+        ("POST", "/upload/file"),
+        ("POST", "/chat/folders"),
+        ("POST", "/chat/slots"),
+        ("POST", "/approvals/a1/approve"),
+        ("POST", "/chat/slots/s1/approve"),
+        ("POST", "/ask-question/q1/answer"),
+        ("POST", "/chat/slots/s1/stop"),
+        ("POST", "/chat/slots/s1/interrupt"),
+        ("POST", "/chat/slots/s1/continue"),
+        ("DELETE", "/chat/slots/s1"),
+        ("POST", "/chat/all-chats-mode"),
+        ("POST", "/chat/slots/s1/auto-mode"),
+        ("POST", "/chat/slots/s1/approve-for-me"),
+        # A listed route by another spelling: checked must be sent, so none matches.
+        ("POST", "/chat/"),
+        ("POST", "/chat/slots/../../chat"),
+        ("POST", "/chat?x=1"),
+        ("POST", "//chat"),
+        ("PATCH", "/chat/slots/%2e%2e/title"),
+        ("PATCH", "/chat/slots/../title"),
+        ("PATCH", "/chat/slots/./title"),
+        ("POST", "/Chat"),
+        ("DELETE", "/chat"),
     ],
 )
-def test_an_owner_write_is_refused_before_any_token_use(
+def test_a_write_off_the_list_is_refused_with_nothing_sent(
     granted, rows, events, checkout, minted, method: str, path: str
 ) -> None:
-    # A write reaches the pod as its owner: its MCP config, hooks, safety switches and
-    # files. No route list bounds that, so every write is refused before the lock, the
-    # pin read, the mint and the send.
-    assert _refused(_api(checkout, method, path)) == pods.WRITE_NOT_ALLOWED
+    assert _refused(_api(checkout, method, path, body="{}")) == pods.WRITE_NOT_ALLOWED
     assert events == []
     assert [(r["outcome"], r["error"]) for r in rows] == [("denied", pods.WRITE_NOT_ALLOWED)]
-    assert rows[0]["resources"].endswith(f"path=/api{path} status=0")
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/chat", '{"message": "hi", "theme_consent": "t", "theme_consent_sha": "abc"}'),
+        ("/chat", '{"message": "hi", "agent": "other"}'),
+        ("/chat", '{"message": "hi", "launch_origin": "person"}'),
+        ("/chat", '{"message": "/agent other", "slot": "s1"}'),
+        ("/chat", '{"message": "  /goal x"}'),
+        ("/chat", '{"message": "@deploy-prompt"}'),
+        ("/chat/mode", '{"mode": "yolo", "scope": "all"}'),
+        ("/chat/mode", '{"mode": "approve_for_me"}'),
+        ("/chat/mode", '{"slot": "s1"}'),
+        ("/chat/mode", "{}"),
+    ],
+)
+def test_a_field_or_mode_the_write_may_not_name_is_refused(
+    granted, rows, events, checkout, minted, path: str, body: str
+) -> None:
+    """Each write names only its listed fields and modes; the rest set the pod up."""
+    assert _refused(_api(checkout, "POST", path, body=body)) == pods.WRITE_NOT_ALLOWED
+    assert events == []
+
+
+@pytest.mark.parametrize("body", ["[]", "not json", '"hi"', '{"message": 7}', '{"slot": null}'])
+def test_a_write_body_that_is_not_an_object_of_strings_is_refused(
+    granted, rows, events, checkout, minted, body: str
+) -> None:
+    assert _refused(_api(checkout, "POST", "/chat", body=body)) == pods.INVALID_ARGUMENT
+    assert events == []
+
+
+def test_a_write_reaches_the_real_pod_with_its_body_and_no_credential(
+    granted, rows, stub_gateway, tmp_path: Path  # noqa: F811
+) -> None:
+    """Over the pod's private socket: the method and body as sent, the token scrubbed."""
+    checkout = tmp_path / "wts" / POD
+    checkout.mkdir(parents=True)
+    rt.write_env_file(PodConfig.load(), POD, {"CHECKOUT": str(checkout)})
+    answer = _run(_api(checkout, "POST", "/chat/mode", body='{"mode": "yolo"}'))
+    assert answer.status == 200 and json.loads(answer.body)["sent"] == '{"mode": "yolo"}'
+    assert [(s["method"], s["sent"]) for s in stub_gateway.seen] == [("POST", '{"mode": "yolo"}')]
+    assert FIXTURE_TOKEN not in answer.body and FIXTURE_TOKEN not in repr(rows)
+
+
+def test_a_write_to_a_pod_pinned_elsewhere_is_refused_with_nothing_sent(
+    granted, rows, events, checkout, tmp_path: Path
+) -> None:
+    elsewhere = tmp_path / "other-clone" / POD
+    elsewhere.mkdir(parents=True)
+    call = _api(elsewhere, "POST", "/chat", body='{"message": "hi"}')
+    assert _refused(call) == pods.CHECKOUT_MISMATCH
+    assert not any(event.startswith("pod_api") for event in events)
+
+
+def test_a_message_goes_for_its_receipt_as_an_echoed_agents_software_typed_send(
+    granted, rows, events, checkout
+) -> None:
+    """``ws=1``: the pod answers with its receipt, not the turn's stream inside the hold.
+    The marks: a picture its text names is never read into the prompt, and the turn
+    holds no person-only right nor is recorded as a person's."""
+    _run(_api(checkout, "POST", "/chat", body='{"message": "hi"}'))
+    # The send id: without one the pod does not echo a ``ws=1`` message to its open
+    # tabs, which would show the reply without its prompt.
+    marks = '"launch_origin": "software", "turn_origin": "agent", "meta": {"sendId": "pod-sid"}'
+    sent = 'data={"message": "hi", ' + marks + "}"
+    assert f"pod_api POST /api/chat?ws=1 write=True {sent}" in events
+
+
+@pytest.mark.parametrize("body", [{"a": 1}, b"{}", 7])
+def test_a_write_body_that_is_not_text_is_refused(
+    granted, rows, events, checkout, minted, body: Any
+) -> None:
+    assert _refused(_api(checkout, "POST", "/chat", body=body)) == pods.INVALID_ARGUMENT
+    assert events == []
 
 
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
@@ -766,19 +1034,20 @@ def test_a_read_that_returns_a_credential_is_refused_with_nothing_sent(
 def test_every_listed_credential_route_is_refused_through_the_seam(
     granted, rows, events, checkout, minted
 ) -> None:
-    """The whole set a relayed pane may not reach, not a sample of it: a read of it is
-    refused as a credential route, and a write of it is refused as a write first."""
+    """The whole set a relayed pane may not reach, not a sample of it, read or write: a
+    sign-in link, an invite, a secret, a terminal, a cron job, a token mint."""
     listed = sorted(r for r in _DENY_LISTED if r[1].startswith("/api/"))
     assert any(method in ("GET", "*") for method, _canonical in listed)
+    assert any(method in pods.WRITE_METHODS for method, _canonical in listed)
     for method, canonical in listed:
         path = re.sub(r"\{[^{}]*\}", "x", canonical)
-        if method in ("GET", "*"):
-            for read in pods.READ_METHODS:
-                code = _refused(_api(checkout, read, path))
-                assert code == pods.CREDENTIAL_ROUTE, (read, canonical)
-        else:
-            code = _refused(_api(checkout, method, path))
-            assert code == pods.WRITE_NOT_ALLOWED, (method, canonical)
+        sent = (
+            pods.METHODS if method == "*" else pods.READ_METHODS if method == "GET" else (method,)
+        )
+        for verb in sent:
+            body = None if verb in pods.READ_METHODS else "{}"
+            code = _refused(_api(checkout, verb, path, body=body))
+            assert code == pods.CREDENTIAL_ROUTE, (verb, canonical)
     assert events == []
 
 
@@ -1354,3 +1623,43 @@ def test_the_mint_over_tcp_ends_by_its_deadline_with_its_socket_closed(
         assert "ran past its deadline" in message and clock.monotonic() >= deadline
     else:
         assert "HTTP Error 403" in message
+
+
+def test_each_message_gets_a_fresh_send_id_the_pod_accepts() -> None:
+    from kiro_crew.dashboard.chat_delivery import normalize_send_id
+
+    first, second = pods._send_id(), pods._send_id()
+    assert first != second
+    assert normalize_send_id(first) == first and normalize_send_id(second) == second
+
+
+@pytest.mark.parametrize("version", ["0.14.3", "0.11.9", "", "not-a-version"])
+def test_a_message_to_a_pod_that_does_not_mark_agent_turns_is_refused(
+    granted, rows, events, checkout, version: str
+) -> None:
+    """A pod before 0.15.0 drops ``turn_origin`` or ``launch_origin`` and would run the
+    message with a person's rights or read a picture it names, so it is refused unsent,
+    under the pin's lock; so is an unreadable version."""
+    old = POD_VERSION[0]
+    POD_VERSION[0] = version
+    try:
+        refused = _refused(_api(checkout, "POST", "/chat", body='{"message": "hi"}'))
+    finally:
+        POD_VERSION[0] = old
+    assert refused == pods.WRITE_NOT_ALLOWED
+    assert events == ["lock", "pin", "version", "unlock"]
+
+
+def test_a_mode_write_asks_no_version(granted, rows, events, checkout) -> None:
+    _run(_api(checkout, "POST", "/chat/mode", body='{"mode": "trust"}'))
+    assert "version" not in events
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_a_read_of_the_chat_route_asks_no_version(granted, rows, events, checkout, method) -> None:
+    POD_VERSION[0], old = "0.11.0", POD_VERSION[0]
+    try:
+        _run(_api(checkout, method, "/chat?ws=1"))
+    finally:
+        POD_VERSION[0] = old
+    assert "version" not in events

@@ -988,6 +988,7 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.security.redaction_entropy import (  # noqa: F401
         _B64_CHUNK_RE,
+        _B64_WRAP_LINE_RE,
         _BARE_SECRET_RUN_RE,
         _ENTROPY_TERMS_KEY_LEN,
         _EXCHANGE_GUID_DASHES,
@@ -1041,9 +1042,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _outlook_item_id,
         _outlook_web_link_item,
         _outlook_web_link_tail,
+        _reads_as_fixed_credential,
         _shannon_entropy,
         _text_contains_bare_secret,
         _vowel_ratio,
+        _wrapped_b64_blocks,
+        _wrapped_b64_credential,
     )
     from kiro_crew.security.redaction_patterns import (  # noqa: F401
         _ARN_ACCOUNT_ID_12_DIGITS_RE,

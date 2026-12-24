@@ -1,11 +1,11 @@
 ---
 title: An agent writes to the test pods this host's Dev Fleet pinned
-status: accepted
+status: in-progress
 author: iamwhatever, with Kiro Crew
 created: 2026-12-22
 last-audited: 2026-12-22
 audited-at: 5270253976e
-doc-pr: null
+doc-pr: 57198
 implementation-prs: []
 tracking-issues: [57192]
 supersedes: []
@@ -22,9 +22,12 @@ yet. It replaces one bullet of the pod seam's design, the read-only rule
 
 ## Summary
 
-`ctx.pods.api` sends `POST`, `PUT`, `PATCH` and `DELETE` as well as `GET` and
-`HEAD`, so Dev Fleet's agent tool `pod_api` can drive a test pod: turn on YOLO or
-Trust, open a chat, send it a message, change a setting. Approving the app's
+`ctx.pods.api` sends four writes as well as `GET` and `HEAD`, so Dev Fleet's agent
+tool `pod_api` can drive a test pod's chats: send a message (`POST /api/chat`, which
+opens a chat on a new slot key), retitle a chat (`PATCH /api/chat/slots/{slot}/title`),
+set the approval mode (`POST /api/chat/mode`) and turn on YOLO for the whole pod
+(`POST /api/chat/yolo-scope` with `gateway`). Every other write, a setting or a file
+included, is refused (see Design). Approving the app's
 `permissions.pods` at install is the owner's one consent; there is no other
 switch and no click per write. Everything else about the seam stays: the pin,
 the lock, the per-request mint in the gateway, the credential-route refusal, the
@@ -76,12 +79,30 @@ created for the agent's work, and an agent that cannot drive it cannot test.
 
 ## Design
 
+**Amended in implementation: writes only drive the pod's chats.** Review of the
+core change showed that a pod runs with its owner's real home, so a write outside
+the credential set (`POST /api/file-write`, a skill, an import) lands on this
+host's own agent specs, MCP registry and hooks, which the host then runs outside
+any sandbox. The seam therefore sends a write only when
+`instance_pane_route_class.POD_WRITE_FIELDS` lists it, matched on the literal path
+sent, with the only body fields it may name: send a message (`message`, `slot`;
+sent with `ws=1` and marked software-typed and agent-origin; to a new slot key it
+opens the chat), retitle it (`title`), and set the approval mode
+(`POST /api/chat/mode`: `mode`, `slot`; `normal`, `trust_reads`, `trust`, `yolo`),
+and turn on YOLO for the whole pod (`POST /api/chat/yolo-scope`: `scope`, only
+`gateway`).
+Every other write, a config patch included, is
+`write_not_allowed` and stays the owner's `kirocrew pod api --allow-write`. The
+owner's examples (YOLO or Trust, a new chat, a message) are all on the list. The
+"per-route allowlist" non-goal and the allowlist alternative below are replaced
+by this paragraph; the list needs no pod router because it errs toward refusing.
+
 ### The seam (`apps/pods_sdk.py`)
 
-- `METHODS = READ_METHODS + WRITE_METHODS`, with
-  `WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")`. The method is still
-  compared as an exact `str`, so a folded or padded spelling, `OPTIONS`, `TRACE`
-  and `CONNECT` are refused as `write_not_allowed` before anything is read.
+- The method is still compared as an exact `str`; a write must then be one of the
+  four routes in `POD_WRITE_FIELDS`, matched on its literal path with only its
+  listed body fields, so every other write, a folded or padded spelling, `OPTIONS`,
+  `TRACE` and `CONNECT` are refused as `write_not_allowed` before anything is sent.
 - A read still carries no body and still reaches the pod as `GET`. A write is
   sent as named; its `body` is JSON text or `None`, sent as the JSON body. A body
   that is not a `str` is `invalid_argument`.
@@ -107,9 +128,9 @@ now allows:
 - the CLI install summary's `Pods:` line (`apps/permissions.py`);
 - the held-back line for an update that adds it (`grants_reconsent_pods`).
 
-Each says the app reads and writes a running pod's API as the owner, so an agent
-can drive it (YOLO, chats, messages, settings) with no click, only for a pod on
-this computer running the checkout the app names.
+Each says the app reads a running pod's API and writes to its chats as the owner,
+so an agent can drive them (YOLO, chats, messages) with no click, only for a pod
+on this computer running the checkout the app names.
 
 An install that approved `permissions.pods` before this change keeps its
 approval. The grant's reach widens with no new prompt; that is the owner's
@@ -117,7 +138,8 @@ ruling ("installing and trusting Dev Fleet is the consent").
 
 ### Dev Fleet (its own repository)
 
-- `pod_api` takes `method` from all six and an optional `body` (JSON text). Its
+- `pod_api` takes a write method and an optional `body` (JSON text); the gateway
+  decides which writes go. Its
   description says the agent drives the pod itself and must not ask the owner to
   click.
 - The pod-e2e skill says the same, and stops telling agents to hand writes to
@@ -146,14 +168,11 @@ a newer Dev Fleet degrades to today's behaviour.
 
 ## Security considerations
 
-- **What a write can do.** A write acts as the pod's owner. Beyond chats and
-  approval modes, that includes the pod's config (`PATCH /api/config/kirocrew`),
-  its safety switches and denied commands, its skills, and files the owner's
-  editor writes. The pod is a gateway of this host's user, so a pod whose safety
-  switches an agent turned off can run that agent's prompts with less confinement
-  than the agent's own sandbox. On a host whose agents run at the `strict` tier,
-  this is a way for an agent to reach past that tier through a pod. The owner
-  accepted this when ruling; the trust texts say so in plain words.
+- **What a write can do.** A write acts as the pod's owner, but only the four
+  listed writes go: a message, a chat title, the approval mode and whole-pod YOLO.
+  The pod's config, safety switches, skills and files stay the owner's. The
+  residual the owner accepted: with YOLO or Trust on, the pod's chats run tools
+  with no approval, inside the pod's own sandbox.
 - **What stays closed.** Every route `is_credential_route` names, for every
   method; every owner-only read; a pod that is not pinned to the checkout the app
   names; a pod on another host. The credential is minted per request in the

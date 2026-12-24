@@ -337,7 +337,9 @@ async def install_from_registry(
         grants_consent: The request's ``grantsConsent``, as sent: the ``pods`` and
             ``api`` entries the owner's trust card listed. A fresh install records the
             held ones the resolved row's card lists too (``builtin_owner_held``); an
-            update records none.
+            update records none. Its ``hosts`` entries approve ``permissions.hosts`` on a
+            fresh install only where the resolved row's card listed them and the fetched
+            manifest declares the same (``hosts_grant.card_hosts_consent``).
 
     Steps:
     1. Validate the app exists in the trusted registry JSON
@@ -702,6 +704,9 @@ async def install_from_registry(
             }
         widened = update_consent.widened_permissions(
             installed_manifest.permissions, admission_manifest.permissions
+        )
+        widened += update_consent.widened_desktop(
+            installed_manifest.desktop, admission_manifest.desktop
         )
         if widened:
             return {
@@ -1582,6 +1587,9 @@ async def install_from_registry(
                     name, manifest_data, repository=persisted_git_url
                 ).resolve()
             )
+            # Function-local, so this facade owner gains no module name.
+            from kiro_crew.apps.hosts_grant import row_hosts_consent  # noqa: PLC0415
+
             reg_result = register_external_app(
                 name=name,
                 version=version,
@@ -1595,6 +1603,7 @@ async def install_from_registry(
                 activation_permitted=activation_permitted,
                 agent_tools_consent=agent_tools_consent,
                 tools=tools,
+                hosts_consent=row_hosts_consent(entry, grants_consent),
             )
             if not reg_result.ok:
                 # A refused registration leaves the prior record as it was, so the
@@ -1681,12 +1690,14 @@ async def install_from_registry(
             else:
                 # Function-local, so this facade owner gains no module name.
                 from kiro_crew.apps.builtin_owner_held import card_consent
+                from kiro_crew.apps.hosts_grant import row_hosts_consent
 
                 result = await asyncio.to_thread(
                     install_app,
                     str(app_source),
                     agent_tools_consent=agent_tools_consent,
                     held_consent=card_consent(name, entry, grants_consent),
+                    hosts_consent=row_hosts_consent(entry, grants_consent),
                 )
         log_lines.append(result.message or result.error or "done")
         if not result.ok:
