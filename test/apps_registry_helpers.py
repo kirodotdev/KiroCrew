@@ -125,6 +125,7 @@ def _install_script_runs_on_this_host(_floor_monkeypatch):
     tests in ``test_apps_registry_timeout_reaping.py``, which put it back.
     """
     _floor_monkeypatch.setattr(registry, "_install_script_platform_refusal", lambda: None)
+    _floor_monkeypatch.setattr(registry, "hook_bash", lambda: "/bin/bash")
 
 
 def _identity_harness(monkeypatch, src, *, cloned_manifest, prefetched=None):

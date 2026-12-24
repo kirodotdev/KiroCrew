@@ -180,7 +180,8 @@ names. Keep LFS objects on the same forge as the repository.
 
 Execution model:
 
-- Every script is wrapped as `/bin/bash -c "set -euo pipefail\n<script>"`, so an
+- Every script is wrapped as `/bin/bash -c "set -euo pipefail\n<script>"` (on a
+  host without `/bin/bash`, such as NixOS, the bash in its system directories), so an
   unset variable or any failing command in a pipeline aborts the script. Write
   scripts assuming bash, and prefer `bash script.sh` over `source script.sh` so
   the intent is explicit. Native Windows hosts without `/bin/bash` report the

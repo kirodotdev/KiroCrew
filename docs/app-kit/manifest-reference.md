@@ -2669,15 +2669,18 @@ succeeds with an `onEnableFailed` reason, the user gets a notification, and the
 next enable or update runs the script again. `onDisable`
 failures are logged as warnings but do not block the disable operation. Local-path
 installs do not run `onInstall`; build first, then install. The `onEnable`,
-`onDisable` and `onUninstall` hooks always invoke `/bin/bash`, so they are
+`onDisable` and `onUninstall` hooks always invoke the system bash (`/bin/bash`, or
+where that is absent, as on NixOS, the one in another system directory such as
+`/run/current-system/sw/bin`; never one found on `PATH`), so they are
 **not run on native Windows** (which has no `/bin/bash`): the runner refuses the
 hook before any process is started and reports a failure whose message names the
 unsupported platform, rather than letting the spawn fail opaquely and look like
-your script breaking. `onInstall` also runs through `/bin/bash` and gets the
+your script breaking. `onInstall` also runs through that bash and gets the
 same up-front refusal: a registry install or update of an app that declares it
 fails on a native-Windows host with an error naming the unsupported platform,
-before the script is started. Write hooks for POSIX shells; do not rely on them
-running on a native-Windows host.
+before the script is started. A Linux or macOS host with no bash in its system
+directories refuses all four hooks the same way, with an error saying so.
+Write hooks for POSIX shells; do not rely on them running on a native-Windows host.
 
 **Exception — `platform.installMode: "client"` apps.** For a client app the
 script is **advisory**: a failure is reported on the response as

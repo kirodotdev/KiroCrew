@@ -1140,7 +1140,7 @@ class SetupConfig:
     onUninstall: str = ""  # shell command run before removing app files  # noqa: N815
     onEnable: str = ""  # run on enable, and after an enabled app's update  # noqa: N815
     onDisable: str = ""  # shell command run when app is disabled  # noqa: N815
-    # onEnable / onDisable / onUninstall run through `/bin/bash` and are NOT run
+    # onEnable / onDisable / onUninstall run through the system bash and are NOT run
     # on native Windows (no `/bin/bash`): the runner refuses them with an
     # unsupported-platform reason before any spawn. (`onInstall` runs in the
     # separate install transaction and is not covered by that refusal.) See
