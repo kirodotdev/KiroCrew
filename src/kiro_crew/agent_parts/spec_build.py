@@ -322,6 +322,9 @@ def _load_json(path: Path) -> dict[str, Any]:
     from kiro_crew.config import loosening_provenance
     from kiro_crew.config.loader_locations import read_endorsed_config_text
 
+    # In the function: it runs on kiro_crew.agent's globals, not on this module's.
+    from kiro_crew.config.resolution import log_unread_config
+
     protected = loosening_provenance.leaf_for(path) is not None
     if not protected and not path.is_file():
         return {}
@@ -330,7 +333,7 @@ def _load_json(path: Path) -> dict[str, Any]:
     except FileNotFoundError:
         return {}
     except (OSError, UnicodeDecodeError) as exc:
-        logger.warning("Ignoring invalid %s: %s", path, exc)
+        log_unread_config(logger, f"Ignoring invalid {path}", exc)
         return {}
     return _json_object_or_empty(path, text)
 
@@ -345,12 +348,15 @@ def _load_crew_config(path: Path) -> dict[str, Any]:
     """
     from kiro_crew.config.loader_locations import read_endorsed_config_text
 
+    # In the function: it runs on kiro_crew.agent's globals, not on this module's.
+    from kiro_crew.config.resolution import log_unread_config
+
     try:
         text = read_endorsed_config_text(path)
     except FileNotFoundError:
         return {}
     except UnicodeDecodeError as exc:
-        logger.warning("Ignoring invalid %s: %s", path, exc)
+        log_unread_config(logger, f"Ignoring invalid {path}", exc)
         return {}
     except OSError as exc:
         raise CrewConfigUnreadable(path) from exc

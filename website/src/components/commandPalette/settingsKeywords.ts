@@ -328,6 +328,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.session-environments': ['remote workspace', 'cloud workspace', 'coder', 'sprites', 'run a chat in a container'],
   'developer.shared-crew': ['share my crew', 'invite people', 'people tab', 'team crew', 'multi user'],
   'developer.visual-refresh': ['new look', 'new design', 'redesign', 'new ui'],
+  'developer.three-starter-cards-on-a-new-chat': ['first run cards', 'start screen cards', 'new chat suggestions', 'show more ideas'],
   'developer.webhooks': ['webhook', 'incoming webhook', 'http hook', 'external triggers'],
   'developer.which-judge-answers': ['judge', 'pick a judge', 'judge choice', 'small model or decision model'],
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],

@@ -11,6 +11,14 @@ describe('appWebOrigin', () => {
     },
   )
 
+  it('names it from a pod dashboard on its own link host, for that port only', () => {
+    expect(appWebOrigin('docs', at('kc-pod-7462.localhost', '7462'))).toBe('http://docs.apps.localhost:7462')
+    expect(appWebOrigin('docs', at('kc-pod-7462.localhost', '7463'))).toBeNull()
+    expect(appWebOrigin('docs', at('kc-pod-7462.localhost', ''))).toBeNull()
+    // A pod on HTTP's default port: the browser reports no port.
+    expect(appWebOrigin('docs', at('kc-pod-80.localhost', ''))).toBe('http://docs.apps.localhost:80')
+  })
+
   it('keeps the port the browser used, so a tunnel on another local port still matches', () => {
     expect(appWebOrigin('docs', at('localhost', '6000'))).toBe('http://docs.apps.localhost:6000')
     expect(appWebOrigin('docs', at('localhost', ''))).toBe('http://docs.apps.localhost:80')
