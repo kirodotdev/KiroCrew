@@ -412,7 +412,8 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
             "   so a system unit could never start here. This is typical of a container\n"
             "   whose PID 1 is something else, or of WSL without systemd. Nothing was\n"
             "   written. Run `kirocrew gateway` under this host's own supervisor or boot\n"
-            "   script instead."
+            "   script instead, with KIROCREW_SUPERVISED=1 in its environment for the\n"
+            "   automatic loop-stall budget of a managed service."
         )
 
     # Fail early and cleanly if we cannot escalate: without this the first
