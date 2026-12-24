@@ -1080,8 +1080,11 @@ class LessonStore:
         ranked_directives = order_by_request_relevance(entries(authored), query_text)
         ranked_directives += order_by_request_relevance(entries(unclassified), query_text)
         directive_room = tighter_lesson_budget(directive_budget, cap)
+        # The vector store's scrub for these blocks, applied after ranking as there.
+        from kiro_crew.vector_memory_runtime.lessons import startup_lesson_entries
+
         directive_block, _ = render_lesson_tier(
-            ranked_directives,
+            startup_lesson_entries(ranked_directives),
             directive_room,
             omission_kind=context_omissions.LESSON_RULES,
             header=LESSON_RULES_HEADER + "]",
@@ -1129,7 +1132,7 @@ class LessonStore:
         else:
             experiences = order_by_request_relevance(experience_entries, query_text)
             experience_block, _ = render_lesson_tier(
-                experiences,
+                startup_lesson_entries(experiences),
                 experience_room,
                 omission_kind=context_omissions.LESSON_FINDINGS,
                 header=(
