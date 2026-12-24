@@ -177,8 +177,18 @@ def app(label: str) -> Origin:
     return Origin(ORIGIN_APP, label=label)
 
 
-def resource(server: str, subscription_id: str) -> Origin:
-    return Origin(ORIGIN_RESOURCE, label=server, subscription=subscription_id)
+#: Queue-entry meta of a resource wake made of a server's own text
+#: (``resource_wakes.build_delta_text``).
+RESOURCE_DELTA_META_KEY = "resourceDelta"
+
+
+def resource(server: str, subscription_id: str, *, delta: bool = False) -> Origin:
+    """A resource subscription's wake.
+
+    *delta* marks a server's own update text: its queue entry is outside text, so
+    the turn it starts takes no chat mode (``deny_override.opener_is_outside``).
+    """
+    return Origin(ORIGIN_RESOURCE, label=server, subscription=subscription_id, outside_text=delta)
 
 
 #: The key a steered wake's ``nudge`` holds its loop's config generation under. The
@@ -522,8 +532,31 @@ def _queue_entry(
         # containment stamp, so the drain can build the row and re-check the stamp.
         identity = resource_inject_row(origin.label, origin.subscription)[2]
         identity.pop("injectKind")
+        from kiro_crew.dashboard.chat_delivery import (
+            COMMANDS_OFF_META_KEY,
+            EXPANSIONS_OFF_META_KEY,
+        )
+        from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
+        from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
+
+        # Server-written text: its drained turn never runs it as a slash command,
+        # and a server's own text takes no chat mode.
+        marks: dict[str, Any] = {COMMANDS_OFF_META_KEY: True}
+        if origin.outside_text:
+            # ``$skill`` names and local image paths in server text stay literal:
+            # expansions off, and the text is injected, not the person's.
+            marks.update(
+                {
+                    OUTSIDE_TEXT_META_KEY: True,
+                    RESOURCE_DELTA_META_KEY: True,
+                    EXPANSIONS_OFF_META_KEY: True,
+                    TEXT_INJECTED_META_KEY: True,
+                }
+            )
         qid = slot.queue_append(
-            text, kind=RESOURCE_WAKE_KIND, meta={**identity, **(admission or {})}
+            text,
+            kind=RESOURCE_WAKE_KIND,
+            meta={**identity, **marks, **(admission or {})},
         )
         slot.append(
             "queued",

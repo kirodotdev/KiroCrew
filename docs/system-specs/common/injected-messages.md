@@ -185,7 +185,13 @@ Instruction: <the instruction the session wrote>
   only part that instructs.
 - Delivered through `session_deliver.deliver` with the `resource` origin: an
   `inject` row with `injectKind: "resource"` and the server in `resourceServer`,
-  or a queued `resource_wake` entry behind a running turn. The turn runs with
+  or a queued `resource_wake` entry behind a running turn (its entry carries
+  `commands_off`). A server that declares `experimental["kirofiles.comment-delta"]`
+  writes the update itself (`params._meta["kirocrew/text"]`): its wake is a
+  `[Resource update]` frame with that text alone in a `[Server text]` block
+  (redacted, delimiters neutralized, bounded) and the `Instruction:` after it, not
+  this envelope, queued as a `resource_wake` entry with `outsideText` (its turn
+  takes no chat mode). The turn runs with
   actor `resource` as a synthetic payload, so it is never mirrored to a linked
   channel as the person's words.
 
