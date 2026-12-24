@@ -47,6 +47,7 @@ in the **same commit** when you change what it documents.
 | an agent spec: `agent_discovery.py` and its `agent_discovery_parts/` owners, `agent_spec_format.py`, `agent.py`'s spec writers, its `agent_parts/` owners and `agent_materialization/`, `acp/kas_agents.py`, or any field a spec carries | [agent-spec-fields](src/kiro_crew/docs/agent-spec-fields.md) (what each field does, per backend) + [agent-host-contract](docs/system-specs/modules/agent-host-contract.md) (the per-harness table) |
 | the publicly selectable Claude backend | [claude-code-provider](docs/system-specs/modules/claude-code-provider.md) |
 | sessions, slots, session keys, PIDs | [session](docs/system-specs/modules/session.md) + [history](docs/system-specs/modules/history.md) |
+| the crew log: `crew_log/`, a fold, a carry, a savepoint, any code that reads a unit's entries | [crew-log-projection](docs/system-specs/modules/crew-log-projection.md) (the [delta-only rule](docs/system-specs/modules/crew-log-projection.md#41-read-budget)) + [Crew log reads](#crew-log-reads-continue-from-the-watermark) |
 | `shared_crew/`, attributing work to a person, per-person fair admission, presence, shared approvals | [shared-crew](docs/system-specs/modules/shared-crew.md) |
 | killing a runtime, leases and tenancies, sweeps and reapers, `runtime_ownership.py`, `runtime_reconcile.py`, the kill paths of `session_pid.py` and its `session_pid_*.py` owners | [runtime-ownership](docs/system-specs/modules/runtime-ownership.md) |
 | session summaries, the chat summary panel, intent extraction | [session-summary](docs/system-specs/modules/session-summary.md) |
@@ -439,6 +440,14 @@ A test that asserts a credential is removed plants one from
 `kiro_crew.testing.synthetic_credentials`, never an `AKIA…` literal: the redactor
 keeps AWS key IDs visible. Rule:
 [testing-conventions § Rules](docs/system-specs/common/testing-conventions.md#rules).
+
+## Crew log reads continue from the watermark
+
+The crew log is append-only. A fold, carry, projection or maintenance read MUST
+continue from its saved state and watermark and read only what was appended since;
+a read or writer job that grows with a slot's retained units or entries is not
+allowed on any path, cold paths included. With no saved state, do less and log why.
+Full rule: [crew-log-projection § 4.1](docs/system-specs/modules/crew-log-projection.md#41-read-budget).
 
 ## Cross-platform
 
