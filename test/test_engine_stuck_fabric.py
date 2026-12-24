@@ -51,7 +51,7 @@ _A, _B = "dashboard:chat-a", "dashboard:chat-b"
 
 
 @pytest.fixture(autouse=True)
-def quick(monkeypatch, runtime_fabric_on):
+def quick(_floor_monkeypatch, runtime_fabric_on):
     for name, secs in {
         "_POLL_SECS": 0.05,
         "QUIET_SECS": 0.1,
@@ -59,7 +59,7 @@ def quick(monkeypatch, runtime_fabric_on):
         "FLAT_SECS": 0.6,
         "SILENT_SECS": 1.5,
     }.items():
-        monkeypatch.setattr(stuck, name, secs)
+        _floor_monkeypatch.setattr(stuck, name, secs)
 
 
 @pytest.fixture
