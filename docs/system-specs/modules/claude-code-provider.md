@@ -308,9 +308,22 @@ gets none, as with the scheduler rules. In the flag (an adapter below 0.114.0, o
 after a stdin refusal, below) both copies ride the command line: the SDK passes
 `settings` to the CLI as one argument, which Linux caps at 128 KiB and Windows caps,
 with the rest of the line, at 32,767 characters. Settings past
-`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` (120,000 bytes, 12,000 on Windows) go without
-Crew's copy of these rules, with a warning, so the spawn does not fail with `E2BIG`,
-unless leaving out only the rules that repeat another is enough (`_ask_cuts`, below).
+`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` (120,000 bytes, 12,000 on Windows) lose the
+write-protected asks first and the rules that repeat another before either set
+(`_ask_cuts`, below), and with them the credential-path asks that protect nothing the
+folder's own rules do not: one the folder's settings carry already, or one whose every
+built-in the session mounts the folder asks about or denies by bare name, such as the `Edit` ones
+of an agent that mounts only `Read` and `Glob`, or the `Read` ones when the project
+asks before every `Read` and `Glob` (`client_claude_session._covered_credential_asks`;
+a session with the whole preset or a subagent tool mounts every file built-in). The
+credential-path asks go only where the ones the session still needs do not fit the
+budget even alone, or where it needs none of them, with a warning, so the spawn does
+not fail with `E2BIG`. Otherwise the rest of the settings (a project file's own rules, say) is what
+pushes them out, so the session refuses to start. The message says to shorten the
+project's settings, and to upgrade claude-agent-acp to 0.114.0 only where the adapter's
+version is all that keeps the settings off stdin (not on the shared runtime, nor after
+a launcher refused stdin)
+(`client_claude_session._credential_asks_over_argv_budget`).
 The 11,071 bytes left under Linux's limit with 4 KiB pages
 (`_CLAUDE_SETTINGS_ARG_LIMIT`) are for what the adapter merges into that argument
 itself (`CLAUDE_MODEL_CONFIG` from its environment) and the keys the envelope adds
