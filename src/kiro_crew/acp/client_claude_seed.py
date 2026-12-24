@@ -14,8 +14,9 @@ Instance fields written: ``_claude_inline_project_asks``, ``_claude_inline_setti
 ``_claude_settings_written``, ``_claude_tools_withheld_reason``, ``_permission_surface_share_validated``,
 ``claude_mode_pinned_notice``.
 
-Instance fields read: ``_agent``, ``_claude_credential_asks``, ``_claude_write_asks``,
-``_model``, ``_permission_mode``, ``_seed_owner``, ``_session_key``, ``_work_dir``.
+Instance fields read: ``_agent``, ``_claude_config_dir``, ``_claude_credential_asks``,
+``_claude_write_asks``, ``_model``, ``_permission_mode``, ``_seed_owner``,
+``_session_key``, ``_work_dir``.
 """
 
 from __future__ import annotations
@@ -480,11 +481,13 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     # backend itself named, below.
     allowlist = model_registry.seed_available_models(self._model_registry_namespace)
     if allowlist:
-        if other_sources_define_available_models(Path(self._work_dir)):
+        if other_sources_define_available_models(
+            Path(self._work_dir), config_dir=self._claude_config_dir
+        ):
             # The adapter gives each literal entry one picker row, while the CLI
             # also allows the newer models a version prefix covers. Naming the
             # ones the user's own settings route keeps the two pickers equal.
-            covered = user_models_a_family_entry_covers()
+            covered = user_models_a_family_entry_covers(config_dir=self._claude_config_dir)
             data["availableModels"] = [*allowlist, *(m for m in covered if m not in allowlist)]
         else:
             logger.info(
@@ -514,8 +517,10 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
         )
         # The names the user's own settings cover come from no cache. Under the
         # adapter's union they only add rows to a list another file defines.
-        if other_sources_define_available_models(Path(self._work_dir)):
-            covered = user_models_a_family_entry_covers()
+        if other_sources_define_available_models(
+            Path(self._work_dir), config_dir=self._claude_config_dir
+        ):
+            covered = user_models_a_family_entry_covers(config_dir=self._claude_config_dir)
             if covered:
                 data["availableModels"] = covered
     # The one model ever written: the one the backend itself named in a
