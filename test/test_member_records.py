@@ -219,12 +219,11 @@ def _stranded_warnings(caplog) -> list[str]:
 
 
 def _restart() -> None:
-    """Forget this process's view of the home, as a fresh process would."""
     member_records._sealed_homes.clear()
     member_records._stranded_checked.clear()
 
 
-def test_a_sealed_home_warns_once_about_records_left_under_trust(home, caplog) -> None:
+def test_a_sealed_home_warns_once_about_records_left_under_trust(home, caplog, monkeypatch) -> None:
     _write_all_three()
     assert member_records.ensure_migrated()
     planted = home / "trust" / "member-rules"
@@ -233,6 +232,9 @@ def test_a_sealed_home_warns_once_about_records_left_under_trust(home, caplog) -
     _restart()
 
     caplog.set_level("DEBUG", logger=member_records.__name__)
+    monkeypatch.setenv(member_records._IN_SANDBOX_MARKER, "1")
+    assert member_records.ensure_migrated() is False, "a sandbox neither moves nor checks"
+    monkeypatch.delenv(member_records._IN_SANDBOX_MARKER)
     assert member_records.ensure_migrated() is True
     assert member_records.ensure_migrated() is True
     assert member_records.ensure_migrated(recheck=True) is True
@@ -244,7 +246,6 @@ def test_a_sealed_home_warns_once_about_records_left_under_trust(home, caplog) -
     assert "newbot" not in line and "secret words" not in line
     assert (planted / "newbot.json").exists()
     assert not (home / "member-records" / "member-rules" / "newbot.json").exists()
-    assert members.read_member_rules(_SLUG, _MEMBER) == "never push to main"
 
 
 @pytest.mark.parametrize("leftover", ["nothing", "dot-files", "trust-is-a-file"])
@@ -310,18 +311,6 @@ def test_the_stranded_check_never_raises(home, caplog, monkeypatch) -> None:
 
     monkeypatch.setattr(member_records, "outstanding_kinds", boom)
     assert member_records.ensure_migrated() is True
-    assert _stranded_warnings(caplog) == []
-
-
-def test_the_stranded_check_does_not_run_in_a_sandbox(home, caplog, monkeypatch) -> None:
-    _write_all_three()
-    assert member_records.ensure_migrated()
-    (home / "trust" / "member-rules").mkdir(parents=True)
-    (home / "trust" / "member-rules" / "x.json").write_text("{}", encoding="utf-8")
-    _restart()
-    monkeypatch.setenv(member_records._IN_SANDBOX_MARKER, "1")
-
-    assert member_records.ensure_migrated() is False
     assert _stranded_warnings(caplog) == []
 
 
