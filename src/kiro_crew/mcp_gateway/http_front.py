@@ -807,14 +807,14 @@ class _VirtualSession:
                 if "method" not in msg and "id" in msg:
                     waiter = self.waiters.pop(self.names.came(msg), None)
                     lost = _server_lost(msg)
-                    awaited = waiter is not None and not waiter.done()
-                    if awaited:
+                    if waiter is not None and waiter.done():
+                        waiter = None
+                    if waiter is not None:
                         waiter.set_result(msg)  # before any wait: a close cancels the pump there
                     if self.per_chat is None:
-                        if not awaited:
-                            # Late: its call was cancelled (:meth:`send`) or hung up.
+                        if waiter is None:
                             logger.debug(
-                                "http_front: %r answered %r, which no call awaits; dropped",
+                                "http_front: %r answered %r late, which no call awaits; dropped",
                                 self.server,
                                 msg.get("id"),
                             )
@@ -822,7 +822,7 @@ class _VirtualSession:
                         if lost and self._queue(_void(self.asked.lost())):
                             await self._room()
                         continue
-                    if awaited and not lost:
+                    if waiter is not None and not lost:
                         continue
                     # A per-chat copy's relay drops its own late answers, and reads a loss
                     # behind every frame the server sent first (``http_per_chat._answered``).
