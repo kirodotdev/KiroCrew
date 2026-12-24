@@ -4327,11 +4327,11 @@ source is most appropriate:
    `service.linux.system_unit_runs_without_unit_file()`); such a unit reads
    exactly as an installed one, sudo rung included. Tries
    unprivileged `journalctl` first; falls back to `sudo journalctl`
-   only if the unprivileged probe returns no rows. Unchanged from before
-   the user-journal source above was added: a probe that printed anything
-   — the unit's rows, or journalctl's own notices — is exec'd unprivileged,
-   and only a probe that printed nothing takes the sudo rung (a TTY prompt,
-   or the "stdin is not a TTY" refusal).
+   only if the unprivileged probe returns no rows. This probe passes
+   `--quiet` too, so for an operator outside `systemd-journal` / `adm` the
+   `-- No entries --` notice does not count as a row and the sudo rung runs
+   (a TTY prompt, or the "stdin is not a TTY" refusal). Rows the operator
+   can read are exec'd unprivileged.
 3. launchd stdout file if a plist exists on macOS and that file is
    non-empty. Both conditions matter: the platform probe reports launchd
    on any macOS host, and an install that never started the agent leaves

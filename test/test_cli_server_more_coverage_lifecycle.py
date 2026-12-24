@@ -752,24 +752,29 @@ class TestLogsCmdSystemd:
         assert exc.value.file == "journalctl"
         assert "sudo" not in exc.value.argv
 
-    def test_a_notice_with_the_access_hint_is_execed_as_the_base_did(
-        self, monkeypatch, sel_rec, fake_execvp
+    @pytest.mark.parametrize("tty", [True, False], ids=["tty", "no-tty"])
+    def test_a_journal_saying_no_entries_takes_the_sudo_rung(
+        self, monkeypatch, sel_rec, fake_execvp, capsys, tty
     ) -> None:
-        """The base pin, kept: the sudo rung is for a probe that printed NOTHING.
-        A probe that printed `-- No entries --` (with journalctl's access hint
-        on stderr) is exec'd unprivileged and shows that notice plus the hint,
-        which is what the base showed such a user; the hint is not read."""
-        hint = "Hint: You are currently not seeing messages from other users and the system.\n"
-        monkeypatch.setattr(
-            subprocess,
-            "run",
-            lambda *a, **k: subprocess.CompletedProcess(a[0], 0, "-- No entries --\n", hint),
-        )
-        monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(isatty=lambda: True))
-        with pytest.raises(_ExecCalled) as exc:
+        """An operator outside the journal groups: unless asked quietly, journalctl
+        answers `-- No entries --` on STDOUT with exit 0 (systemd 252), which is
+        not a row. It must reach sudo, or the group advice without a TTY."""
+
+        def journalctl(argv, *a, **k):
+            quiet = "--quiet" in argv or "-q" in argv
+            return subprocess.CompletedProcess(argv, 0, "" if quiet else "-- No entries --\n", "")
+
+        monkeypatch.setattr(subprocess, "run", journalctl)
+        monkeypatch.setattr(svc_linux, "user_unit_installed", lambda: False)
+        monkeypatch.setattr(svc_linux, "user_unit_active", lambda: False)
+        monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(isatty=lambda: tty))
+        with pytest.raises(_ExecCalled if tty else SystemExit) as exc:
             cli_server._logs_cmd(argparse.Namespace(follow=False, lines=3))
-        assert exc.value.file == "journalctl"
-        assert "sudo" not in exc.value.argv
+        if tty:
+            assert exc.value.argv[:2] == ["sudo", "journalctl"]
+        else:
+            assert exc.value.code == 1
+            assert "systemd-journal" in capsys.readouterr().err
 
     def test_missing_unit_falls_through_to_the_plain_log_file(
         self, monkeypatch, tmp_path, sel_rec, fake_execvp
