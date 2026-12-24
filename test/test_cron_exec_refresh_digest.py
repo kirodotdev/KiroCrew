@@ -219,7 +219,7 @@ def _skipped_cleanly(job: Any, alerted: list[str], sel_obj: Any) -> None:
     assert job.run_skipped is True and job.enabled is True
     assert job.last_status == "ok"  # the previous outcome stands
     assert job.consecutive_failures == 0
-    assert job.last_result.startswith("Skipped:")
+    assert job.last_result.lower().startswith("skipped:")
     assert alerted == [] and _denied_audits(sel_obj) == []
 
 
@@ -296,3 +296,71 @@ async def test_a_real_refusal_stays_a_denial(monkeypatch) -> None:
     assert job.last_status == "error" and job.fire_time_denied is True
     assert job.run_skipped is False and job.consecutive_failures == 0
     assert alerted == [job.id] and len(_denied_audits(sel_obj)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_digest_mismatch_the_launcher_catches_is_an_uncounted_denial(monkeypatch) -> None:
+    """The file changed after the gates passed: the launcher refuses it and nothing
+    runs. That is the same refusal the gates make, so it is never counted."""
+    from unittest.mock import MagicMock
+
+    from kiro_crew.cron_script_verified import CHANGED_ERROR
+
+    script = f"/crons/dashboard-refresh/ada/ci_{_DIGEST}.py:refresh"
+    job = _job(script=script, managed_by=page_refresh.managed_key("ada", "ci"), enabled=True)
+    job.last_status = "ok"
+
+    def runner(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"status": "error", "error": CHANGED_ERROR, "integrity_refused": True}
+
+    sel_obj = MagicMock()
+    orch = _make_orchestrator()
+    alerted = _alerts(monkeypatch, orch)
+    async with _cron_cb(orch, sel_obj=sel_obj) as cb:
+        with patch.object(gw, "run_script_sandboxed", runner):
+            for _ in range(7):
+                await cb(job)
+    assert job.consecutive_failures == 0 and job.enabled is True
+    assert job.last_status == "error" and job.fire_time_denied is True
+    assert alerted  # a refusal, said to the owner
+    assert _denied_audits(sel_obj)  # and audited as one, as the gates do
+
+
+@pytest.mark.asyncio
+async def test_a_bot_paused_while_its_refresh_waits_skips_at_claim_time(monkeypatch) -> None:
+    """Paused after the gateway's own pause check, before a worker claims the run:
+    the claim-time re-vet (``run_refusal``) sees it and the run is skipped."""
+    from unittest.mock import MagicMock
+
+    script = f"/crons/dashboard-refresh/ada/ci_{_DIGEST}.py:refresh"
+    job = _job(script=script, managed_by=page_refresh.managed_key("ada", "ci"), enabled=True)
+    job.last_status = "ok"
+    monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
+    monkeypatch.setattr(
+        page_refresh,
+        "applied_refresh",
+        lambda _slug: (3, [{"type": "ci", "every_min": 10, "script": "x"}]),
+    )
+    monkeypatch.setattr(page_refresh, "script_spec", lambda _slug, _src: script)
+    monkeypatch.setattr(page_refresh, "tamper_reason", lambda _job: None)
+    paused = {"now": False}
+    monkeypatch.setattr(page_refresh, "_bot_paused_now", lambda _slug: paused["now"])
+    calls = {"n": 0}
+
+    def gate(j: Any) -> str:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            paused["now"] = True  # paused while the run waited for a worker
+        return page_refresh.run_refusal(j) or ""
+
+    launched: list[str] = []
+    sel_obj = MagicMock()
+    orch = _make_orchestrator()
+    alerted = _alerts(monkeypatch, orch)
+    async with _cron_cb(orch, gate_reason=gate, sel_obj=sel_obj) as cb:
+        with patch.object(
+            gw, "run_script_sandboxed", lambda *_a, **_k: launched.append(1) or {"status": "ok"}
+        ):
+            await cb(job)
+    assert launched == []
+    _skipped_cleanly(job, alerted, sel_obj)

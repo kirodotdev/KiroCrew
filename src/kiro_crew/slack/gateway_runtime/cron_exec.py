@@ -942,6 +942,27 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             return script_msg or "report"
         else:
             err = result.get("error", "unknown error")
+            if result.get("integrity_refused") is True:
+                # The launcher refused bytes that no longer hash to the approved
+                # name: nothing ran. The gates' own disposition -- result-less, a
+                # denial the owner is told of, and never record_failure().
+                job.clear_carried_result()
+                job.last_status = "error"
+                job.last_error = redact(err)
+                job.fire_time_denied = True
+                try:
+                    sel().log_tool_invocation(
+                        session_key=f"cron:{job.id}",
+                        tool_name=job.script,
+                        tool_kind="cron_script",
+                        outcome="denied",
+                    )
+                except Exception:
+                    logger.debug(
+                        "SEL logging failed in cron script launcher deny path", exc_info=True
+                    )
+                await self._alert_cron_failure(job, err, denied=True)
+                return None
             unrecorded = page_refresh.unrecorded_reason(job, err)
             if unrecorded:
                 # A page refresh that ended on the record door's recording-side

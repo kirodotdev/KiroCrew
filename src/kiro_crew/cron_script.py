@@ -269,7 +269,9 @@ def run_script_sandboxed(
     if verify_err:
         if pinned_dir:
             shutil.rmtree(pinned_dir, ignore_errors=True)
-        return {"status": "error", "error": verify_err}
+        # Nothing ran: an integrity REFUSAL, the one the gates make before launch, so
+        # the runner settles it as a denial and never counts it.
+        return {"status": "error", "error": verify_err, "integrity_refused": True}
     # The checked bytes travel over stdin and nothing is imported from a folder: the
     # live crons/ one is agent-writable, and any copy would be reopened by path.
     body_stdin: bytes | None = (

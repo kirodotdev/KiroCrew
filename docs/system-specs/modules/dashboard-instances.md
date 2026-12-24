@@ -167,10 +167,12 @@ the run, no crew-log unit for the thread yet, the Bot's identity unresolvable, o
 append failing (the door's code rides in `ctx.crew_log_append`'s error, and the settlement,
 `page_refresh.unrecorded_reason`, reads the run's own terminal error, so a script that caught
 the refusal and then failed some other way still counts); and a paused Bot, whose schedule
-`cron_fire` skips before anything runs. A REFUSAL stays a denial (`fire_time_denied`, an
+`cron_fire` skips before anything runs, or one paused while its run waits for a worker,
+which `run_refusal` skips at claim time with `bot_pause.PAUSED_SKIP`. A REFUSAL stays a denial (`fire_time_denied`, an
 error row and the owner's alert, still never counted): a changed file, a job that is off, a
 page no longer in force or a Bot that is gone (`RETIRED_ERROR`, a job a failed sync left
-behind until the next sync removes it), and a fire-time policy. A real script error and a
+behind until the next sync removes it), a fire-time policy, and a file whose digest the
+launcher refuses (`run_script_sandboxed` answers `integrity_refused`). A real script error and a
 record the door refuses for its content count as failures, and an ordinary script cron keeps
 every failure.
 

@@ -285,6 +285,23 @@ NOT_RECORDING_SKIP: Final[str] = (
 )
 
 
+def _bot_paused_now(slug: str) -> bool:
+    """:func:`bot_paused`, for a worker thread: the pause file is read synchronously
+    (``crew_pause.load``). ``False`` when the Bot has no binding. Blocking IO."""
+    from kiro_crew import crew_pause
+    from kiro_crew import members as members_mod
+
+    try:
+        binding = members_mod.read_dm_binding(slug)
+    except (OSError, members_mod.MemberSlugError):
+        return False
+    slot = binding.get("slot_key", "") if isinstance(binding, dict) else ""
+    if not slot:
+        return False
+    crew_pause.load()
+    return bool(crew_pause.root_paused(slot))
+
+
 async def bot_paused(slug: str) -> bool:
     """Whether Bot *slug*'s thread is paused (``crew_pause``): the scheduler then skips
     every run of its own jobs, refresh jobs included. ``False`` when it has no binding."""
@@ -375,6 +392,12 @@ def run_refusal(job: Any) -> str | None:
     if off:
         return RefreshSkip(NOT_RECORDING_SKIP.format(what=off))
     slug, type_name = owner
+    if _bot_paused_now(slug):
+        # Paused after the gateway's own pause check (a run that waited for a
+        # worker): the claim-time re-vet skips it, as the schedule would have.
+        from kiro_crew import bot_pause
+
+        return RefreshSkip(bot_pause.PAUSED_SKIP)
     try:
         _version, entries = applied_refresh(slug)
     except PageUnreadable:

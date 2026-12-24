@@ -102,7 +102,11 @@ def test_a_file_that_no_longer_matches_runs_nothing(spawned) -> None:
     result = run_script_sandboxed(
         f"{path}:run", "job2", timeout=FALLBACK_TIMEOUT_SECS, expected_sha256=_digest(_GOOD)
     )
-    assert result == {"status": "error", "error": cron_script.CHANGED_ERROR}
+    assert result == {
+        "status": "error",
+        "error": cron_script.CHANGED_ERROR,
+        "integrity_refused": True,
+    }
     assert spawned == []  # no child started
 
 
