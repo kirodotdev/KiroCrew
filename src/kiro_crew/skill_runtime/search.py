@@ -371,9 +371,8 @@ def resolve_dollar_skills(
         token = match.group(1)
         matched = exact.get(token)
         choices = leaves.get(token.casefold(), [])
-        # The pattern stops at a capital: ``$planReview`` does not ask for ``plan``.
-        after = text[match.end() : match.end() + 1]
-        if not choices and not (after.isascii() and after.isalnum()):
+        # The pattern stops at a capital or an accent: ``$planReview`` does not ask for ``plan``.
+        if not choices and not text[match.end() : match.end() + 1].isalnum():
             choices = titled.get(token.casefold(), [])
         if matched is None and "/" not in token:
             matched = choices[0] if len(choices) == 1 else None

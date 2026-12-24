@@ -202,7 +202,7 @@ def test_a_longer_word_does_not_start_the_skill_it_begins_with(tmp_path):
     _create_skill(tmp_path / "skills", "skillsh/plan-0123456789ab", HELD.format("plan", FLAG))
     installed = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
 
-    assert installed.resolve_dollar_skills("Explain $planReview") == []
+    assert installed.resolve_dollar_skills("Explain $planReview and $plané") == []
     assert len(installed.resolve_dollar_skills("Run $plan, please")) == 1
 
 
@@ -414,6 +414,8 @@ def test_the_screened_scan_reads_a_double_star_at_every_depth(monkeypatch, tmp_p
     assert user_only_names([str(tmp_path / "tree" / "top" / "**" / "SKILL.md")], ALL_LOAD) == {
         "top"
     }
+    last = str(tmp_path / "tree" / "**")
+    assert user_only_names([last], ALL_LOAD) == {"top", "one", "two"}
 
 
 @requires_symlinks

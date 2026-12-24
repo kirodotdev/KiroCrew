@@ -40,10 +40,14 @@ def _screened(pattern: Path, above: tuple[str, ...] = ()) -> Iterator[tuple[str,
     at = pattern.parts.index("**")
     head, rest = Path(*pattern.parts[:at]), pattern.parts[at:]
     yield from _screened(head.joinpath(*rest[1:]))
-    for folder, probe in _matches(str(head / "*")):
+    for child, probe in _matches(str(head / "*")):
+        if not os.path.isdir(probe):
+            if len(rest) == 1:  # a last ``**`` names files too
+                yield child, probe
+            continue
         real = os.path.realpath(probe)
-        if os.path.isdir(probe) and real not in above:
-            yield from _screened(Path(glob.escape(folder)).joinpath(*rest), (*above, real))
+        if real not in above:
+            yield from _screened(Path(glob.escape(child)).joinpath(*rest), (*above, real))
 
 
 class SkillReach:
