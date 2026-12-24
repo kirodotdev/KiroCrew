@@ -499,8 +499,8 @@ A session on an `AcpRuntime` is put on its configured model by ONE function,
 - A sub-agent's session on its parent's runtime (`_apply_shared_start_model` in
   `subagent_parts/model_choice.py`, reached from `subagent_manager/run_start.py`
   through `agent_sdk/drivers/acp.py`).
-- A fresh Task Runner Codex session on its run's shared runtime
-  (`_apply_codex_task_model` in `session_allocation.py`, through the same SDK driver).
+- A fresh Task Runner session on its run's shared Codex or KAS runtime: planner, step,
+  review and lesson (`_apply_task_model` in `session_allocation.py`, through the same SDK driver).
 - A background task's session on the KAS process its chat is on
   (`acp/person_background.py`), with the background agent's `acp_effective_model`
   selection, so it runs on the background role's model, never on the chat's.
@@ -518,6 +518,12 @@ These paths share the model selection steps:
    withheld pin logs a warning and is recorded in `model_pin_refused`.
 4. Anything else goes to `AcpSessionHandle.set_model`. By default a failed
    write is logged and the session starts on its current model.
+
+On KAS a Task Runner session starts as a chat does: a pin or an effort that does not
+land is logged and the run goes on with the model the session has, so a refused pin
+never ends an unattended run. With no pin it inherits kiro-cli's `chat.defaultModel`.
+The effort goes after the model, because KAS offers its effort option only on a model
+that takes one.
 
 Task Runner passes `raise_on_error=True` for a configured Codex model pin.
 A failed write or a refused pin fails that session's start. Task Runner also

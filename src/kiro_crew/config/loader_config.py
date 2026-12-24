@@ -90,6 +90,7 @@ from kiro_crew.config.sections import (
     BACKGROUND_WORKER_AGENTS,
     DEFAULT_MODEL,
     AgentConfig,
+    AppHostsConfig,
     BrowserConfig,
     ChannelConfig,
     ChannelServersConfig,
@@ -288,6 +289,14 @@ class KiroCrewConfig:
             "Browser",
             "Which browser the agent drives and how its live view streams into the "
             "chat. Settings -> Browser edits every key; nothing here is gated by it.",
+        ),
+    )
+    app_hosts: AppHostsConfig = field(
+        default_factory=AppHostsConfig,
+        metadata=_meta(
+            "App hosts",
+            "Limits on the remote hosts an app launches through its hosts grant: how "
+            "many at once, how long each stands, and which sizes.",
         ),
     )
     files: FilesConfig = field(
@@ -905,6 +914,7 @@ class KiroCrewConfig:
             "monitoring": asdict(self.monitoring),
             "decisions": asdict(self.decisions),
             "browser": asdict(self.browser),
+            "app_hosts": asdict(self.app_hosts),
             "files": asdict(self.files),
             "skills": asdict(self.skills),
             "session_summary": asdict(self.session_summary),

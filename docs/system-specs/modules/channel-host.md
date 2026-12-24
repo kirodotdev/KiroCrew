@@ -547,6 +547,12 @@ keeps both directions under the `CHANNEL_FILE_MAX_BYTES` cap (20 MB by default):
   The server imports nothing from `kiro_crew`, which is why the gate is a command;
   it gets only the plain environment, never the chat credential. With no
   `CHANNEL_FILE_GATE`, uploads are refused.
+- **An upload returns its post's `message_id`.** Slack posts the message after
+  `files.completeUploadExternal` has answered, so both Slack servers ask `files.info`
+  (`files:read`) once a second for at most 5 s until its `shares` names a message in
+  the conversation and thread asked for. After that, or as soon as `files.info` fails,
+  `message_id` is null and the upload still succeeds; it is never sent again. A
+  returned id counts as the bot's own post, so a reply-only bot can edit it.
 - **The account passes the policy's posture.** The host sets `CHANNEL_POSTURE_GATE`
   to `python -P -m kiro_crew.channel_host posture --member <channel_type>`
   (`channel_host/posture_gate.py`). Once the server knows which account its token

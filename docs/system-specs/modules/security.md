@@ -983,6 +983,25 @@ the app credential pass (`redacted_value_for_app`) before the app reads it, what
 owner's redaction setting. Every call writes one Security Event Log row as `app:<name>`
 that never carries the URL.
 
+An app's remote hosts go through the in-process `ctx.hosts` (`apps/hosts_sdk.py`, App Kit
+seam level 105, [app-kit-platform](app-kit-platform.md) section 40), for an app that
+declares `permissions.hosts`, owner-held even on a built-in. It is the one path by which
+an agent's tool call reaches the cloud launcher, and it runs in the gateway process,
+through the owner's own launch and destroy work, never in the agent's shell: the
+denied-command rows for the AWS CLI's EC2 verbs and for the launcher's own CLI verbs, and
+`cloud.aws.assert_human_action`, are unchanged. Core holds the limits whatever the app
+passes: the owner's `app_hosts` section in `config.json` (read-only in the sandbox), the
+live count taken inside the launch lock, a size allowlist and a lifetime the gateway's
+sweep enforces and retries until the lane confirms the host gone. A removal acts only on
+a launch job whose `launched_by` names the app, with the tag taken from the job, so the
+owner's Remote Crew instances cannot be named. The
+sign-in prompt and AWS's raw error text never reach the app; a failed launch's one-line
+error does, through the app credential pass, and its record is kept for the app until it
+removes it or a day passes. A name from the owner's profile registry stays the owner's:
+on an AWS-profile lane the host's `profile` reads `""` and the name is replaced by
+`<profile>` in the error text the app reads. Every call writes one
+Security Event Log row as `app:<name>` that never carries the profile.
+
 ### Member memory boundaries
 
 Cold subagent continuation restores app ownership from the canonical

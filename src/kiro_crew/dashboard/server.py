@@ -1819,6 +1819,12 @@ async def start_dashboard(
     state._background_tasks.add(_notice_task)
     _notice_task.add_done_callback(state._background_tasks.discard)
 
+    # Remove the hosts apps launched once their lifetime passes (``ctx.hosts``); the
+    # first pass waits two minutes, off the boot path.
+    from kiro_crew.dashboard import cloud_app_hosts_sweep
+
+    cloud_app_hosts_sweep.start(state)
+
     # Relaunch agents in non-archived channels. A gateway defers this batch
     # until its restore/open task completes; a standalone dashboard preserves
     # the existing immediate behavior.
