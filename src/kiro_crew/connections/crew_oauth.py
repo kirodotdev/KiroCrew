@@ -242,6 +242,28 @@ def is_transient(code: str) -> bool:
     )
 
 
+def renewal_end(code: str) -> str:
+    """What fixes a renewal that failed with *code*, for chat and for an app alike.
+
+    ``"needs_auth"``: the grant is absent or refused; sign in again. ``"transient"``:
+    trying again may work (an outage, a rate limit, a discovery that timed out).
+    ``"unreadable"``: the stored sign-in could not be read or saved; try again, then
+    disconnect and connect. ``"not_configured"``: the Connection has no OAuth app.
+    ``"rejected"``: the provider answered and refused something other than the grant
+    (the OAuth app, its token URL, a request it calls invalid), so only the person can
+    fix it, under Settings → Connections.
+    """
+    if code == "needs_auth":
+        return "needs_auth"
+    if code in ("gateway_restarting", "discovery_failed") or is_transient(code):
+        return "transient"
+    if code in ("grant_unreadable", "renewal_failed"):
+        return "unreadable"
+    if code == "client_not_configured":
+        return "not_configured"
+    return "rejected"
+
+
 def enabled() -> bool:
     """Whether the preview (:data:`FLAG_KEY`) is ``true``. Blocking.
 

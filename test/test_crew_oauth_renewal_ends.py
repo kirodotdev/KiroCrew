@@ -8,6 +8,7 @@ write whoever leaves. And only a grant known to be absent or refused reads as
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import types
 from typing import Any
@@ -410,7 +411,11 @@ def test_a_refusal_keeps_the_providers_own_code(status, error, code):
         ("needs_auth", (409, "connection_sign_in_required")),
         ("client_not_configured", (409, "connection_unavailable")),
         ("grant_unreadable", (502, "connection_unreachable")),
-        ("incorrect_client_credentials", (502, "connection_unreachable")),
+        ("incorrect_client_credentials", (409, "connection_unavailable")),
+        ("invalid_client", (409, "connection_unavailable")),
+        ("token_http_400", (409, "connection_unavailable")),
+        ("discovery_failed", (502, "connection_unreachable")),
+        ("gateway_restarting", (502, "connection_unreachable")),
         ("renewal_failed", (502, "connection_unreachable")),
         ("token_bad_answer", (502, "connection_unreachable")),
         ("token_http_429", (502, "connection_unreachable")),
@@ -430,6 +435,61 @@ async def test_only_an_absent_or_refused_grant_asks_an_app_for_a_sign_in(monkeyp
     assert (err.value.status, err.value.code) == told
     assert (calls.SIGN_IN_HINT in err.value.message) is (code == "needs_auth")
     assert ("connect again" in err.value.message) is (code == "grant_unreadable")
+    # A provider that rejected the OAuth app needs the operator, not a retry.
+    rejected = code in ("incorrect_client_credentials", "invalid_client", "token_http_400")
+    assert ("Try again" in err.value.message) is (told[1] == "connection_unreachable")
+    assert ("Check the OAuth app in Settings → Connections." in err.value.message) is rejected
+    assert (f"({code})" in err.value.message) is (
+        code not in ("needs_auth", "client_not_configured")
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "code",
+    [
+        "needs_auth",
+        "client_not_configured",
+        "gateway_restarting",
+        "discovery_failed",
+        "grant_unreadable",
+        "renewal_failed",
+        "token_bad_answer",
+        "token_http_400",
+        "token_http_404",
+        "token_http_429",
+        "token_http_503",
+        "token_unreachable",
+        "slow_down",
+        "invalid_client",
+        "invalid_scope",
+        "incorrect_client_credentials",
+    ],
+)
+async def test_chat_and_an_app_read_a_failed_renewal_the_same_way(monkeypatch, code) -> None:
+    from kiro_crew.connections import crew_oauth_proxy
+
+    async def _fails(*_a: Any, **_k: Any) -> Any:
+        raise CrewOAuthError(code)
+
+    dead: list[str] = []
+
+    async def _noted(slug: str, _revision: Any) -> None:
+        dead.append(slug)
+
+    monkeypatch.setattr(crew_oauth, "usable_grant", _fails)
+    monkeypatch.setattr(calls, "connect_block", lambda _slug: None)
+    monkeypatch.setattr(calls, "_note_dead", _noted)
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await calls._access_token(SLUG, None)
+    app_retries = err.value.code == "connection_unreachable"
+    app_settings = "Settings → Connections" in err.value.message and not app_retries
+    # Chat reads needs_auth on its own path before the refusal table.
+    if code != "needs_auth":
+        chat = json.loads(crew_oauth_proxy._refresh_refusal(code).body)["error"]
+        assert ("try again" in chat) is app_retries
+        assert ("Settings → Connections" in chat and "try again" not in chat) is app_settings
+    assert (dead == [SLUG]) is (code == "needs_auth")
 
 
 # --- the refused mark cannot be written --------------------------------------

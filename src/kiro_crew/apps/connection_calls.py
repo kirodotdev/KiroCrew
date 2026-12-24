@@ -180,18 +180,28 @@ async def _access_token(slug: str, refused: str | None) -> tuple[str, str | None
         tokens, revision = await crew_oauth.usable_grant(slug, refused=refused)
         return tokens.access, tokens.grant, revision
     except crew_oauth.CrewOAuthError as exc:
-        if exc.code == "client_not_configured":
+        end = crew_oauth.renewal_end(exc.code)
+        if end == "not_configured":
             raise ConnectionCallError(
                 409,
                 "connection_unavailable",
                 "The OAuth app for this Connection is not configured. "
                 "Set it in Settings → Connections.",
             ) from None
-        if exc.code == "needs_auth":
+        if end == "needs_auth":
             # The grant the vendor or its token endpoint refused, as the proxy marks it,
             # so the app's page reads it as not connected and links to Connect.
             await _note_dead(slug, exc.revision if refused is None or exc.rejected else refused)
             raise await _sign_in_lost(slug, "Not connected.") from None
+        if end == "rejected":
+            # The provider refused the OAuth app itself, so a retry sends the same thing.
+            shown = crew_oauth.safe_error_code(exc.code, "rejected")
+            raise ConnectionCallError(
+                409,
+                "connection_unavailable",
+                f"The provider rejected the sign-in renewal ({shown}). "
+                "Check the OAuth app in Settings → Connections.",
+            ) from None
         # The grant is neither absent nor refused, so signing in is not the fix.
         # An entry that never opens needs a new one, which only the person can make.
         then = (

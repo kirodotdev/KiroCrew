@@ -19555,9 +19555,12 @@ that could not be opened for `tools/call` counts as before it. A vendor 401 rene
 refused (`usable_grant(refused=...)`, so a pair another call renewed since is sent as it
 is), and runs the session once more; a second 401 is 409 `connection_sign_in_required`.
 Only a grant known to be absent or refused is that code. A vault that could not be read, or
-a renewal that ended any other way (an outage, a rate limit, a proxy, a wrong client), is
-502 `connection_unreachable`, which the app may retry; an OAuth app that is not configured is
-409 `connection_unavailable`. The 60-second bound and a cancelled call end the wait, never
+a renewal that ended in an outage, a rate limit, a proxy or a failed discovery, is 502
+`connection_unreachable`, which the app may retry; an OAuth app that is not configured, or a
+refusal the provider gave that is not the grant's (`invalid_client`, a token URL that answers
+4xx, an invalid request or scope), is 409
+`connection_unavailable` with "Check the OAuth app in Settings → Connections." Chat and app
+calls read the end the same way (`crew_oauth.renewal_end`). The 60-second bound and a cancelled call end the wait, never
 the renewal ([connections](connections.md)).
 An HTTP 403 is 403 `connection_permission_denied`: the sign-in is valid and its account
 lacks access, so no sign-in hint is given. Each token read (the first and the renewal) returns the

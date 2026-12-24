@@ -605,8 +605,9 @@ def _refuse(status: int, error: str, code: str) -> Any:
 
 def _refresh_refusal(code: str) -> Any:
     """A failed refresh, worded by what can fix it. *code* is coarse and value-free."""
-    from kiro_crew.connections.crew_oauth import is_transient, safe_error_code
+    from kiro_crew.connections.crew_oauth import renewal_end, safe_error_code
 
+    end = renewal_end(code)
     if code == "gateway_restarting":
         # No request was sent: renewals are closed while the gateway stops.
         return _refuse(
@@ -615,7 +616,7 @@ def _refresh_refusal(code: str) -> Any:
             "try again in a moment",
             "refresh_unavailable",
         )
-    if is_transient(code):
+    if end == "transient":
         # The stored sign-in may be fine: the provider gave no verdict on it.
         if code == "token_unreachable":
             why = "the provider was unreachable; try again"
@@ -624,14 +625,14 @@ def _refresh_refusal(code: str) -> Any:
         else:
             why = "the provider had a temporary problem; try again"
         return _refuse(502, f"could not refresh the sign-in: {why}", "refresh_unavailable")
-    if code in ("grant_unreadable", "renewal_failed"):
+    if end == "unreadable":
         return _refuse(
             502,
             "the stored sign-in could not be read or saved; try again, and if it persists "
             "disconnect and connect again under Settings → Connections",
             "grant_unreadable",
         )
-    if code == "client_not_configured":
+    if end == "not_configured":
         return _refuse(
             409,
             "the OAuth app for this Connection is not configured: "
