@@ -438,3 +438,34 @@ async def test_a_verified_home_post_is_not_held_by_the_launch_flag(
     launch.is_cli_launch = False
     assert await run(verified=True, owner=True) is True
     assert (sent[-1].untrusted, sent[-1].owner, sent[-1].start_only) == (False, True, True)
+
+
+@pytest.mark.asyncio
+async def test_issue_56763_a_home_post_s_reload_does_not_wait_for_a_background_job(
+    monkeypatch: pytest.MonkeyPatch, chat: Any
+) -> None:
+    from kiro_crew.dashboard import chat_handlers, chat_utils
+
+    slot = SimpleNamespace(key="member-momo", _queue=[])
+    idle = SimpleNamespace(has_active_turn=lambda: False)
+    state = SimpleNamespace(
+        _slots={slot.key: slot},
+        get_slot=lambda key: slot,
+        sessions=SimpleNamespace(get_provider=lambda key: idle),
+    )
+    deliver, _sent = await _deliver(monkeypatch, chat, state)
+    torn: list[str] = []
+
+    async def teardown(st: Any, sl: Any, name: str, **k: Any) -> Any:
+        torn.append(name)
+        return SimpleNamespace(status=200)
+
+    monkeypatch.setattr(chat_handlers, "reload_slot_session", teardown)
+    monkeypatch.setattr(chat_handlers, "_switch_target_busy", lambda *a: False)
+    monkeypatch.setattr(chat_utils, "effective_session_key", lambda sl: OWN)
+    monkeypatch.setattr("kiro_crew.dashboard.background_tasks.jobs_held", lambda provider: True)
+    chat.bots, chat.mounted[OWN] = {"momo": "Momo"}, False
+    owner = {"id": "local:owner", "label": "Zezhen"}
+    chat.expect_owner_post("home-momo", "5", author=owner, budget="local:owner")
+    assert not await deliver("bot-messaging", "momo", OWN, _message("owner"))
+    assert torn == ["member-momo"]

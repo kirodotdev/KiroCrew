@@ -46,11 +46,12 @@ class _Sessions:
 class _Slot:
     """Like ``_ChatSlot``: ``__slots__``, so no attribute can be added to it."""
 
-    __slots__ = ("key", "_queue")
+    __slots__ = ("key", "_queue", "_lock")
 
     def __init__(self, key: str) -> None:
         self.key = key
         self._queue: list = []
+        self._lock = asyncio.Lock()
 
 
 def _state(*keys: str):
@@ -68,11 +69,10 @@ def reloads(monkeypatch):
 
     seen: list[tuple[str, object]] = []
 
-    async def fake_reload(state, slot, name, *, still_ours, denied, busy, notice, refuse_if=None):
+    async def fake_reload(state, slot, name, *, still_ours, denied, busy, notice):
         assert still_ours(False) and denied(name) is None
         if busy("dashboard_" + name):
             return web.json_response({"code": "turn_in_flight"}, status=409)
-        state.refuse_if = refuse_if
         seen.append((name, slot))
         return web.json_response({"ok": True})
 
@@ -146,33 +146,6 @@ def test_a_busy_worker_is_reloaded_once_its_turn_ends(reloads):
 
     asyncio.run(later())
     assert reloads == [("w1", slot)]
-
-
-def test_running_job_defers_reload_until_wake_turn_ends(reloads, monkeypatch):
-    state = _state("w1")
-    slot = state._slots["w1"]
-    running = {state.sessions.providers["dashboard_w1"]}
-    monkeypatch.setattr("kiro_crew.dashboard.background_tasks.jobs_held", lambda p: p in running)
-    assert asyncio.run(reload_mod.reload_if_idle(state, slot)) == reload_mod.BUSY
-    assert reloads == [] and reload_mod.is_owed(state, slot)
-
-    async def wake_turn_ends():
-        running.clear()
-        reload_mod.note_turn_end(state, slot)
-        await asyncio.wait_for(asyncio.gather(*state._crewmate_reload_tasks), FALLBACK_TIMEOUT_SECS)
-
-    asyncio.run(wake_turn_ends())
-    assert reloads == [("w1", slot)] and not reload_mod.is_owed(state, slot)
-
-
-def test_reset_guard_rechecks_jobs_on_current_provider(reloads, monkeypatch):
-    state = _state("w1")
-    running = _Provider()
-    monkeypatch.setattr("kiro_crew.dashboard.background_tasks.jobs_held", lambda p: p is running)
-    assert asyncio.run(reload_mod.reload_if_idle(state, state._slots["w1"])) == reload_mod.RELOADED
-    assert state.refuse_if() is False
-    state.sessions.providers["dashboard_w1"] = running
-    assert state.refuse_if() is True
 
 
 def test_a_reload_deferred_to_the_turn_end_keeps_the_notice_it_was_asked_with(reloads, monkeypatch):
@@ -603,3 +576,88 @@ def test_a_retry_whose_reload_fails_leaves_it_owed_with_what_it_was_asked(reload
     asyncio.run(go())
     assert told == []
     assert getattr(state, reload_mod.OWED_ATTR) == {"w1": ("n", asked)}
+
+
+JOBS_HELD = "kiro_crew.dashboard.background_tasks.jobs_held"
+
+
+@pytest.mark.parametrize("caller", ["direct", "workers", "turn end", "apply", "app tools"])
+def test_issue_56763_a_reload_that_was_asked_for_does_not_wait_for_a_background_job(
+    reloads, monkeypatch, caller
+):
+    from kiro_crew import bot_chat_app_tools as tools
+    from kiro_crew.channel_host import boot
+
+    monkeypatch.setattr(JOBS_HELD, lambda provider: True)
+    state = _state("w1")
+    slot = state._slots["w1"]
+    state.get_slot = lambda key: slot
+    monkeypatch.setattr(reload_mod, "_workers_of", lambda st, member: [slot])
+    monkeypatch.setattr(tools, "_live_slot", lambda st, slug: slot)
+
+    async def ask():
+        if caller == "direct":
+            return await reload_mod.reload_if_idle(state, slot)
+        if caller == "workers":
+            return await reload_mod.reload_workers(state, "Scout")
+        if caller == "apply":
+            return await boot._reload_chat(SimpleNamespace(dashboard_state=state), "dashboard:w1")
+        if caller == "app tools":
+            return await tools.reload_bot_chats(state, ["w1"])
+        reload_mod._mark(state, slot, True)
+        reload_mod.note_turn_end(state, slot)
+        return await asyncio.wait_for(
+            asyncio.gather(*state._crewmate_reload_tasks), FALLBACK_TIMEOUT_SECS
+        )
+
+    asyncio.run(ask())
+    assert reloads == [("w1", slot)] and not reload_mod.is_owed(state, slot)
+
+
+def test_issue_56763_the_host_s_payer_leaves_a_chat_a_background_job_holds(reloads, monkeypatch):
+    # Held, held, free at the first look and held inside the reset's locks, free.
+    held = [True, True, False, True, False, False]
+    monkeypatch.setattr(JOBS_HELD, lambda provider: held.pop(0))
+    state = _state("w1")
+    slot = state._slots["w1"]
+
+    async def ask():
+        asked = [await reload_mod.reload_unless_held(state, slot, notice="n") for _ in range(3)]
+        async with slot._lock:  # another reload, or a switch, is under way
+            asked.append(await reload_mod.reload_unless_held(state, slot, notice="n"))
+        assert asked == [reload_mod.BUSY] * 4
+        assert reloads == [] and not reload_mod.is_owed(state, slot)
+        return await reload_mod.reload_unless_held(state, slot, notice="n")
+
+    assert asyncio.run(ask()) == reload_mod.RELOADED and reloads == [("w1", slot)]
+
+
+def test_issue_56763_the_host_s_payer_rides_a_reload_the_chat_owes_another_caller(reloads):
+    from kiro_crew.channel_host import boot
+
+    state = _state("w1")
+    slot = state._slots["w1"]
+    state.get_slot = lambda key: slot
+    provider = state.sessions.providers["dashboard_w1"]
+    provider.busy = True
+    ran: list[str] = []
+
+    def also() -> None:
+        ran.append("host")
+
+    async def run():
+        await reload_mod.reload_if_idle(
+            state, slot, notice="first", on_reloaded=lambda: ran.append("first")
+        )
+        for _ in range(2):  # asked twice, added once
+            asked = await boot._reload_unheld(
+                SimpleNamespace(dashboard_state=state), "dashboard:w1", also
+            )
+            assert asked == boot.BUSY and reloads == []
+        assert reload_mod._owed(state)["w1"][0] == "first"
+        provider.busy = False
+        reload_mod.note_turn_end(state, slot)
+        await asyncio.wait_for(asyncio.gather(*state._crewmate_reload_tasks), FALLBACK_TIMEOUT_SECS)
+
+    asyncio.run(run())
+    assert ran == ["first", "host"] and reloads == [("w1", slot)]
