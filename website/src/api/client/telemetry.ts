@@ -16,8 +16,9 @@ import type { ClientTransport } from './transport'
 
 /** WakaTime coding-stats payload (GET /api/wakatime/stats). When the
  *  integration is off the endpoint returns { configured: false } instead. */
-/** One row of a chat's spend split (`GET /api/usage/chat-spend`'s `by_*` lists). */
-export type ChatSpendRow = { name: string; credits: number; turns: number; share_pct: number }
+/** One row of a chat's spend split (`GET /api/usage/chat-spend`'s `by_*` lists).
+ *  `usd` is present when the chat billed in both units: the row's dollar part. */
+export type ChatSpendRow = { name: string; credits: number; turns: number; share_pct: number; usd?: number }
 
 /** `GET /api/usage/chat-spend`: one chat's spend since its first turn. `credits`
  *  amounts are counted in `unit`; `usd` is the dollar part of a chat billed in both. */
@@ -27,13 +28,13 @@ export type ChatSpend = {
   credits: number
   turns: number
   credits_subagents: number | null
-  usd: { credits: number; turns: number } | null
+  /** True while the sub-agent part is being read for the first time. */
+  subagents_pending: boolean
+  usd: { credits: number } | null
   first_ts: number | null
   last_ts: number | null
   tokens: { input: number; output: number; cache_create: number; cache_read: number }
   tokens_reported: number
-  compactions: number
-  context_reported: number
   by_model: ChatSpendRow[]
   by_agent: ChatSpendRow[]
   by_purpose: ChatSpendRow[]

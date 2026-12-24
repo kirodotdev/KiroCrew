@@ -11256,10 +11256,8 @@
       },
       "chatSpend": {
         "section_title": "첫 턴부터의 지출",
-        "stat_compactions": "컨텍스트 압축",
-        "hint_compactions": "컨텍스트가 이전 턴보다 작아진 턴입니다. 압축이나 리셋으로 생깁니다.",
         "empty": "이 채팅에는 아직 기록된 턴이 없습니다.",
-        "scope_note": "이 채팅이 시작된 뒤의 모든 턴입니다. 리셋과 모델 전환 뒤도 포함합니다. 텔레메트리 페이지의 지출 탭과 같은 기록에서 읽습니다."
+        "scope_note": "리셋과 모델 전환 뒤를 포함해 이 채팅이 시작된 뒤의 모든 턴입니다."
       },
       "decisionStrip": {
         "steer_confidence": "확신도 {{p}}",

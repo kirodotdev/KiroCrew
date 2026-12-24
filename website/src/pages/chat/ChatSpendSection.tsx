@@ -8,7 +8,8 @@
  * the Usage section above them does.
  *
  * Refreshed by the tab on the same turn edges as the crew-log folds
- * (`chatSpendKey`), never on a timer.
+ * (`chatSpendKey`), never on a timer, except while the sub-agent part is still being
+ * read for the first time.
  */
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
@@ -23,22 +24,27 @@ import { Row, Section, Stat } from './crewLogAtoms'
 /** The query key the tab invalidates when a turn ends. */
 export const chatSpendKey = (slot: string) => ['chatSpend', slot] as const
 
-/** Rows a split table draws; the panel is a narrow column. */
-const SPLIT_ROWS = 12
+/** How often the section asks again while the sub-agent part is still being read. */
+export const SUBAGENTS_PENDING_POLL_MS = 1000
 
 /** An amount in the chat's unit: dollars as money, credits to the Spend tab's decimal. */
 const fmtAmount = (v: number, unit: ChatSpend['unit']): string =>
   unit === 'usd' ? formatCost(v) : fmtNumber(v, { maximumFractionDigits: 1 })
 
-/** One split of the total. Drawn only when it has more than one row: with one, each
- *  cell repeats a figure the tiles above already carry (the Usage section's rule). */
+const amountLabel = (unit: ChatSpend['unit']): string =>
+  unit === 'usd' ? i18nT('pages.telemetryPanel.cost_col') : i18nT('pages.telemetryPanel.credits_col')
+
+/** One split of the total, every row of it. Drawn only when it has more than one row:
+ *  with one, each cell repeats a figure the tiles above already carry (the Usage
+ *  section's rule). A chat billed in both units gets a dollar column beside credits. */
 function SplitTable({
-  testId, nameCol, rows, unit, label,
+  testId, nameCol, rows, unit, mixed, label,
 }: {
   testId: string
   nameCol: string
   rows: ChatSpendRow[]
   unit: ChatSpend['unit']
+  mixed: boolean
   label: (name: string) => string
 }) {
   if (rows.length < 2) return null
@@ -50,17 +56,17 @@ function SplitTable({
         <tr>
           <th className={`text-left ${th}`}>{nameCol}</th>
           <th className={`text-right ${th}`}>{i18nT('pages.telemetryPanel.turns_col')}</th>
-          <th className={`text-right ${th}`}>
-            {unit === 'usd' ? i18nT('pages.telemetryPanel.cost_col') : i18nT('pages.telemetryPanel.credits_col')}
-          </th>
+          <th className={`text-right ${th}`}>{amountLabel(unit)}</th>
+          {mixed && <th className={`text-right ${th}`}>{i18nT('pages.telemetryPanel.cost_col')}</th>}
         </tr>
       </thead>
       <tbody>
-        {rows.slice(0, SPLIT_ROWS).map(row => (
+        {rows.map(row => (
           <tr key={row.name}>
             <td className={`${td} text-text truncate max-w-[150px]`}>{label(row.name)}</td>
             <td className={`${td} text-right tabular-nums`}>{fmtNumber(row.turns)}</td>
             <td className={`${td} text-right tabular-nums`}>{fmtAmount(row.credits, unit)}</td>
+            {mixed && <td className={`${td} text-right tabular-nums`}>{formatCost(row.usd ?? 0)}</td>}
           </tr>
         ))}
       </tbody>
@@ -69,35 +75,26 @@ function SplitTable({
 }
 
 function SpendBody({ data }: { data: ChatSpend }) {
-  if (data.turns === 0 && data.tokens_reported === 0 && !data.usd) {
+  if (data.turns === 0) {
     return <div className="text-[11.5px] text-muted py-1">{i18nT('pages.chat.chatSpend.empty')}</div>
   }
   // A token count no turn reported is a dash, not a zero (the Usage section's rule).
   const tok = (v: number): string => (data.tokens_reported === 0 ? '—' : fmtNumber(v))
   const unit = data.unit
+  const mixed = data.usd != null
   return (
     <>
       <div className="grid grid-cols-2 gap-1.5">
-        <Stat
-          value={fmtAmount(data.credits, unit)}
-          label={unit === 'usd' ? i18nT('pages.telemetryPanel.cost_col') : i18nT('pages.telemetryPanel.credits_col')}
-        />
+        <Stat value={fmtAmount(data.credits, unit)} label={amountLabel(unit)} />
+        {data.usd && <Stat value={formatCost(data.usd.credits)} label={i18nT('pages.telemetryPanel.cost_col')} />}
         <Stat value={fmtNumber(data.turns)} label={i18nT('pages.telemetryPanel.turns_col')} />
-        <Stat
-          value={data.context_reported === 0 ? '—' : fmtNumber(data.compactions)}
-          label={i18nT('pages.chat.chatSpend.stat_compactions')}
-          hint={i18nT('pages.chat.chatSpend.hint_compactions')}
-        />
         <Stat
           value={data.credits_subagents == null ? '—' : fmtAmount(data.credits_subagents, unit)}
           label={i18nT('pages.telemetryPanel.subagents_col')}
-          hint={i18nT('pages.chat.crewLog.col_credits_subagent_hint')}
+          hint={i18nT('pages.telemetryPanel.subagents_col_tip')}
         />
       </div>
       <div className="mt-2">
-        {data.usd && (
-          <Row label={i18nT('pages.telemetryPanel.cost_col')}>{formatCost(data.usd.credits)}</Row>
-        )}
         <Row label={i18nT('pages.chat.crewLog.field_tokens_input')}>{tok(data.tokens.input)}</Row>
         <Row label={i18nT('pages.chat.crewLog.field_tokens_output')}>{tok(data.tokens.output)}</Row>
         <Row label={i18nT('pages.chat.crewLog.field_tokens_cache_read')}>{tok(data.tokens.cache_read)}</Row>
@@ -108,6 +105,7 @@ function SpendBody({ data }: { data: ChatSpend }) {
         nameCol={i18nT('pages.telemetryPanel.model_col')}
         rows={data.by_model}
         unit={unit}
+        mixed={mixed}
         label={name => name}
       />
       <SplitTable
@@ -115,6 +113,7 @@ function SpendBody({ data }: { data: ChatSpend }) {
         nameCol={i18nT('pages.telemetryPanel.agent_col')}
         rows={data.by_agent}
         unit={unit}
+        mixed={mixed}
         label={name => name || '—'}
       />
       <SplitTable
@@ -122,6 +121,7 @@ function SpendBody({ data }: { data: ChatSpend }) {
         nameCol={i18nT('pages.telemetryPanel.purpose_col')}
         rows={data.by_purpose}
         unit={unit}
+        mixed={mixed}
         label={purposeLabel}
       />
       <div className="text-[10.5px] text-muted leading-snug pt-2">{i18nT('pages.chat.chatSpend.scope_note')}</div>
@@ -135,10 +135,15 @@ export function ChatSpendSection({ slot, open, onToggle }: { slot: string; open:
     queryFn: () => api.usageChatSpend(slot),
     enabled: !!slot,
     refetchOnMount: 'always',
+    // A first read of the sub-agent part runs in the background; ask again until it lands.
+    refetchInterval: query => (query.state.data?.subagents_pending ? SUBAGENTS_PENDING_POLL_MS : false),
   })
   const message = error ? (error instanceof Error ? error.message : String(error)) : null
-  // The header carries the total, the one figure a reader scans a closed section for.
-  const summary = data && data.turns > 0 ? fmtAmount(data.credits, data.unit) : ''
+  // The header carries the total, the one figure a reader scans a closed section for;
+  // a chat billed in both units shows both.
+  const summary = data && data.turns > 0
+    ? [fmtAmount(data.credits, data.unit), ...(data.usd ? [formatCost(data.usd.credits)] : [])].join(' · ')
+    : ''
   return (
     <Section
       id="spend"
@@ -147,7 +152,7 @@ export function ChatSpendSection({ slot, open, onToggle }: { slot: string; open:
       open={open}
       onToggle={onToggle}
     >
-      <ErrorNotice message={message} className="my-1.5" />
+      <ErrorNotice message={message} askAgent className="my-1.5" />
       {data && <SpendBody data={data} />}
     </Section>
   )

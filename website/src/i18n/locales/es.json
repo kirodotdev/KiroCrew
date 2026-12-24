@@ -11766,10 +11766,8 @@
       },
       "chatSpend": {
         "section_title": "Gasto desde el primer turno",
-        "stat_compactions": "compactaciones de contexto",
-        "hint_compactions": "Turnos cuyo contexto era menor que el del turno anterior. Lo causa una compactación o un reinicio.",
         "empty": "Este chat aún no tiene turnos registrados.",
-        "scope_note": "Cada turno desde que empezó este chat, incluidos reinicios y cambios de modelo. Se lee de los mismos registros que la pestaña Gasto de la página de telemetría."
+        "scope_note": "Cada turno desde que empezó este chat, incluidos reinicios y cambios de modelo."
       },
       "decisionStrip": {
         "steer_confidence": "confianza {{p}}",

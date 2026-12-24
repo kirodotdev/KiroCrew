@@ -11766,10 +11766,8 @@
       },
       "chatSpend": {
         "section_title": "Spesa dal primo turno",
-        "stat_compactions": "compattazioni del contesto",
-        "hint_compactions": "Turni il cui contesto era più piccolo del turno precedente. Lo causa una compattazione o un reset.",
         "empty": "Nessun turno registrato per questa chat finora.",
-        "scope_note": "Ogni turno dall’inizio di questa chat, anche dopo reset e cambi di modello. Letto dagli stessi registri della scheda Spesa della pagina Telemetria."
+        "scope_note": "Ogni turno dall’inizio di questa chat, anche dopo reset e cambi di modello."
       },
       "decisionStrip": {
         "steer_confidence": "fiducia {{p}}",

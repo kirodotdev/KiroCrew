@@ -109,6 +109,12 @@ def _purpose_of(obj: dict[str, Any], slot: str) -> str:
     return "automation" if session_category(slot) == "bg" else "turn"
 
 
+def _billed(obj: dict[str, Any], key: str) -> bool:
+    """Whether the token row *obj* billed a finite, positive amount in *key*."""
+    value = _finite_number(obj.get(key))
+    return value is not None and value > 0
+
+
 def _per_turn(e: dict[str, Any], places: int = 1) -> float:
     t = int(e["turns"])
     return round(float(e["credits"]) / t, places) if t else 0.0
@@ -322,10 +328,6 @@ def cost_breakdown(
                         yield obj, ts_raw, ts_epoch
             except (OSError, UnicodeDecodeError):
                 continue
-
-    def _billed(obj: dict[str, Any], key: str) -> bool:
-        value = _finite_number(obj.get(key))
-        return value is not None and value > 0
 
     # The unit is read off the rows rather than the configured harness: a
     # dollar-billed harness records `cost` and leaves `credits` empty, and the

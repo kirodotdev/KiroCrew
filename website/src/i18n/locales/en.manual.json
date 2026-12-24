@@ -6677,10 +6677,8 @@
       },
       "chatSpend": {
         "section_title": "Spend since first turn",
-        "stat_compactions": "context compactions",
-        "hint_compactions": "Turns whose context was smaller than the turn before. A compaction or a reset does this.",
         "empty": "No turns recorded for this chat yet.",
-        "scope_note": "Every turn since this chat began, across resets and model switches. Read from the same records as the Telemetry page’s Spend tab."
+        "scope_note": "Every turn since this chat began, across resets and model switches."
       },
       "decisionStrip": {
         "steer_confidence": "confidence {{p}}",

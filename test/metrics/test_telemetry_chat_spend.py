@@ -1,4 +1,4 @@
-"""One chat's spend since its first turn: ``usage_chat_spend.chat_spend`` and its route.
+"""One chat's spend since its first turn: ``telemetry_chat_spend.chat_spend`` and its route.
 
 Drives the real reader over synthetic shard rows in a temp shard directory, the
 fixture ``test_usage_turns`` uses.
@@ -12,9 +12,9 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew.dashboard.handlers import telemetry_chat_spend as spend_mod
 from kiro_crew.dashboard.handlers import usage as usage_mod
-from kiro_crew.dashboard.handlers import usage_chat_spend as spend_mod
-from kiro_crew.dashboard.handlers.usage_chat_spend import api_usage_chat_spend, chat_spend
+from kiro_crew.dashboard.handlers.telemetry_chat_spend import api_usage_chat_spend, chat_spend
 
 NOW = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
 #: A chat opened 120 days before NOW, past the Spend tab's 90-day ceiling.
@@ -23,10 +23,10 @@ SLOT = f"chat-7-{int(OPENED.timestamp())}"
 
 
 @pytest.fixture(autouse=True)
-def _isolated_shards(tmp_path, monkeypatch):
-    monkeypatch.setattr(usage_mod, "_TOKEN_USAGE_DIR", tmp_path)
+def _isolated_shards(tmp_path, _floor_monkeypatch):
+    _floor_monkeypatch.setattr(usage_mod, "_TOKEN_USAGE_DIR", tmp_path)
     # Subagent parts come from the crew log, which these tests do not write.
-    monkeypatch.setattr(spend_mod, "subagent_credit_parts", lambda slots: ({}, False))
+    _floor_monkeypatch.setattr(spend_mod, "subagent_credit_parts", lambda slots: ({}, False))
     return tmp_path
 
 
@@ -95,25 +95,38 @@ def test_every_turn_since_the_chat_opened_counts(_isolated_shards, monkeypatch):
     assert out["usd"] is None
 
 
-def test_a_helper_call_is_its_own_purpose_and_feeds_no_compaction(_isolated_shards, monkeypatch):
+def test_a_helper_call_is_its_own_purpose(_isolated_shards, monkeypatch):
     now = _now(monkeypatch)
     t0 = NOW - timedelta(hours=5)
     _write(
         _isolated_shards,
         [
-            _row(t0, context_used=150_000),
-            # A title helper on the chat's key, with a small context of its own.
-            _row(t0 + timedelta(minutes=1), surface="bg:chat_title", context_used=2_000),
-            _row(t0 + timedelta(minutes=2), context_used=160_000),
-            # Compacted: down from 160k of a 200k window.
-            _row(t0 + timedelta(minutes=3), context_used=40_000),
-            _row(t0 + timedelta(minutes=4), context_used=41_000),
+            _row(t0),
+            # A title helper on the chat's key.
+            _row(t0 + timedelta(minutes=1), surface="bg:chat_title"),
+            _row(t0 + timedelta(minutes=2)),
         ],
     )
     out = chat_spend(SLOT, now=now)
-    assert out["compactions"] == 1
-    assert out["context_reported"] == 4
-    assert {p["name"]: p["turns"] for p in out["by_purpose"]} == {"turn": 4, "helper_title": 1}
+    assert {p["name"]: p["turns"] for p in out["by_purpose"]} == {"turn": 2, "helper_title": 1}
+    assert "compactions" not in out
+
+
+def test_a_linked_cron_tab_reads_the_jobs_rows_and_its_runs(_isolated_shards, monkeypatch):
+    now = _now(monkeypatch)
+    t = NOW - timedelta(hours=1)
+    _write(
+        _isolated_shards,
+        [
+            _row(t, slot="cron:nightly", credits=1.0),
+            _row(t, slot="cron:nightly:run-7", credits=2.0),
+            _row(t, slot="cron:nightly-other", credits=50.0),
+            _row(t, slot="cron-nightly", credits=0.5),
+        ],
+    )
+    out = chat_spend("cron-nightly", linked="cron:nightly", now=now)
+    assert out["credits"] == 3.5 and out["turns"] == 3
+    assert {p["name"] for p in out["by_purpose"]} == {"automation", "turn"}
 
 
 def test_a_dollar_billed_chat_reads_in_dollars(_isolated_shards, monkeypatch):
@@ -132,21 +145,37 @@ def test_a_dollar_billed_chat_reads_in_dollars(_isolated_shards, monkeypatch):
     assert out["credits_subagents"] is None
 
 
-def test_a_chat_billed_in_both_units_carries_its_dollars_beside_its_credits(
+def test_a_chat_billed_in_both_units_counts_each_turn_once_with_both_amounts(
     _isolated_shards, monkeypatch
 ):
     now = _now(monkeypatch)
     _write(
         _isolated_shards,
         [
-            _row(NOW - timedelta(hours=2), credits=2.0),
-            _row(NOW - timedelta(hours=1), credits=0, cost=0.5),
+            _row(NOW - timedelta(hours=2), credits=2.0, model="model-a"),
+            _row(NOW - timedelta(hours=1), credits=0, cost=0.5, model="model-b"),
         ],
     )
     out = chat_spend(SLOT, now=now)
     assert out["unit"] == "credits"
-    assert out["credits"] == 2.0 and out["turns"] == 1, "a dollar turn is not a free credit turn"
-    assert out["usd"] == {"credits": 0.5, "turns": 1}
+    assert out["credits"] == 2.0
+    assert out["turns"] == 2, "a dollar turn is a turn of the chat"
+    assert out["usd"] == {"credits": 0.5}
+    assert {(m["name"], m["credits"], m["usd"], m["turns"]) for m in out["by_model"]} == {
+        ("model-a", 2.0, 0.0, 1),
+        ("model-b", 0.0, 0.5, 1),
+    }
+
+
+def test_a_first_sub_agent_read_in_flight_is_pending_not_unreported(
+    _isolated_shards, monkeypatch, _floor_monkeypatch
+):
+    now = _now(monkeypatch)
+    _write(_isolated_shards, [_row(NOW - timedelta(hours=1))])
+    _floor_monkeypatch.setattr(spend_mod, "subagent_credit_parts", lambda slots: ({}, True))
+    out = chat_spend(SLOT, now=now)
+    assert out["credits_subagents"] is None
+    assert out["subagents_pending"] is True
 
 
 def test_a_chat_with_no_rows_is_empty_not_an_error(_isolated_shards, monkeypatch):
@@ -176,6 +205,8 @@ def _app(request_app=""):
 
     app.middlewares.append(stamp)
     app.router.add_get("/api/usage/chat-spend", api_usage_chat_spend)
+    live = {"cron-nightly": SimpleNamespace(linked_session_key="cron:nightly")}
+    app["state"] = SimpleNamespace(get_slot=live.get)
     return app
 
 
@@ -195,6 +226,17 @@ async def test_the_route_answers_the_dashboard(_isolated_shards, monkeypatch):
         assert (await resp.json())["code"] == "slot_required"
         resp = await client.get("/api/usage/chat-spend", params={"slot": "x" * 300})
         assert resp.status == 400
+
+
+@pytest.mark.asyncio
+async def test_the_route_reads_a_live_tabs_linked_session(_isolated_shards, monkeypatch):
+    now = _now(monkeypatch)
+    monkeypatch.setattr(spend_mod, "time", SimpleNamespace(time=lambda: now))
+    _write(_isolated_shards, [_row(NOW - timedelta(hours=1), slot="cron:nightly", credits=4.0)])
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.get("/api/usage/chat-spend", params={"slot": "cron-nightly"})
+        assert resp.status == 200
+        assert (await resp.json())["credits"] == 4.0
 
 
 @pytest.mark.asyncio

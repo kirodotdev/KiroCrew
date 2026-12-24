@@ -11256,10 +11256,8 @@
       },
       "chatSpend": {
         "section_title": "自首轮以来的花费",
-        "stat_compactions": "次上下文压缩",
-        "hint_compactions": "上下文比上一轮更小的轮次。压缩或重置都会造成这种情况。",
         "empty": "这个聊天还没有记录任何轮次。",
-        "scope_note": "这个聊天开始以来的每一轮，包括重置和切换模型之后。数据与遥测页面的“花费”选项卡来自同一份记录。"
+        "scope_note": "这个聊天开始以来的每一轮，包括重置和切换模型之后。"
       },
       "decisionStrip": {
         "steer_confidence": "置信度 {{p}}",

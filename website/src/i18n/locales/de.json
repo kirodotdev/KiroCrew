@@ -11511,10 +11511,8 @@
       },
       "chatSpend": {
         "section_title": "Ausgaben seit dem ersten Durchlauf",
-        "stat_compactions": "Kontext-Verdichtungen",
-        "hint_compactions": "Durchläufe, deren Kontext kleiner war als im Durchlauf davor. Eine Verdichtung oder ein Reset bewirkt das.",
         "empty": "Für diesen Chat sind noch keine Durchläufe erfasst.",
-        "scope_note": "Jeder Durchlauf seit Beginn dieses Chats, auch nach Resets und Modellwechseln. Gelesen aus denselben Aufzeichnungen wie der Tab „Ausgaben“ der Telemetrie-Seite."
+        "scope_note": "Jeder Durchlauf seit Beginn dieses Chats, auch nach Resets und Modellwechseln."
       },
       "decisionStrip": {
         "steer_confidence": "Zuversicht {{p}}",

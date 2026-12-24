@@ -620,6 +620,9 @@ from kiro_crew.dashboard.handlers.telemetry import (  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.telemetry_app_view import (  # noqa: E402, F401
     api_app_view,
 )
+from kiro_crew.dashboard.handlers.telemetry_chat_spend import (  # noqa: E402, F401
+    api_usage_chat_spend,
+)
 from kiro_crew.dashboard.handlers.telemetry_onboarding_step import (  # noqa: E402, F401
     api_onboarding_step,
 )
@@ -691,9 +694,6 @@ from kiro_crew.dashboard.handlers.updates import (  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.usage import (  # noqa: E402, F401
     api_kiro_usage,
     api_usage,
-)
-from kiro_crew.dashboard.handlers.usage_chat_spend import (  # noqa: E402, F401
-    api_usage_chat_spend,
 )
 from kiro_crew.dashboard.handlers.usage_series import api_usage_series  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.usage_wrapped import api_usage_wrapped  # noqa: E402, F401

@@ -11766,10 +11766,8 @@
       },
       "chatSpend": {
         "section_title": "Dépenses depuis le premier tour",
-        "stat_compactions": "compactages du contexte",
-        "hint_compactions": "Tours dont le contexte était plus petit qu’au tour précédent. Un compactage ou une réinitialisation en est la cause.",
         "empty": "Aucun tour enregistré pour ce chat pour l’instant.",
-        "scope_note": "Chaque tour depuis le début de ce chat, y compris après les réinitialisations et les changements de modèle. Lu dans les mêmes enregistrements que l’onglet Dépenses de la page Télémétrie."
+        "scope_note": "Chaque tour depuis le début de ce chat, y compris après les réinitialisations et les changements de modèle."
       },
       "decisionStrip": {
         "steer_confidence": "confiance {{p}}",
