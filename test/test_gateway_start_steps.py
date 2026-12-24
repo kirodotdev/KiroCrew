@@ -270,7 +270,9 @@ def test_a_failed_app_adoption_is_only_logged(monkeypatch, caplog) -> None:
     monkeypatch.setattr(svc_macos, "adopt_app_launch", boom)
     with caplog.at_level("WARNING", logger="kiro_crew.cli_server"):
         asyncio.run(cli_server._repair_launchd_launcher())
-    assert any("onto the app" in r.getMessage() for r in caplog.records)
+    assert any(
+        "rewrite the launchd live-gateway launcher" in r.getMessage() for r in caplog.records
+    )
 
 
 def test_a_failed_launcher_restore_still_adopts_the_app(monkeypatch) -> None:
