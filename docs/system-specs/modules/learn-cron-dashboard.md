@@ -2727,7 +2727,7 @@ has never run are deliberately indistinguishable over the API today, and the `lo
 above is the operator's signal. Surfacing the state belongs in the change that
 renders it.
 
-**Caps are enforced on every append.** `CronHistoryStore.append` trims the job file to `cron_max_records_per_job` and the index to `cron_max_index_records` under the store lock it already holds, each rewrite going through `replace_with_retry`. `rotate_all`, run once from `CronService.start`, only bounds the history a gateway inherits.
+**Caps are enforced on every append.** `CronHistoryStore.append` trims the job file to `cron_max_records_per_job` and the index to `cron_max_index_records` under the store lock it already holds, each rewrite going through `replace_with_retry`. `rotate_all`, run once from `CronService.start`, bounds the history a gateway inherits and removes the file of a gone job: a job file goes when no job row in the store and no index row maps to its file name. Nothing is removed when the store could not be loaded or read whole, while the quarantine or migration folder under `cron-history` holds anything, when there is no index file, or for a symlink; one start removes at most 1000 files.
 
 **Caps are live (`CronHistoryStore.reconfigure`).** The store subscribes to the
 `cron_history` section, and a config write pushes `cron_summary_cap`,

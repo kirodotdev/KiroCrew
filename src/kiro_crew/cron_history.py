@@ -49,6 +49,9 @@ _SUMMARY_CAP = 200
 _TRACE_CAP = 50 * 1024  # 50KB
 _MAX_RECORDS_PER_JOB = 100
 _MAX_INDEX_RECORDS = 2000
+#: The most job files one ``rotate_all`` sweep removes, so a folder of many
+#: orphans costs a bounded pause under the lock; the next start removes more.
+_SWEEP_MAX_REMOVALS = 1000
 
 #: Errnos that mean "this store is refused", not "this attempt failed". Only
 #: these disable history for the process's lifetime — see ``_degrade``.
@@ -341,6 +344,18 @@ def _trim_file(path: Path, max_records: int) -> None:
     with os.fdopen(wfd, "wb") as f:
         f.write(_NEWLINE.join(lines[-max_records:]) + _NEWLINE)
     replace_with_retry(tmp, path)
+
+
+def _named_in(stem: str, lowered_lines: list[bytes]) -> bool:
+    """Whether a lower-cased line of *lowered_lines* may hold the job id *stem*.
+
+    JSON may spell a non-ASCII character as an escape, so such a stem is always
+    taken as named: the answer only ever keeps a file.
+    """
+    if not stem.isascii():
+        return True
+    needle = stem.lower().encode("ascii")
+    return any(needle in line for line in lowered_lines)
 
 
 #: The line ending a rewrite uses: what a text-mode write of ``"\n"`` produced,
@@ -897,25 +912,95 @@ class CronHistoryStore:
         finally:
             self._unlock(fd)
 
-    async def rotate_all(self) -> None:
-        """Rotate all job files and trim the global index."""
+    async def rotate_all(self, live_job_ids: Collection[str] | None = None) -> None:
+        """Rotate all job files and trim the global index.
+
+        With *live_job_ids* (every job id the store holds), also remove the job
+        files of jobs that are gone and whose runs all left the index; see
+        :meth:`_rotate_all_sync`. ``None`` sweeps nothing.
+        """
         if not self._enabled:
             return
         try:
-            await asyncio.to_thread(self._rotate_all_sync)
+            await asyncio.to_thread(self._rotate_all_sync, live_job_ids)
         except OSError as exc:
             self._degrade("rotate_all", exc)
 
-    def _rotate_all_sync(self) -> None:
+    def _rotate_all_sync(self, live_job_ids: Collection[str] | None = None) -> None:
         fd = self._lock()
         try:
-            for p in self._dir.glob("*.jsonl"):
-                if p.name == "_index.jsonl":
-                    continue
-                _trim_file(p, self._max_records_per_job)
             _trim_file(self._index_path, self._max_index_records)
+            # Without case: on a case-insensitive filesystem ``_INDEX.jsonl`` is the index.
+            index_name = self._index_path.name.casefold()
+            files = [p for p in self._dir.glob("*.jsonl") if p.name.casefold() != index_name]
+            if live_job_ids is not None:
+                files = self._sweep_orphans(files, live_job_ids)
+            for p in files:
+                _trim_file(p, self._max_records_per_job)
         finally:
             self._unlock(fd)
+
+    def _sweep_orphans(self, files: list[Path], live_job_ids: Collection[str]) -> list[Path]:
+        """Unlink the job files no live job and no index row names; return the rest.
+
+        The caller holds the store lock, and every append writes the job file and
+        the index under it, so a file whose id has no index row got no run since
+        its last one left the index: History lists none of its runs unless the job
+        is live, and a live job's file is always kept. Ids compare without case
+        (a case-insensitive filesystem holds one file for both spellings), and a
+        file is kept when any index line that is not a JSON row holds its stem,
+        so a torn or hand-edited row never costs a file. Without an index file
+        nothing is removed. At most :data:`_SWEEP_MAX_REMOVALS` files go per call.
+        """
+        if not self._index_path.exists():
+            return files
+        ids = {job_id for job_id in live_job_ids if isinstance(job_id, str)}
+        unparsed: list[bytes] = []
+        for line in _raw_lines(self._index_path):
+            row = parse_json_object_line(line)
+            job_id = row.get("job_id") if row is not None else None
+            if isinstance(job_id, str):
+                ids.add(job_id)
+            elif row is None:
+                unparsed.append(line.lower())
+        # Each id is kept by the file name an append writes for it, since an id
+        # such as ``./weekly`` writes ``weekly.jsonl``. An id no file name holds
+        # safely leaves every file in place.
+        kept_names: set[str] = set()
+        for job_id in ids:
+            try:
+                kept_names.add(self._job_path(job_id).name.casefold())
+            except (ValueError, OSError, RuntimeError):
+                # RuntimeError: ``Path.resolve`` on a symlink loop before Python 3.13.
+                return files
+        rest: list[Path] = []
+        removed = 0
+        for path in files:
+            stem = path.stem
+            if (
+                removed >= _SWEEP_MAX_REMOVALS
+                or path.name.casefold() in kept_names
+                or (unparsed and _named_in(stem, unparsed))
+            ):
+                rest.append(path)
+                continue
+            try:
+                # A symlink is never removed: a live job's path may be one, and
+                # its target is kept by the resolved name above.
+                if path.is_symlink() or not path.is_file():
+                    rest.append(path)
+                    continue
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                # A lock-free reader holding the file open on Windows refuses the
+                # unlink. The file stays for the next start, and a denial here
+                # must not reach ``_degrade``, which would turn history off.
+                logger.debug("cron history: kept %s, unlink failed (%s)", path.name, exc)
+                continue
+            removed += 1
+        if removed:
+            logger.info("cron history: removed %d job files with no live job or index row", removed)
+        return rest
 
     async def delete_job_history(self, job_id: str) -> bool:
         """Remove all history for a job."""

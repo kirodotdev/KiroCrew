@@ -1279,7 +1279,9 @@ class TestBreaker:
             monkeypatch.setattr(
                 CronHistoryStore,
                 "_rotate_all_sync",
-                lambda self: (_ for _ in ()).throw(PermissionError(errno.EACCES, "denied")),
+                lambda self, live_job_ids=None: (_ for _ in ()).throw(
+                    PermissionError(errno.EACCES, "denied")
+                ),
             )
         else:
             seed._path.write_bytes(b"{")
