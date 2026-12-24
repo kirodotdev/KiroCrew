@@ -175,7 +175,12 @@ def test_an_unreadable_book_skips_the_hint_and_is_left_alone(page, tmp_path, cap
     with caplog.at_level("WARNING", logger=page_upgrade.__name__):
         assert page_upgrade.note_for("ada-bot") == ("", 4)
         assert page_upgrade.note_for("ada-bot") == ("", 4)  # said once
-    assert len([r for r in caplog.records if "not readable" in r.getMessage()]) == 1
+    said = [
+        r
+        for r in caplog.records
+        if r.name == page_upgrade.__name__ and "not readable" in r.getMessage()
+    ]
+    assert len(said) == 1
     page_upgrade.mark_noted("ada-bot", 4)
     page_upgrade.forget("bea-bot")
     assert book.read_text(encoding="utf-8") == body
