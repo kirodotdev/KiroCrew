@@ -3814,6 +3814,8 @@
       "no_picture_yet": "Henüz görüntü yok.",
       "password_windows_never_shown": "Parola alanı içeren pencereler asla gösterilmez.",
       "read_only": "Salt okunur",
+      "sub_agent": "Alt ajan",
+      "sub_agent_named": "Alt ajan: {{name}}",
       "view_full_screen": "Tam ekranda görüntüle"
     },
     "concurrencyCutChip": {
@@ -7849,12 +7851,12 @@
       "reason_not_driving": "Canlı görünüm duraklatıldı: ajan boşta",
       "reason_consent_pending": "Canlı görünüm ajanın ilk görüntüsünü bekliyor",
       "reason_stalled": "Canlı görünüm duraklatıldı: çok yavaş",
-      "reason_busy": "Başka bir sohbetin canlı görünümü bitince başlar.",
+      "reason_busy": "Canlı görünüm başka biri bitince başlar.",
       "reason_disabled": "Canlı görünüm durduruldu: Bilgisayar Kullanımı kapalı",
       "reason_not_allowed": "Canlı görünüm durduruldu: burada Bilgisayar Kullanımı’na izin yok",
       "reason_live_off": "Canlı görünüm durduruldu: Ayarlar'da kapatıldı",
       "reason_unsupported": "Canlı görünüm burada kullanılamıyor",
-      "reason_another_window": "Duraklatıldı: başka bir sohbetin penceresi bekleniyor",
+      "reason_another_window": "Canlı görünüm duraklatıldı: başka bir pencere meşgul. Kendiliğinden devam eder.",
       "reason_other": "Canlı görünüm duraklatıldı"
     },
     "startupModules": {
@@ -17182,6 +17184,12 @@
         "import_complete_restart_gateway_other": "İçe aktarma tamamlandı ({{count}} öğe). Tüm değişiklikleri uygulamak için ağ geçidini yeniden başlatın: Ayarlar → Hakkında → Ağ geçidini yeniden başlat.",
         "import_configuration": "Yapılandırmayı İçe Aktar",
         "import_crons_not_imported": "İçe aktarılmayan zamanlanmış görevler: {{names}}.",
+        "import_crons_paused": "Komut veya betik çalıştırdıkları için duraklatılmış olarak içe aktarılan zamanlanmış görevler: {{names}}. Her birini kontrol edin, ardından “{{link}}” sayfasında sürdürün.",
+        "import_crons_unrunnable": "Kabuk komutu çalıştırdıkları için Windows'ta çalışamayan ve duraklatılmış olarak içe aktarılan zamanlanmış görevler: {{names}}. Her birini betikli zamanlanmış görev ya da mesajlı zamanlanmış görev olarak yeniden oluşturun.",
+        "import_crons_paused_merge": "Arşivdeki, komut veya betik çalıştıran zamanlanmış görevler duraklatılmış olarak gelir. Burada aynı adla zaten bulunan bir görev olduğu gibi bırakıldı. Sürdürmeden önce her birini “{{link}}” sayfasında kontrol edin.",
+        "import_crons_unrunnable_merge": "Bunlardan, kabuk komutu çalıştıran görevler Windows'ta çalışamaz. Her yeni görevi sürdürmek yerine betikli zamanlanmış görev ya da mesajlı zamanlanmış görev olarak yeniden oluşturun.",
+        "import_hooks_disabled": "Kabuk komutu çalıştırdıkları için devre dışı olarak içe aktarılan kancalar: {{names}}. Her birini kontrol edin, ardından “{{link}}” sayfasında etkinleştirin.",
+        "import_mcp_servers_disabled": "Komut çalıştırabildikleri veya bir URL'ye bağlanabildikleri için devre dışı olarak içe aktarılan MCP sunucuları: {{names}}. Her sunucuyu “{{link}}” sayfasında kontrol edin.",
         "import_failed": "İçe aktarma başarısız",
         "import_items_refused": "Bazı öğeler içe aktarılamadı ve değiştirilmeden bırakıldı: {{names}}.",
         "import_memory_description": "Dosyadaki belleği ekler. Başka hiçbir şey değişmez ve hiçbir şey kaldırılmaz.",

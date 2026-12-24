@@ -1733,7 +1733,9 @@ async def _with_mcp_sign_in_storage(runtime: AcpRuntime, base: dict[str, Any]) -
     if not await asyncio.to_thread(kas_secret_storage.persistence_enabled):
         return base
     runtime._mcp_secret_server = kas_secret_storage.SecretStorageServer()
-    logger.info("AcpRuntime handshake: remote MCP sign-ins are kept in Crew's grant vault")
+    # DEBUG: on by default, so this is the same answer on every start. A read
+    # that could not trust the config warns once (``persistence_enabled``).
+    logger.debug("AcpRuntime handshake: remote MCP sign-ins are kept in Crew's grant vault")
     return kas_secret_storage.with_secret_storage(base)
 
 
@@ -1906,8 +1908,11 @@ async def _read_shared_model_picker(runtime: AcpRuntime) -> None:
         return
     settings = response.get("settings") if isinstance(response, dict) else None
     hidden = kas_shared_model_picker.hidden_models_from_settings(settings)
-    logger.info(
-        "KAS shared model picker: the connection view states %s",
-        "no hidden-models row" if hidden is None else f"{len(hidden)} hidden model(s)",
-    )
+    if hidden is None:
+        # The answer on every start of an account that set nothing, so DEBUG.
+        logger.debug("KAS shared model picker: the connection view states no hidden-models row")
+    else:
+        logger.info(
+            "KAS shared model picker: the connection view states %d hidden model(s)", len(hidden)
+        )
     kas_model_catalog.record_hidden_models(hidden, identity=identity, seq=seq)

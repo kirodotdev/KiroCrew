@@ -3435,6 +3435,8 @@
       "no_picture_yet": "还没有画面。",
       "password_windows_never_shown": "含密码框的窗口绝不会显示。",
       "read_only": "只读",
+      "sub_agent": "子代理",
+      "sub_agent_named": "子代理：{{name}}",
       "view_full_screen": "全屏查看"
     },
     "contentRenderer": {
@@ -8564,12 +8566,12 @@
       "reason_not_driving": "实时视图已暂停：智能体空闲",
       "reason_consent_pending": "实时视图正在等待智能体的第一张截图",
       "reason_stalled": "实时视图已暂停：截取太慢",
-      "reason_busy": "另一个对话的实时视图结束后开始。",
+      "reason_busy": "另一个实时视图结束后，实时视图开始。",
       "reason_disabled": "实时视图已停止：Computer Use 已关闭",
       "reason_not_allowed": "实时视图已停止：此处不允许使用 Computer Use",
       "reason_live_off": "实时视图已停止：已在设置中关闭",
       "reason_unsupported": "实时视图在此处不可用",
-      "reason_another_window": "已暂停：正在等待另一个对话的窗口",
+      "reason_another_window": "实时视图已暂停：另一个窗口正忙，稍后会自动恢复。",
       "reason_other": "实时视图已暂停"
     },
     "yoloMigrationNotice": {
@@ -14954,6 +14956,12 @@
         "import_apps_unlisted": "归档没有列出、因此这里没有检查的另一台机器上的应用：{{number}} 个。",
         "import_items_refused": "部分项目无法导入，已保持不变：{{names}}。",
         "import_crons_not_imported": "未导入的定时任务：{{names}}。",
+        "import_crons_paused": "这些定时任务会运行命令或脚本，因此导入后已暂停：{{names}}。逐个检查，然后在{{link}}页面恢复。",
+        "import_crons_unrunnable": "这些定时任务导入后已暂停，且因为运行 shell 命令而无法在 Windows 上运行：{{names}}。将每个任务重新创建为脚本定时任务或消息定时任务。",
+        "import_crons_paused_merge": "归档中会运行命令或脚本的定时任务，导入后为暂停状态。此处已有的同名任务保持原样。恢复前，先在{{link}}页面逐个检查。",
+        "import_crons_unrunnable_merge": "其中，运行 shell 命令的任务无法在 Windows 上运行。将每个新任务重新创建为脚本定时任务或消息定时任务，不要恢复它。",
+        "import_hooks_disabled": "这些 Hooks 会运行 shell 命令，因此导入后已禁用：{{names}}。逐个检查，然后在{{link}}页面启用。",
+        "import_mcp_servers_disabled": "这些 MCP 服务器可以运行命令或连接 URL，因此导入后已禁用：{{names}}。在 {{link}}页面逐个检查每个服务器。",
         "import_settings_kept": "此安装保留了{{files}}。如需改用归档版本，请把模式改为“替换”，勾选“同时用归档中的设置和 hooks 替换我的设置和 hooks”后重新导入。“替换”会先备份此安装。",
         "import_settings_kept_in_replace": "此安装保留了{{files}}。如需改用归档版本，请勾选“同时用归档中的设置和 hooks 替换我的设置和 hooks”后重新导入。",
         "import_settings_kept_replace": "此安装保留了自己的{{files}}。如需改用归档中的，请把“选择文件”旁的“合并”改为“替换”，然后重新导入。“替换”会先备份此安装，再用归档中的设置覆盖它的设置。",

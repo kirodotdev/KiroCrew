@@ -26,7 +26,8 @@ import { extractSteeringAcks } from '../../app-sdk/protocol/steering'
 import { hasKeepVisibleMarker } from '../../app-sdk/protocol/keepVisibleMarker'
 import { i18nT } from '../../i18n/t'
 import BrowserLiveCard, { browserLiveAnchor, isBrowserToolMessage } from './BrowserLiveCard'
-import ComputerUseLiveCard, { isComputerUseToolMessage } from './ComputerUseLiveCard'
+import ComputerUseLiveCard, { SubagentLiveCard, isComputerUseToolMessage } from './ComputerUseLiveCard'
+import { desktopLiveAnchor, itemOfRun, turnHoldsCall, type PlacedCard, type TurnLive } from './turnLiveCards'
 import { useDismissedSpecHooksNotice } from './SpecHooksNotice'
 import { isToolCallRow } from '../../lib/toolRowContract'
 import { denySibling, selectToolRowIndex } from './toolRowIndex'
@@ -43,19 +44,15 @@ import { CronForkHint, CronForkHintInFoldContext } from './CronForkHint'
  * picture stays at the bottom of the work, next to the live Thinking line, and
  * never has tool rows appearing below it one by one.
  */
-function livePlacement(items: TurnItem[], isCall: (msg: ChatMessage) => boolean): { anchor: ReturnType<typeof browserLiveAnchor>; after: number } | null {
-  let first = -1
-  let last = -1
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i]
-    if (it.kind === 'single' && isCall(it.msg)) {
-      if (first < 0) first = i
-      last = i
-    }
-  }
-  if (first < 0) return null
-  const anchorItem = items[first]
-  return anchorItem.kind === 'single' ? { anchor: browserLiveAnchor(anchorItem.msg), after: last } : null
+function livePlacement(items: TurnItem[], isCall: (msg: ChatMessage) => boolean, anchorOf = browserLiveAnchor): { anchor: PlacedCard['anchor']; after: number } | null {
+  const calls = items.flatMap((it, at) => (it.kind === 'single' && isCall(it.msg) ? [{ msg: it.msg, at }] : []))
+  return calls.length ? { anchor: anchorOf(calls[0].msg), after: calls[calls.length - 1].at } : null
+}
+
+/** The turn's desktop cards: one for its calls, or one for each run turn that shares it. */
+function desktopPlacements(items: TurnItem[], placed: readonly PlacedCard[] | undefined): { anchor: PlacedCard['anchor']; after: number }[] {
+  if (!placed) return [livePlacement(items, isComputerUseToolMessage, desktopLiveAnchor)].flatMap(p => p ?? [])
+  return placed.map(card => ({ anchor: card.anchor, after: items.findIndex(it => it.kind === 'single' && isComputerUseToolMessage(it.msg) && desktopLiveAnchor(it.msg).key === card.after) }))
 }
 
 // A workflow_run launch renders as its own always-visible inline card
@@ -574,14 +571,17 @@ function mergeTurnThinking(items: TurnItem[]): TurnItem[] {
  *  opened, read from its own disclosure map). Without it such a row folds
  *  after a remount, as it always did.
  */
-function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMPTY_ID_SET, disclosure, disclosureKey, onDisclosureChange, mayBeLive = NEVER_LIVE, browserLiveSessionKey, desktopLiveSessionKey }: { turn: Extract<DisplayItem, {kind:'turn'}>; renderItem: (item: TurnItem, i: number) => ReactNode; collapseAll?: boolean; appToolCallIds?: ReadonlySet<string>; disclosure?: boolean; disclosureKey?: string; onDisclosureChange?: (key: string, expanded: boolean) => void; mayBeLive?: (it: TurnItem) => boolean;
+function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMPTY_ID_SET, disclosure, disclosureKey, onDisclosureChange, mayBeLive = NEVER_LIVE, browserLiveSessionKey, desktopLiveSessionKey, live }: { turn: Extract<DisplayItem, {kind:'turn'}>; renderItem: (item: TurnItem, i: number) => ReactNode; collapseAll?: boolean; appToolCallIds?: ReadonlySet<string>; disclosure?: boolean; disclosureKey?: string; onDisclosureChange?: (key: string, expanded: boolean) => void; mayBeLive?: (it: TurnItem) => boolean;
   /** The session this turn belongs to. With it, a turn that called the `browser`
    *  tool shows its live-browser card (BrowserLiveCard) and a turn that called
    *  Computer Use its live desktop card (ComputerUseLiveCard); without it (a host
    *  that cannot name the session) the turn renders as before. */
   browserLiveSessionKey?: string
   /** The session, for a host that shows the live desktop card alone (a chat pane). */
-  desktopLiveSessionKey?: string }) {
+  desktopLiveSessionKey?: string
+  /** What the turn draws beyond its rows (`useTurnLive`): a live card kept running past a
+   *  steer, and the windows its sub-agents drive. */
+  live?: TurnLive }) {
   // memo() bails out of the provider-level language repaint, so this component
   // subscribes to language generation itself: its i18nT() strings must
   // re-translate even when no prop moves.
@@ -609,7 +609,9 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
   const pinnedRows = useMemo(() => findPinnedRows(items), [items])
   const browserLive = useMemo(() => (browserLiveSessionKey ? livePlacement(items, isBrowserToolMessage) : null), [items, browserLiveSessionKey])
   const desktopKey = browserLiveSessionKey ?? desktopLiveSessionKey
-  const desktopLive = useMemo(() => (desktopKey ? livePlacement(items, isComputerUseToolMessage) : null), [items, desktopKey])
+  const placedDesktop = live?.desktopCards
+  const desktopCards = useMemo(() => (desktopKey ? desktopPlacements(items, placedDesktop) : []), [items, desktopKey, placedDesktop])
+  const agentRuns = useMemo(() => (desktopKey ? (live?.runs ?? []).map(run => ({ run, after: Math.max(0, itemOfRun(items, run)) })) : []), [items, desktopKey, live])
   // One React key per row of `items`, by message identity (see the block
   // comment above); `rowKey(i)` indexes THIS list.
   const msgKey = useStableMessageKey()
@@ -852,12 +854,25 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
       )
     }
     // The live desktop card, placed the same way after the turn's last Computer Use row.
-    if (desktopLive && desktopKey && i === desktopLive.after) {
+    desktopCards.forEach(({ anchor, after }, k) => {
+      if (!desktopKey || i !== after) return
+      // Of several run turns in this one, only the newest can still run.
+      const running = k === desktopCards.length - 1 && ((!turn.complete && turnHoldsCall(items, isComputerUseToolMessage)) || !!live?.desktopHeld)
       out.push(
-        <div key={`computer-use-live-${desktopLive.anchor.key}`}>
-          <ComputerUseLiveCard sessionKey={desktopKey} anchorKey={desktopLive.anchor.key} anchorTs={desktopLive.anchor.ts} running={!turn.complete} />
+        <div key={`computer-use-live-${anchor.key}`}>
+          <ComputerUseLiveCard sessionKey={desktopKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} />
         </div>,
       )
+    })
+    // A sub-agent's window, after the row that started it: it has no row of its own here.
+    for (const { run, after } of agentRuns) {
+      if (desktopKey && i === after) {
+        out.push(
+          <div key={`computer-use-live-run-${run.id}`}>
+            <SubagentLiveCard sessionKey={desktopKey} run={run} />
+          </div>,
+        )
+      }
     }
   })
   return <>{out}</>

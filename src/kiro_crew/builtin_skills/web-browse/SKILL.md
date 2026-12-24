@@ -18,7 +18,9 @@ over with their real mouse and keyboard, and hand it back with Esc.
 
 Other ops: `snapshot` (the page as an outline with element refs), `read`
 (the page's text, the whole page and not only the screen;
-a long page names the `offset` to read next), then
+a long page names the `offset` to read next; `format: "html"` gives the
+page's tags instead, each text between tags shown as `…`; kept attributes
+such as `alt` still carry words), then
 `click` (`clicks: 2` or `3` for a double or triple click) / `type` / `fill`
 (replace a field's value with real key presses when `type` is ignored) /
 `paste` / `press_key` / `dispatch_key` / `hover` / `drag` / `scroll` /

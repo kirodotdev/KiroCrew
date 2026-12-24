@@ -90,6 +90,10 @@ export type Artifact = {
      * Returned only when reading a single artifact.
      */
     content?: string;
+    /**
+     * Names the current content. Returned with a read of the current content, a create and a change of content; never for an artifact linked to a file. Send it back as expected_token.
+     */
+    content_token?: string;
     created_at: Timestamp;
     description?: string;
     /**
@@ -2387,6 +2391,10 @@ export type ToolCallLocation = {
 export type UpdateArtifactRequest = {
     content?: string;
     description?: string;
+    /**
+     * The content_token of the read this content was made from. When the content changed since, the answer is 409 artifact_conflict and nothing is written. Goes with content only. Without it, the content is replaced whatever it is now.
+     */
+    expected_token?: string;
     name?: string;
     tags?: Array<string>;
 };
@@ -3454,6 +3462,10 @@ export type UpdateArtifactErrors = {
      * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     404: Error;
+    /**
+     * 409: artifact_conflict. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    409: Error;
     /**
      * 413: payload_too_large. Carries X-Crew-Quota-* on delegated-credential requests.
      */

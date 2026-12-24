@@ -10,6 +10,7 @@ files stay small.
 
 from __future__ import annotations
 
+import io
 import tracemalloc
 
 import numpy as np
@@ -20,6 +21,9 @@ from kiro_crew import stt, transcribe, transcribe_local
 
 #: The slice budget the measurement runs under.
 _BUDGET = 64 * 1024
+
+#: The open file's own read buffer: one per read, 8 KiB up to Python 3.13 and 128 KiB from 3.14.
+_READ_BUFFER = io.DEFAULT_BUFFER_SIZE
 
 #: Slices each file spans, so a whole-file read would hold several budgets.
 _SLICES = 6
@@ -52,7 +56,8 @@ def test_one_fold_holds_a_few_slice_budgets_whatever_the_channel_count(
     # whole-file read would add six budgets of raw bytes and at least twelve of
     # conversion, past this bound for every channel count here.
     output_bytes = frames * np.dtype(np.float32).itemsize
-    assert peak < output_bytes + 8 * _BUDGET, f"{channels} channels peaked at {peak} bytes"
+    bound = output_bytes + 8 * _BUDGET + _READ_BUFFER
+    assert peak < bound, f"{channels} channels peaked at {peak} bytes"
 
 
 def test_a_mono_read_holds_its_result_and_one_slice(tmp_path, monkeypatch):
@@ -75,7 +80,8 @@ def test_a_mono_read_holds_its_result_and_one_slice(tmp_path, monkeypatch):
     assert pcm is not None and pcm.tobytes() == whole_file_conversion.tobytes()
     # The result, plus one slice's raw bytes and their float32 conversion. A
     # whole-file read adds every raw byte and a second full-length array.
-    assert peak < pcm.nbytes + 4 * _BUDGET, f"{frames} mono frames peaked at {peak} bytes"
+    bound = pcm.nbytes + 4 * _BUDGET + _READ_BUFFER
+    assert peak < bound, f"{frames} mono frames peaked at {peak} bytes"
 
 
 @pytest.mark.parametrize(
@@ -117,4 +123,5 @@ def test_a_header_promising_an_hour_over_one_second_reserves_only_its_data(tmp_p
     # and one sized from the whole file counts the junk chunk, or the bytes past
     # the RIFF chunk's end, as audio.
     size = audio.stat().st_size - junk - tail
-    assert peak < 8 * size, f"a {size}-byte file promising an hour peaked at {peak} bytes"
+    bound = 8 * size + _READ_BUFFER
+    assert peak < bound, f"a {size}-byte file promising an hour peaked at {peak} bytes"

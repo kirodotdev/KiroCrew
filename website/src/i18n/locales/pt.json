@@ -3573,6 +3573,8 @@
       "no_picture_yet": "Ainda não há imagem.",
       "password_windows_never_shown": "Janelas com um campo de senha nunca são mostradas.",
       "read_only": "Somente leitura",
+      "sub_agent": "Subagente",
+      "sub_agent_named": "Subagente: {{name}}",
       "view_full_screen": "Ver em tela cheia"
     },
     "contentRenderer": {
@@ -8892,12 +8894,12 @@
       "reason_not_driving": "Visão ao vivo em pausa: agente inativo",
       "reason_consent_pending": "A visão ao vivo aguarda a primeira captura do agente",
       "reason_stalled": "Visão ao vivo em pausa: captura lenta demais",
-      "reason_busy": "Começa quando a visão ao vivo de outro chat terminar.",
+      "reason_busy": "A visão ao vivo começa quando outra terminar.",
       "reason_disabled": "Visão ao vivo parada: sem Computer Use",
       "reason_not_allowed": "Visão ao vivo parada: Computer Use não permitido aqui",
       "reason_live_off": "Visão ao vivo parada: desativada nas Configurações",
       "reason_unsupported": "Visão ao vivo indisponível aqui",
-      "reason_another_window": "Pausa: aguardando a janela de outro chat",
+      "reason_another_window": "Visão ao vivo em pausa: outra janela está ocupada. Retoma sozinha.",
       "reason_other": "Visão ao vivo em pausa"
     },
     "yoloMigrationNotice": {
@@ -15732,6 +15734,12 @@
         "import_apps_unlisted": "Apps da outra máquina que o arquivo não lista, por isso não foram verificados aqui: {{number}}.",
         "import_items_refused": "Alguns itens não puderam ser importados e ficaram inalterados: {{names}}.",
         "import_crons_not_imported": "Tarefas cron não importadas: {{names}}.",
+        "import_crons_paused": "Tarefas cron importadas pausadas porque executam um comando ou script: {{names}}. Verifique cada uma e depois retome-a na página {{link}}.",
+        "import_crons_unrunnable": "Tarefas cron importadas pausadas que não podem ser executadas no Windows porque executam um comando de shell: {{names}}. Recrie cada uma como cron de script ou cron de mensagem.",
+        "import_crons_paused_merge": "As tarefas cron do arquivo que executam um comando ou script chegam pausadas. Uma tarefa que já existia aqui com o mesmo nome foi mantida como estava. Verifique cada uma na página {{link}} antes de retomá-la.",
+        "import_crons_unrunnable_merge": "Dessas, as tarefas que executam um comando de shell não podem ser executadas no Windows. Em vez de retomar cada tarefa nova, recrie-a como cron de script ou cron de mensagem.",
+        "import_hooks_disabled": "Hooks importados desativados porque executam um comando de shell: {{names}}. Verifique cada um e depois ative-o na página {{link}}.",
+        "import_mcp_servers_disabled": "Servidores MCP importados desativados porque podem executar um comando ou se conectar a uma URL: {{names}}. Verifique cada servidor na página {{link}}.",
         "import_settings_kept": "Esta instalação manteve as próprias configurações: {{files}}. Para usar as do arquivo, mude o modo para Substituir, marque “Substituir também minhas configurações e hooks pelos do arquivo” e importe de novo. Substituir faz antes um backup desta instalação.",
         "import_settings_kept_in_replace": "Esta instalação manteve as próprias configurações: {{files}}. Para usar as do arquivo, marque “Substituir também minhas configurações e hooks pelos do arquivo” e importe de novo.",
         "import_settings_kept_replace": "Esta instalação manteve as próprias configurações: {{files}}. Para usar as do arquivo, mude Mesclar para Substituir ao lado de Escolher arquivo e importe novamente. Substituir primeiro faz um backup desta instalação e depois sobrescreve as configurações dela com as do arquivo.",

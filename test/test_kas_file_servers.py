@@ -234,9 +234,7 @@ def test_a_switch_the_projection_reads_and_the_engine_does_not(settings, work, m
 def test_a_launch_that_was_not_made_leaves_the_entry_alone(settings, work, monkeypatch):
     _write(settings / "mcp.json", {"plain": FILES["plain"]})
     entry = _entry(work, {"tools": ["*"], "includeMcpJson": True})
-    monkeypatch.setattr(
-        "kiro_crew.acp.kas_agents_mcp_servers._project_mcp_servers", lambda *a, **k: {}
-    )
+    monkeypatch.setattr("kiro_crew.acp.kas_agents._project_mcp_servers", lambda *a, **k: {})
     assert _declared(work, entry) is entry
 
 

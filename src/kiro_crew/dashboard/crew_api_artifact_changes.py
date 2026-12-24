@@ -10,6 +10,8 @@ that an artifact of another grant or of the owner exists.
 An app writes only the kinds in ``APP_KINDS``. A change names no kind, and an app's
 change keeps the kind its artifact has: one whose kind the owner changed to another
 is 400 to the app. A change of content is a new version, as the contract says. The
+content may name the ``content_token`` of the read it was made from (``expected_token``);
+when the content changed since, the answer is 409 and nothing is written. The
 lifecycle event of an app's change names its actor ``app``, never ``user``: an event
 by ``user`` stands for the person (``member_dashboard`` reads it so).
 
@@ -36,6 +38,7 @@ from aiohttp import web
 from kiro_crew import publish_sync
 from kiro_crew.artifact_store.model import (
     Artifact,
+    ArtifactConflictError,
     ArtifactError,
     ArtifactNotFoundError,
     ArtifactReplacedError,
@@ -79,7 +82,7 @@ DELETE_OPERATION: Final = "crew_api.artifacts.delete"
 VERSIONS_OPERATION: Final = OWNER_ONLY_PUBLIC_ROUTES[VERSIONS_PATH]
 
 #: The fields a change may carry: the contract's ``UpdateArtifactRequest``.
-UPDATE_FIELDS: Final = frozenset({"name", "content", "description", "tags"})
+UPDATE_FIELDS: Final = frozenset({"name", "content", "description", "tags", "expected_token"})
 #: The actor an app's change is recorded under in the artifact's lifecycle events.
 APP_ACTOR: Final = "app"
 #: The lifecycle events that record a version, and so its time.
@@ -103,7 +106,7 @@ def _update_fields(raw: bytes) -> dict[str, Any]:
     if not isinstance(body, dict) or not body:
         raise _Invalid("the body must be a JSON object with at least one field")
     if set(body) - UPDATE_FIELDS:
-        raise _Invalid("the body takes name, content, description and tags only")
+        raise _Invalid("the body takes name, content, description, tags and expected_token only")
     name = body.get("name")
     if "name" in body and (not isinstance(name, str) or not name.strip()):
         raise _Invalid("name must be a non-empty string")
@@ -113,6 +116,12 @@ def _update_fields(raw: bytes) -> dict[str, Any]:
             raise _Invalid("content must be a string")
         if len(content.encode("utf-8", "surrogatepass")) > _content_max():
             raise _TooLarge
+    if "expected_token" in body:
+        if not isinstance(body["expected_token"], str):
+            raise _Invalid("expected_token must be a string")
+        # The store compares it on a write of content alone.
+        if "content" not in body:
+            raise _Invalid("expected_token goes with content")
     if "description" in body and not isinstance(body["description"], str):
         raise _Invalid("description must be a string")
     tags = body.get("tags")
@@ -139,6 +148,9 @@ def _update_one(grant_id: str | None, artifact_id: str, fields: dict[str, Any]) 
             artifact_id,
             snapshot="content" in fields,
             expect_created_at=meta.created_at,
+            # The store compares no token for an artifact linked to a file, whose
+            # content is the file's.
+            refuse_if_linked="expected_token" in fields,
             **extra,
             **fields,
         )
@@ -173,6 +185,14 @@ async def _update(request: web.Request) -> web.Response:
     except ArtifactValidationError as invalid:
         # The store's own rule on a field the caller sent (name, description, tags).
         return await _refused(request, op, 400, "invalid_request", str(invalid))
+    except ArtifactConflictError:
+        return await _refused(
+            request,
+            op,
+            409,
+            "artifact_conflict",
+            "the content changed since it was read; read the artifact again",
+        )
     except Exception as exc:
         logger.warning("Crew API artifact was not changed: %s", type(exc).__name__)
         return await _refused(

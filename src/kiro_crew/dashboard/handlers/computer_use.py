@@ -97,7 +97,9 @@ from kiro_crew.config.loader import (
     read_endorsed_config_text,
 )
 from kiro_crew.config.sections import COMPUTER_USE_LIVE_MAX_FPS_CHOICES
+from kiro_crew.dashboard import computer_use_live_runs
 from kiro_crew.edition_locks import LOCKED_BY_POLICY
+from kiro_crew.subagent_persistence import SUBAGENT_CONVERSATION_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -1245,6 +1247,10 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
 
     # Read here, on the loop: a stop and a new prompt may pass a call that waits for a worker.
     turn = driving().turn_of(resolved_session)
+    # A chat's own call belongs to no run, and needs nothing of the app to dispatch.
+    run = ""
+    if resolved_session.startswith(SUBAGENT_CONVERSATION_PREFIX):
+        run = computer_use_live_runs.active_run(request.app.get("state"), resolved_session)
 
     def _run() -> str:
         # ``frame_scope`` publishes the calling surface for the duration of this
@@ -1266,6 +1272,7 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
             attested=attested,
             withheld=desktop_agent.screenshots_withheld(resolved_session, attested=attested),
             turn=turn,
+            run=run,
         ):
             return dispatch_tool(
                 tool,
@@ -1297,6 +1304,7 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     refuse = functools.partial(
         refuse_while_stopping, tool, session_key=resolved_session, agent=resolved_agent
     )
+    began = time.time()
     try:
         text = await _dispatch_off_loop(_run, refuse)
     except Exception as exc:
@@ -1312,6 +1320,8 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
             error=type(exc).__name__,
         )
         return web.json_response({"text": ERR_DISPATCH_FAILED})
+    if run:
+        computer_use_live_runs.note_driven(request.app["state"], resolved_session, run, began)
     return web.json_response({"text": text})
 
 

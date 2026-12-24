@@ -31,6 +31,7 @@ from kiro_crew.dashboard.urls import dashboard_socket_path
 from kiro_crew.instances import run_marker
 from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import runtime as rt
+from kiro_crew.pod import runtime_attestation
 from kiro_crew.pod.config import PodConfig
 
 
@@ -246,12 +247,22 @@ def _live_start_token() -> str:
 
 
 def _pin_start_token(monkeypatch: pytest.MonkeyPatch, pid: int, token: str) -> None:
-    """Make the start-time probe answer *token* for *pid* and nothing else."""
+    """Make the start-time probe answer *token* for *pid* and nothing else.
+
+    *pid* is faked as running too: macOS reads a pid with no process behind it
+    as exited.
+    """
     real = run_marker.pid_start_token
     monkeypatch.setattr(
         run_marker,
         "pid_start_token",
         lambda value: token if int(value) == pid else real(value),
+    )
+    real_zombie = runtime_attestation.pid_is_zombie
+    monkeypatch.setattr(
+        runtime_attestation,
+        "pid_is_zombie",
+        lambda value: False if int(value) == pid else real_zombie(value),
     )
 
 

@@ -78,6 +78,24 @@ def _exit_when_gateway_lets_go() -> None:
 threading.Thread(target=_exit_when_gateway_lets_go, daemon=True).start()
 
 
+def _cpu_has_amx_bf16() -> bool:
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
+            cpus = [
+                set(value.split())
+                for key, _, value in (line.partition(":") for line in f)
+                if key.strip() == "flags"
+            ]
+    except OSError:
+        return False
+    return bool(cpus) and all("amx_bf16" in cpu for cpu in cpus)
+
+
+if _cpu_has_amx_bf16():
+    os.environ.setdefault("LAYA_CPU_AMP", "bf16")
+print(f"laya cpu_amp={os.environ.get('LAYA_CPU_AMP') or 'off'}", file=sys.stderr, flush=True)
+
+
 class _OneAtATime:
     """ASGI wrapper running one decision request at a time.
 

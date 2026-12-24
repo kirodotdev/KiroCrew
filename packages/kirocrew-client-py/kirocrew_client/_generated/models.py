@@ -1504,6 +1504,10 @@ class UpdateArtifactRequest(BaseModel):
 
     content: str | None = None
     description: str | None = None
+    expected_token: str | None = None
+    """
+    The content_token of the read this content was made from. When the content changed since, the answer is 409 artifact_conflict and nothing is written. Goes with content only. Without it, the content is replaced whatever it is now.
+    """
     name: str | None = None
     tags: list[str] | None = None
 
@@ -1712,6 +1716,10 @@ class Artifact(BaseModel):
     content: str | None = None
     """
     Returned only when reading a single artifact.
+    """
+    content_token: str | None = None
+    """
+    Names the current content. Returned with a read of the current content, a create and a change of content; never for an artifact linked to a file. Send it back as expected_token.
     """
     created_at: int
     """

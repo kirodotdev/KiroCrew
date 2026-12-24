@@ -1806,7 +1806,7 @@
       "agent_screenshot": "Agent's screenshot {{time}}",
       "last_live_picture": "Last live picture {{time}}",
       "live_view_off": "Live view is off",
-      "reason_another_window": "Paused: waiting for another chat's window",
+      "reason_another_window": "Live view paused: another window is busy. Resumes by itself.",
       "allow_screenshots_in_settings": "Allow screenshots in Settings",
       "turn_on_computer_use_in_settings": "Turn on Computer Use in Settings",
       "turn_on_in_settings": "Turn on in Settings"
@@ -1818,6 +1818,8 @@
       "no_picture_yet": "No picture yet.",
       "password_windows_never_shown": "Windows with a password field are never shown.",
       "read_only": "Read-only",
+      "sub_agent": "Sub-agent",
+      "sub_agent_named": "Sub-agent: {{name}}",
       "view_full_screen": "View full screen"
     },
     "contextBar": {
@@ -8691,6 +8693,12 @@
         "import_apps_unlisted": "Apps from the other machine that the archive doesn't list, so they weren't checked here: {{number}}.",
         "import_items_refused": "Some items could not be imported and were left unchanged: {{names}}.",
         "import_crons_not_imported": "Cron jobs not imported: {{names}}.",
+        "import_crons_paused": "Cron jobs imported paused because they run a command or script: {{names}}. Check each one, then resume it on the {{link}} page.",
+        "import_crons_unrunnable": "Cron jobs imported paused that cannot run on Windows because they run a shell command: {{names}}. Recreate each one as a script cron or a message cron.",
+        "import_crons_paused_merge": "Cron jobs from the archive that run a command or script arrive paused. A job already here by the same name was left as it is. Check each one on the {{link}} page before you resume it.",
+        "import_crons_unrunnable_merge": "Of these, jobs that run a shell command cannot run on Windows. Recreate each new one as a script or message cron instead of resuming it.",
+        "import_hooks_disabled": "Hooks imported disabled because they run a shell command: {{names}}. Check each one, then enable it on the {{link}} page.",
+        "import_mcp_servers_disabled": "MCP servers imported disabled because they can run a command or connect to a URL: {{names}}. Review each server on the {{link}} page.",
         "import_settings_kept": "This install kept its own {{files}}. To use the archive's instead, set the mode to Replace, tick \"Also replace my settings and hooks with the archive's\", then import again. Replace backs up this install first.",
         "import_settings_kept_in_replace": "This install kept its own {{files}}. To use the archive's instead, tick \"Also replace my settings and hooks with the archive's\" and import again.",
         "import_settings_kept_replace": "This install kept its own {{files}}. To use the archive's instead, change Merge to Replace next to Choose file, then import again. Replace backs up this install first, then overwrites its settings with the archive's.",

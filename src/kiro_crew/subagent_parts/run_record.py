@@ -169,6 +169,14 @@ class SubagentInfo:
     # cards draw in its tab, since a ``subagent:<id>`` parent names none. Set at
     # admission from the spawning run's record; "" reads as the parent's own key.
     root_session_key: str = field(default="", kw_only=True)
+    # When the run's first Computer Use call that reached a window began (epoch
+    # seconds), or 0. The chat that draws the run's card then draws the window's live
+    # view (``dashboard/computer_use_live_runs.py``). In memory only.
+    computer_use_since: float = field(default=0.0, kw_only=True)
+    # The card's place in that chat, read as the spawn was accepted (``_live_place``): a
+    # row's ``(mid, ts)``, and for a nested run the one above it that the chat started.
+    computer_use_row: tuple[str, ...] = field(default=(), kw_only=True)
+    computer_use_top: str = field(default="", kw_only=True)
     # The agent noted for the cron turn streaming on the parent key when this run
     # registered (``cron_turn_agents``); the report turn into that cron session
     # is judged as it. "" when no cron turn was noted then.

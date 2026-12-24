@@ -139,6 +139,7 @@ class _GateMixin(ManagerComponent):
         _memory_reading: "tuple[float, str] | None" = None,
         _depth: int | None = None,
         _root_session_key: str | None = None,
+        _live_place: "list[str] | None" = None,
         _card_turn: bool = False,
         _person_child: bool | None = None,
         _first_run_key: str | None = None,
@@ -459,6 +460,8 @@ class _GateMixin(ManagerComponent):
             from kiro_crew.subagent_manager.admission.start_rungs import lineage_root
 
             _root_session_key = lineage_root(self._manager, parent_session_key, _parent_run_id)
+        if _live_place is None and not _from_queue and self._manager.spawn_place is not None:
+            _live_place = self._manager.spawn_place(parent_session_key, _root_session_key)
         # The second half of a claimed dispatch is never refused for depth: its
         # first half already was checked, and a refusal here would return the
         # claimed row to the store as claimable work the caller was told was
@@ -853,6 +856,8 @@ class _GateMixin(ManagerComponent):
             "_memory_mode": _memory_mode,
             "_depth": _depth,
             "_root_session_key": _root_session_key,
+            # The chat's row this spawn came from: read again at the drain, it would be a later one.
+            "_live_place": _live_place,
             "_owner_grants_withheld": _owner_grants_withheld,
             **({"_person_child": True} if _person_child else {}),  # only when true: older builds
             # Same rule for the asking turn: `spawn_async` re-enters from this
@@ -1761,6 +1766,8 @@ class _GateMixin(ManagerComponent):
             memory_mode=_memory_mode,
             depth=_depth,
             root_session_key=_root_session_key,
+            computer_use_row=tuple(_live_place[:2]) if _live_place and any(_live_place[:2]) else (),
+            computer_use_top=_live_place[2] if _live_place else "",
             **run_fields,
         )
         info._start_price_gb = candidate_price
