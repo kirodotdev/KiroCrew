@@ -36,6 +36,7 @@ from test_trust_yolo_rule_table import (
 
 from kiro_crew.cron_service import run_mode
 from kiro_crew.dashboard import chat_delivery, outside_text, session_deliver
+from kiro_crew.dashboard.archived_prefix import request_marks
 from kiro_crew.dashboard.chat_delivery import queue_for_next_turn
 from kiro_crew.dashboard.chat_turn.steer_queue import _requeue_unconsumed_steers
 from kiro_crew.dashboard.deny_override import (
@@ -307,6 +308,11 @@ async def test_the_owners_next_typed_turn_follows_the_mode_again(chat_of):
 # ── The answer a row keeps, for the Continue that runs its request again ──
 
 
+def _continue_is_outside(rows: list[dict[str, Any]]) -> bool:
+    """What a Continue of the chat whose window is *rows* reads."""
+    return request_marks(reversed(rows), "").is_outside()
+
+
 @pytest.mark.parametrize(
     ("opener", "outside"),
     [(_APP_MESSAGE, True), (_OTHER_USER, True), (_TYPED, False), (_PEER, False)],
@@ -317,9 +323,9 @@ async def test_a_request_keeps_whether_its_last_run_took_the_mode(chat_of, opene
     chat = chat_of(_PLAIN, "yolo")
     row = chat.slot.append("user", "hello", "msg msg-u")
     await chat.turn(shell(1, "ls"), _current_message=row, **opener)
-    assert outside_text.request_is_outside([row]) is outside
+    assert _continue_is_outside([row]) is outside
     await chat.turn(shell(2, "ls"), _current_message=row, **_TYPED)
-    assert outside_text.request_is_outside([row]) is False
+    assert _continue_is_outside([row]) is False
 
 
 _THEIRS = {"role": "user", "meta": {OUTSIDE_TEXT_META_KEY: True}}
@@ -332,7 +338,7 @@ async def test_a_loops_turn_says_it_took_the_mode_on_its_own_row(chat_of):
     chat = chat_of(_PLAIN, "yolo")
     row = chat.slot.append("nudge", "go on", "msg msg-n")
     await chat.turn(shell(1, "ls"), _current_message=row, _directive_self_wake=True)
-    assert outside_text.request_is_outside([_THEIRS, row]) is False
+    assert _continue_is_outside([_THEIRS, row]) is False
 
 
 @pytest.mark.parametrize(
@@ -364,7 +370,7 @@ async def test_a_loops_turn_says_it_took_the_mode_on_its_own_row(chat_of):
     ],
 )
 def test_a_continue_reads_the_newest_request(rows, outside):
-    assert outside_text.request_is_outside(rows) is outside
+    assert _continue_is_outside(rows) is outside
 
 
 # ── Text such a turn sends to another chat ──

@@ -6188,7 +6188,7 @@ so absence clears it.
 - **A second run of a saved request keeps the first run's answer.** Each run writes on the
   request's row whether it took no mode (`outside_text.note_row`), and a steer that ended the
   turn's mode marks its own row. Continue adds no words, so it reads that
-  (`outside_text.request_is_outside`, over the older saved rows when the window no longer
+  (`archived_prefix.request_marks`, over the older saved rows when the window no longer
   holds the request): a continuation of such a request takes no mode whoever presses it, one
   another person or an app presses takes none either, and one no person pressed (a usage limit
   that reset, Resume all, `kirocrew resume`) follows as the request did while the Shared Crew

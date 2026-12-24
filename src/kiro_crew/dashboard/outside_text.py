@@ -5,7 +5,8 @@ chat's Trust or YOLO. Two things make another turn of the same text later, and e
 the same answer:
 
 * A Continue or a Regenerate runs a saved request again. The run writes its answer on the
-  request's row (:func:`note_row`), and the second run reads it (:func:`request_is_outside`).
+  request's row (:func:`note_row`), and the second run reads it: a Continue by
+  ``archived_prefix.request_marks``, a Regenerate by :func:`row_is_outside`.
 * An agent sends text to another session (``session_send``, a broadcast, a create's first
   message, a sandboxed agent's own send). The text is no more the crew's than the turn that
   sends it (:func:`sender_is_outside`).
@@ -13,13 +14,10 @@ the same answer:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, opener_is_outside
 from kiro_crew.history_schema import CHANNEL_ORIGIN_META_KEY
-
-if TYPE_CHECKING:
-    from kiro_crew.history import ConversationLog
 
 
 def _said(row: Any) -> bool | None:
@@ -69,36 +67,6 @@ def _another_persons_row(row: Any, owner_id: str) -> bool:
 
     author = message_author(row.get("meta"))
     return is_person(author) and author.id not in owner_principal_ids(owner_id)
-
-
-def request_is_outside(rows: list[dict[str, Any]], owner_id: str = "") -> bool:
-    """Whether a Continue of the chat whose window is *rows* continues a turn that took no
-    chat mode.
-
-    The newest row that says so answers, else the newest user row's author. A steer is part
-    of the turn above it, so it answers only when it ended that turn's mode.
-    """
-    for row in reversed(rows):
-        said = _said(row)
-        if said is not None:
-            return said
-        if row.get("role") == "user" and not (row.get("meta") or {}).get("steer"):
-            return _another_persons_row(row, owner_id)
-    return False
-
-
-def older_request_is_outside(
-    conv_log: ConversationLog, key: str, before: int, owner_id: str = ""
-) -> bool:
-    """:func:`request_is_outside` for a window a long turn has pushed its request out of:
-    the newest request among *key*'s saved rows ``[0, before)``. BLOCKING."""
-    from kiro_crew.dashboard.prompt_above import (
-        PROMPT_ABOVE_SCAN_ROWS,
-        newest_durable_prompt_before,
-    )
-
-    found = newest_durable_prompt_before(conv_log, key, before, budget=PROMPT_ABOVE_SCAN_ROWS)
-    return found is not None and request_is_outside([found[1]], owner_id)
 
 
 def asked_by_owner(request: Any) -> bool | None:
@@ -213,8 +181,6 @@ __all__ = [
     "note_queue_edit",
     "note_queued",
     "note_row",
-    "older_request_is_outside",
-    "request_is_outside",
     "row_is_outside",
     "sender_is_outside",
 ]
