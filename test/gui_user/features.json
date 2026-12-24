@@ -5,15 +5,15 @@
     "smoke": 42,
     "nightly": 156,
     "native-only": 11,
-    "needs-secret": 22,
+    "needs-secret": 21,
     "excluded": 23,
-    "total": 254
+    "total": 253
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
     "P2": 151,
-    "P3": 56
+    "P3": 55
   },
   "per_feature": {
     "chat": {
@@ -125,7 +125,7 @@
       "smoke": 3,
       "nightly": 4,
       "native-only": 0,
-      "needs-secret": 2,
+      "needs-secret": 1,
       "excluded": 1
     },
     "task-runner": {
@@ -3481,33 +3481,6 @@
         "apps-updates-subtab-and-badge"
       ],
       "component": "website/src/pages/apps/useAppsData.ts"
-    },
-    {
-      "id": "app-auto-improvement-run",
-      "feature": "apps",
-      "title": "Auto-Improvement: connect a GitHub repo, calibrate ruler, view findings",
-      "user_story": "As a maintainer, I want to connect a GitHub repository, calibrate a performance ruler, and review findings drafted as PRs, so that only measured wins reach review.",
-      "start_url": "/auto-improvement",
-      "entry_path": "Enable Auto-Improvement > Rail > Auto-Improve > Setup panel > connect repo and base branch > calibrate ruler",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Requires git and an authenticated `gh` CLI on the gateway host plus a real GitHub repository; drafts pull requests via /api/source/pull-request."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 7,
-      "rationale": "Primary flow depends on an authenticated gh CLI and a real GitHub repo to clone, measure, and draft PRs against; the empty setup panel alone could be checked nightly but is not the primary flow.",
-      "source": [
-        "src/kiro_crew/apps/builtins/auto_improvement/app.json",
-        "website/src/apps/auto-improvement/AutoImprovementPage.tsx",
-        "website/src/apps/auto-improvement/SetupPanel.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-auto-improvement-run"
-      ],
-      "component": "website/src/apps/auto-improvement/AutoImprovementPage.tsx"
     },
     {
       "id": "app-aws-control-drive",

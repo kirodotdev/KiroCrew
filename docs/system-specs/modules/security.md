@@ -4913,7 +4913,7 @@ file calls and never ask the gate: the user's own editor, and the engine saving 
 chose outside Kiro Crew's sandbox (inside it, Kiro Crew's permission answer never asks the
 engine to save one, so the seal refuses no save it makes). Kiro Crew itself writes none of these
 files, except the empty `permissions.yaml` and the `workspace-roots` folder the Linux seal creates
-(above). `push_policy` never masks these leaves'
+(above). The Auto-Improvement app's push policy never masks these leaves'
 parents, whatever the setting. A refusal from the hook gate (`modification of write-protected
 config path`) gets the existing `deny_guidance.DENY_CLASS_TRUST_ROOT` guidance (say what needs
 changing and let the user edit it); the edit gate's refusal keeps the classification it has on

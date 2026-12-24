@@ -21,10 +21,10 @@
 import { test, expect, type Page } from '@playwright/test'
 
 /**
- * The sample built-in: a wheel copy that still ships, with no backend process
- * of its own, whose page route is its own name (`/auto-improvement`).
+ * The sample built-in: a wheel copy that still ships, whose page route is its own
+ * name (`/workflows`).
  */
-const BUILTIN = { name: 'auto-improvement', displayName: 'Auto-Improvement' }
+const BUILTIN = { name: 'workflows', displayName: 'Workflows' }
 
 /**
  * Catalog cards. The same aria-label is emitted by FeaturedSpotlight AND
@@ -38,10 +38,10 @@ function browseCards(page: Page) {
 /**
  * An installed app in the Library launchpad grid. Each app renders as a
  * LaunchpadTile whose root carries `data-testid="launchpad-tile-<name>"`
- * (the app NAME, e.g. "auto-improvement" -- not the display name). Anchoring
+ * (the app NAME, e.g. "workflows" -- not the display name). Anchoring
  * on the testid also keeps the lookup unambiguous: the tile's overflow trigger is
  * a button whose accessible name CONTAINS the display name ("More actions for
- * Auto-Improvement"), and an enabled builtin also appears in the nav rail.
+ * Workflows"), and an enabled builtin also appears in the nav rail.
  */
 function launchpadTile(page: Page, appName: string) {
   return page.getByTestId(`launchpad-tile-${appName}`)

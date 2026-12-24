@@ -143,11 +143,6 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
     ("apps/agent_turn_sdk.py", "AgentTurnSDK._gated_turn", "get_or_create"): OUTSIDE,
     ("apps/agent_turn_sdk.py", "AgentTurnSDK.run_member_turn", "get_or_create"): OUTSIDE,
     ("apps/agent_turn_sdk.py", "AgentTurnSDK.run_oneshot._call", "get_or_create"): OUTSIDE,
-    (
-        "apps/builtins/auto_improvement/spine/crew_runner.py",
-        "MemberSessionRunner._assignment",
-        "get_or_create",
-    ): OUTSIDE,  # noqa: E501
     ("channel.py", "_reacquire_cleared_session", "get_or_create"): OUTSIDE,
     ("channel.py", "_reset_busy_session", "get_or_create"): OUTSIDE,
     ("channel.py", "run_channel_agent", "get_or_create"): OUTSIDE,

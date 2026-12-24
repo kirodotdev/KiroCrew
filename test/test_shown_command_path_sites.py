@@ -49,7 +49,6 @@ _MANAGED_MACHINE_PATHS = (
 
 #: ``(file under src/kiro_crew, value expression)``: what the raw value holds instead.
 _LISTED_RAW_VALUES = {
-    ("apps/builtins/auto_improvement/backend/deps.py", "binary"): "gh or glab",
     ("browser_harness/helper_worker.py", "_FOLDER_INPUT_FLAG"): "a JavaScript property name",
     ("cloud/login.py", "_LOGIN_PID_PATH"): "a $KC_LOGIN_DIR path, always inside double quotes",
     ("cloud/login.py", "_login_dir_guard()"): "a shell snippet, not a path",
