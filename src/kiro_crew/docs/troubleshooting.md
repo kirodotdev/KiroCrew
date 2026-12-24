@@ -639,15 +639,16 @@ already stores, which for installs created before this default changed is
 `90.0`; check with `kirocrew config get session.autocompact_pct`). The KAS
 backend is the exception: at this global setting it decides when to compact
 on its own. A threshold set for one chat (its context meter) or by its agent
-makes Crew compact the chat in place at that threshold, when the KAS engine
-offers the compact command. The `background_compaction` Feature Preview
+makes Crew compact the chat at that threshold with `session.compaction_method`
+(below), when the KAS engine offers the compact command. The `background_compaction` Feature Preview
 can take over instead, only for a KAS dashboard chat that is not a cron,
 Incognito or Temporary chat, whose model window is known and at least 400,000
 tokens, and whose effective auto-compact setting (the chat's, its agent's or
 this one) is 50% or more. Then, with that setting capped at 80% as the switch
-line, Crew writes a summary in the background from ten points below it and, at
-the line, switches the chat to a fresh session seeded with the summary,
-between two turns. A chat outside those limits, or a session whose summary was
+line, Crew writes a summary in the background from ten points below it. At the
+start of a later turn whose usage is at or over the line, once that summary is
+ready, it switches the chat to a fresh session seeded with the summary; a turn
+that starts while the summary is still being written runs on the old session. A chat outside those limits, or a session whose summary was
 dropped, compacts as an ordinary KAS chat does (above). If compaction fires often:
 
 - Reduce always-on skills, which consume context in every session
