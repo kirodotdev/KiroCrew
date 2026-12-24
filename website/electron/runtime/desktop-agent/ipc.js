@@ -38,7 +38,7 @@ const { reportedTrayFace } = require("./tray-face");
 
 /** What `get-config` answers a sender it refuses, or when the read fails. */
 function refusedConfig() {
-  return { enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: false };
+  return { enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: false, owned: false };
 }
 
 /**

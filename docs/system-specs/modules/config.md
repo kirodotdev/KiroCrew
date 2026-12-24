@@ -65,6 +65,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections_stt.py`, `config/sections_decisions.py`, `config/sections_telemetry.py` | Speech-to-text and its degradation rules; `decisions`; `telemetry` and `wakatime`. |
 | `config/sections_computer_use.py` | `computer_use`: `ComputerUseConfig`, the accessibility-walk and screenshot limits and the cursor overlay switch. The enable is not a field here (see [Computer use: no `enabled` field here](#computer-use-no-enabled-field-here)). |
 | `config/sections_pods.py` | `pods`: `PodsConfig`, `pods.sign_in` (`host` or `api_key`), how the pods `kirocrew pod up` starts sign in (see [Pod sign-in](#pod-sign-in-podssign_in)). |
+| `config/sections_app_hosts.py` | `app_hosts`: the owner's limits on the remote hosts an app launches through `ctx.hosts` (`max_live_per_app`, `lifetime_hours`, `sizes`), read by `apps/hosts_sdk.py` at each launch; `fail_closed_app_hosts`, called by `loader_pipeline` before schema validation, reads a malformed value as its tightest one; see [cloud.md](cloud.md#hosts-an-app-launches). |
 | `config/sections_files.py` | `files`: the file viewer's on-disk budgets (`files.diff_cache_max_bytes`, read by `dashboard/file_diff/cache.py` at each store; see [file-diff.md](file-diff.md)). |
 | `config/memory_sections.py` | `memory`, `knowledge`, `skills`, `session_summary` and the named `memory_stores` records. |
 | `config/integration_sections.py` | `mcp`, `mcp_gateway` (with the MCP stub roster readers the gateway seed shares), `instances`, `tunnel`, `publish`, `aws` and the external app `registries`. It imports `ComputerUseConfig` from `sections_computer_use.py`, so `integration_sections.ComputerUseConfig` stays the same class. |
@@ -4566,6 +4567,12 @@ class BrowserConfig:               # config/sections_browser.py; Settings -> Bro
     live: BrowserLiveConfig        # enabled=True, quality="auto"|"high"|"medium"|"low", max_fps=60 (15|30|60; a digit string is accepted; a bool or junk reads as 60), mask_passwords=True; the screencast reads them when a stream starts
     credentials: BrowserCredentialsConfig  # enabled: bool | None = None (None follows the edition provider's default), domains: list[str] = [] (lowercase host names, at most 64; [] follows the provider's default); read by the supervisor at each Kiro Chromium start and before each agent navigation
     # The Preview tab's allowlist is dashboard.browser_local_origins (DashboardConfig): PATCH-editable as a str_list of at most BROWSER_LOCAL_ORIGINS_MAX (32) `host:port` entries (a loopback spelling or an owner-typed host name) matching BROWSER_LOCAL_ORIGIN_PATTERN; the loader's coerce_browser_local_origins drops anything else and caps the list at the same count.
+
+@dataclass
+class AppHostsConfig:              # config/sections_app_hosts.py; load-only (no Settings control)
+    max_live_per_app: int = 2      # DEFAULT_MAX_LIVE_PER_APP; clamped to [0, 20]; 0 refuses every app launch
+    lifetime_hours: int = 4        # DEFAULT_LIFETIME_HOURS; clamped to [1, 72]; stamped on each app launch as expires_at
+    sizes: list[str] = ["light", "light-x86"]  # DEFAULT_SIZES, the two cheapest EC2 tiers; unique non-empty keys, at most 32; one list for every lane, so the owner adds another lane's keys (that lane's own size keys) to it
 
 @dataclass
 class FilesConfig:                 # config/sections_files.py; load-only (no Settings control)

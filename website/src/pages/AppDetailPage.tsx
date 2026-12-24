@@ -66,7 +66,7 @@ import { selectionActionGrantLabel } from '../selectionActions/selectionActionRe
 import type { AppInfo, NormalizedRegistryEntry, RegistryEntry } from './appDetailPageTypes'
 import { actionGrant } from '../composerActions/composerActionRegistry'
 import { managerLabel, originLabel } from './appDetailPageLabels'
-import { AgentToolsStaged, CrewApiScopeList, crewApiScopeLine, GrantsReconsentUndo, StagedBrowserRecipes, BrowserVerbsStaged, StagedCodeList, DesktopCapabilitiesStaged, HostDataStaged, hostDataLabels, UserSessionReachStaged, WorkerAutoApproveStaged, MembersStaged, UnattendedStaged, SlackStaged, PodsStaged, PullRequestsStaged, browserVerbLine } from './AppDetailGrantBoxes'
+import { AgentToolsStaged, CrewApiScopeList, crewApiScopeLine, GrantsReconsentUndo, StagedBrowserRecipes, BrowserVerbsStaged, StagedCodeList, DesktopCapabilitiesStaged, HostDataStaged, hostDataLabels, UserSessionReachStaged, WorkerAutoApproveStaged, MembersStaged, UnattendedStaged, SlackStaged, PodsStaged, PullRequestsStaged, HostsStaged, browserVerbLine } from './AppDetailGrantBoxes'
 import { agentToolEntries, trustGrants } from '../components/appstore/trustGrants'
 import { recipeLine } from '../components/appstore/browserRecipes'
 import { hasPermissionsWaiting, stagedBotScopes, stagedGrantsOf } from './appDetailPageStagedGrants'
@@ -109,7 +109,7 @@ export default function AppDetailPage() {
   const {
     stagedApi, stagedEvents, stagedLinkHosts, stagedLinkPatterns, stagedFullUrl,
     stagedMessageActions, declaredMessageActions, stagedOpenHosts, stagedOpenFullUrl,
-    stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack, stagedPods, stagedPullRequests,
+    stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack, stagedPods, stagedPullRequests, stagedHosts,
     stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedConnectionCalls, stagedHarnessRequirements, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, firstKiroApproval: firstKiroOnly, firstApproval, onlyConnectionCalls,
   } = stagedGrantsOf(app)
   const toolPicks = useConnectionToolPicks(app?.name || '', app?.connectionCallsGrant, stagedConnectionCalls, onlyConnectionCalls)
@@ -315,7 +315,7 @@ export default function AppDetailPage() {
             linkOpenGrant: installed.linkOpenGrant,
             composerActionGrant: installed.composerActionGrant,
             selectionActionGrant: installed.selectionActionGrant,
-            workerAutoApproveGrant: installed.workerAutoApproveGrant, membersGrant: installed.membersGrant, unattendedGrant: installed.unattendedGrant, slackGrant: installed.slackGrant, podsGrant: installed.podsGrant, pullRequestsGrant: installed.pullRequestsGrant,
+            workerAutoApproveGrant: installed.workerAutoApproveGrant, membersGrant: installed.membersGrant, unattendedGrant: installed.unattendedGrant, slackGrant: installed.slackGrant, podsGrant: installed.podsGrant, pullRequestsGrant: installed.pullRequestsGrant, hostsGrant: installed.hostsGrant,
             userSessionReachGrant: installed.userSessionReachGrant,
             desktopCapabilitiesGrant: installed.desktopCapabilitiesGrant,
             frameSourcesGrant: installed.frameSourcesGrant,
@@ -446,7 +446,7 @@ export default function AppDetailPage() {
             linkOpenGrant: installed.linkOpenGrant,
             composerActionGrant: installed.composerActionGrant,
             selectionActionGrant: installed.selectionActionGrant,
-            workerAutoApproveGrant: installed.workerAutoApproveGrant, membersGrant: installed.membersGrant, unattendedGrant: installed.unattendedGrant, slackGrant: installed.slackGrant, podsGrant: installed.podsGrant, pullRequestsGrant: installed.pullRequestsGrant,
+            workerAutoApproveGrant: installed.workerAutoApproveGrant, membersGrant: installed.membersGrant, unattendedGrant: installed.unattendedGrant, slackGrant: installed.slackGrant, podsGrant: installed.podsGrant, pullRequestsGrant: installed.pullRequestsGrant, hostsGrant: installed.hostsGrant,
             userSessionReachGrant: installed.userSessionReachGrant,
             desktopCapabilitiesGrant: installed.desktopCapabilitiesGrant,
             frameSourcesGrant: installed.frameSourcesGrant,
@@ -1211,7 +1211,7 @@ export default function AppDetailPage() {
                 </div>
               )}
               {stagedOpenFullUrl && <div className="text-[13px]">{i18nT('pages.appDetailPage.grants_reconsent_link_open_full_url')}</div>}
-              {stagedWorkerAutoApprove && <WorkerAutoApproveStaged />}{stagedMembers && <MembersStaged />}{stagedUnattended && <UnattendedStaged />}{stagedSlack && <SlackStaged />}{stagedPods && <PodsStaged />}{stagedPullRequests && <PullRequestsStaged />}
+              {stagedWorkerAutoApprove && <WorkerAutoApproveStaged />}{stagedMembers && <MembersStaged />}{stagedUnattended && <UnattendedStaged />}{stagedSlack && <SlackStaged />}{stagedPods && <PodsStaged />}{stagedPullRequests && <PullRequestsStaged />}{stagedHosts && <HostsStaged />}
               <UserSessionReachStaged staged={stagedUserSessionReach} />
               <DesktopCapabilitiesStaged staged={stagedDesktopCapabilities} />
               <BrowserVerbsStaged staged={stagedBrowser} first={firstApproval} /><AgentToolsStaged staged={stagedAgentTools} />
@@ -1227,7 +1227,7 @@ export default function AppDetailPage() {
                 startAction('approve_grants')
                 setGrantsApprovedMsg('')
                 let landed = false
-                const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_full_url')] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_open_full_url')] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? [i18nT('pages.appDetailPage.grant_label_worker_auto_approve')] : []), ...(stagedMembers ? [i18nT('pages.appDetailPage.grant_label_members')] : []), ...(stagedUnattended ? [i18nT('pages.appDetailPage.grant_label_unattended')] : []), ...(stagedSlack ? [i18nT('pages.appDetailPage.grant_label_slack')] : []), ...(stagedPods ? [i18nT('pages.appDetailPage.grant_label_pods')] : []), ...(stagedPullRequests ? [i18nT('pages.appDetailPage.grant_label_pull_requests')] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...toolPicks.picked.map(connectionCallLabel), ...stagedHarnessRequirements, ...stagedGithubCli, ...stagedCrewApi.map(crewApiScopeLine), ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...hostDataLabels(stagedHostData), ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name)], { style: 'narrow' })
+                const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_full_url')] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_open_full_url')] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? [i18nT('pages.appDetailPage.grant_label_worker_auto_approve')] : []), ...(stagedMembers ? [i18nT('pages.appDetailPage.grant_label_members')] : []), ...(stagedUnattended ? [i18nT('pages.appDetailPage.grant_label_unattended')] : []), ...(stagedSlack ? [i18nT('pages.appDetailPage.grant_label_slack')] : []), ...(stagedPods ? [i18nT('pages.appDetailPage.grant_label_pods')] : []), ...(stagedPullRequests ? [i18nT('pages.appDetailPage.grant_label_pull_requests')] : []), ...(stagedHosts ? [i18nT('pages.appDetailPage.grant_label_hosts')] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...toolPicks.picked.map(connectionCallLabel), ...stagedHarnessRequirements, ...stagedGithubCli, ...stagedCrewApi.map(crewApiScopeLine), ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...hostDataLabels(stagedHostData), ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name)], { style: 'narrow' })
                 try {
                   const consent = {
                     api: stagedApi,
@@ -1241,7 +1241,7 @@ export default function AppDetailPage() {
                     linkOpenFullUrl: stagedOpenFullUrl ? ['fullUrl'] : [],
                     composerActions: stagedComposerActions.map(actionGrant),
                     selectionActions: stagedSelection,
-                    workerAutoApprove: stagedWorkerAutoApprove ? ['ownSlots'] : [], members: stagedMembers ? ['ownBots'] : [], unattended: stagedUnattended ? ['ownAgentTurns'] : [], slack: stagedSlack ? ['configuredChannels'] : [], pods: stagedPods ? ['pinnedCheckouts'] : [], pullRequests: stagedPullRequests ? ['read'] : [],
+                    workerAutoApprove: stagedWorkerAutoApprove ? ['ownSlots'] : [], members: stagedMembers ? ['ownBots'] : [], unattended: stagedUnattended ? ['ownAgentTurns'] : [], slack: stagedSlack ? ['configuredChannels'] : [], pods: stagedPods ? ['pinnedCheckouts'] : [], pullRequests: stagedPullRequests ? ['read'] : [], hosts: stagedHosts ? ['ownLaunches'] : [],
                     reachableByUserSessions: stagedUserSessionReach,
                     desktopCapabilities: stagedDesktopCapabilities,
                     frameSources: stagedFrameSources,

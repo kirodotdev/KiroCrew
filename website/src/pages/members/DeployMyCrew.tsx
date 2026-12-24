@@ -379,7 +379,8 @@ export default function DeployMyCrewDialog({
     refetchInterval: (query) =>
       query.state.data?.jobs.some((j) => launchIsInFlight(j.status)) ? IN_FLIGHT_POLL_MS : false,
   })
-  const jobs = useMemo(() => q.data?.jobs ?? [], [q.data])
+  // A host an app launched for itself is not a deploy of this crew.
+  const jobs = useMemo(() => (q.data?.jobs ?? []).filter((j) => !j.launched_by), [q.data])
   // The registry read that turns "a launch finished" into "its machine exists".
   // Only needed once some launch has finished; a 403 is the Instances feature
   // being off, which no retry changes, so it is not retried.

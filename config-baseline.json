@@ -8274,6 +8274,86 @@
       "defaultValue": 15
     },
     {
+      "path": "app_hosts",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "App hosts",
+      "help": "Limits on the remote hosts an app launches through its hosts grant: how many at once, how long each stands, and which sizes.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "max_live_per_app": 2,
+        "lifetime_hours": 4,
+        "sizes": [
+          "light",
+          "light-x86"
+        ]
+      }
+    },
+    {
+      "path": "app_hosts.max_live_per_app",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Hosts per app",
+      "help": "The most remote hosts one app may have launched and not removed at once, through an app's hosts grant (for its agent tools). 0 stops apps from launching hosts. Default 2; loads clamped to [0, 20]. Read at each launch.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 2
+    },
+    {
+      "path": "app_hosts.lifetime_hours",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Host lifetime (hours)",
+      "help": "How long a host an app launched stands before Kiro Crew removes it. An app may ask for less, never more. Default 4; loads clamped to [1, 72]. Read at each launch: a host keeps the lifetime it was launched with.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4
+    },
+    {
+      "path": "app_hosts.sizes",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Host sizes apps may use",
+      "help": "The size keys an app may launch a host with (the EC2 tiers are light, balanced, power and their -x86 forms; another lane's keys are its own). Default: the two cheapest EC2 tiers, light and light-x86. Empty stops apps from launching hosts.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": [
+        "light",
+        "light-x86"
+      ]
+    },
+    {
+      "path": "app_hosts.sizes.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
       "path": "files",
       "kind": "core",
       "type": "object",
@@ -9348,7 +9428,7 @@
         "slack"
       ],
       "label": "Trusted Bot Turn Limit",
-      "help": "Maximum consecutive turns a thread may run on trusted-bot messages before a human message is required (loop guard for mutually trusted gateways). A message from an allowed human resets the count. Minimum 1; values below 1 are treated as 1.",
+      "help": "Maximum consecutive turns a thread may run on trusted-bot messages before a human message is required (loop guard for mutually trusted gateways). A message from an allowed human resets the count. Minimum 1; values below 1 are treated as 1. On a Bot connected to Slack through a channel server, the same limit bounds the turns in a row a thread takes from bots heard only through * in allow_senders.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 5
@@ -12669,6 +12749,20 @@
       "tags": [],
       "label": "Feature preview: artifact_deploy",
       "help": "Turn on the 'artifact_deploy' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.ask_kiro_crew",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: ask_kiro_crew",
+      "help": "Turn on the 'ask_kiro_crew' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
