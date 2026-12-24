@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import hmac as _hmac
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from kiro_crew import artifacts_source_link as _source_link
@@ -64,6 +65,59 @@ if TYPE_CHECKING:
 #: The store's own logger, shared with :mod:`kiro_crew.artifacts`, so a log filter or
 #: capture keyed on that name sees this code's records.
 logger = logging.getLogger("kiro_crew.artifacts")
+
+#: The newest ``created_at`` each artifact root has stamped, keyed by the resolved
+#: root as the store lock is, and read and written only under that lock. Seeded
+#: from the records on disk the first time a root creates in this process.
+#: shortcut: one process's view; a create by another process on the same root
+#: is not seen until this one restarts. Upgrade to a stored mark if one appears.
+_created_high_water: dict[str, datetime] = {}
+
+
+def _instant(stamp: str) -> datetime | None:
+    """*stamp* as an aware UTC instant (a naive one is read as UTC), or ``None``."""
+    try:
+        when = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def _newest_created_at(store: ArtifactStore) -> datetime | None:
+    """The newest ``created_at`` among *store*'s records. Caller holds its lock."""
+    newest: datetime | None = None
+    for meta_path in store._iter_meta_paths():
+        try:
+            when = _instant(store._read_meta_file(meta_path).created_at)
+        except Exception:  # an unreadable record has no stamp to keep ahead of
+            continue
+        if when is not None and (newest is None or when > newest):
+            newest = when
+    return newest
+
+
+def _creation_stamp(store: ArtifactStore) -> str:
+    """The ``created_at`` of a new artifact: the clock, kept ahead of every earlier one.
+
+    The lists sort by ``created_at`` and page after an id, so a stamp earlier than a
+    row a caller already holds would land behind its cursor and never be returned.
+    When the clock reads earlier than the newest stamp (a backward step),
+    the new one is that stamp plus one microsecond. A tie keeps the clock's reading:
+    the slug orders it, as before. Caller holds *store*'s lock.
+    """
+    now = _now_iso()
+    key = str(store._root.resolve(strict=False))
+    mark = _created_high_water.get(key)
+    if mark is None:
+        mark = _newest_created_at(store)
+    when = _instant(now)
+    if when is None or mark is None or when >= mark:
+        if when is not None:
+            _created_high_water[key] = when
+        return now
+    stepped = mark + timedelta(microseconds=1)
+    _created_high_water[key] = stepped
+    return stepped.isoformat(timespec="microseconds")
 
 
 def _checked_fields(
@@ -217,7 +271,7 @@ def create(
     with self._lock:
         slug, collided_with = self._claim_slug(slug, name)
 
-        now = _now_iso()
+        now = _creation_stamp(self)
         art = Artifact(
             slug=slug,
             name=name,
@@ -337,7 +391,7 @@ def create_image(
     with self._lock:
         slug, collided_with = self._claim_slug(slug, name)
 
-        now = _now_iso()
+        now = _creation_stamp(self)
         art = Artifact(
             slug=slug,
             name=name,

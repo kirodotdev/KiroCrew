@@ -512,6 +512,63 @@ async def test_limit_after_and_order_page_through_the_callers_own_list(
 
 
 @pytest.mark.asyncio
+async def test_an_ascending_walk_returns_an_artifact_made_after_the_clock_steps_back(
+    library, store, clock, monkeypatch
+) -> None:
+    """The list sorts by ``created_at`` and pages after an id, so a row stamped before
+    the cursor would never be returned. A backward clock step must not do that."""
+    now = ""
+    monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
+    tokens = kit._grant(store, clock, scope=BOTH)
+    for i in range(4):
+        now = f"2026-01-01T00:00:0{i}.000000+00:00"
+        await _app_creates(store, tokens, name=f"n{i}")
+
+    async def page(query: str) -> Any:
+        status, body = await _list(_as_app(_request("GET", f"{arts.PATH}?{query}"), store, tokens))
+        assert status == 200, body
+        return body
+
+    first = await page("order=asc&limit=2")
+    seen = [r["id"] for r in first["data"]]
+    now = "1999-01-01T00:00:00.000000+00:00"
+    stepped = (await _app_creates(store, tokens, name="stepped"))["id"]
+    more, after = first["has_more"], first["last_id"]
+    while more:
+        body = await page(f"order=asc&limit=2&after={after}")
+        seen += [r["id"] for r in body["data"]]
+        more, after = body["has_more"], body["last_id"]
+
+    assert stepped in seen
+    assert sorted(seen) == sorted(_stored(library))
+
+
+def test_a_backward_clock_step_never_stamps_a_create_behind_an_earlier_one(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """``created_at`` orders the list a cursor walks, so a create never stamps it back.
+
+    The mark is dropped before the step, as a restarted process holds none, so the
+    newest stamp is read from the records on disk.
+    """
+    from kiro_crew import artifacts_writes
+
+    lib = ArtifactStore(tmp_path / "artifacts")
+    now = "2026-01-01T00:00:00.000005+00:00"
+    monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
+    lib.create(name="before", content="a")
+    monkeypatch.setattr(artifacts_writes, "_created_high_water", {}, raising=False)
+    now = "1999-01-01T00:00:00.000000+00:00"
+    first = lib.create(name="stepped", content="b")
+    second = lib.create_image(name="pic", image_bytes=b"GIF89a", mime="image/gif")
+
+    assert first.created_at == first.updated_at == "2026-01-01T00:00:00.000006+00:00"
+    assert second.created_at == "2026-01-01T00:00:00.000007+00:00"
+    now = "2026-01-01T00:00:01.000000+00:00"
+    assert lib.create(name="after", content="c").created_at == now
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("query", ["order=up", "limit=0", "limit=101", "limit=x", "after=nope"])
 async def test_a_list_query_the_contract_does_not_allow_is_400(
     library, store, clock, query
