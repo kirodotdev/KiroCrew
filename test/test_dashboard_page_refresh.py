@@ -392,9 +392,9 @@ def test_the_start_up_sweep_stops_the_runs_it_removed_when_a_later_removal_fails
     monkeypatch.setattr(store, "remove_job_async", remove)
     monkeypatch.setattr(removed_runs, "end_removed_runs", end)
     monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: ({}, set()))
-    with pytest.raises(RuntimeError):
-        asyncio.run(page_refresh.sync_all(store))
+    asyncio.run(page_refresh.sync_all(store))  # logged, and the sweep goes on
     assert stopped == [["old1"]]
+    assert [j.id for j in store.jobs] == ["old2"]
 
 
 def test_a_paused_job_stays_paused_with_its_history(monkeypatch, tmp_path) -> None:
@@ -469,6 +469,35 @@ def test_a_bot_whose_binding_does_not_resolve_now_keeps_its_jobs(monkeypatch, tm
     monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: ({}, {"bea-bot"}))
     asyncio.run(page_refresh.sync_all(store))
     assert [j.id for j in store.jobs] == ["kept"] and store.removed == []
+
+
+def test_a_gone_bots_failed_removal_still_lets_the_live_bots_sync(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    store.jobs.append(
+        _StoredJob(
+            "stray",
+            page_refresh.managed_key("gone-bot", "ci"),
+            "x:refresh",
+            "id-gone",
+            _Schedule(every_secs=600),
+        )
+    )
+
+    async def refuse(job_id: str, **_kw: Any) -> bool:
+        raise OSError("crons.json is locked")
+
+    store.remove_job_async = refuse  # type: ignore[method-assign]
+    synced: list[str] = []
+
+    async def fake_sync(_crons: Any, slug: str, member: str, _label: str = "") -> dict:
+        synced.append(slug)
+        return {}
+
+    monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: ({"ada-bot": "ada"}, {"ada-bot"}))
+    monkeypatch.setattr(page_refresh, "sync", fake_sync)
+    asyncio.run(page_refresh.sync_all(store))
+    assert synced == ["ada-bot"]
+    assert [j.id for j in store.jobs] == ["stray"]
 
 
 def test_a_bindings_folder_that_cannot_be_listed_removes_no_job(monkeypatch, tmp_path) -> None:

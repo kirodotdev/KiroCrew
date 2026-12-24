@@ -674,13 +674,21 @@ async def sync_all(crons: Any) -> None:
                 continue
             removed: list[str] = []
             try:
-                for job in slug_jobs:
-                    await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
-                    removed.append(job.id)
-            finally:
-                # The same rule as `_sync`: a removal that committed before a later one
-                # failed still has its run stopped.
-                await _end_runs(crons, removed)
+                try:
+                    for job in slug_jobs:
+                        await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
+                        removed.append(job.id)
+                finally:
+                    # The same rule as `_sync`: a removal that committed before a later
+                    # one failed still has its run stopped.
+                    await _end_runs(crons, removed)
+            except Exception:
+                # Its files stay for the jobs still in the store; a retired job is
+                # refused at each fire, and the next start tries again.
+                logger.warning(
+                    "page refresh: removing %s's refresh jobs failed", slug, exc_info=True
+                )
+                continue
             await asyncio.to_thread(remove_scripts, slug)
     for slug, member in bots.items():
         try:

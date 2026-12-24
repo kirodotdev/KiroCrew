@@ -148,7 +148,7 @@ credential redactor would rewrite is refused too, since types are served to the 
 readers and name its jobs; the state read scrubs each type as it does the label. The sync is
 idempotent; the scheduler's start runs it for every Bot (`sync_all`) and removes the
 jobs of a Bot that is gone (its binding file absent; a binding that does not resolve
-right now keeps its jobs, and a pinned page that cannot be read changes no job), and deleting a Bot removes its jobs with its goal
+right now keeps its jobs, and a pinned page that cannot be read changes no job; one Bot's failure is logged and the rest go on), and deleting a Bot removes its jobs with its goal
 check-ins. A failed sync does not undo the apply: the reply's `refresh` names it.
 
 The jobs run on their schedule, on each Heartbeat (`run_page_refresh`; a Heartbeat whose
