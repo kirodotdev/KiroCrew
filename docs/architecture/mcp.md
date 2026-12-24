@@ -2702,8 +2702,16 @@ connection-private, mid-call respawn and prewarm -- through `_acquire_backend`:
   frees nothing. The pool can therefore hold more entries than `max_backends`
   while older builds still serve open chats; `HostBudget` still charges every
   spawn. An older build is reclaimed only as any idle backend is (the idle sweep,
-  or the credential drain), so a kept-alive server keeps its idle older build
-  until gatewayd restarts.
+  or the credential drain). For a kept-alive server, `evict_idle` exempts only
+  the entry a stub attached to most recently (`Backend.last_attached_at`, 0
+  until a stub attaches, so a prewarmed entry never outranks one a chat
+  reached) among the entries sharing its build-free key, so after an upgrade
+  the older build idles out and frees its `HostBudget` charge once it is
+  reaped. A pinned (prewarmed) older build is still skipped until the prewarm
+  pass drops its key from the hot set. The pool keeps no record of which build is current:
+  when a stub attaches to an older build while the newer one has none (a
+  transparent respawn, a resource holder's replayed Register, an app callback),
+  the newer idle build is the one that idles out, and the next chat cold-starts it.
 
 Acquisition order inside `_acquire_backend`'s spawn closure -- after the per-key
 `_spawn_locks` dedup and after `CircuitBreaker.allow`, so a permit is never held
