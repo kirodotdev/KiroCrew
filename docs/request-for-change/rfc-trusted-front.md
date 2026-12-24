@@ -342,18 +342,33 @@ class FrontVerifier(Protocol):
 Rules of the interface:
 
 - **The verifier names its headers.** The core cannot know which header carries
-  an edition's credential. The verifier declares the names once, at start. The
+  an edition's credential. The verifier declares the names, and the core asks
+  for them on each request, in the marker layer and again in admission. The
   marker layer passes it only those headers, and removes them from the request.
   A verifier that declares none can verify nothing.
+- **Reserved headers.** A verifier may not declare a header the core reads
+  itself: `Host`, `Origin`, `Referer`, `Cookie`, `Content-Length`,
+  `Content-Type`, `Content-Encoding`, `Transfer-Encoding`, `Connection`,
+  `Upgrade`, any header whose name starts with `Sec-WebSocket-`, and the local
+  credential headers (`LOCAL_CREDENTIAL_HEADERS`). Names are compared without
+  case. A declaration that holds one of these, or a name that is not a header
+  name of at most 64 characters, is unusable as a whole, and `signed` mode
+  then refuses every request.
 - **No credential terms in the signature.** Nothing about the credential's
   format crosses the interface. What goes in is header values. What comes out
-  is a subject and an optional expiry.
+  is a subject and an optional expiry. The answer may be the core's
+  `VerifiedFront` or any object that carries a string `subject` and an
+  `expires_at`.
 - **Off the event loop.** `verify` must not block the loop; the note at the top
   of `token_auth_middleware` gives the reason. The core awaits it under a fixed
   timeout (proposed: 5 seconds).
 - **Every failure refuses.** `None`, an exception, a timeout, an empty subject,
   or an expiry already in the past: the request is refused with the one
-  admission answer. Nothing falls back to `header` mode or to the token flow.
+  admission answer. So is a request that sends a declared header more than
+  once or sends none of them, an answer that does not carry a `subject` and an
+  `expires_at` or whose `subject` is not a string, and an answer whose expiry
+  is a boolean, is not a number, or is NaN or infinite. Nothing falls back to
+  `header` mode or to the token flow.
 - **The default verifies nothing.** The public default adapter declares no
   headers and returns `None`. A standalone install in `signed` mode refuses
   every request.
@@ -377,8 +392,8 @@ Contract cost, checked against main:
 - Only `build_default_context` (`platform/bootstrap.py`) builds the context, so
   a new required field breaks no companion that starts from it.
 - A default adapter in `platform/defaults.py`, the Protocol beside the other
-  runtime interfaces, and the field table and "Edition seam additions" section
-  of `platform-context.md` are updated with it.
+  runtime interfaces, and the field table and the "Contract versioning" seam
+  list of `platform-context.md` are updated with it.
 
 ### 5.6 Origin, Host and redirect
 
@@ -401,9 +416,9 @@ each gets one rule that applies only to a request this listener owns.
 - **`Host`.** It must name the host of a configured origin, or the address the
   connection arrived on (for a loopback address, `localhost` too). The port in
   `Host` is not compared. Anything else, a missing `Host` included, is refused
-  with 403 `trusted_front_host` by the marker layer. `check_host` then accepts
-  the configured origins' hosts for a request this listener owns, and no
-  other.
+  with 403 `trusted_front_host` by the marker layer. `check_host` then applies
+  the same rule to a request this listener owns: a configured origin's host,
+  the arrival address, or `localhost` for a loopback address, and no other.
 - **The canonical redirect** (`build_host_canonical_redirect` in
   `dashboard/server_runtime/security_middleware.py`) is skipped on this
   listener, as it is for the relay and SSM. Otherwise the browser would be sent
@@ -425,6 +440,14 @@ and sentences say "relay".
 | Local credentials | The local token mint, sign-in link mints, refresh rotation, the secrets vault, app secret exchange and registration, webhook bearers, the relay viewer | `trusted_front_local_credential` |
 | Shutdown | `/api/shutdown` | `trusted_front_shutdown_refused` |
 | Path form | A path not in canonical form | `trusted_front_path_noncanonical` |
+
+Two routes beyond the relay's table are refused on this listener only, with
+`trusted_front_local_credential`:
+
+- `POST /v1/crew/owner/grants`. It hands out a client secret for another
+  listener, the entry port, which honours it after the front's session ends.
+- `POST /api/auth/logout`. It reads the Crew cookies it is sent, revokes them
+  and answers `Set-Cookie`.
 
 Credentials on this listener:
 
@@ -525,17 +548,17 @@ runs before both, so neither is reachable on this listener.
 | `dashboard/crew_api_embed.py`, `from_this_machine`; `dashboard/routes/local_authorization.py`, `_refused` | "Direct local and not relayed" | Not from this machine |
 | `dashboard/crew_api_entry_grants.py`, `api_token` | The entry grant exchange answers 404 off the entry port | Stays refused; no edit |
 | `dashboard/handlers/members_access.py`, `_audit_teammate_denied`, `_audit_teammate_read` | Audit label of a relay teammate | Does not apply: no teammate on this listener |
-| `dashboard/handlers/relay_viewer.py`, `api_relay_viewer_crews`, `api_relay_viewer_crews_seen`, `api_relay_viewer_browser_open` | Refused to a relayed caller | Refused (also by the route limit) |
-| `dashboard/handlers/remote_control.py`, `_view`, `api_remote_control_put` | A relayed caller sees the state but cannot turn Remote Control off | The same here |
+| `dashboard/handlers/relay_viewer.py`, `api_relay_viewer_crews`, `api_relay_viewer_crews_seen`, `api_relay_viewer_browser_open` | Refused to a relayed caller | Refused by the route limit (section 5.7), before a handler runs. The handlers' own test stays the relay caller's; no edit |
+| `dashboard/handlers/remote_control.py`, `_view`, `api_remote_control_put` | A relayed caller sees the state but cannot turn Remote Control off | The same here. The refusal keeps the relay's code, `relay_remote_control_refused`, which the dashboard already reads |
 | `dashboard/handlers/auth_refresh.py`, `api_auth_me` | `auth_method` | `trusted_front` |
 | `dashboard/handlers/_shared_access.py`, `_caller_bounds` | Zero lifetime for tailnet and SSM mints | Zero lifetime here |
 | `dashboard/instance_pane_relay.py`, `_mint_peer_key`; `dashboard/token_auth_paths.py`, `_exact_method_bypass`; `dashboard/token_auth.py`, `_check_pin`, `_peer_key_for_request` | Entry-port carve-outs | Not reached: no token flow, no instances, no token-free path |
 | `apps/routes_listing.py`, `handle_list_apps` | App listing for an SSM guest | Does not apply: the caller is the owner |
 | `shared_crew/routes_identity.py`, `_tailnet_person`; `shared_crew/teammate_access.py`, `_tailnet_collaborator` | Tailnet person lookups | Does not apply: no tailnet peer |
 
-For this table the lines around each hit were read, except the relay viewer
-row, the entry-port carve-outs row and the last row, which were located by
-search.
+For this table the lines around each hit were read, except the entry-port
+carve-outs row and the last row, which were located by search. For the relay
+viewer row, each handler's test of the relay caller was read.
 
 **Class 6: identity and provenance.** Section 5.9.
 
@@ -660,9 +683,9 @@ Exit criteria:
   three predicates answer never local and always proxied for it, with and
   without forwarding headers. (Each class 1 site is tested through the
   listener in phase 2, once a request can reach a handler.)
-- `test/test_entry_gate.py`,
-  `test/test_dashboard_server_composition_contract_reach.py` and the SSM,
-  tailnet and relay suites pass unchanged.
+- `test/test_entry_gate.py` and the SSM, tailnet and relay suites pass
+  unchanged. `test/test_dashboard_server_composition_contract_reach.py` pins
+  the chain's order, so its pinned order gains the marker layer, and it passes.
 
 **Phase 2: `header` mode.** The owner subject, subject header and origins
 settings, admission by the subject header, the published keys, the provenance,
@@ -672,9 +695,11 @@ subject header, because phase 3 needs the rest.
 
 Exit criteria:
 
-- Wrong case, a trailing space, a prefix, a look-alike character, two header
-  values and an empty header are each refused. An unset owner subject refuses a
-  request whose header is empty.
+- Wrong case, a prefix, a look-alike character, a non-breaking space after the
+  value, two header values and an empty header are each refused. An ASCII
+  space or tab around the value is removed by HTTP parsing before the gateway
+  reads the header, so it is not part of the value compared. An unset owner
+  subject refuses a request whose header is empty.
 - A valid owner cookie, `?token=`, bearer and app token on the listener are not
   read, and no `Set-Cookie` leaves.
 - A cross-origin POST is refused; a POST and a WebSocket upgrade with a
@@ -756,10 +781,20 @@ and the start-up log line state it. Whether Kiro Crew's sandbox stops an agent
 command from connecting to a loopback port is **not verified** (Q2); the rule
 above does not rely on it.
 
-The remote limits bound the damage but do not remove it: a process that became
-the owner this way cannot mint a Crew token, read the secrets vault or shut the
-gateway down, and is never "local". It can do everything else the owner does
-from a remote tab.
+The remote limits bound the damage but do not remove it. Through the listener
+itself, a process that became the owner this way is given no Crew token,
+cannot read the secrets vault or shut the gateway down, and is never "local".
+It can do everything else the owner does from a remote tab, and that includes
+the next point.
+
+**The gate fences requests, not what the owner starts.** The gate itself
+issues no Crew credential. But an owner admitted on the listener can still
+open the integrated terminal and define processes the host runs (an MCP server
+definition, an agent spec), when those features are on, as the relayed owner
+can on main. Such a process runs on the host as the gateway's user. It is not
+a request on the listener, so the gate does not fence it, and it can then ask
+for an owner token as a local process. So, in both modes, a front must be
+trusted as much as the owner is.
 
 **The front's credential reaches the gateway on every request.** In `signed`
 mode a gateway that is compromised holds a live credential. A verifier should
