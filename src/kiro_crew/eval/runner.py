@@ -1028,8 +1028,6 @@ def not_evaluated_note(results: list[ScenarioResult]) -> str:
 
 def format_results(results: list[ScenarioResult]) -> str:
     """Format results as a human-readable report."""
-    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-
     lines = ["# Eval Results", ""]
     total_pass = sum(1 for r in results if r.passed)
     lines.append(f"**{total_pass}/{len(results)} scenarios passed**{not_evaluated_note(results)}\n")
@@ -1086,9 +1084,8 @@ def format_results(results: list[ScenarioResult]) -> str:
                 if tr.not_run:
                     lines.append(f"     SKIP {tr.not_run} judge assertion(s): {JUDGE_OFF_HINT}")
                 if tr.status == STATUS_FAIL:
-                    snippet = tr.agent_response[:200].replace("\n", " ")
-                    snippet, _ = redact_exfiltration_urls(snippet)
-                    snippet, _ = redact_credentials(snippet)
+                    # Redacted whole, then cut: a credential across the cut prints none of itself.
+                    snippet = _printed(tr.agent_response.replace("\n", " "))[:200]
                     lines.append(f"     Response: {snippet}")
             lines.append("")
 
