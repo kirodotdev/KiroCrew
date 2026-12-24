@@ -18,7 +18,6 @@ the normal default. Priority stays call-scoped so concurrent paths cannot race.
 from __future__ import annotations
 
 import asyncio
-import importlib
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -256,10 +255,9 @@ class TestRebuildPacing:
 def test_a_row_shorter_than_a_coarse_clock_tick_still_reads_its_time(embedder, monkeypatch):
     """``monotonic()`` steps 15.625 ms on Windows through 3.12, so a few-ms embed read 0
     and got no delay; the elapsed is read from ``perf_counter()``."""
-    rebuild = importlib.import_module("kiro_crew.knowledge.ingestion_rebuild")
     readings = iter([10.0, 10.004])
     clock = SimpleNamespace(monotonic=lambda: 5000.0, perf_counter=lambda: next(readings))
-    monkeypatch.setattr(rebuild, "_time", clock)
+    monkeypatch.setattr(ingestion, "_time", clock)
     monkeypatch.setattr(ingestion, "bulk_pace_delay", lambda elapsed: elapsed)
 
     _vec, delay = ingestion._embed_row_paced(embedder, "t", "s", "c", PRIORITY_BULK, True)
