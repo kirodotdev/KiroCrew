@@ -41,12 +41,14 @@ Each function here whose first parameter is ``self`` is an ``AcpClient`` method:
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_native_child_by_tool_use``, ``_native_child_cancellable``,
-``_native_child_overflow``, ``_native_child_rows``,
-``_native_child_turn``, ``_prompt_or_tool_seen``.
+Instance fields written: ``_native_child_by_tool_use``, ``_native_child_overflow``,
+``_native_child_rows``, ``_native_child_turn``, ``_prompt_or_tool_seen``.
 
 Instance fields read: ``_native_child_requests``, ``_native_child_sids``, ``_process``,
 ``_session_id``.
+
+``note_cancel_grant`` writes ``_native_child_cancellable`` on the reader it is given, a
+client or a shared runtime's handle.
 """
 
 from __future__ import annotations

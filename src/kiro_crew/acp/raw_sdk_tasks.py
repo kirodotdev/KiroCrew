@@ -518,7 +518,7 @@ def note_idle_agent_end(reader: Any, msg: JsonRpcMessage) -> None:
 
     Such a frame starts no turn and waits for the next one, so without this the Agent's
     card would read as running until a person writes. An Agent whose cancel right a frame
-    withdraws while it works is lost: no end follows, and a Stop can no longer name it. The
+    withdraws while it works is lost: no end follows, and no Stop can name it. The
     next turn reads the frame again, and so may this, to no effect.
     """
     state = getattr(reader, "_raw_sdk", None)

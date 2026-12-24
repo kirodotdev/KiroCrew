@@ -1236,9 +1236,7 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
     if agent_id.startswith("native:") and hasattr(state, "_native_cards"):
         card_info = getattr(state, "_native_cards", {}).get(agent_id)
         if card_info:
-            from kiro_crew.dashboard.chat_turn.native_cards import (
-                _native_card_feed as native_card_feed,
-            )
+            from kiro_crew.dashboard.chat_runner import _native_card_feed
             from kiro_crew.dashboard.native_child_stop import harness_stops_native_child
 
             # A harness that can stop this one child is asked to, and the card
@@ -1287,7 +1285,7 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
                     _rec["stopped"] = True
                     _rec["outcome"] = "stopped"
                     # What the card showed stays; the marker stands in for nothing.
-                    shown = native_card_feed(_slot._native_subagent_output, agent_id)
+                    shown = _native_card_feed(_slot._native_subagent_output, agent_id)
                     _rec["result"] = shown or "(cancelled)"
             except Exception:
                 logger.debug("native cancel: tracker update failed for %s", agent_id, exc_info=True)
