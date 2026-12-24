@@ -216,6 +216,31 @@ async def api_cron_script_source(request: web.Request) -> web.Response:
         return web.json_response({"error": message, "code": code}, status=422)
     # _read_script_source_sync returns exactly one of (payload, err) non-None.
     assert payload is not None
+    from kiro_crew.dashboard import page_refresh
+
+    expected = page_refresh.expected_digest(job)
+    if expected and payload["sha256"] != expected:
+        # A Dashboard refresh job runs only the bytes its file name hashes. Bytes
+        # that differ are never shown as its source: Resume would then turn on the
+        # job for code the owner reviewed but that will never run, or that a page
+        # sync later replaces with code they never saw.
+        _sel().log_api_access(
+            caller="dashboard",
+            operation="cron.script_source",
+            outcome="denied",
+            source="api_cron_script_source",
+            resources=f"job_id={job_id} code=refresh_script_changed",
+        )
+        return web.json_response(
+            {
+                "error": (
+                    "this Dashboard refresh script's file was changed after it was "
+                    "written; apply the Bot's page again to restore it, then review it"
+                ),
+                "code": "refresh_script_changed",
+            },
+            status=409,
+        )
     _sel().log_api_access(
         caller="dashboard",
         operation="cron.script_source",

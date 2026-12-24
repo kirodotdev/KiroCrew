@@ -805,6 +805,24 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
             return reason
         _audit_fire_time_decision(job.id, "cron_command_body", "allowed")
     elif job.script:
+        from kiro_crew.dashboard import page_refresh
+
+        if page_refresh.job_owner(job) is not None:
+            # A page's refresh script runs on the owner's yes to the bytes its file
+            # name hashes: an edit in place after that yes is refused, and so is a
+            # run of a job that is off ("Run now" included). A key that only starts
+            # with the prefix is another installer's job, vetted as any script cron.
+            # Asked BEFORE the path is resolved: a refresh file that is gone is a
+            # refusal (it reads as changed), never an error the run is counted for.
+            reason = page_refresh.run_refusal(job)
+            if isinstance(reason, page_refresh.RefreshSkip):
+                # Nothing was decided: the run has nowhere to record, and the gate
+                # that asked settles it as a skip, not a denial.
+                return reason
+            if reason:
+                _audit_fire_time_decision(job.id, "dashboard_refresh_script", "denied", reason)
+                return reason
+            _audit_fire_time_decision(job.id, "dashboard_refresh_script", "allowed")
         # A PERSISTED spec, already vetted at authoring time, so a stored
         # absolute app-bundle path is legitimate here; authoring paths stay
         # confined to crons/ because they pass neither keyword.

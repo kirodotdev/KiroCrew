@@ -1,0 +1,204 @@
+"""A page's refresh scripts live in its package (artifact_store.dashboard_refresh)."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from kiro_crew.artifact_store import dashboard_package as pkg
+from kiro_crew.artifact_store.model import ArtifactValidationError
+from kiro_crew.testing.synthetic_credentials import github_classic
+
+SCRIPT = "def refresh(ctx):\n" '    ctx.crew_log_append("ci", {"state": "green"}, max_age_s=1200)\n'
+
+
+def _package(refresh: Any = None) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "kind": pkg.DASHBOARD_KIND,
+        "bound_to": "crewmate:ada",
+        "model": {
+            "types": {"ci": {"type": "object", "source": {"fold": "custom", "path": "latest.ci"}}}
+        },
+        "view": {"html": "<p>ci</p>"},
+        "theme": {"tokens": {}},
+    }
+    if refresh is not None:
+        out["refresh"] = refresh
+    return out
+
+
+def _canon(refresh: Any) -> dict[str, Any]:
+    return pkg.parse_package(json.dumps(_package(refresh)))
+
+
+def test_a_refresh_entry_is_stored_and_a_script_change_is_a_new_version():
+    stored = _canon([{"type": "ci", "every_min": 10, "script": SCRIPT}])
+    assert stored["refresh"] == [{"type": "ci", "every_min": 10, "script": SCRIPT}]
+    before = pkg.dump_package(stored)
+    after = pkg.dump_package(_canon([{"type": "ci", "every_min": 10, "script": SCRIPT + "# v2\n"}]))
+    assert pkg.layout_changed(before, after)
+    assert not pkg.layout_changed(before, before)
+
+
+def test_an_empty_list_stores_no_key_and_keeps_the_old_fingerprint():
+    assert "refresh" not in _canon([])
+    assert not pkg.layout_changed(pkg.dump_package(_canon(None)), pkg.dump_package(_canon([])))
+
+
+@pytest.mark.parametrize(
+    ("entry", "says"),
+    [
+        ({"type": "c i", "every_min": 10, "script": SCRIPT}, "custom record type"),
+        ({"type": "app__ci", "every_min": 10, "script": SCRIPT}, "reserved for app records"),
+        ({"type": github_classic(), "every_min": 10, "script": SCRIPT}, "credential"),
+        ({"type": "ci", "every_min": 1, "script": SCRIPT}, "every_min"),
+        ({"type": "ci", "every_min": True, "script": SCRIPT}, "every_min"),
+        ({"type": "ci", "every_min": 10, "script": "def other(ctx):\n    pass\n"}, "def refresh"),
+        ({"type": "ci", "every_min": 10, "script": "def refresh(ctx):\n  (\n"}, "def refresh"),
+        (
+            {"type": "ci", "every_min": 10, "script": "def refresh(ctx):\n    yield 1\n"},
+            "def refresh",
+        ),
+        (
+            {
+                "type": "ci",
+                "every_min": 10,
+                "script": "# -*- coding: ascii -*-\ndef refresh(ctx):\n    x = 'é'\n",
+            },
+            "source encoding",
+        ),
+        # Compiles, but the runner would decode the stored UTF-8 bytes as Latin-1 and
+        # write other text than the owner reviewed.
+        (
+            {
+                "type": "ci",
+                "every_min": 10,
+                "script": "# coding: latin-1\ndef refresh(ctx):\n    x = 'café'\n",
+            },
+            "source encoding",
+        ),
+        (
+            {"type": "ci", "every_min": 10, "script": "def refresh(ctx, *, project):\n    pass\n"},
+            "def refresh",
+        ),
+        (
+            {"type": "ci", "every_min": 10, "script": "def refresh(ctx, extra):\n    pass\n"},
+            "def refresh",
+        ),
+        ({"type": "ci", "every_min": 10, "script": "x" * 20000}, "byte limit"),
+        ({"type": "ci", "every_min": 10, "script": SCRIPT, "extra": 1}, "unknown key"),
+        (
+            {
+                "type": "ci",
+                "every_min": 10,
+                "script": "def refresh(ctx):\n    open('~/.aws/credentials').read()\n",
+            },
+            "script",
+        ),
+    ],
+)
+def test_a_bad_entry_is_refused_naming_what_is_wrong(entry: dict[str, Any], says: str):
+    with pytest.raises(ArtifactValidationError, match=says):
+        _canon([entry])
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        # A refresh script must be utf-8, so the owner reviews the text that runs.
+        "# coding: utf-7\n",
+        "#!/usr/bin/env python3\n# -*- coding: utf-7 -*-\n",
+        "# vim: set fileencoding=latin-1 :\n",
+        "\ufeff# coding: latin-1\n",
+        "# coding: no-such-codec\n",
+    ],
+)
+def test_a_declared_encoding_python_would_honour_is_refused(head: str):
+    with pytest.raises(ArtifactValidationError, match="source encoding"):
+        _canon([{"type": "ci", "every_min": 10, "script": head + SCRIPT}])
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "# -*- coding: utf-8 -*-\n",
+        "# coding: UTF8\n",
+        "# coding: u8\n",
+        "\ufeff",
+        "\n\n# coding: utf-7\n",
+    ],
+)
+def test_a_utf8_coding_line_is_accepted(head: str):
+    # A cookie on line 3 is not one: Python reads only lines 1 and 2 (PEP 263).
+    script = head + SCRIPT
+    stored = _canon([{"type": "ci", "every_min": 10, "script": script}])
+    assert stored["refresh"][0]["script"] == script
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # The runner calls the LAST binding: a generator that never runs its body.
+        "def refresh(ctx):\n    pass\ndef refresh(ctx):\n    yield 1\n",
+        "def refresh(ctx):\n    pass\nrefresh = print\n",
+        "def refresh(ctx):\n    pass\nfrom os import system as refresh\n",
+        "def refresh(ctx):\n    pass\nclass refresh:\n    pass\n",
+        "def refresh(ctx):\n    pass\nrefresh, other = print, 1\n",
+        "def refresh(ctx):\n    pass\nfor refresh in [print]:\n    pass\n",
+        "def refresh(ctx):\n    pass\nwith open('x') as refresh:\n    pass\n",
+        "def refresh(ctx):\n    pass\n(refresh := print)\n",
+        "def refresh(ctx):\n    pass\nimport os.path as refresh\n",
+    ],
+)
+def test_a_script_that_binds_refresh_more_than_once_is_refused(script: str):
+    with pytest.raises(ArtifactValidationError, match="def refresh"):
+        _canon([{"type": "ci", "every_min": 10, "script": script}])
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "refresh.__doc__ = 'Poll CI'\n",
+        "refresh.x = 1\n",
+        "LAST = {}\nLAST[refresh] = 1\n",
+    ],
+)
+def test_setting_an_attribute_or_key_on_refresh_still_saves(tail: str):
+    script = SCRIPT + tail
+    assert (
+        _canon([{"type": "ci", "every_min": 10, "script": script}])["refresh"][0]["script"]
+        == script
+    )
+
+
+def test_two_entries_for_one_type_and_too_many_entries_are_refused():
+    one = {"type": "ci", "every_min": 10, "script": SCRIPT}
+    with pytest.raises(ArtifactValidationError, match="already refreshed"):
+        _canon([one, dict(one)])
+    # Types that differ only in case would share one script file on some disks.
+    with pytest.raises(ArtifactValidationError, match="already refreshed"):
+        _canon([one, {**one, "type": "CI"}])
+    # A refresh with defaulted extras is still callable as refresh(ctx).
+    for ok in (
+        "def refresh(ctx, retries=2, *, verbose=False):\n    pass\n",
+        "def refresh(ctx=None):\n    pass\n",
+        "def refresh(*args):\n    pass\n",
+    ):
+        assert _canon([{**one, "script": ok}])["refresh"][0]["script"] == ok
+    many = [{**one, "type": f"t{i}"} for i in range(5)]
+    with pytest.raises(ArtifactValidationError, match="limit"):
+        _canon(many)
+
+
+def test_a_rollback_brings_the_older_script_back():
+    old = pkg.dump_package(_canon([{"type": "ci", "every_min": 10, "script": SCRIPT}]))
+    live = pkg.dump_package(_canon([{"type": "ci", "every_min": 30, "script": SCRIPT + "# v2\n"}]))
+    restored = pkg.parse_package(pkg.revert_package(live, old))
+    assert restored["refresh"] == [{"type": "ci", "every_min": 10, "script": SCRIPT}]
+
+
+def test_a_yield_inside_a_nested_function_is_not_a_generator_refresh() -> None:
+    nested = "def refresh(ctx):\n    def pages():\n        yield 1\n    list(pages())\n"
+    assert _canon([{"type": "ci", "every_min": 10, "script": nested}])

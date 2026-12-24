@@ -176,7 +176,10 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
                 return None
             if await _awaits_host_sign_in(job, quiet=True):
                 # A tick that woke no one writes no row, and a waiting tick woke
-                # no one. Its owner hears it from the notice.
+                # no one. Its owner hears it from the notice. A Heartbeat's page
+                # refresh needs no model and no sign-in, so it still runs.
+                if not is_stale_wake:
+                    await goal_reminder.refresh_without_wake(self.dashboard_state, job)
                 return None
             if is_stale_wake:
                 outcome = await stale_wake.fire(self.dashboard_state, self.cron_svc)
@@ -344,11 +347,21 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             finally:
                 if admitted is not None:
                     admitted.pop(script_key, None)
-            if job.last_status == "error" and not getattr(job, "run_never_started", False):
+            from kiro_crew.dashboard import page_refresh as _refresh
+
+            if (
+                job.last_status == "error"
+                and not getattr(job, "run_never_started", False)
+                and not getattr(job, "run_skipped", False)
+                and not (getattr(job, "fire_time_denied", False) and _refresh.job_owner(job))
+            ):
                 # A failed run writes no record, so the crewmate's page would keep the
                 # last good one as current: the gateway records the failure there. A
                 # run that never started (overlap guard, admission closed, pool
                 # starved) is not a failure of the job, as the scheduler counts it.
+                # Nor is a page refresh run refused before it ran (off, retired, a
+                # changed file): Schedule's row says why, and a failure record on the
+                # page would read as a broken script.
                 await self._record_bound_script_failure(job)
             return result
 
@@ -1417,6 +1430,10 @@ async def _start_cron_after_memory_ready(self: GatewayOrchestrator) -> None:
     from kiro_crew.dashboard import stale_wake
 
     stale_wake.schedule_sync(self.cron_svc)
+    # Each Bot page's refresh jobs follow the version in force; matched once here.
+    from kiro_crew.dashboard import page_refresh
+
+    page_refresh.schedule_sync_all(self.cron_svc)
     if self.sessions:
         self.cron_svc.start_reaper(self.sessions)
     else:
