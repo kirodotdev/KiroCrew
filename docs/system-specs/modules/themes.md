@@ -369,13 +369,18 @@ unchanged. The option is set at construction and a theme change only swaps
    such as a Windows sharing violation on the rename) renames the set-aside
    record back under the same lock, so a failed install leaves the old pack
    with its record, byte for byte. Once the new pack has landed the set-aside
-   record is removed, after the new record is written or when a later step
-   fails. Because it is a file and not held in memory, a process that stops
-   mid-promotion leaves it on disk: the next list, refresh or install of the
-   slug renames it back only when it is well formed and its `content_sha256`
-   equals the SHA-256 of the pack now at the slug (the crash came before the
-   swap), and removes it otherwise (a new pack landed, the pack is gone or was
-   edited, or it holds a link). A live record always wins over a set-aside one.
+   record is removed right after the landing rename, before the displaced pack
+   is deleted (and again after the new record is written, or when a later step
+   fails, if that removal did not happen). Because it is a file and not held in
+   memory, a process that stops mid-promotion leaves it on disk: the next list,
+   refresh or install of the slug renames it back only when it is well formed
+   and its `content_sha256` equals the SHA-256 of the pack now at the slug, so
+   only onto a pack with exactly the bytes it describes, and removes it
+   otherwise (a new pack landed, the pack is gone or was edited, or it holds a
+   link). One window remains: a crash between the landing rename and that
+   removal, when the new pack has byte-identical contents from another source,
+   brings back the old source; the next Refresh then fetches from that source
+   and installs only what an install could. A live record always wins over a set-aside one.
    That digest is taken only when a set-aside file exists and no record reads,
    never on an ordinary list. The list and refresh read without the per-slug
    lock; they take it for recovery without waiting, and when a promotion holds

@@ -1019,40 +1019,67 @@ class TestFailedSwapsDeepJsonAndRecordFiles:
 
 class _Crash(BaseException):
     """The process stops here: nothing after it runs, no ``except`` or ``finally``
-    of the product's own does its clean-up (both helpers are stubbed out too)."""
+    of the product's own does its clean-up (the restore and discard helpers turn
+    into no-ops from this point on)."""
 
 
 def _crash_mid_promotion(
-    themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str
+    themes_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    when: str,
+    *,
+    b_accent: str = "#bbbbbb",
 ) -> bytes:
-    """Install A (recorded), then die part-way through installing B. Returns A's record.
+    """Install A from folder ``a`` (recorded), then die part-way through installing
+    from folder ``b``. Returns A's record. ``b_accent="#aaaaaa"`` makes ``b`` hold
+    exactly A's bytes: the same pack from another source.
 
     ``before-landing``: right after A's record is set aside, at the first rename of
     the swap, so pack A is intact at the slug with its record only in the
-    set-aside file. ``after-landing``: B is at the slug and only the clean-up of
-    the displaced A dies, before B's record is written. ``after-record``: B and its
-    record are written and the process dies before the set-aside file is removed.
+    set-aside file. ``landing-gap``: right after the landing rename, before the
+    set-aside file is removed (the one-step gap the early removal leaves).
+    ``after-landing``: the clean-up of the displaced A dies, after the set-aside
+    file was removed and before B's record is written. ``after-record``: B's
+    record is written and both removals of the set-aside file failed.
     """
     a = _pack(tmp_path / "a", accent="#aaaaaa")
     assert th._do_install("local", {"path": str(a)})[2] == 200
     before = _record_file(themes_dir).read_bytes()
-    b = _pack(tmp_path / "b", accent="#bbbbbb")
+    b = _pack(tmp_path / "b", accent=b_accent)
     dest = themes_dir / "lcars"
     real_replace, real_rmtree = Path.replace, shutil.rmtree
+    real_restore = theme_sources.restore_stashed_record
+    real_discard = theme_sources.discard_stashed_record
+    crashed = [False]
+
+    def _crash() -> None:
+        crashed[0] = True
+        raise _Crash
 
     def _replace(self: Path, target: Any) -> Path:
         if when == "before-landing" and self == dest:
-            raise _Crash
-        return real_replace(self, target)
+            _crash()
+        out = real_replace(self, target)
+        if when == "landing-gap" and self.name.startswith(".install-staging-"):
+            _crash()
+        return out
 
     def _rmtree(path: Any, *args: Any, **kw: Any) -> None:
         if when == "after-landing" and Path(path).name.startswith(".lcars.old-"):
-            raise _Crash
+            _crash()
         real_rmtree(path, *args, **kw)
 
+    def _restore(slug: str) -> bool:
+        return True if crashed[0] else real_restore(slug)
+
+    def _discard(slug: str) -> None:
+        if not crashed[0] and when != "after-record":
+            real_discard(slug)
+
     with monkeypatch.context() as m:
-        m.setattr(theme_sources, "restore_stashed_record", lambda slug: True)
-        m.setattr(theme_sources, "discard_stashed_record", lambda slug: None)
+        m.setattr(theme_sources, "restore_stashed_record", _restore)
+        m.setattr(theme_sources, "discard_stashed_record", _discard)
         m.setattr(Path, "replace", _replace)
         m.setattr(shutil, "rmtree", _rmtree)
         if when == "after-record":
@@ -1060,12 +1087,13 @@ def _crash_mid_promotion(
         else:
             with pytest.raises(_Crash):
                 th._do_install("local", {"path": str(b)})
-    assert _prior_file(themes_dir).read_bytes() == before
+    if when != "after-landing":  # after landing, the test checks what is left
+        assert _prior_file(themes_dir).read_bytes() == before
     if when == "after-record":
         assert _record(themes_dir)["path"] == str(b.resolve())
     else:
         assert not _record_file(themes_dir).exists()
-    assert _accent(themes_dir) == ("#aaaaaa" if when == "before-landing" else "#bbbbbb")
+    assert _accent(themes_dir) == ("#aaaaaa" if when == "before-landing" else b_accent)
     return before
 
 
@@ -1073,8 +1101,9 @@ class TestCrashWhileTheRecordIsSetAside:
     """A promotion sets the old record aside as ``.sources/<slug>.json.prior`` instead
     of holding it in memory, so a process that dies mid-promotion leaves it on disk.
     The next read, list, refresh or install of that slug puts it back when the pack
-    at the slug is the one it describes (same snapshot digest), and removes it
-    otherwise. It is never put back onto a pack it does not describe, and at most
+    at the slug has exactly the bytes it describes (same snapshot digest), and
+    removes it otherwise. The promotion removes it one step after the landing
+    rename, so only a crash in that gap can leave it beside a new pack. At most
     one exists per slug."""
 
     @pytest.mark.asyncio
@@ -1122,7 +1151,7 @@ class TestCrashWhileTheRecordIsSetAside:
         monkeypatch: pytest.MonkeyPatch,
         entry: str,
     ) -> None:
-        _crash_mid_promotion(themes_dir, tmp_path, monkeypatch, "after-landing")
+        _crash_mid_promotion(themes_dir, tmp_path, monkeypatch, "landing-gap")
         if entry == "list":
             status, body = await _call("GET", "/api/themes", user=_OWNER)
             row = _installed_row(body["themes"])
@@ -1142,6 +1171,100 @@ class TestCrashWhileTheRecordIsSetAside:
             assert th._do_install("local", {"path": str(c)})[2] == 200
             assert _record(themes_dir)["path"] == str(c.resolve())
         assert not _prior_file(themes_dir).exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("b_accent", ["#bbbbbb", "#aaaaaa"])
+    async def test_a_crash_in_the_clean_up_after_landing_leaves_the_new_pack_unrecorded(
+        self,
+        themes_dir: Path,
+        allow_install: None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        b_accent: str,
+    ) -> None:
+        """The set-aside record is removed right after the landing rename, before the
+        displaced pack is deleted, so a crash in that delete leaves nothing to
+        recover. That holds when the new pack has the old one's exact bytes from
+        another folder (``#aaaaaa``), where a digest match alone would restore the
+        record naming the old folder."""
+        _crash_mid_promotion(themes_dir, tmp_path, monkeypatch, "after-landing", b_accent=b_accent)
+        # The outcome first: without the early removal, the same-bytes case lists as
+        # refreshable here, with the record naming folder a.
+        status, body = await _call("GET", "/api/themes", user=_OWNER)
+        assert status == 200 and _installed_row(body["themes"])["refreshable"] is False
+        status, out = await _refresh()
+        assert status == 409 and out["code"] == "theme_source_not_recorded"
+        assert not _record_file(themes_dir).exists() and not _prior_file(themes_dir).exists()
+
+    @pytest.mark.parametrize("failure", ["unlink-refused", "raises"])
+    def test_a_failed_early_removal_never_leaves_the_old_record_on_the_new_pack(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+    ) -> None:
+        """The removal right after landing fails once. Refused by the OS, it logs and
+        the install goes on: the new record is written and the backstop removes the
+        set-aside file. Raising something else, it leaves the landed flag set, so
+        the promotion's handler removes the file rather than restoring it, and the
+        new pack stays unrecorded."""
+
+        class _Injected(BaseException):
+            pass
+
+        a = _pack(tmp_path / "a", accent="#aaaaaa")
+        assert th._do_install("local", {"path": str(a)})[2] == 200
+        b = _pack(tmp_path / "b", accent="#bbbbbb")
+        calls = [0]
+        real_unlink_at, real_discard = (
+            theme_sources._unlink_at,
+            theme_sources.discard_stashed_record,
+        )
+
+        def _unlink_at(fd: int, name: str) -> None:
+            # Refuse the first removal once B is at the slug: the early one. (The
+            # stash's own clean-up of a stale file runs while A is still there.)
+            if name.endswith(".json.prior") and _accent(themes_dir) == "#bbbbbb":
+                calls[0] += 1
+                if calls[0] == 1:
+                    raise PermissionError(13, "Permission denied")
+            real_unlink_at(fd, name)
+
+        def _discard(slug: str) -> None:
+            calls[0] += 1
+            if calls[0] == 1:
+                raise _Injected("the early removal failed")
+            real_discard(slug)
+
+        with monkeypatch.context() as m:
+            if failure == "unlink-refused":
+                m.setattr(theme_sources, "_unlink_at", _unlink_at)
+                assert th._do_install("local", {"path": str(b)})[2] == 200
+                assert _record(themes_dir)["path"] == str(b.resolve())
+            else:
+                m.setattr(theme_sources, "discard_stashed_record", _discard)
+                with pytest.raises(_Injected):
+                    th._do_install("local", {"path": str(b)})
+                assert not _record_file(themes_dir).exists()
+        assert calls[0] >= 2  # the early removal, then the backstop or the handler
+        assert _accent(themes_dir) == "#bbbbbb" and not _prior_file(themes_dir).exists()
+        recovered = th._read_record_recovering("lcars")
+        if failure == "unlink-refused":
+            assert recovered is not None and recovered["path"] == str(b.resolve())
+        else:
+            assert recovered is None
+
+    def test_the_disclosed_gap_restores_the_old_source_only_onto_identical_bytes(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The remaining window, pinned so the public text stays true: a crash between
+        the landing rename and the removal, with the old pack's exact bytes from
+        another folder, brings back the record naming the old folder. Different
+        bytes in the same gap are discarded
+        (``test_a_crash_after_the_new_pack_landed_never_restores_the_old_record``)."""
+        before = _crash_mid_promotion(
+            themes_dir, tmp_path, monkeypatch, "landing-gap", b_accent="#aaaaaa"
+        )
+        assert th._read_record_recovering("lcars") is not None
+        assert _record_file(themes_dir).read_bytes() == before
+        assert _record(themes_dir)["path"] == str((tmp_path / "a").resolve())
 
     @pytest.mark.asyncio
     async def test_a_crash_after_the_new_record_keeps_it_and_the_leftover_goes(

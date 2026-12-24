@@ -404,9 +404,11 @@ def restore_stashed_record(slug: str) -> bool:
 def discard_stashed_record(slug: str) -> None:
     """Remove *slug*'s set-aside record once the promotion has committed; best effort.
 
-    A leftover is harmless: it is never read as a record, and
-    :func:`recover_stashed_record` restores it only onto the very pack it
-    describes, so one left after the new pack landed is discarded there.
+    The install calls it right after the landing rename and again after the new
+    record is written. A leftover is never read as a record, and
+    :func:`recover_stashed_record` restores it only onto a pack with exactly the
+    bytes it describes, so one left after a new pack with other bytes landed is
+    discarded there.
     """
     safe = _safe_theme_slug(slug)
     fd = None if safe is None else _pin_sources_dir(create=False)
@@ -441,9 +443,10 @@ def recover_stashed_record(slug: str, pack_digest: Callable[[], str | None]) -> 
     progress. A set-aside record with no live one means the process stopped
     mid-promotion. It is renamed back only when it is well formed and its
     ``content_sha256`` equals *pack_digest()*, the digest of the pack at the slug
-    now: then that pack is the one it describes (the crash came before the new
-    pack landed). Otherwise, a new pack landed, or the pack is gone, and it is
-    removed. With a live record present, the live record wins and the set-aside
+    now: then that pack has exactly the bytes it describes (the crash came before
+    the new pack landed, or in the one-step gap between the landing rename and the
+    install's removal of this file, with byte-identical contents). Otherwise, a
+    new pack landed, or the pack is gone, and it is removed. With a live record present, the live record wins and the set-aside
     one is removed. *pack_digest* runs only on that rare path, never on a list.
     """
     safe = _safe_theme_slug(slug)

@@ -947,6 +947,15 @@ def _do_install(
                     old.rename(dest)  # roll back
                 shutil.rmtree(stage, ignore_errors=True)
                 raise
+            # The new pack is at the slug, so the old record set aside before the
+            # swap names a source it did not come from: remove it now, with no
+            # step between the landing rename and this, rather than after the
+            # displaced pack is deleted and the new record written. A crash in
+            # the delete below then leaves nothing a recovery could put back onto
+            # a same-bytes pack from another source. Best effort (it logs and
+            # never raises OSError), and outside the rollback handler above;
+            # `_record_source` and `_put_back` remove it again if it survives.
+            theme_sources.discard_stashed_record(target_slug)
             shutil.rmtree(old, ignore_errors=True)
             return True
 
@@ -967,10 +976,11 @@ def _do_install(
             exception before the new pack lands, such as a Windows sharing
             violation on the rename, which is re-raised), the record is renamed
             back, so a failed install leaves the old pack with its record. Once the
-            new pack has landed the old record is never put back: it is removed
-            after the new record is written (``_record_source``), and an exception
-            from the clean-up after landing removes it too, leaving the new pack
-            unrecorded, never recorded with the source it replaced.
+            new pack has landed the old record is never put back: ``_swap_onto``
+            removes it right after the landing rename, and ``_record_source`` and
+            an exception from the clean-up after landing remove it again if it
+            survived, leaving the new pack unrecorded, never recorded with the
+            source it replaced.
             ``(None, 200)`` once swapped.
             """
             # A set-aside record an earlier crash left: resolve it against the pack
@@ -1031,7 +1041,8 @@ def _do_install(
                 )
             )
             recorded = theme_sources.write_record(target_slug, source_record)
-            # The promotion has committed: the set-aside old record names the source
+            # Backstop: `_swap_onto` already removed the set-aside old record right
+            # after the landing rename. If that removal failed, it names the source
             # this pack replaced, whether or not the new record could be written.
             theme_sources.discard_stashed_record(target_slug)
             return recorded
