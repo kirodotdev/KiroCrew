@@ -14,6 +14,7 @@ install's config and its Bots, and installs no archive Bot's stores into them.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -127,4 +128,58 @@ def test_a_replace_that_keeps_this_installs_config_installs_no_archive_store(
     # roster, and no store step runs for it.
     assert (row["roster"], row["reasons"]) == ("skipped", ["store_not_carried"]), row
     assert (row["dashboard"], row["briefing"]) == ("none", "none"), row
+    assert "bots" in summary["refused_merges"], summary
+
+
+def _v1_atlas() -> Path:
+    """This install's Atlas as a version-1 Bot: no ``member_id`` and no store of its own."""
+    from kiro_crew.config.loader import _invalidate_config_cache
+
+    mc = data_home()
+    mc.mkdir(parents=True, exist_ok=True)
+    (mc / "config.json").write_text(
+        json.dumps({"agents": {"Atlas": {"kiro_agent": "Atlas", "workspace": "default"}}}),
+        encoding="utf-8",
+    )
+    _invalidate_config_cache()
+    return mc
+
+
+def test_a_replace_that_keeps_a_version_1_bot_installs_no_archive_store(
+    homes: Homes, tmp_path: Path
+) -> None:
+    # The same refused Replace, where this install's Atlas is a version-1 Bot. It has no
+    # database to check, so it is an imported Bot and the store step is what answers:
+    # the folder the archive holds at its slug was carried for the archive's Atlas.
+    from kiro_crew.members import slug_for_name
+
+    mc = homes.use("a")
+    theirs = create_bot("Atlas")
+    board = apply_dashboard(theirs, ATLAS_PAGE)
+    (mc / "members" / theirs.slug / "briefing.md").write_text("theirs\n", encoding="utf-8")
+    archive = export_archive(tmp_path / "a.zip")
+    carried = archive_members(archive)
+    assert f"bot-members/{theirs.slug}/briefing.md" in carried
+    assert f"bot-members/{theirs.slug}/dashboard/instance.json" in carried
+    refused = rewrite_archive(
+        archive, tmp_path / "refused.zip", edit={"config.json": _refused_config}
+    )
+
+    homes.use("b")
+    mc = _v1_atlas()
+    assert slug_for_name("Atlas") == theirs.slug
+
+    summary = apply_import_zip(refused, mode="replace")
+
+    assert "config" in summary["refused_merges"], summary
+    folder = mc / "members" / theirs.slug
+    assert not (folder / "briefing.md").exists()
+    assert not (folder / "dashboard").exists()
+    assert not (mc / "artifacts" / board.package).exists()
+    [row] = [r for r in summary["bots"] if r["bot"] == "Atlas"]
+    assert row["roster"] == "imported", row
+    assert (row["dashboard"], row["briefing"]) == ("not_restored", "not_restored"), row
+    reasons = row["part_reasons"]
+    assert reasons["dashboard"] == "carried_for_other_bot", row
+    assert reasons["briefing"] == "carried_for_other_bot", row
     assert "bots" in summary["refused_merges"], summary

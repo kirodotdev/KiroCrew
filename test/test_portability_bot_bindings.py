@@ -919,3 +919,24 @@ def test_write_dm_binding_only_if_absent_never_follows_a_link_inside_the_folder(
     assert os.path.islink(path) and os.readlink(path) == str(other)
     assert not os.path.lexists(other)
     assert not [name for name in os.listdir(path.parent) if name.endswith(".tmp")]
+
+
+@pytest.mark.parametrize(
+    "keywords", [{"only_if_absent": True}, {}], ids=["only_if_absent", "without_the_keyword"]
+)
+def test_write_dm_binding_refuses_a_link_that_leaves_the_records_folder(tmp_path, keywords):
+    # The link stands at the binding's name before the call. dm_binding_path resolves
+    # the name and refuses a target outside the records folder, so neither form of the
+    # write is reached: nothing is staged and nothing is written.
+    _write_config()
+    path = dm_binding_path("atlas")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "nowhere.json"
+    _symlink_or_skip(target, path)
+    with pytest.raises(members.MemberSlugError):
+        members.write_dm_binding(
+            "atlas", member="Atlas", slot_key=SLOT, memory_store=STORE, **keywords
+        )
+    assert os.path.islink(path) and os.readlink(path) == str(target)
+    assert not os.path.lexists(target)
+    assert not [name for name in os.listdir(path.parent) if name.endswith(".tmp")]
