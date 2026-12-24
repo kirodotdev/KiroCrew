@@ -42,6 +42,7 @@ from kiro_crew.dashboard.chat_runner import (
 from kiro_crew.dashboard.chat_slack import (
     api_chat_slot_slack_unlink,
     list_slack_channels,
+    slot_is_live,
 )
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.conductor_audience import (
@@ -81,6 +82,10 @@ class _ConductorAudienceConflict(Exception):
     def __init__(self, code: str = "conductor_already_mirrored") -> None:
         super().__init__(code)
         self.code = code
+
+
+class _SlotClosed(Exception):
+    """The slot closed or was replaced while the request waited."""
 
 
 def _conductor_mirror_refusal(slot: Any, target: str, code: str) -> web.Response:
@@ -432,6 +437,11 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         refusal response.
         """
         _, transport = governed
+        # The lock waits above can outlive the tab: a close does not take them.
+        # Refuse before resolving a target (which can open a DM) for a slot that
+        # is gone or closing.
+        if not slot_is_live(state, slot):
+            return slot_not_found()
         # Check under the lock before the resolve below opens a DM: a Conductor
         # with a Slack audience must be refused before that side effect.
         if conductor_has_slack_audience(state, slot, session_key):
@@ -622,6 +632,11 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
             # on the loop this write stalls every other task. Await-free by
             # construction, because the lock is per-thread reentrant.
             with state.sessions.batched_save():
+                # The target resolution above awaits; the tab may have closed
+                # during it. Do not claim a conversation for a slot that is no
+                # longer live.
+                if not slot_is_live(state, slot):
+                    raise _SlotClosed
                 # Same map-lock critical section as the Slack link's audience check
                 # and write, so a Slack commit cannot land between this check and
                 # the mirror write. A mirror replaces a mirror; only a Slack thread
@@ -710,6 +725,8 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         # worker takes the map lock inside.
         try:
             await asyncio.to_thread(_claim_binding)
+        except _SlotClosed:
+            return slot_not_found()
         except _ConductorAudienceConflict as exc:
             # A Conductor gets one audience. The Slack commit checks the mirror under
             # the same map lock, so this is the other half of the same invariant.

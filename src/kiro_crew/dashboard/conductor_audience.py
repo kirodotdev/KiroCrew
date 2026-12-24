@@ -147,7 +147,12 @@ def _audit_conductor_link_denial(
     )
 
 
-def _conductor_link_refusal(state: DashboardState, slot: Any, fresh_owner_dm_anchor: bool) -> str:
+def _conductor_link_refusal(
+    state: DashboardState,
+    slot: Any,
+    requested: tuple[bool, str, str],
+) -> str:
+    fresh_owner_dm_anchor, requested_channel, requested_thread = requested
     """The refusal code for linking *slot* here, or ``""`` when it is safe.
 
     Only a new anchor in the owner's own DM carries the owner-DM mark, the one
@@ -183,7 +188,17 @@ def _conductor_link_refusal(state: DashboardState, slot: Any, fresh_owner_dm_anc
         logger.debug("slack link: could not read the slot's Slack binding", exc_info=True)
         return "conductor_already_mirrored"
     if existing_ts and existing_chan:
-        return "" if not owner_dm_refusal(state, slot) else "conductor_already_mirrored"
+        if owner_dm_refusal(state, slot):
+            return "conductor_already_mirrored"
+        same_thread = bool(requested_thread) and str(requested_thread) == str(existing_ts)
+        same_channel = requested_channel in ("", "dm") or str(requested_channel) == str(
+            existing_chan
+        )
+        if (requested_thread and same_thread and same_channel) or (
+            not requested_thread and requested_channel in ("", "dm")
+        ):
+            return ""
+        return "conductor_already_mirrored"
 
     # F3: a named channel or existing thread is not the only problem. Check
     # the origin and outbound mirror first so the first refusal is the real

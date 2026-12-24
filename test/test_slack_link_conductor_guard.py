@@ -146,6 +146,21 @@ async def test_a_conductor_already_linked_to_its_owner_dm_stays_linked(tmp_path,
 
 
 @pytest.mark.asyncio
+async def test_a_named_channel_request_does_not_reuse_an_owner_dm_link(tmp_path, monkeypatch):
+    state = _state(tmp_path, monkeypatch, agent=CONDUCTOR)
+    status, data = await _link(state, {})
+    assert status == 200 and data["ok"] is True
+    posts = state.slack_client.post_message.await_count
+    opens = state.slack_client.open_dm.await_count
+
+    status, data = await _link(state, {"channel": CHANNEL})
+
+    assert status == 409 and data["code"] == "conductor_already_mirrored"
+    assert state.slack_client.post_message.await_count == posts
+    assert state.slack_client.open_dm.await_count == opens
+
+
+@pytest.mark.asyncio
 async def test_a_channel_born_conductor_cannot_take_a_fresh_slack_link(tmp_path, monkeypatch):
     state = _state(tmp_path, monkeypatch, agent=CONDUCTOR)
     state.get_slot("s1").channel_origin = True
@@ -874,3 +889,47 @@ def test_the_unattended_unlinked_note_names_the_tab_not_the_dm():
     note = _conductor_unlinked_note("conductor_unattended")
     assert "scheduled or automated tab" in note
     assert "only in your Slack DM" not in note
+
+
+@pytest.mark.asyncio
+async def test_a_mirror_request_waiting_on_the_switch_lock_does_not_claim_a_closed_slot(
+    tmp_path, monkeypatch
+):
+    from chat_mirror_helpers import _fake_transport, _make_mirror_app, _prep
+
+    from kiro_crew.llm_helpers_parts.model_fallback import slot_switch_session_lock
+
+    state = _prep(tmp_path, monkeypatch)
+    transport = _fake_transport("telegram")
+    state.register_channel_transport(transport)
+    lock = slot_switch_session_lock("dashboard:s1")
+    await lock.acquire()
+    entered = asyncio.Event()
+
+    class _WrappedLock:
+        async def __aenter__(self):
+            entered.set()
+            return await lock.__aenter__()
+
+        async def __aexit__(self, *exc):
+            return await lock.__aexit__(*exc)
+
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_mirror.slot_switch_session_lock",
+        lambda _key: _WrappedLock(),
+    )
+    async with TestClient(TestServer(_make_mirror_app(state))) as client:
+        task = asyncio.create_task(
+            client.post(
+                "/api/chat/slots/s1/mirror-link",
+                json={"channel_type": "telegram", "target_id": "user:123"},
+            )
+        )
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        state._slots.pop("s1", None)
+        lock.release()
+        resp = await asyncio.wait_for(task, timeout=2)
+
+    assert resp.status == 404
+    assert state.sessions.get_mirror_link("dashboard:s1") is None
+    assert transport.send_message.await_count == 0

@@ -683,6 +683,8 @@ async def link_slot_to_slack(
     # channel session, so the link has to live there for the turn path and the
     # link projection (state._slot_links) to find it.
     session_key = effective_session_key(slot)
+    fresh_owner_dm_anchor = (not channel or channel == "dm") and not existing_thread
+    requested = (fresh_owner_dm_anchor, channel, existing_thread)
     # Serialise the complete link attempt for this session. In particular, the
     # already-linked check stays inside the lock so automatic and manual callers
     # cannot both post anchors and then replace each other's binding. The
@@ -746,10 +748,7 @@ async def link_slot_to_slack(
         # store reads can wait on the session-map lock, so they run off the
         # gateway loop.
         async with slot._lock, slot_switch_session_lock(session_key):
-            fresh_owner_dm_anchor = (not channel or channel == "dm") and not existing_thread
-            refusal = await asyncio.to_thread(
-                _conductor_link_refusal, state, slot, fresh_owner_dm_anchor
-            )
+            refusal = await asyncio.to_thread(_conductor_link_refusal, state, slot, requested)
         if refusal:
             _audit_conductor_link_denial(session_key, operation, refusal)
             raise _conductor_link_error(refusal)
@@ -854,7 +853,7 @@ async def link_slot_to_slack(
                     # posts above awaited. Offloaded for the same reason as the
                     # early check: the owner-DM probe may wait on the store lock.
                     refusal = await asyncio.to_thread(
-                        _conductor_link_refusal, state, slot, fresh_owner_dm_anchor
+                        _conductor_link_refusal, state, slot, requested
                     )
                     # The hop ran off the loop: teardown does not take
                     # slot._lock, so a close can have begun or popped the slot
