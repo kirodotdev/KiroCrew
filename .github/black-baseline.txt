@@ -281,7 +281,6 @@ test/test_file_raw.py
 test/test_file_read_resolve.py
 test/test_file_search.py
 test/test_file_search_dirs.py
-test/test_file_send_channel.py
 test/test_file_send_units.py
 test/test_file_stream.py
 test/test_fire_tool_hooks.py

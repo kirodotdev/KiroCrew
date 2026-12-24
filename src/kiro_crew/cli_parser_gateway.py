@@ -1,7 +1,7 @@
 """Argparse definitions for the ``Start here``, ``Run the gateway`` and ``Set it up`` commands.
 
 One registrar per command of those ``cli_help.COMMAND_GROUPS`` sections: doctor, service,
-status, usage, restart, stop, gateway-pid, mcp, logs, token, logout, ledger-sweep, tmp,
+status, usage, restart, stop, gateway-pid, mcp, logs, token, logout, ledger-sweep, slack-posts, tmp,
 update, setup, config, sandbox, kas and manifest. ``kiro_crew.cli.main`` builds the top-level
 parser and
 calls every registrar in the command line's registration order, so a new command of these
@@ -145,6 +145,31 @@ def register_ledger_sweep_parser(sub: _Commands) -> None:
             "(they are listed but kept by default)"
         ),
     )
+
+
+def register_slack_posts_parser(sub: _Commands) -> None:
+    # slack-posts -- reads the local record ``slack.sent_log`` writes; no gateway needed.
+    sp_parser = cli_help.add_command(
+        sub,
+        "slack-posts",
+        description=(
+            "List the Slack posts this install's app made, oldest first: time, channel, "
+            "ts, thread, kind and sender (a cron job, a session or a Bot). Message text "
+            "is not kept."
+        ),
+    )
+    sp_parser.add_argument(
+        "--days",
+        type=positive_int,
+        default=7,
+        metavar="N",
+        help="UTC days to cover, today included (default: 7)",
+    )
+    sp_parser.add_argument("--channel", default="", help="Only posts in this channel id")
+    sp_parser.add_argument(
+        "--sender", default="", help="Only posts whose sender starts with this (e.g. cron:<id>)"
+    )
+    sp_parser.add_argument("--json", action="store_true", help="Print JSON instead of a table")
 
 
 def register_setup_parser(sub: _Commands) -> None:
