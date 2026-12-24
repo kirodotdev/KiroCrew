@@ -1652,7 +1652,7 @@ prefetch reads they share) and `member_store.py` (the private member-store
 assignment). Both slot builders undo the slot they registered when a read raises
 (a non-string title, a malformed row), and both restore drivers log that session
 and go on to the next. The recent-session drivers do the same when the read before the
-build raises or the first line cannot be read (a byte that is not UTF-8, an I/O error):
+build raises or the first line is damaged (a byte that is not UTF-8, an I/O error on a row):
 they warn with the session key and the transcript path and write nothing to the
 transcript, so the next start reads that chat again.
 New orchestration goes to the part of its responsibility. The rules

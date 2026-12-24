@@ -20,6 +20,7 @@ from kiro_crew.dashboard import chat_persistence as cp
 from kiro_crew.dashboard import chat_trust_restart
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import ConversationLog
+from kiro_crew.history_metadata_line import METADATA_LINE_TRANSIENT
 from kiro_crew.log_redaction import install_log_redaction, uninstall_log_redaction
 
 GOOD = [f"chat-{n}-177000000{n}" for n in (1, 2, 3, 5)]
@@ -85,6 +86,16 @@ def _bad_byte(row: int) -> Damage:
 
 def _bad_first_line(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path.write_bytes(path.read_bytes().replace(b'"title": "', b'"title": "\xff', 1))
+
+
+def _first_line_read_error(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every read of the first line fails with an error that may pass (a lock, an I/O error)."""
+    real = ConversationLog._read_metadata_state
+
+    def state(log: ConversationLog, key: str) -> tuple[dict, str]:
+        return ({}, METADATA_LINE_TRANSIENT) if key == BAD_KEY else real(log, key)
+
+    monkeypatch.setattr(ConversationLog, "_read_metadata_state", state)
 
 
 def _overwrite(data: bytes) -> Damage:
@@ -157,6 +168,8 @@ CASES: dict[str, tuple[int, dict, Damage, str]] = {
     # No metadata for a plain reason (no error text): nothing to build from, no damage.
     "empty-file": (40, {}, _overwrite(b""), ""),
     "blank-lines": (40, {}, _overwrite(b"\n\n"), ""),
+    # Not damage either: main reads it as no metadata, and so does this.
+    "first-line-read-error": (40, {}, _first_line_read_error, ""),
     "rows-with-no-metadata-line": (40, {}, _overwrite(b'{"role": "user", "content": "m"}\n'), ""),
 }
 

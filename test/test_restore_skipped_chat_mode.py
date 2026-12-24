@@ -32,6 +32,8 @@ from kiro_crew.dashboard.chat_trust_restart import HeldMode
 from kiro_crew.dashboard.chat_utils import _history_key_for
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.effective_mode import effective_chat_mode
+from kiro_crew.history import ConversationLog
+from kiro_crew.history_metadata_line import METADATA_LINE_TRANSIENT
 from kiro_crew.testing.wait import await_until
 
 MODES = ["trust", "trust_reads", "approve_for_me", "normal-own-pick", "normal"]
@@ -409,6 +411,79 @@ async def test_a_pick_during_the_restore_keeps_a_place_for_a_chat_the_last_recor
 
     assert KEY in getattr(state, chat_trust_restart._SKIPPED_ATTR)
     assert getattr(state, chat_trust_restart._SKIPPED_LEFT_ATTR, 0) == 0
+
+
+OTHER = "chat-1-other"
+# What the chat is at the second start, and what it held at the first.
+PARITY = {"healthy": "own-normal", "skipped": "own-normal", "skipped-after-trust": "trust"}
+
+
+@pytest.mark.parametrize("chat", list(PARITY))
+async def test_a_record_main_removes_ends_a_skipped_chat_as_it_ends_a_healthy_one(
+    data_home: Path, chat: str
+) -> None:
+    """Parity with main, pinned on purpose (from blind check 4). Trust turned off on ANOTHER
+    chat removes the whole record until its rewrite 50 ms later: main's own rule, fewer modes
+    after a crash and never more. A crash in between leaves no entry for any chat. A healthy
+    chat then loses its own pick of Normal (the ``healthy`` case passes on main too), and a
+    skipped chat loses its kept entry the same way: an owed one-time move reaches both."""
+    _make_state(data_home / "sessions").conversation_log.append(
+        _history_key_for(OTHER), "user", "x"
+    )
+    (data_home / "open_slots.json").write_text(json.dumps({"keys": [KEY, OTHER], "ts": 0.0}))
+    state = await _start(data_home)
+    state.get_slot(KEY)._trust = PARITY[chat] == "trust"
+    state.get_slot(KEY)._mode_own_pick = PARITY[chat] == "own-normal"
+    state.get_slot(OTHER)._trust = True
+    await _stop(state)
+    path = next(p for p in (data_home / "sessions").glob("*.jsonl") if KEY in p.name)
+    good = path.read_bytes()
+    if chat != "healthy":
+        path.write_bytes(good.replace(*DAMAGE["row"], 1))
+
+    state = await _start(data_home)
+
+    assert (state.get_slot(KEY) is None) is (chat != "healthy")
+    assert (KEY, "normal", True) in [
+        (e["key"], e["mode"], e["own_pick"]) for e in _entries(data_home)
+    ]
+    other = state.get_slot(OTHER)
+    chat_trust_restart.note_mode_pick(state, other)
+    other._trust = False
+    assert not _record(data_home).exists()
+    # The process dies here, before the rewrite. The file is repaired; a one-time move is owed.
+    path.write_bytes(good)
+    assert yolo_migration.mark("test")
+
+    slot = (await _start(data_home)).get_slot(KEY)
+
+    assert (slot._trust, slot._mode_own_pick) == (True, False)
+
+
+@pytest.mark.parametrize("mode", ["trust", "normal-own-pick"])
+async def test_a_first_line_read_error_that_passes_leaves_the_chat_as_main_does(
+    data_home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, mode: str
+) -> None:
+    """Not damage, so not a skip (this passes on main too): the chat is left out of that
+    start with no warning and no kept entry, and comes back as a chat with no entry."""
+    await _started_holding(data_home, mode)
+    real = ConversationLog._read_metadata_state
+
+    def state_of(log: ConversationLog, key: str) -> tuple[dict, str]:
+        return ({}, METADATA_LINE_TRANSIENT) if KEY in key else real(log, key)
+
+    with monkeypatch.context() as patch, caplog.at_level(logging.WARNING):
+        patch.setattr(ConversationLog, "_read_metadata_state", state_of)
+        state = await _start(data_home)
+        assert state.get_slot(KEY) is None
+        assert KEY not in getattr(state, "_chat_trust_skipped", ())
+        assert [r for r in caplog.records if "skipped" in r.getMessage()] == []
+        await _stop(state)
+    assert _entries(data_home) == []
+
+    slot = (await _start(data_home)).get_slot(KEY)
+
+    assert (slot._trust, slot._trust_reads, slot._mode_own_pick) == (False, False, False)
 
 
 async def test_an_entry_that_does_not_fit_takes_no_room_from_a_later_one(data_home: Path) -> None:
