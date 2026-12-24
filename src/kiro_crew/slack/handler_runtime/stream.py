@@ -315,7 +315,7 @@ class _AnswerStream:
         # once the answer's text has started.
         self.echo_held: str | None = ""
         self.switched = SwitchNotice()  # the line for a turn another model answered
-        self.control_text = False  # the last chunk was the adapter's own notice
+        self.notices_only = True  # so far every chunk was the adapter's own notice
         self.carried = ""  # the held run carried across a ``wait`` (see ``take_carried``)
         # The message a run held at a ``wait`` ended, and that run. The first text
         # sent after the wait puts the run back on that message (see ``_give_back``).
@@ -914,7 +914,8 @@ class _AnswerStream:
         """Project one answer chunk: redact it, hold back what may be a trailer, and edit
         the message at most once per ``_EDIT_INTERVAL``."""
         # Compared against True, as the driver reads it.
-        self.control_text = getattr(event, "control_notice", False) is True
+        if event.text and getattr(event, "control_notice", False) is not True:
+            self.notices_only = False
         text = self.quoted_filter.feed(
             "".join(
                 payload for kind, payload in self.steer_filter.feed(event.text) if kind == "text"
@@ -955,7 +956,7 @@ class _AnswerStream:
         await self._project_text(text)
 
     async def _project_text(self, text: str, *, joined: bool = False) -> None:
-        if text and not joined and not self.control_text:
+        if text and not joined and not self.notices_only:
             text = self.switched.join(text)
             if not text:
                 return

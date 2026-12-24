@@ -1357,7 +1357,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # process running, so this ending is handled like the stop-reason one:
         # the text that streamed (or the partial output the error carries) is
         # kept with the notice after it, and the session this turn held is reset.
-        _partial = e.partial_output or answer.accumulated
+        _partial = answer.switched.above(e.partial_output) or answer.accumulated
         answer.accumulated = f"{_partial}\n\n{_TIMEOUT_REPLY}" if _partial else _TIMEOUT_REPLY
         task.fail("timeout")
         # As in the unfinished-turn branch: the breaker that trips here has reset

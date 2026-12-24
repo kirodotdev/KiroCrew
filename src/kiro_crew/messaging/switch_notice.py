@@ -47,6 +47,10 @@ class SwitchNotice:
         held, self._held = self._held, ""
         return held
 
+    def above(self, text: str) -> str:
+        """*text*, the provider's own copy of the answer, behind the line when there is one."""
+        return f"{self.line}\n\n{text}" if self.line and _shows(text) else text
+
     def taken_back(self, text: str) -> None:
         """*text* left the chat again: the line it carried goes to the next answer."""
         if self.line and self.line in text:

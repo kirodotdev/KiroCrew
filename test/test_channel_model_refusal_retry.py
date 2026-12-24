@@ -18,7 +18,7 @@ from telegram_helpers import _drop_live_config_snapshot  # noqa: F401
 
 from kiro_crew import session_directive
 from kiro_crew.acp import session_handle_model_selection as model_selection
-from kiro_crew.acp.client import AcpError, _raise_acp_error
+from kiro_crew.acp.client import AcpError, AcpTimeoutError, _raise_acp_error
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import ACP_BACKEND_KAS
@@ -54,7 +54,7 @@ class _Model:
         *,
         before: tuple[LLMEvent, ...] = (),
         refuse_all: bool = False,
-        after: tuple[LLMEvent, ...] = ANSWERED,
+        after: tuple[Any, ...] = ANSWERED,
     ) -> None:
         self.served_model = REFUSED
         self.last_steer_monotonic = 0.0
@@ -81,6 +81,8 @@ class _Model:
         if self.refuse_all or self.served_model == REFUSED:
             raise _refusal(self.served_model)
         for event in self.after:
+            if isinstance(event, Exception):
+                raise event
             yield event
 
 
@@ -618,15 +620,20 @@ async def test_a_review_channel_shows_the_notice_in_the_draft_only(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "after",
-    [(_text(THINKING), _text("Done now.")), (_text("No."), HOP, _text("Done now."))],
-    ids=["tagged thinking first", "engine takes the text back"],
+    [
+        (_text(THINKING), _text("Done now.")),
+        (_text("No."), HOP, _text("Done now.")),
+        (_text("[["), _text("Compacting...", control_notice=True), _text(" Done now.")),
+        (_text("Done now."), AcpTimeoutError("Done now.")),
+    ],
+    ids=["tagged thinking", "engine takes the text back", "adapter notice", "timeout"],
 )
 async def test_native_slack_ends_with_one_line_above_the_answer(
-    after: tuple[LLMEvent, ...], tmp_path: Any
+    after: tuple[Any, ...], tmp_path: Any
 ) -> None:
     end = LLMEvent(kind="complete", stop_reason="end_turn")
     texts = await _slack(_Model(after=(*after, end)), tmp_path)
     answers = [t for t in texts if "Done now." in t]
     assert answers, "the replacement's answer reaches the thread"
     assert answers[-1].count(NOTICE) == 1
-    assert answers[-1].index(NOTICE) < answers[-1].index("Done now.")
+    assert answers[-1].index(NOTICE) == 0
