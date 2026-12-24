@@ -165,6 +165,12 @@ describe('the rule', () => {
     expect(crewWorkerGroupOfRow({ running: true, start_wait: 'slot', subagents_running: true })).toBe('working')
   })
 
+  it.each(['waiting', 'with_conductor', 'interrupted', 'done'] as const)('a worker listed as %s before its next turn queued carries the wait', group => {
+    // "Pause all" counts the turns that start by it, before the list is read again.
+    const [merged] = mergeCrewWorkers([{ ...listed('w'), status: 'idle', group }], liveCrewWorkers([worker('w', 'slot')], 'root-1'))
+    expect(merged).toMatchObject({ group: 'waiting', start_wait: 'slot' })
+  })
+
   it('an approval the person owes still comes first', () => {
     const row = worker('w', 'memory', { pending_approval: true })
     const [merged] = mergeCrewWorkers([{ ...listed('w'), status: 'needs_approval', group: 'approval' }], liveCrewWorkers([row], 'root-1'))

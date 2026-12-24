@@ -193,11 +193,16 @@ export function isWakeOf(row: LiveCrewWorkerRow, bot: string): boolean {
 /** The worker list as shown: the route's rows (which win where both name a key,
  *  since they carry more), then every open live worker the route did not name
  *  -- the whole list while the route has not answered or is not served. The route
- *  groups a turn that waits to start as `working` (it is in flight), so the live
- *  row's wait corrects that group until the turn starts. */
+ *  groups a turn that waits to start as `working` (it is in flight), and a list read
+ *  before that turn names the idle worker's group, so the live row's wait is put on any
+ *  of them until the turn starts. An approval the person owes comes first. */
 export function mergeCrewWorkers(listed: readonly CrewWorker[] | undefined, live: readonly CrewWorker[]): CrewWorker[] {
   const waits = new Map(live.filter(w => w.start_wait).map(w => [w.key, w.start_wait]))
-  const out = (listed ?? []).map(w => (w.group === 'working' && waits.has(w.key) ? { ...w, group: 'waiting' as const, start_wait: waits.get(w.key) } : w))
+  const out = (listed ?? []).map(w => (
+    w.group !== 'approval' && waits.has(w.key)
+      ? { ...w, group: 'waiting' as const, start_wait: waits.get(w.key) }
+      : w
+  ))
   const seen = new Set(out.map(w => w.key))
   for (const w of live) if (!seen.has(w.key)) out.push(w)
   return out
