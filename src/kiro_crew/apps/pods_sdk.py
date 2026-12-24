@@ -39,12 +39,24 @@ Kit level 79):
   a stored channel credential's preview, an MCP server's stored values, the config's env
   maps (``is_owner_only_read``). Every other answer takes the app credential pass
   (``app_redaction.redacted_for_app``), as a ``gh`` command's output does; a host that
-  cannot run that pass hands back nothing. It sends reads only: a method other than
-  exactly ``"GET"`` or ``"HEAD"``, and a read with a body, are refused with nothing sent
-  or minted, the caller sends no header, and both reads go to the pod as ``GET``. A write to a pod acts with its owner's
-  whole authority over it (its config, its files, the MCP servers and hooks it starts),
-  which no route list bounds, so writes have no seam; the owner keeps
-  ``kirocrew pod api --allow-write``.
+  cannot run that pass hands back nothing. The method is one of exactly
+  :data:`METHODS`; any other value or spelling, and a read with a body, are refused
+  with nothing sent or minted, the caller sends no header, and both reads go to the
+  pod as ``GET``. A write (``POST``, ``PUT``, ``PATCH``, ``DELETE``) goes to the pod as
+  sent, with its JSON body, and acts as the pod's owner, but only to drive the pod's
+  chats: turn on YOLO or Trust, open a chat and send it a message
+  (``instance_pane_route_class.POD_WRITE_FIELDS``: send a message, which opens a chat
+  on a new slot key, retitle a chat, set the approval mode, turn on YOLO for the whole
+  pod, each with only its listed body fields, matched on the literal path it is sent
+  to). A message goes only to a pod whose gateway honours both of its marks, 0.15.0 or
+  later (asked of the pod under the pin's lock, :func:`_marks_agent_turns`). That is the point of it: an agent testing a change drives
+  the test pod with no owner click per write. Any other write (a file, a setting, an
+  import, a definition) is refused: a pod runs with its owner's home, so such a write
+  would reach this host's own files; it stays the owner's
+  ``kirocrew pod api --allow-write``. The owner consents once, by approving ``permissions.pods`` (the trust prompt
+  says an agent can drive the app's pods), and the reach is bounded by the pin: only a
+  pod running on this host from the checkout the app names. The credential routes and
+  the owner-only reads above stay refused for writes as for reads.
 * hands a token out only on :meth:`AppPodsSDK.mint_token`, and only for the machine
   owner's own dashboard request, which the call passes: the owner gate every owner-only
   route runs (``require_owner_dashboard_request``), then the host owner alone
@@ -70,10 +82,12 @@ import asyncio
 import atexit
 import contextvars
 import functools
+import json
 import logging
 import os
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, NamedTuple, TypeVar
@@ -94,9 +108,12 @@ NOT_DECLARED = flag_grant.NOT_DECLARED
 NOT_APPROVED = flag_grant.NOT_APPROVED
 #: Refused: the owner's enable marker is absent or unreadable.
 NOT_ENABLED = flag_grant.NOT_ENABLED
-#: Refused: a pod name, path or checkout that is not one, or a read that carries a body.
+#: Refused: a pod name, path or checkout that is not one, a read that carries a body,
+#: or a write body that is not text.
 INVALID_ARGUMENT = "invalid_argument"
-#: Refused: a method other than exactly ``"GET"`` or ``"HEAD"``; the seam sends reads only.
+#: Refused: a method that is not exactly one of :data:`METHODS` (another verb, a folded
+#: or padded spelling, not a ``str``), or a write that does not only drive the pod's
+#: chats (``instance_pane_route_class.POD_WRITE_FIELDS``) or names a field it may not.
 WRITE_NOT_ALLOWED = "write_not_allowed"
 #: Refused: the route mints, returns or manages a credential, or defines a process that
 #: could mint one (``instance_pane_route_class.is_credential_route``), or it is a read
@@ -116,8 +133,12 @@ OWNERSHIP_UNPROVEN = "ownership_unproven"
 #: Failed: the pod could not be reached or answered with no usable reply.
 POD_FAILED = "pod_failed"
 
-#: The only methods :meth:`AppPodsSDK.api` sends, compared as exact ``str`` values.
+#: The reads :meth:`AppPodsSDK.api` sends, both as ``GET``, with no body.
 READ_METHODS = ("GET", "HEAD")
+#: The writes :meth:`AppPodsSDK.api` sends as named, each with an optional JSON body.
+WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
+#: Every method :meth:`AppPodsSDK.api` sends, compared as exact ``str`` values.
+METHODS = READ_METHODS + WRITE_METHODS
 #: The lifetime of a token :meth:`AppPodsSDK.mint_token` hands out, as the CLI's default.
 TOKEN_TTL = "2h"
 #: The longest path a ``pod.api`` row records.
@@ -229,6 +250,89 @@ def _checkout(value: Any, row: _Row) -> str:
     return value
 
 
+#: The first gateway version that honours both marks a message carries: ``turn_origin``
+#: (0.12.0: no person-only right for the turn) and ``launch_origin: "software"``
+#: (0.15.0: a picture its text names stays a path, never read into the prompt). An
+#: older pod would run the message with a person's rights or attach a local picture.
+AGENT_MESSAGE_SINCE = (0, 15, 0)
+
+
+def _marks_agent_turns(rt: Any, cfg: Any, pod: str, row: _Row, deadline: float) -> None:
+    """Refuse a message unless the running pod honours both of its marks.
+
+    Asked under the pin's lock, of the pod itself (``GET /api/version``): the pin names
+    the checkout, not the gateway build it runs. A version that cannot be read, or one
+    older than :data:`AGENT_MESSAGE_SINCE`, refuses with the message unsent.
+    """
+    from kiro_crew.apps.version import parse_version
+
+    status, text = rt.pod_api(
+        cfg, pod, "GET", "/api/version", data="", allow_write=False, deadline=deadline
+    )
+    try:
+        version = parse_version(str(json.loads(text).get("version", "")))
+    except (ValueError, AttributeError, TypeError):
+        version = ()
+    if status != 200 or not version or version < AGENT_MESSAGE_SINCE:
+        raise _refuse(row, WRITE_NOT_ALLOWED, "the pod does not honour an agent message's marks")
+
+
+def _send_id() -> str:
+    """A fresh send-correlation id for a message, in the alphabet the pod accepts."""
+    return f"pod-{uuid.uuid4().hex[:16]}"
+
+
+def _write(row: _Row, verb: str, path: str, body: str | None) -> tuple[str, str]:
+    """The path and body a write is sent with, or a refusal.
+
+    The literal path must be a route of ``POD_WRITE_FIELDS`` (no query, no other
+    spelling), and the body a JSON object naming only that route's fields, each a string,
+    a mode one of ``POD_APPROVAL_MODES``. The body sent is the one checked, re-encoded.
+    A message goes with ``ws=1``, so the pod answers with its receipt instead of
+    streaming the turn inside the hold, and with ``launch_origin: "software"`` and
+    ``turn_origin: "agent"``: no person typed it, so a picture its text names stays a
+    path, and the turn holds no person-only right nor is recorded as a person's. It
+    carries a fresh ``meta.sendId`` too, so the pod echoes the message to its open tabs.
+    """
+    from kiro_crew.dashboard.instance_pane_route_class import (
+        POD_APPROVAL_MODES,
+        POD_WRITE_FIELDS,
+        POD_YOLO_SCOPES,
+        pod_write_route,
+    )
+
+    route = pod_write_route(verb, path)
+    if route is None:
+        raise _refuse(row, WRITE_NOT_ALLOWED)
+    try:
+        fields = json.loads(body) if body else {}
+    except ValueError:
+        fields = None
+    if not isinstance(fields, dict):
+        raise _refuse(row, INVALID_ARGUMENT, "a write body is a JSON object")
+    if set(fields) - POD_WRITE_FIELDS[route]:
+        raise _refuse(row, WRITE_NOT_ALLOWED, "a field this write may not name")
+    if not all(isinstance(value, str) for value in fields.values()):
+        raise _refuse(row, INVALID_ARGUMENT, "every field is a string")
+    if route == ("POST", "/api/chat/mode") and fields.get("mode") not in POD_APPROVAL_MODES:
+        # Named, never defaulted: a body without one would reset the pod to Normal.
+        raise _refuse(row, WRITE_NOT_ALLOWED, "an approval mode this write may not set")
+    if route == ("POST", "/api/chat/yolo-scope") and fields.get("scope") not in POD_YOLO_SCOPES:
+        raise _refuse(row, WRITE_NOT_ALLOWED, "a YOLO scope this write may not set")
+    if route == ("POST", "/api/chat"):
+        # A message that opens with ``/`` is a command the pod runs as its owner (an agent
+        # switch, a goal, a workflow), and one that opens with ``@`` expands the owner's
+        # saved prompt: neither is text a chat is driven with.
+        if fields.get("message", "").lstrip()[:1] in ("/", "@"):
+            raise _refuse(row, WRITE_NOT_ALLOWED, "a message is text, not a command or prompt")
+        marks = {"launch_origin": "software", "turn_origin": "agent"}
+        # A fresh send id: a ``ws=1`` send without one is not echoed to the pod's open
+        # tabs, which would show the reply without the message that prompted it.
+        meta = {"sendId": _send_id()}
+        return "/api/chat?ws=1", json.dumps({**fields, **marks, "meta": meta})
+    return path, json.dumps(fields)
+
+
 def _ran_out(deadline: float) -> bool:
     """Whether a hold that had to end by *deadline* has reached it."""
     return time.monotonic() >= deadline
@@ -307,15 +411,16 @@ class AppPodsSDK:
         *,
         expected_checkout: str,
     ) -> PodApiAnswer:
-        """Send one read to pod *name*'s API and return its status and body.
+        """Send one request to pod *name*'s API and return its status and body.
 
-        *method* is exactly ``"GET"`` or ``"HEAD"``; any other value, a write, another
-        verb or another spelling, is refused (:data:`WRITE_NOT_ALLOWED`). *path* is rooted
+        *method* is exactly one of :data:`METHODS`; any other value, another verb or
+        another spelling, is refused (:data:`WRITE_NOT_ALLOWED`). *path* is rooted
         under ``/api`` as ``pod api`` roots it, and a ``token`` query parameter is
         refused, as is a route that mints, returns or manages a credential
-        (:data:`CREDENTIAL_ROUTE`). *body* must be ``None``: a read carries none, and no
-        caller header is sent. Both reads reach the pod as ``GET``, and a ``HEAD`` answer
-        carries no body. The pod must be running and pinned to *expected_checkout*, the
+        (:data:`CREDENTIAL_ROUTE`). For a read *body* must be ``None``, and both reads
+        reach the pod as ``GET``, a ``HEAD`` answer carrying no body. A write is sent as
+        named, with *body*, a JSON text or ``None``, as its JSON body. No caller header
+        is sent. The pod must be running and pinned to *expected_checkout*, the
         real path of the checkout the app checked; the compare and the request share one
         hold of the pod's lock, and the answer must be in full within
         :data:`HOLD_BUDGET_SECS` of the lock being taken, so a route that streams cannot
@@ -363,9 +468,9 @@ class AppPodsSDK:
                 except rt.PodError as exc:
                     path_error = str(exc)
                 row.resources = _resources()
-            # Reads only, spelled exactly: a write acts as the pod's owner over the whole
-            # pod, which no route list bounds, and a folded or padded spelling is no read.
-            if verb not in READ_METHODS:
+            # Spelled exactly: a folded or padded spelling may reach a handler as another
+            # method than the one checked against the credential routes below.
+            if verb not in METHODS:
                 raise _refuse(row, WRITE_NOT_ALLOWED)
             if path_error:
                 raise _refuse(row, INVALID_ARGUMENT, path_error)
@@ -374,12 +479,20 @@ class AppPodsSDK:
                 raise _refuse(row, refusal)
             if not isinstance(path, str):
                 raise _refuse(row, INVALID_ARGUMENT, "the path is not a string")
-            if body is not None:
+            write = verb in WRITE_METHODS
+            if not write and body is not None:
                 raise _refuse(row, INVALID_ARGUMENT, "a read carries no body")
-            # A read spends the owner's credential too, so one that can hand back a
-            # credential or what no text pass bounds (a named file) is refused as well.
+            if write and body is not None and not isinstance(body, str):
+                raise _refuse(row, INVALID_ARGUMENT, "a write body is JSON text")
+            # Reads and writes alike spend the owner's credential, so a route that can
+            # mint, hand back or manage a credential, define a process that could mint
+            # one, or hand back what no text pass bounds (a named file) is refused.
             if is_credential_route(verb, normalized) or is_owner_only_read(verb, normalized):
                 raise _refuse(row, CREDENTIAL_ROUTE)
+            # A write only drives the pod's chats. The pod runs with its owner's home, so
+            # a file write, a setting or an import would reach this host's own files.
+            if write:
+                normalized, body = _write(row, verb, normalized, body)
             expected = _checkout(expected_checkout, row)
             cfg = PodConfig.load()
             with rt.pod_name_mutex(cfg, pod):
@@ -390,11 +503,19 @@ class AppPodsSDK:
                 if refusal:
                     raise _refuse(row, refusal)
                 _pinned(read_json, cfg, pod, expected, row)
+                if verb == "POST" and normalized == "/api/chat?ws=1":
+                    _marks_agent_turns(rt, cfg, pod, row, deadline)
                 # The pod sees GET for either read: a handler a GET route serves may branch
                 # on its method and take HEAD as its write (a migration's cancel), and a GET
                 # is the one method every such handler reads with.
                 status, text = rt.pod_api(
-                    cfg, pod, "GET", normalized, data="", allow_write=False, deadline=deadline
+                    cfg,
+                    pod,
+                    verb if write else "GET",
+                    normalized,
+                    data=(body or "") if write else "",
+                    allow_write=write,
+                    deadline=deadline,
                 )
             if verb == "HEAD":
                 text = ""
