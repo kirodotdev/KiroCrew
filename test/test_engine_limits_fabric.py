@@ -736,3 +736,14 @@ async def test_an_engine_at_a_lowered_cap_is_no_reason_to_hold_a_worker(table, p
     budget.room = rof.ENGINE_COST_MB - 1
     got = await place("k", "dashboard:chat-late-1", 4)
     assert got.runtime is not full[0].runtime
+
+
+@pytest.mark.asyncio
+async def test_starts_of_a_harness_with_no_heap_reading_are_forgotten(table, monkeypatch):
+    """A gateway whose engines are not KAS takes no full look, which drops the old names."""
+    now = [1000.0]
+    monkeypatch.setattr(engine_heap_fabric, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    for n in range(50):
+        await table.heap.measure([], f"dashboard:chat-{n}-1", f"thread-{n}")
+        now[0] += engine_heap_fabric._ARRIVING_SECS / 10
+    assert len(table.heap.arriving) <= 11

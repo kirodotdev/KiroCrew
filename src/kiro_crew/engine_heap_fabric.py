@@ -200,10 +200,10 @@ class EngineHeap:
         shared = [e for e in entries if _is_kas(e.runtime)]
         pids = {pid for e in shared if (pid := _pid(e.runtime))}
         wanted = {session_id} if session_id else set()
-        if shared and now - self._looked_at >= _RESIDENT_REFRESH_SECS:
+        if now - self._looked_at >= _RESIDENT_REFRESH_SECS:
             self._looked_at = now
             on = {key for e in shared for key in e.leases.values()}
-            self.arriving = {
+            self.arriving = {  # with no KAS engine too: another harness's starts name theirs
                 key: (sid, at)
                 for key, (sid, at) in self.arriving.items()
                 if key in on or now - at < _ARRIVING_SECS
