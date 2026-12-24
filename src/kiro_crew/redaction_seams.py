@@ -194,6 +194,7 @@ ALWAYS_REDACTED: tuple[str, ...] = (
 #: context that no seam reaches.
 ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
     {
+        "chat_names.py": "_changed: decides whether a new chat may have a name; a refusal",
         "dashboard/crew_api_bot_wake_view.py": (
             "_reply_of: the start of an app wake turn's reply, kept for the Bot page's "
             "Sessions list, which every dashboard reader of that list sees, not the owner alone"

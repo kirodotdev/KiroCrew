@@ -72,6 +72,7 @@ from aiohttp import web
 from kiro_crew import _facade_mirror, session_mounts
 from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED  # noqa: F401
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED  # noqa: F401
+from kiro_crew.chat_names import ClearedName
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
 from kiro_crew.dashboard import crew_api_chat_stream, crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
@@ -1285,10 +1286,10 @@ async def _run(
             grant = replace(grant, workspace=workspace)
     try:
         if grant is None:
-            slot = state.get_or_create_slot(slot_key)
+            slot = state.get_or_create_slot(ClearedName(slot_key))
         else:
             slot = state.get_or_create_slot(
-                slot_key,
+                ClearedName(slot_key),
                 app=grant.claim,
                 memory_mode=session_memory_mode(grant.memory),
             )
