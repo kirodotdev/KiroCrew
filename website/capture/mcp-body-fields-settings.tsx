@@ -7,6 +7,10 @@
  * Scene + theme come from the query string: ?scene=refused&theme=dark
  *   refused — a field the gate refused for size, with "Allow this field from now on"
  *   allowed — the same field after the owner allowed it, with Remove
+ *   sel-posture, sel-layers — Live Security Posture and Defense-in-Depth while
+ *             the security log drops events (its signing key is too short)
+ *   sel-posture-open — the same posture row, opened
+ *   sel-layers-unavailable — Defense-in-Depth when the gateway cannot resolve the control
  */
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -57,13 +61,26 @@ qc.setQueryData(['tailnet-status'], {
   resolved_at: 0,
   state: 'off',
 })
+qc.setQueryData(['security-posture'], {
+  controls: [{
+    key: 'audit_surfaces', label: 'SEL audit logging', unit: 'session-key surfaces', source: 'src/kiro_crew/sel.py',
+    summary: 'Redaction is applied on the forward path.',
+    count: 1, items: [{ label: 'cli', detail: 'Audited SEL event source' }], unavailable: scene === 'sel-layers-unavailable',
+    recording_problem: 'The security log signing key /workspace/crew/trust/sel_hmac.key is too short. Restore it from backup, or remove it to start a new chain with a new key.',
+  }],
+  counts: { audit_surfaces: 1 },
+  sandbox: { state: 'enforced', tier: 'standard', raised_by_policy: false },
+})
+const SUB: Record<string, string> = {
+  'sel-posture': 'posture', 'sel-posture-open': 'posture', 'sel-layers': 'layers', 'sel-layers-unavailable': 'layers',
+}
 
 await initI18n()
 
 createRoot(document.getElementById('root')!).render(
   <Provider store={store}>
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={['/settings?tab=security&sub=bodyFields']}>
+      <MemoryRouter initialEntries={[`/settings?tab=security&sub=${SUB[scene] ?? 'bodyFields'}`]}>
         <div className="bg-bg text-text min-h-screen p-8">
           <div className="max-w-[1080px]" data-capture-root>
             <SecurityPanel />
@@ -73,3 +90,7 @@ createRoot(document.getElementById('root')!).render(
     </QueryClientProvider>
   </Provider>,
 )
+
+if (scene === 'sel-posture-open') {
+  setTimeout(() => document.querySelector<HTMLElement>('[aria-label^="Show SEL audit logging"]')?.click(), 50)
+}

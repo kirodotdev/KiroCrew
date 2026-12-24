@@ -13,7 +13,8 @@ Storage: ``<config_dir>/security_events.jsonl`` (append-only JSONL); the HMAC
 signing key lives OUTSIDE the log directory in ``<config_dir>/trust/`` so an
 actor who can rewrite the log dir cannot also read the key and re-sign a
 clean-looking chain.
-Rotation: the live log is closed at ``_SEGMENT_MAX_BYTES`` and renamed into
+Rotation: the live log is closed at ``_SEGMENT_MAX_BYTES``, or by the daily prune
+once it holds a record past retention, and renamed into
 ``<config_dir>/security_events.d/``, keeping ``_SEGMENT_KEEP`` closed segments
 (an operator can raise that count with ``sel.keep`` in ``config.json``).
 Each segment is an INDEPENDENT HMAC chain (it starts from genesis), and the
@@ -437,6 +438,7 @@ class SecurityEventLog:
             try:
                 self._flush_with_retry(batch)
             except Exception:
+                self._drop_streak = True
                 logger.warning("SEL writer batch failed for %d events", len(batch), exc_info=True)
             finally:
                 self._decr_pending(len(batch))
@@ -448,7 +450,6 @@ class SecurityEventLog:
         for attempt in range(_WRITE_RETRIES + 1):
             exc = self._flush_batch(batch)
             if exc is None:
-                self._drop_streak = False
                 return
             permanent = isinstance(exc, _MaybeWritten) or exc.errno in _PERMANENT_WRITE_ERRNOS
             if permanent or attempt == _WRITE_RETRIES:
@@ -628,6 +629,8 @@ class SecurityEventLog:
                             if before is None or self._probe_live() != before:
                                 return _MaybeWritten(errno.EIO, str(exc))
                             return exc
+                    # Cleared here so that every route that lands an event ends the streak.
+                    self._drop_streak = False
                     callback = self._forward_callback
         except OSError as exc:
             # The chain lock itself was unavailable: held by another writer while
@@ -852,6 +855,7 @@ class SecurityEventLog:
             # losing one event is survivable, freezing every session's turn
             # and the liveness heartbeat is not (no-blocking-call-on-event-loop).
             # Critical writes never take this branch; they fail closed above.
+            self._drop_streak = True  # until an event lands, this one's direct write included
             if _on_event_loop():
                 logger.warning(
                     "SEL writer enqueue failed on the event loop; "

@@ -208,7 +208,7 @@ tool call before it runs, or block it outright.
 |---|---|---|
 | `AgentSpawn` | a session starts | stdout is added to the session's context |
 | `UserPromptSubmit` | you send a message | stdout is added to the turn's context |
-| `PreToolUse` | before a tool runs | allows the tool |
+| `PreToolUse` | before a tool runs | allows the tool; a JSON `additionalContext` is a note to the model (below) |
 | `PostToolUse` | after a tool ran | nothing |
 | `Stop` | the turn ends | usually nothing — but see the continuation contract below |
 | `SessionLaneChanged` | a dashboard user moves a session between board lanes, or starts one in a folder whose tags include a lane — an agent's move fires nothing | nothing |
@@ -243,6 +243,39 @@ tool is running by the time hooks fire, so the same hook is informational there
 — it can log, audit, or trigger a side effect, and no exit code stops the call.
 Write a `PreToolUse` hook as a policy that holds where it is consulted, not as a
 guarantee the tool can never run.
+
+**A `PreToolUse` hook can leave a note without blocking.** A hook that exits 0
+and prints this JSON object on stdout, the shape Claude Code uses, asks for a note:
+
+```json
+{"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "This edit takes the file past 1000 lines."}}
+```
+
+Once the call is approved, the text goes to the model in a `[Hook context]`
+block that names the hook, as a note from automation, never as your words or an
+attachment. The model reads it at its next step. The notes of one call share 2000
+characters: a note cut at that limit says so, and the model and the activity feed
+are told how many notes were cut or left out. Only `additionalContext` is read: `permissionDecision`, `decision`
+and every other key are ignored, so a note never allows, approves or softens a
+call. A hook that exits 2 still blocks, and a blocked or declined call sends no
+note. Any other stdout gives no note, as before. When a hook's stdout passes its
+output limit (the 64 KiB stream cap or the hook's `max_output_size`) in the
+middle of a note, the cut JSON cannot be read: the model gets a short notice that
+the hook left a note that was cut, and the activity feed says so. A note is text
+from outside Crew, so once one is sent, that turn is no longer one of a Bot's own
+goal check-ins: a change the Bot then asks to make to itself waits for your card,
+as it does after any other outside text.
+
+The note is shown in a dashboard chat, on a call whose `PreToolUse` hooks Kiro
+Crew runs at its approval request, and only on an engine that takes a note
+mid-turn: kiro-cli or the KAS engine. On any other engine the call still
+runs, and the activity feed says the note was not shown. A dashboard chat turn
+that a cron, a heartbeat or a linked Slack reply started gets the note too. It
+is not shown for a hook kiro-cli runs itself, for a folder's `.kiro/hooks` file
+the KAS engine runs itself, on a surface that runs no dashboard chat turn, for a
+sub-agent's call, or at the informational run described below. In each of those
+cases the hook still runs and decides the call as before; only the note is not
+sent.
 
 **Approving a call does not run its `PreToolUse` hooks again.** The approval
 card adds no run of its own. On a backend that also reports a call's start to
@@ -824,11 +857,25 @@ folder open rather than risk stopping the sandbox from starting. Kiro Crew does 
 an open folder, so its own permissions and the other sandbox rules decide whether the name
 can be created. Kiro Crew only logs a warning naming the link, so fix or remove a broken
 hook link. A folder inside the project
-can still be sealed on Linux while a broken hook link points into it. A hook file with a
-second hard link elsewhere stays writable through that other name,
-and Kiro Crew logs a warning naming it; keep one name per hook file. The same holds
-for an agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents` that links to a file elsewhere.
-Agents still read the files. You edit them as before, outside a chat. A hook
+can still be sealed on Linux while a broken hook link points into it. On Linux, a hook
+file with a second hard link elsewhere refuses the spawn when you can write it because
+you own it or the kernel grants write access, including through a group or ACL. A file
+marked immutable counts as writable by nobody. On a read-only mount, any group or other
+write bit counts. The error names the file and tells you to replace the hard link with a
+regular copy of its own. For a hook link whose file sits outside the hooks folders, the
+error names both the hook link and its target and tells you to replace the hook link
+with a regular copy. A link to another hook in those folders gets the plain message for
+that file. A hard-linked file you cannot write, such as a system program owned by root,
+is only logged. A hook link the kernel cannot follow, including a link loop, is also
+only logged. If the check runs out of file descriptors, or a step that reports it runs
+out of memory, the spawn is refused; try again once the gateway has some to spare. The
+write-access test cannot tell running out of memory from no access, so then the file is
+only logged. On macOS, Kiro Crew only logs a
+warning and the file stays writable through the other name. Windows has no OS sandbox, so
+nothing is sealed there. An agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents`
+that links to a file elsewhere has that file sealed the same way; one with a second hard
+link is still only logged. Agents still read the files.
+You edit them as before, outside a chat. A hook
 script runs in the sandbox too, so one that writes a file of its own (a log,
 a state file) must write it somewhere else.
 

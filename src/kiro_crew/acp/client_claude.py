@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import pinned_fs
+from kiro_crew.acp import claude_queued_steer as _claude_queued_steer
 from kiro_crew.acp import client_claude_mode as _client_claude_mode
 from kiro_crew.acp import client_claude_mode_seams as _client_claude_mode_seams
 from kiro_crew.acp import client_claude_seed as _client_claude_seed
@@ -82,6 +83,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # before its launch (_prepare_claude_side_read_denies). Empty until then,
         # and a side session whose envelope would carry none is not started.
         self._claude_side_read_denies: tuple[str, ...] = ()
+        # True when either file-ask build failed for the next session envelope.
+        self._claude_file_asks_incomplete = False
         # Credential-path ask rules (_prepare_claude_credential_asks); empty if unbuilt.
         self._claude_credential_asks: tuple[str, ...] = ()
         # Write-protected ask rules (_prepare_claude_write_asks); empty if unbuilt.
@@ -126,6 +129,15 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # True when that file is another open Crew session's seed and the folder's
         # settings hold decides ``settings.json`` (_exclude_foreign_local_settings).
         self._claude_project_tier_by_hold = False
+        # True when the last exclusion left out another Crew session's seed and this
+        # client requested ``auto``. The envelope takes it for the session it starts
+        # (_claude_session_meta), which keeps ``auto`` on that answer until it is
+        # replaced: no re-seed in between changes it.
+        self._claude_exclusion_keeps_auto_pending = False
+        self._claude_exclusion_keeps_auto = False
+        # True for a session that would have kept it but whose envelope left some of its
+        # own file asks out: it stays held to ``default``, whatever a re-seed finds.
+        self._claude_exclusion_asks_left_out = False
         self._claude_inline_settings: dict[str, Any] | None = None
         # The project file's own ask rules among them, which the envelope never drops
         # to fit the command line (client_claude_session._inline_settings_for_delivery).
@@ -419,6 +431,16 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         as the hold read for this session said; ``None`` before one is built."""
         held = getattr(self, "_claude_local_memory_held", None)
         return held if isinstance(held, bool) else None
+
+    @property
+    def steer_reaches_next_step(self) -> bool:
+        """Whether a steer this session accepts reaches the model at its next step.
+
+        True when the steer goes out as a queued ``session/prompt``
+        (``acp.claude_queued_steer``): Claude Code reads it beside the next tool
+        result without cancelling the running tool, so a caller must not cancel
+        the turn to deliver it sooner (the Bot chat's steer grace)."""
+        return _claude_queued_steer.ready(self)
 
     @property
     def _permission_surface_governed(self) -> bool:

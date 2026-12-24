@@ -5,7 +5,6 @@ listing the agent reads, and the history session lookup.
 from __future__ import annotations
 
 import json
-import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,6 +14,7 @@ from agent_panel_routes_helpers import (  # noqa: F401 -- fixtures are used by n
     SLUG,
     _client,
     _crew_log_on,
+    install_registry_stand_in,
     vetted_fixture,
 )
 
@@ -73,10 +73,7 @@ def _page_store(monkeypatch, **over: Any) -> SimpleNamespace:
     )
     for key, value in over.items():
         setattr(store, key, value)
-    monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", store)
-    import kiro_crew.dashboard_templates as templates_pkg
-
-    monkeypatch.setattr(templates_pkg, "instance", store, raising=False)
+    install_registry_stand_in(monkeypatch, store)
     return store
 
 

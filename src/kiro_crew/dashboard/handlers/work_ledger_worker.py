@@ -658,11 +658,12 @@ def _steer_unit(state: Any, keys: tuple[str, ...], board_key: str) -> str:
 
     The recorded-unit fallback first takes a strict listing of the whole session
     store, which raises when the store cannot be listed or a unit header it must read
-    cannot be. When that listing yields no unit for the board (an unreadable
-    work-order hint among the causes), a plain read places the listed units by
-    succession. ``""`` means neither read found a unit for the board.
+    cannot be. When that listing yields no unit for the board, or a file read under it
+    fails (an unreadable work-order hint among the causes), a plain read places the
+    listed units by succession. ``""`` means neither read found a unit for the board.
     """
     from kiro_crew import session_ledger
+    from kiro_crew.crew_log.errors import CrewLogError
     from kiro_crew.crew_log.resolve import UNKNOWN, unit_for_session_key
     from kiro_crew.crew_log.store import held_listing
 
@@ -672,7 +673,10 @@ def _steer_unit(state: Any, keys: tuple[str, ...], board_key: str) -> str:
         if unit and unit != UNKNOWN:
             return unit
     with held_listing():
-        recorded = session_ledger.work_crew_log_units(board_key)
+        try:
+            recorded = session_ledger.work_crew_log_units(board_key)
+        except (CrewLogError, ValueError, OSError):
+            recorded = ()
     if not recorded:
         recorded = session_ledger.work_crew_log_units(board_key)
     return recorded[-1] if recorded else ""
