@@ -5,6 +5,7 @@ from __future__ import annotations
 import glob
 import json
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from aiohttp import web
@@ -226,6 +227,10 @@ async def test_browsing_does_not_hand_over_a_projects_body(monkeypatch, query, w
     assert "path" not in held
 
 
+#: A scan test's catalog: Crew and KAS both load every file.
+ALL_LOAD: Any = SimpleNamespace(crew_loads=lambda _path: True, kas_loads=lambda _path: True)
+
+
 def _kas_agent(name: str, spec: dict) -> None:
     agents = paths_mod.kiro_agents_dir()
     agents.mkdir(parents=True, exist_ok=True)
@@ -308,7 +313,7 @@ def test_the_scan_probes_only_what_the_windows_link_screen_admits(monkeypatch, t
     monkeypatch.setattr(kas_skill_scope, "_SCREENS_WINDOWS_LINKS", True)
     monkeypatch.setattr(kas_skill_scope, "_matches", lambda _pattern: iter([(vetted, vetted)]))
 
-    assert user_only_names([pattern]) == {"vetted"}
+    assert user_only_names([pattern], ALL_LOAD) == {"vetted"}
 
 
 def test_the_screened_scan_reads_a_double_star_at_every_depth(monkeypatch, tmp_path):
@@ -322,8 +327,14 @@ def test_the_screened_scan_reads_a_double_star_at_every_depth(monkeypatch, tmp_p
     monkeypatch.setattr(kas_skill_scope, "_SCREENS_WINDOWS_LINKS", True)
     monkeypatch.setattr(kas_skill_scope, "_matches", screened)
 
-    assert user_only_names([str(tmp_path / "tree" / "**" / "SKILL.md")]) == {"top", "one", "two"}
-    assert user_only_names([str(tmp_path / "tree" / "top" / "**" / "SKILL.md")]) == {"top"}
+    assert user_only_names([str(tmp_path / "tree" / "**" / "SKILL.md")], ALL_LOAD) == {
+        "top",
+        "one",
+        "two",
+    }
+    assert user_only_names([str(tmp_path / "tree" / "top" / "**" / "SKILL.md")], ALL_LOAD) == {
+        "top"
+    }
 
 
 def test_either_of_two_identical_copies_is_found_by_its_key(tmp_path):
@@ -364,16 +375,25 @@ async def test_an_extra_path_above_the_folder_serves_it_too(
 
 @requires_symlinks
 @pytest.mark.asyncio
+@pytest.mark.parametrize("agent", ["kirocrew-worker", "plain", "mapped"])
+@pytest.mark.parametrize("folder", ["held", "Held Too"])  # KAS refuses the second name
 async def test_kas_keeps_one_whose_link_the_catalog_refuses(
-    monkeypatch, kas_skill_home, tmp_path  # noqa: F811
+    monkeypatch, kas_skill_home, tmp_path, agent, folder  # noqa: F811
 ):
     home = kas_skill_home
     _in_catalog(monkeypatch, home)
-    _create_skill(tmp_path / "elsewhere", "held", HELD.format("held", FLAG))
-    (home.skills / "held").symlink_to(tmp_path / "elsewhere" / "held")
-    _kas_agent("kirocrew-worker", {"tools": ["*"]})
+    home.skill("inside", FLAG)
+    _create_skill(tmp_path / "elsewhere", folder, HELD.format(folder, FLAG))
+    (home.skills / folder).symlink_to(tmp_path / "elsewhere" / folder)
+    spec = {"tools": ["*"]}
+    if agent == "mapped":
+        spec["resources"] = [f"skill://{home.skills}/*/SKILL.md"]
+    _kas_agent(agent, spec)
 
-    assert skill_rules(await home.entry("kirocrew-worker")) == []
+    offered = kas_offers(home, await home.entry(agent))
+
+    assert offered & {folder, "held-too"}  # as it is, or as its repaired copy
+    assert "inside" not in offered
 
 
 @pytest.mark.asyncio

@@ -49,50 +49,34 @@ class SkillReach:
     """Who can load a skill file of one KAS session: Crew for the user, or KAS under the
     file's own name. Each folder is walked once, when it is first asked about. Blocking.
 
-    *whole_catalog* is :func:`kas_skill_scope.reads_whole_catalog`, *workspaces* the
-    folders whose ``.kiro/skills`` the session may load, and *resources* the paths of the
-    spec's ``skill://`` entries.
+    *scope* is the session's skill scope as Crew reads it, ``None`` for the whole catalog,
+    *workspaces* the folders whose ``.kiro/skills`` the session may load, and *resources*
+    the paths of the spec's ``skill://`` entries.
     """
 
     def __init__(
         self,
         *,
-        whole_catalog: bool = False,
+        scope: list[str] | None,
         workspaces: Iterable[str | Path | None] = (),
         resources: Iterable[str] = (),
     ) -> None:
-        self._whole_catalog = whole_catalog
-        self._workspaces = [Path(w) for w in dict.fromkeys(workspaces) if w]
+        self._scope = scope
+        self._workspaces = list(dict.fromkeys(str(w) for w in workspaces if w))
         self._resource_globs = list(resources)
 
     @cached_property
-    def _catalog(self) -> dict[str, str]:
-        """The real path of each file Crew's catalog holds outside a project, by key."""
-        from kiro_crew.config.loader import KiroCrewConfig
-        from kiro_crew.skills import _iter_skill_files, skills_dir
-        from kiro_crew.skills_discovery import _read_edition_paths, _screen_extra_paths
-
-        first: dict[str, str] = {}
-        extra = _screen_extra_paths(KiroCrewConfig.load())
-        for root in (skills_dir().resolve(), *extra, *(_read_edition_paths(extra) or [])):
-            for key, path in _iter_skill_files(root):
-                first.setdefault(key, os.path.realpath(path))
-        return first
-
-    @cached_property
     def _served(self) -> set[str]:
-        """The files of ``~/.kiro/skills``, by real path, and of each workspace, as KAS
-        spells them, that Crew's catalog serves."""
-        from kiro_crew.skill_runtime.catalog import _project_rows
-        from kiro_crew.skill_trust import canonical_key
-        from kiro_crew.skills import project_skill_tree_present
+        """What Crew's own catalog serves in this scope, shared by one session start."""
+        from kiro_crew.build_reuse import reuse
+        from kiro_crew.skill_runtime.served import served_files
 
-        served = set(self._catalog.values())
-        for workspace in self._workspaces:
-            key = canonical_key(workspace) if project_skill_tree_present(workspace) else None
-            for _name, path, _within in _project_rows(key, set(self._catalog)) if key else ():
-                served.add(str(workspace / path.relative_to(str(key))))
-        return served
+        scope = None if self._scope is None else tuple(self._scope)
+        return reuse(
+            ("skills-served", scope, tuple(self._workspaces)),
+            lambda: served_files(self._workspaces, self._scope),
+            weight=lambda files: sum(map(len, files)),
+        )
 
     @cached_property
     def _kas_files(self) -> tuple[set[Path], set[Path]]:
@@ -107,20 +91,16 @@ class SkillReach:
     def crew_loads(self, match: str) -> bool:
         """Whether Crew itself can load the skill file at *match*, a path KAS matched.
 
-        Never one of Kiro cloud's replica. An agent with a skill scope of its own reaches
-        every other file through that scope. A whole-catalog agent reads Crew's catalog,
-        which holds a ``~/.kiro/skills`` file only below an extra skill path (the user's,
-        or the edition's), and no workspace file whose link leaves the project.
+        Never one of Kiro cloud's replica. Crew's catalog refuses files KAS reads: one
+        linked from outside the folders it admits, and, for a whole-catalog agent, any in
+        ``~/.kiro/skills`` that no extra skill path covers.
         """
-        from kiro_crew.config import paths
         from kiro_crew.kiro_cloud_skills import replica_dir
 
         target = os.path.realpath(match)
         if Path(target).is_relative_to(os.path.realpath(replica_dir())):
             return False
-        if not self._whole_catalog or match in self._served:
-            return True
-        return Path(match).is_relative_to(paths.kiro_home() / "skills") and target in self._served
+        return target in self._served
 
     def kas_loads(self, match: str) -> bool:
         """Whether KAS loads the file at *match* under its own name. True when the file
@@ -150,7 +130,7 @@ def user_only_names(globs: list[str], reach: SkillReach | None = None) -> set[st
     from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
     from kiro_crew.hooks import safe_read_prefix
 
-    reach = reach or SkillReach(resources=globs)
+    reach = reach or SkillReach(scope=globs, resources=globs)
     held: set[str] = set()
     others: dict[str, list[str]] = {}
     seen: set[str] = set()

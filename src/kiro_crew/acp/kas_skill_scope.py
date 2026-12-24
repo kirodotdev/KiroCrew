@@ -715,14 +715,6 @@ def _spec_globs(
     return inherited_skill_globs(work_dir) if can_inherit_skills(spec) else []
 
 
-def reads_whole_catalog(
-    agent: str, spec: dict[str, Any], *, agents_dir: Path, work_dir: str | Path | None
-) -> bool:
-    """Whether Crew serves this agent its whole catalog, not a skill scope of the agent's
-    own. :func:`scope_globs` answers ``None`` for both when the two match the same trees."""
-    return _spec_globs(agent, spec, agents_dir / f"{agent}.json", work_dir) is None
-
-
 def session_reach(
     agent: str,
     spec: dict[str, Any],
@@ -736,7 +728,7 @@ def session_reach(
     from kiro_crew.acp.kas_user_only_skills import SkillReach
 
     return SkillReach(
-        whole_catalog=reads_whole_catalog(agent, spec, agents_dir=agents_dir, work_dir=work_dir),
+        scope=_spec_globs(agent, spec, agents_dir / f"{agent}.json", work_dir),
         workspaces=(session_dir or work_dir, work_dir),
         resources=_resource_globs(spec, agents_dir / f"{agent}.json", work_dir),
     )
@@ -892,7 +884,7 @@ def skill_scope_rules(
     from kiro_crew.acp.kas_user_only_skills import SkillReach, user_only_names
 
     reach = reach or SkillReach(
-        whole_catalog=globs is None, workspaces=(session_dir or work_dir,), resources=globs or ()
+        scope=globs, workspaces=(session_dir or work_dir,), resources=globs or ()
     )
     if globs is None:
         trees = _default_tree_globs(session_dir or work_dir)
