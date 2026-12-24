@@ -343,7 +343,7 @@ jobs:
           # plugin loadable: `-m` puts the working directory on sys.path, where the
           # console script does not, so `-p scripts.ci_file_shards` resolves here
           # exactly as it does in backend-test and backend-test-windows.
-          python -m pytest -p scripts.ci_file_shards -q -n 2 --timeout=180 \
+          python -m pytest -p scripts.ci_file_shards -q -rfEp -n 2 --timeout=180 \
             --no-cov --max-worker-restart=0 \
             -p scripts.ci_faulthandler_budget --faulthandler-grace=30 \
             --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
