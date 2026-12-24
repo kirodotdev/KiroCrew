@@ -732,6 +732,63 @@ def test_headless_cli_keep_open_then_continue_slot(acp_gateway, tmp_path):
     )
 
 
+def test_headless_cli_files_and_names_its_chat(acp_gateway, tmp_path):
+    """``--folder PATH --title TEXT`` file and name the new chat; an unknown folder opens none.
+
+    Run 1 (``--folder Bots/Slack --title "thread 42" --keep-open``) ends ``done`` and its
+    chat is listed in that folder under that title. Run 2 names a folder that does not
+    exist: it exits 1 before any chat opens, and the folder is not created.
+    """
+    import subprocess
+    import sys
+
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+    env = dict(
+        os.environ,
+        KIROCREW_HOME=str(acp_gateway.home),
+        KIROCREW_PORT=str(acp_gateway.port),
+        KIROCREW_HEADLESS_POLL_SECS="1",
+    )
+
+    def _rows():
+        rows = _api_get(acp_gateway, "/api/chat/slots?crew=all")
+        return {r["key"]: r for r in (rows.get("slots", []) if isinstance(rows, dict) else rows)}
+
+    def _run(*flags: str) -> subprocess.CompletedProcess:
+        argv = [sys.executable, "-m", "kiro_crew", "chat", "--headless", "-m", "ping", *flags]
+        return subprocess.run(
+            [*argv, "--timeout", "240", "--json"],
+            env=env,
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+
+    parent = _api_post(acp_gateway, "/api/chat/folders", {"name": "Bots"})
+    child = _api_post(
+        acp_gateway, "/api/chat/folders", {"name": "Slack", "parent_id": parent["id"]}
+    )
+    _await_identity_record(acp_gateway)
+
+    done = _run("--folder", "Bots/Slack", "--title", "thread 42", "--keep-open")
+    assert done.returncode == 0, f"{done.stdout[-2000:]}\n{done.stderr[-2000:]}"
+    result = json.loads(done.stdout.strip().splitlines()[-1])
+    row = _rows()[result["slot"]]
+    assert (row.get("folder_id"), row.get("title")) == (child["id"], "thread 42")
+
+    before = set(_rows())
+    folders_before = len(_api_get(acp_gateway, "/api/chat/folders"))
+    refused = _run("--folder", "Bots/Nope")
+    assert refused.returncode == 1, f"{refused.stdout[-2000:]}\n{refused.stderr[-2000:]}"
+    result = json.loads(refused.stdout.strip().splitlines()[-1])
+    assert result["error"].startswith("--folder: folder not found") and result["slot"] == ""
+    assert set(_rows()) == before
+    assert len(_api_get(acp_gateway, "/api/chat/folders")) == folders_before
+
+
 def test_a_typed_headless_marker_is_defanged(acp_gateway):
     """A person's own send that types the headless opener does not read as nobody-typed."""
     created = _api_post(acp_gateway, "/api/chat/slots", {})

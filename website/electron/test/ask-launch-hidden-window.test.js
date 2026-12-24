@@ -46,7 +46,7 @@ function dashboardContents() {
 }
 
 /** A main window as createWindow builds it, recording what changes its frame. */
-function windowHarness({ saved = SAVED, quitting = false, remembered } = {}) {
+function windowHarness({ saved = SAVED, quitting = false, remembered, onMainWindowCreated } = {}) {
   const made = [];
   class BaseWindow extends EventEmitter {
     constructor(opts) {
@@ -103,9 +103,27 @@ function windowHarness({ saved = SAVED, quitting = false, remembered } = {}) {
     isQuitting: () => quitting,
     platform: "darwin",
     env: {},
+    ...(onMainWindowCreated ? { onMainWindowCreated } : {}),
   }));
   return { lifecycle, data, writes, made, saved: (key) => writes.filter((name) => name === key).length };
 }
+
+// main.js arms its Windows session-end stop on each main window through this hook.
+describe("the main window's created hook", () => {
+  it("is told about every main window as it is built, a rebuilt one too", () => {
+    const told = [];
+    const h = windowHarness({ onMainWindowCreated: (win) => told.push(win) });
+    const first = h.lifecycle.createMainWindow({ show: false });
+    const second = h.lifecycle.createMainWindow();
+    assert.deepEqual(told, [first, second]);
+  });
+
+  it("a hook that throws does not stop the window being built", () => {
+    const h = windowHarness({ onMainWindowCreated: () => { throw new Error("hook broke"); } });
+    const win = h.lifecycle.createMainWindow();
+    assert.equal(h.made[0], win);
+  });
+});
 
 describe("the main window of a launch for the Ask app", () => {
   it("is built hidden, its saved maximized frame waiting for the first show", () => {

@@ -151,6 +151,46 @@ def test_the_envelope_is_the_sessions_own(harness, tmp_path):
     asyncio.run(harness.end_session(state))
 
 
+def test_the_adopted_spec_puts_the_agents_own_prompt_on_the_envelope(
+    harness, tmp_path, monkeypatch
+):
+    import json
+
+    from kiro_crew.agent import kiro_agents_dir_path
+
+    prompt = "You write the release notes for one merged change."
+    # The prompt is read from the user-level spec on disk, never from the adopted copy.
+    home = tmp_path / "user"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("KIRO_HOME", str(home / ".kiro"))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    agents_dir = kiro_agents_dir_path()
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    (agents_dir / "notes-writer.json").write_text(
+        json.dumps({"name": "notes-writer", "prompt": prompt, "tools": ["fs_read"]}),
+        encoding="utf-8",
+    )
+
+    async def _adopted() -> ClaudeSharedSession:
+        state = await harness.prepare_session(
+            work_dir=tmp_path,
+            agent="notes-writer",
+            model="",
+            session_key=f"dashboard:{tmp_path.name}",
+            channel_id="",
+            memory_mode="persistent",
+        )
+        await harness.adopt_session_spec(
+            state, {"name": "notes-writer", "prompt": prompt, "tools": ["fs_read"]}
+        )
+        return state
+
+    state = asyncio.run(_adopted())
+    meta = harness.session_meta(state, [], zero_tools=False, stub_token="tok-1")
+    assert meta["systemPrompt"] == {"append": prompt}
+    asyncio.run(harness.end_session(state))
+
+
 def test_a_zero_tool_session_that_mounts_a_server_is_refused(harness, tmp_path):
     state = asyncio.run(_prepared_for_envelope(harness, tmp_path))
     with pytest.raises(AcpError):

@@ -139,6 +139,11 @@ inside the window. The proxy strips caller-sent copies of all these headers, so 
 page cannot choose the nonce. Wire format and verifiers:
 [api-reference](../app-kit/api-reference.md#replay-proof-v2-signature).
 
+PUT and DELETE `/api/mcp/servers/{name}` apply this app-token scope check to an
+internal-secret caller whose calling session belongs to an installed app (its cron
+job, chat slot, sub-agent or workflow step), so that session registers or removes an
+MCP server only through a declared entry the owner approved.
+
 User-session routes add a second, semantic check. An enabled app must declare
 `permissions.sessionApproval: true` before its app token can send a message to
 an existing local user-owned session, choose a generated response option,

@@ -99,7 +99,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_rotation_window": ("function", False, "c323b5c58041", "sel_rotation"),
     "_segment_is_signed_by_us": ("function", False, "f149e3ce4665", "sel_reader"),
     "_segments_oldest_first": ("function", False, "caf1b654cf48", "sel_rotation"),
-    "_verify_file": ("function", False, "b3f842b77537", "sel_reader"),
+    "_verify_file": ("function", False, "43312a39061e", "sel_reader"),
     "_writer_loop": ("function", False, "b60c5fea256e", "sel"),
     "flush": ("function", False, "a9c45e0c08a5", "sel"),
     "log": ("function", False, "105f9e23f712", "sel"),

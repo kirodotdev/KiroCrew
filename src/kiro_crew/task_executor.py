@@ -515,12 +515,12 @@ class _RunTrust:
         if not getattr(self._run, "auto_approve", False):
             return None
         scope = f"{SESSION_PREFIX}:{self._run.task_id}:autoapprove"
-        if safety_override().is_scope_active(scope):
-            # Slide the grant forward on activity so an actively progressing run
-            # does not lose trust at the base TTL; still hard-capped at the 24h
-            # ceiling from first grant, so an abandoned (idle) run lapses as
-            # intended.
-            safety_override().renew_scoped(scope, source="dashboard")
+        # Slide a live grant forward on activity so an actively progressing run does not
+        # lose trust at the base TTL; still hard-capped at the 24h ceiling from first
+        # grant, so an abandoned (idle) run lapses as intended. A grant that ended between
+        # the check and the slide is not renewed, and lapses below.
+        override = safety_override()
+        if override.is_scope_active(scope) and override.renew_scoped(scope, "dashboard").renewed:
             return tool_permission.Hit("run_auto_approve", tool_permission.Evidence.NONE)
         # Grant lapsed / absent -- clear BOTH trust representations together
         # (intent flag + scoped grant, idempotent) and fall through to interactive /
@@ -965,15 +965,15 @@ async def execute_task(
                 elif event.kind == EVENT_TOOL_CALL:
                     _attempt_emitted = True
                     # Fire PreToolUse hooks for auto-approved tools (informational only).
-                    # On a gated turn this frame precedes the call's permission request,
-                    # so nothing has approved it yet.
+                    # This frame precedes the call's permission request on every turn, so
+                    # it records the call, not a decision; the permission path logs the verdict.
                     sel().log_tool_invocation(
                         session_key=session_key,
                         agent=agent or "kirocrew",
                         source="taskrunner",
                         tool_name=event.title,
                         tool_kind=event.tool_kind,
-                        outcome="invoked" if _spec.gated else "auto_approved",
+                        outcome="invoked",
                         metadata={"task": task.index, "task_id": run.task_id},
                     )
                     # A gated turn runs them on the permission request instead.
@@ -1366,7 +1366,9 @@ async def execute_task(
                     classify_exception,
                 )
                 from kiro_crew.usage_limit_pause import SCOPE as USAGE_LIMIT_SCOPE
+                from kiro_crew.usage_limit_pause import resolve_reset
 
+                await resolve_reset(exc)  # a Kiro 402 names no reset: read usage first
                 signal = classify_exception(exc)
             if signal is not None and taskq is not None:
                 dependency_waits += 1

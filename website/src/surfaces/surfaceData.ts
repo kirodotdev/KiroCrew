@@ -12,7 +12,7 @@
  * `configSwitch`, `configSwitchDefault`, `formerApp`) means exactly what
  * `registry.ts` says it means.
  */
-import { PREVIEW_WEBHOOKS } from '../utils/previewFlags'
+import { PREVIEW_AUTOMATIONS, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
 
 /** Sidebar group bucket; `registry.ts` re-exports it as `SurfaceGroup`. */
 export type SurfaceGroup = 'Main' | 'Apps' | 'Platform' | 'Bottom'
@@ -62,7 +62,8 @@ export const BUILTIN_SURFACE_NAV = {
   },
   projects: {
     navId: 'projects', route: '/projects', label: surfaceMachineValue('Task Runner'), labelKey: 'nav.task_runner',
-    group: surfaceMachineValue('Apps'), configSwitch: 'taskrunner.enabled', formerApp: 'projects',
+    group: surfaceMachineValue('Apps'), configSwitch: 'taskrunner.enabled', configSwitchDefault: false,
+    formerApp: 'projects',
   },
   channels: {
     navId: 'channels', route: '/channels', label: surfaceMachineValue('Channels'), labelKey: 'nav.channels',
@@ -100,9 +101,11 @@ export const BUILTIN_SURFACE_NAV = {
  *
  * `labelKey` reuses the tab strip's own catalog keys
  * (`pages.capabilitiesPage.*_label`), so the promoted row and the tab it
- * promotes cannot drift apart per locale.
+ * promotes cannot drift apart per locale. `previewFlag` is set on a tab the
+ * page shows only while that Feature Preview is on, so the pinnable row and the
+ * palette entry follow the same gate.
  */
-export const CAPABILITY_SUB_ITEM_NAV: readonly { tab: string; labelKey: string; label: string }[] = [
+export const CAPABILITY_SUB_ITEM_NAV: readonly { tab: string; labelKey: string; label: string; previewFlag?: string }[] = [
   { tab: 'crews', labelKey: 'pages.capabilitiesPage.crews_label', label: surfaceMachineValue('Crews') },
   { tab: 'skills', labelKey: 'pages.capabilitiesPage.skills_label', label: surfaceMachineValue('Skills') },
   { tab: 'mcp-servers', labelKey: 'nav.mcp_servers', label: surfaceMachineValue('MCP Servers') },
@@ -111,10 +114,11 @@ export const CAPABILITY_SUB_ITEM_NAV: readonly { tab: string; labelKey: string; 
   { tab: 'steering', labelKey: 'pages.capabilitiesPage.steering_label', label: surfaceMachineValue('Steering files') },
   { tab: 'hooks', labelKey: 'pages.capabilitiesPage.hooks_label', label: surfaceMachineValue('Hooks') },
   { tab: 'workflows', labelKey: 'pages.capabilitiesPage.workflows_label', label: surfaceMachineValue('Workflows') },
+  { tab: 'automations', labelKey: 'pages.capabilitiesPage.automations_label', label: surfaceMachineValue('Automations'), previewFlag: PREVIEW_AUTOMATIONS },
 ]
 
 /** The pinnable surface for one Customize tab, as `builtins.tsx` registers it. */
-export function capabilitySubItemNav(s: { tab: string; labelKey: string; label: string }): SurfaceNavData {
+export function capabilitySubItemNav(s: { tab: string; labelKey: string; label: string; previewFlag?: string }): SurfaceNavData {
   return {
     navId: `capabilities-${s.tab}`,
     route: `/capabilities?tab=${s.tab}`,
@@ -122,6 +126,7 @@ export function capabilitySubItemNav(s: { tab: string; labelKey: string; label: 
     labelKey: s.labelKey,
     group: surfaceMachineValue('Main'),
     pinnable: true,
+    ...(s.previewFlag ? { previewFlag: s.previewFlag } : {}),
   }
 }
 

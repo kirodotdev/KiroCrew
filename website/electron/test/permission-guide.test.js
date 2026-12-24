@@ -629,6 +629,15 @@ test("the guide is a floating panel shown without activating the app", async () 
   assert.deepEqual(h.screenCalls[0], ["matching", SETTINGS]);
 });
 
+test("the guide holds its page at the zoom the page has, and follows it", async () => {
+  const h = harness();
+  h.route.frame = SETTINGS;
+  h.guide.show("accessibility");
+  h.current().webContents.zoom = 1.5;
+  await flush();
+  assert.deepEqual(h.current().getBounds(), guideBounds(SETTINGS, WORK_AREA, { width: 450, height: 222 }));
+});
+
 test("the guide's title stays its own whatever the page sets", () => {
   const h = harness();
   h.guide.show("accessibility");
@@ -660,6 +669,7 @@ test("the guide's page sees a local gateway only when the window facade says so"
     const h = harness({ local });
     h.guide.show("accessibility");
     assert.equal(h.current().webContents.askSync("dashboard:is-remote-gateway"), !local);
+    assert.equal(h.current().webContents.askSync("dashboard:linux-frameless"), false, "the preload's sync ask is answered, so it never blocks");
   }
 });
 

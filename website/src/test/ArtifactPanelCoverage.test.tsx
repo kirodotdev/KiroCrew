@@ -35,7 +35,12 @@ import ArtifactPanel, { type ArtifactPanelHandle } from '../components/ArtifactP
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import { copyToClipboard } from '../utils/clipboard'
+import { IS_MAC } from '../hooks/useKeyboardShortcuts'
 import type { Artifact, ArtifactComment } from '../types'
+
+// happy-dom has no layout, so the submit chord's hit test of its list is
+// stubbed: on screen, unless a test draws something over the list.
+vi.mock('../hooks/paneVisibility', async importOriginal => ({ ...(await importOriginal<typeof import('../hooks/paneVisibility')>()), elementOnScreen: vi.fn(() => true) }))
 
 const SLUG = 'ops-widget'
 const NAME = 'Ops Widget'
@@ -214,10 +219,11 @@ interface PanelOverrides {
   embedded?: boolean
   connected?: boolean
   connecting?: boolean
+  active?: boolean
   ref?: Ref<ArtifactPanelHandle>
 }
 
-function renderPanel({ kind = 'markdown', content = SEED_CONTENT, onSubmitComments, embedded, connected, connecting, ref }: PanelOverrides = {}) {
+function renderPanel({ kind = 'markdown', content = SEED_CONTENT, onSubmitComments, embedded, connected, connecting, active, ref }: PanelOverrides = {}) {
   const onClose = vi.fn()
   const utils = renderWithProviders(
     <Routes>
@@ -234,6 +240,7 @@ function renderPanel({ kind = 'markdown', content = SEED_CONTENT, onSubmitCommen
             embedded={embedded}
             connected={connected}
             connecting={connecting}
+            active={active}
           />
         }
       />
@@ -287,12 +294,16 @@ describe('ArtifactPanel', () => {
       // Non-fullscreen drops the body's card chrome so a markdown artifact
       // matches a markdown FILE in the same panel.
       expect(body.getAttribute('data-flush')).toBe('true')
-      expect(screen.getByTestId('body-native-content').textContent).toBe(LIVE_CONTENT)
+      // The name switches in the urgent render; the body reads a deferred value
+      // (useDeferredValue in ArtifactPanel), so the live text lands one render later.
+      await waitFor(() => expect(screen.getByTestId('body-native-content').textContent).toBe(LIVE_CONTENT))
     })
 
     it('keeps the body read-only — the change handler is a no-op', async () => {
       renderPanel()
       await screen.findByText(NAME)
+      // The body shows the live text one deferred render after the name (see above).
+      await waitFor(() => expect(screen.getByTestId('body-native-content').textContent).toBe(LIVE_CONTENT))
       fireEvent.click(screen.getByRole('button', { name: 'attempt body edit' }))
       // No writer is wired up, so the content is unchanged and nothing throws.
       expect(screen.getByTestId('body-native-content').textContent).toBe(LIVE_CONTENT)
@@ -939,6 +950,59 @@ describe('ArtifactPanel', () => {
       expect(latest().every(a => a.submitSentIds instanceof Set && a.submitSentIds.size === 0)).toBe(true)
       fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
       await waitFor(() => expect(latest().every(a => a.submitSentIds?.has(mkComment().id))).toBe(true))
+    })
+
+    const submitChord = (target: Element = document.body) => fireEvent.keyDown(target, { key: 'Enter', code: 'Enter', ...(IS_MAC ? { metaKey: true } : { ctrlKey: true }) })
+
+    it('sends the batch on the submit chord, from outside the panel', async () => {
+      const onSubmitComments = vi.fn()
+      stubComments = [mkComment()]
+      renderPanel({ onSubmitComments })
+      await screen.findByText(NAME)
+      submitChord()
+      expect(onSubmitComments).toHaveBeenCalledTimes(1)
+      expect(onSubmitComments.mock.calls[0][0]).toContain('tighten this heading')
+    })
+
+    it('a background artifact tab does not answer the submit chord', async () => {
+      const onSubmitComments = vi.fn()
+      stubComments = [mkComment()]
+      renderPanel({ onSubmitComments, active: false })
+      await screen.findByText(NAME)
+      submitChord()
+      expect(onSubmitComments).not.toHaveBeenCalled()
+    })
+
+    it('in full screen the submit chord sends the batch once, from the full-screen bar', async () => {
+      const onSubmitComments = vi.fn()
+      stubComments = [mkComment()]
+      renderPanel({ onSubmitComments })
+      await screen.findByText(NAME)
+      const dialog = await enterFullscreen()
+      expect(screen.getAllByRole('button', { name: 'Submit' })).toHaveLength(2)
+      submitChord(dialog)
+      expect(onSubmitComments).toHaveBeenCalledTimes(1)
+    })
+
+    it('an empty full-screen comment box sends once without the covered bar instruction', async () => {
+      const onSubmitComments = vi.fn()
+      stubComments = [mkComment()]
+      renderPanel({ onSubmitComments })
+      await screen.findByText(NAME)
+      fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+      fireEvent.change(screen.getByLabelText('Overall instruction'), { target: { value: 'inline-only instruction' } })
+      const inlineSubmit = screen.getByRole('button', { name: 'Submit' })
+      const dialog = await enterFullscreen()
+      // Before the send: a send in flight takes the key off every bar.
+      expect(inlineSubmit).not.toHaveAttribute('aria-keyshortcuts')
+      const box = document.createElement('textarea')
+      box.setAttribute('data-comment-box', '')
+      dialog.appendChild(box)
+      box.focus()
+      await act(async () => { submitChord(box) })
+      expect(onSubmitComments).toHaveBeenCalledTimes(1)
+      expect(onSubmitComments.mock.calls[0][0]).toContain('tighten this heading')
+      expect(onSubmitComments.mock.calls[0][0]).not.toContain('inline-only instruction')
     })
 
     it('hides the submit bar when every comment is agent-authored', async () => {

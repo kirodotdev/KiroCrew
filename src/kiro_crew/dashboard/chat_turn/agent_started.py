@@ -146,8 +146,8 @@ def _watch_agent_turns(
     (``agent_sdk.watch_agent_turns`` answers False), and nor does a session
     another provider serves.
     """
-    # The chat's background tasks follow its current session (a no-op while the
-    # ``kas_background_jobs`` Feature Preview is off, and for a non-ACP session).
+    # The chat's background tasks follow its current session (a no-op for a
+    # non-ACP session).
     from kiro_crew.dashboard import background_tasks
 
     background_tasks.watch(state, slot, client)

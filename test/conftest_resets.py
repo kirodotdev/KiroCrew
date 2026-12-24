@@ -571,6 +571,9 @@ def _reset_kept_grants() -> None:
     chat_trust_restart = sys.modules.get("kiro_crew.dashboard.chat_trust_restart")
     if chat_trust_restart is not None:
         chat_trust_restart._reset_for_tests()
+    for name in ("kiro_crew.dashboard.chat_yolo", "kiro_crew.dashboard.yolo_migration"):
+        if (module := sys.modules.get(name)) is not None:  # per-chat YOLO, _cached move
+            module._reset_for_tests()
 
 
 @per_test_guard
@@ -1230,6 +1233,9 @@ def _reset_live_execution_records():
             ("kiro_crew.subagent_persistence_layout", "_LIVE_CLEANUP_IDENTITIES"),
             ("kiro_crew.running_bot_turns", "_RUNNING"),
             ("kiro_crew.apps.sandboxed_child_host", "_REGISTRY"),
+            ("kiro_crew.dashboard.crew_api_response_background", "_RUNNING"),
+            ("kiro_crew.dashboard.crew_api_response_background", "_HELD"),
+            ("kiro_crew.dashboard.crew_api_response_background", "_TURNS"),
         ):
             module = sys.modules.get(name)
             if module is not None:

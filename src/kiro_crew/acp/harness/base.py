@@ -90,9 +90,7 @@ class SpawnContext:
     """Capture native member context sources for session delivery deduplication."""
 
     harness_pin: str = field(default="", kw_only=True)
-    """The session's own Bot pin as stored (``agents.<name>.acp_backend``), ``""`` for none.
-
-    Read by KAS's route rule 2 (:func:`kiro_crew.acp.kas_route.automatic_switch_allowed`)."""
+    """The session's own Bot pin as stored (``agents.<name>.acp_backend``), ``""`` for none."""
 
     sandbox_mode: str = "auto"
     """The sandbox tier this spawn will use, as configured.
@@ -131,6 +129,10 @@ class SpawnContext:
     agent_env: Mapping[str, str] | None = field(default=None, kw_only=True)
     """The ``agent.env`` snapshot the shared runtime launches with, or ``None`` when
     it reads ``agent.env`` at launch. Read for the same probe."""
+
+    codex_external_sandbox: bool | None = field(default=None, kw_only=True)
+    """``agent.codex_external_sandbox`` as a shared chat placement keyed on it, or
+    ``None`` when the launch reads the setting. Only the codex harness reads it."""
 
 
 @dataclass
@@ -203,6 +205,7 @@ class ProcessSession(Protocol):
     _unasked_shell_tripwire: bool
     _copilot_mcp_config_path: str
     _launch_mcp_servers: list[Any] | None
+    _mcp_launch_left_out: tuple[Any, ...]
     _mcp_relaunch_pending: bool
 
     @property
@@ -300,12 +303,19 @@ class SpawnPlan:
     running process reads, not the current configuration.
     """
 
+    sandbox_mode: str | None = field(default=None, kw_only=True)
+    """The tier this plan's process is wrapped at, when the harness sets one.
+
+    ``None``, the default, is the session's own ``sandbox_mode``. KAS never sets it:
+    its engine runs at the session's tier, ``"off"`` included.
+    """
+
     kiro_cli_internal_sandbox: bool = field(default=False, kw_only=True)
     """kiro-cli's internal sandbox confines this spawn.
 
     Stated by the harness that built the argv: the argv runs kiro-cli's ACP relay
-    AND that sandbox confines it on this host (for KAS, macOS with kiro-cli's switch
-    on; see ``harness.kas._kiro_cli_sandbox_owns_relay``). A relay Crew still wraps
+    AND that sandbox confines it on this host. KAS runs no kiro-cli, so its plans
+    leave it False. A relay Crew still wraps
     leaves it False, so no delegated-only guard refuses a workspace Crew's own layer
     would have sealed. It moves the sandbox only for
     a harness in ``ACP_BACKENDS_RELAY_INTERNAL_SANDBOX``
@@ -512,6 +522,16 @@ class SessionExtras:
     when nothing was withheld. On KAS it also carries the line for a ``file://``
     prompt the session runs without (``kas_prompt.prompt_unread_notice``).
     """
+
+    shell_refused_notice: str = ""
+    """The part of that notice saying the agent's own file refuses every shell
+    command (``kas_shell_refused``), for a sub-agent run, which carries no other
+    part. ``""`` on every other host and when no such rule was found."""
+
+    notice_names_refusal: bool = False
+    """Whether a line of ``withheld_credentials_notice`` says a tool, or a setting a
+    tool server needs, was refused or withheld from the agent. The dashboard keeps
+    that row out of a turn's folded steps; a row that only informs folds."""
 
 
 # ── Seam 5: notification aliases ──

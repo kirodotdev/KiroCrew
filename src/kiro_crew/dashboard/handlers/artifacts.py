@@ -173,6 +173,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
     from kiro_crew.dashboard.handlers.artifacts_parts.publish_sharing import (  # noqa: F401
         _ARTIFACT_PROVIDER_RE,
         _VALID_VISIBILITY,
+        _serialized_after_change,
         _sharing_model_dict,
         _sync_error_response,
         _validate_expiry_body,
@@ -339,6 +340,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.publish_provider import list_providers  # noqa: F401
     from kiro_crew.security import _B64_CHUNK_RE  # noqa: F401
     from kiro_crew.security import _HARD_CREDENTIAL_RE  # noqa: F401
+    from kiro_crew.security import as_written_refusal  # noqa: F401
     from kiro_crew.security import gate_expands_spelling  # noqa: F401
     from kiro_crew.security import is_sensitive_canonical_path  # noqa: F401
     from kiro_crew.security import is_sensitive_path  # noqa: F401

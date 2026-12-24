@@ -17,6 +17,7 @@
 import { installSessionExpiryHandler } from './sessionExpirySignal'
 import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnreadable, isPermissionRefusal, withOutageRead } from './apiError'
 import { refreshOnce, __resetRefreshOnceForTests } from './refreshOnce'
+import { isNotSignedIn, noteNotSignedIn } from './signInState'
 import { retryEdgeThrottle } from './edgeThrottleRetry'
 import { holdRead, noteTransportRejection, noteTransportResponse, transportEpoch } from './transportHealth'
 import {
@@ -27,10 +28,10 @@ import {
 import { edgeChallengeMessage, noteEdgeAuthChallenge } from './edgeAuthChallenge'
 import { flattenCrewApiError } from './crewApiError'
 import { AUTH_BANNER_BUTTON_CSS, AUTH_BANNER_CSS } from './authBannerStyles'
-import { announceCallerChange, openCallerChannel } from './callerChannel'
+import { CALLER_CHANGED_EVENT, announceCallerChange, openCallerChannel } from './callerChannel'
 import { isCameraPermissionDenied, qrScanSupported, scanQrCode } from './qrScan'
 import { beginArtifactWrite, endArtifactWrite } from '../lib/artifactWrites'
-import { withDeadline } from '../lib/withDeadline'
+import { withDeadline, type DeadlineOptions } from '../lib/withDeadline'
 import { installApiTransport } from './apiTransport'
 import { isDeadlineError, queryClient, refetchQueriesThatNeverLoaded } from './queryClient'
 import { installDesktopSignInRecovery, rearmDesktopSignIn, signInOrElse, __resetDesktopSignInForTests } from './desktopSignIn'
@@ -62,6 +63,7 @@ import { createAgentsEndpoints } from './client/agents'
 import { createChatSlotSettingsEndpoints } from './client/chatSlotSettings'
 import { createFilesEndpoints } from './client/files'
 import { createCronEndpoints } from './client/cron'
+export type { AutomationRow, AutomationStore, AutomationsResponse } from './client/cron'
 import { createHooksEndpoints } from './client/hooks'
 import { createSkillsEndpoints } from './client/skills'
 import { createSteeringEndpoints } from './client/steering'
@@ -75,6 +77,7 @@ import { createChatOrganizationEndpoints } from './client/chatOrganization'
 import { createNotificationsEndpoints } from './client/notifications'
 import { createSubagentsEndpoints } from './client/subagents'
 import { createBackgroundTasksEndpoints } from './client/backgroundTasks'
+import { createRunBackgroundJobsEndpoints } from './client/runBackgroundJobs'
 import { createApprovalsEndpoints } from './client/approvals'
 import { createTaskRunnerEndpoints } from './client/taskRunner'
 import { createWorkflowsEndpoints } from './client/workflows'
@@ -375,6 +378,10 @@ export function isAuthBannerShown(): boolean {
  * exchange. A consumer that acts on recovery (dropping a stale auth failure)
  * must read the second; a consumer that only mirrors banner presence reads
  * the first.
+ *
+ * A refresh that rotated the session, silent or scheduled, is
+ * `mc-auth-renewed`, emitted by `refreshOnce` itself: with no banner up,
+ * `removeAuthBanner` returns before `mc-auth-recovered`.
  */
 function _emitAuthEvent(
   kind: 'mc-auth-required' | 'mc-auth-cleared' | 'mc-auth-recovered',
@@ -406,6 +413,7 @@ export function removeAuthBanner(): void {
   // hand-off. Deliberately after the stale-owner return above: that denial is not
   // disproved by an unrelated success, and re-asking the hub for it loops forever.
   _embeddedHandoffPosted = false
+  noteNotSignedIn(false)
   if (!_sessionExpiredShown) return
   _sessionExpiredShown = false
   const el = document.getElementById('mc-session-expired')
@@ -597,7 +605,9 @@ function showSessionExpiredBanner(lead?: string): void {
   el.id = 'mc-session-expired'
   el.style.cssText = AUTH_BANNER_CSS
   const b = document.createElement('b')
-  b.textContent = lead ?? i18nT('api.client.session_expired')
+  // Raised once the refresh answered: with no refresh cookie at all nothing expired.
+  b.textContent = lead
+    ?? (isNotSignedIn() ? i18nT('api.client.browser_not_signed_in') : i18nT('api.client.session_expired'))
   const input = document.createElement('input')
   input.type = 'text'
   input.placeholder = i18nT('api.client.paste_token_url_or_raw_token')
@@ -1296,6 +1306,14 @@ const SLOT_ENVIRONMENT_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_onl
 const jSlotEnvironment = (r: Response) => parseJson(r, SLOT_ENVIRONMENT_NOT_OWNER)
 
 /**
+ * `GET /api/spawn/{id}/background-jobs` (and the cron list's twin) answering `owner_only`
+ * to a teammate who can see a running run but may not stop it. The list reads it on mount and then
+ * hides itself, so journaling it would file one error report per card. Any other failure
+ * of the list, and every refusal of its Stop, journals normally.
+ */
+const jRunBackgroundJobs = (r: Response) => parseJson(r, SLOT_ENVIRONMENT_NOT_OWNER)
+
+/**
  * The fifth: `GET /api/shared-crew/preview` answering `owner_only` to a caller that is not
  * the dashboard owner. Settings > Developer > Feature Previews reads it on every visit and
  * hides the card on that refusal, so journaling it would file one error report per visit
@@ -1377,18 +1395,36 @@ const jKasLoginRead = (r: Response) => parseJson(r, KAS_LOGIN_READ_NOT_OWNER)
  * session poll's in its remote-sessions banner, and each hand-off reads the report `apiFailure`
  * pins to the error, so journaling them would only file a dashboard-wide error report on
  * whatever route was open.
- * Named for the routes, not the denials: only the two polls (`crewPeerFolders`,
- * `instanceChatSlots`) use them; `crewPeerGet`, which backs the reads a person starts (opening
- * a crew chat window), keeps `j`. Every other refusal still journals from both polls:
- * `proxy_no_credential` and `proxy_unauthorized` need a person, and `proxy_peer_unreachable`
- * is a crew failing to answer outside a restart the hub runs.
+ * Named for the routes, not the denials: those two polls (`crewPeerFolders`, `instanceChatSlots`)
+ * and the Channels page's crew room polls (`crewPeerRooms`, which also skip the crew's own
+ * `503 channels_unavailable` while it boots, and which `isCrewRoomPollRoutine` keeps polling
+ * through exactly that list) use them; `crewPeerGet`,
+ * which backs the reads a person starts (opening a crew chat window), keeps `j`. Every other
+ * refusal still journals from these polls: `proxy_no_credential` and `proxy_unauthorized` need a
+ * person, and `proxy_peer_unreachable` is a crew failing to answer outside a restart the hub runs.
  */
 const CREW_POLL_ROUTINE: readonly BenignDenial[] = [
   { status: 503, code: 'proxy_peer_not_connected' },
   { status: 503, code: 'proxy_peer_restarting' },
 ]
+const CREW_ROOM_POLL_ROUTINE: readonly BenignDenial[] = [...CREW_POLL_ROUTINE, { status: 503, code: 'channels_unavailable' }]
 const jCrewPeerFolders = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
 const jInstanceChatSlots = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
+const jCrewPeerRooms = (r: Response) => parseJson(r, CREW_ROOM_POLL_ROUTINE)
+/** Whether a crew room poll failed with an answer `jCrewPeerRooms` did not journal: the room polls go on through exactly these. */
+export const isCrewRoomPollRoutine = (e: unknown): boolean =>
+  e instanceof ApiError && !e.authRequired && CREW_ROOM_POLL_ROUTINE.some(b => b.status === e.status && parseErrorCode(e.body) === b.code)
+
+/**
+ * `POST /api/auth/mobile-link/status` answering `not_found` for a sign-in link the
+ * caller's own session did not lend. The Connect-your-phone dialog asks about every
+ * code it shows and reads that answer as "keep the code up", and a dashboard reached
+ * without a session token of its own (over the tailnet, through the relay) gets it for
+ * every code, so journaling it would file one error report per code shown on a
+ * dashboard that works. Any other failure of that read journals normally.
+ */
+const MOBILE_LINK_NOT_LENT: BenignDenial = { status: 404, code: 'not_found' }
+const jMobileLinkStatus = (r: Response) => parseJson(r, MOBILE_LINK_NOT_LENT)
 
 /** Add transport failures that have no HTTP Response to the same journal as apiFailure.
  *
@@ -1401,8 +1437,9 @@ function withJournaledDeadline<T>(
   outer: AbortSignal | undefined,
   endpoint: string,
   attempt: (signal: AbortSignal) => Promise<T>,
+  options?: DeadlineOptions,
 ): Promise<T> {
-  return withDeadline(ms, outer, attempt).catch((error: unknown) => {
+  return withDeadline(ms, outer, attempt, options).catch((error: unknown) => {
     if (isDeadlineError(error)) {
       // `jfetch` already journals and pins a report when the inner fetch rejects
       // with a TimeoutError, so an attempt that uses `jfetch` arrives here with
@@ -1492,6 +1529,7 @@ function callerMayHaveChanged(): void {
   callerGeneration += 1
   refusedReads.clear()
   resetCrewChatIdCache()
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(CALLER_CHANGED_EVENT))
 }
 
 /**
@@ -1667,11 +1705,16 @@ installApiTransport({
 // `./kiroUsageTypes`; `KiroAccountModal`, `api/kiroUsage.ts` and
 // `./client/telemetry` read them from this module.
 export type {
+  KiroAddOnCredits,
+  KiroAddOnCreditsPayload,
+  KiroAmounts,
+  KiroAmountsPayload,
   KiroBonusCreditGrant,
   KiroBonusCreditGrantPayload,
+  KiroCreditPool,
+  KiroCreditPoolPayload,
   KiroCreditUsage,
   KiroUsageBar,
-  KiroUsagePackPayload,
   KiroUsagePayload,
   KiroUsageRefreshResponse,
   KiroUsageWindow,
@@ -1694,6 +1737,7 @@ const transport: ClientTransport = {
   jfetch,
   jCrewBoard,
   jSlotEnvironment,
+  jRunBackgroundJobs,
   jSharedCrewPreview,
   jMembers,
   jApps,
@@ -1702,6 +1746,8 @@ const transport: ClientTransport = {
   jKasLoginRead,
   jCrewPeerFolders,
   jInstanceChatSlots,
+  jCrewPeerRooms,
+  jMobileLinkStatus,
   sessionKeyHeader: _sk,
   checkSessionExpired,
   removeAuthBanner,
@@ -1739,6 +1785,7 @@ const chatOrganization = createChatOrganizationEndpoints(transport)
 const notifications = createNotificationsEndpoints(transport)
 const subagents = createSubagentsEndpoints(transport)
 const backgroundTasks = createBackgroundTasksEndpoints(transport)
+const runBackgroundJobs = createRunBackgroundJobsEndpoints(transport)
 const approvals = createApprovalsEndpoints(transport)
 const taskRunner = createTaskRunnerEndpoints(transport)
 const workflows = createWorkflowsEndpoints(transport)
@@ -1857,6 +1904,7 @@ export const api = {
   ...chat.composerAutocomplete,
   ...subagents.spawned,
   ...backgroundTasks.backgroundTasks,
+  ...runBackgroundJobs.runBackgroundJobs,
   ...approvals.requests,
   ...system.logs,
   ...taskRunner.runs,

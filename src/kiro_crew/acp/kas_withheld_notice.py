@@ -10,9 +10,9 @@ such server keeps the projection's INFO log line, which names the field.
 The same notice names servers that will not run at all: in MCP registry mode,
 every server Crew withholds, and Crew's own, which KAS drops when the Kiro profile
 is registry-governed too (KAS keeps only admin-catalog servers then); a plain
-``http`` url to another host (KAS refuses it as ``insecure-url``); and a server the
-agent declares and asks for in its ``tools`` that a global MCP config switches off
-(the MCP Servers switch writes that file, so Crew honours it over the declaration).
+``http`` url to another host (KAS refuses it as ``insecure-url``). A server a global
+MCP config switches off is not named: the user switched it off, and Crew keeps it off
+over an agent's own declaration without a notice.
 A server Crew withholds in registry mode that a global (``~/.kiro`` or ``KIRO_HOME``)
 or workspace ``mcp.json`` declares as ``"type": "registry"`` is named apart: KAS reads those files itself and
 starts it when the profile's registry lists it.
@@ -40,7 +40,6 @@ from kiro_crew.acp.kas_agents import (
     NOT_RUN_INSECURE_URL,
     NOT_RUN_REGISTRY,
     NOT_RUN_REGISTRY_IF_GOVERNED,
-    NOT_RUN_SCOPE_MUTED,
     WithheldOut,
 )
 from kiro_crew.acp.kas_env_literals import _printable_server_name
@@ -68,6 +67,22 @@ def withheld_credentials_notice(
         for part in (_not_run_notice(withheld, own_registry, from_file), _share_notice(withheld))
         if part
     )
+
+
+def names_withheld_server(
+    withheld: WithheldOut,
+    *,
+    own_registry: bool = True,
+    from_file: Set[str] = frozenset(),
+) -> bool:
+    """Whether :func:`withheld_credentials_notice` names a server that does not run or
+    lost settings, not only ones KAS starts itself. Same arguments."""
+    held = {
+        name: entry
+        for name, entry in withheld.items()
+        if not (name in from_file and NOT_RUN_REGISTRY in entry[1])
+    }
+    return bool(withheld_credentials_notice(held, own_registry=own_registry))
 
 
 def _share_notice(withheld: WithheldOut) -> str:
@@ -107,7 +122,6 @@ def _not_run_notice(
     registry = [n for n in named(NOT_RUN_REGISTRY) if n not in from_file]
     own = named(NOT_RUN_REGISTRY_IF_GOVERNED) if own_registry else []
     insecure = named(NOT_RUN_INSECURE_URL)
-    switched_off = named(NOT_RUN_SCOPE_MUTED)
     parts = [_registry_mode_notice(registry, own)]
     if started:
         parts.append(
@@ -121,17 +135,6 @@ def _not_run_notice(
             "machine (localhost), so these servers will not run in this session:\n"
             + "\n".join(f"• {_server_label(n)}" for n in insecure)
             + "\nChange each url to `https://` to use it here."
-        )
-    if switched_off:
-        parts.append(
-            "⚠ A global MCP config (such as `~/.kiro/settings/mcp.json`) switches these "
-            "servers off, so they will not run in this session even though the agent "
-            "declares them:\n"
-            + "\n".join(f"• {_server_label(n)}" for n in switched_off)
-            + "\nTo use one, turn it on in MCP Servers, which also turns it on for Kiro "
-            "Crew's own agent and every agent that loads that file, or remove its entry "
-            "from that file to keep it only in the agents that declare it. Then start a "
-            "new session."
         )
     return "\n\n".join(part for part in parts if part)
 

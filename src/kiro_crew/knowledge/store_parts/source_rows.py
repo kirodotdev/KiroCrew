@@ -23,7 +23,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from kiro_crew import _sqlite_compat
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.knowledge.audience import normalize_audience
 
 if TYPE_CHECKING:
     from kiro_crew.knowledge.store import KnowledgeStore
@@ -453,7 +455,7 @@ def retire_auto_registered_folder(self: KnowledgeStore, source_id: str) -> bool:
         self.db.execute("COMMIT")
         return moved
     except Exception:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
 
 
@@ -567,7 +569,7 @@ def revise_source_properties(
         self.db.execute("COMMIT")
         return props if cur.rowcount > 0 else None
     except Exception:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
 
 
@@ -578,7 +580,7 @@ def add_source(self: KnowledgeStore, name, source_type, uri, **kwargs) -> str:
     stored = _without_sync_status(properties)
     self.db.execute(
         "INSERT INTO sources (id, name, source_type, uri, properties, sync_status, "
-        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "audience, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             sid,
             name,
@@ -586,6 +588,7 @@ def add_source(self: KnowledgeStore, name, source_type, uri, **kwargs) -> str:
             uri,
             json.dumps(stored),
             self._initial_sync_status(properties),
+            normalize_audience(kwargs.get("audience")),
             now,
             now,
         ),

@@ -1,4 +1,4 @@
-"""The desktop agent's eight routes: the machine owner alone, on macOS, then the panel's moves.
+"""The desktop agent's nine routes: the machine owner alone, on macOS, then the panel's moves.
 
 Every route refuses the Computer Use shim's internal credential, then an app token,
 then anyone the owner gate refuses (another dashboard session, a Shared Crew teammate
@@ -52,15 +52,17 @@ ROUTES = (
     ("POST", f"{BASE}/pause"),
     ("POST", f"{BASE}/resume"),
     ("POST", f"{BASE}/panel-input"),
+    ("POST", f"{BASE}/addressed"),
     ("GET", f"{BASE}/settings-window"),
 )
-ON = mod.Facts(computer_use_on=True, screenshots=False, speak_replies=True)
+ON = mod.Facts(computer_use_on=True, screenshots=False, speak_replies=True, preview=True)
 OFF = mod.Facts(computer_use_on=False)
 STATE_KEYS = {
     "available",
     "reason",
     "screenshots",
     "speak_replies",
+    "preview",
     "slot",
     "session_key",
     "run",
@@ -121,6 +123,12 @@ def _quiet_audit(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _preview(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """The feature preview on, as every test but its own needs it."""
+    _floor_monkeypatch.setattr(mod, "preview_on", lambda: True)
+
+
 class _Facts:
     def __init__(self) -> None:
         self.facts = ON
@@ -175,6 +183,7 @@ def _app(who: _Who, state: _State, *, macos: bool = True) -> web.Application:
     app.router.add_post(f"{BASE}/pause", mod.api_desktop_agent_pause)
     app.router.add_post(f"{BASE}/resume", mod.api_desktop_agent_resume)
     app.router.add_post(f"{BASE}/panel-input", mod.api_desktop_agent_panel_input)
+    app.router.add_post(f"{BASE}/addressed", mod.api_desktop_agent_addressed)
     app.router.add_get(f"{BASE}/settings-window", settings_window.api_desktop_agent_settings_window)
     mod.bind_desktop_agent(app, is_macos=lambda: macos)
     return app

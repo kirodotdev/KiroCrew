@@ -30,8 +30,10 @@ from chat_regenerate_cov80_helpers import state_fixture  # noqa: F401
 
 from kiro_crew import live_frames
 from kiro_crew.browser_harness import screencast as browser_screencast
+from kiro_crew.computer_use import desktop_agent
 from kiro_crew.computer_use import live_source as ls
 from kiro_crew.computer_use.backend import ComputerUseBackend
+from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.types import AppRef, SnapshotRequest
 from kiro_crew.config.sections import ComputerUseLiveConfig
 from kiro_crew.dashboard import chat_runner
@@ -64,6 +66,9 @@ class StreamingBackend:
 
     def live_frame(self, app: AppRef, req: SnapshotRequest) -> Any:
         raise AssertionError("the hub asks the service for a frame, never the backend")
+
+    def live_streams_here(self) -> bool:
+        return True
 
 
 class Service:
@@ -251,6 +256,190 @@ class TestATick:
         assert service.calls == []
 
 
+class TestManyStreams:
+    @pytest.mark.asyncio
+    async def test_two_watched_sessions_take_turns_on_the_one_thread(self, facts_on, audit) -> None:
+        service, wire = Service(), Wire()
+        hub, registry, clock = _hub(service)
+        await _bound(wire, hub)
+        for key in ("chat-1", "chat-2"):
+            _drive(registry, f"dashboard:{key}")
+            hub.source.set_visible(key, True)
+        assert hub.run_step(threading.Event())
+        clock.now += 1.0
+        assert hub.run_step(threading.Event())
+        # One capture per step, each under the key its own dispatch named.
+        assert [call["session_key"] for call in service.calls] == [
+            "dashboard:chat-1",
+            "dashboard:chat-2",
+        ]
+        await wire.settle(lambda: len(wire.frames) >= 2)
+        headers = [decode_frame(frame)[0] for frame in wire.frames]
+        assert [(h["session_key"], h["stream"]) for h in headers] == [
+            ("chat-1", "s1"),
+            ("chat-2", "s2"),
+        ]
+
+
+class TestAHeldTick:
+    @pytest.mark.asyncio
+    async def test_the_other_chat_waits_until_its_own_next_tick_and_then_reads_live(
+        self, facts_on, audit
+    ) -> None:
+        service, wire = Service(), Wire()
+        armed: list[tuple[float, Any]] = []
+        clock = Clock()
+        registry = ls.DrivingRegistry(clock=clock)
+        ids = iter(f"s{n}" for n in range(1, 100))
+        hub = hub_mod.ComputerUseLiveHub(
+            registry=registry,
+            service=lambda: service,
+            clock=clock,
+            new_stream_id=lambda: next(ids),
+            wait=lambda _s: None,
+            later=lambda delay, call: armed.append((delay, call)),
+        )
+        await _bound(wire, hub)
+        for key in ("chat-1", "chat-2"):
+            _drive(registry, key)
+            hub.source.set_visible(key, True)
+        assert hub.run_step(threading.Event())
+        clock.now += 1.0
+        assert hub.run_step(threading.Event())
+        # Every tick it hands out, the hub asks again just past the bound.
+        assert [delay for delay, _call in armed] == [hub_mod.HELD_CHECK_SECS] * 2
+        assert hub_mod.HELD_CHECK_SECS > ls.LIVE_SLOW_CALL_SECS
+        clock.now += 10.0
+        _drive(registry, "chat-1")
+        _drive(registry, "chat-2")
+
+        captured: list[str] = []
+
+        def held_capture(app: AppRef, req: SnapshotRequest, **kw: Any) -> ls.LiveFrame:
+            captured.append(kw["session_key"])
+            if len(captured) == 1:
+                # chat-1's window does not answer: the armed check runs while it holds
+                # the thread.
+                clock.now += ls.LIVE_SLOW_CALL_SECS + 0.2
+                armed[-1][1]()
+            return ls.LiveFrame(jpeg=JPEG + b"2", width=640, height=400, fingerprint="f2")
+
+        service.live_frame = held_capture  # type: ignore[method-assign]
+        assert hub.run_step(threading.Event())
+
+        def states(key: str) -> list[tuple[str, str]]:
+            return [
+                (data["state"], data["reason"])
+                for _t, data in wire.events
+                if data["session_key"] == key
+            ]
+
+        await wire.settle(lambda: ("ended", ls.REASON_STALLED) in states("chat-1"))
+        assert states("chat-2")[-1] == ("paused", ls.REASON_ANOTHER_WINDOW)
+        # chat-1's tick returned, but chat-2's picture has not changed: it still waits.
+        sent = len(wire.frames)
+        assert hub.run_step(threading.Event())
+        assert captured == ["chat-1"]
+        assert states("chat-2")[-1] == ("paused", ls.REASON_ANOTHER_WINDOW)
+        # Its own next tick, once the shared gap ends, brings a frame and live again.
+        clock.now += ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY
+        assert hub.run_step(threading.Event())
+        assert captured == ["chat-1", "chat-2"]
+        await wire.settle(lambda: len(wire.frames) > sent)
+        assert states("chat-2")[-2:] == [("paused", ls.REASON_ANOTHER_WINDOW), ("live", "")]
+        assert states("chat-1")[-1] == ("ended", ls.REASON_STALLED)
+
+    @pytest.mark.asyncio
+    async def test_a_capture_that_returns_at_its_deadline_still_tells_the_other_chat(
+        self, facts_on, audit
+    ) -> None:
+        service, wire = Service(), Wire()
+        armed: list[tuple[float, Any]] = []
+        clock = Clock()
+        registry = ls.DrivingRegistry(clock=clock)
+        ids = iter(f"s{n}" for n in range(1, 100))
+        hub = hub_mod.ComputerUseLiveHub(
+            registry=registry,
+            service=lambda: service,
+            clock=clock,
+            new_stream_id=lambda: next(ids),
+            wait=lambda _s: None,
+            later=lambda delay, call: armed.append((delay, call)),
+        )
+        await _bound(wire, hub)
+        for key in ("chat-1", "chat-2"):
+            _drive(registry, key)
+            hub.source.set_visible(key, True)
+        assert hub.run_step(threading.Event())
+        clock.now += 1.0
+        assert hub.run_step(threading.Event())
+        clock.now += 10.0
+        _drive(registry, "chat-1")
+        _drive(registry, "chat-2")
+
+        def deadline_capture(app: AppRef, req: SnapshotRequest, **kw: Any) -> ls.LiveFrame:
+            # The Linux tick's own deadline is the bound: it returns just past it, before
+            # the check the hub armed at HELD_CHECK_SECS runs.
+            clock.now += ls.LIVE_SLOW_CALL_SECS + 0.003
+            return ls.held(ls.REASON_WINDOW_UNAVAILABLE)
+
+        service.live_frame = deadline_capture  # type: ignore[method-assign]
+        assert hub.run_step(threading.Event())
+
+        def states(key: str) -> list[tuple[str, str]]:
+            return [
+                (data["state"], data["reason"])
+                for _t, data in wire.events
+                if data["session_key"] == key
+            ]
+
+        await wire.settle(lambda: ("ended", ls.REASON_STALLED) in states("chat-1"))
+        await wire.settle(lambda: states("chat-2")[-1] == ("paused", ls.REASON_ANOTHER_WINDOW))
+        # The armed check runs after the return and finds no tick out.
+        told = len(wire.events)
+        armed[-1][1]()
+        assert len(wire.events) == told
+
+    @pytest.mark.asyncio
+    async def test_a_tick_that_yields_to_a_model_call_tells_its_chat_it_waits(
+        self, facts_on, audit
+    ) -> None:
+        service, wire = Service(), Wire()
+        hub, registry, clock = _hub(service)
+        await _bound(wire, hub)
+        _drive(registry, "dashboard:chat-1")
+        hub.source.set_visible("chat-1", True)
+        service.live_frame = lambda *_a, **_kw: ls.LiveFrame(yielded=True)  # type: ignore[method-assign]
+        assert hub.run_step(threading.Event())
+
+        def states() -> list[tuple[str, str]]:
+            return [(data["state"], data["reason"]) for _t, data in wire.events]
+
+        await wire.settle(lambda: states()[-1:] == [("paused", ls.REASON_ANOTHER_WINDOW)])
+        assert states() == [("live", ""), ("paused", ls.REASON_ANOTHER_WINDOW)]
+        assert wire.frames == []
+
+    @pytest.mark.asyncio
+    async def test_the_check_runs_on_the_event_loop_off_the_stream_thread(self, facts_on) -> None:
+        hub, _registry, _clock = _hub(Service())
+        hub._remember_loop()
+        ran: list[int] = []
+        done = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def check() -> None:
+            ran.append(threading.get_ident())
+            loop.call_soon(done.set)
+
+        await asyncio.to_thread(hub._call_later, 0.0, check)
+        await finished(done.wait(), "the held check to run on the loop")
+        assert ran == [threading.get_ident()]
+
+    def test_with_no_loop_known_nothing_is_armed(self, facts_on) -> None:
+        hub, _registry, _clock = _hub(Service())
+        hub._call_later(0.0, lambda: pytest.fail("ran with no loop"))
+
+
 class TestTheAudit:
     @pytest.mark.asyncio
     async def test_one_record_at_start_and_one_at_stop_never_naming_the_app(
@@ -319,6 +508,126 @@ class TestTheFacts:
         assert hub.cached_facts() is None
         hub.current_facts()
         assert len(reads) == 2
+
+    @pytest.mark.parametrize("reason", ["disabled", "not_allowed"])
+    def test_a_tick_that_found_computer_use_off_is_newer_than_the_facts(
+        self, facts_on, audit, reason: str
+    ) -> None:
+        # A post after that tick is judged on what is true then, not on the cached "on".
+        service = Service()
+        hub, registry, _clock = _hub(service)
+        _drive(registry)
+        hub.source.set_visible("chat-1", True)
+        assert hub.run_step(threading.Event())
+        assert hub.cached_facts() is not None
+        service.live_frame = lambda *_a, **_k: ls.held(reason)  # type: ignore[method-assign]
+        _clock.now += 0.5
+        hub.source.ack("chat-1", "s1", 1)
+        assert hub.run_step(threading.Event())
+        assert hub.cached_facts() is None
+
+    def test_a_read_that_began_before_such_a_tick_is_read_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        hub, _registry, _clock = _hub(Service())
+        on = [True, False]
+
+        def enabled() -> bool:
+            now = on.pop(0)
+            if now:
+                hub._facts_are_older()  # the tick returns while this read is under way
+            return now
+
+        monkeypatch.setattr(hub_mod, "computer_use_on", enabled)
+        monkeypatch.setattr(
+            hub_mod, "live_setting", lambda: ComputerUseLiveConfig(enabled=True, max_fps=5)
+        )
+        assert hub.current_facts().computer_use_enabled is False
+        assert on == []
+
+    def test_two_reads_never_overlap(self, facts_on, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The later one waits and takes what the earlier one read.
+        hub, _registry, _clock = _hub(Service())
+        reads: list[bool] = []
+
+        def enabled() -> bool:
+            reads.append(hub._facts_reading.locked())
+            return True
+
+        monkeypatch.setattr(hub_mod, "computer_use_on", enabled)
+        hub._facts_reading.acquire()
+        reader = threading.Thread(target=hub.current_facts)
+        reader.start()
+        assert reads == []
+        hub._facts = hub_mod.LiveFacts(True, True, 5, True, True)
+        hub._facts_at = _clock()
+        hub._facts_reading.release()
+        reader.join(SIGNAL_TIMEOUT_S)
+        assert not reader.is_alive() and reads == []
+
+    def test_what_keeps_frames_back_is_asked_under_the_calls_own_key(self, facts_on) -> None:
+        service = Service()
+        asked: list[dict[str, Any]] = []
+
+        def live_block(**kw: Any) -> str:
+            asked.append({**kw, "attested": desktop_agent.call_attested(kw["session_key"])})
+            return ls.REASON_OBSERVATION_WITHHELD
+
+        service.live_block = live_block  # type: ignore[attr-defined]
+        hub, registry, _clock = _hub(service)
+        _drive(registry)
+        view = registry.view("chat-1")
+        assert view is not None
+        assert hub._blocked(view) == ls.REASON_OBSERVATION_WITHHELD
+        assert asked == [
+            {
+                "session_key": "dashboard:chat-1",
+                "agent": "agent-a",
+                "scope_app": "",
+                "attested": True,
+            }
+        ]
+        hub.source.set_visible("chat-1", True)
+        hub.run_step(threading.Event())
+        assert service.calls == []
+        # A call whose key no transport attested is judged as it was then.
+        registry.dispatch_started("dashboard:chat-1", attested=False)
+        view = registry.view("chat-1")
+        assert view is not None
+        hub._blocked(view)
+        assert asked[-1]["attested"] is False
+        assert desktop_agent.call_attested("dashboard:chat-1") is True
+        del service.live_block  # a service that cannot be asked says nothing
+        assert hub._blocked(view) == ""
+
+    @pytest.mark.parametrize("attested", [True, False])
+    def test_each_frame_is_judged_under_the_attestation_of_the_last_call(
+        self, facts_on, audit, attested: bool
+    ) -> None:
+        service = Service()
+        seen: list[bool] = []
+
+        def live_frame(*_a: Any, session_key: str, **_kw: Any) -> ls.LiveFrame:
+            seen.append(desktop_agent.call_attested(session_key))
+            return ls.held(ls.REASON_BLANK)
+
+        service.live_frame = live_frame  # type: ignore[method-assign]
+        hub, registry, _clock = _hub(service)
+        _drive(registry)
+        registry.dispatch_started("dashboard:chat-1", attested=attested)
+        registry.dispatch_ended("dashboard:chat-1")
+        hub.source.set_visible("chat-1", True)
+        assert hub.run_step(threading.Event())
+        assert seen == [attested]
+
+    @pytest.mark.parametrize("on", [True, False])
+    def test_the_policy_is_read_only_while_computer_use_is_off(
+        self, on: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(hub_mod, "computer_use_on", lambda: on)
+        monkeypatch.setattr("kiro_crew.computer_use.enable_state.locked_by_policy", lambda: True)
+        hub, _registry, _clock = _hub(Service())
+        assert hub.current_facts().computer_use_locked is (not on)
 
     def test_the_setting_comes_from_the_live_config_snapshot(
         self, monkeypatch: pytest.MonkeyPatch
@@ -413,6 +722,61 @@ class TestStreaming:
             )
         ]
         assert service.calls == [] and audit.rows == []
+
+    @pytest.mark.parametrize(
+        "env",
+        [{"WAYLAND_DISPLAY": "wayland-0"}, {"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":97"}],
+        ids=["wa", "wx"],
+    )
+    @pytest.mark.asyncio
+    async def test_a_wayland_route_opens_no_stream_and_writes_no_start_or_stop(
+        self, facts_on, audit, env: dict[str, str]
+    ) -> None:
+        service, wire = Service(), Wire()
+        service.backend = LinuxBackend(env=env)
+        hub, registry, clock = _hub(service)
+        await _bound(wire, hub)
+        hub.source.set_visible("chat-1", True)
+        for _ in range(3):
+            _drive(registry)
+            assert hub.run_step(threading.Event())
+            clock.now += ls.LIVE_RECHECK_SECS
+        await wire.settle(lambda: wire.events)
+        assert wire.events == [
+            (
+                "computer_use_live",
+                {"session_key": "chat-1", "stream": "", "state": "ended", "reason": "unsupported"},
+            )
+        ]
+        assert service.calls == [] and audit.rows == []
+
+    @pytest.mark.asyncio
+    async def test_an_x_route_still_streams(self, facts_on, audit) -> None:
+        service, wire = Service(), Wire()
+        service.backend = LinuxBackend(env={"DISPLAY": ":97"})
+        hub, registry, _clock = _hub(service)
+        assert hub.current_facts().backend_streams is True
+        await _bound(wire, hub)
+        _drive(registry)
+        hub.source.set_visible("chat-1", True)
+        hub.run_step(threading.Event())
+        assert [row["operation"] for row in audit.rows] == ["computer_use_live_start"]
+        assert len(service.calls) == 1
+
+    @pytest.mark.parametrize("answer", [False, RuntimeError("no session")], ids=["no", "raises"])
+    def test_a_backend_that_says_it_does_not_stream_here_does_not_stream(
+        self, facts_on, answer: Any
+    ) -> None:
+        class NotHere(StreamingBackend):
+            def live_streams_here(self) -> bool:
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+        service = Service()
+        service.backend = NotHere()
+        hub, _registry, _clock = _hub(service)
+        assert hub.current_facts().backend_streams is False
 
 
 class TestConsent:

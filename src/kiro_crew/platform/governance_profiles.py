@@ -34,7 +34,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, Iterable, Optional, Tuple
 
 from kiro_crew.config.paths import config_dir
 from kiro_crew.platform.context import PlatformCompositionError
@@ -1069,8 +1069,11 @@ class ProfileStore:
         return self._snap
 
     def all_profiles(self) -> "list[Profile]":
-        """Every loaded profile (for the boot-time floor assertion)."""
-        self._ensure_fresh()
+        """Every profile in the current snapshot, WITHOUT refreshing.
+
+        Call :meth:`resolved` first: it refreshes, and this reads the state it
+        just made current, so one question walks the profiles directory once.
+        """
         return list(self._snap.by_name.values())
 
 
@@ -1333,7 +1336,9 @@ def all_profile_pinned_commands() -> "tuple[str, ...]":
     rather than under-locks). Empty on an ungoverned standalone host.
     """
     pins: list[str] = []
-    for profile in _store().all_profiles():
+    store = _store()
+    store.resolved()
+    for profile in store.all_profiles():
         pins.extend(profile.pinned_command_patterns())
     # Order-preserving de-dup.
     return tuple(dict.fromkeys(pins))
@@ -1367,7 +1372,9 @@ def assert_profile_floor(ceiling: "object") -> None:
 
     if not isinstance(ceiling, GovernanceCeiling):
         return
-    for profile in _store().all_profiles():
+    store = _store()
+    store.resolved()
+    for profile in store.all_profiles():
         assert_governance_floor(ceiling, profile)  # raises PlatformCompositionError on weakening
 
 
@@ -1457,21 +1464,41 @@ def governance_permits(
     ``except`` to fail closed can never see the error (it is swallowed), so the
     DENY must be produced at the point the exception is actually caught.
     """
+    return governance_permits_each(
+        scope,
+        (item,),
+        session_key=session_key,
+        agent=agent,
+        app=app,
+        log_warning=log_warning,
+        fail_closed=fail_closed,
+    )[item]
+
+
+def governance_permits_each(
+    scope: str,
+    items: Iterable[str],
+    *,
+    session_key: str = "",
+    agent: str = "",
+    app: str = "",
+    log_warning: bool = True,
+    fail_closed: bool = False,
+) -> "dict[str, object]":
+    """:func:`governance_permits` for several *items*, resolving the profile once.
+
+    Resolving it lists the profiles folder and stats each file, so a caller that
+    asks about ten items pays one folder read here, not ten. Every item is judged
+    by the same ceiling and profile, and one item's evaluation error degrades that
+    item alone.
+    """
     from kiro_crew.platform.context import (
         PlatformCompositionError,
         current_context,
     )
     from kiro_crew.platform.governance import Decision, resolve
 
-    try:
-        ceiling = getattr(current_context(), "governance", None)
-        profile = resolve_active_scope(session_key, agent=agent, app=app)
-        if ceiling is None and profile is None:
-            return Decision(True, "ungoverned", rule="default")
-        return resolve(ceiling, profile, scope, item)
-    except PlatformCompositionError:
-        raise
-    except Exception:
+    def _degraded() -> Decision:
         audit_governance_degraded(
             "governance_permits",
             session_key=session_key,
@@ -1480,14 +1507,35 @@ def governance_permits(
             log_warning=log_warning,
             failed_closed=fail_closed,
         )
-        from kiro_crew.platform.governance import Decision as _D
-
         if fail_closed:
             # Authorization chokepoint (e.g. artifact publish): a degraded
             # evaluation must DENY, not degrade-to-permit — the blast radius of a
             # wrong permit is data exfiltration.
-            return _D(False, f"{GOVERNANCE_ERROR_REASON}; denied (fail-closed)", rule="default")
-        return _D(True, f"{GOVERNANCE_ERROR_REASON}; no opinion", rule="default")
+            return Decision(
+                False, f"{GOVERNANCE_ERROR_REASON}; denied (fail-closed)", rule="default"
+            )
+        return Decision(True, f"{GOVERNANCE_ERROR_REASON}; no opinion", rule="default")
+
+    items = tuple(items)
+    try:
+        ceiling = getattr(current_context(), "governance", None)
+        profile = resolve_active_scope(session_key, agent=agent, app=app)
+    except PlatformCompositionError:
+        raise
+    except Exception:
+        return dict.fromkeys(items, _degraded())
+    decisions: dict[str, object] = {}
+    for item in items:
+        try:
+            if ceiling is None and profile is None:
+                decisions[item] = Decision(True, "ungoverned", rule="default")
+            else:
+                decisions[item] = resolve(ceiling, profile, scope, item)
+        except PlatformCompositionError:
+            raise
+        except Exception:
+            decisions[item] = _degraded()
+    return decisions
 
 
 def vet_and_audit(

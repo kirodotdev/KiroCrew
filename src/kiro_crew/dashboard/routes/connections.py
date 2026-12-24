@@ -24,7 +24,10 @@ from kiro_crew.dashboard import (
     handlers_project,
 )
 from kiro_crew.dashboard.handlers import external_terminal
-from kiro_crew.dashboard.handlers.auth_mobile import api_auth_mobile_link
+from kiro_crew.dashboard.handlers.auth_mobile import (
+    api_auth_mobile_link,
+    api_auth_mobile_link_status,
+)
 from kiro_crew.dashboard.handlers.auth_refresh import (
     api_auth_logout,
     api_auth_me,
@@ -34,6 +37,11 @@ from kiro_crew.dashboard.handlers.mobile_connect import api_mobile_connect_metho
 from kiro_crew.dashboard.handlers.pod_host_sign_in import (
     api_pod_host_sign_in_refused,
     api_pod_host_sign_in_token,
+)
+from kiro_crew.dashboard.handlers.pod_sign_in import (
+    api_pod_sign_in_get,
+    api_pod_sign_in_remove,
+    api_pod_sign_in_save,
 )
 from kiro_crew.dashboard.handlers.relay_viewer import (
     api_relay_viewer_browser_open,
@@ -152,6 +160,8 @@ def register(app: web.Application) -> None:
     # /api/auth/mobile-link are gated by the standard access-cookie auth.
     app.router.add_get("/api/auth/me", api_auth_me)
     app.router.add_post("/api/auth/mobile-link", api_auth_mobile_link)
+    # Read-only: whether a link this caller's credential family lent has been opened yet.
+    app.router.add_post("/api/auth/mobile-link/status", api_auth_mobile_link_status)
     # Phone-connection method listing (CPP mobile_connect seam + governance
     # filter). Same auth floor as mobile-link's read half.
     app.router.add_get("/api/mobile-connect/methods", api_mobile_connect_methods)
@@ -299,3 +309,8 @@ def register(app: web.Application) -> None:
     # only the named pod's gateway process on this gateway's unix socket.
     app.router.add_post("/api/pods/host-sign-in/token", api_pod_host_sign_in_token)
     app.router.add_post("/api/pods/host-sign-in/refused", api_pod_host_sign_in_refused)
+    # How the pods `kirocrew pod up` starts sign in, and the Kiro API key they use.
+    # The machine owner sets the key; an app granted these routes changes the mode only.
+    app.router.add_get("/api/pods/sign-in", api_pod_sign_in_get)
+    app.router.add_post("/api/pods/sign-in", api_pod_sign_in_save)
+    app.router.add_post("/api/pods/sign-in/remove", api_pod_sign_in_remove)

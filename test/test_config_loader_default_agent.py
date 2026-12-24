@@ -239,10 +239,78 @@ class TestStarDefaultTemplateCarry:
         assert cfg2.agent.default_agent == "nova"
         assert on_disk2["agent"]["default_agent"] == "nova"
 
+    @pytest.mark.parametrize("stamp", ["0.10.0", "0.10.0-insider.1", "0.17.0"])
+    def test_a_row_a_post_rule_build_rebound_is_not_carried(self, tmp_path: Path, stamp) -> None:
+        """A capabilities save binds the roster default to a private copy of its
+        template. Plain sessions keep the template they ran."""
+        from kiro_crew.config import loader
+
+        data = self._star_config(default_agent="")
+        data["default_agent"] = "default"
+        data["agents"]["default"]["kiro_agent"] = "crew-0123456789abcdef01234567"
+        data["meta"] = {"lastTouchedVersion": stamp}
+        cfg, on_disk = self._load(tmp_path, data)
+        assert cfg.agent.default_agent == ""
+        assert loader.default_template(cfg) == "kirocrew"
+        assert on_disk["agent"]["default_agent"] == ""
+
+    def test_the_write_back_rechecks_the_stamp_inside_the_lock(self) -> None:
+        """A rebind that landed after this load's read stamped the document the
+        write-back reads, so nothing is carried there either."""
+        from kiro_crew.config.migration import (
+            MIGRATE_STAR_DEFAULT_TEMPLATE,
+            apply_document_migrations,
+        )
+
+        data = self._star_config(default_agent="")
+        data["meta"] = {"lastTouchedVersion": "0.17.0"}
+        apply_document_migrations(
+            data,
+            frozenset({MIGRATE_STAR_DEFAULT_TEMPLATE}),
+            overlay_kiro_agent=None,
+            default_kiro_agent="kirocrew",
+            record_adoptions=lambda _: None,
+        )
+        assert data["agent"]["default_agent"] == ""
+
+    def test_the_meta_refresh_keeps_a_pre_rule_stamp_while_the_carry_is_due(
+        self, tmp_path: Path
+    ) -> None:
+        from kiro_crew.config import loader
+
+        cfg_file = tmp_path / "config.json"
+        data = self._star_config(default_agent="")
+        data["meta"] = {"lastTouchedVersion": "0.9.0"}
+        cfg_file.write_text(json.dumps(data), encoding="utf-8")
+        with (
+            unittest.mock.patch("kiro_crew.config.loader.config_dir", return_value=tmp_path),
+            unittest.mock.patch("kiro_crew.config.loader.config_path", return_value=cfg_file),
+        ):
+            assert loader.refresh_config_meta_stamp() is False
+        assert json.loads(cfg_file.read_text(encoding="utf-8"))["meta"] == data["meta"]
+
+    def test_an_lts_build_reads_its_own_stamps_as_written_with_the_rule(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.config.migration import star_default_template_due
+
+        rows = {"atlas": {"kiro_agent": "atlas"}}
+        assert star_default_template_due("", "atlas", rows, writer_stamp="0.3.0") == "atlas"
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        assert star_default_template_due("", "atlas", rows, writer_stamp="0.3.0") is None
+        assert star_default_template_due("", "atlas", rows, writer_stamp=None) == "atlas"
+
     def test_the_predicate_is_pure(self) -> None:
-        from kiro_crew.config.migration import star_default_template_due as due
+        import functools
+
+        from kiro_crew.config.migration import star_default_template_due
 
         rows = {"atlas": {"kiro_agent": "atlas"}, "default": {"kiro_agent": "kirocrew"}}
+        for stamp in ("0.9.3", "0.9.0-insider.2", "garbage", "", 9):
+            assert star_default_template_due("", "atlas", rows, writer_stamp=stamp) == "atlas"
+        for stamp in ("0.10.0", "0.10.0rc1", "0.16.2", "1.0.0"):
+            assert star_default_template_due("", "atlas", rows, writer_stamp=stamp) is None
+        due = functools.partial(star_default_template_due, writer_stamp=None)
         assert due("", "atlas", rows) == "atlas"
         assert due("", "atlas", {"atlas": {"kiro_agent": "nova"}}) == "nova"
         assert due("", "atlas", {"atlas": {"kiro_agent": "kirocrew"}}) is None

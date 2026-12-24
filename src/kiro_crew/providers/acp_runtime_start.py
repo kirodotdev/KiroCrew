@@ -11,7 +11,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_client``,
 ``_defer_replay_sid_promotion``, ``_history_replay_needed``, ``_resume_refused_sid``,
-``_shared_scratch``, ``kas_memory_mode``.
+``_shared_scratch``, ``kas_memory_mode``, ``start_phases``.
 
 Instance fields read: ``_accepts_elicitation``, ``_child_fidelity_aware``, ``_crew_agent``,
 ``background_qos``,
@@ -320,6 +320,7 @@ async def _start_kiro_runtime(self: AcpProvider) -> None:
     try:
         await self._start_kiro_runtime_impl(phases, meta)
         outcome = "ready"
+        self.start_phases = phases
         # A session was created, so this backend is signed in: its warm pool may fill.
         backend = meta.get("backend")
         if isinstance(backend, str):
@@ -1042,6 +1043,7 @@ async def _start_kiro_runtime_impl(
             # handshake apply the values a joiner's key was matched on.
             agent_env=share.spawn_agent_env(),
             kas_telemetry=share.spawn_kas_telemetry(),
+            codex_external_sandbox=share.spawn_codex_external_sandbox(),
             # The founding session's own scope, as the unshared start passes it. Per
             # session: a joiner's key never matches it, so a joiner gets no app.
             governance_scope=(self._owning_session_key(), getattr(self, "owning_app", "") or ""),

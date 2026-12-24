@@ -158,7 +158,10 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A chat's items look up the running turn's opening row while a
                 # send holds the reservation, so the turn's own rows are left out.
                 ("crew_api_chat_items.py", "_turn_start"),
-                ("chat_folders.py", "api_chat_slot_mode"),
+                # A cron run opens no stream record in a tab running a turn of its
+                # own, reserved included.
+                ("crew_api_chat_stream.py", "open_run"),
+                ("chat_folders.py", "_switch_slot_mode"),
                 ("chat_api/slot_guards.py", "_switch_target_busy"),
                 ("chat_turn/session_reset.py", "_arm_pending_reset_retry"),
                 # The deferred discard's own consume: it re-reads the
@@ -202,6 +205,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A mode change ends approve-for-me but never resets a session a
                 # turn holds or that waits on a person; the restart waits for idle.
                 ("chat_api/slot_effort.py", "_restart_for_approve_for_me"),
+                # All chats' Approve for me re-pick skips a chat a send holds, as
+                # the approve-for-me route refuses one.
+                ("mode_scope.py", "approve_for_me_eligible"),
                 # Reload refuses a reserved slot or sibling alias through
                 # _switch_target_busy, as the session_reload verb does.
                 ("chat_api/session_relaunch.py", "api_chat_slot_reload"),
@@ -281,8 +287,11 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # running turn -> it reports unavailable and the embed hands the
                 # answer back.
                 ("handlers/slot_question.py", "api_chat_slot_question_steer"),
+                # Stop all stops the agent's turn as the chat's Stop does: a slot
+                # with no reserved or running turn has nothing to stop.
+                ("handlers/background_tasks.py", "_stop_wake"),
                 ("handlers/members_thread_turns.py", "api_member_fresh_start"),
-                ("handlers/members_thread.py", "api_member_thread"),
+                ("handlers/members_thread.py", "open_member_thread"),
                 ("handlers/members_roster.py", "_build_roster"),
                 # The session-side delivery entry point: idle queues and drains,
                 # a reserved slot gets the queue or a steer.
@@ -349,6 +358,11 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("card_send.py", "_thread_is_idle"),
                 ("channel_slots.py", "_window_refresh_is_safe"),
                 ("chat_slack.py", "drain_slack_backfill"),
+                # A Bot's home channel row says whether its own chat runs a turn now.
+                ("crew_api_bot_messaging.py", "_working"),
+                # The gateway's Connect card is raised for the refused tool call of
+                # the turn executing now, the same admission as the guide caller's.
+                ("connect_card_raise.py", "dashboard_user_turn_slot"),
                 # The synthesis outage re-check fires only on an idle slot: a
                 # running TURN, not a reservation, is what it must not overlap.
                 ("chat_turn/queue_cycle.py", "_arm_synthesis_recheck"),
@@ -389,6 +403,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/work_ledger_read.py", "_slot_running"),
                 ("handlers/work_ledger_read.py", "_slot_pending"),
                 ("handlers/work_ledger_read.py", "_slot_turn_running"),
+                # A worker's report asks whether a background job's turn runs now,
+                # through the same snapshot's `turn` kind.
+                ("handlers/work_ledger_worker.py", "_in_job_wake_turn"),
                 ("session_activity.py", "session_activity_for_key"),
                 # The side panel's steer into a Crew Mode worker: a RUNNING turn takes
                 # it as a steer, and only an unreserved slot has its queued text
@@ -425,6 +442,10 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         ("openai_compat.py", "api_completions"),
         # One request's turn, started as the dashboard send starts one.
         ("crew_api_responses.py", "_run"),
+        # A json_schema turn's one retry on the same session, started as _run starts it.
+        ("crew_api_responses.py", "_start_nudge"),
+        # One schedule run's turn, started as a POST /v1/responses turn is.
+        ("crew_api_schedule_runs.py", "_turn"),
         # One wake's turn, started as a grant's POST /v1/responses turn is.
         ("crew_api_bot_wake.py", "_run_turn"),
         ("state_parts/slot_turns.py", "enqueue_or_run_prompt"),

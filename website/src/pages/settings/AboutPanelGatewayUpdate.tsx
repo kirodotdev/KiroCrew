@@ -496,7 +496,7 @@ export function AboutPanelGatewayUpdates({
                   version before running a check of their own. */}
               <ArrowUp size={13} className="lucide-inline text-accent" /> {shownTarget
                 ? i18nT('pages.settings.aboutPanel.named_update_available', { name: botName || 'Kiro Crew', version: shownTarget })
-                : <>{i18nT('pages.settings.aboutPanel.a_new_version')} {i18nT('pages.settings.aboutPanel.is_available')}</>}
+                : i18nT('pages.settings.aboutPanel.a_new_version_is_available')}
             </p>
           )}
           {showManualUpdate ? (

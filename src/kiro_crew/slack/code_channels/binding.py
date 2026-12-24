@@ -340,7 +340,12 @@ async def create_bound_session(
                 ""
                 if agent_kind == "template"
                 else await pin_private_agent_store(
-                    state, key, agent, cfg, memory_mode=slot.memory_mode
+                    state,
+                    key,
+                    agent,
+                    cfg,
+                    memory_mode=slot.memory_mode,
+                    created_at=slot.created_at_for_new_record,
                 )
             )
             chosen = await asyncio.to_thread(
@@ -353,7 +358,12 @@ async def create_bound_session(
             )
             slot.agent_kind = chosen.selection_kind
             await _record_explicit_agent_selection(
-                key, slot.agent, chosen, config=cfg, memory_mode=slot.memory_mode
+                key,
+                slot.agent,
+                chosen,
+                config=cfg,
+                memory_mode=slot.memory_mode,
+                created_at=slot.created_at_for_new_record,
             )
             slot.memory_store = assigned_store or bindings.memory_store_name
             _sync_dashboard_slots(state)

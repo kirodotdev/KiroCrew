@@ -59,6 +59,25 @@ def _not_running(agent_id: str) -> str:
     )
 
 
+class QueuedFollowUp(str):
+    """A follow-up message waiting for its run to end, with whether who asked for it follows
+    the chat's mode (``deny_override.SPAWN_FOLLOWS_CHAT_MODE`` as the steer route set it).
+
+    Carried by the message itself, so no slice, clear or join of the queue can hand one
+    asker's answer to another's message. A plain ``str`` in the queue follows no mode.
+    """
+
+    follows_chat_mode: bool = False
+
+    @classmethod
+    def asked_now(cls, message: str) -> QueuedFollowUp:
+        from kiro_crew.dashboard.deny_override import SPAWN_FOLLOWS_CHAT_MODE
+
+        queued = cls(message)
+        queued.follows_chat_mode = SPAWN_FOLLOWS_CHAT_MODE.get()
+        return queued
+
+
 if TYPE_CHECKING:
     from ..subagent import (
         _CONVERSATION_TTL_SECS,
@@ -1333,7 +1352,9 @@ class ContinuationCoordinator(ManagerComponent):
         # is taken, so a follow-up accepted now could be lost with the process.
         if getattr(self._manager._sessions, "admission_closed", False) is True:
             return False, "shutting_down: the gateway is restarting — re-send after restart"
-        info.pending_followups.append(message)
+        from kiro_crew.subagent_manager.continuation import QueuedFollowUp
+
+        info.pending_followups.append(QueuedFollowUp.asked_now(message))
         if not info._followup_watcher:
             self._manager._arm_followup_watcher(info)
         self._record_crew_log_steer(info, "follow_up")
@@ -1428,17 +1449,35 @@ class ContinuationCoordinator(ManagerComponent):
         # inside its deadline. Polling is already this watcher's ownership
         # model; shutdown cancels the manager-owned task, and a terminal run
         # needs no capture to dispatch.
-        while info.timeout_secs == 0 and not info.done and self._manager._default_timeout > 0:
+        # A captured deadline can be 0 (none), so the capture's own mark is read beside
+        # the value: waiting on a nonzero value alone would start this clock at once
+        # while the default is 0, ahead of a run that captures a deadline set meanwhile.
+        while not (info._deadline_captured or info.timeout_secs) and not info.done:
             await asyncio.sleep(self._manager._FOLLOWUP_POLL_SECS)
         # Re-read each poll: a wait for a usage limit's reset moves ``timeout_secs`` out.
         started = time.monotonic()
-        while (
-            time.monotonic() < started + (info.timeout_secs or self._manager._default_timeout) + 300
-        ):
+        finished_at: float | None = None
+        expired = False
+        while True:
             if info.done and info.id not in self._manager._tasks:
                 break
+            now = time.monotonic()
+            grace = self._manager._FOLLOWUP_TEARDOWN_GRACE_SECS
+            if info.done and finished_at is None:
+                finished_at = now
+            # A run with a deadline is given it plus the grace. A run with none is
+            # waited for as long as it runs (the watcher is manager-owned and
+            # ``cancel_all()`` ends it); once it is done its teardown gets the same
+            # grace, so a task entry that is never popped cannot keep the watcher.
+            window = info.timeout_secs
+            if window:
+                expired = now >= started + window + grace
+            elif finished_at is not None:
+                expired = now >= finished_at + grace
+            if expired:
+                break
             await asyncio.sleep(self._manager._FOLLOWUP_POLL_SECS)
-        else:
+        if expired:
             dropped = list(info.pending_followups)
             logger.warning(
                 "follow_up watcher for %s timed out before the run completed — "
@@ -1499,6 +1538,12 @@ class ContinuationCoordinator(ManagerComponent):
         if self._manager._shutting_down:
             return
         task = "\n\n---\n\n".join(messages)
+        # The one continuation runs every message, so it follows the chat's mode only when
+        # each asker did. The state is the one the steer route's context named.
+        from kiro_crew.dashboard import deny_override
+
+        follows = all(getattr(m, "follows_chat_mode", False) is True for m in messages)
+        chat_state = deny_override.SPAWN_DASHBOARD_STATE.get()
         # A continuation run executes on its root conversation, so the follow-up is a
         # continuation of the root: dispatched by the root id, it shares the root's busy
         # check and claim instead of keying its own.
@@ -1526,36 +1571,43 @@ class ContinuationCoordinator(ManagerComponent):
         # sleep between busy attempts settles with the last refusal, which releases the
         # claim, so a later retry of the followed-up run is not refused for nothing.
         raised = False
+        from kiro_crew.messaging import owner_grants
+
+        # A follow-up a non-owner's turn steered in keeps the run's mark.
+        withheld = owner_grants.DISPATCH_WITHHELD.set(owner_grants.withheld_of(info))
         try:
             # Finalization may hold the conversation for a beat after the task is
             # popped (shielded report); retry a bounded number of times.
             for _attempt in range(attempts):
                 raised = True
-                child = await self._manager.continue_conversation_async(
-                    conversation_id,
-                    task,
-                    parent_session_key=info.parent_session_key,
-                    agent=info.agent,
-                    cwd=cwd,
-                    # The run's own turn budget, as a restart resume and a retry pass it.
-                    max_turns=info.max_turns,
-                    # The turn that asked for this follow-up, pinned when it was
-                    # queued. This dispatch runs after the continued run finished, so
-                    # the asking ordinal is not readable here. Several queued messages
-                    # merge into one continuation, and the pin holds one turn, so for
-                    # a merged dispatch this is the turn that asked LAST; each
-                    # individual ask is recorded at its own turn as `subagent/steered`.
-                    _crew_log_asked=getattr(info, "_crew_log_followup_asked", None),
-                    # Dispatched by the root id, it is still another turn of THIS run:
-                    # its launch settings (model, effort, silence) are this run's, not the root's.
-                    _settings_from=info.id if conversation_id != info.id else "",
-                )
+                with deny_override.spawn_mode(chat_state, follows):
+                    child = await self._manager.continue_conversation_async(
+                        conversation_id,
+                        task,
+                        parent_session_key=info.parent_session_key,
+                        agent=info.agent,
+                        cwd=cwd,
+                        # The run's own turn budget, as a restart resume and a retry pass it.
+                        max_turns=info.max_turns,
+                        # The turn that asked for this follow-up, pinned when it was
+                        # queued. This dispatch runs after the continued run finished, so
+                        # the asking ordinal is not readable here. Several queued messages
+                        # merge into one continuation, and the pin holds one turn, so for
+                        # a merged dispatch this is the turn that asked LAST; each
+                        # individual ask is recorded at its own turn as `subagent/steered`.
+                        _crew_log_asked=getattr(info, "_crew_log_followup_asked", None),
+                        # Dispatched by the root id, it is still another turn of THIS run:
+                        # its launch settings (model, effort, silence) are this run's, not
+                        # the root's.
+                        _settings_from=info.id if conversation_id != info.id else "",
+                    )
                 raised = False
                 err = "spawn_failed" if child is None else str(getattr(child, "error", "") or "")
                 if not err.startswith("conversation_busy"):
                     break
                 await asyncio.sleep(self._manager._FOLLOWUP_BUSY_RETRY_SECS)
         finally:
+            owner_grants.DISPATCH_WITHHELD.reset(withheld)
             if followed is not None:
                 # Held only when the claim above was granted; a refused claim is its holder's.
                 self._manager._settle_continuation(info.id, followed, child, raised=raised)

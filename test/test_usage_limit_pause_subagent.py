@@ -2,11 +2,11 @@
 
 The rule is ``kiro_crew.usage_limit_pause`` (spec: ``error-handling.md``, "Usage limit
 mid-turn"). Driven through the REAL ``SubagentManager.spawn`` run loop with only the
-ACP stream faked (the run-loop integration suite's harness): with the preview on, a
-limit frame that names its reset makes one refused call, parks the run on the
+ACP stream faked (the run-loop integration suite's harness): a limit frame that
+names its reset makes one refused call, parks the run on the
 ``provider:usage_limit`` scope with ``retry_at`` at the reset, sends nothing more
-until the coordinator's clock passes the reset, and finishes after it. With the
-preview off, or with no reset, the run fails on the first call, as on main.
+until the coordinator's clock passes the reset, and finishes after it. With no
+known reset, the run fails on the first call.
 """
 
 from __future__ import annotations
@@ -30,8 +30,11 @@ from usage_limit_fakes import kas_402_error
 from kiro_crew import usage_limit_pause
 from kiro_crew.acp.client import AcpError, _raise_acp_error
 from kiro_crew.acp.types import STOP_REASON_END_TURN
+from kiro_crew.subagent import SubagentInfo, SubagentManager
+from kiro_crew.subagent_manager import usage_limit_park
 from kiro_crew.subagent_manager.usage_limit_park import resend_after_usage_limit
 from kiro_crew.taskq import WAITING_DEPENDENCY
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 pytestmark = pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
@@ -47,8 +50,11 @@ def _limit_error(message: str = FIVE_HOUR_WITH_RESET) -> AcpError:
     return excinfo.value
 
 
-def _preview(monkeypatch, on: bool) -> None:
-    monkeypatch.setattr(usage_limit_pause, "usage_limit_pause_on", lambda cfg=None: on)
+@pytest.fixture(autouse=True)
+def _fresh_pause_state():
+    usage_limit_pause.reset_state()
+    yield
+    usage_limit_pause.reset_state()
 
 
 def _limited_factory(calls: list[str], error: AcpError):
@@ -67,8 +73,7 @@ def _limited_factory(calls: list[str], error: AcpError):
 
 
 @pytest.mark.asyncio
-async def test_preview_on_the_run_waits_for_the_reset_then_finishes(monkeypatch):
-    _preview(monkeypatch, True)
+async def test_the_run_waits_for_the_reset_then_finishes(monkeypatch):
     error = _limit_error()
     reset_at = error.usage_limit_reset_at
     assert error.usage_limit is True and reset_at is not None, "premise: a limit with a reset"
@@ -118,16 +123,8 @@ async def test_preview_on_the_run_waits_for_the_reset_then_finishes(monkeypatch)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "message",
-    [
-        pytest.param(FIVE_HOUR_WITH_RESET, id="preview-off"),
-        pytest.param("The monthly usage limit has been reached", id="no-reset"),
-    ],
-)
-async def test_without_the_rule_the_run_fails_on_its_first_call(monkeypatch, message):
-    _preview(monkeypatch, message != FIVE_HOUR_WITH_RESET)
-    error = _limit_error(message)
+async def test_with_no_known_reset_the_run_fails_on_its_first_call():
+    error = _limit_error("The monthly usage limit has been reached")
     calls: list[str] = []
     mgr = await _ready_manager(_mock_sessions(_limited_factory(calls, error)))
     coordinator = _fast_coordinator(mgr)
@@ -146,11 +143,15 @@ def _park_args(**overrides: Any) -> dict[str, Any]:
     coordinator = overrides.pop("coordinator", object())
     manager = MagicMock()
     manager._shutting_down = False
+    # The wake resets activity through the manager's own path, so that one is real.
+    manager._touch_activity = SubagentManager(
+        sessions=MagicMock(), ctx_builder=MagicMock()
+    )._touch_activity
     manager._yield_for_dependency = AsyncMock(return_value=True)
     manager.dependency_coordinator_async = AsyncMock(return_value=coordinator)
     args: dict[str, Any] = dict(
         run=MagicMock(_manager=manager),
-        info=MagicMock(id="run-1", tool_count=0, _exec_timeout=None, timeout_secs=0),
+        info=SubagentInfo(id="run-1", task="work"),
         exc=_limit_error(),
         client=MagicMock(),
         output="",
@@ -162,7 +163,6 @@ def _park_args(**overrides: Any) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 async def test_failover_wins_over_the_wait(monkeypatch):
-    _preview(monkeypatch, True)
     args = _park_args()
     with patch("kiro_crew.acp_failover_chain.runtime_hop_verdict", return_value="usage_limit"):
         with pytest.raises(AcpError):
@@ -171,10 +171,28 @@ async def test_failover_wins_over_the_wait(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("hop, reads", [("usage_limit", []), (None, [True])])
+async def test_the_usage_read_waits_for_failover_and_spends_no_run_time(hop, reads):
+    """A run that fails over reads no usage; any other reads it with its budget paused."""
+    info = SubagentInfo(id="run-1", task="work")
+    error = _limit_error("The monthly usage limit has been reached")
+    error.kiro_usage_limit = True
+    paused: list[bool] = []
+
+    async def refresher() -> None:
+        paused.append(info._exec_pause_started_mono is not None)
+
+    usage_limit_pause.set_usage_refresher(refresher)
+    with patch("kiro_crew.acp_failover_chain.runtime_hop_verdict", return_value=hop):
+        with pytest.raises(AcpError):
+            await resend_after_usage_limit(*_park_args(exc=error, info=info).values())
+    assert paused == reads
+
+
+@pytest.mark.asyncio
 async def test_a_run_with_output_sends_the_continuation(monkeypatch):
     from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
 
-    _preview(monkeypatch, True)
     args = _park_args(output="some text")
     with patch("kiro_crew.acp_failover_chain.runtime_hop_verdict", return_value=None):
         assert await resend_after_usage_limit(*args.values()) == _TRANSIENT_CONTINUE_MSG
@@ -185,7 +203,6 @@ async def test_a_run_with_output_sends_the_continuation(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("coordinator", [None, object()], ids=["no-coordinator", "not-a-limit"])
 async def test_anything_else_is_raised_again(monkeypatch, coordinator):
-    _preview(monkeypatch, True)
     exc = AcpError("plain failure") if coordinator is not None else _limit_error()
     args = _park_args(exc=exc, coordinator=coordinator)
     with pytest.raises(AcpError):
@@ -200,8 +217,6 @@ async def test_the_wait_is_outside_both_execution_budgets(monkeypatch):
     after it the timeout gets back exactly what it had left, and ``timeout_secs`` is
     its old value plus the time the wait took. One fake clock drives both."""
     from types import SimpleNamespace
-
-    from kiro_crew.subagent_manager import usage_limit_park
 
     now = [1_000.0]
     monkeypatch.setattr(
@@ -225,9 +240,8 @@ async def test_the_wait_is_outside_both_execution_budgets(monkeypatch):
         def reschedule(self, at: float | None) -> None:
             self.at = at
 
-    _preview(monkeypatch, True)
     deadline = _Deadline(now[0] + 600.0)
-    info = MagicMock(id="run-1", tool_count=0)
+    info = SubagentInfo(id="run-1", task="work")
     info._exec_timeout = deadline
     info.timeout_secs = 10_800
     during: list[tuple[object, int]] = []
@@ -247,6 +261,26 @@ async def test_the_wait_is_outside_both_execution_budgets(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_pause_accounting_accumulates_normal_and_interrupted_waits(monkeypatch):
+    clock = ManualClock(start=10_000, monotonic_start=4_000)
+    clock.install(monkeypatch, usage_limit_park)
+    info = SubagentInfo(id="parked", task="work")
+    with usage_limit_park._execution_budget_paused(info):
+        assert info._exec_pause_started_mono == clock.monotonic()
+        clock.advance(12.5)
+    assert info._exec_pause_started_mono is None
+    assert info._exec_paused_secs == 12.5
+    clock.advance(42)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        with usage_limit_park._execution_budget_paused(info):
+            assert info._exec_pause_started_mono == clock.monotonic()
+            clock.advance(3.25)
+            raise RuntimeError("interrupted")
+    assert info._exec_pause_started_mono is None
+    assert info._exec_paused_secs == 15.75
+
+
+@pytest.mark.asyncio
 async def test_a_queued_follow_up_outlives_a_long_usage_limit_wait(monkeypatch):
     """The follow-up watcher reads the run's deadline each poll, so a park that moved
     ``timeout_secs`` out does not drop the parent's queued correction at the old one."""
@@ -255,7 +289,6 @@ async def test_a_queued_follow_up_outlives_a_long_usage_limit_wait(monkeypatch):
     from test_spawn_followup import _manager, _patch_continue
 
     import kiro_crew.subagent as subagent_module
-    from kiro_crew.subagent import SubagentInfo
 
     mgr = _manager()
     info = SubagentInfo(
@@ -311,7 +344,6 @@ async def test_a_run_waiting_out_a_usage_limit_is_not_flagged_stalled():
 
 @pytest.mark.asyncio
 async def test_the_park_marks_the_wait_and_restarts_idle_time(monkeypatch):
-    _preview(monkeypatch, True)
     seen: list[bool] = []
     args = _park_args()
 
@@ -327,3 +359,19 @@ async def test_the_park_marks_the_wait_and_restarts_idle_time(monkeypatch):
     assert seen == [True]
     assert args["info"]._usage_limit_wait is False
     assert args["info"].last_activity > 0.0
+
+
+@pytest.mark.asyncio
+async def test_the_wake_ends_a_stall_flagged_before_the_wait(monkeypatch):
+    """A stall and its owed notice describe the silence before the wait. The wake ends
+    both, so a silence after it is flagged and told on a fresh liveness reading."""
+    args = _park_args()
+    info = args["info"]
+    info.stalled = True
+    info._stall_suspect_at = 5.0
+    info._stall_notice_owed = ("dead", 5.0)
+    with patch("kiro_crew.acp_failover_chain.runtime_hop_verdict", return_value=None):
+        await resend_after_usage_limit(*args.values())
+    assert info.stalled is False
+    assert info._stall_suspect_at == 0.0
+    assert info._stall_notice_owed is None

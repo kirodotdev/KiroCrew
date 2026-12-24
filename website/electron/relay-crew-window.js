@@ -9,6 +9,7 @@ const {
 const { createReachabilityWatch } = require("./relay-crew-reachability");
 const { normalizeBounds, viewHoldsFocus, computeVisible } = require("./browser-view");
 const { REFUSED_STATUSES } = require("./relay-crew-renewal");
+const { onResizeSettled } = require("./runtime/window/resize-settle");
 
 /**
  * A window that shows a remote Crew's dashboard through the Kiro relay.
@@ -537,7 +538,8 @@ function openRelayCrewWindow({ endpointId, crewUrl, relayDomain, title, getToken
   }, deps);
   const fitView = () => { for (const v of crew.views()) place(v); };
   fitView();
-  win.on("resize", fitView);
+  // A single resize can report the old bounds on X11 (resize-settle.js).
+  onResizeSettled(win, fitView);
 
   // Renewal stops for a window nobody is looking at.
   for (const [event, hidden] of [["minimize", true], ["hide", true], ["restore", false], ["show", false]]) {

@@ -67,9 +67,9 @@ import logging
 import math
 import os
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.backend_mcp_ability import ability_for
@@ -94,6 +94,11 @@ from kiro_crew.agent_sdk.kas_project_hooks import (  # noqa: F401,E402 - re-expo
 # Re-exported for the modules that import these from spec_hooks; they live in
 # siblings only to keep this module under its line cap. spec_hooks_reproject imports
 # this module's seams lazily, so the two load in either order.
+from kiro_crew.agent_sdk.spec_hooks_kiro_cli_payload import (  # noqa: E402,F401
+    _OBJECT_EVENT_TO_HOOK_EVENT,
+    KIRO_CLI_BUILTIN_HOOK_NAMES,
+    kiro_cli_hook_payload,
+)
 from kiro_crew.agent_sdk.spec_hooks_post_tool import (  # noqa: E402,F401
     _UNMET_POST_TOOL_KEY_PREFIX,
     PostToolIdentity,
@@ -109,6 +114,7 @@ from kiro_crew.agent_sdk.spec_hooks_reproject import (  # noqa: E402,F401
     close_reprojection_gap,
     live_session_entry,
     make_claim_token,
+    replace_stale_shared_session,
     reproject_claimed_session,
     reproject_unattended_claim,
 )
@@ -116,7 +122,12 @@ from kiro_crew.agent_sdk.spec_hooks_tool_names import (  # noqa: E402,F401
     spec_hook_kind_names,
     spec_hook_tool_names,
 )
-from kiro_crew.hook_event_governance import with_stable_names
+from kiro_crew.hook_event_governance import (
+    CARRIED_NAME_KEY,
+    CarriedIdentity,
+    carried_identity,
+    with_stable_names,
+)
 from kiro_crew.hooks import (
     _HOOK_STREAM_CAP_BYTES,
     HOOK_EVENT_AGENT_SPAWN,
@@ -134,15 +145,6 @@ if TYPE_CHECKING:
     from kiro_crew.providers.mirrors.base import Concern
 
 logger = logging.getLogger(__name__)
-
-#: kiro-cli's object-form event names, onto the events the hook store fires.
-_OBJECT_EVENT_TO_HOOK_EVENT = {
-    "agentSpawn": HOOK_EVENT_AGENT_SPAWN,
-    "userPromptSubmit": HOOK_EVENT_USER_PROMPT_SUBMIT,
-    "preToolUse": HOOK_EVENT_PRE_TOOL_USE,
-    "postToolUse": HOOK_EVENT_POST_TOOL_USE,
-    "stop": HOOK_EVENT_STOP,
-}
 
 #: The events Crew fires on a backend that fires only the spec hooks that cannot
 #: refuse a tool call (``crew_fires_spec_observer_hooks`` without
@@ -163,6 +165,10 @@ _TOOL_EVENTS = frozenset({HOOK_EVENT_PRE_TOOL_USE, HOOK_EVENT_POST_TOOL_USE})
 #: Bound on the hooks taken from one spec, so a runaway spec cannot make every turn
 #: spawn without limit, set high enough that an installed agent's set runs whole.
 _MAX_SPEC_HOOKS = 64
+
+#: Hook document triggers no Crew hook event fires: such a document takes no number
+#: and no name (``_from_documents``).
+UNFIRED_DOCUMENT_TRIGGERS = ("PreCompact", "PostCompact", "SubagentStop")
 
 #: Bound on a retained command: the longest command the shell gate scans, so a
 #: spec hook is held to the same ceiling as a shell tool call's command and every
@@ -213,9 +219,15 @@ _SPEC_MATCHER_RE = re.compile(r"[A-Za-z0-9_.*?\-]+|@[A-Za-z0-9_.\-]+(?:/[A-Za-z0
 #: (:func:`kiro_crew.agent_sdk.backend_mcp_ability.concern_id` of ``Concern.HOOKS``).
 _HOOKS_CONCERN = "hooks"
 
-#: Per spec content: the hooks that run, and how many ``confirm: true`` documents
-#: were skipped (the session-start notice names the count).
-_cache: dict[tuple[str, str], tuple[tuple[ScriptHook, ...], int]] = {}
+#: ``carried_identity`` of each object-form entry a crewmate worker's Bot-move ledger
+#: names (``mate_restriction_carry.session_hook_names``); ``None`` while those names cannot
+#: be confirmed, when a ``preToolUse`` entry whose :data:`CARRIED_NAME_KEY` is a string
+#: fails the conversion and one on another event is skipped.
+CarriedNames = frozenset[CarriedIdentity] | None
+
+#: Per spec content and carried names: the hooks that run, and how many ``confirm: true``
+#: documents were skipped (the session-start notice names the count).
+_cache: dict[tuple[str, str, CarriedNames], tuple[tuple[ScriptHook, ...], int]] = {}
 
 #: The origin tag a user standalone-hook-file hook carries, distinct from a spec
 #: hook's ``project`` / ``user`` origin, so a reader can tell a ``~/.kiro/hooks``
@@ -241,8 +253,10 @@ _user_file_cache: dict[tuple[str, str], tuple[ScriptHook, ...]] = {}
 #: least one convertible hook beyond the cap), keyed like :data:`_user_file_cache`,
 #: so a cap overflow is noted once per unchanged file rather than recomputed every
 #: turn. A document skipped for being disabled, confirm-only, an unknown trigger or
-#: a bad matcher is not a cap truncation and never flips this.
-_user_file_doc_counts: dict[tuple[str, str], bool] = {}
+#: a bad matcher is not a cap truncation and never flips this. Beside it, the
+#: ``(trigger, matcher)`` of each document dropped for its matcher
+#: (``hook_file_conversion._unread_matchers``), so a chat can name them every turn.
+_user_file_doc_counts: dict[tuple[str, str], tuple[bool, tuple[tuple[str, str], ...]]] = {}
 
 #: Snapshots (one digest of the directory's files + their content) whose cap
 #: overflow has already been warned about and SEL-audited, so a cap drop is
@@ -296,145 +310,6 @@ def _matcher_names_a_kas_tool(matcher: str) -> bool:
         or matcher.startswith("@")
         or any(_tool_matches(matcher, name) for name in vocabulary)
     )
-
-
-#: The hook store's event names, as kiro-cli writes them in ``hook_event_name``.
-_HOOK_EVENT_TO_OBJECT_EVENT = {v: k for k, v in _OBJECT_EVENT_TO_HOOK_EVENT.items()}
-
-#: Every kiro-cli built-in a call can be named by: the row keys of
-#: ``KAS_TOOL_IDS_BY_KIRO_TOOL`` and ``harness_tool_names.HARNESS_TOOL_TABLES``, and
-#: every tool a kiro-cli tag selects (``SPEC_HOOK_TOOL_TAGS``; ``code`` reaches a
-#: call as KAS's own id, outside every row), as
-#: kiro-cli's V2 engine names it on a hook's stdin: ``(tool_name, tool_tags)`` from
-#: ``BuiltInToolName``'s display name and ``category_tags`` plus ``@builtin``
-#: (``agent/src/agent/tools/mod.rs``, ``agent_config/parse.rs`` ``tags``).
-KIRO_CLI_BUILTIN_HOOK_NAMES: dict[str, tuple[str, tuple[str, ...]]] = {
-    "execute_bash": ("shell", ("shell", "@builtin")),
-    "fs_read": ("read", ("read", "@builtin")),
-    "fs_write": ("write", ("write", "@builtin")),
-    "grep": ("grep", ("read", "@builtin")),
-    "glob": ("glob", ("read", "@builtin")),
-    "web_fetch": ("web_fetch", ("web", "@builtin")),
-    "web_search": ("web_search", ("web", "@builtin")),
-    "use_subagent": ("subagent", ("subagent", "@builtin")),
-    "code": ("code", ("read", "write", "@builtin")),
-}
-
-
-def _explicit_mcp_name(name: str) -> str | None:
-    """*name* when it is an ``@server/tool`` form; else ``None``.
-
-    Only the ``@builtin/<name>`` kind names are not MCP: a server whose own name
-    starts with ``builtin`` (``@builtin__docs/delete_file``) is one.
-    """
-    if name.startswith("@") and not name.startswith("@builtin/"):
-        server, sep, tool = name[1:].partition("/")
-        return name if sep and server and tool else None
-    return None
-
-
-def _fused_mcp_name(name: str) -> str | None:
-    """A ``mcp__server__tool`` *name* split at its first ``__``; else ``None``.
-
-    A guess: a server whose own name holds ``__`` splits wrongly, so this is read
-    only when no ``@server/tool`` form names the call.
-    """
-    if name.lower().startswith("mcp__"):
-        server, sep, tool = name[5:].partition("__")
-        return f"@{server}/{tool}" if sep and server and tool else None
-    return None
-
-
-def _kas_write_id(tool_names: Sequence[str]) -> str:
-    """The KAS id of a call whose kiro-cli name is ``fs_write``.
-
-    The first name is the kiro-cli row; a KAS id other than ``fs_write`` in that row
-    (``str_replace``, ``fs_append``, ``delete_file``) follows it. A call none
-    follows is ``fs_write`` itself, or a harness's own write tool.
-    """
-    # circular import: see spec_hook_tool_names.
-    from kiro_crew.acp.kas_permissions import KAS_TOOL_IDS_BY_KIRO_TOOL
-
-    row = KAS_TOOL_IDS_BY_KIRO_TOOL.get("fs_write") or ()
-    return next((n for n in tool_names[1:] if n in row and n != "fs_write"), "fs_write")
-
-
-def _kiro_cli_write_input(tool_input: dict, kas_id: str) -> dict:
-    """*tool_input* of a write call, plus the keys kiro-cli's ``write`` states.
-
-    kiro-cli V2's ``write`` input is tagged by ``command``
-    (``agent/src/agent/tools/fs_write.rs``): ``create`` with ``path`` and
-    ``content``, ``strReplace`` with ``path``, ``oldStr``, ``newStr`` and
-    ``replaceAll``. KAS's ``fs_write`` states ``path`` and ``text``, and its
-    ``str_replace`` ``path``, ``oldStr``, ``newStr`` and ``replace_all``
-    (``tools/default/fs-write.ts``, ``str-replace.ts``). So a content or path guard
-    written for kiro-cli finds its keys. Only those two map: KAS's ``fs_append``
-    also states ``path`` and ``text``, and calling it ``create`` would tell a hook
-    the fragment is the whole file, so it, like ``delete_file``, keeps its input
-    as it is. KAS's own keys stay, and a key the input already has is never
-    overwritten.
-    """
-    out = dict(tool_input)
-    if kas_id == "str_replace" and "oldStr" in tool_input and "newStr" in tool_input:
-        out.setdefault("command", "strReplace")
-        if "replace_all" in tool_input:
-            out.setdefault("replaceAll", tool_input["replace_all"])
-    elif kas_id == "fs_write" and "text" in tool_input:
-        out.setdefault("command", "create")
-        out.setdefault("content", tool_input["text"])
-    return out
-
-
-def kiro_cli_hook_payload(payload: dict, event: str, tool_names: Sequence[str] | None) -> dict:
-    """*payload* as kiro-cli writes an agent spec hook's stdin.
-
-    Crew runs on kiro-cli's V2 engine (its ACP client allowlist pins ``kirocrew``
-    there), and V2 sends every spec hook, object or array form, the same shape
-    (``agent/src/agent/task_executor/mod.rs`` ``run_command_hook``): a camelCase
-    ``hook_event_name``, the tool's full name (``shell``, ``read``, ``write``, or
-    ``@server/tool``) with its ``tool_tags``, and a Stop's ``assistant_response``.
-    A spec hook reads those here too, so a script that branches on them takes the
-    branch it takes on kiro-cli. Crew's own keys stay, so a script reading them
-    still works.
-
-    *tool_names* are the names the hook's matcher met (``extra_hooks_tool_names``);
-    without them the tool fields are left as they are. The FIRST name decides what
-    the call is, because every table puts the call's own reading first: a native
-    tool's kiro-cli row name (``fs_write`` for opencode's ``apply_patch`` and for
-    goose's ``developer`` write alike), an MCP split's ``@server/tool``, or KAS's
-    bare id. A first name in :data:`KIRO_CLI_BUILTIN_HOOK_NAMES` is that built-in.
-    Any other call is an MCP tool when any name is one: an ``@server/tool`` form
-    (built from the trusted server, so it is exact) wins over a fused
-    ``mcp__server__tool`` name, which is split only when no such form exists. With
-    neither, the call keeps its first name with no tags. The kind names a matcher
-    meets (``@builtin``, ``@server``) never decide it.
-    """
-    out = dict(payload)
-    out["hook_event_name"] = _HOOK_EVENT_TO_OBJECT_EVENT.get(event, event)
-    if event == HOOK_EVENT_STOP:
-        out["assistant_response"] = payload.get("assistant_text", "")
-    if not tool_names:
-        return out
-    first = tool_names[0]
-    builtin = KIRO_CLI_BUILTIN_HOOK_NAMES.get(first)
-    if builtin is not None:
-        out["tool_name"], tags = builtin
-        out["tool_tags"] = list(tags)
-        if first == "fs_write" and isinstance(payload.get("tool_input"), dict):
-            out["tool_input"] = _kiro_cli_write_input(
-                payload["tool_input"], _kas_write_id(tool_names)
-            )
-        return out
-    mcp = next((full for n in tool_names if (full := _explicit_mcp_name(n))), None) or next(
-        (full for n in tool_names if (full := _fused_mcp_name(n))), None
-    )
-    if mcp is not None:
-        out["tool_name"] = mcp
-        out["tool_tags"] = [mcp, f"@{mcp[1:].split('/', 1)[0]}", "@mcp"]
-        return out
-    out["tool_name"] = first
-    out["tool_tags"] = []
-    return out
 
 
 def envelope_named_tool_id(tool_id: str) -> bool:
@@ -683,7 +558,9 @@ def _output_limit(value: object) -> int:
     return 0
 
 
-def _from_object_form(agent_id: str, hooks: dict, past_cap: list[str]) -> list[ScriptHook]:
+def _from_object_form(
+    agent_id: str, hooks: dict, past_cap: list[str], carried: CarriedNames
+) -> list[ScriptHook]:
     out: list[ScriptHook] = []
     for key, entries in hooks.items():
         event = _OBJECT_EVENT_TO_HOOK_EVENT.get(key) if isinstance(key, str) else None
@@ -707,6 +584,17 @@ def _from_object_form(agent_id: str, hooks: dict, past_cap: list[str]) -> list[S
                 agent_id, event, index, entry, timeout, _output_limit(entry.get("max_output_size"))
             )
             if hook is None:
+                continue
+            name = entry.get(CARRIED_NAME_KEY)
+            if isinstance(name, str) and carried is None:
+                if event == HOOK_EVENT_PRE_TOOL_USE:
+                    raise RuntimeError("a carried PreToolUse hook name cannot be confirmed")
+                logger.warning(
+                    "agent %r: spec hook on %s does not run: the name it was carried under "
+                    "cannot be confirmed (the Bot-move ledger or session record is unreadable)",
+                    agent_id,
+                    _diagnostic(key),
+                )
                 continue
             windows_limit = _windows_command_limit()
             if windows_limit is not None and _utf16_units(hook.command) > windows_limit:
@@ -739,6 +627,8 @@ def _from_object_form(agent_id: str, hooks: dict, past_cap: list[str]) -> list[S
                     agent_id,
                     _diagnostic(key),
                 )
+            if isinstance(name, str) and carried and carried_identity(key, entry) in carried:
+                hook = dataclasses.replace(hook, spec_name=name)
             out.append(hook)
     return out
 
@@ -765,7 +655,7 @@ def _from_documents(
         )
     out: list[ScriptHook] = []
     index = -1
-    unfired = ("PreCompact", "PostCompact", "SubagentStop")
+    unfired = UNFIRED_DOCUMENT_TRIGGERS
     if hook_file:
         # Regex tool matchers load too, numbered and named after every other document.
         docs, named = numbered_documents(
@@ -825,13 +715,16 @@ def _from_documents(
     return out
 
 
-def spec_script_hooks(agent_id: str, spec: dict[str, Any]) -> list[ScriptHook]:
+def spec_script_hooks(
+    agent_id: str, spec: dict[str, Any], *, carried: CarriedNames = frozenset()
+) -> list[ScriptHook]:
     """The spec's own ``hooks`` as script hooks the hook store can fire.
 
     Empty when the spec carries none. Either shape is read (see the module
     docstring); anything else is warned about, audited once, and yields nothing.
+    *carried* is :func:`_convert`'s.
     """
-    return list(_convert(agent_id, spec)[0])
+    return list(_convert(agent_id, spec, carried)[0])
 
 
 def _user_hooks_dir() -> Path | None:
@@ -961,6 +854,7 @@ def user_hook_files() -> list[ScriptHook]:
             f"userfile:{path.stem}",
             _USER_FILE_ORIGIN,
             functools.partial(_hook_documents_from_bytes, path, raw),
+            path.name,
         )
         hooks_truncated = hooks_truncated or over_cap
         converted.append(cached)
@@ -1016,7 +910,11 @@ def merge_user_hook_files(
     return base_hooks
 
 
-def _convert(agent_id: str, spec: dict[str, Any]) -> tuple[tuple[ScriptHook, ...], int]:
+def _convert(
+    agent_id: str, spec: dict[str, Any], carried: CarriedNames = frozenset()
+) -> tuple[tuple[ScriptHook, ...], int]:
+    """*spec*'s hooks and its skipped ``confirm: true`` count; *carried* (:data:`CarriedNames`)
+    names an entry by its :data:`CARRIED_NAME_KEY`, and only a Bot's worker passes any."""
     value = spec.get("hooks")
     if not value:
         return (), 0
@@ -1024,13 +922,13 @@ def _convert(agent_id: str, spec: dict[str, Any]) -> tuple[tuple[ScriptHook, ...
         digest = hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
     except (TypeError, ValueError):
         digest = ""
-    key = (agent_id, digest)
+    key = (agent_id, digest, carried)
     if digest and key in _cache:
         return _cache[key]
     unconfirmable: list[int] = []
     past_cap: list[str] = []
     if isinstance(value, dict):
-        hooks = _from_object_form(agent_id, value, past_cap)
+        hooks = _from_object_form(agent_id, value, past_cap, carried)
     elif isinstance(value, list):
         hooks = _from_documents(agent_id, value, unconfirmable, past_cap=past_cap)
     else:
@@ -1250,8 +1148,9 @@ def crew_fired_spec_hooks(
     Reads the spec the KAS projection reads, through the same reader
     (:func:`kiro_crew.acp.kas_agents.load_agent_spec`). The second and third values
     are for the session-start notice: the spec keys a KAS session runs without, and
-    the hooks that wait for a confirmation Crew cannot ask for. Raises when the spec
-    cannot be read; the caller fails PreToolUse closed on that. *project_dir* is
+    the hooks that wait for a confirmation Crew cannot ask for. Raises when the spec,
+    or a carried ``preToolUse`` hook's name (:data:`CarriedNames`), cannot be read;
+    the caller fails PreToolUse closed on that. *project_dir* is
     :func:`spec_project_dir` of the session. *translates_tools_settings* is true
     only for a KAS session, the one backend that receives ``toolsSettings`` as
     ``permissions`` rules. *discards_mcp_oauth* is true only for a KAS session whose
@@ -1270,11 +1169,12 @@ def crew_fired_spec_hooks(
     # circular import: the ACP layer imports the config loader, which sits below
     # this module; resolved at call time like the other driver seams here.
     from kiro_crew.acp.kas_agents import spec_keys_without_carrier
+    from kiro_crew.mate_restriction_carry import session_hook_names
 
     spec, origin = _agent_spec_with_origin(
         agent_id, project_dir, session_key, kas_checkout=kas_checkout, kas_folder=kas_folder
     )
-    hooks, unconfirmable = _convert(agent_id, spec)
+    hooks, unconfirmable = _convert(agent_id, spec, session_hook_names(agent_id, session_key))
     lost = spec_keys_without_carrier(
         spec,
         translates_tools_settings=translates_tools_settings,
@@ -1805,7 +1705,7 @@ async def _observer_turn_spec_hooks(provider: object, agent_id: str) -> TurnSpec
 
 
 async def hook_projection_stale(
-    provider: object, agent_id: str, *, project_hooks: bool = True
+    provider: object, agent_id: str, *, project_hooks: bool = True, store_hooks: bool = True
 ) -> bool:
     """Whether *provider*'s live session auto-approves a capability a PreToolUse hook
     now covers.
@@ -1816,14 +1716,13 @@ async def hook_projection_stale(
     session has to be re-projected before its next turn. False on a backend that
     runs the spec's hooks itself, and when the session records no batch. An agent
     with no spec on disk (a KAS built-in mode) has no spec hooks, so only the Hooks
-    page's hooks count; a spec that exists but cannot be read answers True:
-    re-projecting is the safe direction. A crewmate's worker is read
+    page's hooks count (none with *store_hooks* False); a spec that exists but cannot
+    be read answers True: re-projecting is the safe direction. A crewmate's worker is read
     as the provider's own session's merged spec (:func:`_agent_spec`). Each entry
     of the batch is checked on its own, a registered sub-agent target's included:
     its calls run inside this agent's turn under its own entry's permissions.
-    Stale too when a registered target's own PreToolUse hooks, as its file stands
-    now, are not all ones this agent's turn fires
-    (``kas_target_hooks.native_targets_stale``).
+    Stale too when a registered target's own PreToolUse hooks, as its file stands now, are not all
+    ones this agent's turn fires (``kas_target_hooks.native_targets_stale``).
     """
     if not capabilities_of(provider).crew_fires_spec_hooks:
         return False
@@ -1835,7 +1734,9 @@ async def hook_projection_stale(
 
     agent_id = session_agent(provider, agent_id)
     session_key = provider_session_key(provider)
-    if await asyncio.to_thread(native_targets_stale, provider, agent_id, session_key):
+    if await asyncio.to_thread(
+        native_targets_stale, provider, agent_id, session_key, project_hooks=project_hooks
+    ):
         return True
     parts = registered_unprompted(approved, getattr(provider, "kas_registered_agents", None))
     if not parts:
@@ -1859,7 +1760,7 @@ async def hook_projection_stale(
         folder = kas_session_folder(provider)
         spec = _agent_spec(agent_id, None, session_key, kas_checkout=checkout, kas_folder=folder)
         matchers = pre_tool_hook_matchers(
-            agent_id, spec, session_key=session_key or "", checkout=checkout
+            agent_id, spec, session_key=session_key, checkout=checkout, store_hooks=store_hooks
         )
         still: set[str] = set()
         for part in parts:
@@ -1892,6 +1793,9 @@ _MAX_REPROJECTIONS = 2
 class StaleProjectionError(RuntimeError):
     """A claimed KAS session still auto-approves what a PreToolUse hook covers."""
 
+    # Terminal by type: the text names the agent, so a text match could read it as transient.
+    transient = False
+
 
 def running_agent(provider: Any, fallback: str) -> str:
     """The agent *provider*'s session runs now, else *fallback*.
@@ -1916,8 +1820,12 @@ async def refuse_stale_switch(provider: Any, agent_id: str) -> None:
     and resets it (:func:`invalidate_stale_kas_session`). A switch that leaves
     nothing a hook covers auto-approved lets the turn go on.
     """
-    if not await hook_projection_stale(provider, agent_id):
-        return
+    if await hook_projection_stale(provider, agent_id):
+        await stop_stale_switch(provider, agent_id)
+
+
+async def stop_stale_switch(provider: Any, agent_id: str) -> NoReturn:
+    """Cancel the turn a mid-turn switch to *agent_id* left stale, and raise its refusal."""
     logger.warning(
         "agent %r: a mid-turn switch runs a batch that auto-approves a capability "
         "a PreToolUse hook covers; ending the turn",
@@ -1958,35 +1866,3 @@ async def invalidate_stale_kas_session(sessions: Any, session_key: str, agent_id
         logger.warning("re-projection reset for %s failed", session_key, exc_info=True)
         return PROJECTION_BUSY
     return PROJECTION_RESET if reset else PROJECTION_BUSY
-
-
-async def replace_stale_shared_session(
-    provider: Any,
-    agent_id: str,
-    recreate: Callable[[], Awaitable[Any]],
-) -> Any:
-    """*provider*, or a replacement for it when its batch is already stale.
-
-    For a session a run creates and owns outright (a subagent's session on its
-    parent's shared runtime), where no other turn can hold it: a stale one is shut
-    down and *recreate* registers a fresh batch. Raises
-    :class:`StaleProjectionError` when it is still stale after
-    :data:`_MAX_REPROJECTIONS` replacements.
-    """
-    for _ in range(_MAX_REPROJECTIONS):
-        if not await hook_projection_stale(provider, agent_id):
-            return provider
-        logger.info(
-            "agent %r: the new shared session auto-approves a capability a "
-            "PreToolUse hook now covers; replacing it before the run",
-            agent_id,
-        )
-        await provider.shutdown()
-        provider = await recreate()
-    if await hook_projection_stale(provider, agent_id):
-        await provider.shutdown()
-        raise StaleProjectionError(
-            f"agent {agent_id!r}: the shared session could not be re-projected for "
-            "the PreToolUse hooks now in place; the run was not started"
-        )
-    return provider

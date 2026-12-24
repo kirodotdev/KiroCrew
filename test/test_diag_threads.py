@@ -566,9 +566,23 @@ def test_a_restarted_probe_resets_its_gc_counters(probe) -> None:
     gc.collect()
     gc.collect()
     assert dt.window_stats()["gc"]["collections"] >= 0
-    dt.stop_probe()
-    dt.start_probe()
-    assert dt.window_stats()["gc"]["collections"] == 0
+    # The probe counts automatic collections too, and window_stats() keeps one
+    # ledger entry per live thread alive, so on a worker holding many threads the
+    # gen-0 threshold can trip inside the read below. Holding automatic
+    # collection off across the restart and the read leaves no automatic
+    # collection for the fresh probe to count.
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        # A count the restart must clear, set directly so the check does not
+        # rest on gc.collect() reaching the callback.
+        probe._gc_collections = 1
+        dt.stop_probe()
+        dt.start_probe()
+        assert dt.window_stats()["gc"]["collections"] == 0
+    finally:
+        if was_enabled:
+            gc.enable()
 
 
 @pytest.mark.parametrize("seconds", [float("nan"), float("inf")])

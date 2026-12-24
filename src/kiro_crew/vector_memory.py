@@ -723,6 +723,11 @@ class VectorMemoryStore:
         # connection swaps, which keeps two connections' tokens apart (see count_cache).
         self._count_cache: dict[str, tuple[object, object]] = {}
         self._count_cache_ignored = 0
+        # Rows a lesson tier change wrote, which only the fact-row token leaves out.
+        self._fact_rows_ignored = 0
+        # The single-flight fills running now, by entry name (see count_cache).
+        self._count_cache_fills: dict[str, _count_cache._Fill] = {}
+        self._count_cache_fill_guard = threading.Lock()
         self._connection_generation = 0
         # Retrieval tunables above are copies of the memory.* config, so a write to
         # config.json reaches them only through reconfigure(). Registered here (the
@@ -865,7 +870,9 @@ class VectorMemoryStore:
         prefixes = list(_BUILTIN_PREFIXES)
         extra = getattr(memory_cfg, "semantic_keys", None)
         if extra:
-            prefixes.extend(extra)
+            # A config load keeps an entry that is not a string for this reader
+            # to check, and a key is matched against strings only.
+            prefixes.extend(p for p in extra if isinstance(p, str))
         self._prefixes = prefixes
         # The resident episodic scoring set carries the decay rates it was built
         # with, so a rate change makes it stale even though no row moved.
@@ -1078,6 +1085,7 @@ class VectorMemoryStore:
         retirement_embedding: list[float] | None = None,
         retirement_embedding_resolved: bool = False,
         retirement_value_json: str | None = None,
+        proposals: list[tuple[int, bool]] | None = None,
     ) -> tuple[SemanticRejectCode, str] | None:
         """Write a semantic memory entry with full validation pipeline."""
         return _semantic.write_value(
@@ -1097,6 +1105,7 @@ class VectorMemoryStore:
             retirement_embedding=retirement_embedding,
             retirement_embedding_resolved=retirement_embedding_resolved,
             retirement_value_json=retirement_value_json,
+            proposals=proposals,
         )
 
     def set_semantic_if_absent(

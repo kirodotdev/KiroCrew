@@ -147,20 +147,19 @@ async def test_backend_switch_after_setup_does_not_probe(tmp_config) -> None:
 
 
 @pytest.mark.asyncio
-async def test_picking_kiro_cli_stores_kiro_and_the_response_says_kiro(tmp_config) -> None:
-    """A Kiro CLI pick is stored as "kiro": "" on disk means "no choice" (KAS)."""
-    from kiro_crew.acp_backends import ACP_BACKEND_KIRO
+async def test_picking_kiro_cli_is_refused_and_kas_is_stored(tmp_config) -> None:
+    """The Kiro CLI harness is removed: a PATCH of "kiro" is refused, "kas" is stored."""
     from kiro_crew.config.loader import KiroCrewConfig
 
     app = _make_app()
     async with TestClient(TestServer(app)) as client:
-        response = await _patch(client, "agent.acp_backend", "kiro")
-        assert response.status == 200
-        assert (await response.json())["agent"]["acp_backend"] == "kiro"
-        refused = await _patch(client, "agent.acp_backend", ACP_BACKEND_KIRO + "x")
+        refused = await _patch(client, "agent.acp_backend", "kiro")
         assert refused.status == 400
-    assert json.loads(tmp_config.read_text(encoding="utf-8"))["agent"]["acp_backend"] == "kiro"
-    assert KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KIRO
+        response = await _patch(client, "agent.acp_backend", "kas")
+        assert response.status == 200
+        assert (await response.json())["agent"]["acp_backend"] == "kas"
+    assert json.loads(tmp_config.read_text(encoding="utf-8"))["agent"]["acp_backend"] == "kas"
+    assert KiroCrewConfig.load().agent.acp_backend == "kas"
 
 
 @pytest.mark.asyncio

@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         effective_session_key,
         first_row_time,
         logger,
+        recent_session_wanted,
         redact_display_content,
         remember_unknown_row_fields,
         session_key_for,
@@ -195,8 +196,12 @@ def _apply_restored_open_slot(
     tail: list[dict] | None = None,
     dropped: set[str] | None = None,
     pending_backfills: list[tuple[str, dict]] | None = None,
+    history_key: str | None = None,
 ) -> int:
     """Turn one prefetched open-tab read into a slot; return 1 if it restored.
+
+    *history_key* is the transcript the read came from, when the snapshot recorded
+    one (a Task Runner result tab); otherwise the tab's name leads to it.
 
     *tail* (with *messages* ``None``) builds the tab as a sidebar row whose
     window loads on first read; see :func:`_prefetch_open_slot_inputs`.
@@ -282,7 +287,10 @@ def _apply_restored_open_slot(
         # Synchronous and immediately before the build: no await may separate the
         # two (see _deletion_during_read).
         gone = _deletion_during_read(
-            conv_log, slot_transcript_key(key), meta, messages if tail is None else tail
+            conv_log,
+            history_key or slot_transcript_key(key),
+            meta,
+            messages if tail is None else tail,
         )
         if gone is not None:
             logger.info(
@@ -305,6 +313,7 @@ def _apply_restored_open_slot(
         _prefetched_first_row_at=first_row_at,
         _lazy_tail=tail if messages is None else None,
         pending_backfills=pending_backfills,
+        _history_key=history_key,
     )
     if slot is None and member_identity is _DEFER_MEMBER_RESTORE:
         # A crewmate thread whose binding waits on the Crew config: kept in the
@@ -485,8 +494,12 @@ def _rehydrate_slot_from_history(
     _prefetched_first_row_at: str | None = None,
     _lazy_tail: list[dict] | None = None,
     pending_backfills: list[tuple[str, dict]] | None = None,
+    _history_key: str | None = None,
 ) -> _ChatSlot | None:
     """Rehydrate a single dashboard slot from persisted history.
+
+    *_history_key* names the transcript when the slot's name does not lead to it
+    (see :func:`_apply_restored_open_slot`).
 
     *_lazy_tail* builds the slot as a sidebar row instead: every metadata field
     is applied as usual, but the transcript window is left to load on the
@@ -526,7 +539,7 @@ def _rehydrate_slot_from_history(
     slot_name = _normalize_slot_key(slot_name)
     if slot_name in state._slots:
         return state._slots[slot_name]
-    history_key = slot_transcript_key(slot_name)
+    history_key = _history_key or slot_transcript_key(slot_name)
     # ``_prefetched_*`` let an async caller hoist the two disk reads (this
     # metadata line and the chained message walk further down) into a worker
     # thread and then run the REST of this function on the event loop — see
@@ -585,6 +598,7 @@ def _rehydrate_slot_from_history(
         model_map=kiro_model_map,
         effort_marker=_prefetched_effort_marker,
         first_row_at=_prefetched_first_row_at,
+        transcript_key=_history_key or "",
     )
     try:
         slot = state.get_or_create_slot(slot_name, **_metadata_codec.slot_args(meta, purpose))
@@ -1040,15 +1054,8 @@ def _prefetch_recent_session(
         # metadata for exactly this reason ("don't create a phantom slot"); this
         # makes the recent-sessions path agree with it.
         return None, None, None, None, False, None
-    has_folder = bool(meta.get("folder_id"))
-    has_pin = bool(meta.get("pinned"))
-    if folders_only and not has_folder and not has_pin:
+    if not recent_session_wanted(meta, session, folders_only=folders_only, cutoff=cutoff):
         return None, None, None, None, False, None
-    if meta.get("closed"):
-        return None, None, None, None, False, None
-    if not has_folder and not has_pin:
-        if cutoff is not None and session.get("modified", 0) < cutoff:
-            return None, None, None, None, False, None
     _seed_session_tree(meta)
     slot_name = _recent_session_slot_name(key) or ""
     member_identity = _member_restore_identity(slot_name)

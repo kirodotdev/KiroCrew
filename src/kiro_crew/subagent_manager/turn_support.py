@@ -1,8 +1,9 @@
 """Pieces of a sub-agent run's turn (``run_turn._run_inner_impl``) that read no turn state.
 
 Kept beside the turn so its module stays under the line cap: the memory context a run
-publishes for its session before it starts, the servers its harness was handed, and
-the counter its prompt streams pass through. Each takes what it reads as arguments.
+publishes for its session before it starts, the servers its harness was handed, the
+counter its prompt streams pass through, and which events end the text a run holds.
+Each takes what it reads as arguments.
 """
 
 from __future__ import annotations
@@ -69,24 +70,67 @@ async def counted(events: Any, seen: list[int]) -> AsyncIterator[Any]:
         yield event
 
 
+def shows_something(event: Any) -> bool:
+    """Whether *event* is this session's own and shows on the card.
+
+    One that does not, a broadcast to every session or a tool call's own fields, ends
+    neither the thought nor the text the run's redactors hold.
+    """
+    from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_TOOL_CALL_FACTS
+
+    return not event.runtime_global and event.kind != EVENT_TOOL_CALL_FACTS
+
+
+#: Longest part of a run's deadline kept for stopping its jobs and for its own report.
+_JOBS_STOP_MARGIN_SECS = 60.0
+
+#: Why a run over its credit budget stops its jobs, as its result words it.
+_SPENT_WHY = "the run reached its credit budget"
+
+
 async def jobs_wait(
-    info: Any, session_key: str, client: Any, turns: int, turn_limit: int, ended: Any
+    info: Any,
+    session_key: str,
+    client: Any,
+    turns: int,
+    turn_limit: int,
+    ended: Any,
+    spent: bool = False,
 ) -> tuple[bool, str]:
     """``background_settle.run_next_wake`` for the run *info*, within what is left of its
     execution deadline, with ``info._jobs_wait`` set while it waits: the idle-stall
-    flag does not mark a run whose own job still works."""
+    flag does not mark a run whose own job still works.
+
+    A run with no deadline (``timeout_secs`` 0) waits for its jobs with none, and a run
+    with no turn limit (*turn_limit* 0) has a turn for every wake: 0 is "no limit" on a
+    sub-agent, and ``run_next_wake`` reads its numbers as limits. *spent*: the run has
+    crossed its credit budget, the one limit such a run still has, so it waits for
+    nothing: its jobs are stopped and the line says why."""
     import asyncio
+    import math
+    import sys
 
     from kiro_crew.agent_sdk import background_settle
 
     scope, budget = info._exec_timeout, float(info.timeout_secs or 0)
-    # An execution scope with no deadline set (``when()`` None) leaves the budget.
-    when = scope.when() if scope is not None else None
-    left = budget if when is None else when - asyncio.get_running_loop().time()
+    if budget <= 0:
+        left, margin = math.inf, _JOBS_STOP_MARGIN_SECS
+    else:
+        # An execution scope with no deadline set (``when()`` None) leaves the budget.
+        when = scope.when() if scope is not None else None
+        left = budget if when is None else when - asyncio.get_running_loop().time()
+        margin = min(_JOBS_STOP_MARGIN_SECS, budget / 10)
     info._jobs_wait = True
     try:
         return await background_settle.run_next_wake(
-            session_key, client, left, min(60.0, budget / 10), turns, turn_limit, ended
+            session_key,
+            client,
+            left,
+            margin,
+            turns,
+            turn_limit if turn_limit > 0 else sys.maxsize,
+            ended,
+            stop_why=_SPENT_WHY if spent else "",
         )
     finally:
         info._jobs_wait = False

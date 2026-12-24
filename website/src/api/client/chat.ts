@@ -375,11 +375,11 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       }).then(j).then(receipt => { noteCrewSteerReceipt(worker, receipt); return receipt })
     },
     /** Decide one of a root's workers' pending tool approvals from the root's
-     *  approval card: Approve or Reject once, or Trust this worker
-     *  (`POST .../crew-workers/{worker}/approve`, the per-slot approve route on the
-     *  worker's own slot). */
-    crewWorkerApprove: (root: string, worker: string, action: 'approve' | 'reject' | 'trust', requestId: string, requestMid: string, requestInstance = ''): Promise<{ ok?: boolean }> =>
-      post('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers/' + encodeURIComponent(worker) + '/approve', { action, request_id: requestId, request_mid: requestMid, request_instance: requestInstance }).then(j),
+     *  approval card: Approve or Reject once, Trust this worker, or a deny-rule override
+     *  card's own allows (`POST .../crew-workers/{worker}/approve`, the per-slot approve
+     *  route on the worker's own slot). `scope` as on `decideApproval`. */
+    crewWorkerApprove: (root: string, worker: string, action: 'approve' | 'reject' | 'trust' | 'deny_override_once' | 'deny_override_session', requestId: string, requestMid: string, requestInstance = '', scope?: 'session'): Promise<{ ok?: boolean }> =>
+      post('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers/' + encodeURIComponent(worker) + '/approve', { action, request_id: requestId, request_mid: requestMid, request_instance: requestInstance, ...(scope ? { scope } : {}) }).then(j),
     /** How many tabs this gateway's startup restore listed but could not show.
      *
      *  `reported: false` means the restore has not answered yet, which is not the
@@ -576,12 +576,12 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     sideClose: closeSide,
     sideStop: (slot: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/side/stop', {}).then(j) as Promise<{ ok: boolean }>,
     chatMode: (mode: string, slot?: string) => post('/api/chat/mode', { mode, slot: slot || '' }).then(j),
-    /** The machine owner's acknowledgement of the YOLO confirmation, kept on the gateway. Owner only (403 for anyone else). */
-    yoloAck: () => fetch('/api/chat/yolo-ack').then(j) as Promise<{ acknowledged: boolean }>,
-    /** Record (or, with `false`, clear) the owner's YOLO confirmation acknowledgement; a browser's own `mc-yolo-ack` is untouched. */
-    setYoloAck: (acknowledged: boolean) => put('/api/chat/yolo-ack', { acknowledged }).then(j) as Promise<{ acknowledged: boolean }>,
-    /** End YOLO for every session; each chat keeps its own Normal, Reads or Trust. */
-    chatYoloOff: () => post('/api/chat/yolo-off').then(j) as Promise<{ ok: boolean }>,
+    /** Owner only. Settings' "Apply to open chats" switch (Default Approval Mode), when turned on: `mode` becomes the new-chat default and goes to every open chat the owner drives, own picks included; `off` turns All chats off (new chats open on Normal, no chat changes). `slot` is where it was pressed (empty from Settings); `shown` is the All chats mode the row displayed, and 409 `all_chats_changed` answers a press whose `shown` is no longer the mode. 409 `gateway_yolo_on` while YOLO is on for the whole gateway. */
+    chatAllChatsMode: (mode: 'off' | 'normal' | 'trust_reads' | 'approve_for_me' | 'trust', slot: string, shown?: string) => post('/api/chat/all-chats-mode', shown === undefined ? { mode, slot } : { mode, slot, shown }).then(j) as Promise<{ ok: boolean; mode: string; applied: number; /** False when the mode took effect but the disk did not keep it; absent means saved. */ saved?: boolean }>,
+    /** Owner only. Where YOLO applies: off, the whole gateway, or each chat's own pick. */
+    chatYoloScope: (scope: 'off' | 'gateway' | 'chat') => post('/api/chat/yolo-scope', { scope }).then(j) as Promise<{ ok: boolean; scope: string }>,
+    /** Owner only. Close the one-time banner about the old YOLO becoming Trust on all chats. */
+    dismissYoloMigrationNotice: () => post('/api/chat/yolo-migration-notice/dismiss').then(j) as Promise<{ ok: boolean }>,
     /** Owner only. */
     titlePrompt: () => fetch('/api/chat/title-prompt').then(j) as Promise<TitlePrompt>,
     generateTitle: (slot: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/generate-title').then(j),
@@ -607,7 +607,8 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     repairImages: (slot: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/repair-images', undefined).then(j) as Promise<{ slot: string; repaired: boolean; resumed: boolean }>,
     switchVariant: (slot: string, index: number) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/switch-variant', { index }).then(j),
     editResend: (slot: string, ts: string, content: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/edit-resend', { ts, content }).then(j),
-    rewind: (slot: string, ts: string, content: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/rewind', { ts, content }).then(j),
+    /** `messageId` is the row's `meta.mid`: the only way a chat with archived rows can place it. Left out while the row has none. */
+    rewind: (slot: string, ts: string, content: string, messageId?: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/rewind', { ts, content, ...(messageId ? { at_message_id: messageId } : {}) }).then(j),
     /** `msgTs` is the Slack message that sent the user here; when it is a reply inside `threadTs`, the server reads the thread's first message for the session's first turn. */
     slackLink: (slot: string, channel?: string, threadTs?: string, msgTs?: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/slack-link', (channel || threadTs) ? { ...(channel ? { channel } : {}), ...(threadTs ? { thread_ts: threadTs } : {}), ...(threadTs && msgTs ? { msg_ts: msgTs } : {}) } : undefined).then(j),
     unlinkSlack: (slot: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/slack-unlink').then(j),

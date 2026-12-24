@@ -33,8 +33,10 @@
 > On the bundle route (`agent.kas_bundle`, [acp-client.md](acp-client.md) § KAS bundle
 > route) Crew spawns its own installed engine and is the auth owner: the callback
 > reaches Crew, and there is no `--auth-method cli` to fall back to. The one
-> exception is the operator's opt-in `agent.kas_api_key_sign_in` (default off,
-> `restart=True`): when it is on, KAS machine mode is off (`agent.kas_auth` `machine`
+> exception is `agent.kas_api_key_sign_in` (default on, `restart=True`; a `false` a
+> 0.17.0-rc.3 or older release wrote on its own is removed once on load as a superseded default,
+> and the operator's own `false` turns it off): when
+> it is on, KAS machine mode is off (`agent.kas_auth` `machine`
 > under the `crew_client` preview wins: the engine reads its token file and the key
 > is stripped), the vault holds no identity and `KIRO_API_KEY` is
 > set in the gateway's environment or the data home's `.env`
@@ -44,7 +46,35 @@
 > callback), Crew answers no credential callback for that process, and the
 > identity sweep counts the key (`receives_kiro_cli_api_key`), so a key change or a
 > later Kiro sign-in retires the process. A stored sign-in still wins, even an
-> expired one, and with the setting off an ambient key keeps being stripped. While a
+> expired one, unless `agent.kas_api_key_first` (default off, `restart=True`) puts
+> the key before it (never on a workload-identity host); the stored sign-in is then
+> kept and unused. With the setting off an ambient key keeps being stripped.
+>
+> **On by default, the key signs in.**
+> `auth.bridge.api_key_sign_in_setting`, which every reader of the setting reaches
+> through `api_key_sign_in_applies` and `api_key_waits_on_sign_out` (the spawn plan,
+> `engine_sign_in` and so the Settings card, `kirocrew kas whoami`, `kirocrew doctor`,
+> credit usage), answers the loaded value: unset is on, and a `false` saved in
+> `config.json` or `config.local.json` is off (Stop using key and Remove key write it
+> into a file stamped by this build, which the one-shot removal below never reads as
+> earlier, so no ack is due: `superseded_defaults.ack_explicit_write`, `stamp_bounded`). Every release from
+> v0.14.0 to v0.17.0-rc.3 wrote `false` on a whole-document save, so the
+> `agent.kas_api_key_sign_in` row of `config/superseded_defaults.py` (`auto_adopt`)
+> removes a stored `false` from `config.json` once, recorded in the adoption ledger,
+> but only from a file whose `meta.lastTouchedVersion` names a 0.17.0-rc.3 or older build
+> (`_written_before_key_controls`). A 0.18.0 nightly or insider build already had Stop
+> using key, which wrote its `false` with no ack, so a file one last wrote keeps its
+> `false`, even one an earlier pre-release wrote on its own: the two cannot be told
+> apart, and off is the safe side (`kirocrew config set agent.kas_api_key_sign_in true`
+> turns it on). A file with no stamp was written by hand or mounted, and keeps its
+> `false` too; the stamp sits in `config.json`, which the agent sandbox seals, unlike
+> the ack sidecar. A `false` set after that stays. A present non-bool reads `false`
+> (`loader_pipeline`'s fail-closed agent switches), and an unreadable or degraded
+> config answers off. A whole-config `save()` drops the undeclared key
+> (`loader_document._RESOLVED_DEFAULT_AGENT_KEYS`), so the default is never written.
+> Decision: `2026-12-20-a-kiro-api-key-signs-kiro-crew-in-on-every-install-unless-the-owner-turned-it-off.md` in `docs/decisions/`.
+>
+> While a
 > stored sign-in keeps a set key out (`auth.bridge.api_key_waits_on_sign_out`), the
 > bundle spawn records it on its route (`KasRoute.key_waits`), and a KAS sign-in
 > message for that engine and `kirocrew doctor`'s `auth owner:` row end with the way
@@ -55,11 +85,19 @@
 > sentence is read in the row's text (Slack, the CLI) and on the model-refused error. `kirocrew doctor` names the key as
 > the auth owner then, and the turn-starting readiness gate
 > (`kiro_readiness.kas_crew_signin_ready`) accepts it, from the setting for a cold
-> start and from that process's own launch for a live session the turn keeps. The dashboard reads the
+> start and from that process's own launch for a live session the turn keeps. With
+> `agent.kas_api_key_first` on, the key wins over a stored sign-in only on the bundle route: a
+> Crew-owned relay still signs in from the vault, so on a cold start the gate trusts the key only
+> when that session's spawn takes the bundle (`kas_spawn_takes_bundle` on its own Bot pin), and
+> otherwise refuses a destructive rerun when the stored sign-in has lapsed. The dashboard reads the
 > same check: `kas_route.bundle_route_lacks_sign_in` answers no when the key signs in, so the chat's
 > sign-in prompt and the Bots alert do not ask for a sign-in, and `GET /api/kas-bundle` carries
 > `api_key_in_use`, and `api_key_ignored` for a key that is set and not handed to the engine (flags
 > only, never the key), which Settings > Kiro account and the Agent Harness line print.
+> First-run setup reads `api_key_in_use` too: it offers Continue with Kiro, which saves the
+> built-in harness and offers no sign-in, because a sign-in stored then would win over the key
+> at the next spawn. The Docker entrypoint likewise prints no `kirocrew kas login` step while the
+> key is in use. Neither changes which credential the engine prefers.
 > Every reader that asks what signs the engine in, or whose model list this is, asks one function,
 > `agent_sdk.engine_sign_in.engine_sign_in`: it answers machine mode, the workload identity, a
 > stored sign-in, the key or nothing, in the spawn's order, with the account key the model catalog
@@ -71,18 +109,103 @@
 > the key seat's balance with the key (`handlers/kiro_usage_api_key.py`, sent only to the
 > control-plane hosts a sign-in token goes to) and keeps it under the same account key; when Kiro
 > gives no reading for the key it reports `reason: api_key` (no balance), and the chat's `/usage`
-> says the same. The key is not a stored sign-in, so no Sign out turns it off: the Settings card says to set
-> `agent.kas_api_key_sign_in` to false and restart, and `kirocrew kas logout` prints that line when
+> says the same. The key is not a stored sign-in, so no Sign out turns it off: the Settings card has
+> its own Remove key (below), and `kirocrew kas logout` prints the line to set
+> `agent.kas_api_key_sign_in` to false and restart when
 > the same check holds after its sign-out, as the CLI's own environment and the data home's `.env` show it. `kirocrew kas whoami` still reports no
-> Kiro Crew sign-in and names the key. The agent's own commands can read the key on that route, as on the kiro backend.
+> Kiro Crew sign-in and names the key. Only the engine gets the key: it starts with a `--require` preload
+> (`acp/kas_key_preload.py`) that takes `KIRO_API_KEY` out of the environment of every process it
+> starts, so the agent's commands, tools and MCP servers do not inherit it. They
+> run as the same user as the engine, so a command that reads the engine's own process environment
+> (`/proc/<engine pid>/environ`) can still read the key.
 >
-> **Choosing KAS means Kiro Crew's own sign-in** (decision
-> [2026-10-30](../../decisions/2026-10-30-choosing-kas-runs-kiro-crews-own-engine-when-kiro-cli-cannot.md)).
-> Where the relay cannot run -- no kiro-cli, or a kiro-cli whose own sign-in is
-> proven absent and through which the vault cannot reach the engine (a `kiro-cli`
-> below 3.0.0 with no `kiro-cli-chat` entry) -- a KAS spawn takes the bundle route automatically
-> (`acp/kas_route.py`), and the gateway installs the pinned engine when it is missing.
-> So the vault sign-in always takes effect on the next spawn. The signed-out
+> **Settings > Kiro account saves the key** (decision 2026-12-17, "Settings saves a Kiro API key
+> and removes it", in `docs/decisions/`). With Kiro
+> Agent as the harness, the machine owner's card offers "Use a Kiro API key" under the sign-in
+> buttons, and under a stored sign-in. Its form posts `POST /api/kas-login/api-key` `{key?, first?}`
+> (`dashboard/handlers/kas_api_key.py`, `_require_machine_owner`): the key is written to the data
+> home's `.env` (0600) through the channel savers' `.env` writer, after the config gets
+> `agent.kas_bundle` and `agent.kas_api_key_sign_in`, plus `agent.kas_api_key_first` when
+> *first* is supplied (the checkbox is ticked by default, and shows only while a sign-in is
+> stored). Omitting *first* leaves the stored priority unchanged, including when the setting is
+> absent; with no sign-in stored the key signs in regardless (`bridge.api_key_sign_in_applies`).
+> The same write sets
+> `agent.acp_backend` to `kas`, so a remapped Kiro CLI
+> pick stays on Kiro Agent. A failed `.env` write restores all those fields; a refusal from that writer (a
+> wide-encoded `.env`, an unusable staging directory) is answered as its own 409 with the fix.
+> With no key, only the settings change, which needs a key already set.
+> `POST /api/kas-login/api-key/remove` turns both key settings off. For an `.env` key it
+> removes the saved value, refusing with `env_unreadable` before any write if the read is uncertain.
+> For a launch-provided key it never writes `.env` or changes the launch environment,
+> even when `.env` also holds a key. Docker's entrypoint records the names of credentials
+> it copied from the launch environment in `_KIROCREW_LAUNCH_CRED_KEYS` (no values).
+> Status, replacement refusal and removal share `_launch_owns_key`, which reads that marker
+> as launch ownership even after the entrypoint unsets the key. The marker stays in the
+> gateway environment across its in-place re-exec; a fresh container launch rebuilds it.
+> The card offers Stop using key only while
+> `api_key_in_use` is true; it offers no Replace for a launch-provided key.
+> Both routes hold `agents._get_config_lock()`, shared with the channel savers, across
+> their reads, writes and config rollback. They reuse `handlers.messaging._write_env_or_roll_back`.
+> A new key is refused (`key_from_environment`) before writing when the launch environment owns it.
+> If `config.local.json` sets `kas_bundle`, `kas_api_key_sign_in` or `kas_api_key_first`,
+> either route refuses with 409 `local_override` before writing, even if the pinned value matches.
+> Saving also refuses a pinned `acp_backend`, which removal leaves alone.
+> The check uses the loader's overlay reader; a hand edit during a request is not locked out.
+> Before any write, saving checks for an installed bundle or the existing
+> `backend_install._engine_installable_here` verdict under the same config lock.
+> With neither, it returns 409 `host_unsupported`, leaving `.env` and config unchanged;
+> the install check includes the pinned engine and Node build lists, not just the OS name.
+> Save sweeps only when the effective sign-in kind or identity changes. Remove also
+> sweeps whenever it deletes a saved key, even if a stored sign-in stays selected: a
+> previous switch to sign-in may have left children running on that key.
+> Save passes the live identity fingerprint and `spare_children=True` to the existing sweep,
+> so running children can finish; a kind switch marks holders for retirement at their next turn
+> even if the fingerprint is unchanged, without cancelling children. It also closes each Kiro
+> chat's process to new chats joining it and takes Crew's shared background process and every
+> Kiro-backed sub-agent process out of the slot new work claims. Each of those two kinds ends once
+> idle, or at the background drain's existing time and count limits; a chat's process ends with its
+> last chat, as before.
+> A marked chat is not borrowed for Kiro memory reads and does not host a new sub-agent in its
+> own process. Remove keeps the default cancellation path.
+> The key is sent once and never returned, logged or audited, including any part of it.
+> `GET /api/kas-bundle` adds, for the machine owner only, `api_key_first`,
+> `api_key_can_take_priority`, and `api_key_source`: `env_file`, `launch`, or an empty
+> string. `key_status()` derives `api_key_can_take_priority` from `engine_sign_in()`:
+> machine and workload sign-in make it false, and a failed status read leaves it false.
+> When false, or with no sign-in stored, the card hides the form's priority checkbox and
+> the form omits *first* from its save request; when false it also hides Use this key,
+> and keeps Replace and Remove for a saved key. Stop using key's confirm names the way
+> back: Use a Kiro API key turns the key on again.
+> A missing field from an older gateway keeps the
+> controls available. A launch key wins over a saved one, independent
+> of the engine route. One key-control row uses that source: `env_file` offers Replace and
+> Remove, and `launch` offers Stop using key only when the built-in engine uses it.
+> Signed out with an unused `env_file` key, one line above that row says a key is saved
+> here and not in use, and shows no part of the key.
+> An unused launch key has no remove control and can open the form only while
+> `api_key_can_take_priority` is not false; a false status also hides an already-open
+> launch-key form and its submit. The form has no password field or saved-key hint
+> for that source. Its Use this key action saves only
+> settings (no *key* in the request), including priority when available.
+> With the key first over a stored sign-in,
+> a line says the sign-in is kept, with Use my sign-in instead (`first: false`) only while
+> `signInLapsed` is false. A lapsed stored sign-in shows its existing Sign in again action
+> instead, opening the shared renewal dialog without changing key priority. Its summary
+> says chats still use the API key and asks for sign-in to use the Kiro account.
+> A teammate sees the key
+> header and none of the controls; `agent.kas_api_key_first` is read-only in the generic config PATCH
+> (`config_all_settings.READONLY_REASONS`), so only the form's owner route writes it.
+> A remote Crew's pane may neither save nor remove a key: `instance_pane_route_class`
+> denies save explicitly and removal through `_DENY_OWNER_WRITE`. `isRelayedPane()`
+> hides the key choice and form and the whole key-control row (Replace key, Use this
+> key, Use my sign-in instead, Remove key, and Stop using key). Key status stays visible.
+>
+> **Choosing KAS means Kiro Crew's own engine and sign-in** (decision
+> [2026-12-17](../../decisions/2026-12-17-kiro-crew-runs-only-its-own-kas-engine-and-drops-kiro-cli.md), which
+> supersedes the 2026-10-30 entry). Every KAS spawn takes the bundle route
+> (`acp/kas_route.py`), never kiro-cli's relay, and the gateway installs the pinned
+> engine when it is missing. So the vault sign-in always takes effect on the next
+> spawn, and a host signed in only to kiro-cli signs in to Kiro Crew once. The signed-out
 > sign-in prompts (the chat's sign-in rows and strip) name no route (decision
 > [2026-11-18](../../decisions/2026-11-18-signed-out-sign-in-prompts-do-not-name-the-engine-route.md), which replaces the
 > 2026-10-30 prompt clause): on kiro-cli's relay they show kiro-cli's commands and,
@@ -750,7 +873,11 @@ three refresh paths) passes `proxy=resolve_proxy(url)` from
 `kiro_crew.http_proxy`. `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`
 apply; when no proxy variable besides `NO_PROXY` is set (a lone `NO_PROXY` is
 only a bypass list), Windows and macOS system settings apply, and a host on
-`NO_PROXY` or the system bypass list is reached directly. A
+`NO_PROXY` or the system bypass list is reached directly. Of the Windows and
+macOS settings only a static proxy is read and a setup (PAC) script is not run, so
+with a setup script alone those requests go direct and the gateway logs one
+startup warning naming `HTTPS_PROXY` and `NO_PROXY`
+(`http_proxy.warn_pac_only_proxy`). A
 configured route whose scheme is not HTTP or HTTPS raises a credential-redacted
 `ProxyUnavailable`, which follows the same transport-error contract as an
 aiohttp connection failure. The sessions keep aiohttp's `trust_env` off and
@@ -888,7 +1015,7 @@ nothing to act on there. The verbs deliberately speak kiro-cli's vocabulary:
 | `kas login [--provider builder_id\|idc\|google\|github] [--start-url] [--region]` | device-code sign-in (the one transport that needs no callback to reach the host), polls until approved, saves to the vault | prints `Open <verification URL>` and `code: XXXX-XXXX`, then once stored `Signed in to Kiro Crew with <method>.`, the method in plain words (`AWS Builder ID`, `IAM Identity Center (<start URL>)`, `Google`, `GitHub`; a provider class with no name there is printed as is), and exits 0; on a vault that already holds a usable identity prints `already signed in` and exits 0 (switching is `logout` then `login`). `--start-url` is only consumed by `idc` and `--region` only by the AWS providers (`builder_id`, `idc`); passed beside a provider that would ignore it, each is reported ignored on stderr and the sign-in proceeds with the chosen provider, rather than silently dropping the flag |
 | `kas whoami [--format json]` | who the vault is signed in as: `KasToken.is_usable` (the predicate the spawn reads) AND no refresh-rejected marker on the slot, so a sign-in doctor and the card call "expired -- sign in again" reads as signed out here too and `kas login` replaces it | exit 0 + text `Signed in to Kiro Crew: <accountType> (...)`, `  start URL: <url>` when recorded, `  profile:   <ARN>` when the vault holds a profile ARN (a Builder ID sign-in stores none); `--format json` prints the `kiro-cli whoami --format json` keys (`auth/whoami.whoami_document`: `accountType`, and `startUrl` when recorded -- no profile key, never a token or e-mail); exit 1 when signed out |
 | `kas logout` | removes every stored identity (`KasLoginService.logout`) and bumps the store's **sign-out generation** (below) | a running gateway retires its agent processes on the next turn: the vault is in its identity fingerprint and the pre-turn identity-change check runs the same sweep the dashboard's sign-out runs; a dashboard login pending at that moment is refused when its code is approved; when the built-in engine still signs in with `KIRO_API_KEY` after it (`agent_sdk/engine_sign_in.py` `engine_sign_in()` answers kind `API_KEY`, as the CLI's own environment and the data home's `.env` show it), a second line says so and names `kirocrew config set agent.kas_api_key_sign_in false` |
-| `kas route` | which program owns the Kiro sign-in on this host | `kas-bundle` when `agent.acp_backend == "kas"` AND Crew owns the credential: the vault holds an identity (every KAS spawn then draws on it, so a sign-in never flips the answer back to kiro-cli), or the bundle route (`agent.kas_bundle` on, or chosen automatically because kiro-cli's relay cannot run here, `acp/kas_route.py`); `kiro-cli` otherwise; a config that cannot be read -- a load that raised, OR one the loader returned as defaults with `_base_unreadable` / `_overlay_unreadable` set (`auth/whoami.load_sign_in_owner_config`) -- is a plain-language error naming the path and the fault, exit 1: the owner is then UNKNOWN, never kiro-cli, so a remote script neither runs a kiro-cli branch on a bundle-route box nor signs the wrong store out. The predicate itself is `auth/whoami.agent_owns_sign_in(agent)`, the one in-process spelling |
+| `kas route` | which program owns the Kiro sign-in on this host | `kas-bundle` for any config it can read, whatever `agent.acp_backend` names: every KAS spawn runs Crew's own engine on Crew's own sign-in (`acp/kas_route.py`) and no harness runs kiro-cli, so Crew owns the Kiro sign-in on every host (`agent_owns_sign_in` answers True; machine mode answers `kas-bundle` too); a config that cannot be read -- a load that raised, OR one the loader returned as defaults with `_base_unreadable` / `_overlay_unreadable` set (`auth/whoami.load_sign_in_owner_config`) -- is a plain-language error naming the path and the fault, exit 1: the owner is then UNKNOWN, never kiro-cli, so a remote script neither runs a kiro-cli branch on a bundle-route box nor signs the wrong store out. The predicate itself is `auth/whoami.agent_owns_sign_in(agent)`, the one in-process spelling |
 
 `accountType` is spelled as kiro-cli spells it (`BuilderId`, `IamIdentityCenter`,
 `ExternalIdP`, `Social<Provider>`), so `cloud/login_target.parse_whoami_output` and
@@ -1006,11 +1133,11 @@ process it finds, which can still hold the old account.
 | Idle dashboard chat or cron session | Retired. Its native conversation pointer is dropped and its transcript is kept; its next turn starts a new agent on the new account | Retired the same way |
 | Session in the middle of a turn (a reply, a cron run), and a channel member, which holds its lease for the channel's life | Not stopped. It is flagged `retire_on_identity_change` and its native conversation pointer is dropped; it finishes the turn, and its next claim replaces it | The same |
 | Idle parent whose sub-agents are still running or queued | Not retired and its sub-agents are not cancelled. It is flagged, and it is retired at its own next turn, or once no sub-agent work is owed to it | Retired, and its sub-agents are cancelled |
-| A sub-agent's own process | A busy one whose spawn stamp proves the old account keeps running: it is taken out of the slot new sub-agents claim and ended once idle, so a new sub-agent starts on a new process. A busy one with no stamp (a spawn whose identity read failed) stays claimable until a sweep finds it idle | Ended with an idle parent the sweep retires. The sub-agents of a parent that was mid-turn keep running while its turn lasts; the sign-out sweep stays incomplete, so the next check that sweeps after that turn retires the parent and cancels them (an unattended acquire within a minute of a pending sweep can take that sweep's result instead, and the parent's own eviction does not cancel them) |
+| A sub-agent's own process | A busy one whose spawn stamp proves the old account keeps running: it is taken out of the slot new sub-agents claim and ended once idle, so a new sub-agent starts on a new process. A busy one with no stamp (a spawn whose identity read failed) stays claimable until a sweep finds it idle. After a Kiro API key replaced while it was in use (the stamp gate cannot see that), the sweep takes a busy one handed the old key out of that slot the same way, when both its spawn-time and the live account readings include the key | Ended with an idle parent the sweep retires. The sub-agents of a parent that was mid-turn keep running while its turn lasts; the sign-out sweep stays incomplete, so the next check that sweeps after that turn retires the parent and cancels them (an unattended acquire within a minute of a pending sweep can take that sweep's result instead, and the parent's own eviction does not cancel them) |
 | A sub-agent session inside its parent's own engine process | Holds that process while it runs, so retiring the parent does not end it (`hold_shared_session`) | The same, unless its parent is retired with its sub-agents cancelled |
-| A sub-agent a parent starts after the change while the parent is still mid-turn, or a queued sub-agent of a deferred parent | When the parent's own process can host it, it starts inside that process with no account check of its own (`subagent_manager/run_start.py`) and uses the token that process holds, which can still be the old account's; otherwise it usually gets a new process on the new account (see the row above for a busy sub-agent process with no stamp) | The same; a new process finds no sign-in |
+| A sub-agent a parent starts after the change while the parent is still mid-turn, or a queued sub-agent of a deferred parent | Once the sweep has flagged the parent, the parent cannot share its process (`session_allocation_parts/companions.py` `is_session_sharing_eligible`), so the sub-agent starts on a dedicated process on the new account; one already planned onto the parent's process starts on the parent's companion process instead (`subagent_manager/run_start.py` `_create_shared_session_impl`), and one whose session opens there after the flag, or after the parent's next turn replaced the flagged parent, is ended before its first turn and opened again on the companion or the parent's new process (`subagent_manager/turn_session.py` `_start_session`). Before that, when the parent's own process can host it, it starts there with no account check of its own and uses the token that process holds, which can still be the old account's | The same; a new process finds no sign-in |
 | Warm-pool processes | Discarded | Discarded |
-| Crew's shared background process (helper turns such as chat titles) | When its spawn stamp proves the old account, the first account check of any kind takes it out of the slot and it is ended once idle. One with no stamp is retired by a sweep that finds it idle; until then helper turns, which run no check, can still use it | Retired by a sweep that finds it idle (an empty vault cannot prove a stamp mismatch); until then helper turns can still use it |
+| Crew's shared background process (helper turns such as chat titles) | When its spawn stamp proves the old account, the first account check of any kind takes it out of the slot and it is ended once idle. One with no stamp is retired by a sweep that finds it idle; until then helper turns, which run no check, can still use it. After a Kiro API key replaced while it was in use, the sweep takes a busy one handed the old key out of the slot when both its spawn-time and the live account readings include the key, and it is ended once idle or past the background drain's limits | Retired by a sweep that finds it idle (an empty vault cannot prove a stamp mismatch); until then helper turns can still use it |
 
 **A process that keeps running keeps its token for a while.** The engine caches
 the access token it was last served until that token's own expiry (§ Refresh) and
@@ -1031,10 +1158,11 @@ bundle route a new process still asks the callback and finds nothing, so a KAS
 turn fails with the Kiro sign-in prompt until someone
 signs in again; the failure comes at session start or at its first prompt (`acp/harness/kas.py` `resolve_spawn`, `acp/runtime_session_load.py`, § Refresh; ordinary sends are not gated,
 `dashboard/kiro_readiness.py`).
-Two exceptions: with `agent.kas_api_key_sign_in` on and `KIRO_API_KEY` set, the new
+Two exceptions: with `agent.kas_api_key_sign_in` on (the default) and `KIRO_API_KEY` set, the new
 process signs in with the key, and new work runs on the key's account; and a bundle
 engine in a pod given its host's sign-in socket is answered with the host's sign-in
-(`pod_host_sign_in`). On the relay
+(`pod_host_sign_in`: the Feature Preview, or the owner's own choice of `host_login` for
+pods, `pods.host_login_allowed`). On the relay
 route the spawn reads the vault (`vault_holds_identity_off_loop`), finds it empty
 and spawns cli-owned, so new work runs on kiro-cli's own sign-in when kiro-cli is
 signed in.
@@ -1158,9 +1286,9 @@ started in a new process, runs on whatever account the vault holds then.
   ("Couldn't copy the code. Select it and copy it by hand.", or the link's form);
   the attempt keeps polling, and the next copy that works clears it.
 - The dashboard surfaces that NAME the signed-in account read the vault, never
-  `kiro-cli whoami`, whenever the vault is the harness's credential (the KAS bundle
-  route whatever the vault holds, or the relay route with a usable Crew sign-in --
-  the usage poll's `_vault_owns_usage` verdict): the credit reading's `account_type`
+  `kiro-cli whoami`, whenever a session here runs on KAS (the main harness or a Bot,
+  `crewmate_harness.kas_runs_here`, whatever the vault holds -- the usage poll's
+  `_vault_owns_usage` verdict): the credit reading's `account_type`
   label and the identity door `fetch_local_identity` both come from
   `auth/bridge.vault_identity_claims`, one `resolve()` that yields the identity
   fingerprint and the token-free slot, provider and recorded start-URL claims
@@ -1295,7 +1423,10 @@ started in a new process, runs on whatever account the vault holds then.
   `lts_sign_in.same_account` drives the one oss log warning when the vault and
   kiro-cli hold different accounts, so a Builder ID in the vault beside another
   kiro-cli account is warned about too; the LTS refusal still needs two profile
-  ARNs that differ.
+  ARNs that differ. The spawn-time probe (`auth/bridge.vault_holds_identity`,
+  through `lts_sign_in.vault_selection`) runs that check only with `warn=True`
+  beside a vault entry; a `warn=False` probe (the usage poll among them) reads no
+  kiro-cli store.
 - The product entry point for the flow is the **Kiro sign-in** card, the whole
   Settings > Kiro account tab (settings tab key `kiro-account`,
   `website/src/pages/developer/KiroSignInCard.tsx`). The tab shows on every
@@ -1364,8 +1495,7 @@ started in a new process, runs on whatever account the vault holds then.
   in no frame and is not polled again, so that caller's row never gains Resume; the
   composer's Resume, or sending the message again, still reruns the turn.
   Its intro sentence says Kiro Agent and
-  other Kiro features run as this account whichever harness is picked, and that
-  Kiro CLI keeps its own kiro-cli login. It is deliberately NOT on Settings >
+  other Kiro features run as this account whichever harness is picked. It is deliberately NOT on Settings >
   Overview: a provider chooser on the landing page read as a required step to
   every user, first-run installs included. Overview links to it from its health
   line only, and only while the main agent runs on KAS and cannot reply for want
@@ -1434,7 +1564,7 @@ started in a new process, runs on whatever account the vault holds then.
   engine is started without it), the strip also shows the line Settings shows
   (`ApiKeyIgnoredText` in `pages/developer/KiroSignInSources.tsx`): set
   `agent.kas_api_key_sign_in` to true and restart, since the dialog has no way to
-  enter a key.
+  enter a key (Settings > Kiro account has the form).
   It leaves as soon as the shared status reads authenticated.
 - **First run offers the full-screen sign-in, with a Skip.** On a page load whose
   first resolved `GET /api/kiro-prerequisite` (one the LTS paths do not answer with
@@ -1463,8 +1593,8 @@ started in a new process, runs on whatever account the vault holds then.
   [2026-11-13](../../decisions/2026-11-13-first-run-offers-the-kiro-sign-in-with-a-skip.md).
 - **With the built-in engine on, first run asks for a harness first.** When that
   same read says the built-in engine is on (`engine_choice: "engine"` on
-  `GET /api/kas-bundle`: the saved `agent.kas_bundle`, else the build's
-  preference) and the caller may do setup (`setup_allowed`), the hold shows
+  `GET /api/kas-bundle`, always so, since every KAS spawn runs Crew's own
+  engine) and the caller may do setup (`setup_allowed`), the hold shows
   `FirstRunHarnessSetup` instead of `KasLoginGate` (a Shared Crew teammate, who
   passes `setup_allowed`, is never held there either). Its first screen carries the
   shared `KiroSignInFlow` choices inline; a sign-in that lands there saves the
@@ -1482,8 +1612,8 @@ started in a new process, runs on whatever account the vault holds then.
   run here (`host_unsupported`, whose text replaces that line) or KAS is denied
   (then Kiro CLI is saved as itself), the step opens on the list with no Back.
   The pick is saved with the keys
-  Settings writes (`agent.acp_backend`, `agent.kas_bundle`); no chat exists yet,
-  so there is no restart prompt, and each spawn reads `agent.kas_bundle` afresh.
+  Settings writes (`agent.acp_backend`, and `agent.kas_bundle`, which the gateway
+  ignores); no chat exists yet, so there is no restart prompt.
   As in Settings, a 503 `setup_marker_write_failed` on a harness saved as itself
   (saved, first-run setup not recorded) shows the server's message on the list,
   not "Couldn't save"; a two-key save it stops keeps "Couldn't save", since its
@@ -1575,7 +1705,11 @@ started in a new process, runs on whatever account the vault holds then.
   (`useKiroSignInOffered`), a sign-in is stored, and the card's own verdict
   (`signInLapsed` in `pages/developer/kiroSignInState.ts`, shared by both:
   `!usable || refresh_rejected`) calls it lapsed; it is hidden on Settings >
-  Kiro account itself, where the card shows the same state. Every lapsed shape
+  Kiro account itself, where the card shows the same state. A key serving chats does
+  not suppress a stored account's lapse: the notice keeps its Sign in action for
+  account features such as Remote Crews, says chats still use the API key, and keeps
+  the agent hand-off because the key can serve it. With no lapse it stays hidden.
+  Every lapsed shape
   it draws is an `ErrorNotice` with the agent hand-off, a "Sign in" button that
   opens the shared sign-in dialog (`KiroSignInDialog`) and dismiss, so an expiry with nothing to renew it and a renewal Kiro
   refused read at the same weight (in both the agents' credential requests are
@@ -1590,8 +1724,9 @@ started in a new process, runs on whatever account the vault holds then.
   stored); only a refusal on a token outside the margin keeps its own "Kiro
   refused to renew your sign-in" title, saying the agents (or Bots, or account
   features) will stop. The button opens that dialog over the current page, which is not left,
-  so the page's leave guard is not asked; dismissing hides the notice for the current cause until
-  the page reloads (a refusal that has since expired is a new cause). A
+  so the page's leave guard is not asked; dismissing hides the notice for the current cause
+  and whether chats use the API key until the page reloads. A refusal that has since expired,
+  or chats no longer using the key, shows the notice again. A
   failed status read, on a gateway that runs KAS or offers Kiro sign-in,
   renders the same way under "We could not
   check sign-in status", with a plain-language line saying to sign in again

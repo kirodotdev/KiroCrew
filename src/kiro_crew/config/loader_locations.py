@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import stat as _stat
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -74,7 +75,7 @@ def _resolve_workspace_root(root: Path, *, create: bool = True) -> Path:
         root = _default_workspace_base() / _WORKSPACE_DIR_NAME
     if create:
         try:
-            root.mkdir(parents=True, exist_ok=True)
+            _create_workspace_root(root)
         except (FileExistsError, NotADirectoryError) as exc:
             blocker = _first_non_directory_on_path(root)
             if blocker is None:
@@ -83,6 +84,49 @@ def _resolve_workspace_root(root: Path, *, create: bool = True) -> Path:
                 errno.ENOTDIR, _workspace_blocker_message(root, blocker), str(blocker)
             ) from exc
     return Path(os.path.realpath(str(root)))
+
+
+def _create_workspace_root(root: Path) -> None:
+    """Make sure *root* exists; on Windows a new root outside the profile gets its own list.
+
+    Outside the profile a new folder inherits whatever its parent grants (a secondary
+    NTFS drive gives ``Authenticated Users: Modify``), and the session folders and the
+    outbox made in the root inherit from it. So there the root itself is made by
+    :func:`platform_compat.mkdir_with_user_entry`: on Python 3.12.4 and later its own
+    protected list (SYSTEM, Administrators, its owner and, when a list naming this user
+    can be built, this user) is set in the create call, so no list is written by path
+    afterwards. A FAT or exFAT drive keeps no access list, so a root there is open as
+    before. A root that already exists is left as it is; a root under the profile,
+    the folders above the root and every POSIX root are made as before.
+    """
+    if platform_compat.IS_POSIX:
+        root.mkdir(parents=True, exist_ok=True)
+        return
+    if "\x00" in str(root):  # the Windows create call would stop at the NUL; os.mkdir refuses it
+        raise OSError(errno.EINVAL, "embedded null character in path", str(root))
+    if root.is_dir():  # an existing root keeps its access list
+        return
+    if _is_under_profile(root):
+        root.mkdir(parents=True, exist_ok=True)
+        return
+    # Windows folds ``..`` out of a path before it creates anything; the parent is taken the same way.
+    Path(os.path.normpath(root)).parent.mkdir(parents=True, exist_ok=True)
+    try:
+        platform_compat.mkdir_with_user_entry(root)
+    except OSError:
+        if not root.is_dir():  # as ``Path.mkdir(exist_ok=True)``: the caller names a blocker
+            raise
+
+
+def _is_under_profile(path: Path) -> bool:
+    try:
+        home = os.path.normcase(os.path.realpath(Path.home()))
+    except RuntimeError:  # no profile variable to read: nothing is under it
+        return False
+    try:
+        return os.path.commonpath([home, os.path.normcase(os.path.realpath(path))]) == home
+    except ValueError:  # on another drive
+        return False
 
 
 def _first_non_directory_on_path(root: Path) -> Path | None:
@@ -129,15 +173,31 @@ def workspace_root(*, create: bool = True) -> Path:
     created unless ``create=False``, which only resolves the configured path.
     A saved root that cannot be used is replaced by (3) with a warning; when (3)
     fails too, the error names both roots.
+
+    With nothing chosen (no override, no saved path), a default that cannot be
+    created (a ``~/workplace`` link to a volume that is gone, a file in the way,
+    no permission) is replaced by :func:`fallback_workspace_root` with a warning,
+    so the gateway still starts. The switch holds for the rest of the process, so
+    every caller, ``create=False`` included, keeps seeing one root. Nothing is
+    saved: the next start uses the default again once it can be created.
     """
     override = os.environ.get("KIROCREW_WORKSPACE")
     if override:
         return _resolve_workspace_root(normalize_workspace_path(override), create=create)
     saved = _read_saved_workspace_dir(_workspace_dir_file())
     if not saved:
-        return _resolve_workspace_root(
-            _default_workspace_base() / _WORKSPACE_DIR_NAME, create=create
-        )
+        if _fallen_back is not None:
+            return _resolve_workspace_root(_fallen_back, create=create)
+        # Choosing the default can fail too: the macOS probe of /Volumes/workplace
+        # raises when /Volumes cannot be searched.
+        default: Path | str = "the default workspace root"
+        try:
+            default = _default_workspace_base() / _WORKSPACE_DIR_NAME
+            return _resolve_workspace_root(default, create=create)
+        except OSError as exc:
+            if not create:
+                raise
+            return _fall_back_from(default, exc)
     saved_root = normalize_workspace_path(saved)
     try:
         return _resolve_workspace_root(saved_root, create=create)
@@ -163,6 +223,86 @@ def workspace_root(*, create: bool = True) -> Path:
         saved_error,
         root,
     )
+    return root
+
+
+#: The fallback this process switched to, or ``None``. One value for the process, not
+#: one per default path: on macOS the default's path itself changes when the volume
+#: mounts, and a volume that mounts later must not move session folders, the outbox
+#: or run directories while they are in use. ``create=False`` callers that match
+#: paths against the root then agree with the callers that created them.
+_fallen_back: Path | None = None
+
+
+def fallback_workspace_root() -> Path:
+    """The workspace root used when the default cannot be created: ``<data home>-workspace``.
+
+    Beside the data home, never inside it: the essential-context guard refuses every
+    path under the data home outside a memory workspace as managed state, so a
+    session folder there would lose its project resources each turn. One per data
+    home, so a ``KIROCREW_HOME`` override keeps its own task-run registry. The same
+    spelling as ``testing.harness.harness_workspace_root``.
+    """
+    home = config_dir()
+    return home.with_name(f"{home.name}-workspace")
+
+
+#: Set beside ``KIROCREW_WORKSPACE`` when :func:`_fall_back_from` exported it, so a
+#: value the person set to the same folder is never mistaken for the export.
+WORKSPACE_FALLBACK_ENV = "KIROCREW_WORKSPACE_IS_FALLBACK"
+
+
+def env_without_workspace_fallback(env: Mapping[str, str]) -> dict[str, str]:
+    """A copy of *env* for a NEW gateway, without an inherited fallback root.
+
+    A gateway on its fallback exports it as ``KIROCREW_WORKSPACE`` to everything it
+    starts, an agent's shell included. A gateway started from there (``kirocrew
+    restart``) must not read that as a root the person chose, or it would skip the
+    saved root, the default and the saved-root boot wait for good. Only a value
+    carrying :data:`WORKSPACE_FALLBACK_ENV` is the export; any other is kept, even one
+    naming the same folder.
+    """
+    out = dict(env)
+    if out.pop(WORKSPACE_FALLBACK_ENV, None) is None:
+        return out
+    value = out.get("KIROCREW_WORKSPACE")
+    if value and os.path.realpath(value) == os.path.realpath(fallback_workspace_root()):
+        del out["KIROCREW_WORKSPACE"]
+    return out
+
+
+def _fall_back_from(default: Path | str, default_error: OSError) -> Path:
+    """Switch this process to :func:`fallback_workspace_root` and log it once.
+
+    Only for an install that chose no root, so a start does not stop on a folder
+    the person never picked. When the fallback fails too, the error names both
+    roots and keeps the default's own type, so a caller's ``except`` still matches.
+    """
+    fallback = fallback_workspace_root()
+    try:
+        root = _resolve_workspace_root(fallback)
+    except OSError as exc:
+        raise type(default_error)(
+            default_error.errno,
+            f"cannot use the default workspace root {default} ({default_error}) or "
+            f"{fallback} ({exc})",
+            default_error.filename,
+        ) from exc
+    global _fallen_back
+    if _fallen_back is None:
+        _fallen_back = fallback
+        # Every process this one starts from now on (MCP backends, helpers) inherits
+        # the same root: a volume that mounts later must not give a child its own
+        # default, or files it writes land outside this process's outbox.
+        os.environ["KIROCREW_WORKSPACE"] = str(root)
+        os.environ[WORKSPACE_FALLBACK_ENV] = "1"
+        logger.warning(
+            "Kiro Crew could not create the workspace folder %s (%s) and is using %s. "
+            "To choose the folder, run `kirocrew setup` or set KIROCREW_WORKSPACE.",
+            default,
+            default_error,
+            root,
+        )
     return root
 
 

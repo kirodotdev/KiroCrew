@@ -7,6 +7,7 @@
 import { memo, useEffect, useMemo, type ComponentProps, type ComponentType, type ReactNode, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { Trans } from 'react-i18next'
 import WebAppArtifactCard from '../components/WebAppArtifactCard'
+import TruncatedText from '../components/TruncatedText'
 import { AlertCircle, AlertTriangle } from 'lucide-react'
 import { Btn } from '../components/ui'
 import SelectionToolbar from '../components/SelectionToolbar'
@@ -267,10 +268,10 @@ export const ActivityTimeline = memo(function ActivityTimeline({
                 agent's reason on deletes) so the timeline stays readable after
                 the comment itself is gone. */}
             {ev.type === 'comment' && typeof ev.metadata?.comment_snippet === 'string' && ev.metadata.comment_snippet ? (
-              <div className="text-[11px] text-muted mt-0.5 truncate" title={String(ev.metadata.comment_snippet)}>
-                “{ev.metadata.comment_snippet}”
-                {typeof ev.metadata.reason === 'string' && ev.metadata.reason ? ` — ${ev.metadata.reason}` : ''}
-              </div>
+              <TruncatedText
+                full={`“${ev.metadata.comment_snippet}”${typeof ev.metadata.reason === 'string' && ev.metadata.reason ? ` — ${ev.metadata.reason}` : ''}`}
+                className="block text-[11px] text-muted mt-0.5"
+              />
             ) : null}
             {/* Source qualifier under the headline. For real chat slots this
                 is a clickable link; for dashboard / cron / unknown markers
@@ -693,6 +694,7 @@ export function ArtifactDetailPageBody({
                 connected={connected}
                 connecting={gatewayConnecting}
                 stacked
+                shortcut
               />
             ) : undefined}
             pendingSubmitIds={boundSlot ? pendingCommentIds : undefined}

@@ -137,6 +137,7 @@ def build_session_context(
     native_documents: Mapping[str, str] | None = None,
     _keeps_stored_context: bool | None = None,
     loads_project_memory: bool = False,
+    user_memory_loaded: frozenset[str] = frozenset(),
 ) -> str:
     """Build context for a new session (memory + skills + history).
 
@@ -174,7 +175,9 @@ def build_session_context(
     *loads_project_memory* is the live provider's record that this session's harness
     loads the project's own memory files (``LLMProvider.loads_project_memory``); it
     only decides whether the steering load and a member's essentials leave
-    ``AGENTS.md`` out on Claude Code.
+    ``AGENTS.md`` out on Claude Code. *user_memory_loaded* names the user's own
+    memory files Claude Code loaded (``LLMProvider.user_memory_loaded``): a steering
+    document that is one of them is left out too.
 
     *context_groups* selects which switchable groups are injected (see
     ``SWITCHABLE_CONTEXT_GROUPS``). ``None`` injects all of them. An omitted
@@ -233,6 +236,7 @@ def build_session_context(
             provider_type=provider_type,
             dispatch_mounted=member_dispatch_mounted,
             loads_project_memory=loads_project_memory,
+            user_memory_loaded=user_memory_loaded,
         )
 
     # Minimal V1 is date/time + agent identity (~30-50k tokens less per cron
@@ -468,6 +472,7 @@ def build_session_context(
         project=project,
         steering_off=steering_off,
         loads_project_memory=loads_project_memory,
+        user_memory_loaded=user_memory_loaded,
     )
     if steering_ctx:
         append_required(
@@ -603,7 +608,13 @@ def build_session_context(
     # shares it.
     if inject_skills:
         required_skills, skills_ctx = _inclusion.skill_parts(
-            self, globs=skill_globs, project=project, caps=caps, lazy_skills=lazy_skills
+            self,
+            globs=skill_globs,
+            project=project,
+            caps=caps,
+            lazy_skills=lazy_skills,
+            provider_type=provider_type,
+            agent=agent,
         )
         for required_skill in required_skills:
             append_required(required_skill)

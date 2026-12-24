@@ -201,7 +201,7 @@ _BASE_NAMES = frozenset("""
         _start_next_queued_turn _steer_policy_notice _strip_yaml_frontmatter
         _supersede_open_mcp_oauth_banners _surface_agent_welcome _surface_prompt_chip
         _sync_served_model _tcid_identity_key _terminal_error_meta _tool_call_ws_payload
-        _tool_identity_fields _tool_meta _tool_risk_meta
+        _tool_identity_fields _tool_meta
         _truncate_snapshot _turn_clock _turn_line_changes
         _turn_outcome _turn_rows _turn_start_priority
         _unregister_native_card _validate_tool_name acp_error_is_session_not_found
@@ -502,11 +502,15 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_expansions_off",
         "_recovery_echo_owed",
         "_card_origin",
+        "_from_composer",
         "_prompt_on_channel",
         "_mirror_reply_only",
+        "_goal_checkin",
         "_slack_voice",
         "_turn_actor",
         "_sound_automation",
+        "_live_sender_key",
+        "_outside_text",
         "_agent_started",
         "regenerate_hint",
         "_on_consumed",
@@ -1224,10 +1228,12 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/elicitation_prompt.py",
         "dashboard/chat_turn/file_changes.py",
         "dashboard/chat_turn/grant_override.py",
+        "dashboard/chat_turn/host_refusals.py",
         "dashboard/chat_turn/mcp_oauth_notice.py",
         "dashboard/chat_turn/mcp_session.py",
         "dashboard/chat_turn/model_fallback.py",
         "dashboard/chat_turn/native_cards.py",
+        "dashboard/chat_turn/override_card.py",
         "dashboard/chat_turn/permission_prompt.py",
         "dashboard/chat_turn/prompt_assembly.py",
         "dashboard/chat_turn/prompt_file_notice.py",
@@ -1244,6 +1250,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/turn_failures.py",
         "dashboard/chat_turn/turn_ledgers.py",
         "dashboard/chat_turn/turn_reply_seams.py",
+        "dashboard/chat_turn/turn_settle.py",
         "dashboard/chat_turn/turn_spec_hooks.py",
         "dashboard/chat_turn/turn_stats.py",
     ),
@@ -1322,7 +1329,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     ),
     r"create_task\(": (
         "dashboard/chat_turn/account_identity.py",
-        "dashboard/chat_turn/decisions_hooks.py",
+        "dashboard/chat_turn/background_compaction.py",
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/mcp_session.py",
         "dashboard/chat_turn/prompt_assembly.py",
@@ -1396,7 +1403,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/prompt_assembly.py",
         "dashboard/chat_turn/turn_admission.py",
     ),
-    r"compaction_settled=_compaction_completed,": ("dashboard/chat_turn/segment_flush.py",),
+    r"compaction_settled=_compaction_completed,": ("dashboard/chat_turn/turn_settle.py",),
     r"await _post_native_question_card\(": ("dashboard/chat_turn/tool_rows.py",),
     r"\brun_bg_oneliner\(": ("dashboard/chat_turn/turn_failures.py",),
 }

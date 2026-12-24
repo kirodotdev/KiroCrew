@@ -497,10 +497,13 @@ function revealWindowForConnect(win, { reconnect = false, hidden = false } = {})
   win.show();
 }
 
-// The gateway's own stale-asset watchdog exits with this status when the
-// install directory it was started from has been replaced or pruned underneath
-// it (EX_TEMPFAIL: "retry later"). Mirrors STALE_ASSET_EXIT_CODE in the
-// backend's dashboard/stale_asset_watchdog.py; keep the two in sync.
+// The status a gateway's stale-asset watchdog keeps for "the install directory
+// I was started from has been replaced or pruned underneath me" (EX_TEMPFAIL:
+// "retry later"). The watchdog in this tree never exits with it: it keeps the
+// gateway serving and shows a restart notice. An older install the re-probe
+// below can fall through to may still exit with it. Mirrors
+// STALE_ASSET_EXIT_CODE in the backend's dashboard/stale_asset_watchdog.py;
+// keep the two in sync.
 const STALE_ASSET_EXIT_CODE = 75;
 
 /**
@@ -508,10 +511,11 @@ const STALE_ASSET_EXIT_CODE = 75;
  * underneath it on macOS or Windows.
  *
  * Two signals mean "the bundle we spawned from is gone": the gateway exited
- * with STALE_ASSET_EXIT_CODE (its watchdog saw its own assets disappear), or a
- * spawn of a binary that passed the executable probe moments earlier failed
- * ENOENT (the file was removed between probe and exec). Both happen when an
- * update replaces the .app in place while a session is running. Nothing inside
+ * with STALE_ASSET_EXIT_CODE (an older gateway's watchdog saw its own assets
+ * disappear; see above), or a spawn of a binary that passed the executable
+ * probe moments earlier failed ENOENT (the file was removed between probe and
+ * exec). Both mean an update replaced the .app in place while a session was
+ * running. Nothing inside
  * the process can learn where the new bundle is -- every Electron path API is
  * a launch-time snapshot -- so recovery is a fresh filesystem probe of the same
  * candidate list: when the bundle was swapped at the same path the new backend
@@ -542,8 +546,7 @@ const STALE_ASSET_EXIT_CODE = 75;
  *                                      executable, app.asar) survives, because a
  *                                      running image cannot be deleted there, and
  *                                      the backend tree goes. Linux stays out:
- *                                      its service manager restarts the gateway
- *                                      on exit 75.
+ *                                      its service manager restarts the gateway.
  * @param {boolean} o.bundled           the child that failed was the bundled
  *                                      backend. A PATH or dev install that is
  *                                      missing or exits 75 has nothing stale to

@@ -1,10 +1,10 @@
-"""Computer-use live view (PiP) — relay the frame the agent already captured.
+"""Computer-use live view — relay the frame the agent already captured.
 
 The desktop the agent drives may not be the desktop the operator is sitting at
 (a cloud Mac, a headless-ish session over a reverse SSH tunnel, or simply another
 Space). The dashboard is the only window onto it, so this module mirrors the
-JPEG that :mod:`capture_macos` **already encoded** for the model into a floating
-``ComputerUseLiveView`` panel. The relay adds no capture of its own: no second
+JPEG that :mod:`capture_macos` **already encoded** for the model into the chat's
+``ComputerUseLiveCard``. The relay adds no capture of its own: no second
 ``CGWindowListCreateImage`` call, no timer, no full-screen grab. One frame per
 tool-call capture, and only when that capture already happened.
 
@@ -72,7 +72,7 @@ from kiro_crew.loopback_http import loopback_urlopen
 
 logger = logging.getLogger(__name__)
 
-# WS event name the dashboard ``ComputerUseLiveView`` panel listens for.
+# WS event name the dashboard's ``ComputerUseLiveCard`` listens for.
 COMPUTER_USE_FRAME_EVENT = "computer_use_frame"
 
 # Loopback ingress that rebroadcasts one frame. Registered in
@@ -151,19 +151,33 @@ _scope_local = threading.local()
 
 
 @contextmanager
-def frame_scope(*, session_key: str, agent: str = "", app: str = "") -> Iterator[None]:
+def frame_scope(
+    *,
+    session_key: str,
+    agent: str = "",
+    app: str = "",
+    attested: bool = True,
+    withheld: bool = False,
+) -> Iterator[None]:
     """Publish the calling surface's identity for the enclosed dispatch.
 
     Installed by ``handlers/computer_use.api_computer_use_invoke`` around the one
     blocking dispatch call. Restores the previous value on exit (rather than
     clearing) so nesting can never strand a stale identity on a pooled thread.
+
+    A call whose screenshots are *withheld* gets no scope, so no capture of it reaches a
+    live view. Only that its session acts is recorded, for the card to say why.
     """
     previous = getattr(_scope_local, "scope", None)
-    _scope_local.scope = FrameScope(session_key=session_key, agent=agent, app=app)
+    _scope_local.scope = (
+        None if withheld else FrameScope(session_key=session_key, agent=agent, app=app)
+    )
     # The live stream skips its ticks while a dispatch runs and ticks again when it
     # returns. The registry never raises; the guard keeps the dispatch safe anyway.
     try:
-        live_source.driving().dispatch_started(session_key, agent=agent, scope_app=app)
+        live_source.driving().dispatch_started(
+            session_key, agent=agent, scope_app=app, attested=attested, withheld=withheld
+        )
     except Exception:
         logger.debug("live dispatch start was not recorded", exc_info=True)
     try:

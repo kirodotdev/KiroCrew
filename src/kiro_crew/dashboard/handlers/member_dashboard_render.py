@@ -112,7 +112,7 @@ def _render(
             subject="crewmate" if slot is None else "session",
             # Through the same mask as the write times it is compared with.
             last_user_at=str(_page_safe(last_user_at)),
-            # Preview `dashboard_stale_fields` only; `None` leaves the key out.
+            # Never in an LTS build; `None` leaves the key out.
             stale_after=dashboard_agentic.page_stale_after(manifest, read.written_at),
         )
         # The catalog's page, redacted like the values that go into it. The scrub is

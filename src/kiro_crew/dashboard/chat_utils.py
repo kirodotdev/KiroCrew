@@ -615,8 +615,10 @@ def _validate_tool_name(tool_name: str, *, is_shell: bool = False, canonical_nam
 #
 #   ``chat_utils_slots`` -- a slot's session, history and transcript keys, and its memory mode
 #   ``chat_utils_display`` -- display redaction and preparing stored rows for the wire
-#   ``chat_utils_turn_text`` -- what a turn's final text claims: promise-only, leaked tool calls
-#   ``chat_utils_injected_rows`` -- the rows the runner injects, their kinds, the next message
+#   ``chat_utils_turn_text`` -- what a turn's final text claims: promise-only, leaked tool calls,
+#       a provider-only token-budget banner
+#   ``chat_utils_injected_rows`` -- the rows the runner injects, their kinds and recovery
+#       provenance, the next message
 #   ``chat_utils_turn_recovery`` -- how a turn ended and whether the runner continues it
 #   ``chat_utils_awaits`` -- cancellation-safe awaits for handlers that must finish a write
 #   ``chat_utils_completion`` -- the end of a turn: sub-agent probes, the done payload
@@ -750,6 +752,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _POSTTOKEN_RECOVER_MSG,
         _PROMISE_ONLY_CONTINUE_MSG,
         _QUIET_END_REFUSED_CONTINUE_MSG,
+        _REFUSED_CALL_NO_REPLY_CONTINUE_MSG,
         _SYNTHETIC_RECOVERY_MSGS,
         _SYSTEM_INJECTION_KINDS,
         APP_AGENT_REFUSED_KIND,
@@ -776,6 +779,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         MENTION_TYPED_WORDS_META_KEY,
         MODEL_UNAVAILABLE_KIND,
         MODEL_UNENTITLED_KIND,
+        RECOVERY_PROVENANCE_META_KEY,
         REQUEUED_STEER_ROW_MID_META,
         RESOURCE_WAKE_KIND,
         SEED_DECLINED_NOTICE_KIND,
@@ -789,12 +793,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         STEER_POSSIBLY_DELIVERED_NOTE,
         SUBAGENT_COMPLETION_KIND,
         SUBAGENT_DELIVERY_KINDS,
+        SUBAGENT_HEALTH_META,
+        SUBAGENT_HEALTH_PROMPT_KIND,
         SYNTHETIC_RECOVERY_KIND,
         TEXT_INJECTED_META_KEY,
+        TOOLS_WITHHELD_NOTICE_KIND,
         TRANSIENT_RETRY_KIND,
         USAGE_LIMIT_KIND,
         WORKFLOW_FOLLOWUP_KIND,
         RecoveryPayload,
+        RecoveryProvenance,
         _dequeue_next_message,
         _dequeue_next_system_message,
         _edit_queued_by_id,
@@ -805,6 +813,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _stamped_turn_actor,
         app_inject_row,
         carries_attachments,
+        has_recovery_provenance,
         is_synthetic_payload_item,
         is_synthetic_recovery_item,
         is_system_injection,
@@ -895,6 +904,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         EMPTY_CAUSE_THINKING_ONLY,
         EMPTY_CAUSE_TOOL_ONLY,
         EMPTY_CAUSE_VISIBLE_PARTIAL,
+        EMPTY_RUNG_CAPACITY_RETRY,
         EMPTY_RUNG_CONTINUE,
         EMPTY_RUNG_GIVE_UP,
         EMPTY_RUNG_REPLAY,
@@ -913,6 +923,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.chat_utils_turn_text import (  # noqa: F401
         _APPROVAL_GATED_RE,
+        _ASCII_DIGITS,
         _CODE_DELIM_RE,
         _DEFERRED_FOLLOWUP_RE,
         _DEFERRED_FOLLOWUP_TAIL_SENTENCES,
@@ -924,24 +935,37 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _NO_ACTION_CLOSER_RE,
         _PROMISE_HAS_FOLLOWING_CONTENT_RE,
         _PROMISE_NOW_RE,
+        _PROVIDER_BUDGET_BANNER_HEAD,
+        _PROVIDER_BUDGET_BANNER_TAIL,
+        _PROVIDER_BUDGET_TOPIC_PHRASES,
         _SENTENCE_BOUNDARY_RE,
         _TOOL_NAME_SEPARATOR_RE,
         _UNFINISHED_PROGRESS_RE,
         DEFERRED_FOLLOWUP_NOTICE,
+        TURN_EVIDENCE_MAX_CHARS,
         WAKE_ARMING_TOOLS,
         _ascii_digits,
+        _banner_end,
         _bare_tool_name,
         _has_lead_in_colon,
+        _is_banner_count,
+        _is_word_char,
+        _names_word,
+        _skip_blanks,
         _strip_quoted_code,
         _terminal_sentence,
+        classify_provider_budget_banner,
+        extend_user_authority,
         has_deferred_followup_promise,
         has_leaked_tool_call,
         has_unfinished_progress_claim,
         is_promise_only_terminal,
+        mentions_provider_budget,
         open_construct_at_end,
         should_notice_compaction_dropped_leak,
         should_notice_leaked_tool_call,
         should_notice_mixed_turn_leak,
+        strip_provider_budget_banner,
         turn_armed_a_wake,
     )
 
@@ -989,6 +1013,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.hooks import (  # noqa: F401
         _HOST_READ_ONLY_BUILTIN_TOOLS,
         safe_read_file,
+    )
+    from kiro_crew.imessage.plaintext import (  # noqa: F401
+        _grapheme_boundary,
     )
     from kiro_crew.memory_stores import (  # noqa: F401
         UnknownMemoryStore,

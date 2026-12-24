@@ -21,6 +21,7 @@ import { CustomSoundsSection, type UndoResult } from './CustomSoundsSection'
 import { PushSection } from './NotificationsPushSection'
 import { AppSessionMuteSection } from './AppSessionMuteSection'
 import { DeliverToControl, type BridgePatch } from './NotificationsBridgeRoute'
+import { BatteryLevelSelect } from './NotificationsBatteryLevel'
 import { CREW_API_CHANNEL } from '../../components/notifications/crewApiNote'
 import { saveChatCompleteMinSeconds, saveChatCompleteNotify, useChatCompleteMinSeconds, useChatCompleteNotify } from '../../hooks/chatCompleteNotify'
 import { saveQuietWorkerChats, useQuietWorkerChats } from '../../hooks/quietWorkerChats'
@@ -229,6 +230,9 @@ const CHANNEL_LABELS: Record<string, () => string> = {
   // The bare id is "relay", which names the transport; this channel carries only
   // the note that a team Crew can now be opened, so it is named for that list.
   'system.relay': () => i18nT('components.relayCrews.group_team_crews'),
+  // The bare id is "battery", which reads as the phone's own battery; this
+  // channel carries only the note that the computer running the gateway is low.
+  'system.battery': () => i18nT('pages.settings.notificationsPanel.channel_battery'),
   // The bare id is "crew_api", the API's name; this channel carries the notes apps
   // connected through it send, so it is named for those apps.
   'system.crew_api': () => i18nT('pages.settings.notificationsPanel.channel_crew_api'),
@@ -259,6 +263,7 @@ const CHANNEL_TIP_KEY: Record<string, string> = {
   'system.turn': 'pages.settings.notificationsPanel.channel_tip_turn',
   'system.memory': 'pages.settings.notificationsPanel.channel_tip_memory',
   'system.relay': 'pages.settings.notificationsPanel.channel_tip_relay',
+  'system.battery': 'pages.settings.notificationsPanel.channel_tip_battery',
   'system.crew_api': 'pages.settings.notificationsPanel.channel_tip_crew_api',
 }
 
@@ -373,6 +378,7 @@ function ChannelsSection({ patch }: { patch: (channel: string, settings: Channel
                   <span className="text-[11px] text-muted italic shrink-0">{i18nT('pages.settings.notificationsPanel.protected')}</span>
                 ) : (
                   <>
+                    {c.channel === 'system.battery' && <BatteryLevelSelect />}
                     <div className="shrink-0 w-full sm:w-48">
                       <Select
                         value={override ?? PRIORITY_SENTINEL}

@@ -45,6 +45,10 @@ from kiro_crew.dashboard.app_token_refusal import (  # noqa: F401 -- read by mes
     app_token_refusal,
 )
 from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
+from kiro_crew.dashboard.channel_config_read import (  # noqa: F401
+    load_channel_config,
+    run_channel_read,
+)
 from kiro_crew.dashboard.channel_folders import (  # noqa: F401
     CHANNEL_CONFIG_SECTIONS,
     channel_restart_required,
@@ -276,6 +280,8 @@ from kiro_crew.dashboard.messaging_api.slack_settings import (  # noqa: F401
     save_code_channel_dispatch,
 )
 from kiro_crew.dashboard.messaging_api.slack_workspace import (  # noqa: F401
+    _PROFILE_LOOKUP_WINDOW_SECS,
+    _PROFILE_LOOKUPS_PER_WINDOW,
     _missing_scope_message,
     api_slack_history,
     api_slack_manifest,

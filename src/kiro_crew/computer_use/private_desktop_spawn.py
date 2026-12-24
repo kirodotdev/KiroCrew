@@ -209,7 +209,7 @@ def authority_entry(cookie: bytes, *, display: "int | None" = None) -> bytes:
 
 
 #: Linux's own values of the memfd flags and seals. A Python built against older headers
-#: has ``os.memfd_create`` but may name none of them; the kernel's values are fixed.
+#: may name none of them; the kernel's values are fixed.
 _LINUX_MEMFD_VALUES = {
     "MFD_CLOEXEC": 0x0001,
     "MFD_ALLOW_SEALING": 0x0002,
@@ -220,6 +220,40 @@ _LINUX_MEMFD_VALUES = {
     "F_SEAL_GROW": 0x0004,
     "F_SEAL_WRITE": 0x0008,
 }
+
+
+def _libc() -> Any:
+    import ctypes
+
+    return ctypes.CDLL(None, use_errno=True)
+
+
+def _memfd_create(name: str, flags: int) -> int:
+    """``os.memfd_create``, or libc's own when this Python was built without it.
+
+    A Python built against headers older than the C library it runs on (some
+    python-build-standalone releases among them) has no ``os.memfd_create`` while the
+    kernel and libc both provide it.
+    """
+    create = getattr(os, "memfd_create", None)
+    if create is not None:
+        return int(create(name, flags))
+    import ctypes
+
+    try:
+        libc = _libc()
+    except OSError:  # a statically linked interpreter has no libc to load
+        libc = None
+    libc_create = getattr(libc, "memfd_create", None)
+    if libc_create is None:
+        raise OSError(errno.ENOTSUP, "this system has no memfd_create")
+    libc_create.argtypes = (ctypes.c_char_p, ctypes.c_uint)
+    libc_create.restype = ctypes.c_int
+    fd = int(libc_create(os.fsencode(name), flags))
+    if fd < 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+    return fd
 
 
 def sealed_cookie_fd(cookie: bytes) -> int:
@@ -244,7 +278,7 @@ def sealed_cookie_fd(cookie: bytes) -> int:
         | value(fcntl, "F_SEAL_SEAL")
     )
     data = authority_entry(cookie)
-    fd = os.memfd_create(MEMFD_NAME, value(os, "MFD_ALLOW_SEALING") | value(os, "MFD_CLOEXEC"))
+    fd = _memfd_create(MEMFD_NAME, value(os, "MFD_ALLOW_SEALING") | value(os, "MFD_CLOEXEC"))
     try:
         if os.write(fd, data) != len(data):
             raise OSError(errno.EIO, "the cookie memfd took a short write")

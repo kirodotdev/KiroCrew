@@ -22,7 +22,7 @@ here, so the authoritative fail-CLOSED gate, all native work and all SEL auditin
 happen in the gateway. It is registered in ``server._STRICT_INTERNAL_API_PATHS``
 (loopback + secret, no cookie fall-through) because no browser ever calls it.
 
-``POST /api/computer-use/frame`` is the live-view (PiP) frame ingress. It carries
+``POST /api/computer-use/frame`` is the live-view frame ingress. It carries
 NO new capture: the capture layer relays the JPEG it already encoded for the
 model, and this handler only rebroadcasts it over the existing websocket. The
 three suppressions that make a pixel egress path acceptable (an unattributable
@@ -52,7 +52,7 @@ import asyncio
 import functools
 import json
 import logging
-from contextlib import nullcontext
+import time
 from pathlib import Path
 from typing import Any
 
@@ -1250,17 +1250,18 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
         # next call — and a capture that happens with no scope (a CLI probe, or a
         # future caller that bypassed this handler) emits no frame at all.
         #
-        # A desktop agent caller with its screenshot switch off gets no scope, so no
+        # A desktop agent caller with its screenshot switch off gets none, so no
         # capture of the call reaches a live view either. The check runs here, on the
         # pool, because it can read the keystone.
         from kiro_crew.computer_use import desktop_agent
 
-        scope = (
-            nullcontext()
-            if desktop_agent.screenshots_withheld(resolved_session, attested=attested)
-            else frame_scope(session_key=resolved_session, agent=resolved_agent, app=resolved_app)
-        )
-        with scope:
+        with frame_scope(
+            session_key=resolved_session,
+            agent=resolved_agent,
+            app=resolved_app,
+            attested=attested,
+            withheld=desktop_agent.screenshots_withheld(resolved_session, attested=attested),
+        ):
             return dispatch_tool(
                 tool,
                 args,
@@ -1309,7 +1310,7 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     return web.json_response({"text": text})
 
 
-# ── POST /api/computer-use/frame — the live-view (PiP) frame ingress ──
+# ── POST /api/computer-use/frame — the live-view frame ingress ──
 
 
 async def api_computer_use_frame(request: web.Request) -> web.Response:
@@ -1390,6 +1391,9 @@ async def api_computer_use_frame(request: web.Request) -> web.Response:
         _audit(request, operation=OP_FRAME, outcome="invalid_input", resources="no-frame-data")
         return web.json_response({"error": "no frame data", "code": "no_frame_data"}, status=400)
 
+    # The clock that stamps the transcript rows, so the card can tell a screenshot of
+    # its own turn from an earlier one without asking the browser's clock.
+    payload["ts"] = time.time()
     state = request.app["state"]
     delivered = await state.deliver_ws_owners(COMPUTER_USE_FRAME_EVENT, payload)
     # Audit the RELAY, never the pixels or the mirrored app: one line per frame

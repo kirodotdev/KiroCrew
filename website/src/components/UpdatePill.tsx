@@ -109,6 +109,10 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
     label = pct === null
       ? i18nT('components.updatePill.downloading')
       : i18nT('components.updatePill.downloading_percent', { percent: pct })
+  } else if (desktop?.state === 'installing') {
+    // The desktop app's quit-time install: the app is about to quit for it.
+    label = i18nT('components.updatePill.installing')
+    Icon = RefreshCw
   } else if (desktop?.state === 'downloaded' || restartReady) {
     label = i18nT('components.updatePill.update_ready')
     Icon = RefreshCw

@@ -127,10 +127,11 @@ import uuid
 from typing import Any, Callable, Mapping, Sequence, TypeVar
 
 from kiro_crew import decisions as core
+from kiro_crew.credential_cut import MARK, cut_head
 from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.local_models import is_loopback_endpoint
-from kiro_crew.decisions.points import MAX_KEY_CHARS, as_text
+from kiro_crew.decisions.points import MAX_KEY_CHARS, as_text, clip_message
 from kiro_crew.decisions.types import Answer, Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -456,6 +457,8 @@ def scrubbed(text: object, limit: int) -> str:
 
     Clipped AFTER redaction: clipping first can cut a secret into a fragment no
     redactor matches. A HEAD clip, since a memory's opening says what it is about.
+    The clip is ``credential_cut.cut_head``, which never halves a key: the redactors
+    leave some that only the gate's scan reads (a short vendor key).
 
     Never raises: a failed redactor yields ``""``, never unredacted text.
     """
@@ -472,7 +475,7 @@ def scrubbed(text: object, limit: int) -> str:
         # refuse the request anyway, and this keeps the refusal free of a call.
         logger.debug("memory.recall: redaction failed; dropping the snippet", exc_info=True)
         return ""
-    return cleaned[:limit]
+    return cut_head(cleaned, limit)
 
 
 def key_of(row: Mapping[str, Any]) -> str:
@@ -493,7 +496,8 @@ def screen_candidates(candidates: Sequence[Mapping[str, Any]]) -> list[dict[str,
     machine and :data:`MAX_CANDIDATES` otherwise. A row with no id, an over-long id
     or a duplicate id is DROPPED rather than repaired: the id is what maps an answer
     back to a memory, so a row that cannot carry one cannot be decided about, and it
-    stays in the baseline block exactly as it is today.
+    stays in the baseline block exactly as it is today. So does a row whose text the clip
+    leaves nothing of (one long run with no space).
     """
     local = is_loopback_endpoint(_gate.configured_endpoint())
     cap = LOCAL_MAX_CANDIDATES if local else MAX_CANDIDATES
@@ -506,7 +510,11 @@ def screen_candidates(candidates: Sequence[Mapping[str, Any]]) -> list[dict[str,
         if not key or len(key) > MAX_KEY_CHARS or key in seen:
             continue
         seen.add(key)
-        rows.append({"key": key, "snippet": scrubbed(candidate.get("text", ""), MAX_SNIPPET_CHARS)})
+        snippet = scrubbed(candidate.get("text", ""), MAX_SNIPPET_CHARS)
+        if snippet == MARK:
+            # Nothing of it can be sent, so nothing is asked and the memory is kept.
+            continue
+        rows.append({"key": key, "snippet": snippet})
     return rows
 
 
@@ -538,7 +546,7 @@ def message_excerpt(text: str) -> str:
     cannot disagree: :func:`build_state` sends this and :func:`message_chars`
     measures the same call.
     """
-    return (text or "")[:MAX_MESSAGE_CHARS]
+    return clip_message(text, MAX_MESSAGE_CHARS)
 
 
 def message_chars(text: str) -> int:

@@ -638,6 +638,15 @@ rejects with 403 plus a SEL event. The sole exemption is the three liveness
 probes, whose handlers compensate by stripping build-identity fields unless the
 caller is direct-local, so a rebound request learns only the liveness bit.
 
+A Crew API (`/v1/`) request that sends `Authorization: Bearer` and no access or
+refresh cookie skips the Origin check: a page on another site cannot set that
+header, and token auth judges the request by the bearer alone, never a cookie.
+So an app server on another machine behind an authenticated ingress, which sends
+no `Origin`, is judged by its token. A request with a session cookie keeps the
+Origin check whether or not it also sends a bearer, and `/api/` is unchanged.
+So does a request on the direct tailnet listener or the SSM listener, or one a
+relay delivered: those paths admit by their own identity, not by the bearer.
+
 ### Slack
 
 Deny-by-default owner lock: socket mode refuses to connect without an owner id,
@@ -711,20 +720,18 @@ kept across an exit the user did not choose"). There are deliberately no per-sur
 different lifetime depending on which surface enabled it is unpredictable for the
 operator without buying any security.
 
-The duration is the one limit on a live grant's reach. On an owner-sent dashboard
-turn, YOLO and an owner-set "Trust all tools" answer deny-rule override cards and
-confirm-only MCP asks with no card and no count limit, except that Trust leaves
-the maintainer's held set to a person (a live YOLO answers it too,
-[2026-12-12](../decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md)).
-A live YOLO also answers the override card for the chat's sub-agents and its
-background turns, while Trust leaves those cards to a person
-([2026-12-13](../decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md));
-a new limit beyond what the decisions name (a held rule id, held under Trust
-only, in a category they already hold, or a scope check that closes a leak to a
-caller they do not name, is within them) needs a decision entry that supersedes
-[2026-12-08](../decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md)
-([security](../system-specs/modules/security.md), "What YOLO and Trust may not
-gain"; AUTOSDE rule `yolo-and-trust-stay-unbound`).
+The duration is the one limit on a live grant's reach. In every kind of session (the
+owner's chat, a conductor, a worker, a Bot, a job's wake, a loop, a sub-agent, a
+workflow's step, a cron run) neither YOLO nor Trust shows a card for an ordinary tool, a browser operation or
+the AWS access tool. Trust shows one card a session for a dangerous cloud command (per
+CLI and service), a kind of denied command and a held Bot limit; YOLO shows none for
+these. A deny rule held for a person (a disk or home wipe, a refused protected-branch
+push, a reverse shell) shows its card on every call under both; a new limit beyond that
+(a held rule id in a category already held, or a scope check that closes a leak to a
+caller the decision does not name, is within it) needs a decision entry that supersedes
+[2026-12-21](../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)
+([security](../system-specs/modules/security.md), "What Trust and YOLO ask, in every
+kind of session"; AUTOSDE rule `yolo-and-trust-stay-unbound`).
 
 The duration is resolved from live config at activation time, so a value saved in
 Settings applies to the next activation without a restart. A 5-minute grace
@@ -837,10 +844,11 @@ commands cannot reach the user service manager or the session and accessibility
 buses, because their sockets are masked when the sandbox starts. A host process
 that removes the session bus socket and binds a new one at the same name makes
 the new one reachable to a sandbox started earlier (the manager's own socket sits
-in a directory masked whole, which that does not undo), and a session bus on an
-abstract socket has no name to mask. Scoping the sandbox's abstract sockets and
-signals with Landlock (kernel 6.12+) would close both; the macOS backend is not
-covered by this control.
+in a directory masked whole, which that does not undo). A session bus or an
+accessibility bus on an abstract socket has no name to mask, and the sandbox
+shares the host's network namespace, so either stays reachable. Scoping the
+sandbox's abstract sockets and signals with Landlock (kernel 6.12+) would close
+both abstract-socket cases; the macOS backend is not covered by this control.
 
 **Windows interop stays on inside the sandbox under WSL 2.** WSL 2 lets a Linux
 program start a Windows program (`explorer.exe`, `clip.exe`, `code`, any `.exe`
@@ -899,7 +907,7 @@ default install: an adopted former built-in runs from `apps/<name>/`, and 17 of
 the 20 apps pinned in `src/kiro_crew/apps/adoption-pins.json` no longer ship a
 copy in the package, so once adopted that tree is their only code. What holds
 it today is the tool approval prompt, which a new dashboard chat shows by
-default (`dashboard.default_approval_mode` `normal`) and an auto-approving mode
+default (`dashboard.default_approval_mode` `off`, which opens it on Normal) and an auto-approving mode
 does not; the built-in denied-command rules ship off, and none of them covers a
 write into this tree. An operator can make the tree read-only to a
 sandboxed shell with `agent.sandbox_readonly_paths` set to `~/.kiro/crew/apps`
@@ -1085,7 +1093,9 @@ open-ended. Stopping the daemon from outside the sandbox (`gradle --stop`,
 server,
 `tmux -S /tmp/kirocrew-<uid>/tmux-<uid>/<socket-name> display -p '#{pid}'`
 prints a tmux server's pid (the socket names are the files in that directory;
-where the gateway could not make the directory, it is tmux's own choice,
+where `/tmp/kirocrew-<uid>` could not be made private again, the gateway's warning
+names the `/tmp/kirocrew-<uid>-<random>/` directory it used instead; only where no
+private directory could be made is it tmux's own choice,
 `$TMUX_TMPDIR/tmux-<uid>/` when the command was handed one and
 `/tmp/tmux-<uid>/` otherwise, and `-L <socket-name>` reaches it) and
 `screen -ls` lists screen's sessions. On Linux with systemd,

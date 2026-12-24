@@ -9,7 +9,8 @@ changed while the editor was open.
 
 Both editor launch seams are replaced in every test: ``_run_editor``, and ``os.execvp``
 emulated as an exec (edit, then exit), so no real editor ever runs. The Ctrl-C test keeps
-the real ``_run_editor`` and replaces the ``subprocess.Popen`` beneath it instead.
+the real ``_run_editor`` and replaces the ``subprocess.Popen`` beneath it instead; the
+start-failure test keeps both and names an editor that resolves nowhere.
 
 The conftest pins ``KIROCREW_HOME`` per test, so ``config_dir()`` is a fresh temp dir.
 """
@@ -123,7 +124,7 @@ def test_the_editor_opens_what_is_in_force_not_a_swapped_file(
 
     def edit(path: Path) -> None:
         opened.append(json.loads(path.read_text(encoding="utf-8"))["agent"]["bot_name"])
-        _edit_subagent_timeout(path, 900)
+        _edit_chat_turn_timeout(path, 900)
 
     _install_editor(monkeypatch, edit)
 
@@ -224,25 +225,25 @@ class _EditorInterruptedAtTheTerminal:
         self.returncode = -9
 
 
-def _edit_subagent_timeout(path: Path, value: int) -> None:
+def _edit_chat_turn_timeout(path: Path, value: int) -> None:
     doc = json.loads(path.read_text(encoding="utf-8"))
-    doc.setdefault("agent", {})["subagent_timeout_secs"] = value
+    doc.setdefault("agent", {})["chat_turn_timeout_secs"] = value
     path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
 
 def test_an_edited_old_default_is_kept_on_the_next_load(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 1800 is the old default of an ``auto_adopt`` row, which a load adopts away unless acked.
-    _install_editor(monkeypatch, lambda p: _edit_subagent_timeout(p, 1800))
+    # 7200 is the old default of an ``auto_adopt`` row, which a load adopts away unless acked.
+    _install_editor(monkeypatch, lambda p: _edit_chat_turn_timeout(p, 7200))
 
     try:
         _run_edit()
     except SystemExit as exc:
         assert exc.code in (0, None)
 
-    assert KiroCrewConfig.load().agent.subagent_timeout_secs == 1800
-    assert KiroCrewConfig.load().agent.subagent_timeout_secs == 1800
+    assert KiroCrewConfig.load().agent.chat_turn_timeout_secs == 7200
+    assert KiroCrewConfig.load().agent.chat_turn_timeout_secs == 7200
 
 
 def test_an_unchanged_copy_says_the_editor_must_wait(
@@ -289,6 +290,27 @@ def test_ctrl_c_while_the_editor_runs_does_not_stop_config_edit(
 
     assert not lp.leaf_pending(lp.LEAF_CONFIG)
     assert KiroCrewConfig.load().agent.bot_name == "Beta"
+
+
+def test_an_editor_that_cannot_start_exits_1_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    def execvp(_file: str, _argv: list[str]) -> None:
+        raise AssertionError("config edit must not exec the editor in place")
+
+    monkeypatch.setattr(os, "execvp", execvp)
+    # An empty PATH, so the name resolves nowhere whatever this host has installed.
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+    monkeypatch.setenv("EDITOR", "qrnoexist --wait")
+    before = config_path().read_bytes()
+
+    with pytest.raises(SystemExit) as exc:
+        _run_edit()
+
+    assert exc.value.code == 1
+    assert "Could not start the editor 'qrnoexist --wait'" in capsys.readouterr().err
+    assert config_path().read_bytes() == before
+    assert not list((config_dir() / lp.RECORD_DIR_LEAF).glob("edit-*"))
 
 
 def _hold_config_json(

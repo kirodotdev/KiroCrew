@@ -181,17 +181,171 @@ async def test_one_peer_lookup_per_connection(monkeypatch):
 
     def lookup(server, peer):
         calls.append(peer)
-        return os.getpid()
+        return os.getpid(), "start-1"
 
     monkeypatch.setattr(site, "_engine_behind", lookup)
     _record(os.getpid())
     transport = _Transport()
-    assert await site._attest(_Request(transport)) == os.getpid()
-    assert await site._attest(_Request(transport)) == os.getpid()
+    assert await site._attest(_Request(transport)) == (os.getpid(), "start-1")
+    assert await site._attest(_Request(transport)) == (os.getpid(), "start-1")
     assert len(calls) == 1
     # A torn-down session's engine is not answered from the cache.
     reg.forget("tok")
     assert await site._attest(_Request(transport)) is None
+
+
+# ── the peer's start id, read after the lookup ──
+
+_SERVER = ("127.0.0.1", 5470)
+_PEER = ("127.0.0.1", 50000)
+
+
+def _process_table(monkeypatch, start_ids: dict[int, str | None]) -> dict[int, str | None]:
+    """Each pid's start id as the host reports it; a test edits the dict to change one.
+
+    No engine is found below a started process unless the test names one: the real
+    walk would read this worker's own children.
+    """
+    monkeypatch.setattr(reg.platform_compat, "get_process_start_id", start_ids.get)
+    monkeypatch.setattr(reg, "engine_pid", lambda pid: pid)
+    return start_ids
+
+
+def _peer_lookup(monkeypatch, owner, during=lambda: None) -> None:
+    """The kernel names *owner* as the peer; *during* runs while the lookup reads the table."""
+
+    def lookup(server, peer):
+        during()
+        return owner
+
+    monkeypatch.setattr(site.platform_compat, "get_tcp_peer_pid", lookup)
+
+
+def test_the_recorded_engine_behind_a_connection_is_served(monkeypatch):
+    pid = os.getpid()
+    _process_table(monkeypatch, {pid: "start-1"})
+    _record(pid)
+    _peer_lookup(monkeypatch, pid)
+    assert site._engine_behind(_SERVER, _PEER) == (pid, "start-1")
+
+
+def test_a_pid_handed_on_during_the_peer_lookup_is_refused(monkeypatch):
+    """The engine passed its check, then ended; the lookup names its pid for a later process."""
+    pid = os.getpid()
+    table = _process_table(monkeypatch, {pid: "start-1"})
+    _record(pid)
+    _peer_lookup(monkeypatch, pid, during=lambda: table.update({pid: "a-later-start"}))
+    assert site._engine_behind(_SERVER, _PEER) is None
+    # Before the lookup the same change is caught by the engines' own check.
+    assert site._engine_behind(_SERVER, _PEER) is None and reg.candidate_pids() == {}
+
+
+def test_a_peer_whose_start_id_cannot_be_read_is_refused(monkeypatch):
+    pid = os.getpid()
+    table = _process_table(monkeypatch, {pid: "start-1"})
+    _record(pid)
+    _peer_lookup(monkeypatch, pid, during=lambda: table.update({pid: None}))
+    assert site._engine_behind(_SERVER, _PEER) is None
+
+
+@pytest.mark.parametrize("another", [False, True], ids=["no-owner", "another-process"])
+def test_a_peer_that_is_no_recorded_engine_is_refused(monkeypatch, another):
+    pid = os.getpid()
+    _process_table(monkeypatch, {pid: "start-1", os.getppid(): "start-1"})
+    _record(pid)
+    _peer_lookup(monkeypatch, os.getppid() if another else None)
+    assert site._engine_behind(_SERVER, _PEER) is None
+
+
+def test_an_engine_below_the_started_process_is_held_to_its_own_start_id(monkeypatch):
+    """The start id compared is the engine's, not the one of the process the gateway started."""
+    started, engine = os.getpid(), os.getppid()  # two live pids; which is whose parent is not read
+    table = _process_table(monkeypatch, {started: "start-1", engine: "engine-1"})
+    monkeypatch.setattr(reg, "engine_pid", lambda _pid: engine)
+    _record(started)
+    _peer_lookup(monkeypatch, engine)
+    assert site._engine_behind(_SERVER, _PEER) == (engine, "engine-1")
+    # The started process itself is not the engine, whatever its start id.
+    _peer_lookup(monkeypatch, started)
+    assert site._engine_behind(_SERVER, _PEER) is None
+    # The engine's pid handed on during the lookup: the started process still lives.
+    _peer_lookup(monkeypatch, engine, during=lambda: table.update({engine: "a-later-start"}))
+    assert site._engine_behind(_SERVER, _PEER) is None
+
+
+def test_an_engine_whose_pid_is_handed_on_while_it_is_found_is_refused(monkeypatch):
+    """The start id read after the walk counts only when a second walk names the same pid."""
+    started, engine = os.getpid(), os.getppid()
+    _process_table(monkeypatch, {started: "start-1", engine: "a-later-start"})
+    walks = iter([engine, started])
+    monkeypatch.setattr(reg, "engine_pid", lambda _pid: next(walks, engine))
+    _record(started)
+    _peer_lookup(monkeypatch, engine)
+    assert site._engine_behind(_SERVER, _PEER) is None
+    # The next check walks again; an engine that stays put is found and served.
+    assert site._engine_behind(_SERVER, _PEER) == (engine, "a-later-start")
+
+
+def test_an_engine_found_below_a_pid_that_was_handed_on_is_not_recorded(monkeypatch):
+    """The started process ended while it was walked: the walks read below a later process."""
+    started, engine = os.getpid(), os.getppid()
+    table = _process_table(monkeypatch, {started: "start-1", engine: "engine-1"})
+
+    def walk(_pid):
+        table[started] = "a-later-start"
+        return engine
+
+    monkeypatch.setattr(reg, "engine_pid", walk)
+    _record(started)
+    _peer_lookup(monkeypatch, engine)
+    assert site._engine_behind(_SERVER, _PEER) is None
+    assert reg.recorded_engines() == {} and reg.resolve(engine, "kirocrew-core") is None
+
+
+def test_an_engine_found_without_a_start_id_is_refused(monkeypatch):
+    started, engine = os.getpid(), os.getppid()
+    _process_table(monkeypatch, {started: "start-1", engine: None})
+    monkeypatch.setattr(reg, "engine_pid", lambda _pid: engine)
+    _record(started)
+    assert engine in reg.candidate_pids()
+    _peer_lookup(monkeypatch, engine)
+    assert site._engine_behind(_SERVER, _PEER) is None
+
+
+@pytest.mark.asyncio
+async def test_a_refused_peer_is_not_cached_for_its_connection(monkeypatch):
+    pid = os.getpid()
+    table = _process_table(monkeypatch, {pid: "start-1"})
+    _record(pid)
+    _peer_lookup(monkeypatch, pid, during=lambda: table.update({pid: "a-later-start"}))
+    transport = _Transport()
+    assert await site._attest(_Request(transport)) is None
+    assert transport not in site._ATTESTED
+
+
+@pytest.mark.asyncio
+async def test_a_cached_connection_is_not_served_as_a_later_process_on_its_pid(monkeypatch):
+    """The cache holds the engine's start id: its pid recorded again is another engine."""
+    pid = os.getpid()
+    table = _process_table(monkeypatch, {pid: "start-1"})
+    _record(pid)
+    _peer_lookup(monkeypatch, pid)
+    transport = _Transport()
+    engine = await site._attest(_Request(transport))
+    assert engine == (pid, "start-1")
+    assert site._launch(engine, "kirocrew-core", "").token == "tok"
+    # That engine ended and the gateway started a runtime that was given its pid.
+    table[pid] = "start-2"
+    assert _record(pid, token="tok-2") == 1
+    # A request attested before that gets no launch of the later runtime.
+    assert site._launch(engine, "kirocrew-core", "") is None
+    assert site._launch(engine, "kirocrew-core", "tok-2") is None
+    assert await site._attest(_Request(transport)) is None
+    # A connection of the later process is looked up afresh and served as itself.
+    later = await site._attest(_Request(_Transport(peer=("127.0.0.1", 50001))))
+    assert later == (pid, "start-2")
+    assert site._launch(later, "kirocrew-core", "").token == "tok-2"
+    assert site._launch(later, "kirocrew-core", "tok-2").token == "tok-2"
 
 
 @pytest.mark.asyncio
@@ -201,7 +355,7 @@ async def test_a_slow_lookup_is_refused_and_does_not_hold_the_loop(monkeypatch):
 
     def slow(server, peer):
         asyncio.run_coroutine_threadsafe(release.wait(), loop).result(timeout=default_timeout())
-        return os.getpid()
+        return os.getpid(), "start-1"
 
     monkeypatch.setattr(site, "_engine_behind", slow)
     # The lookup blocks until released, so only this bound ends the wait.
@@ -228,7 +382,7 @@ async def test_lookups_past_the_cap_wait_for_a_slot(monkeypatch):
 
     def held(server, peer):
         asyncio.run_coroutine_threadsafe(gate.wait(), loop).result(timeout=default_timeout())
-        return os.getpid()
+        return os.getpid(), "start-1"
 
     monkeypatch.setattr(site, "_engine_behind", held)
     monkeypatch.setattr(site, "_ATTEST_SLOTS", asyncio.Semaphore(site._ATTEST_CONCURRENCY))
@@ -243,7 +397,8 @@ async def test_lookups_past_the_cap_wait_for_a_slot(monkeypatch):
     await asyncio.sleep(0)
     assert not extra.done()
     gate.set()
-    assert await asyncio.gather(*busy, extra) == [os.getpid()] * (site._ATTEST_CONCURRENCY + 1)
+    served = [(os.getpid(), "start-1")] * (site._ATTEST_CONCURRENCY + 1)
+    assert await asyncio.gather(*busy, extra) == served
 
 
 @pytest.mark.asyncio
@@ -342,7 +497,7 @@ async def test_a_timed_out_lookup_keeps_its_slot_until_the_work_ends(monkeypatch
 
     def held(server, peer):
         asyncio.run_coroutine_threadsafe(gate.wait(), loop).result(timeout=default_timeout())
-        return os.getpid()
+        return os.getpid(), "start-1"
 
     monkeypatch.setattr(site, "_engine_behind", held)
     monkeypatch.setattr(site, "_ATTEST_SLOTS", asyncio.Semaphore(1))

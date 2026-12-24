@@ -659,7 +659,9 @@ def _bounded_slot_page(
     oracle there, and fetches only the older range intersecting the requested
     page. Unlimited callers keep using the complete-reader path.
 
-    The on-disk suffix is always read, a pending rewrite included: the full
+    The suffix is the window's own rows while an unrotated file is the slot's last
+    save and each of those rows has its own id (``slot_saved_suffix``). Else it is
+    the on-disk suffix, a pending rewrite included: the full
     reader keeps the pre-rewind rows until the rewrite flushes, and the same
     reconciliation walk resolves them here, so both paths index one corpus and a
     ``before`` cursor from either response addresses the same rows.
@@ -671,7 +673,9 @@ def _bounded_slot_page(
     when the window starts on disk where its row count says (``archived_prefix``).
     """
     disk_older_count, _window = snapshot
-    if disk_older_count != durable_prefix_count:
+    # The base also counts the rows size rotation moved out of the live files.
+    rotated_rows = int(getattr(slot, "_disk_older_rotated_rows", 0) or 0)
+    if disk_older_count + rotated_rows != durable_prefix_count:
         # Deterministic for this snapshot (both counters are slot state, not file
         # state), so retrying re-reads nothing new: hand over to the full reader.
         raise _DurablePrefixMismatch("raw and durable history prefix counters differ")
@@ -683,16 +687,12 @@ def _bounded_slot_page(
     revision = total_probe.revision
     prefix_total = min(disk_older_count, durable_total)
 
-    suffix_count = durable_total - prefix_total
-    disk_suffix = (
-        conversation_log.read_messages_chained_page(
-            history_key,
-            limit=suffix_count,
-            before=durable_total,
-            expected_revision=revision,
-        ).messages
-        if suffix_count > 0
-        else []
+    # Imported here, not at module scope: this function runs on the handlers
+    # module's globals.
+    from kiro_crew.dashboard.slot_saved_suffix import suffix_rows
+
+    disk_suffix = suffix_rows(
+        conversation_log, slot, history_key, snapshot, total_probe, prefix_total, rotated=rotated
     )
     if rotated:
         from kiro_crew.dashboard.archived_prefix import window_starts_on_disk

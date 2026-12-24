@@ -190,7 +190,7 @@ The tunnel only opens hub → peer, so the peer cannot call the hub back.
 
 | Tool | Peer call | Row |
 |---|---|---|
-| `session_create(crew=, work_item=, title, agent, model)` | `POST api/chat/slots` (+ `work_item`, §3), then `PATCH api/chat/slots/{s}/title` | `api/chat` |
+| `session_create(crew=, work_item=, title, agent, model)` | `POST api/chat/slots` (+ `work_item`, §3); with a work item the title rides it, otherwise `PATCH api/chat/slots/{s}/title` follows | `api/chat` |
 | `session_send(crew=, target, message)` | `POST api/chat?ws=1` `{message, slot}` | `api/chat` |
 | `session_read_message(crew=, target, since)` | `GET api/chat/slots/{s}?limit=N`; with `since=S`, `?before=S+N&limit=N` | `api/chat` |
 | `session_stop(crew=, target)` | `POST api/chat/slots/{s}/stop` | `api/chat` |
@@ -495,8 +495,8 @@ ones.
   person's own chats on that crew.
 - **The conductor's Trust reaches its worker.** A local child of a Trust chat
   works without asking; a remote worker does the same. When the conductor slot
-  is in Trust (a Trust a person set on it, `trust_carries`; a Crew Mode card
-  trust does not carry) or a YOLO grant reaches it at create time, the bound
+  is in Trust (`trust_carries`: a Crew Mode card trust carries as the picker's
+  does) or a YOLO grant reaches it at create time, the bound
   create's `work_item` carries `trust: true`. A Normal or Reads conductor sends
   nothing, and the worker runs under the peer's approval mode as before; its
   prompts show in the local crew window and are answered there
@@ -583,7 +583,7 @@ ones.
 | Worker stuck on a login | `blocked`, `needs_human`. The conductor redispatches to another crew: on a turn the owner sent, `work_ledger_record action=retire reason=login_blocked`, then `session_create(work_item=)` (§5b). On a wake turn it tells the owner. |
 | Wrong crew (a tool or account the item needs is missing) | The same move, with `reason=wrong_crew`. |
 | Hub restart | Nothing in flight lives on the hub. The item, with its binding history, is on disk; the next read resumes. Snapshots are refetched from `api/chat/headroom`. |
-| Version skew | A `major.minor` that differs from the hub's never refuses a call (owner decision 2026-11-25): the hub reads the crew's version, logs one warning per crew and version, and calls. A call the crew does not know (a plain non-JSON 404 on the route) is refused `crew_peer_incompatible`, naming both versions. A JSON 404 (no such session), a 5xx and a network fault keep their own errors. A create whose reply lacks `work_item_id` (a peer that ignored the field) is closed at once and refused as `crew_peer_lacks_work_items`, naming both versions, so a worker never runs unbound. A parameter an old crew could silently ignore needs its own proof in the reply (the `confirm_header` pattern), not a version compare. The one exception is `turn_origin: agent` on `send`: a crew whose known version is below 0.12.0 drops it, so that send is refused `crew_peer_incompatible`; an unknown version is not refused. |
+| Version skew | A `major.minor` that differs from the hub's never refuses a call (owner decision 2026-11-25): the hub reads the crew's version, logs one warning per crew and version, and calls. A read, stop, close or a create with neither `requires` nor `work_item` reuses a version read in the last 60 seconds instead of reading it again; a send always reads it. A call the crew does not know (a plain non-JSON 404 on the route) is refused `crew_peer_incompatible`, naming both versions. A JSON 404 (no such session), a 5xx and a network fault keep their own errors. A create whose reply lacks `work_item_id` (a peer that ignored the field) is closed at once and refused as `crew_peer_lacks_work_items`, naming both versions, so a worker never runs unbound. A parameter an old crew could silently ignore needs its own proof in the reply (the `confirm_header` pattern), not a version compare. The one exception is `turn_origin: agent` on `send`: a crew whose known version is below 0.12.0 drops it, so that send is refused `crew_peer_incompatible`; an unknown version is not refused. |
 
 ### 5b. Retire and redispatch
 
@@ -632,7 +632,7 @@ A peer worker's mailbox item closes only when its slot is deleted, and each open
    - **A turn the owner sent** (`owner_closed`): the slot is deleted as soon as its crew is connected, at once or by a later sweep.
    - **Any other turn**, a patrol wake included (`item_closed`): no DELETE while the worker may still be working. The slot is deleted only when a full read of the crew's slot list shows it not running and not waiting on an approval, and the peer's copy of the item last reported `done`. Until then each sweep looks again, past the same backoff a failed close uses. A worker that never reaches `done` stays pending until the owner closes it with `session_close(crew=)`.
 
-No new timer: the sweep that closes retired slots (§5b, at boot and on every work-ledger patrol tick) drains these too. A close whose retire cannot be recorded (for example `retired_history_full`, no crew-log unit, or a hub restart between the close and the retire) still ends the grant, but leaves no pending entry. A failed revoke is then resent (step 2); the resend lives in memory only, so a hub restart drops it and the grant ends at its TTL. The slot then ends at its TTL, or by the owner's `session_close(crew=)` while the hub has not restarted. Known gaps: the idle check and the DELETE are two peer calls, so a turn the peer's own owner starts between them is cut off; a wake close that is never seen idle and `done` waits for the owner.
+No new timer: the sweep that closes retired slots (§5b, at boot and on every work-ledger patrol tick) drains these too. A close whose retire cannot be recorded (for example `retired_history_full`, no crew-log unit, or a hub restart between the close and the retire) still ends the grant, but leaves no pending entry at first. A failed revoke is then resent (step 2); the resend lives in memory only, so a hub restart drops it. The next sweep finds the closed item still bound to its crew and, once the item closed before this hub process started or at least ten minutes ago (a recent close of this process is left to its own step), records the missing `retire` with reason `item_closed`; the slot is then closed as in step 3, its grant ended first. The same holds for an item closed while remote dispatch was off, or before closes recorded a retire, so a worker chat the crew's own person kept using after such a close is closed too once it is idle and its copy reads `done`. The sweep records it only while the item's crew is connected, so the close can follow at once: an item of a crew that is down waits until the crew is back, and one whose crew was removed from this hub is left as it was, with no pending entry. A retire that cannot be recorded is tried again an hour later, not by each sweep. Known gaps: the idle check and the DELETE are two peer calls, so a turn the peer's own owner starts between them is cut off; a wake close that is never seen idle and `done` waits for the owner; a close step stalled past the ten minutes, or one whose own retire did not land, loses its `owner_closed` reason to the sweep's `item_closed`.
 
 ### 6. Relation to #12821 and #13476
 

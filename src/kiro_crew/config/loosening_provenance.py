@@ -1178,6 +1178,8 @@ _SECURITY_KEYS: dict[str, tuple[str, ...]] = {
         "disabled_ids",
         "enabled_ids",
         "user_added",
+        # A rule's scope stop: a lower stop lets more chat modes answer its card.
+        "scope",
         "ssh_self_forwarded_ports",
         "soft_confirm_off_ids",
         "soft_confirm_off_all",

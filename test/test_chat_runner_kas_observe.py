@@ -17,7 +17,7 @@ import pytest
 from chat_runner_coverage_helpers import _async_iter, _complete, _drive, _runner_state, _slot
 from kas_workflow_helpers import driven
 
-from kiro_crew.acp.types import EVENT_TEXT_CHUNK
+from kiro_crew.acp.types import EVENT_COMPACTION_STATUS, EVENT_TEXT_CHUNK
 from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT
 from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows.router import KasWorkflowRouter
@@ -156,6 +156,28 @@ async def test_an_empty_observe_turn_says_so_and_is_not_retried(tmp_path, router
 
 
 @pytest.mark.asyncio
+async def test_an_observe_turn_that_compacted_is_not_continued(tmp_path, router):
+    state, client = _runner_state(tmp_path)
+    state.sessions.get_or_create.return_value = (client, False, False)
+    _kas_client(client)
+    calls = _scripted(
+        client,
+        [
+            LLMEvent(kind=EVENT_COMPACTION_STATUS, text="started"),
+            LLMEvent(kind=EVENT_COMPACTION_STATUS, text="completed"),
+            _complete(),
+        ],
+    )
+    slot = _slot()
+    message = router.prepare_observe(slot.key, "investigate", "completed", "acp-parent")
+    await _drive(state, slot, message)
+    assert calls == {"observe": 1, "stream": 0}
+    assert slot._queue == []
+    # ``_drive`` cancels a queued follow-up turn, so the card is what shows one.
+    assert [m["content"] for m in slot.messages if m["content"]] == ["Conversation compacted."]
+
+
+@pytest.mark.asyncio
 async def test_an_empty_observe_turns_notice_names_its_localized_copy(tmp_path, router):
     from kiro_crew.dashboard import gateway_notice as gn
 
@@ -173,6 +195,38 @@ async def test_an_empty_observe_turns_notice_names_its_localized_copy(tmp_path, 
     # Then: its notice row names the token the dashboard reads its translated copy by
     (row,) = [m for m in slot.messages if "did not reply to the workflow" in (m["content"] or "")]
     assert (row.get("meta") or {}).get("notice") == gn.GATEWAY_NOTICE_WORKFLOW_NO_REPLY
+
+
+@pytest.mark.asyncio
+async def test_an_observe_turn_ending_on_a_banner_is_not_continued(tmp_path, router):
+    from kiro_crew.providers.base import EVENT_TOOL_CALL
+
+    # Given: an observe turn that showed text, made a tool call, then ended on a
+    # final segment that is only a leaked provider weighted-token banner.
+    state, client = _runner_state(tmp_path)
+    state.sessions.get_or_create.return_value = (client, False, False)
+    _kas_client(client)
+    calls = _scripted(
+        client,
+        [
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text="The run found three issues."),
+            LLMEvent(
+                kind=EVENT_TOOL_CALL, title="read_file", tool_kind="read", tool_call_id="tc-1"
+            ),
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text="You have 8154 weighted tokens left"),
+            _complete(),
+        ],
+    )
+    slot = _slot()
+    message = router.prepare_observe(slot.key, "investigate", "completed", "acp-parent")
+
+    # When: the observe turn settles
+    await _drive(state, slot, message)
+
+    # Then: the observe arm synthesizes no continuation into the workflow session --
+    # an observe turn answers no prompt, so it must never resume one.
+    assert calls == {"observe": 1, "stream": 0}
+    assert slot._posttoken_retry_used is False
 
 
 @pytest.mark.asyncio

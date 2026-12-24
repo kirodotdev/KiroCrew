@@ -164,7 +164,7 @@ class TestSelection:
             f"no Kiro sign-in was found; sign in with `{sign_in.vault_sign_in_command()}` "
             "followed by your organisation's start URL"
         )
-        assert "kiro-cli" not in str(exc.value)
+        assert "kiro-cli" not in _prose(exc.value)
 
     def test_neither_sign_in_names_both_ways_to_sign_in(self, store) -> None:
         with pytest.raises(sign_in.SignInError) as exc:
@@ -172,6 +172,15 @@ class TestSelection:
         assert exc.value.cause == sign_in.CAUSE_NO_SIGN_IN
         assert "`kiro-cli login`" in str(exc.value)
         assert "kas login --provider idc" in str(exc.value)
+
+
+def _prose(exc: BaseException) -> str:
+    """*exc*'s message without the sign-in command, whose launcher path is this host's.
+
+    A checkout path can hold ``kiro-cli`` (a worktree named for the removal), which
+    says nothing about whether the message sends the user to kiro-cli.
+    """
+    return str(exc).replace(sign_in.vault_sign_in_command(), "")
 
 
 class TestLapsed:
@@ -183,7 +192,7 @@ class TestLapsed:
             sign_in.resolve(with_token=True)
         assert exc.value.cause == sign_in.CAUSE_SIGN_IN_UNUSABLE
         assert "kas login --provider idc" in str(exc.value)
-        assert "kiro-cli" not in str(exc.value)
+        assert "kiro-cli" not in _prose(exc.value)
 
     def test_a_lapsed_vault_in_oss_says_logout_hands_over_to_kiro_cli(self, vault) -> None:
         vault(expires_in=-3600, refresh_token=None, auth_method="external_idp")
@@ -201,7 +210,7 @@ class TestLapsed:
             with pytest.raises(sign_in.SignInError) as exc:
                 sign_in.resolve(policy=policy)
             assert exc.value.cause == sign_in.CAUSE_SIGN_IN_UNUSABLE
-            assert ("kiro-cli" in str(exc.value)) is names_kiro_cli
+            assert ("kiro-cli" in _prose(exc.value)) is names_kiro_cli
 
     def test_a_refused_refresh_is_unusable(self, vault, store) -> None:
         vault(expires_in=-3600)

@@ -374,7 +374,7 @@ export interface ChatSlot extends TurnIdentityFields {
   code_channel_pending?: boolean
   /** The crew's work-ledger summary (see `WorkAggregate`); null with no workers. */
   work_aggregate?: WorkAggregate | null
-  key: string; title?: string; messages: number; running: boolean; stopping?: boolean; pending_approval?: boolean; created?: string; last_ts?: string; last_turn_ts?: string; last_message?: string; agent?: string; model?: string; reasoning_effort?: string; mode?: string; surface?: string; workspace?: string; trust?: boolean; trust_scope?: string; trust_reads?: boolean; folder_id?: string; pinned?: boolean; /** Place in the gateway's pinned order, or null when it has none. */ pin_rank?: number | null; /** Revision of the pinned order the rank belongs to. */ pin_rev?: number; /** Place in the gateway's manual order (sort "Manual"), or null when it has none. */ manual_rank?: number | null; /** Revision of the manual order the rank belongs to. */ manual_rev?: number; /** Newest read the gateway stores for this session (any device), or null when none is stored. */ last_read_ts?: string | null; /** The gateway read store's creation: no reply at or before it badges from a slot list, and it never clears a badge. Null until stored. */ read_epoch?: string | null; tags?: string[]; tags_revision?: string; links?: SessionLink[]; slack_linked?: boolean; slack_channel?: string; slack_thread_ts?: string; /** The Slack thread a Slack-born session lives in (not a mirror; slack_linked stays false). */ slack_origin_channel?: string; slack_origin_thread_ts?: string; color_index?: number | null; color_hex?: string | null; memory_mode?: 'persistent' | 'incognito' | 'temporary'; project?: string; forked_from?: string | null; /** Where in the parent the fork was cut: that row's `meta.mid` and `ts`, and the direction. Null on a non-fork and on forks made before they were recorded. */ fork_point_mid?: string | null; fork_point_ts?: string | null; fork_direction?: 'head' | 'tail' | null; source_links?: { provider: SourceProviderId; number: number; url: string; label?: string; repo?: string; /** A self-managed GitLab's relative URL root, as on PullRequestLink. */ urlRoot?: string; ci?: 'running' | 'passed' | 'failed' | null; ciPending?: string; state?: 'open' | 'draft' | 'merged' | 'closed'; mergeable?: string; mergeStateStatus?: string; kind?: 'change' | 'issue'; identity?: string }[]; source_links_total?: number
+  key: string; title?: string; messages: number; running: boolean; stopping?: boolean; pending_approval?: boolean; created?: string; last_ts?: string; last_turn_ts?: string; last_message?: string; agent?: string; model?: string; reasoning_effort?: string; mode?: string; surface?: string; workspace?: string; trust?: boolean; trust_scope?: string; trust_reads?: boolean; /** This chat's own YOLO: 0 off, -1 on until shutdown, else seconds left. */ chat_yolo_remaining_secs?: number; /** The chat's mode is its own pick, not the All chats default. */ mode_own_pick?: boolean; folder_id?: string; pinned?: boolean; /** Place in the gateway's pinned order, or null when it has none. */ pin_rank?: number | null; /** Revision of the pinned order the rank belongs to. */ pin_rev?: number; /** Place in the gateway's manual order (sort "Manual"), or null when it has none. */ manual_rank?: number | null; /** Revision of the manual order the rank belongs to. */ manual_rev?: number; /** Newest read the gateway stores for this session (any device), or null when none is stored. */ last_read_ts?: string | null; /** The gateway read store's creation: no reply at or before it badges from a slot list, and it never clears a badge. Null until stored. */ read_epoch?: string | null; tags?: string[]; tags_revision?: string; links?: SessionLink[]; slack_linked?: boolean; slack_channel?: string; slack_thread_ts?: string; /** The Slack thread a Slack-born session lives in (not a mirror; slack_linked stays false). */ slack_origin_channel?: string; slack_origin_thread_ts?: string; color_index?: number | null; color_hex?: string | null; memory_mode?: 'persistent' | 'incognito' | 'temporary'; project?: string; forked_from?: string | null; /** Where in the parent the fork was cut: that row's `meta.mid` and `ts`, and the direction. Null on a non-fork and on forks made before they were recorded. */ fork_point_mid?: string | null; fork_point_ts?: string | null; fork_direction?: 'head' | 'tail' | null; source_links?: { provider: SourceProviderId; number: number; url: string; label?: string; repo?: string; /** A self-managed GitLab's relative URL root, as on PullRequestLink. */ urlRoot?: string; ci?: 'running' | 'passed' | 'failed' | null; ciPending?: string; state?: 'open' | 'draft' | 'merged' | 'closed'; mergeable?: string; mergeStateStatus?: string; kind?: 'change' | 'issue'; identity?: string }[]; source_links_total?: number
   /** Provenance bucket from the backend `SlotOrigin` ("user" | "app" | "cron"
    * | "system"; absent/"" for untagged background slots). The session-pulse
    * survey shows only on a "user" slot, so an imported Slack thread, a
@@ -686,15 +686,6 @@ export interface ChatMessage {
    *  cannot check. The gateway stamps it under `meta` on both doors, and this
    *  top-level spelling is accepted as well, the split `kind` above has too. */
   decisions_strip?: unknown
-  /** One risk annotation the gateway stamped on a TOOL row when the Decisions
-   *  (Jev) seam answered `tool.risk` for that call. Typed `unknown` because the
-   *  shape is validated at the read, by `pages/chat/toolRiskRecord.ts` — the
-   *  badge draws nothing for a record it cannot check, and nothing for the `safe`
-   *  tier. An ANNOTATION: the permission decision was taken without it, so a
-   *  record never means the call was stopped or altered. Stamped under `meta` on
-   *  both doors; this top-level spelling is accepted too, as `decisions_strip`
-   *  and the split `kind` above are. */
-  decisions_tool_risk?: unknown
 }
 
 /** GET /api/chat/slots/{slot}; identity is optional for older gateways. */
@@ -948,6 +939,8 @@ export interface Notification {
   /** A sub-agent's deny-rule override card: only the session's own override
    *  choices answer it, so the note offers no Approve or Reject. Client-made. */
   deny_override?: boolean
+  /** What approving covers for the rest of the session (`sessionAllowLabel`). Client-made. */
+  session_allow?: string
   /** Transcript identity used to resume a closed slot; the slot name alone may name no history. */
   history_key?: string
   // RFC Phase 3: schema-v2 routing + per-channel settings stamps
@@ -993,12 +986,14 @@ export interface NotificationChannel {
  *  matched by types/approvalTarget. A coordinator target is bound by the
  *  server-issued `instance` and its owning `slot` ('' when slotless), a native
  *  target by the slot that holds the request and its permission row's `mid`.
- *  `id` is carried for the route and for display only. */
+ *  `id` is carried for the route and for display only. `scope` is on the target a
+ *  button decides when it named what a yes covers for the session (`asNamed`). */
 export interface CoordinatorApprovalTarget {
   readonly origin: 'coordinator'
   readonly id: string
   readonly slot: string
   readonly instance: string
+  readonly scope?: 'session'
 }
 
 export interface NativeApprovalTarget {
@@ -1006,13 +1001,25 @@ export interface NativeApprovalTarget {
   readonly id: string
   readonly slot: string
   readonly mid: string
+  readonly scope?: 'session'
 }
 
 export type ApprovalTarget = CoordinatorApprovalTarget | NativeApprovalTarget
 
 export interface PendingApproval {
-  /** "1" on a native deny-rule override, which only its own chat card decides. */
+  /** "1" on a deny-rule override, which a plain approve never answers: a form that
+   *  cannot send its two allows (`DenyOverrideAction`) offers Reject alone. The
+   *  fields below are what the override card draws (`DenyOverrideWarning`). */
   deny_override?: string
+  deny_override_rule?: string
+  deny_override_family?: string
+  deny_override_detail?: string
+  deny_override_command?: string
+  deny_override_irreversible?: string
+  /** The one answer the server takes: every scope a yes covers for the session, or
+   *  "1" when a yes covers this one call. Neither set offers both. */
+  deny_override_session_only?: string
+  deny_override_once_only?: string
   origin?: 'native' | 'coordinator'
   request_mid?: string
   /** A coordinator request's server-issued instance (see types/approvalTarget). */
@@ -1031,6 +1038,9 @@ export interface PendingApproval {
   /** A held irreversible cloud command's catalog row and reason (soft confirm). */
   soft_confirm?: string
   soft_confirm_why?: string
+  /** Set when a yes covers more than this call: the CLI and service it covers for the
+   *  session (`aws ec2`), or "1" for a kind with no short name. */
+  session_allow?: string
 }
 
 export interface SubagentInfo {

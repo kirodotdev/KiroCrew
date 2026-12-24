@@ -32,6 +32,10 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     _pipeline,
     _sel_log,
     _store,
+    caller_hides_source,
+    caller_scope,
+    hidden_source_refusal,
+    requested_audience,
 )
 from kiro_crew.dashboard.handlers.knowledge_sync import (
     _add_source_unique,
@@ -43,6 +47,7 @@ from kiro_crew.dashboard.handlers.knowledge_sync import (
 )
 from kiro_crew.dashboard.handlers.office_slides import _KeyedLocks
 from kiro_crew.dashboard.upload_limits import bytes_to_mb_figure, knowledge_upload_max_bytes
+from kiro_crew.knowledge.audience import normalize_audience
 from kiro_crew.knowledge.ingestion import FileTooLargeError, ImportChunkBudgetError, _redact
 from kiro_crew.knowledge.readers import FileReader
 from kiro_crew.knowledge.store import _ACCOUNT_BOUND_SOURCE_TYPE
@@ -64,6 +69,15 @@ async def ingest_text(request: web.Request) -> web.Response:
     owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.ingest_text")
     if owner_denied is not None:
         return owner_denied
+    unseen = await hidden_source_refusal(
+        request,
+        request.match_info["id"],
+        absent=lambda: web.json_response(
+            {"error": "source not found", "code": "source_not_found"}, status=404
+        ),
+    )
+    if unseen is not None:
+        return unseen
     source_id = request.match_info["id"]
     store = _store(request)
     pipeline = _pipeline(request)
@@ -241,6 +255,12 @@ async def ingest_file(request: web.Request) -> web.Response:
         return web.json_response({"error": "ingestion pipeline not configured"}, status=503)
 
     namespace = request.query.get("namespace", "default")
+    # Global, or the one bot the page's picker names (``?audience_bot=``).
+    audience, audience_err = await requested_audience(
+        request, {"audience_bot": request.query.get("audience_bot")}
+    )
+    if audience_err is not None:
+        return audience_err
     reader, not_multipart = await open_multipart(request)
     if reader is None:
         return not_multipart  # type: ignore[return-value]
@@ -331,7 +351,13 @@ async def ingest_file(request: web.Request) -> web.Response:
 
         # Create source record immediately so it appears in the UI
         store = _store(request)
-        uri = f"upload://{filename}"
+        # A bot's upload has a row of its own, so the same file name given to
+        # Global and to a bot stays two documents with two audiences.
+        # A Global upload never lands in a bot's own address space (audience.upload_uri).
+        # Imported here: a module-level name would be served by the handlers facade.
+        from kiro_crew.knowledge.audience import upload_uri
+
+        uri = upload_uri(filename, audience)
 
         # Run extraction in background so response returns immediately. For a
         # created row the stamp lives here rather than in the handler so a
@@ -463,8 +489,29 @@ async def ingest_file(request: web.Request) -> web.Response:
                 source_type="local_file",
                 uri=uri,
                 properties={},
+                **({"audience": audience} if audience else {}),
             )
             if not created:
+                # A file name may carry '/', so a Global name can spell a bot's
+                # row. A re-used row must be for the same audience, or the file
+                # would land in front of the wrong readers.
+                existing = await asyncio.to_thread(
+                    lambda: store.db.execute(
+                        "SELECT audience FROM sources WHERE id = ?", (source_id,)
+                    ).fetchone()
+                )
+                if existing is not None and normalize_audience(existing[0]) != audience:
+                    # No ingest runs, so this reply hands the admission back.
+                    pipeline.release_import_budget(budget_token)
+                    _remove_staged_file(staged)
+                    return web.json_response(
+                        {
+                            "error": "A file with this name is already here for someone else. "
+                            "Rename the file and upload it again.",
+                            "code": "upload_audience_conflict",
+                        },
+                        status=409,
+                    )
                 # Marking a re-used row owed an ingest keeps the id the client
                 # receives the row the ingest fills; a disconnect in between
                 # leaves a pre-existing row reading 'syncing', a hint the next
@@ -512,6 +559,9 @@ async def get_job(request: web.Request) -> web.Response:
             "SELECT * FROM ingestion_jobs WHERE id = ?", (request.match_info["id"],)
         ).fetchone()
     )
-    if not row:
-        return web.json_response({"error": "not found"}, status=404)
+    # A job for no source (the embedding rebuild) counts the whole library, so
+    # only the owner reads it; an app or a tool reads its own sources' jobs.
+    library_wide = bool(row) and row["source_id"] is None and bool(await caller_scope(request))
+    if not row or library_wide or await caller_hides_source(request, row["source_id"]):
+        return web.json_response({"error": "not found", "code": "not_found"}, status=404)
     return web.json_response(dict(row))

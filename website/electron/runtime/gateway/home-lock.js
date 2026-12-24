@@ -64,6 +64,31 @@ function createHomeLock({
     return await holdsHomeGatewayLock(pids[0]) ? pids[0] : 0;
   }
 
+  // The pid this data folder's gateway.lock records, when that process is
+  // alive and still has the lock open (`holdsHomeGatewayLock`), else 0. It
+  // answers with the port free: a gateway that is shutting down releases its
+  // listener before the kernel releases its lock, so a start that reads only
+  // the port spawns into a lock that is still held. POSIX only.
+  async function drainingLockHolderPid() {
+    if (IS_WIN) return 0;
+    const lockFile = path.join(KIROCREW_HOME, "gateway.lock");
+    let recorded = NaN;
+    try {
+      // A synchronous read of a FIFO or device blocks this main process, so
+      // only a regular file is read; the gateway reports any other kind itself.
+      // lstat, not stat: a symlink here could name another home's live lock,
+      // and the gateway refuses a linked lock path anyway.
+      if (!fs.lstatSync(lockFile).isFile()) return 0;
+      recorded = parseInt(String(fs.readFileSync(lockFile, "utf8")).trim(), 10);
+    } catch {
+      return 0;
+    }
+    if (!Number.isInteger(recorded) || recorded <= 1 || recorded === processObj.pid) return 0;
+    try { processObj.kill(recorded, 0); }
+    catch (error) { if (!error || error.code !== "EPERM") return 0; }
+    return await holdsHomeGatewayLock(recorded) ? recorded : 0;
+  }
+
   // Run `kirocrew stop --port PORT` with `extraArgs` and resolve whether it
   // exited 0. The stop runs the same bundled binary the launch path spawns, so
   // it must inherit the same scrubbed environment: a bundled Python left with
@@ -224,6 +249,7 @@ function createHomeLock({
 
   return {
     holdsHomeGatewayLock,
+    drainingLockHolderPid,
     sameHomeGatewayPid,
     runGatewayStop,
     runPortStop,

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -269,29 +270,119 @@ def _saved_parent(worker: str) -> str:
     return parent if isinstance(parent, str) else ""
 
 
+def _copy_end(rows: list[Any], marker: str | None) -> int | None:
+    """Where the copied prefix ends in this window, if the marker identifies one row."""
+    from kiro_crew.dashboard.state import row_mid
+
+    if marker is None:
+        return None
+    indices = [i for i, row in enumerate(rows) if row_mid(row) == marker]
+    return indices[0] + 1 if len(indices) == 1 else None
+
+
+def _parent_row_ids(log: Any, parent: str, identity: Any, worker: str) -> set[str]:
+    """Read only ids from the named parent's bounded, privacy-checked transcript."""
+    from itertools import islice
+
+    from kiro_crew.dashboard.slot_buffers import MAX_FORK_PARENT_KEY_CHARS
+    from kiro_crew.dashboard.state import row_mid
+    from kiro_crew.history import transcript_stems
+    from kiro_crew.jsonl_util import strict_raw_records_with_offsets
+
+    child_stems = set(transcript_stems(f"dashboard:{worker}"))
+    if len(parent) > MAX_FORK_PARENT_KEY_CHARS or child_stems.intersection(
+        transcript_stems(parent)
+    ):
+        return set()
+
+    def read(keys: tuple[str, ...]) -> set[str]:
+        if any(child_stems.intersection(transcript_stems(k)) for k in keys):
+            return set()
+        if identity and log.get_metadata(parent).get("created_at") != identity:
+            return set()  # The same key can name a replacement parent.
+        # shortcut: without a current in-memory index, leave the task unchanged
+        # until the log provides a tail reader with a hard decode budget.
+        remaining = crew_workers.CLOSED_LANE_ROWS
+        ids: set[str] = set()
+        projection = log._read_projection
+        for key in reversed(keys):
+            path = log._path(key)
+            index = log._page_index_cache.get(key)
+            if (
+                index is None
+                or index.generation != log._cache_gen(key)
+                or index.stamp != projection._file_stamp(path)
+            ):
+                break
+            if not index.row_count:
+                continue
+            # Start at a known row boundary *inside* the budget. The ordinary
+            # page reader can decode an extra stride or rebuild a cold index.
+            first = max(0, index.row_count - remaining)
+            offset = next((pos for row, pos in index.checkpoints if row >= first), None)
+            if offset is None:
+                break
+            with path.open("rb") as handle:
+                handle.seek(offset)
+                for _, _, raw in islice(strict_raw_records_with_offsets(handle, path), remaining):
+                    remaining -= 1
+                    if mid := row_mid(projection._message_record(raw)):
+                        ids.add(mid)
+            if (index.stamp, index.generation) != (
+                projection._file_stamp(path),
+                log._cache_gen(key),
+            ):
+                return set()
+            if not remaining or first:
+                break
+        return ids
+
+    try:
+        return log.derive_within_chain(parent, read)
+    except Exception:
+        logger.debug("crew recap: no proof from the parent transcript", exc_info=True)
+        return set()
+
+
+def task_envelope(content: str, meta: Mapping[str, Any]) -> tuple[re.Match[str] | None, bool, bool]:
+    """Return the sender envelope and the recap's exclude and delayed display verdicts."""
+    from kiro_crew.crew_timeline import _SEED_RE
+    from kiro_crew.dashboard.chat_title import RESTORED_TURN_META_KEY
+    from kiro_crew.dashboard.session_control_parts.delivery_containment import SEND_ORIGIN_META_KEY
+    from kiro_crew.history_schema import DELAYED_DELIVERY_META_KEY, HUMAN_TURN_META_KEY
+
+    sent = _SEED_RE.match(content)
+    restored = bool(meta.get(RESTORED_TURN_META_KEY))
+    relay = meta.get("relay")
+    exclude = meta.get("exclude_from_recap") is True
+    if sent is not None:
+        sender = relay.get("senderKey") if isinstance(relay, Mapping) else None
+        exclude = (
+            exclude
+            or bool(meta.get(HUMAN_TURN_META_KEY))
+            or (restored and sender != sent.group("sender"))
+        )
+    delayed = (
+        meta.get(DELAYED_DELIVERY_META_KEY) is True or restored or SEND_ORIGIN_META_KEY in meta
+    )
+    return sent, exclude, delayed
+
+
 def _last_task(rows: Iterable[Any], senders: set[str]) -> tuple[str, str]:
     """(excerpt, time) of the newest message a session in *senders* sent, else ``("", "")``.
 
     The excerpt is the message after its envelope: its first few non-empty lines,
     markdown stripped, then redacted, then cut, so a cut never splits a secret.
     """
-    # The envelope the server prepends, read as the timeline reads a hand-off seed: a
-    # row the person typed carries the human-turn marker, so typing it by hand is not
-    # the Bot's task.
-    from kiro_crew.crew_timeline import _SEED_RE
-    from kiro_crew.history_schema import HUMAN_TURN_META_KEY
-
     for row in reversed(list(rows)):
         if not isinstance(row, Mapping) or row.get("role") != "user":
-            continue
-        meta = row.get("meta")
-        if isinstance(meta, Mapping) and meta.get(HUMAN_TURN_META_KEY):
             continue
         content = row.get("content")
         if not isinstance(content, str):
             continue
-        sent = _SEED_RE.match(content)
-        if sent is None or sent.group("sender") not in senders:
+        meta = row.get("meta")
+        sent, exclude, delayed = task_envelope(content, meta if isinstance(meta, Mapping) else {})
+        if exclude or sent is None or sent.group("sender") not in senders:
             continue
         # A fenced block becomes one placeholder line first, so an example the Bot
         # pasted does not crowd the instruction out of the excerpt.
@@ -301,8 +392,75 @@ def _last_task(rows: Iterable[Any], senders: set[str]) -> tuple[str, str]:
         if not lines:
             continue
         task = _cut(_redacted({"t": "\n".join(lines[:RECAP_TASK_LINES])}).get("t"), RECAP_TASK_MAX)
-        ts = row.get("ts")
-        return task, ts if isinstance(ts, str) else ""
+        return task, "" if delayed else _text(row.get("ts"))
+    return "", ""
+
+
+def _session_task(state: Any, slot: Any, worker: str, senders: set[str]) -> tuple[str, str]:
+    """Read the worker's loaded window first, then its bounded saved transcript."""
+    from kiro_crew.dashboard.slot_persistence.metadata_values import fork_point_text
+    from kiro_crew.dashboard.state import row_mid
+
+    log = getattr(state, "conversation_log", None)
+    if slot is None:
+        meta = {}
+        if log is not None:
+            try:
+                line, readable = log.get_metadata_status(f"dashboard:{worker}")
+                if readable:
+                    meta = line
+            except (OSError, ValueError, RecursionError):
+                logger.debug("crew recap: no readable slot metadata", exc_info=True)
+        fork, marker = meta.get("forked_from"), meta.get("fork_copy_end_mid")
+        identity, direction = meta.get("forked_from_created_at"), meta.get("fork_direction")
+    else:
+        fork = getattr(slot, "forked_from", None)
+        marker = getattr(slot, "fork_copy_end_mid", None)
+        identity = getattr(slot, "forked_from_created_at", None)
+        direction = getattr(slot, "fork_direction", None)
+    # The short restore preview lacks the human-turn marker. Skip it entirely.
+    live = (
+        list(summary_rows(slot) or [])
+        if slot is not None and getattr(slot, "window_pending", False) is not True
+        else []
+    )
+    # A kept chat can carry a boundary but has no fork direction of its own.
+    directed = direction in ("head", "tail")
+    if marker is None and not directed:
+        task = _last_task(live, senders)
+        if task[0]:
+            return task
+        return _last_task(crew_workers._closed_rows(state, worker) or [], senders)
+    end = fork_point_text(marker)
+    pending_edit = bool(getattr(slot, "_pending_rewrite", False))
+    live_end = _copy_end(live, end)
+    if live_end is not None:
+        task = _last_task(live[live_end:], senders)
+        if task[0] or pending_edit:
+            return task
+    saved = [] if pending_edit else crew_workers._closed_rows(state, worker) or []
+    saved_end = _copy_end(saved, end)
+    windows = ((live, live_end), (saved, saved_end))
+    copied: set[str] = set()
+    if (
+        directed
+        and log is not None
+        and isinstance(fork, str)
+        and fork
+        and live_end is None
+        and saved_end is None
+    ):
+        copied = _parent_row_ids(log, fork, identity, worker)
+    for rows, cut in windows:
+        if cut is not None:
+            copied.update(mid for r in rows[:cut] if (mid := row_mid(r)))
+    for rows, cut in windows:
+        candidates = (
+            rows[cut:] if cut is not None else (r for r in rows if row_mid(r) not in copied)
+        )
+        task = _last_task(candidates, senders)
+        if task[0]:
+            return task
     return "", ""
 
 
@@ -335,14 +493,7 @@ def build_recap(
         # a sibling's message is not the task. A closed session has no row, so its
         # dispatcher comes from the saved session tree the route's own check reads.
         dispatcher = crew_workers._dispatcher_of(row) if row is not None else _saved_parent(worker)
-        senders = {root, dispatcher} - {"", worker}
-        # A loaded window is read first. A pending one answers with a short restore
-        # tail that drops the human-turn marker, so it is not read; a window with no
-        # envelope left in it, and a closed session, read the bounded transcript.
-        if slot is not None and getattr(slot, "window_pending", False) is not True:
-            task, task_at = _last_task(summary_rows(slot) or [], senders)
-        if not task:
-            task, task_at = _last_task(crew_workers._closed_rows(state, worker) or [], senders)
+        task, task_at = _session_task(state, slot, worker, {root, dispatcher} - {"", worker})
     return {
         "key": worker,
         "root": root,

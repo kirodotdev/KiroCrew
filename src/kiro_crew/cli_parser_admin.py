@@ -26,8 +26,7 @@ from kiro_crew.sel_filter import FIELD_KEYS
 if TYPE_CHECKING:
     _Commands = argparse._SubParsersAction[argparse.ArgumentParser]
 
-# Helper for commands with examples
-_fmt = argparse.RawDescriptionHelpFormatter
+_examples_formatter = argparse.RawDescriptionHelpFormatter
 
 
 def register_snapshot_parser(sub: _Commands) -> None:
@@ -240,7 +239,7 @@ Examples:
   kirocrew eval run --suite tasks --check   # each case fails on its base, passes on its reference
   kirocrew eval run --suite tasks --tier simple --harness crew-chat,claude-code --eval-home /srv/eval
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
         parents=[_jail_opts],
     )
     eval_parser.add_argument(
@@ -653,6 +652,23 @@ def register_pod_parser(sub: _Commands) -> None:
         ),
     )
     pod_up.add_argument(
+        "--sign-in",
+        dest="sign_in",
+        # Literal mirrors kiro_crew.pod.sign_in.CLI_CHOICES; this parser imports no
+        # pod module at startup.
+        choices=["host", "api-key", "host-login", "none"],
+        default=None,
+        help=(
+            "How this pod signs in to Kiro, over the saved pods.sign_in. host: as "
+            "before. api-key: with the Kiro API key saved for pods (POST "
+            "/api/pods/sign-in); with none saved, as before. host-login: this "
+            "computer's Kiro Crew sign-in, once the owner allowed it; none from this "
+            "computer when it cannot be lent. none: no sign-in from this computer. "
+            "Persisted per pod until a later --sign-in changes it; applies at boot, "
+            "and every boot reads the saved key again."
+        ),
+    )
+    pod_up.add_argument(
         "--env",
         dest="env",
         action="append",
@@ -660,9 +676,11 @@ def register_pod_parser(sub: _Commands) -> None:
         default=None,
         help=(
             "Set an environment variable in the pod's gateway, to point it at a "
-            "test double. Repeatable. Only KIROCREW_KIRO_BIN is accepted (an "
-            "absolute path to an executable, such as a fake kiro-cli); other keys "
-            "are refused. Every `pod up` replaces the pod's overrides with the ones "
+            "test double. Repeatable. Accepted: KIROCREW_BUNDLED_KAS_DIR (a fake "
+            "KAS engine root, written by `python -m kiro_crew.testing.fake_kas_engine "
+            "DIR`), KIROCREW_FAKE_ACP_SCRIPT and KIROCREW_DEV_FAKE_USAGE_FILE (absolute "
+            "paths to files); other keys are refused. Every `pod up` replaces the "
+            "pod's overrides with the ones "
             "it names, so an up without --env clears them. Applies at boot."
         ),
     )
@@ -941,7 +959,7 @@ Examples:
   kirocrew cloud iam-policy              # print the least-privilege IAM policy
   kirocrew cloud doctor                  # check prerequisites + AWS reachability
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
 
     # --profile/--region are universal; --tag only applies to verbs that address ONE

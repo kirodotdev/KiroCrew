@@ -15,7 +15,7 @@ import { api } from '../../api/client'
 import { newQueryClient } from '../../api/queryClient'
 import { PANE_URL } from '../settings/computerUseSetup'
 import { ComputerUseSetupStatus } from '../settings/ComputerUseSetupStatus'
-import PermissionsCard from './PermissionsCard'
+import PermissionsCard, { useGrantsNeedPerson } from './PermissionsCard'
 
 type Words = Record<string, unknown>
 type Win = {
@@ -86,6 +86,12 @@ afterEach(() => {
   delete win.updateAPI
   vi.restoreAllMocks()
 })
+
+/** The panel's card, with the panel's own rereads beside it. */
+function OnPanel({ summons = 0 }: { summons?: number }) {
+  useGrantsNeedPerson(summons)
+  return <PermissionsCard onlyWhenNeeded />
+}
 
 describe('PermissionsCard: its rows', () => {
   it('lists Accessibility and Screen Recording under Permissions, each with Allow while missing', async () => {
@@ -304,17 +310,17 @@ describe('PermissionsCard: when it reads the grants, under the app\'s query clie
   it('in the panel, a summon reads them again: a grant turned on hides the card, one turned off brings it back', async () => {
     let readings: Words = { accessibility: 'missing', screen_recording: 'granted' }
     const { state } = withBridge(() => readings)
-    const { rerender } = renderWithProviders(<PermissionsCard onlyWhenNeeded summons={0} />, APP_QUERIES)
+    const { rerender } = renderWithProviders(<OnPanel summons={0} />, APP_QUERIES)
     await screen.findByTestId('permissions-card')
     readings = GRANTED
-    rerender(<PermissionsCard onlyWhenNeeded summons={0} />)
+    rerender(<OnPanel summons={0} />)
     await act(async () => {})
     expect(state).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('permissions-card')).toBeInTheDocument()
-    rerender(<PermissionsCard onlyWhenNeeded summons={1} />)
+    rerender(<OnPanel summons={1} />)
     await waitFor(() => expect(screen.queryByTestId('permissions-card')).toBeNull())
     readings = { accessibility: 'missing', screen_recording: 'granted' }
-    rerender(<PermissionsCard onlyWhenNeeded summons={2} />)
+    rerender(<OnPanel summons={2} />)
     expect(await screen.findByTestId('permissions-allow-accessibility')).toBeInTheDocument()
     expect(state).toHaveBeenCalledTimes(3)
   })
@@ -403,20 +409,20 @@ describe('PermissionsCard: where it shows', () => {
       if (fail) throw new Error('computer-use:grant-state is restricted to the local dashboard')
       return GRANTED
     })
-    const { rerender } = renderWithProviders(<PermissionsCard onlyWhenNeeded summons={0} />, APP_QUERIES)
+    const { rerender } = renderWithProviders(<OnPanel summons={0} />, APP_QUERIES)
     expect(await screen.findByTestId('permissions-read-error')).toBeInTheDocument()
     fail = false
     fireEvent.click(screen.getByTestId('permissions-retry'))
     await waitFor(() => expect(screen.queryByTestId('permissions-card')).toBeNull())
     fail = true
-    rerender(<PermissionsCard onlyWhenNeeded summons={1} />)
+    rerender(<OnPanel summons={1} />)
     expect(await screen.findByTestId('permissions-read-error')).toBeInTheDocument()
     expect(state).toHaveBeenCalledTimes(3)
   })
 
   it('in the panel, shows only while a grant needs the person', async () => {
     withBridge(GRANTED)
-    const { unmount } = renderWithProviders(<PermissionsCard onlyWhenNeeded />)
+    const { unmount } = renderWithProviders(<OnPanel />)
     await waitFor(() => expect(win.computerUseGrantAPI?.state).toHaveBeenCalled())
     expect(screen.queryByTestId('permissions-card')).toBeNull()
     unmount()
@@ -425,13 +431,13 @@ describe('PermissionsCard: where it shows', () => {
       { accessibility: 'granted', screen_recording: 'restart' },
     ]) {
       withBridge(readings)
-      const shown = renderWithProviders(<PermissionsCard onlyWhenNeeded />)
+      const shown = renderWithProviders(<OnPanel />)
       expect(await screen.findByTestId('permissions-card')).toBeInTheDocument()
       shown.unmount()
     }
     // A grant that could not be read keeps its Allow, in the panel too.
     withBridge({ accessibility: 'unknown', screen_recording: 'granted' })
-    renderWithProviders(<PermissionsCard onlyWhenNeeded />)
+    renderWithProviders(<OnPanel />)
     expect(await screen.findByTestId('permissions-allow-accessibility')).toBeInTheDocument()
   })
 })

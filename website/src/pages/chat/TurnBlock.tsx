@@ -26,26 +26,29 @@ import { extractSteeringAcks } from '../../app-sdk/protocol/steering'
 import { hasKeepVisibleMarker } from '../../app-sdk/protocol/keepVisibleMarker'
 import { i18nT } from '../../i18n/t'
 import BrowserLiveCard, { browserLiveAnchor, isBrowserToolMessage } from './BrowserLiveCard'
+import ComputerUseLiveCard, { isComputerUseToolMessage } from './ComputerUseLiveCard'
 import { useDismissedSpecHooksNotice } from './SpecHooksNotice'
 import { isToolCallRow } from '../../lib/toolRowContract'
+import { denySibling, selectToolRowIndex } from './toolRowIndex'
 import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
 import { isProjectHooksNotice } from './projectHooksNoticeMatch'
-import { useBackgroundTasksPreview } from './backgroundTasks/preview'
 import WakeTurnDivider from './backgroundTasks/WakeTurnDivider'
+import { CronForkHint, CronForkHintInFoldContext } from './CronForkHint'
 
 /**
- * Where a turn's live-browser card goes. The card belongs to the turn's FIRST
- * `browser` call (that row is its anchor, so the binding survives a remount)
- * and renders after the turn's LAST browser row, so while the agent browses
- * the picture stays at the bottom of the work, next to the live Thinking line,
- * and never has tool rows appearing below it one by one.
+ * Where a turn's live card goes: the live-browser card for its `browser` calls,
+ * the live desktop card for its Computer Use calls. The card belongs to the
+ * turn's FIRST such call (that row is its anchor, so the binding survives a
+ * remount) and renders after the turn's LAST one, so while the agent works the
+ * picture stays at the bottom of the work, next to the live Thinking line, and
+ * never has tool rows appearing below it one by one.
  */
-function browserLivePlacement(items: TurnItem[]): { anchor: ReturnType<typeof browserLiveAnchor>; after: number } | null {
+function livePlacement(items: TurnItem[], isCall: (msg: ChatMessage) => boolean): { anchor: ReturnType<typeof browserLiveAnchor>; after: number } | null {
   let first = -1
   let last = -1
   for (let i = 0; i < items.length; i++) {
     const it = items[i]
-    if (it.kind === 'single' && isBrowserToolMessage(it.msg)) {
+    if (it.kind === 'single' && isCall(it.msg)) {
       if (first < 0) first = i
       last = i
     }
@@ -124,6 +127,8 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
  * memory_change: the Shared Crew notice naming who replaced a Crew preference
  * or lesson lands mid-turn, beside the "Lesson saved" card; folded, the chat
  * keeps the card and loses the only line that says who changed the rule.
+ * lesson_contradiction_removed: the row naming a lesson the contradiction check
+ * removed lands after the saving turn's reply; a recovery's later reply would fold it.
  * agent_welcome: the agent's greeting (`welcomeMessage`) lands in the turn that
  * activated the agent, after the prompt, and is written for the user to read,
  * so it never folds with the steps.
@@ -134,6 +139,10 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
  * connects, so it is never folded away either. mcp_client_secret_needed and
  * mcp_organization_sign_in_needed (`mcp_auth_blocked_notice.py`) say the same of
  * a server that waits for a client secret or the organization sign-in.
+ * tools_withheld: the session-start notice that a tool, or a setting a tool
+ * server needs, was refused or withheld from the agent, or that Kiro Crew's own
+ * servers are missing. The gateway tags the row only then; a session-start notice
+ * with information alone has no kind and folds.
  * project hooks row (`isProjectHooksNotice`): a folder's hooks row lands in the
  * turn before its tool rows, and its Turn on / Turn off is the only way to change
  * whether the folder's hooks run (or, blocked, why every tool call is refused),
@@ -144,10 +153,11 @@ const isAlwaysVisible = (it: TurnItem) => it.kind === 'single' && (
   it.msg.role === 'mcp_oauth' || it.msg.role === 'error' || it.msg.role === 'card' ||
   it.msg.role === 'section_marker' ||
   it.msg.meta?.kind === 'crew_dispatch_notice' || it.msg.meta?.kind === 'crew_paused_notice' ||
-  it.msg.meta?.kind === 'memory_change' ||
+  it.msg.meta?.kind === 'memory_change' || it.msg.meta?.kind === 'lesson_contradiction_removed' ||
   it.msg.meta?.kind === 'agent_welcome' || it.msg.meta?.kind === 'agent_no_tools' ||
   it.msg.meta?.kind === 'mcp_sign_in_unsupported' || it.msg.meta?.kind === 'mcp_servers_left_out' ||
   it.msg.meta?.kind === 'mcp_client_secret_needed' || it.msg.meta?.kind === 'mcp_organization_sign_in_needed' ||
+  it.msg.meta?.kind === 'tools_withheld' ||
   isProjectHooksNotice(it.msg) ||
   (it.msg.role === 'inject' && it.msg.meta?.injectKind === 'mcp_app')
 )
@@ -561,11 +571,14 @@ function mergeTurnThinking(items: TurnItem[]): TurnItem[] {
  *  opened, read from its own disclosure map). Without it such a row folds
  *  after a remount, as it always did.
  */
-function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMPTY_ID_SET, disclosure, disclosureKey, onDisclosureChange, mayBeLive = NEVER_LIVE, browserLiveSessionKey }: { turn: Extract<DisplayItem, {kind:'turn'}>; renderItem: (item: TurnItem, i: number) => ReactNode; collapseAll?: boolean; appToolCallIds?: ReadonlySet<string>; disclosure?: boolean; disclosureKey?: string; onDisclosureChange?: (key: string, expanded: boolean) => void; mayBeLive?: (it: TurnItem) => boolean;
+function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMPTY_ID_SET, disclosure, disclosureKey, onDisclosureChange, mayBeLive = NEVER_LIVE, browserLiveSessionKey, desktopLiveSessionKey }: { turn: Extract<DisplayItem, {kind:'turn'}>; renderItem: (item: TurnItem, i: number) => ReactNode; collapseAll?: boolean; appToolCallIds?: ReadonlySet<string>; disclosure?: boolean; disclosureKey?: string; onDisclosureChange?: (key: string, expanded: boolean) => void; mayBeLive?: (it: TurnItem) => boolean;
   /** The session this turn belongs to. With it, a turn that called the `browser`
-   *  tool shows its live-browser card (BrowserLiveCard); without it (a host
+   *  tool shows its live-browser card (BrowserLiveCard) and a turn that called
+   *  Computer Use its live desktop card (ComputerUseLiveCard); without it (a host
    *  that cannot name the session) the turn renders as before. */
-  browserLiveSessionKey?: string }) {
+  browserLiveSessionKey?: string
+  /** The session, for a host that shows the live desktop card alone (a chat pane). */
+  desktopLiveSessionKey?: string }) {
   // memo() bails out of the provider-level language repaint, so this component
   // subscribes to language generation itself: its i18nT() strings must
   // re-translate even when no prop moves.
@@ -591,10 +604,9 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
   // turn shows one collapsed "Thought process" instead of a per-burst wall.
   const items = useMemo(() => mergeTurnThinking(turn.items), [turn.items])
   const pinnedRows = useMemo(() => findPinnedRows(items), [items])
-  // A turn the agent started for a background task: its divider stands where
-  // a prompt would, above every row and outside any fold (preview only).
-  const bgPreview = useBackgroundTasksPreview()
-  const browserLive = useMemo(() => (browserLiveSessionKey ? browserLivePlacement(items) : null), [items, browserLiveSessionKey])
+  const browserLive = useMemo(() => (browserLiveSessionKey ? livePlacement(items, isBrowserToolMessage) : null), [items, browserLiveSessionKey])
+  const desktopKey = browserLiveSessionKey ?? desktopLiveSessionKey
+  const desktopLive = useMemo(() => (desktopKey ? livePlacement(items, isComputerUseToolMessage) : null), [items, desktopKey])
   // One React key per row of `items`, by message identity (see the block
   // comment above); `rowKey(i)` indexes THIS list.
   const msgKey = useStableMessageKey()
@@ -722,6 +734,21 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
   }, [jumpInTurn, revealTs, revealSeq, claimScroll, scrollerEl])
 
   const candidateSet = useMemo(() => new Set(candidates), [candidates])
+  // The fold hides or dims the pill that draws its refusal's cron Fork hint, so
+  // the toggle draws it, open or closed, and the pills in the fold draw none
+  // (CronForkHintInFoldContext). Pair each offer with its own Tool: occurrence,
+  // as ToolCallLine does, because a backend restart can reuse a tool_call_id.
+  const forkOfferRows = useMemo(() => {
+    const messages = items.flatMap(it => it.kind === 'single' ? [it.msg] : it.msgs)
+    const index = selectToolRowIndex(messages, [])
+    return new Set(messages.filter(message =>
+      message.role === 'tool' && isToolCallRow(message.content) &&
+      denySibling(index, message.meta?.tool_call_id as string | undefined, message)?.meta?.fork_offer === 'cron'))
+  }, [items])
+  const forkHintInFold = Array.from(fold.rows).some(i => {
+    const it = items[i]
+    return (it.kind === 'single' ? [it.msg] : it.msgs).some(message => forkOfferRows.has(message))
+  })
   const count = fold.rows.size
   // The collapse-all pill names the folded replies that hold text; an interim
   // fan-out fold does not, as the synthesis below restates its replies.
@@ -755,7 +782,7 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
   // a moved one: moving a keyed sibling makes React re-insert the rows it
   // passes, and a re-inserted iframe reloads too.
   const out: ReactNode[] = []
-  if (turn.wake && bgPreview) {
+  if (turn.wake) {
     out.push(
       <div key="wake-divider" data-content-column="" className="px-4 mx-auto w-full" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
         <WakeTurnDivider origin={turn.wake} />
@@ -766,6 +793,13 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
     const k = rowKey(i)
     if (i === fold.first) {
       out.push(<CollapseToggle key={`fold-${k}`} expanded={open} onToggle={() => setOpen(!open)} label={label} />)
+      if (forkHintInFold) {
+        out.push(
+          <div key={`fork-hint-${k}`} className="px-4 mx-auto w-full" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+            <CronForkHint fromFoldToggle />
+          </div>,
+        )
+      }
     }
     const inFold = fold.rows.has(i)
     const folded = inFold && !open
@@ -797,7 +831,11 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
         <div className={candidateSet.has(i) ? 'min-h-0 min-w-0 overflow-hidden' : 'min-h-0 min-w-0'}>
           {folded && turn.complete && isTool(it, appToolCallIds) && !hadMcpApp(it) && !mayBeLive(it)
             ? null
-            : <RowActivityContext.Provider value={reporterFor(k)}>{renderItem(it, i)}</RowActivityContext.Provider>}
+            : (
+              <RowActivityContext.Provider value={reporterFor(k)}>
+                <CronForkHintInFoldContext.Provider value={inFold}>{renderItem(it, i)}</CronForkHintInFoldContext.Provider>
+              </RowActivityContext.Provider>
+            )}
         </div>
       </div>,
     )
@@ -807,6 +845,14 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
       out.push(
         <div key={`browser-live-${browserLive.anchor.key}`}>
           <BrowserLiveCard sessionKey={browserLiveSessionKey} anchorKey={browserLive.anchor.key} anchorTs={browserLive.anchor.ts} running={!turn.complete} />
+        </div>,
+      )
+    }
+    // The live desktop card, placed the same way after the turn's last Computer Use row.
+    if (desktopLive && desktopKey && i === desktopLive.after) {
+      out.push(
+        <div key={`computer-use-live-${desktopLive.anchor.key}`}>
+          <ComputerUseLiveCard sessionKey={desktopKey} anchorKey={desktopLive.anchor.key} anchorTs={desktopLive.anchor.ts} running={!turn.complete} />
         </div>,
       )
     }

@@ -784,6 +784,78 @@ describe('a changed member agent file routes to Capabilities, never Resume', () 
   })
 })
 
+describe('a tool-limits refusal opens the bot\'s settings', () => {
+  const row = msg('error', {
+    content: 'capability_tool_limits_unsupported: x',
+    meta: { notice: 'capability_tool_limits_unsupported', notice_args: { setting: 'Codex' }, member: 'reviewer' },
+  })
+
+  it('opens the named bot on its Profile tab', () => {
+    const opened: Array<[string, string]> = []
+    const el = render(row, { slot: 's1', onOpenCapabilities: (name, fix) => { opened.push([name, fix]) } }, { index: 0, messages: [row] }) as ReactElement
+    el.props.onOpenToolLimits()
+    expect(opened).toEqual([['reviewer', 'profile']])
+  })
+
+  it('opens Settings → Agent Harness for a row main wrote before `picked` and `member`', () => {
+    // The row main's turn_failures wrote: its own English text and `notice_args.setting` alone.
+    const mainEra = msg('error', {
+      content: "capability_tool_limits_unsupported: This Bot's saved capabilities turn off single tools on an MCP server. The backend its chats run on (Codex) cannot turn off single tools, so they would be on. On the member's Capabilities page, turn the whole server off or turn those tools back on, then start a new chat.",
+      meta: { notice: 'capability_tool_limits_unsupported', notice_args: { setting: 'Codex' } },
+    })
+    const opened: Array<[string, string]> = []
+    const el = render(mainEra, { slot: 's1', onOpenCapabilities: (name, fix) => { opened.push([name, fix]) } }, { index: 0, messages: [mainEra] }) as ReactElement
+    el.props.onOpenToolLimits()
+    expect(opened).toEqual([['', 'harness']])
+    expect(el.props.content).toBe(i18nT('pages.chat.gatewayNotice.capability_tool_limits_unsupported_picked', { setting: 'Codex' }))
+  })
+
+  it('opens Settings → Agent Harness for a row from before the notice token', () => {
+    // No `meta.notice` at all: the row is read from its English text alone.
+    const preToken = msg('error', {
+      content: "capability_tool_limits_unsupported: This Bot's saved capabilities turn off single tools on an MCP server. The backend its chats run on (Codex) cannot turn off single tools, so they would be on. On the member's Capabilities page, turn the whole server off or turn those tools back on, then start a new chat.",
+    })
+    const opened: Array<[string, string]> = []
+    const el = render(preToken, { slot: 's1', onOpenCapabilities: (name, fix) => { opened.push([name, fix]) } }, { index: 0, messages: [preToken] }) as ReactElement
+    el.props.onOpenToolLimits()
+    expect(opened).toEqual([['', 'harness']])
+    expect(el.props.content).toBe(i18nT('pages.chat.gatewayNotice.capability_tool_limits_unsupported_picked', { setting: 'Codex' }))
+  })
+
+  it('opens the bot\'s own settings for a row from before `member`, shown in that bot\'s chat', () => {
+    const errorCardOf = (e: ReactElement): ReactElement => (e.type === ErrorCard ? e : errorCardOf((e.props as { children: ReactElement }).children))
+    const preToken = msg('error', {
+      content: "capability_tool_limits_unsupported: This Bot's saved capabilities turn off single tools on an MCP server. The backend its chats run on (Codex) cannot turn off single tools, so they would be on. On the member's Capabilities page, turn the whole server off or turn those tools back on, then start a new chat.",
+    })
+    const preMember = msg('error', {
+      content: 'capability_tool_limits_unsupported: x',
+      meta: { notice: 'capability_tool_limits_unsupported', notice_args: { setting: 'Codex' } },
+    })
+    for (const row of [preToken, preMember]) {
+      const opened: Array<[string, string]> = []
+      const el = errorCardOf(render(row, { slot: 's1', crewmate: { name: 'reviewer', label: 'Reviewer' }, onOpenCapabilities: (name, fix) => { opened.push([name, fix]) } }, { index: 0, messages: [row] }) as ReactElement)
+      el.props.onOpenToolLimits()
+      expect(opened).toEqual([['reviewer', 'profile']])
+      expect(el.props.meta.member).toBe('reviewer')
+      expect(el.props.content).toBe(i18nT('pages.chat.gatewayNotice.capability_tool_limits_unsupported', { setting: 'Codex' }))
+    }
+  })
+
+  it('opens Settings → Agent Harness for a chat that is not a bot\'s, where the host can navigate', () => {
+    const picked = msg('error', {
+      content: 'capability_tool_limits_unsupported: x',
+      meta: { notice: 'capability_tool_limits_unsupported', notice_args: { setting: 'Codex', picked: 1 } },
+    })
+    const opened: Array<[string, string]> = []
+    const el = render(picked, { slot: 's1', onOpenCapabilities: (name, fix) => { opened.push([name, fix]) } }, { index: 0, messages: [picked] }) as ReactElement
+    el.props.onOpenToolLimits()
+    expect(opened).toEqual([['', 'harness']])
+    // Embed and popout pass no opener: no button.
+    const bare = render(picked, { slot: 's1' }, { index: 0, messages: [picked] }) as ReactElement
+    expect(bare.props.onOpenToolLimits).toBeUndefined()
+  })
+})
+
 describe('a capability refusal as the newest state owns recovery', () => {
   for (const code of ['materialization_changed', 'parent_identity_changed', 'foreign_private_copy', 'project_identity_changed', 'private_template_shadowed']) {
     it(`${code}: the composer withholds Resume until a new turn opens`, () => {
@@ -802,6 +874,27 @@ describe('the crewmate-editor fix needs a crewmate to open', () => {
     const row = msg('error', { content: 'foreign_private_copy: x', meta: { code: 'foreign_private_copy', member: '' } })
     const el = render(row, { slot: 's1', onOpenCapabilities: () => undefined }, { index: 0, messages: [row] }) as ReactElement
     expect(el.props.onOpenCapabilities).toBeUndefined()
+  })
+})
+
+describe('a shadowing project agent file opens from its card', () => {
+  const shadowed = (project: string) => msg('error', {
+    content: 'private_template_shadowed: x',
+    meta: { code: 'private_template_shadowed', member: 'reviewer', file: 'reviewer.json', project },
+  })
+
+  it('opens <project>/.kiro/agents/<file> in the side panel', () => {
+    const row = shadowed('/work/proj')
+    const opened: string[] = []
+    const el = render(row, { slot: 's1', onFileOpen: p => { opened.push(p) } }, { index: 0, messages: [row] }) as ReactElement
+    el.props.onOpenFile()
+    expect(opened).toEqual(['/work/proj/.kiro/agents/reviewer.json'])
+  })
+
+  it('offers nothing when the project is not an absolute path', () => {
+    const row = shadowed('proj')
+    const el = render(row, { slot: 's1', onFileOpen: () => undefined }, { index: 0, messages: [row] }) as ReactElement
+    expect(el.props.onOpenFile).toBeUndefined()
   })
 })
 
@@ -828,6 +921,35 @@ describe('each sibling capability refusal routes to its own fix, never Resume', 
       }
     })
   }
+})
+
+describe('the project switch is offered only on the newest unresolved project-changed row', () => {
+  const opts = { slot: 's1', onSwitchProject: () => undefined, onOpenProjectPicker: () => undefined }
+  const card = () => msg('error', { content: 'project_identity_changed: x', meta: { code: 'project_identity_changed', member: 'reviewer', project: '/work/p' } })
+
+  it('offers both fixes on the newest unresolved row', () => {
+    const row = card()
+    const messages = [msg('user'), row]
+    const el = render(row, opts, { index: 1, messages }) as ReactElement
+    expect(el.props.onSwitchProject).toBeTypeOf('function')
+    expect(el.props.onOpenProjectPicker).toBeTypeOf('function')
+  })
+
+  it('withholds them once a later turn answered past the row', () => {
+    const row = card()
+    const messages = [msg('user'), row, msg('user', { content: 'again' }), msg('assistant', { content: 'ok' })]
+    const el = render(row, opts, { index: 1, messages }) as ReactElement
+    expect(el.props.onSwitchProject).toBeUndefined()
+    expect(el.props.onOpenProjectPicker).toBeUndefined()
+  })
+
+  it('withholds them on an older row when a newer error row follows', () => {
+    const older = card()
+    const messages = [msg('user'), older, msg('user', { content: 'again' }), card()]
+    const el = render(older, opts, { index: 1, messages }) as ReactElement
+    expect(el.props.onSwitchProject).toBeUndefined()
+    expect(el.props.onOpenProjectPicker).toBeUndefined()
+  })
 })
 
 describe('rows the defaults already draw correctly are left to them', () => {

@@ -8,6 +8,7 @@ given in ``query``, so both are answered here, through ``memory_recall_tools.run
 from __future__ import annotations
 
 import pytest
+from named_cases_helpers import named_cases
 from test_memory_edit import store  # noqa: F401  (the v1 / v2 store fixture)
 
 from kiro_crew import memory_recall_tools as tools
@@ -144,7 +145,8 @@ def test_bare_fact_id_ends_before_non_key_punctuation(store, query, has_number):
         assert "No stored memory mentions key:" not in reply["context"]
 
 
-@pytest.mark.parametrize(
+_JOINED_NAMES = named_cases(
+    "test_name_joiner_does_not_shorten_a_bare_fact_id",
     "query",
     [
         "key:project.alpha-beta",
@@ -153,11 +155,6 @@ def test_bare_fact_id_ends_before_non_key_punctuation(store, query, has_number):
         "key:project.alpha:beta",
     ],
 )
-def test_name_joiner_does_not_shorten_a_bare_fact_id(query):
-    identifiers, skipped = tools.exact_identifiers(query)
-
-    assert skipped == 0
-    assert not any(identifier.fact_key for identifier in identifiers)
 
 
 def test_a_fact_id_does_not_find_a_longer_key(store):  # noqa: F811
@@ -214,15 +211,11 @@ def test_a_word_ending_in_key_is_not_a_fact_id(store):  # noqa: F811
     assert reply["ids"] == ["key:project.lock"]
 
 
-@pytest.mark.parametrize(
+_KEY_CONTINUATIONS = named_cases(
+    "test_a_key_continuation_is_not_a_fact_id",
     "query",
     ["x[memory:key:project.alpha]", "a.key:project.alpha"],
 )
-def test_a_key_continuation_is_not_a_fact_id(query):
-    identifiers, skipped = tools.exact_identifiers(query)
-
-    assert skipped == 0
-    assert not any(identifier.fact_key for identifier in identifiers)
 
 
 def test_requested_fact_is_not_crowded_out_by_newer_mentions(store):  # noqa: F811
@@ -277,9 +270,17 @@ def test_literal_memory_reference_remains_an_exact_phrase(store):  # noqa: F811
 
 @pytest.mark.parametrize(
     "query",
-    ["key:project.alpha..beta", "key:1abc", "key:project_", "key:p" + "a" * 110],
+    [
+        *_JOINED_NAMES,
+        *_KEY_CONTINUATIONS,
+        *named_cases(
+            "test_a_key_the_store_would_refuse_is_not_a_fact_id",
+            "query",
+            ["key:project.alpha..beta", "key:1abc", "key:project_", "key:p" + "a" * 110],
+        ),
+    ],
 )
-def test_a_key_the_store_would_refuse_is_not_a_fact_id(query):
+def test_a_joined_continued_or_refused_key_is_not_a_fact_id(query):
     identifiers, skipped = tools.exact_identifiers(query)
 
     assert skipped == 0

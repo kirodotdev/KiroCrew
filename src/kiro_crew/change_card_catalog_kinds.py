@@ -290,6 +290,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         ),
         "agent.completion_keep",
         "agent.completion_keep_chars",
+        # Whether a long call moves to a background job on its own: when a call
+        # runs, never what a chat can reach.
+        "agent.kas_auto_background",
         "agent.fallback_model",
         "agent.model",
         # How Optimize prompt rewrites a draft. The optimizer runs no tools. One
@@ -399,8 +402,12 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "knowledge.sweep_chunk_budget",
         "monitoring.prefer_structured_arming",
         "power.on_battery",
+        # One bell note when the host's battery runs low: a reminder to the owner,
+        # which reads nothing an agent can reach and grants nothing.
+        "power.low_battery_pct",
         "session.autocompact_pct",
         "session.compact_wait_secs",
+        "session.compaction_method",
         # Idle compaction only decides whether an idle chat is summarised before
         # its prompt cache expires; it spends credits but grants nothing.
         "session.idle_compaction",

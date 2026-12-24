@@ -42,11 +42,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.updates_apply import WHEN_NEXT_START  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _audit_restart_denied  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _busy_census  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_apply import _cron_claims_now  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _quiescence_of  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _read_force_flag  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _read_update_request  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _release_admission  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _resolve_restart_target  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_apply import _restart_census  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _restart_gateway  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _restart_running  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _start_gateway_restart  # noqa: F401
@@ -206,6 +208,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import update_overnight  # noqa: F401
     from kiro_crew import update_ownership  # noqa: F401
     from kiro_crew import update_restart_ready  # noqa: F401
+    from kiro_crew import work_holders  # noqa: F401
     from kiro_crew.changelog import Release  # noqa: F401
     from kiro_crew.changelog import base_version  # noqa: F401
     from kiro_crew.changelog import build_release_list  # noqa: F401
@@ -295,10 +298,13 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.pre_exec_stops import drain_queued_writes  # noqa: F401
     from kiro_crew.pre_exec_stops import run_pre_exec_stops  # noqa: F401
     from kiro_crew.restart_admission import REASON_PAUSE_HELD  # noqa: F401
+    from kiro_crew.restart_admission import with_cron_claims  # noqa: F401
     from kiro_crew.restart_session_close import close_sessions_for_restart  # noqa: F401
+    from kiro_crew.restart_session_close import stop_subagents_for_restart  # noqa: F401
     from kiro_crew.safety_override import flush_breadcrumb_writes  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401
+    from kiro_crew.sel import flush_audit_queue_before_hard_exit  # noqa: F401
 
     # A second alias of the same name; isort would fold it into the line above.
     from kiro_crew import __version__ as _running_version  # noqa: F401  # isort: skip

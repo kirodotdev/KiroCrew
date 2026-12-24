@@ -826,8 +826,9 @@ export default function PortabilityTab() {
                       <div id={`portability-template-declares-${row.name}`} className="text-muted">
                         {i18nT('pages.overview.portabilityTab.archive_agent_template_declares')}
                       </div>
-                      {/* Per line: JSON.stringify already escaped C0 inside strings, so each newline is layout. */}
-                      <pre className="whitespace-pre-wrap break-all text-text">{JSON.stringify(row.declares, null, 2).split('\n').map(escapeInvisibleChars).join('\n')}</pre>
+                      {/* Per line: JSON.stringify already escaped C0 inside strings, so each newline is layout.
+                          It leaves U+2028 and U+2029 raw, which the browser draws blank or not at all, so those get the same %XX escape. */}
+                      <pre className="whitespace-pre-wrap break-all text-text">{JSON.stringify(row.declares, null, 2).split('\n').map(line => escapeInvisibleChars(line).replace(/[\p{Zl}\p{Zp}]/gu, encodeURIComponent)).join('\n')}</pre>
                     </div>
                   )}
                   {row.declares_omitted && (

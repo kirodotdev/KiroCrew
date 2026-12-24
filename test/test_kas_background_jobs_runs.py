@@ -2,18 +2,20 @@
 
 Such a run states jobs on as a person's chat does, waits for its jobs, reads
 the turns their ends start before it ends, and stops what still runs at its own
-deadline (``agent_sdk.background_settle``). With the preview off nothing changes.
+deadline (``agent_sdk.background_settle``).
 """
 
 from __future__ import annotations
 
 import asyncio
+import sys
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import kas_background_jobs as jobs
 from kiro_crew.acp.provider_labels import PROVIDER_LABEL_KAS
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
@@ -29,13 +31,13 @@ pytestmark = pytest.mark.usefixtures("healthy_host_memory")
 SID = "sid-run-1"
 JOB = "job-1"
 _CAPS = {"_meta": {"kiro": {"extensionMethods": list(bt.JOB_CLIENT_METHODS)}}}
+#: How long a test grant lasts; it ends long before.
+_GRANT_SECS = 3600
 
 
 @pytest.fixture
 def preview(monkeypatch):
-    """The preview and ``agent.agent_started_turns`` on."""
-    monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: True)
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
+    """``agent.agent_started_turns`` on."""
     monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
     # Kiro Crew's own job limits watch the store (the dashboard installs them).
     monkeypatch.setattr(bt.STORE, "watched", lambda: True)
@@ -93,10 +95,8 @@ def _start_job(task_id: str = JOB) -> None:
 
 
 @pytest.mark.parametrize("key", ["cron:nightly", "cron:nightly:run-7", "subagent:ab12"])
-def test_with_the_preview_off_a_run_states_jobs_off_as_on_main(monkeypatch, key):
-    monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: False)
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: False)
-    monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
+def test_with_started_turns_off_a_run_states_jobs_off_as_on_main(monkeypatch, key):
+    monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: False)
     settle.admit(key)
     try:
         assert jobs.session_gets_jobs(key, "default", _CAPS) is False
@@ -387,6 +387,31 @@ async def test_a_sub_agent_with_no_turn_left_stops_its_jobs_and_says_so(run):
 
 
 @pytest.mark.asyncio
+async def test_a_sub_agent_over_a_limit_of_its_own_stops_its_jobs_at_once(run):
+    settle.admit("subagent:ab12")
+    try:
+        settle.track("subagent:ab12", run)
+        _start_job()
+        ended = SimpleNamespace(stop_reason="end_turn")
+        # Time and turns are both left: only the caller's reason ends the wait.
+        wake, note = await settle.run_next_wake(
+            "subagent:ab12",
+            run,
+            float("inf"),
+            60.0,
+            0,
+            sys.maxsize,
+            ended,
+            stop_why="the run reached its credit budget",
+        )
+    finally:
+        settle.release("subagent:ab12")
+    assert wake is False and "(the run reached its credit budget)" in note
+    assert ended.stop_reason == settle.WAKE_UNFINISHED
+    assert run.cancels == [{"jobId": JOB}]
+
+
+@pytest.mark.asyncio
 async def test_a_sub_agent_past_its_deadline_stops_its_jobs(run):
     settle.admit("subagent:ab12")
     try:
@@ -468,6 +493,73 @@ async def test_a_sub_agents_moved_call_ends_in_its_one_report(run_provider):
     assert provider.stream.call_count == 1 and provider.stream_unsolicited.call_count == 1
     assert "started the build." in info.result and "the build passed." in info.result
     assert info.turns == 1 and not info.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("timeout_secs", "turn_limit", "seconds_left", "margin", "turns_allowed"),
+    [
+        # 0 is "no limit" on a sub-agent: no deadline to wait by, a turn for every wake.
+        (0, 0, float("inf"), 60.0, sys.maxsize),
+        (0, 7, float("inf"), 60.0, 7),
+        (300, 0, 300.0, 30.0, sys.maxsize),
+        (10_800, 1_000, 10_800.0, 60.0, 1_000),
+    ],
+)
+async def test_a_sub_agents_job_wait_reads_zero_as_no_limit(
+    monkeypatch, timeout_secs, turn_limit, seconds_left, margin, turns_allowed
+):
+    from kiro_crew.subagent import SubagentInfo
+    from kiro_crew.subagent_manager import turn_support
+
+    asked: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    async def _run_next_wake(*args: object, **kwargs: object) -> tuple[bool, str]:
+        asked.append((args, kwargs))
+        return False, ""
+
+    monkeypatch.setattr(settle, "run_next_wake", _run_next_wake)
+    info = SubagentInfo(id="a1", task="build it")
+    info.timeout_secs = timeout_secs  # no execution scope: the whole budget is left
+    sent = ("subagent:a1", "client", seconds_left, margin, 3, turns_allowed, None)
+
+    assert await turn_support.jobs_wait(info, "subagent:a1", "client", 3, turn_limit, None) == (
+        False,
+        "",
+    )
+    await turn_support.jobs_wait(info, "subagent:a1", "client", 3, turn_limit, None, True)
+    # A run over its credit budget passes the reason; the same numbers either way.
+    assert asked == [
+        (sent, {"stop_why": ""}),
+        (sent, {"stop_why": "the run reached its credit budget"}),
+    ]
+    assert info._jobs_wait is False
+
+
+@pytest.mark.asyncio
+async def test_a_sub_agent_over_its_credit_budget_does_not_wait_for_its_job(run_provider):
+    # No deadline and no turn limit: the credit budget is the limit left, and a run that
+    # crossed it on its last prompt ends, its job stopped, not held by a job that never ends.
+    provider, manager, _events = await _subagent(run_provider, end_job=False)
+    manager._default_max_credits = 5.0
+    real = provider.stream.side_effect
+
+    async def _spends(*a: object, **kw: object):
+        next(iter(manager._agents.values())).credits = 9.0
+        async for event in real(*a, **kw):
+            yield event
+
+    provider.stream = MagicMock(side_effect=_spends)
+    with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+        info = manager.spawn("build it", parent_session_key="dashboard:parent")
+        await asyncio.wait_for(manager._tasks[info.id], 30)
+    assert provider.stream_unsolicited.call_count == 0
+    assert "started the build." in info.result
+    assert "(the run reached its credit budget)" in info.result
+    # Stopped as the run's own stop. This double sends no frame for the job's end, so the
+    # run's release asks the engine once more: every ask names the one job.
+    assert bt.STORE.get(SID, JOB).stop_reason == bt.STOP_RUN_DEADLINE
+    assert run_provider.cancels and all(c == {"jobId": JOB} for c in run_provider.cancels)
 
 
 @pytest.mark.asyncio
@@ -670,6 +762,35 @@ async def test_a_late_moved_job_after_a_grant_ended_is_stopped_once(run, monkeyp
             await asyncio.sleep(0)
     finally:
         settle.release("cron:nightly")
+    assert run.cancels == [{"jobId": JOB}]
+    assert bt.STORE.get(SID, JOB).stop_reason == bt.STOP_TRUST_EXPIRED
+
+
+@pytest.mark.asyncio
+async def test_a_grant_that_lapsed_unread_stops_the_job_whose_first_update_reads_it(run):
+    # Nothing read the grant after its deadline, so the job's own first update is the
+    # read that ends it: that end counts for this job.
+    from kiro_crew.dashboard import background_tasks as dash_bt
+    from kiro_crew.safety_override import safety_override
+
+    state = SimpleNamespace(
+        _slots={},
+        _background_tasks=set(),
+        sessions=SimpleNamespace(get_provider=lambda _key: None),
+        broadcast_ws=lambda *_args: None,
+    )
+    grant = safety_override()
+    assert grant.activate("dashboard", _GRANT_SECS).active
+    dash_bt.install(state)
+    settle.admit("cron:nightly")
+    try:
+        settle.track("cron:nightly", run)
+        grant._expires_at = platform_compat.deadline_now() - 1  # past its deadline, not read yet
+        _start_job()
+        await async_wait_until(lambda: run.cancels)
+    finally:
+        settle.release("cron:nightly")
+        dash_bt.uninstall()
     assert run.cancels == [{"jobId": JOB}]
     assert bt.STORE.get(SID, JOB).stop_reason == bt.STOP_TRUST_EXPIRED
 

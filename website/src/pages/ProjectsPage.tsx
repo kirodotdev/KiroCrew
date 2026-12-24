@@ -591,7 +591,7 @@ export default function ProjectsPage() {
 
   const composePanel = (
     <div className="px-4 md:px-6 py-4">
-      <RadioChipGroup className="flex flex-col sm:flex-row items-stretch gap-1.5 sm:gap-1 mb-4" ariaLabel={i18nT('pages.projectsPage.plan_mode_label')}>
+      <RadioChipGroup className="flex flex-col sm:flex-row items-stretch gap-1.5 sm:gap-1 mb-4 pl-rail-offset-0 pr-rail-offset-0" ariaLabel={i18nT('pages.projectsPage.plan_mode_label')}>
         <button type="button" onClick={() => setMode('compose')} disabled={anyPlanning} {...radioChip(mode === 'compose')} className={modeRowClass(mode === 'compose')}><ModeDot on={mode === 'compose'} /><Sparkles className="lucide-inline" /> {i18nT('pages.projectsPage.compose')}</button>
         <button type="button" onClick={() => setMode('spec')} disabled={anyPlanning} {...radioChip(mode === 'spec')} className={modeRowClass(mode === 'spec')}><ModeDot on={mode === 'spec'} /><FileText className="lucide-inline" /> {i18nT('pages.projectsPage.from_spec')}</button>
         <button type="button" onClick={() => setMode('yaml')} disabled={anyPlanning} {...radioChip(mode === 'yaml')} className={modeRowClass(mode === 'yaml')}><ModeDot on={mode === 'yaml'} /><Settings className="lucide-inline" /> {i18nT('pages.projectsPage.from_yaml')}</button>
@@ -688,11 +688,11 @@ export default function ProjectsPage() {
         <CollapsedRail width={rail.width} onExpand={rail.expand} horizontal={railBar} />
       ) : (
         <aside style={{ width: mobileRailOpen ? '100%' : rail.width }} className="flex-shrink-0 flex flex-col min-h-0 border-r border-border">
-          <div className="shrink-0 h-11 px-3 flex items-center gap-2 border-b border-border">
+          <div className="shrink-0 h-11 pl-rail-offset-3 pr-rail-offset-3 flex items-center gap-2 border-b border-border">
             <ClipboardCheck className="lucide-inline text-accent" />
             <span className="text-[13px] font-semibold text-text-strong truncate min-w-0">{i18nT('pages.projectsPage.task_runner')}</span>
           </div>
-          <div className="shrink-0 px-3 pt-3">
+          <div className="shrink-0 pl-rail-offset-3 pr-rail-offset-3 pt-3">
             <button onClick={() => selectRun(null)} className="w-full px-3 py-2 rounded-lg text-[13px] font-semibold border cursor-pointer transition-all text-accent bg-accent/10 border-accent/30 hover:bg-accent/20"><Plus className="lucide-inline" /> {i18nT('pages.projectsPage.new_task')}</button>
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto p-3">
@@ -736,7 +736,7 @@ export default function ProjectsPage() {
         <span className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="project-rename-status">{projectRenameAnnouncement}</span>
         {selectedRun ? (
           <>
-            <div className="px-4 py-2 flex items-center gap-2 border-b border-border shrink-0">
+            <div className="pl-rail-offset-4 pr-rail-offset-4 py-2 flex items-center gap-2 border-b border-border shrink-0">
               {editingName ? (
                 <input
                   aria-label={i18nT('pages.projectsPage.project_name')}
@@ -892,7 +892,7 @@ function CollapsedRail({ width, onExpand, horizontal = false }: {
 }) {
   if (horizontal) {
     return (
-      <aside className="w-full flex-shrink-0 px-2 pt-2">
+      <aside className="w-full flex-shrink-0 pl-rail-offset-2 pr-rail-offset-2 pt-2">
         <div className="overflow-hidden rounded-xl border border-border-strong bg-bg-elevated shadow-sm">
           <Btn
             onClick={onExpand}

@@ -15,13 +15,21 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from acp_runtime_helpers import _make_runtime
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from test_acp_harness_wire_parity import _fast_no_report_ceiling  # noqa: F401 - used by name
 from test_kas_workflows_off_switch_wire import _new_and_load, _session_new
 
 from kiro_crew.acp.client import AcpError
-from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+from kiro_crew.acp.harness import SessionExtras
+from kiro_crew.acp.types import (
+    ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_KAS,
+    ACP_BACKEND_KIRO,
+    METHOD_SESSION_NEW,
+    METHOD_SET_CONFIG_OPTION,
+)
 from kiro_crew.dashboard.chat import api_chat_slot_selection_capabilities
 from kiro_crew.dashboard.handlers import _shared
 from kiro_crew.dashboard.handlers.chat_workflow_launch import api_chat_slot_workflow_launch
@@ -525,6 +533,56 @@ async def test_a_new_workflows_session_takes_the_pick_inside_its_start(monkeypat
     # The start awaits it before it hands the session on, so the first prompt waits.
     await _new_and_load(monkeypatch, starter=True)
     assert applied == [("pinned-new-sid", "dashboard:chat-7")], "the load restores; it applies none"
+
+
+@pytest.mark.asyncio
+async def test_one_start_marks_a_refused_tools_notice_and_sends_the_pick(
+    monkeypatch, tmp_path, workflows_on
+):
+    # Given: a chat with a pick, whose new session's start notice names a refused tool
+    sid = "new-sid"
+    await launch_setting.record_pick("dashboard:chat-7", "delegate-all")
+    runtime, _, _ = _make_runtime()
+    runtime._acp_backend = ACP_BACKEND_KAS
+    runtime._workflow_sink = MagicMock()
+
+    async def _agents(agent, **_kw):
+        return SessionExtras(
+            custom_agents=[{"id": agent, "prompt": "", "tools": []}],
+            withheld_credentials_notice="a line",
+            notice_names_refusal=True,
+        )
+
+    async def _send(method, params, timeout=None):
+        if method == METHOD_SESSION_NEW:
+            modes = {"currentModeId": "a", "availableModes": [{"id": "a"}]}
+            return {"sessionId": sid, "modes": modes, "configOptions": [_option("when-asked")]}
+        return {}
+
+    picks: list[tuple[dict, bool]] = []
+
+    async def _send_pick(method, params):
+        assert method == METHOD_SET_CONFIG_OPTION
+        picks.append((params, sid in runtime._unclaimed_new_sessions))
+        answer = asyncio.get_running_loop().create_future()
+        answer.set_result({"configOptions": [_option(params["value"])]})
+        return answer
+
+    monkeypatch.setattr(runtime, "_kas_custom_agents", _agents)
+    monkeypatch.setattr(runtime, "_send_and_await", _send)
+    monkeypatch.setattr(runtime, "send_request_for_answer", _send_pick)
+
+    # When: the session starts
+    handle = await runtime.create_session(
+        cwd=str(tmp_path), agent="a", mcp_servers=[], session_key="dashboard:chat-7"
+    )
+
+    # Then: the handle carries the notice's mark, and the pick went out while the
+    # session was still unclaimed
+    assert handle.kas_notice_names_refusal is True
+    pick = {"sessionId": sid, "configId": "workflowLaunch", "value": "delegate-all"}
+    assert picks == [(pick, True)]
+    assert sid not in runtime._unclaimed_new_sessions
 
 
 @pytest.mark.asyncio

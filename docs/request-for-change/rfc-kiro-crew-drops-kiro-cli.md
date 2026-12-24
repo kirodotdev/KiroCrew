@@ -192,6 +192,16 @@ the absence of another harness while the references are removed
 Entry condition: phases 1 to 3 are on main and the sign-in validation named
 under Non-goals has passed for all four identity types.
 
+Phase 4 lands in two parts. 4a makes the harness unreachable: Kiro CLI leaves
+the selectable set and the governance floor, every stored or requested
+`"kiro"` resolves to KAS, the policy id is aliased, the gateway's kiro-cli
+start-up probe and the CLI's verdict probe are gone, and the Agent Harness
+panel lists no Kiro CLI row. 4b deletes the code 4a leaves unreachable
+(`acp/harness/kiro.py`, the client's kiro-cli launch arm, `kiro_cli*.py`, the
+`KIROCREW_KIRO_BIN` test seam the offline tests and the scripted test model
+still use) together with the tests that drive it; the exit criteria below are
+4b's.
+
 Exit criteria: `git grep -n 'kiro-cli' src/kiro_crew` returns only the
 migration notice and the stored-value reader; no subprocess argv names
 `kiro-cli`.
@@ -202,15 +212,18 @@ migration notice and the stored-value reader; no subprocess argv names
   `src/kiro_crew/agent_sdk/backends.py` keeps reading `"kiro"` and resolves it
   to KAS, for `agent.acp_backend`, a Bot's `agents.<name>.acp_backend` and a
   workflow step's `backend=`. The config file is not rewritten. The dashboard
-  shows a one-time notice, with the one-click save of `kas` the 2026-10-28
-  decision already added, so the user can make the stored value match.
+  shows a one-time notice. (Superseded: the one-click save of `kas` was removed in
+  the removal PR. `agent.sandbox` is not carried over from kiro-cli's sandbox
+  either: an `off` session stays `off` on a Mac with kiro-cli installed
+  (`2026-12-19-a-macos-sandbox-off-stays-off-on-kas.md` in `docs/decisions/`).)
 - **kiro-cli sign-in.** It is not copied, as today. A user who only signed in
   to kiro-cli signs in to Kiro Crew once; the sign-in prompt says so.
 - **kiro-cli state.** Kiro Crew stops reading and writing kiro-cli's files
   (`~/.kiro/agents` specs it wrote for the v2 harness, `cli.json`). It deletes
   nothing the user owns.
 - **Governance.** A policy that names the backend `"kiro"` (`POLICY_ID_KIRO`)
-  is an open question below.
+  is read as naming `"kas"` (open question 1, settled). KAS is the floor in
+  every build; outside LTS an explicit deny of it removes it.
 
 ## Known cost
 
@@ -234,14 +247,32 @@ already name the reason and offer no retry.
 
 A saved config, Bot or workflow that names `"kiro"` keeps starting sessions
 (Migration). What changes for the user: the session runs Kiro Crew's engine
-instead of kiro-cli, a kiro-cli-only sign-in must be redone once, kiro-cli
-`--agent` specs and MCP settings kept only in kiro-cli's own files stop applying,
-and the hosts under Known cost lose Kiro.
+instead of kiro-cli, a Kiro sign-in kept only by kiro-cli must be redone once,
+kiro-cli `--agent` specs and MCP settings kept only in kiro-cli's own files stop
+applying, and the hosts under Known cost lose Kiro.
+
+Two carry-overs keep an install that used Kiro CLI signed in. A `KIRO_API_KEY`
+the gateway starts with signs Kiro Crew's engine in while
+`agent.kas_api_key_sign_in` is not set in `config.json`; a saved value wins
+(`2026-12-19-a-kiro-api-key-signs-in-an-install-that-used-kiro-cli.md` in `docs/decisions/`).
+The remote MCP sign-ins kiro-cli's v2 engine kept are copied once into Kiro
+Crew's MCP sign-in vault, for each configured server it holds no sign-in for: a
+server of the main agent spec, of the global mcp.json files or of an agent spec, not
+one only a workspace's mcp.json names
+(`2026-12-19-kiro-crew-copies-the-mcp-sign-ins-the-kiro-cli-harness-kept.md` in `docs/decisions/`).
+Whether the install used Kiro CLI is the saved `"kiro"` harness choice or Bot
+pin, remembered at the first gateway start in `<data_home>/kas/used-kiro-cli`
+(`src/kiro_crew/kiro_cli_install.py`).
 
 ## Security considerations
 
 One sign-in store instead of two: credentials live only in Kiro Crew's sign-in
-(`kas-auth.md`), and nothing reads kiro-cli's store. The sandbox's `is_kiro_cli`
+(`kas-auth.md`), and nothing reads kiro-cli's store. The one read of kiro-cli's
+files is the once-per-install copy of its MCP sign-ins
+(`src/kiro_crew/mcp_grant_import.py`): the token and registration pair is read
+without following a link, each read is an SEL audit-only read event, the source
+is never changed, no value is logged, and kiro-cli 3.x's `~/.kiro/secrets.json`
+is not read. The sandbox's `is_kiro_cli`
 argv classification in `src/kiro_crew/dashboard/handlers/agents.py` and the
 kiro-cli handling in the `sandbox*.py` modules (for example `sandbox_argv.py`
 and `sandbox_leaves.py`) are removed with the call sites they guard,
@@ -282,10 +313,13 @@ where it reverses it, ships a superseding entry in its own pull request, as
 
 ## Open questions
 
-1. A governance policy that allows backend `"kiro"` and denies `"kas"`: refuse
-   the session with a message naming the policy (the conservative choice), or
-   map the allow onto KAS? Recommended: refuse, since mapping would widen what
-   the operator allowed.
+1. A governance policy that names backend `"kiro"`. Settled by the maintainer
+   ruling at
+   https://github.com/kirodotdev/KiroCrew/issues/21843#issuecomment-7812521302:
+   `"kiro"` names KAS for allow and deny alike: a deny of either id denies
+   KAS, asked through the scope's own matcher and logged, and the policy file
+   is never rewritten. A policy that allows `"kiro"` and denies `"kas"`
+   therefore denies KAS.
 2. Should `kirocrew doctor` offer to uninstall kiro-cli? Recommended: no; it
    names kiro-cli as unused and leaves it.
 3. How long does the one-time notice for a stored `"kiro"` stay before the

@@ -14,7 +14,6 @@
  4 apps/builtins/auto_improvement/backend/clone_setup.py
  1 apps/builtins/auto_improvement/profiles/github_repo/pr_recipe.py
  1 apps/manager_builtins.py
- 2 apps/manifest.py
  1 apps/official_catalog.py
  2 apps/registry_pipeline/caches.py
  1 apps/registry_pipeline/indexes.py
@@ -46,7 +45,6 @@
  1 config/fields.py
  1 config/loader_config.py
  3 config/loader_credentials.py
- 1 connections/mint.py
  2 connections/warm_runtime/spec_body.py
  1 context_assembly/output_contract.py
  1 cron_service/run_residue.py
@@ -134,7 +132,6 @@
  5 tool_call_title_shell_parse.py
  1 transcribe_ffmpeg.py
  1 transcribe_local.py
- 1 validation_parts/artifact_schemas.py
  2 voice_reply.py
  1 whatsapp/renderer.py
  5 widget_parse.py

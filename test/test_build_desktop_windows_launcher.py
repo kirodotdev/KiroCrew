@@ -26,11 +26,19 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
+import os
 import re
+import shutil
+import subprocess
+import sys
+import venv
 import zipfile
 from pathlib import Path
 
 import pytest
+
+from kiro_crew.testing.wait import default_timeout
 
 SCRIPT = Path(__file__).parent.parent / "packaging" / "build-desktop.sh"
 BUILD_WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "build.yml"
@@ -189,12 +197,12 @@ def _load_relocate():
     return module
 
 
-def _launcher(shebang: str, members: dict[str, str]) -> bytes:
+def _launcher(shebang: str, members: dict[str, str], stub: bytes = _STUB) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         for name, body in members.items():
             zf.writestr(name, body)
-    return _STUB + b"#!" + shebang.encode() + b"\n" + buf.getvalue()
+    return stub + b"#!" + shebang.encode() + b"\n" + buf.getvalue()
 
 
 def test_relocates_every_frozen_pip_launcher_and_leaves_native_exes(tmp_path: Path) -> None:
@@ -213,25 +221,97 @@ def test_relocates_every_frozen_pip_launcher_and_leaves_native_exes(tmp_path: Pa
     assert replaced == ["httpx", "pwcpp-cli"]
     assert sorted(p.name for p in scripts.iterdir()) == [
         "httpx-script.py",
-        "httpx.cmd",
+        "httpx.exe",
         "kirocrew.cmd",
         "pwcpp-cli-script.py",
-        "pwcpp-cli.cmd",
+        "pwcpp-cli.exe",
         "uv.exe",
     ]
     assert (scripts / "uv.exe").read_bytes() == native
     assert (scripts / "kirocrew.cmd").read_bytes() == b"left alone\r\n"
     assert (scripts / "httpx-script.py").read_text(encoding="utf-8") == _MAIN
 
-    raw = (scripts / "httpx.cmd").read_bytes()
-    assert raw.endswith(b"\r\n") and b"\n" not in raw.replace(b"\r\n", b"")
-    lines = raw.decode("ascii").split("\r\n")[:-1]
-    # Same environment scrub as the kirocrew shim, then the same interpreter
-    # one level up from Scripts\, running the payload pip froze into the .exe.
-    assert lines[:-1] == _render_cmd_launcher("Scripts")[:-1]
-    assert lines[-1] == '"%~dp0..\\python.exe" -s -P "%~dp0httpx-script.py" %*'
+    # The same stub, now naming the interpreter one level up from Scripts\,
+    # and a zip whose only member is the bootstrap.
+    raw = (scripts / "httpx.exe").read_bytes()
+    assert raw.startswith(_STUB + b'#!"<launcher_dir>\\..\\python.exe" -I -S -B\n')
+    with zipfile.ZipFile(scripts / "httpx.exe") as zf:
+        assert zf.namelist() == ["__main__.py"]
 
     assert relocate.frozen_launchers(scripts) == []
+
+
+_ARGV_MAIN = (
+    "import json, os, sys\n"
+    "print(json.dumps([sys.argv[1:], 'PYTHONPATH' in os.environ, 'PYTHONHOME' in os.environ,"
+    " sys.flags.no_user_site, sys.flags.safe_path, sys.flags.dont_write_bytecode]))\n"
+    "sys.exit(int(os.environ.get('KC_EXIT', '0')))\n"
+)
+
+#: The filer's cases in one argument list: a control, then each character
+#: cmd.exe reads in an argument.
+_ARGUMENTS = ["a b", "c", "a&type<nul>marker", "x|y", "x^y", "50% of %KCVAR%"]
+
+
+def _child_env(**pins: str) -> dict[str, str]:
+    # Drop every host PYTHON* setting (the suite's pycache redirect too), so write no bytecode.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+    return {**env, "PYTHONDONTWRITEBYTECODE": "1", **pins}
+
+
+def test_a_relocated_launcher_runs_the_script_with_the_callers_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pip's stub on Windows if found, else what it starts: ``python -I -S -B <launcher>``."""
+    stub = Path(sys.prefix, "Lib", "site-packages", "pip", "_vendor", "distlib", "t64.exe")
+    native = os.name == "nt" and stub.is_file()
+    relocate = _load_relocate()
+    # The bundle's layout, under a folder with a space: python.exe at the root.
+    root = tmp_path / "Kiro Crew"
+    scripts = root / "Scripts"
+    if native:
+        venv.create(root, with_pip=False)
+        shutil.copy(scripts / "python.exe", root / "python.exe")
+    else:
+        scripts.mkdir(parents=True)
+    launcher = _launcher(
+        _FROZEN, {"__main__.py": _ARGV_MAIN}, stub.read_bytes() if native else _STUB
+    )
+    (scripts / "show.exe").write_bytes(launcher)
+    assert relocate.relocate_scripts(root) == ["show"]
+    work = tmp_path / "work"
+    work.mkdir()
+    command = [sys.executable, "-I", "-S", "-B", str(scripts / "show.exe")]
+    if native:
+        # A caller's lookup: Windows' default extensions, from an empty folder.
+        monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        monkeypatch.chdir(work)
+        found = shutil.which("show", path=str(scripts))
+        assert found is not None
+        command = [found]
+    # Host PYTHON* settings are dropped; the scrub's subjects and UTF-8 output are pinned.
+    env = _child_env(
+        PYTHONPATH=str(tmp_path),
+        PYTHONHOME=str(tmp_path / "none"),
+        KC_EXIT="3",
+        KCVAR="EXPANDED",
+        PYTHONIOENCODING="utf-8",
+    )
+
+    result = subprocess.run(
+        [*command, *_ARGUMENTS],
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+        check=False,
+    )
+
+    assert json.loads(result.stdout) == [_ARGUMENTS, False, False, 1, True, 1], result.stderr
+    assert result.returncode == 3
+    assert not (work / "marker").exists()
 
 
 def test_a_frozen_launcher_without_a_payload_fails_the_build(tmp_path: Path) -> None:

@@ -21,6 +21,7 @@ from kiro_crew.acp.client import (  # noqa: F401
     AcpAuthRequired,
     AcpClient,
     AcpError,
+    _claude_adapter_honours_setting_sources,
     _is_config_value_rejection,
     advertised_model_ids,
     catalog_row_would_drop,
@@ -590,7 +591,11 @@ class AcpProvider(LLMProvider):
         from kiro_crew.agent_sdk.backends import known_limitation_issue
 
         backend = str(getattr(self._client, "backend", "") or "")
-        return known_limitation_issue(backend, getattr(self._client, "acp_config_options", None))
+        return known_limitation_issue(
+            backend,
+            getattr(self._client, "acp_config_options", None),
+            str(getattr(self._client, "agent_version", "") or ""),
+        )
 
     @property
     def agent_prompt_upgrade_notice(self) -> str:
@@ -612,13 +617,6 @@ class AcpProvider(LLMProvider):
         ``auto`` it asked for, because its folder's settings file is not Crew's,
         else ``""``. Recorded when the settings seed ran."""
         notice = getattr(self._client, "claude_mode_pinned_notice", "")
-        return notice if isinstance(notice, str) else ""
-
-    @property
-    def engine_fallback_notice(self) -> str:
-        """The notice that this chat runs on kiro-cli because the build default's
-        first move to Kiro Crew's engine failed, else ``""``. Recorded at the start."""
-        notice = getattr(self._client, "kas_engine_fallback_notice", "")
         return notice if isinstance(notice, str) else ""
 
     @property
@@ -654,6 +652,24 @@ class AcpProvider(LLMProvider):
             after = started_without_own_notice(failures, notice)
             notice = "\n\n".join(n for n in (notice, after) if n)
         return notice
+
+    @property
+    def withheld_notice_names_refusal(self) -> bool:
+        """Whether a line of ``withheld_credentials_notice`` says a tool, or a setting a
+        tool server needs, was refused or withheld from the agent: as the session start
+        found, or because the start dropped Crew's own servers."""
+        if getattr(self._client, "kas_notice_names_refusal", False) is True:
+            return True
+        # What that property adds to the recorded text is the dropped servers' part.
+        recorded = getattr(self._client, "kas_withheld_credentials_notice", "")
+        return self.withheld_credentials_notice != (recorded if isinstance(recorded, str) else "")
+
+    @property
+    def shell_refused_notice(self) -> str:
+        """The part of that notice saying the agent's own file refuses every shell
+        command, else ``""``. Recorded when the session was created, not on a load."""
+        notice = getattr(self._client, "shell_refused_notice", "")
+        return notice if isinstance(notice, str) else ""
 
     @property
     def zero_tool_ban_notice(self) -> str:
@@ -1160,7 +1176,13 @@ class AcpProvider(LLMProvider):
     def native_context_documents(self) -> dict[str, str]:
         if isinstance(self._client, AcpSessionProvider):
             return self._client.native_context_documents
-        return {}
+        # A direct client's own record: the agent prompt its envelope carried, for
+        # the agent the client runs now, so a switched agent keeps its own block.
+        from kiro_crew.acp.claude_spec_prompt import native_prompt_key
+
+        recorded = getattr(self._client, "_harness_native_documents", None) or {}
+        key = native_prompt_key(str(getattr(self._client, "_agent", "") or ""))
+        return {key: recorded[key]} if key in recorded else {}
 
     @property
     def session_head_held(self) -> bool:
@@ -1175,6 +1197,25 @@ class AcpProvider(LLMProvider):
         if isinstance(client, AcpSessionProvider):
             return bool(client._harness_state_text("project_memory_source"))
         return isinstance(client, AcpClient) and client.loads_project_memory
+
+    @property
+    def user_memory_loaded(self) -> frozenset[str]:
+        client = self._client
+        if isinstance(client, AcpSessionProvider):
+            process: AcpClient | AcpRuntime = client._runtime
+            stamps = client._harness_state_text("user_memory_stamps")
+            loaded = frozenset(stamps.split("\0")) if stamps else frozenset()
+        elif isinstance(client, AcpClient):
+            process, loaded = client, client.user_memory_loaded
+        else:
+            return frozenset()
+        # A process with folders of its own hidden may not read the files Crew reads, and an
+        # adapter below the floor can bring a Claude Code that loads no user rules.
+        if process._sandbox_hidden_dirs or not _claude_adapter_honours_setting_sources(
+            process._agent_version
+        ):
+            return frozenset()
+        return loaded
 
     @property
     def local_memory_held(self) -> bool | None:

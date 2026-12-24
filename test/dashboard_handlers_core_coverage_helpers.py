@@ -42,6 +42,7 @@ def _req(
     req.match_info = match_info or {}
     # An empty body, as a request that sends none has.
     req.content_length = 0
+    req.body_exists = False
     req.content = SimpleNamespace(read=AsyncMock(return_value=b""))
     claims: dict = {"user": user, "app": app_token}
     # The auth predicates read a claim three ways -- ``.get``, ``in`` and ``[]`` --

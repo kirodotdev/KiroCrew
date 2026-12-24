@@ -11,6 +11,7 @@ import ctypes
 import fnmatch
 import os
 import platform as _plat
+import signal
 import stat
 import struct as _struct
 import sys
@@ -717,7 +718,14 @@ def exec_agent(launch, argv):
     one FATAL line naming the command and the reason, then exit 1. The exception's
     own text names no path, and a traceback puts it last, where a caller that keeps
     the head of stderr cuts it off.
+
+    The agent gets SIGPIPE and SIGXFSZ at the default, as ``subprocess`` gives them to
+    a child: this interpreter ignored both at startup, and an ignore survives ``exec``.
+    Both are ignored again when the exec does not happen.
     """
+    startup_ignores = (signal.SIGPIPE, signal.SIGXFSZ)
+    for signum in startup_ignores:
+        signal.signal(signum, signal.SIG_DFL)
     try:
         if launch.execvp is None:
             os.execvp(argv[0], argv)
@@ -731,3 +739,6 @@ def exec_agent(launch, argv):
             for part in (argv[0], exc.strerror or exc)
         )
         sys.exit("sandbox: FATAL — cannot exec %s (%s)" % (command, reason))
+    finally:
+        for signum in startup_ignores:
+            signal.signal(signum, signal.SIG_IGN)

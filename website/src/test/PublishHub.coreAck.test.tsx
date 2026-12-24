@@ -130,8 +130,8 @@ describe('PublishHub — a core destination reaches the exposure acknowledgment'
     const dialog = await screen.findByRole('dialog')
     // Names the ONE exit that exists in the dashboard -- deleting the artifact -- WITHOUT
     // promising the exposure ends at that moment. It previously required "private or
-    // unpublish", which swapped one unavailable way out for another (`api.unpublishArtifact`
-    // and `api.updateArtifactSharing` are defined but called from zero components); it then
+    // unpublish", which swapped one unavailable way out for another (`api.updateArtifactSharing`
+    // has no caller; Unpublish came later, #54400); it then
     // said "stays public until you delete the artifact", which a delete against an
     // unreachable destination makes false -- that delete proceeds locally and leaves the
     // copy public. Note `/delet/` not `/delete/`: the copy reads "Deleting".

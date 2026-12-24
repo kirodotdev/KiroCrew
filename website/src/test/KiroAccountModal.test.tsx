@@ -440,6 +440,88 @@ describe('KiroAccountModal', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  // A shared credit pool's user with no personal limit: the Kiro CLI and IDE show
+  // the credits used and the purchased packs, with no bar and no balance.
+  it('shows the credits used and the purchased credits of a shared pool with no personal limit', async () => {
+    const usage = parseKiroUsagePayload({
+      usage: {
+        credits_used: 1234,
+        credits_no_limit: true,
+        resets: '2027-01-01',
+        add_on_credits: { left: 1100, total: 1500 },
+      },
+    })
+    expect(usage).toMatchObject({ used: 1234, limit: 0, noLimit: true })
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+
+    const pool = await screen.findByTestId('kiro-credits-shared-pool')
+    expect(within(pool).getByText('1,234')).toBeInTheDocument()
+    expect(within(pool).getByText(i18nT('components.kiroAccountModal.shared_pool_note'))).toBeInTheDocument()
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+    expect(within(screen.getByTestId('kiro-credits-add-on')).getByText(
+      i18nT('components.kiroAccountModal.additional_credits_value', { left: '1,100', total: '1,500' }),
+    )).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('shows the organization pool beside the credits the user used', async () => {
+    const usage = parseKiroUsagePayload({
+      usage: { credits_used: 12, credits_no_limit: true, credit_pool: { used: 90000, total: 100200 } },
+    })
+    expect(usage).toMatchObject({ used: 12, noLimit: true, creditPool: { used: 90000, total: 100200 } })
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+
+    expect(within(await screen.findByTestId('kiro-credits-shared-pool')).getByText('12')).toBeInTheDocument()
+    const org = screen.getByTestId('kiro-credits-organization-pool')
+    expect(within(org).getByText(
+      i18nT('components.kiroAccountModal.organization_pool_value', { used: '90,000', total: '100,200' }),
+    )).toBeInTheDocument()
+    expect(within(org).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '90000')
+  })
+
+  it('shows the organization pool used amount alone when it has no limit', async () => {
+    const usage = parseKiroUsagePayload({
+      usage: { credits_used: 12, credits_no_limit: true, credit_pool: { used: 900 } },
+    })
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+    const org = await screen.findByTestId('kiro-credits-organization-pool')
+    expect(within(org).getByText(
+      i18nT('components.kiroAccountModal.organization_pool_used', { used: '900' }),
+    )).toBeInTheDocument()
+    expect(within(org).queryByRole('progressbar')).not.toBeInTheDocument()
+  })
+
+  it('keeps a purchased-credit sum above one billion', () => {
+    const usage = parseKiroUsagePayload({
+      usage: { credits_used: 1, credits_no_limit: true, add_on_credits: { left: 1_020_000_000, total: 1_020_000_000 } },
+    })
+    expect((usage as KiroCreditUsage).addOnCredits).toEqual({ left: 1_020_000_000, total: 1_020_000_000 })
+  })
+
+  it('keeps a shared-pool used amount under one credit', () => {
+    const usage = parseKiroUsagePayload({ usage: { credits_used: 0.4, credits_no_limit: true } })
+    expect(usage).toMatchObject({ used: 0.4, noLimit: true })
+  })
+
+  it('drops a malformed organization pool', () => {
+    const usage = parseKiroUsagePayload({
+      usage: { credits_used: 5, credits_no_limit: true, credit_pool: { used: -1, total: 10 } },
+    })
+    expect((usage as KiroCreditUsage).creditPool).toBeUndefined()
+  })
+
+  it('drops a malformed purchased-credit sum and keeps the shared-pool reading', () => {
+    const usage = parseKiroUsagePayload({
+      usage: {
+        credits_used: 5,
+        credits_no_limit: true,
+        add_on_credits: { left: -1, total: 0 },
+      },
+    })
+    expect(usage).toMatchObject({ used: 5, noLimit: true })
+    expect((usage as KiroCreditUsage).addOnCredits).toBeUndefined()
+  })
+
   it('renders independent identity and usage failure states', async () => {
     renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage="none" />)
 

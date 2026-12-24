@@ -4,7 +4,15 @@ Creates a zip archive of all KiroCrew settings and memory for download
 via the dashboard, and restores from uploaded zip archives. Designed to
 work over HTTP for remote users (e.g. Linux Cloud Desktop → macOS browser).
 
-Credentials (.env, session secrets) are always excluded from exports.
+The export is a backup of this install. It leaves out Kiro Crew's own credential
+files by exact name wherever they sit (``EXPORT_EXCLUDE``: ``.env``,
+``.local_secret``, ``sel_hmac.key``, ``telemetry_salt``), and the top of the data
+home is an allowlist, so the secrets vault (``.vault``) is never selected. The
+settings documents, the memory, the files it carries from ``workspace/``,
+``plan_memory/`` and ``skills/``, and ``crons.json`` and ``hooks.json`` are
+copied as written: a token typed into a setting, a cron job's ``env`` values and
+any secret written into a job's or a hook's command go into the archive. A
+script job's vault grant (``secret_env``) holds only the secret's name.
 """
 
 from __future__ import annotations

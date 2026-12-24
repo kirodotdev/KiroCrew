@@ -5,6 +5,7 @@
                                                         print the pin row for that commit
     adoption_pin.py freeze <name>                       print <name>'s row with its copy frozen
     adoption_pin.py verify                              re-check every row of the shipped file
+    adoption_pin.py ceiling <checkout>                  which agent tools an adopted host lists
 
 ``compute`` clones the repository at the commit AND downloads its codeload archive,
 computes ``treeSha256`` on both (they must match) and ``archiveSha256``, and runs
@@ -153,8 +154,8 @@ _HOST_ROUTE_LEVELS = {
 #: Methods of a context seam published after the seam, with the level that publishes
 #: each, keyed ``<seam>.<method>``: ``ctx.turns.pool`` (app-kit-platform.md §32a),
 #: ``ctx.aws_cli.harden_bucket`` (§51), ``ctx.slack.link_thread`` (§57),
-#: ``ctx.spawn.can_require`` (level 64) and ``ctx.lifecycle.request_host_exec_grant``
-#: (§40). They count
+#: ``ctx.spawn.can_require`` (level 64), ``ctx.lifecycle.request_host_exec_grant``
+#: (§40) and ``ctx.chat_slots.set_hidden`` (§23a). They count
 #: where the method is read off that seam of a context (``ctx.turns.pool(...)``).
 _CONTEXT_SEAM_METHODS = {
     "turns.pool": 38,
@@ -162,6 +163,7 @@ _CONTEXT_SEAM_METHODS = {
     "slack.link_thread": 58,
     "spawn.can_require": 64,
     "lifecycle.request_host_exec_grant": 74,
+    "chat_slots.set_hidden": 103,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,
@@ -742,6 +744,104 @@ def _compute(repository: str, commit: str, min_sdk_level: int = 1) -> int:
     return 0
 
 
+def _ceiling(checkout: str) -> int:
+    """Print, tool by tool, what an adopted host lists of *checkout*'s ``agentTools``.
+
+    Offline: the checkout's ``app.json`` against the ceiling this build holds the app's
+    adopted record to (``app_agent_tools.frozen_entries``: its wheel copy, else the
+    block its pin row froze). ``frozen`` lists there at once with no grant; ``beyond``
+    waits for the owner's approval on the app's page (``app_agent_tools.ceiling_entries``),
+    and on a core older than that rule lists nowhere. A tool is frozen when its grant
+    entry is one the ceiling declares, the identity the page and an update use. A beyond
+    tool never lists when its name is reserved for another shipped app, and none of them
+    does when the rest of the block could never list (a ``strictSession`` tool among
+    them, or a namespace the wheel does not vouch for), as ``ToolApproval.approvable``
+    counts. A pinned app with an empty ceiling is checked the same way.
+
+    Exit 1 only for a completed comparison with a tool beyond, so a release knows its
+    owners have tools to approve before the catalog row moves. Exit 2, before any count,
+    when no comparison can run: the host would refuse the checkout's ``app.json`` (a
+    link, a hardlink, too large: the host's own read,
+    ``app_agent_tools.read_manifest_data_nolink``), the manifest or its block does not
+    parse or validate, no pin row of this build names the app, or this build cannot
+    verify a ceiling for it.
+    """
+    from dataclasses import replace
+
+    from kiro_crew.apps.agent_tool_grants import tool_entry
+    from kiro_crew.apps.app_agent_tools import (
+        _rest_may_list,
+        frozen_entries,
+        read_manifest_data_nolink,
+        shipped_tools,
+    )
+    from kiro_crew.apps.app_frame import process_backed
+    from kiro_crew.apps.builtin_adoption_pins import adoption_pin
+    from kiro_crew.apps.manifest import AppManifest
+    from kiro_crew.hooks import FileTooLargeError
+    from kiro_crew.platform_compat import is_link_or_junction
+
+    def refused(reason: str) -> int:
+        print(f"{checkout}: no comparison: {reason}", file=sys.stderr)
+        return 2
+
+    root = Path(checkout)
+    try:
+        if is_link_or_junction(root) or is_link_or_junction(root / "app.json"):
+            raise ValueError("a link, which adoption refuses")
+        raw = read_manifest_data_nolink(root.resolve())
+    except (
+        OSError,
+        UnicodeError,
+        ValueError,
+        RecursionError,
+        RuntimeError,
+        FileTooLargeError,
+    ) as exc:
+        return refused(f"the host refuses this app.json: {exc}")
+    try:
+        manifest = AppManifest.from_dict(raw)
+    except (TypeError, ValueError, RecursionError) as exc:
+        return refused(f"app.json does not parse: {exc}")
+    name, block = manifest.name, manifest.agentTools
+    errors = manifest.validate(app_root=root.resolve()) + block.validate(
+        name, process_backed(manifest)
+    )
+    if errors:
+        return refused(f"{name}: the manifest does not validate: {'; '.join(errors)}")
+    frozen = frozen_entries(name)
+    if frozen is None:
+        return refused(f"{name}: this build's ceiling for it cannot be verified")
+    ceiling = [t for t in shipped_tools() if t.app == name]
+    if adoption_pin(name) is None:
+        # Only a pinned app is adopted: an unpinned one has no adopted host to compare.
+        return refused(f"{name}: no pin row of this build names this app")
+    taken = {t.name for t in shipped_tools() if t.app != name}
+    digest = hashlib.sha256(json.dumps(raw.get("agentTools"), sort_keys=True).encode()).hexdigest()
+    print(f"{name} {manifest.version}: agentTools sha256 {digest}")
+    beyond = []
+    for decl in block.tools:
+        entry = tool_entry(block.route, decl)
+        if entry not in frozen:
+            beyond.append(decl)
+        print(f"{'frozen' if entry in frozen else 'beyond'} {entry}")
+    for gone in sorted({t.name for t in ceiling} - {t.name for t in block.tools}):
+        print(f"absent {gone}")
+    at_once = len(block.tools) - len(beyond)
+    if beyond and not _rest_may_list(name, replace(block, tools=beyond)):
+        never, waiting = len(beyond), 0
+    else:
+        never = sum(1 for d in beyond if d.name in taken)
+        waiting = len(beyond) - never
+    counts = [f"{at_once} list at once", f"{waiting} wait for the owner's approval"]
+    if never:
+        counts.append(
+            f"{never} never list (a strictSession tool, another namespace or a reserved name)"
+        )
+    print(f"on an adopted host: {', '.join(counts)}")
+    return 1 if beyond else 0
+
+
 def _freeze(name: str) -> int:
     """Print *name*'s current row with the ``deletedCopy`` its wheel copy freezes."""
     row = {**_current_row(name), DELETED_COPY_KEY: _frozen_copy(name)}
@@ -838,11 +938,15 @@ def main(argv: list[str] | None = None) -> int:
     freeze = sub.add_parser("freeze")
     freeze.add_argument("name")
     sub.add_parser("verify")
+    ceiling = sub.add_parser("ceiling")
+    ceiling.add_argument("checkout", help="an app checkout whose app.json to compare")
     args = parser.parse_args(argv)
     if args.command == "compute":
         return _compute(args.repository, args.commit, args.min_sdk_level)
     if args.command == "freeze":
         return _freeze(args.name)
+    if args.command == "ceiling":
+        return _ceiling(args.checkout)
     return _verify()
 
 

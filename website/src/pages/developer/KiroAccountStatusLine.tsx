@@ -76,8 +76,9 @@ export function KiroAccountStatusLine() {
           </SettingsLink>
         )}
       </p>
-      {/* A key that is set but not used: the line the sign-in card shows. */}
-      {engine?.api_key_ignored === true ? (
+      {/* A key that is set but not used: the line the sign-in card shows. A saved
+          key needs no setting step: the card's Use this key turns it on. */}
+      {engine?.api_key_ignored === true && (status?.authenticated === true || engine.api_key_source !== 'env_file') ? (
         <p className="m-0 mt-1 text-[12px] leading-relaxed text-muted" data-testid="kiro-account-api-key-ignored">
           <ApiKeyIgnoredText signedIn={status?.authenticated === true} />
         </p>

@@ -1045,10 +1045,9 @@ class TestValidateMcpToolArguments:
 
     def test_unsupported_validation_keywords_reject_fail_closed(self):
         """A constraint the subset can't enforce must never be silently
-        dropped — oneOf/$ref/multipleOf/patternProperties reject outright."""
+        dropped — not/multipleOf/patternProperties reject outright."""
         for kw, val in [
-            ("oneOf", [{"type": "string"}]),
-            ("$ref", "#/defs/x"),
+            ("not", {"type": "string"}),
             ("multipleOf", 2),
             ("patternProperties", {"^x": {}}),
             ("if", {"type": "string"}),
@@ -1415,3 +1414,12 @@ class TestFilePathShape:
         # The plain spelling is not verbatim-only, so its trailing space is
         # trimmed and admitted as before.
         validate_tool_args({"path": "C:\\Users\\me\\name ", "content": "x"}, FILE_WRITE_SCHEMA)
+
+
+def test_numeric_field_with_bounds_rejects_nan():
+    from kiro_crew.validation import validate_field
+
+    spec = FieldSpec("delay", (int, float), min_val=1, max_val=10)
+    with pytest.raises(ValidationError):
+        validate_field(float("nan"), spec)
+    assert validate_field(5, spec) == 5

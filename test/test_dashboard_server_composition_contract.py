@@ -184,8 +184,11 @@ _BASE_NAMES = frozenset("""
 #: SHA-256 of the sorted ``"<name> <kind> <signature>"`` lines of every name in
 #: ``_BASE_OWNERS``, captured from the one-module file before the split: each moved
 #: name keeps the kind and signature it had there, except ``_apply_startup_yolo``,
-#: which also takes the gateway's ``approval_mode``.
-_BASE_SHAPE_DIGEST = "8177a15dcf3115ecb5fbe803a7f343b86cca6a8bb28555e72ed57bbe2852b33f"
+#: which also takes the gateway's ``approval_mode``, and ``_make_csrf_middleware``,
+#: which also takes the keyword-only listener holders ``tailnet_direct`` and
+#: ``ssm_gate``, and ``_kick_session_search_index``, which also takes the keyword-only
+#: event ``after``.
+_BASE_SHAPE_DIGEST = "f76baca7ef5ad303c89f36a03dc12dbadb58696266791d224ffebb311234dbe3"
 
 #: The definitions of the one-module file that ``_BASE_OWNERS`` does not name: the two
 #: entrypoints, and the helpers repository guards read by path or that own module

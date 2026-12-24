@@ -397,7 +397,7 @@ def _ask_gateway(provider_id: str, port: int | None) -> dict[str, Any]:
     import urllib.request
 
     from kiro_crew.cli_commands_gateway_api import _client_port, _internal_secret
-    from kiro_crew.loopback_http import loopback_urlopen
+    from kiro_crew.loopback_http import gateway_socket_kwargs, loopback_urlopen
 
     resolved = _client_port(port)
     request = urllib.request.Request(
@@ -409,7 +409,7 @@ def _ask_gateway(provider_id: str, port: int | None) -> dict[str, Any]:
         },
         method="POST",
     )
-    with loopback_urlopen(request, timeout=120) as response:
+    with loopback_urlopen(request, timeout=120, **gateway_socket_kwargs(resolved)) as response:
         return json.loads(response.read().decode("utf-8"))
 
 

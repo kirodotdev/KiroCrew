@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -45,6 +46,56 @@ Assistant responded: {assistant_response}
 
 Respond with ONLY a JSON object: {{"score": <1-5>, "reason": "<brief explanation>"}}
 """
+
+
+_JSON_DECODER = json.JSONDecoder()
+
+
+def _verdict_object(raw: str) -> dict[str, Any]:
+    """Return the judge's verdict: the one top-level JSON object in *raw* holding a score.
+
+    Prose around the verdict may hold braces of its own (``the {fruit}``, an
+    echoed ``{score, reason}``): each ``{`` that does not start a JSON value counts
+    as an open prose brace until a ``}`` closes it, and an object found while one
+    is open sits inside something else, so it is never the verdict. That keeps a
+    truncated wrapper (``{"verdict": {"score": 5}``) from passing off its inner
+    object. While a prose brace is open, a double-quoted string is skipped whole,
+    so a brace inside one (``{"note": "}", "inner": {"score": 1}``) neither closes
+    nor opens anything; an unpaired ``"`` there keeps the brace open, so the
+    reply reads as having no verdict.
+    ``llm_helpers._extract_json_of_type`` is not used here because it retries at
+    every brace and so would take a wrapper's inner object. Raises ``ValueError``
+    when no such object exists or two different ones do.
+    """
+    found: list[dict[str, Any]] = []
+    open_prose_braces = 0
+    in_string = False
+    i = raw.index("{")
+    while i < len(raw):
+        ch = raw[i]
+        if in_string:
+            if ch == "\\":
+                i += 2
+                continue
+            in_string = ch != '"'
+        elif ch == '"' and open_prose_braces:
+            in_string = True
+        elif ch == "}":
+            open_prose_braces = max(open_prose_braces - 1, 0)
+        elif ch == "{":
+            try:
+                value, end = _JSON_DECODER.raw_decode(raw, i)
+            except json.JSONDecodeError:
+                open_prose_braces += 1
+            else:
+                if not open_prose_braces and isinstance(value, dict) and "score" in value:
+                    found.append(value)
+                i = end
+                continue
+        i += 1
+    if not found or any(candidate != found[0] for candidate in found[1:]):
+        raise ValueError("no single JSON object holds a score")
+    return found[0]
 
 
 @dataclass
@@ -118,14 +169,18 @@ class LLMJudge:
 
         raw = strip_steering_markers("".join(chunks))
         try:
-            start = raw.index("{")
-            end = raw.rindex("}") + 1
-            data = json.loads(raw[start:end])
+            data = _verdict_object(raw)
             reason = data.get("reason")
             # Always text: the caller redacts the reason after recording the
             # verdict, and a null or non-string reason would fail that step.
             reason = "" if reason is None else str(reason)
-            return JudgeVerdict(score=float(data["score"]), reason=reason)
-        except (ValueError, KeyError):
-            logger.warning("Judge returned unparseable response: %s", raw[:200])
+            score = float(data["score"])
+            # The prompt asks for 1-5; a finite score outside it would pass any threshold.
+            if not math.isfinite(score) or not 1 <= score <= 5:
+                raise ValueError("score outside 1-5")
+            return JudgeVerdict(score=score, reason=reason)
+        except (ValueError, KeyError, TypeError, OverflowError):
+            # The reply itself stays out of the log: it can hold scenario text, and
+            # the caller redacts only the verdict's reason.
+            logger.warning("Judge returned an unparseable response (%d chars)", len(raw))
             return JudgeVerdict(score=0, reason=f"parse_error: {raw[:100]}")

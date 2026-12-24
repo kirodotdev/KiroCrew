@@ -34,6 +34,7 @@ from kiro_crew.cron_service.model import (
     CronJob,
     CronSchedule,
     parked_by_its_run,
+    used_servers_field,
 )
 from kiro_crew.cron_service.schedule import pin_random_cron_fields
 from kiro_crew.cron_service.zone_default_migration import (
@@ -411,6 +412,10 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         source_template_prompt=_guard_str("source_template_prompt"),
         managed_by=_guard_str("managed_by"),
         app_manifest_digest=_guard_str("app_manifest_digest"),
+        crew_api_conversation=_guard_str("crew_api_conversation"),
+        crew_api_response=_guard_str("crew_api_response"),
+        crew_api_run_at=_guard_num("crew_api_run_at", 0.0),
+        crew_api_status=_guard_str("crew_api_status"),
         silent=j.get("silent", False),
         header=_guard_opt_str("header"),
         session_key=_guard_str("session_key"),
@@ -425,6 +430,8 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         last_failure_at=_guard_num("last_failure_at", 0.0),
         consecutive_failures=_guard_num("consecutive_failures", 0),
         limit_hold_until=_guard_num("limit_hold_until", 0.0),
+        usage_hold_until=_guard_num("usage_hold_until", 0.0),
+        usage_hold_account=_guard_str("usage_hold_account"),
         skip_dates=_str_list("skip_dates"),
         timezone=_guard_str("timezone"),
         persistent_session=j.get("persistent_session", True),
@@ -438,6 +445,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         target_session_key=_guard_str("target_session_key"),
         project_path=_guard_str("project_path"),
         model=_guard_str("model"),
+        mcp_servers_used=used_servers_field(j.get("mcp_servers_used")),
         last_retry_count=_guard_num("last_retry_count", 0),
         last_retry_run_ts=_guard_num("last_retry_run_ts", 0.0),
         run_generation=_guard_num("run_generation", 0),
@@ -657,6 +665,10 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["user_pause_generation"] = j.user_pause_generation
     if j.limit_hold_until:
         record["limit_hold_until"] = j.limit_hold_until
+    if j.usage_hold_until:
+        record["usage_hold_until"] = j.usage_hold_until
+    if j.usage_hold_account:
+        record["usage_hold_account"] = j.usage_hold_account
     if j.user_pause_requested:
         record["user_pause_requested"] = True
     # The optional ownership keys follow the same compatibility rule. An older
@@ -665,6 +677,14 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["managed_by"] = j.managed_by
     if j.app_manifest_digest:
         record["app_manifest_digest"] = j.app_manifest_digest
+    if j.crew_api_conversation:
+        record["crew_api_conversation"] = j.crew_api_conversation
+    if j.crew_api_response:
+        record["crew_api_response"] = j.crew_api_response
+    if j.crew_api_run_at:
+        record["crew_api_run_at"] = j.crew_api_run_at
+    if j.crew_api_status:
+        record["crew_api_status"] = j.crew_api_status
     if j.person_owner_key:
         record["person_owner_key"] = j.person_owner_key
     if j.released_app_origin:
@@ -708,17 +728,22 @@ def job_record(j: CronJob) -> dict[str, Any]:
     # kind saves to the bytes an older build wrote.
     if j.last_error_kind:
         record["last_error_kind"] = j.last_error_kind
+    # The servers its agent runs called, by the same rule.
+    if j.mcp_servers_used:
+        record["mcp_servers_used"] = dict(j.mcp_servers_used)
     return record
 
 
 #: Every key :func:`job_record` can write, read off the encoder itself so the two
 #: cannot drift: a job that sets each conditionally written key
 #: (``user_pause_generation``, ``user_pause_requested``, ``managed_by``, ``app_manifest_digest``,
-#: ``person_owner_key``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
+#: ``crew_api_conversation``, ``crew_api_response``, ``crew_api_run_at``, ``crew_api_status``, ``person_owner_key``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
 #: ``acked_item_ids`` with ``acked_item_ids_digest``,
 #: ``project_path``, ``new_chat_per_run``, ``notify_only``, ``secret_env_resurfaced_pin``,
 #: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``,
-#: ``limit_hold_until``, ``wait_for_host_sign_in`` (written only when off), and a
+#: ``limit_hold_until``, ``usage_hold_until``, ``usage_hold_account``,
+#: ``wait_for_host_sign_in`` (written only when off),
+#: ``mcp_servers_used``, and a
 #: non-default ``auto_pause_after_failures`` and ``alert_after_failures``, which are omitted
 #: at the default). A record key outside this set came from a newer build. A key
 #: inside it is this build's to write or to omit, so a value this build cleared
@@ -733,8 +758,14 @@ _KNOWN_JOB_KEYS = frozenset(
             user_pause_generation=1,
             user_pause_requested=True,
             limit_hold_until=1.0,
+            usage_hold_until=1.0,
+            usage_hold_account="-",
             managed_by="-",
             app_manifest_digest="-",
+            crew_api_conversation="-",
+            crew_api_response="-",
+            crew_api_run_at=1.0,
+            crew_api_status="-",
             person_owner_key="-",
             released_app_origin="-",
             owner_member_id="-",
@@ -750,6 +781,7 @@ _KNOWN_JOB_KEYS = frozenset(
             channel_type="-",
             target_id="-",
             last_error_kind="-",
+            mcp_servers_used={"-": 0},
             auto_pause_after_failures=0,
             alert_after_failures=2,
             acked_item_ids=["-"],

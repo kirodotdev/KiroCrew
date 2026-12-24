@@ -23,6 +23,7 @@ from kiro_crew.dashboard.state import row_mid
 from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.llm_helpers import (
     _NO_PRIOR_STATS,
+    _sum_usage,
     engine_attributed_model,
     provider_active_model,
     usage_has_billing,
@@ -62,6 +63,9 @@ if TYPE_CHECKING:
         read_turn_model,
         record_interaction_event,
         telemetry_channel_of,
+    )
+    from kiro_crew.dashboard.chat_turn.background_compaction import (
+        _start_background_summary,
     )
     from kiro_crew.dashboard.chat_turn.file_changes import _turn_rows
     from kiro_crew.dashboard.chat_turn.mcp_session import _redact_acp_string
@@ -1136,6 +1140,7 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
         # bill the turn a second time. Claimed here, the seam sees it
         # recorded and writes nothing.
         turn._turn_usage_persisted = True
+        _note_turn_billed(turn, _u)
         # Late backfill: CC reports model only via the `init`
         # system event which arrives after the run starts, so
         # slot.model may still be empty here even though the
@@ -1306,13 +1311,18 @@ async def _turn_context_usage(turn: _ChatTurn) -> None:
         and _responsive_turn.interrupted
         and responsive_chat.first_priority_id(slot) is not None
     )
+    # A KAS chat background compaction covers starts its summary here, past its
+    # start line, while the chat keeps working (background_compaction). Before the
+    # threshold check, so a chat this hands back to today's compaction (a private
+    # chat) is compacted by that check at this same turn end.
+    _start_background_summary(state, slot, session_key, client)
     if _defer_compaction:
         state.sessions.check_context_usage(session_key, client, defer_compaction=True)
     else:
         state.sessions.check_context_usage(session_key, client)
     pct = client.context_usage_pct()
     state.broadcast_context_usage(slot.key, _context_usage_payload(slot.key, client))
-    if turn._turn_lands:
+    if turn._turn_lands and not getattr(turn, "_recovering_provider_artifact", False):
         # An unacted turn (promise-only, or a tool call leaked as text) is
         # deliberately NOT recorded as a landed success: it announced or
         # serialized work it never did, so counting it would tell the
@@ -1391,6 +1401,19 @@ def _emit_ttft_metric(t0: float, session_key: str, *, is_new: bool, resumed: boo
         )
     except Exception:
         logger.debug("TTFT metric emission failed", exc_info=True)
+
+
+def _note_turn_billed(turn: _ChatTurn, usage: TurnUsage) -> None:
+    """Add what the engine billed *turn* to its slot's total (``slot._billed_usage``), once.
+
+    Called where the turn's usage row is written, with the figures the row gets, so a
+    recovery turn on the same slot adds its own and no turn is counted twice.
+    """
+    if turn._turn_usage_noted or not usage_has_billing(usage):
+        return
+    turn._turn_usage_noted = True
+    billed = turn.slot._billed_usage
+    turn.slot._billed_usage = usage if billed is None else _sum_usage(billed, usage)
 
 
 class _AbnormalTurnEvent:

@@ -6,7 +6,8 @@ import { CrewApiError } from '@aws/kiro-crew';
  * - `revoked`: the owner revoked the app's access or turned third-party access off. Connect again.
  * - `paused`: the grant is paused; it answers again once it is resumed. Waiting for a retry does not help.
  * - `signed_out`: the credential is missing or expired. The app's server refreshes it or connects again.
- * - `unreachable`: no answer came back at all.
+ * - `unreachable`: no answer came back at all, or the app's own server answered with error code
+ *   `unreachable` because Kiro Crew gave it no answer.
  */
 export type ConnectionProblem = 'revoked' | 'paused' | 'signed_out' | 'unreachable';
 
@@ -20,6 +21,8 @@ export function connectionProblem(error: unknown): ConnectionProblem | undefined
       case 'grant_paused':
       case 'connector_definition_changed':
         return 'paused';
+      case 'unreachable':
+        return 'unreachable';
       case 'invalid_token':
         return 'signed_out';
       default:

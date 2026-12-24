@@ -9,7 +9,7 @@ import { inUntrustedContent } from '../guide/guideMarkers'
 import { useRenderedLocationIsCurrent } from './useRenderedLocationIsCurrent'
 import { attachUserScrollIntent, pollRowSettled } from '../utils/searchScroll'
 import type { SettingEntry } from '../components/commandPalette/settingsTypes'
-import { AGENT_SANDBOX_HIGHLIGHT_ANCHOR, DEFAULT_CREWMATE_HIGHLIGHT_ANCHOR, KIRO_SIGN_IN_HIGHLIGHT_ANCHOR } from './settingHighlightIds'
+import { AGENT_SANDBOX_HIGHLIGHT_ANCHOR, DEFAULT_CREWMATE_HIGHLIGHT_ANCHOR, DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR, KIRO_SIGN_IN_HIGHLIGHT_ANCHOR } from './settingHighlightIds'
 
 /**
  * Legacy highlight-id migrations. Registry ids are `<tab>.<kebab-label>`, so
@@ -103,6 +103,13 @@ const LEGACY_ID_EXACT: Record<string, string> = {
   'display.show-linked-items-expanded-on-session-cards': 'chat.show-linked-items-expanded-on-session-cards',
   // The crew_api_data preview's label now names what it covers.
   'developer.pages-read-through-the-crew-api': 'developer.artifacts-via-crew-api',
+  // The engine previews name the engine Kiro Agent, not KAS (#55499).
+  // Background jobs left Feature previews; their Auto background switch is in
+  // Chat > Advanced now.
+  'developer.kas-background-jobs': 'chat.move-long-commands-to-the-background-automatically',
+  'developer.kiro-agent-background-jobs': 'chat.move-long-commands-to-the-background-automatically',
+  'developer.move-long-commands-to-the-background-automatically': 'chat.move-long-commands-to-the-background-automatically',
+  'developer.kas-sub-agents': 'developer.kiro-agent-sub-agents',
 }
 
 /** The ids `LEGACY_ID_EXACT` rewrites, for the test that none is live. */
@@ -163,14 +170,16 @@ export function resolveSettingElementStrict(entry: SettingEntry): HTMLElement | 
 }
 
 // The deep-link ids live in their own module; callers keep importing them from here.
-export { AGENT_SANDBOX_HIGHLIGHT_ANCHOR, DEFAULT_CREWMATE_HIGHLIGHT_ANCHOR, KIRO_SIGN_IN_HIGHLIGHT_ANCHOR, SETTINGS_DEFAULT_MODEL_ID, SETTINGS_TURN_TIME_LIMIT_HIGHLIGHT, SETTINGS_TURN_TIME_LIMIT_KEY } from './settingHighlightIds'
+export { AGENT_SANDBOX_HIGHLIGHT_ANCHOR, DEFAULT_CREWMATE_HIGHLIGHT_ANCHOR, DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR, KIRO_SIGN_IN_HIGHLIGHT_ANCHOR, SETTINGS_DEFAULT_MODEL_ID, SETTINGS_TURN_TIME_LIMIT_HIGHLIGHT, SETTINGS_TURN_TIME_LIMIT_KEY } from './settingHighlightIds'
 /** Anchors whose card mounts AFTER its page: the sign-in card waits on its
- *  lazy chunk, the Default crewmate and Sandbox rows on the config query. A
+ *  lazy chunk, the Default crewmate and Sandbox rows on the config query, the
+ *  desktop agent's setup on both its chunk and the desktop app's answer. A
  *  `key:` link to one of these waits for the element instead of stripping the param. */
 const LATE_MOUNT_ANCHORS: ReadonlySet<string> = new Set([
   KIRO_SIGN_IN_HIGHLIGHT_ANCHOR,
   DEFAULT_CREWMATE_HIGHLIGHT_ANCHOR,
   AGENT_SANDBOX_HIGHLIGHT_ANCHOR,
+  DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR,
 ])
 
 

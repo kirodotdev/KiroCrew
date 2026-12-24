@@ -397,6 +397,35 @@ async def test_closed_gate_denies_an_api_route_and_allows_login(lts: None) -> No
 
 
 @pytest.mark.asyncio
+async def test_closed_gate_answers_the_card_and_bot_routes_in_the_crew_api_shape(lts: None) -> None:
+    client = await _client(_gated_app(FakeLogin()))
+    try:
+        for method, path in (
+            ("GET", "/v1/crew/owner/cards"),
+            ("POST", "/v1/crew/owner/cards/cc_x/decision"),
+            ("GET", "/v1/crew/owner/bots/scout"),
+            ("PATCH", "/v1/crew/owner/bots/scout"),
+            ("DELETE", "/v1/crew/owner/bots/scout"),
+            ("POST", "/v1/crew/owner/bots/scout/avatar"),
+            ("GET", "/v1/crew/chats"),
+            ("POST", "/v1/crew/chats"),
+        ):
+            resp = await client.request(method, path)
+            assert resp.status == 403, path
+            body = await resp.json()
+            assert body["error"]["code"] == "lts_gate_closed", body
+            assert body["error"]["type"] == "permission_error"
+            assert resp.headers["X-Request-Id"] == body["error"]["request_id"]
+            assert resp.headers["Crew-API-Version"]
+        # Every other route keeps the shape the gate gives it.
+        assert (await (await client.get("/v1/models")).json())["code"] == "lts_gate_closed"
+        goals = await client.get("/v1/crew/owner/bots/scout/goals")
+        assert (await goals.json())["code"] == "lts_gate_closed"
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
 async def test_closed_gate_denies_an_unknown_route(lts: None) -> None:
     client = await _client(_gated_app(FakeLogin()))
     try:

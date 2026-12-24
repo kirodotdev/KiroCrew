@@ -16,7 +16,7 @@ Instance fields written: ``_dead_reason``, ``_forward_id_seq``, ``_grant_callers
 ``_stub_agents``, ``_stub_inboxes``, ``refcount``.
 
 Instance fields read: ``_gone_broadcast``, ``_inbox_lock``, ``_lease_awaiting_release``,
-``pool_key``, ``stdin``, ``supports_caller_identity``.
+``exclusive_token``, ``pool_key``, ``stdin``, ``supports_caller_identity``.
 """
 
 from __future__ import annotations
@@ -281,6 +281,28 @@ async def detach_stub(self: Backend, stub_uuid: str) -> int:
     return self.refcount
 
 
+def _upstream_progress_token(fid: str, token: Any, *, private: bool) -> Optional[str]:
+    """The token a request forwarded as ``fid`` carries upstream, or None to keep its own.
+
+    A client picks its own ``progressToken``, so two stubs on one pooled backend
+    can hold the same one; a notification naming it then has no single owner.
+    On a pooled backend each request therefore goes upstream with a token of its
+    own, and ``backend_routing`` restores the stub's token on the way back.
+    A connection-private backend (*private*) keeps the token as sent. The caller
+    block, built from the request before this rewrite, still names the stub's own token.
+    """
+    if private or isinstance(token, bool) or not isinstance(token, (str, int)):
+        return None
+    return f"{fid}.{uuid.uuid4().hex}"
+
+
+def _with_progress_token(msg: dict[str, Any], token: str) -> dict[str, Any]:
+    """A copy of request ``msg`` whose ``params._meta.progressToken`` is ``token``."""
+    params = dict(msg["params"])
+    params["_meta"] = {**params["_meta"], "progressToken": token}
+    return {**msg, "params": params}
+
+
 def _next_forward_id(self: Backend) -> str:
     """Return a monotonic gateway-scoped id for rewriting stub requests."""
     self._forward_id_seq += 1
@@ -390,6 +412,7 @@ async def forward_from_stub(
     # table, not us.
     retry_fid: Optional[str] = None
     gated_fid: Optional[str] = None
+    upstream_token: Optional[str] = None
     if isinstance(msg, dict):
         orig_id = msg.get("id")
         has_method = "method" in msg
@@ -434,12 +457,16 @@ async def forward_from_stub(
                 _uris = _filter.get("resourceSubscriptions") if isinstance(_filter, dict) else None
                 if isinstance(_uris, list):
                     listen_uris = frozenset(u for u in _uris if isinstance(u, str))
+            upstream_token = _upstream_progress_token(
+                fid, progress_token, private=bool(self.exclusive_token)
+            )
             self._pending_requests[fid] = _PendingRequest(
                 stub_uuid=stub_uuid,
                 original_id=orig_id,
                 method=str(method or ""),
                 t_start_ms=time.monotonic() * 1000.0,
                 progress_token=progress_token,
+                upstream_progress_token=upstream_token,
                 session_key=(caller.session_key if caller is not None else ""),
                 tool_name=tool_name,
                 tool_arguments=tool_arguments,
@@ -511,6 +538,9 @@ async def forward_from_stub(
             msg = _inject_caller_meta(msg, _carry_tool_call_id(caller, msg))
         if self.supports_caller_identity and tenant_nonce:
             msg = _inject_tenant_meta(msg, tenant_nonce)
+        if upstream_token is not None:
+            # After the caller block: that block carries the request's own token.
+            msg = _with_progress_token(msg, upstream_token)
         if retry_fid is not None:
             # The frame exactly as it goes upstream -- identity blocks
             # included -- so a retry after a rehandshake is the same request.

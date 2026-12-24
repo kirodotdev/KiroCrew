@@ -434,6 +434,109 @@ def test_cwd_sets_the_chat_project_without_a_folder(monkeypatch, tmp_path):
     assert not any(c[1] == "/api/chat/folders" for c in gw.calls)
     create = next(c for c in gw.calls if c[:2] == ("POST", "/api/chat/slots"))
     assert "folder_id" not in create[2] and create[2]["no_session_folder"] is True
+    assert create[2]["title"].startswith("headless ")
+
+
+# ---------- --folder and --title ----------
+FOLDERS = [
+    {"id": "aaaaaaaaaaaa", "name": "Bots", "parent_id": ""},
+    {"id": "bbbbbbbbbbbb", "name": "Slack", "parent_id": "aaaaaaaaaaaa"},
+]
+
+
+class FolderGateway(FakeGateway):
+    def call(self, method, path, body=None, timeout=60):
+        if path == "/api/chat/folders" and method == "GET":
+            self.calls.append((method, path, body))
+            return [dict(f) for f in FOLDERS]
+        return super().call(method, path, body, timeout)
+
+
+def _create_body(gw):
+    (create,) = [c[2] for c in gw.calls if c[:2] == ("POST", "/api/chat/slots")]
+    return create
+
+
+def test_folder_and_title_parse_and_are_stripped():
+    o = h.options_from_args(
+        _parse(["--headless", "-m", "x", "--folder", " Bots/Slack ", "--title", " thread 42 "])
+    )
+    assert (o.folder, o.title) == ("Bots/Slack", "thread 42")
+    o = h.options_from_args(_parse(["--headless", "-m", "x"]))
+    assert (o.folder, o.title) == ("", "")
+
+
+@pytest.mark.parametrize(
+    "extra, why",
+    [
+        (["--title", "  "], "--title must not be empty"),
+        (["--folder", ""], "--folder must not be empty"),
+        (["--title", "x" * 201], "--title must be at most 200"),
+        (["--title", "a\nb"], "--title must not contain control"),
+        (["--folder", "Bots\tSlack"], "--folder must not contain control"),
+        (["--continue-slot", ROOT, "--folder", "Bots"], "--continue-slot takes no --folder"),
+        (["--continue-slot", ROOT, "--title", "t"], "--continue-slot takes no --folder"),
+    ],
+)
+def test_bad_folder_or_title_is_a_usage_error(extra, why):
+    with pytest.raises(h.UsageError, match=why):
+        h.options_from_args(_parse(["--headless", "-m", "x", *extra]))
+
+
+def test_folder_and_title_need_headless():
+    assert h.refuse_headless_flags_without_headless(_parse(["-m", "x", "--folder", "B"])) == (
+        "--folder"
+    )
+    assert h.refuse_headless_flags_without_headless(_parse(["-m", "x", "--title", "t"])) == (
+        "--title"
+    )
+
+
+def test_title_replaces_the_fixed_headless_title(monkeypatch):
+    gw = FakeGateway([REPLY])
+    r = _run(_opts(title="slack thread 42"), gw, monkeypatch)
+    assert r.status == "done"
+    assert _create_body(gw)["title"] == "slack thread 42"
+    assert not any(c[1] == "/api/chat/folders" for c in gw.calls)
+
+
+@pytest.mark.parametrize("ref", ["Bots/Slack", "bbbbbbbbbbbb", "bots/slack"])
+def test_folder_files_the_new_chat_at_create(monkeypatch, ref):
+    gw = FolderGateway([REPLY])
+    r = _run(_opts(folder=ref), gw, monkeypatch)
+    assert r.status == "done"
+    assert _create_body(gw)["folder_id"] == "bbbbbbbbbbbb"
+    # Read before the create, so an unknown folder can refuse the run first.
+    folders_at = gw.calls.index(("GET", "/api/chat/folders", None))
+    assert folders_at < next(i for i, c in enumerate(gw.calls) if c[1] == "/api/chat/slots")
+
+
+def test_folder_still_applies_with_cwd(monkeypatch, tmp_path):
+    gw = FolderGateway([REPLY])
+    _run(_opts(folder="Bots", cwd=str(tmp_path)), gw, monkeypatch)
+    create = _create_body(gw)
+    assert (create["folder_id"], create["no_session_folder"]) == ("aaaaaaaaaaaa", True)
+    assert ("POST", f"/api/chat/slots/{ROOT}/project", {"project": str(tmp_path)}) in gw.calls
+
+
+@pytest.mark.parametrize(
+    "ref, why",
+    [
+        ("Bots/Nope", "--folder: folder not found"),
+        ("cccccccccccc", "--folder: folder not found"),
+        ("root", "--folder names the top level"),
+        # The resolver's own length cap applies; the CLI keeps no second one.
+        ("Bots/" + "x" * 2100, "--folder: folder path too long"),
+    ],
+)
+def test_an_unknown_folder_ends_the_run_before_a_chat_opens(monkeypatch, ref, why):
+    gw = FolderGateway([REPLY])
+    r = _run(_opts(folder=ref), gw, monkeypatch)
+    assert r.status == "error" and r.error.startswith(why)
+    assert r.to_json()["exit_code"] == h.EXIT_ERROR and r.slot == ""
+    assert not any(c[:2] == ("POST", "/api/chat/slots") for c in gw.calls)
+    # Resolved read-only: a missing folder is never created.
+    assert not any(c[:2] == ("POST", "/api/chat/folders") for c in gw.calls)
 
 
 def test_a_conductor_quiet_with_open_items_is_incomplete(monkeypatch):

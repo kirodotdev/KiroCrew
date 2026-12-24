@@ -49,21 +49,15 @@ The app will:
    extended cold-start window on every platform; a child that actually exits
    still fails immediately with its launch-log cause.
 5. Load the dashboard
-6. Point the user at Kiro CLI installation and sign-in on the gateway host when
-   either prerequisite is missing
+6. On a first run, or on a locked LTS gateway, show the gateway's Kiro sign-in
+   screen when Kiro Crew is not signed in. Outside a locked LTS gateway, an
+   install that finished setup opens the dashboard even when signed out; sign in
+   again from Settings → Kiro account.
 
 The Electron shell uses the same gateway-hosted setup screen as every browser;
-it has no separate installer or login runner, and it performs neither step. The
-screen links out to <https://kiro.dev/cli/> for the CLI, and names the commands
-the user runs to sign in: `kiro-cli login` for a personal account, or
-`kiro-cli login --use-device-flow --license pro` for organization SSO. Both are
-shown because the portal the bare command opens offers a free Builder ID
-alongside organization SSO, and picking the wrong one still succeeds — the
-mismatch only surfaces later as missing models. The app observes completion
-through the read-only `kiro-cli whoami` probe. Candidate selection is
-fail-closed: a broken higher-priority Kiro CLI is shown as needing repair and is
-not skipped in favor of a later candidate. Remote tunnel sessions check the
-remote gateway host.
+it has no separate installer or login runner. The screen signs Kiro Crew in to
+Kiro, or says why the engine cannot start; kiro-cli is not needed. Remote tunnel
+sessions check the remote gateway host.
 
 A user who will only use crews on other machines can connect to one instead of
 that setup: the screen's "Connect to a crew on another machine" link opens the
@@ -107,8 +101,9 @@ and each facade composes cohesive owners under `runtime/<area>/`:
 Three rules keep this layout safe to change:
 
 - Consumers require only the facades, except the update owners `main.js`
-  (`gateway-probe.js`, `install-splash.js`) and `ipc-registrar.js`
-  (`policy-channel.js`, `update-arm.js`, `gateway-arm.js`, `overnight.js`) require directly,
+  (`gateway-probe.js`, `install-splash.js`), `ipc-registrar.js`
+  (`policy-channel.js`, `update-arm.js`, `gateway-arm.js`, `overnight.js`) and
+  `gateway-supervisor.js` (`overnight.js`, for the spawn environment) require directly,
   and `runtime/desktop-agent/index.js` and `runtime/permission-guide/index.js`, which
   `main.js` composes as each area's own facade (see [Desktop agent](#desktop-agent)
   and [Permission guide](#permission-guide)). Their export names, factory options,
@@ -176,8 +171,11 @@ re-checks it on every spawn, exit or switch the supervisor announces and again
 each time the main window connects to that gateway (`onOwnGatewayServing`: a
 spawn is announced before the child listens), and disposes it at `will-quit`.
 It is offered only while this app runs the gateway it spawned
-(`ownsSpawnedGateway` in `computer-use-grant.js`), and nothing is registered
-until setup turns it on. Turning it off or clearing its chord applies whoever
+(`ownsSpawnedGateway` in `computer-use-grant.js`) and that gateway says the Ask
+Kiro Crew feature preview is on (`run-stop.js` `previewOn`; off by default, and
+unread is off, and a turned-on agent has it read again every 30 s, sooner after no
+answer), and nothing is registered until setup turns it on. The stored
+settings stay while the preview is off. Turning it off or clearing its chord applies whoever
 runs the gateway, so a reserved chord can always be given back.
 
 - `hotkey.js`: the shortcut, reserved under `shell:desktop-agent` in
@@ -187,13 +185,13 @@ runs the gateway, so a reserved chord can always be given back.
   cannot take it; released on disable, on a change, when the gateway is no longer
   this app's, and at quit.
 - `panel-window.js`: a `type: "panel"` window, content-protected, always on top
-  and on every Space, at the top center of the display under the pointer, shown
-  with `showInactive()`. Kiro Crew keeps its Dock tile, and stays the active
-  app, while the panel shows and after it hides: the panel's
+  and on every Space, its orb at the top center of the display under the
+  pointer, shown with `showInactive()`. Kiro Crew keeps its Dock tile, and
+  stays the active app, while the panel shows and after it hides: the panel's
   `setVisibleOnAllWorkspaces` call passes `skipTransformProcessType`, because
   without it Electron turns the app into an accessory, which takes the tile out
-  of the Dock and hands activation to the next app (`app-window-host.js` still
-  makes the call without it and puts the tile back with `keep-in-dock.js`). A shortcut press
+  of the Dock and hands activation to the next app (`app-window-host.js` passes
+  it too). A shortcut press
   or the tray's Ask with nothing live also calls `focus()`, so typing reaches
   the panel; a panel-type window takes
   key without activating the app (a click in the panel does activate it, as a
@@ -201,7 +199,17 @@ runs the gateway, so a reserved chord can always be given back.
   route on the dashboard's own session, signed in as the dashboard window is,
   and is created on first use and reused. It hides when the agent is turned off
   or the gateway stops being this app's, except during a run, whose Stop stays
-  on screen until the run ends. The local-dashboard gate admits its sender through
+  on screen until the run ends. Every hide, whatever made it (macOS included),
+  reaches the owner through the window's own `hide` event, which sends the
+  panel `desktop-agent:panel-hidden`, never kept for a later document, so the
+  panel ends its listening; a screen lock, which leaves the window on screen,
+  and a panel that reports listening while its window is hidden or the screen
+  is locked are told the same. Its `show` event, a display change that
+  places it again and an unlock send
+  `desktop-agent:panel-shown`, on which a card's buttons wait their half second
+  again and an ending counts as seen. Either notice of a hide drops a press still waiting for
+  the panel's document to load, and behind a locked screen a press or the
+  tray's Ask starts nothing (a press during a run still stops it). The local-dashboard gate admits its sender through
   `ipcRegistrar.admitLocalSurface`, and its mic requests never raise the macOS
   prompt (`mayAskForMic`). The window is frameless and transparent, with no
   vibrancy and the window's own shadow, redrawn after each fit: the page
@@ -209,25 +217,49 @@ runs the gateway, so a reserved chord can always be given back.
   tokens, as one surface that changes shape between them, and the window takes
   its size. The page reports it over the `desktop-agent:panel-size` invoke
   (`{width, height}`, CSS pixels), which answers `true` once the window has
-  taken it: the page asks for room before its surface grows and for less once
+  taken it, or the room the page has when its display holds less: the page asks for room before its surface grows and for less once
   it has shrunk. `clampPanelSize` ignores anything but two finite numbers and
-  clamps the width to 120 to 480 and the height to 56 to 360, rounded up. A
-  fit keeps the top edge (8 px under the menu bar) and the horizontal center
-  and never animates the window; a size the window already has still redraws
-  the shadow, as the surface may have changed shape inside it. The size is
-  kept across a hide, so the panel shows again at the size it last had. A
-  display added, removed or changed (`screen` `display-added`,
+  clamps the width to 36 to 480 and the height to 36 to 360, rounded up; the
+  first size is the 36 by 36 orb (`PANEL_ORB_SIZE`). The page has the dashboard's
+  zoom, so the window takes that size in points at the page's zoom. A fit keeps the window's
+  top-left corner, the orb's spot from `panel-placement.js`, so a face grows
+  right and down, and never animates the window. The preload says so with the
+  literal `desktopAgentAPI.pinsPanelOrigin: true`, and the page pins its frame
+  at the left edge only when it sees it, so a new page in an older shell, whose
+  window keeps its top center, stays centered; a size the window already
+  has still redraws the shadow, as the surface may have changed shape inside
+  it. The size is kept across a hide, so the panel shows again at the size it
+  last had. A display added, removed or changed (`screen` `display-added`,
   `display-removed`, `display-metrics-changed`) while the panel shows places it
-  again as a show does, at the top center of the display under the pointer.
+  again on its display while that display is there, and on the display under
+  the pointer once it is gone.
+- `panel-placement.js`: where the panel's orb goes on a display, pure. The
+  window's left edge is the display's center (`bounds`, where a notch's camera
+  housing is) minus half the orb, 8 pt inside the work area's sides; its top is
+  8 pt under the menu bar. The menu bar's height is the one shown now, kept by
+  display id (`rememberInset`) for when the menu bar hides, and 38 pt on a
+  built-in display or 25 pt on another one never seen with its menu bar.
 - `tray-items.js`: "Ask Kiro Crew", with the shortcut beside it, while the agent
-  is on, and "Stop" while a run is live and this app runs its gateway, the agent
-  turned off or its panel gone included, placed by the owner-agnostic
+  is offered and on, and "Stop" while a run is live and this app runs its
+  gateway, the agent or its preview turned off or its panel gone included, placed by the owner-agnostic
   `extraItems` of `close-hide-notice.js` `trayMenuTemplate`. Stop, like the
   shortcut pressed during a run, is the shell's stop: the shell stops the run at
   the gateway itself, so a hung or reloading panel cannot swallow it, and tells
   an open panel (`desktop-agent:shell-stop`) so it ends its own listening and
   sends. The panel sends no stop of its own for it, so one press is one stop
   request.
+- `tray-face.js`: the menu bar item's face, macOS only. The panel reports one
+  of `rest`, `done` and `notdone` with its state (a live run shows its ring on
+  the panel, which stays on screen, so it has no face of its own),
+  and the owner puts the template image `agent-<face>Template.png` (with its
+  `@2x`, beside `main.js`) and a tooltip that names the face on the item. Each
+  face is the crew mark with one badge in place of its top-right head; `rest`
+  is `trayTemplate.png` itself. The image changes only when the face or the
+  tray object does; an image that did not load changes nothing and counts as
+  not shown, so it is tried again. The owner puts the face on again each time the tray
+  rebuilds its menu, so an icon turned off and on gets it back. While the
+  agent cannot show the panel and nothing is live the face is `rest`, and
+  while a lost panel's run waits for the shell's stop it is `rest` too.
 - `run-stop.js`: the shell's own stop. `POST /api/computer-use/desktop-agent/stop`,
   then, when that fails, `GET /api/computer-use/desktop-agent`, each signed in
   with a token `mintLocalToken` mints for that one request, sent as `?token=` to
@@ -243,22 +275,30 @@ runs the gateway, so a reserved chord can always be given back.
 - `ipc.js`: every `desktop-agent:*` channel behind `assertLocalDashboard`, top
   document only. An invoke never rejects; the panel's own calls (its state, its
   hide, its mic claim, `desktop-agent:panel-size`) count only from the panel, in
-  arrival order. A size passes on its `width` and `height` alone, and anything
-  else, or a size from anyone but the panel, answers `false`. Sizes coalesce:
+  arrival order. The state's `tray` is a face from `tray-face.js`'s closed
+  list; a missing or unknown one reads as `rest`. A size passes on its
+  `width` and `height` alone, and anything else, or a size from anyone but the
+  panel, answers `false`. Sizes coalesce:
   while one from the panel's top document waits for its turn, a newer one takes
   its place and the older answers `false`, so a burst costs one resize.
 - `mic-owner.js`: which renderer holds the mic, each watched for going away
   once. A claim sends `desktop-agent:stop-other-voice` to every other dashboard
   document. The setup step asks macOS only right after a real click
   (`watchRealInput` in `computer-use-grant.js`, shared with the grant asks).
-- `ask-app.js` and `native/ask-app/`: the Ask app, a small launcher nested at
+- `ask-app.js` and `native/ask-app/`: the Ask app, which no build ships now
+  ([desktop-app](../../docs/build/desktop-app.md)), a small launcher nested at
   `Contents/Applications/Ask <display name>.app` that shows the panel. It opens
   `kirocrew://ask` at the app it sits in, and `deep-link-handler.js` hands that
   to the owner's `ask()`, which shows the panel as the tray's Ask does but sends
   `desktop-agent:summon`, which the panel answers by focusing its field, never
   by listening, sending or stopping, since any program can open the link; when
-  the panel may not show, the link opens Settings > Computer Use. Quitting the
-  Ask app only quits it. A launch that an `ask` link started (the link arrives
+  the panel may not show, the link opens Settings > Computer Use, or the Ask
+  Kiro Crew switch in Feature Previews while that is off (`previewOff()`).
+  Quitting the
+  Ask app opens `kirocrew://ask/quit` at the app it sits in while that app runs,
+  and the handler hands it to the owner's `askAppQuit()`: the panel's document
+  hears `desktop-agent:panel-hidden` and ends its listening, and nothing else
+  changes. A launch that an `ask` link started (the link arrives
   before `ready`) builds the main window hidden, unless a Dock click, a
   relaunch (`noteShowRequest`) or a bare `kirocrew://` came before the window
   existed, loads the
@@ -268,11 +308,7 @@ runs the gateway, so a reserved chord can always be given back.
   Settings' Open sends
   `desktop-agent:open-ask-app`, and the owner opens, with `shell.openPath`, the
   one `.app` in its own bundle's `Contents/Applications`, the rule both signing
-  lanes use, so the name staging gave it is never computed. Every macOS
-  electron-builder run builds it (`scripts/ask-app-stage.js`, the `beforePack`
-  hook, which runs `bash packaging/desktop-ask-app.sh`), so the builds below
-  carry it with no extra step. How it is built and signed:
-  [desktop-app](../../docs/build/desktop-app.md).
+  lanes use, so the name staging gave it is never computed.
 
 Settings are electron-store `desktopAgent.enabled` (default false) and
 `desktopAgent.hotkey` (default empty; setup suggests
@@ -366,9 +402,6 @@ sudo rm -rf /Applications/KiroCrew.app
 sudo cp -R "$APP_DIR/KiroCrew.app" /Applications/KiroCrew.app
 ```
 
-The build also stages the nested Ask app (`Contents/Applications`), which needs
-the Xcode command line tools (`xcode-select --install`).
-
 Launch via Spotlight (Cmd+Space → "KiroCrew"), Dock, or `open /Applications/KiroCrew.app`.
 Right-click the Dock icon → Options → Keep in Dock to pin it.
 
@@ -430,10 +463,10 @@ Notes:
   localized instructions remain native. Page boundaries use a short Win32
   alpha-blended cross-fade that follows the system client-area animation setting;
   extraction itself stays on the native progress page without timer-driven art.
-- A fresh install's native Finish page discloses that the default Kiro agent
-  needs a separately installed and authenticated Kiro CLI, names `kiro-cli
-  login`, and links to <https://kiro.dev/cli/>. It never runs either step.
-  Auto-updates skip the Finish page and keep their existing automatic relaunch.
+- A fresh install's native Finish page offers to launch the app; it names no
+  Kiro CLI prerequisite, since the default agent runs the KAS engine the app
+  carries. Auto-updates skip the Finish page and keep their existing automatic
+  relaunch.
 
 See `../../docs/guides/windows-install.md` for the CI-built installer and the
 current Windows support status.
@@ -547,7 +580,7 @@ each launch to get a fresh JWT — no manual paste required.
    families covered by different secrets, means refuse, not fall back: the
    home-wide `.local_secret` is not consulted here.
 2. If remote host configured for this port:
-   SSH: export PATH=<remotePath> KIROCREW_PORT=<port>; <bin> token
+   SSH: sh -c 'export PATH="<remotePath>" KIROCREW_PORT=<port>; <bin> token'
 3. Fallback: show manual token prompt
 ```
 
@@ -733,8 +766,9 @@ left as the user set it.
   the user's machines can hand one over) and
   `kirocrew://members[?member=<name>]` (open the Bots page, on the Bot whose
   roster `name`, its config key, is `<name>` when one is given), and the Ask
-  app's `kirocrew://ask` (see [Desktop agent](#desktop-agent)), which takes no
-  query, fragment or path and never reaches the dashboard. The route is rebuilt from the validated pieces, never copied from the URL, and a
+  app's `kirocrew://ask` and `kirocrew://ask/quit` (see
+  [Desktop agent](#desktop-agent)), which take no query or fragment, no path but
+  the quit's, and never reach the dashboard. The route is rebuilt from the validated pieces, never copied from the URL, and a
   link only navigates: the detail page takes its install, update and enable
   trigger from router state, never from a URL, and the add link's values reach
   the form through the store, never the dashboard's URL, so the click stays the

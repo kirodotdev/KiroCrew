@@ -22,7 +22,7 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Iterator, NamedTuple
+from typing import Any, Iterator, NamedTuple
 
 from kiro_crew import hooks as hooks_module
 from kiro_crew import skill_trust
@@ -85,6 +85,23 @@ def kas_read_capacity(key: str, capacity: int) -> int:
     1,000 plus 3 per key character covers it.
     """
     return max(1, min(capacity, KAS_SKILL_READ_CAPACITY - 1_000 - 3 * len(key)))
+
+
+def kas_read_budget(sessions: Any, session_key: str) -> dict[str, int]:
+    """What a read route adds to its answer for a caller whose session runs on KAS.
+
+    ``{"read_budget": KAS_SKILL_READ_CAPACITY}`` then, and ``{}`` for a session on
+    another engine, a key with no live provider, or no session manager (*sessions*
+    is ``None``). The MCP tool that carries the route's answer to a model fits its
+    reply under that bound, as it fits any read over budget.
+    """
+    from kiro_crew.agent_discovery import served_provider_label
+    from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
+
+    served = sessions.get_provider(session_key) if sessions is not None else None
+    if is_kas_provider_label(served_provider_label(served)):
+        return {"read_budget": KAS_SKILL_READ_CAPACITY}
+    return {}
 
 
 # Why an exact-key read delivered no body. Three values because the caller acts
@@ -213,8 +230,9 @@ _TOOL_READ_PATH_KEYS = ("path", "file_path", "filePath", "paths", "files")
 
 #: A whitespace/quote-delimited token ending in the skill basename — how a skill
 #: read appears inside a shell command (``cat /x/SKILL.md``). Anchored on the
-#: basename so it cannot match an arbitrary argument.
-_SHELL_SKILL_PATH_RE = re.compile(r"""[^\s"'|;&><]+SKILL\.md""")
+#: basename so it cannot match an arbitrary argument, nor another file's or an
+#: NTFS stream's longer name (``SKILL.md.bak``, ``SKILL.md:Zone.Identifier``).
+_SHELL_SKILL_PATH_RE = re.compile(r"""[^\s"'|;&><]+SKILL\.md(?![\w.:])""")
 
 
 #: Shell commands that deliver a file's CONTENT to the model. Deliberately
@@ -222,7 +240,11 @@ _SHELL_SKILL_PATH_RE = re.compile(r"""[^\s"'|;&><]+SKILL\.md""")
 #: merely names a path — ``rm``, ``mv``, ``wc``, ``chmod`` — earns nothing, and
 #: neither does ``grep``, which emits matching lines rather than the body.
 #: ``head``/``tail`` deliver a prefix, which is still a body the model read.
-_SHELL_READ_VERBS = frozenset({"cat", "bat", "head", "tail", "less", "more", "view", "type"})
+#: PowerShell's ``Get-Content`` and its ``gc`` alias print the file too; names
+#: are compared lower-case.
+_SHELL_READ_VERBS = frozenset(
+    {"cat", "bat", "head", "tail", "less", "more", "view", "type", "get-content", "gc"}
+)
 
 #: Tools whose result hands the model a file's content. ``grep``/``glob`` are
 #: read-KIND but return matches and names, not bodies, so they are excluded for
@@ -268,6 +290,15 @@ def _normalize_skill_text(text: str) -> str:
     """
     # Universal newlines, matching TEXT-mode reads: CRLF and lone CR both fold.
     return strip_utf8_bom(text).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _is_crlf_text(raw: bytes) -> bool:
+    """Whether *raw* has a line break and every one of them is CRLF.
+
+    A file that mixes endings is not CRLF: writing its folded text back as CRLF
+    would rewrite the LF lines its author kept.
+    """
+    return b"\r\n" in raw and raw.count(b"\n") == raw.count(b"\r\n") == raw.count(b"\r")
 
 
 def _trusted_project_key(self, project_dir: str | Path | None) -> str:
@@ -554,6 +585,7 @@ def load_skill(
     *,
     max_bytes: int | None = None,
     refusal_reasons: list[str] | None = None,
+    crlf_out: list[bool] | None = None,
 ) -> str | None:
     """Load a single skill's content by name (supports nested paths).
 
@@ -565,6 +597,11 @@ def load_skill(
     *refusal_reasons*, when given, receives why a candidate that was found
     could not be served (``size_cap``, or a reader's refusal); a ``None``
     with nothing appended means no tier holds the name at all.
+
+    The text is newline-folded (see :func:`_decode_skill_text`). *crlf_out*,
+    when given, receives one bool for a global or extra-path skill that was
+    served: whether its file on disk is all CRLF, so an editor can write it
+    back with the ending it was found with. A project skill appends nothing.
     """
     if not self._safe_name(name):
         return None
@@ -572,7 +609,7 @@ def load_skill(
     skill_file = self._dir / name / "SKILL.md"
     if skill_file.exists():
         content = self._read_global_skill_text(
-            skill_file, max_bytes, refusal_reasons=refusal_reasons
+            skill_file, max_bytes, refusal_reasons=refusal_reasons, crlf_out=crlf_out
         )
         if content is None:
             return None
@@ -588,7 +625,7 @@ def load_skill(
                     refusal_reasons.append("sensitive_path")
                 continue
             content = self._read_global_skill_text(
-                Path(resolved), max_bytes, refusal_reasons=refusal_reasons
+                Path(resolved), max_bytes, refusal_reasons=refusal_reasons, crlf_out=crlf_out
             )
             if content is None:
                 return None
@@ -659,6 +696,7 @@ def _read_global_skill_text(
     *,
     canonical_root: str | None = None,
     refusal_reasons: list[str] | None = None,
+    crlf_out: list[bool] | None = None,
 ) -> str | None:
     """A global skill body, bounded by *max_bytes* and decode-safe.
 
@@ -707,7 +745,11 @@ def _read_global_skill_text(
             refusal_reasons.append("reader_refused")
         return None
     text = _decode_skill_text(raw, strict=max_bytes is None)
-    return None if _html_skill_refused(self._parse_frontmatter_text(text), path) else text
+    if _html_skill_refused(self._parse_frontmatter_text(text), path):
+        return None
+    if crlf_out is not None:
+        crlf_out.append(_is_crlf_text(raw))
+    return text
 
 
 #: ``False`` while a body is read for something other than a load: ``skill_search``

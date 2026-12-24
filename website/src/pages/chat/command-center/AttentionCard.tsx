@@ -10,7 +10,7 @@ import { restoreToComposer } from '../../../utils/composerRestore'
 import { sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
 import { memberThreadTitle } from '../../../lib/memberThreadTitle'
 import type { OpenMateSessionsState } from '../../../lib/crewMode'
-import { answerFailureKey, answerRejectionReason, answerRestoredCommandCenterNotice, answersAsText, questionName } from '../../../utils/questionAnswers'
+import { answerFailureKey, answerRejectionReason, answerRestoredCommandCenterNotice, answersAsText, questionName, type DraftAnswers } from '../../../utils/questionAnswers'
 import { sendTurn } from '../../../chat-core/transport/sendTurn'
 import { announceSentIn } from '../../../hooks/useTranscriptAnnouncement'
 import { slotBusySteer } from '../../../components/chat-input/busySend'
@@ -28,6 +28,8 @@ import { ApiError, apiErrorCode, isTerminalApprovalRefusal, noPendingApprovalErr
 import { useCrewRoot } from '../../../components/crew/useCrewRoot'
 import { reopenCrewSession } from './CrewWorkerList'
 import { spawnHoldReason } from '../../../utils/spawnApprovalText'
+import { asNamed, coversIrreversible, sessionAllowLabel } from '../../../components/chat-input/sessionAllow'
+import { SessionRiskLine } from '../../../components/HighRiskLine'
 
 export function RestoredQuestionNotice({ slot, question, title, onDismiss }: {
   slot: string
@@ -139,7 +141,7 @@ export default function AttentionCard({ item, title, context, onDraftChange, onO
   item: AttentionItem
   title: string
   context?: string
-  onDraftChange?: (answers: Record<string, string>) => void
+  onDraftChange?: (answers: DraftAnswers) => void
   /** How to leave for this item's session, when the HOST must be asked first.
    *  Open session sits in this card's own header, one line above the composer
    *  holding the unsent answer, so it is the likeliest way to lose one -- and a
@@ -178,7 +180,7 @@ export default function AttentionCard({ item, title, context, onDraftChange, onO
           ? nativeTarget(item.approval.id, item.slot, item.approval.request_mid)
           : coordinatorTarget(item.approval.id, item.approval.slot || '', item.approval.instance)
         if (!target) throw noPendingApprovalError()
-        await api.decideApproval(target, toApiDecision(action.approval === 'approve' ? 'approved' : 'rejected_once'))
+        await api.decideApproval(asNamed(target, item.approval.session_allow), toApiDecision(action.approval === 'approve' ? 'approved' : 'rejected_once'))
       } else if ('answers' in action && item.question) {
         const q = item.question
         if (q.ask_id) {
@@ -320,8 +322,9 @@ export default function AttentionCard({ item, title, context, onDraftChange, onO
           {spawnReason && <p data-testid="attention-approval-reason" className="text-sm text-warn break-words">{spawnReason}</p>}
           <p className="text-[12px] text-muted">{t('commandCenter.reject_help')}</p>
           <p className="text-[12px] text-muted">{t('commandCenter.shared_request_help')}</p>
+          <SessionRiskLine sessionAllow={item.approval.session_allow} />
           <div className="flex gap-2">
-            <Btn primary className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'approve' })}>{t('commandCenter.approve')}</Btn>
+            <Btn primary={!coversIrreversible(item.approval.session_allow)} className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'approve' })}>{sessionAllowLabel(item.approval.session_allow) || t('commandCenter.approve')}</Btn>
             <Btn className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'reject_once' })}>{t('commandCenter.reject')}</Btn>
           </div>
         </>}

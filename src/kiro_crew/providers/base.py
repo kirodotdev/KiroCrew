@@ -27,6 +27,7 @@ from kiro_crew.acp.types import (  # noqa: F401
     EVENT_THINKING_CHUNK,
     EVENT_TODO_UPDATE,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_FACTS,
     EVENT_TOOL_CALL_UPDATE,
     EVENT_TOOL_RESULT,
 )
@@ -148,6 +149,9 @@ class LLMProvider(ABC):
     #: it all the same (rule: ``acp.mcp_start_wait.person_waits``). A provider
     #: that resumes nothing never reads it.
     focus_resume: bool = False
+    #: Milliseconds per step of this provider's last successful start, for a start
+    #: that times its steps (the kiro path's phase map, ``_start_kiro_runtime``).
+    start_phases: dict[str, float] | None = None
     #: True when the session layer starts this provider for background work (a
     #: task run's own process); its unshared ACP runtime is then built
     #: ``background_qos`` (``kiro_crew.windows_background_qos``).
@@ -247,6 +251,17 @@ class LLMProvider(ABC):
         copy of every steering document.
         """
         return False
+
+    @property
+    def user_memory_loaded(self) -> frozenset[str]:
+        """The user's own memory files this live session's harness loaded at its start.
+
+        Each is named as ``steering_plan.claude_user_memory_stamps`` names it, with the
+        file's state at that time. Positive evidence only, like
+        :attr:`loads_project_memory`: empty is "not known", and Crew then keeps its own
+        copy of every one.
+        """
+        return frozenset()
 
     @property
     def local_memory_held(self) -> bool | None:
@@ -723,16 +738,19 @@ class LLMProvider(ABC):
         default only knows the ``_client`` shape, so an override is how a provider
         with a different one keeps its abort push.
 
-        Scope note carried from the wire: the frame names a PROCESS, so aborting
-        it cancels in-flight tool calls for every session on that process. At a
-        runtime cap of 1 the process has one tenant and the two scopes coincide.
-        """
+        Scope note carried from the wire: the frame names a PROCESS. The client's
+        ``session_identity_token`` rides with it, so on a process that serves
+        several sessions gatewayd skips the stubs of other sessions; a stub with
+        no token is still cancelled, as before. A hard Stop adds the tokens of the
+        session's shared sub-agents, or aborts the whole process when it cannot
+        name them all (``turn_stop._send_abort_for_session``)."""
         client = getattr(self, "_client", None)
         if client is None:
             return None
         return RuntimeAbortTarget.build(
             getattr(client, "_pid", None),
             getattr(client, "_mcp_gateway_socket", None),
+            getattr(client, "session_identity_token", ""),
         )
 
     def billing_stats(self) -> object | None:

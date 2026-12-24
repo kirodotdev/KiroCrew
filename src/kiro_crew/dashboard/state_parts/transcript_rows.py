@@ -236,7 +236,9 @@ def chat_message_note(slot_key: str, msg: dict, *, workspace: str | None = None)
     # it further without re-checking that meta is still absent.
     direct_meta = msg.get("meta")
     if direct_meta and isinstance(direct_meta, dict):
-        payload["meta"] = {**(payload.get("meta") or {}), **direct_meta}
+        from kiro_crew.dashboard.crew_tool_data import without_tool_data
+
+        payload["meta"] = {**(payload.get("meta") or {}), **without_tool_data(direct_meta)}
     # The blocked-link records of the text this frame sends, under the same
     # allowed-host scope as _prepare_messages, so the live frame and the history
     # agree on which links render as a Blocked link card. A value the row's meta
@@ -337,6 +339,7 @@ _TURN_INJECT_KINDS: frozenset[str] = frozenset(
         "automation_notice",
         "workflow",
         "heartbeat",
+        "subagent_health",
     }
 )
 

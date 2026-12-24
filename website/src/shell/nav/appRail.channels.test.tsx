@@ -31,32 +31,32 @@ describe('Channels keeps the row of the app it replaced', () => {
   it('shows only while the setting is a literal true', () => {
     for (const config of [undefined, {}, { dashboard: {} }, { dashboard: { channels_enabled: false } }, { dashboard: { channels_enabled: 1 } }]) {
       const off = renderHook(() => useAppRailOrder([app('mochi')], config))
-      expect(ids(off.result.current.sortedAppGroup)).toEqual(['mochi', 'projects'])
+      expect(ids(off.result.current.sortedAppGroup)).toEqual(['mochi'])
       expect(ids(off.result.current.advertisedNavItems)).not.toContain('channels')
     }
     const on = renderHook(() => useAppRailOrder([app('mochi')], ON))
-    expect(ids(on.result.current.sortedAppGroup)).toEqual(['channels', 'mochi', 'projects'])
+    expect(ids(on.result.current.sortedAppGroup)).toEqual(['channels', 'mochi'])
   })
 
   it('stands among the name-sorted app rows where the app row stood', () => {
     const { result } = renderHook(() => useAppRailOrder([app('aws-control'), app('issue-radar')], ON))
-    expect(ids(result.current.sortedAppGroup)).toEqual(['aws-control', 'channels', 'issue-radar', 'projects'])
+    expect(ids(result.current.sortedAppGroup)).toEqual(['aws-control', 'channels', 'issue-radar'])
   })
 
   it('an order the user saved with the app row still places it', () => {
-    localStorage.setItem(APP_NAV_ORDER_KEY, JSON.stringify(['mochi', 'channels', 'projects']))
+    localStorage.setItem(APP_NAV_ORDER_KEY, JSON.stringify(['mochi', 'channels']))
     const { result } = renderHook(() => useAppRailOrder([app('mochi')], ON))
-    expect(ids(result.current.sortedAppGroup)).toEqual(['mochi', 'channels', 'projects'])
+    expect(ids(result.current.sortedAppGroup)).toEqual(['mochi', 'channels'])
   })
 
   it('a row the user unpinned from the sidebar stays unpinned', () => {
     localStorage.setItem(APP_NAV_HIDDEN_KEY, JSON.stringify(['channels']))
     const { result } = renderHook(() => useAppRailOrder([app('mochi')], ON))
-    expect(ids(result.current.sortedAppGroup)).toEqual(['mochi', 'projects'])
+    expect(ids(result.current.sortedAppGroup)).toEqual(['mochi'])
   })
 
   it('a default-on switch still reads an unread config as on', () => {
-    expect(surfaceSwitchedOn(BUILTIN_SURFACE_NAV.projects, undefined)).toBe(true)
+    expect(surfaceSwitchedOn(BUILTIN_SURFACE_NAV.schedule, undefined)).toBe(true)
     expect(surfaceSwitchedOn(BUILTIN_SURFACE_NAV.channels, undefined)).toBe(false)
     expect(surfaceSwitchedOn(BUILTIN_SURFACE_NAV.channels, ON)).toBe(true)
   })

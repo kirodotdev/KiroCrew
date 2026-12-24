@@ -357,6 +357,9 @@ def _spawn_detached_gateway(
     replacement refused by the ``KIROCREW_HOME`` ownership guard exits 1 within
     milliseconds, and that status is the whole diagnosis.
     """
+    # Function-local: a module-level name here would be served by the cli_server facade.
+    from kiro_crew.config.loader import env_without_workspace_fallback
+
     log_path = config_dir() / "gateway.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     # Open in append mode so successive restarts accumulate history in
@@ -364,9 +367,11 @@ def _spawn_detached_gateway(
     # Created 0600, like every file in the data home (owner_only_files). On
     # Windows the child's stdout/stderr is an append-only handle, so its writes
     # and the other processes' records on gateway.log never land on each other.
+    # It shares delete too: the child holds it as fds 1 and 2 for its whole run,
+    # and without that Windows refuses every rename of the gateway's own rollover.
     from kiro_crew.owner_only_files import open_append_only
 
-    log_fh = open_append_only(log_path, "a", encoding="utf-8")
+    log_fh = open_append_only(log_path, "a", encoding="utf-8", share_delete=True)
     if log_fh is None:
         log_fh = open(log_path, "a", encoding="utf-8", opener=owner_only_opener)  # noqa: SIM115
 
@@ -409,6 +414,7 @@ def _spawn_detached_gateway(
         stderr=subprocess.STDOUT,
         close_fds=True,
         cwd=str(Path.home()),
+        env=env_without_workspace_fallback(os.environ),
         start_new_session=platform_compat.IS_POSIX,
         creationflags=(
             platform_compat._SUBPROCESS_NO_WINDOW | platform_compat.CREATE_NEW_PROCESS_GROUP

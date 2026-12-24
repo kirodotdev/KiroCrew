@@ -19,6 +19,7 @@
         "image": true
       },
       "providers": {},
+      "quota": {},
       "sessionCapabilities": {
         "additionalDirectories": {},
         "close": {},
@@ -31,7 +32,7 @@
         "title": {}
       }
     },
-    "agent_version": "2.13.0",
+    "agent_version": "2.15.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -39,12 +40,6 @@
   {
     "frame": "response",
     "id": 3
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "session_info_update"
   },
   {
     "action": "update",
@@ -71,6 +66,12 @@
     ],
     "frame": "session/update",
     "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
   },
   {
     "action": "permission",

@@ -150,7 +150,6 @@ def test_promotion_requires_a_recorded_digest_and_disables_rebuild_paths() -> No
         "Download wheel artifact",
         "Verify exactly one wheel",
         "Set up QEMU",
-        "Resolve kiro-cli version",
         "Build and push (version tag)",
         "Attest image provenance",
     ):

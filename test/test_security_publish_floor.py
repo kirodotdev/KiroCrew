@@ -1128,3 +1128,123 @@ class TestGitPublishSubshellGluing:
             from kiro_crew.security import _is_push_to_protected_branch
 
             assert _is_push_to_protected_branch(cmd.lower()) is False, cmd
+
+
+class TestGitPushNameIsReadAsAProgram:
+    """A search for the name ``git_push`` is not a push; every other ``git_push`` still is.
+
+    The floor matched the text ``git_push`` anywhere, so a read-only search for it got
+    the ungated refusal (no allow on the card). A search tool's argument is now a
+    mention; the name keeps the refusal everywhere else.
+    """
+
+    def test_a_search_that_names_it_is_not_a_push(self) -> None:
+        from kiro_crew.security import is_denied
+
+        for cmd in (
+            'grep -rln "git push\\|git_push" src/',
+            "grep -rn git_push src/",
+            "rg -n git_push src/kiro_crew | head -5",
+            "Running: grep -rn git_push src/",
+            # judged as one line beside a feature push, as before
+            "grep -e git_push -- bash -c 'git push origin feature'; echo $HOME",
+            "bash -c \"grep -e x sh -c 'git push origin feature' git_push\"",
+            "bash -c 'grep -e x sh -c \"git push origin feature\" git_push'",
+            'grep "a;git -x"\ngrep push bash -c "git push origin feature" git_push src',
+        ):
+            assert is_denied(cmd) is None, cmd
+
+    def test_it_stays_refused_everywhere_but_a_search(self) -> None:
+        from kiro_crew.security import is_denied
+
+        for cmd in (
+            "git_push",
+            "git_push origin main",
+            "./git_push origin main",
+            "/usr/local/bin/git_push origin main",
+            "x=1 git_push origin main",
+            "x+=1 git_push origin main",
+            '"$@" git_push origin main',
+            "command git_push origin main",
+            "trap 'git_push origin main' EXIT",
+            "export P=git_push; $P origin main",
+            'set -- git_push origin main; "$@"',
+            "hash -p ./git_push grep; grep x",
+            "let 'a[$(git_push origin main)]'",
+            "env git_push origin main",
+            "xargs git_push",
+            "rg --pre git_push x src/",
+            "rg --hostname-bin=git_push x src/",
+            "rg {--pre=git_push,-n} x .",
+            "grep --filter='*:git_push origin main' x .",
+            "grep --pager git_push x .",
+            "grep {--filter=*:git_push,-n} x .",
+            "grep -rn git_push *",
+            "grep -rn git_push !!",
+            "rg \\\n--pre=git_push x .",
+            "grep \\\n--filter=txt:git_push x .",
+            "grep x \\; git_push origin main",
+            'grep "a\\"; git_push origin main; \\""',
+            "grep '& git_push origin main'",
+            'grep ^"& git_push origin main^"',
+            "bash -c 'grep -rho git_push src' | sh",
+            "grep() { \"$@\"; }; export -f grep; bash -c 'grep git_push origin main'",
+            "bash -c 'grep -rn git_push src/'",
+            'grep() { "$@"; }; git push origin feature > >(grep git_push origin main)',
+            "hash -p /usr/bin/env grep; git push origin feature > >(grep git_push origin main)",
+            'grep "x\u201d ; git_push origin main ; \u201c"',
+            'grep -e git_push # "\ngrep x \\; git_push origin main',
+            'grep -e git_push # "\ngrep "; git_push origin main ; " # "',
+            'grep "x"\rgit_push origin main',
+            "head @{a=1;grep =git_push origin main}",
+            'rg -n x src,"--pre=git_push"',
+            'rg -n x "src"" --pre=git_push ""."',
+            'rg -n x "x"--pre=git_push',
+            '<1-2>/x grep -exec git_push ";"',
+            "alias grep=eval\ngrep git_push origin main",
+            "hash -p /bin/sh grep; grep git_push",
+            "LC_ALL=C grep -rn git_push src/",
+            "./grep git_push",
+            'git commit -m "rename git_push"',
+            "if git_push; then :; fi",
+            "{ git_push; }",
+            "(git_push origin main)",
+            "echo $(git_push origin main)",
+            "grep x src; git_push origin main",
+            "grep x src | git_push",
+            "grep -rho git_push src | sh",
+            "bash -c 'git_push origin main'",
+            "Running: git_push origin main",
+            # a feature push on the line does not make a segment read alone
+            'echo "x\ngrep "; git_push origin main #"\ngit push origin feature',
+            "hash -p /usr/bin/env grep; grep git_push origin main; git push origin feature",
+            "grep -rho git_push src | sh; git push origin feature",
+        ):
+            assert is_denied(cmd) is not None, cmd
+
+    def test_many_payloads_naming_it_cost_linear_work(self) -> None:
+        """The floor's work grows with the ``bash -c git_push<i>`` payloads, not their square.
+
+        Each payload is judged against the whole line, which is read once per gate call.
+        """
+        from denied_commands_security_helpers import _assert_scan_is_linear
+
+        _assert_scan_is_linear(
+            lambda n: "; ".join(f"bash -c git_push{i:04d}" for i in range(n)),
+            (30, 60, 90),
+            denied=True,
+        )
+
+    def test_the_bundled_skills_never_teach_an_expanded_push(self) -> None:
+        """Any ``$`` in a push is unverifiable, so a skill's push must carry the SHA itself."""
+        import re
+        from pathlib import Path
+
+        skills = Path(__file__).resolve().parent.parent / "src" / "kiro_crew" / "builtin_skills"
+        spans = [
+            (path.name, span)
+            for path in sorted(skills.rglob("*.md"))
+            for span in re.findall(r"`(git push[^`]*)`", path.read_text(encoding="utf-8"))
+        ]
+        assert spans
+        assert [(name, span) for name, span in spans if "$" in span] == []

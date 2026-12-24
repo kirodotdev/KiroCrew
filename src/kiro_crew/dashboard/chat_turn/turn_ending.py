@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.chat_utils import (
     _PROMISE_ONLY_CONTINUE_MSG,
@@ -43,6 +43,7 @@ if TYPE_CHECKING:
         logger,
         should_recover_promise_only,
     )
+    from kiro_crew.dashboard.chat_turn.host_refusals import _open_refusal_reasons
     from kiro_crew.dashboard.chat_turn.recovery import _recovery_delay, _should_suppress_requeue
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
     from kiro_crew.dashboard.chat_turn.tool_approval import _slot_is_trusted
@@ -124,6 +125,63 @@ def _correct_leak_on_next_turn(slot: _ChatSlot) -> None:
         )
 
 
+def _yolo_counts(state: Any, slot: _ChatSlot) -> bool:
+    """Whether a live YOLO counts for *slot*'s promise-only downgrade.
+
+    A chat's own YOLO counts only for its own chat; the gateway grant, as
+    before, for every chat.
+    """
+    from kiro_crew.dashboard import chat_yolo
+
+    if chat_yolo.scope() == chat_yolo.SCOPE_GATEWAY or bool(state.yolo_reaches(slot)):
+        return True
+    # A job's wake that takes no grant reads YOLO as off, yet the chat's own YOLO is
+    # on: the continuation would run under it once the next turn opens.
+    from kiro_crew.dashboard.background_tasks import running_wake_takes_no_grant
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    return running_wake_takes_no_grant(slot) and bool(chat_yolo.live(effective_session_key(slot)))
+
+
+def _keeps_its_conversation(turn: _ChatTurn) -> bool:
+    """Whether a prompt the runner queues now would run in the conversation *turn* ran in.
+
+    Not once the turn asked for a fresh one (``reset_conversation``), or a cron result
+    bound the tab to another session while it streamed: neither holds the request that a
+    continuation asks the model to finish.
+    """
+    slot = turn.slot
+    return (
+        not slot._pending_discard_conversation_key
+        and effective_session_key(slot) == turn.session_key
+    )
+
+
+def _capacity_retry_owed(turn: _ChatTurn) -> bool:
+    """Whether the L1 capacity retry in ``_turn_ending_chain`` takes this turn.
+
+    Every continuation ``turn_settle`` can queue first (provider budget, compaction,
+    no reply) asks it too and leaves such a turn to L1: both would continue the same
+    request, and L1's prompt names the call to repeat.
+    """
+    slot = turn.slot
+    return (
+        turn._prompt_depth == 0
+        and not turn._agent_started
+        and turn._stop_reason == STOP_REASON_END_TURN
+        # isinstance, not a None check: like ``last_compaction_transient``
+        # this attribute is read through getattr on whichever client class
+        # serves the slot, and a provider (or test stand-in) that exposes an
+        # auto-created attribute must not be read as a verdict.
+        and isinstance(getattr(turn.client, "last_infra_error", None), InfraError)
+        and not _should_suppress_requeue(slot)
+        and getattr(slot, "_stop_generation", turn._stop_gen_turn_start)
+        == turn._stop_gen_turn_start
+        and not _has_user_queued_followup(slot)
+        and not getattr(slot, "_pending_steers", None)
+    )
+
+
 async def _turn_ending_chain(turn: _ChatTurn) -> None:
     """The chain deciding how the turn ends: leak notices, the L1 retry, promise-only and false-blocker recoveries."""
     from kiro_crew.dashboard import gateway_notice as gn
@@ -145,7 +203,10 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
     _recovering_compaction = turn._recovering_compaction
     _recovering_infra = turn._recovering_infra
     _recovering_promise = turn._recovering_promise
+    # The arms that judge a claim of being blocked read the full list: after a real
+    # refusal the claim is true, however well the model was told.
     _refusal_reasons = turn._refusal_reasons
+    _open_refusals = _open_refusal_reasons(turn)
     _retrying_empty = turn._retrying_empty
     _stop_gen_turn_start = turn._stop_gen_turn_start
     _stop_reason = turn._stop_reason
@@ -178,7 +239,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
         final_segment_text=turn.assistant_text,
         prompt_depth=_prompt_depth,
         is_cancelled=(_stop_reason == STOP_REASON_CANCELLED),
-        refusal_reasons=_refusal_reasons,
+        refusal_reasons=_open_refusals,
         turn_tool_calls=_turn_tool_calls,
     ):
         logger.warning(
@@ -254,20 +315,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
     # escalate = stop retrying here and say so). The classification is the
     # ACP layer's (``client.last_infra_error``), not a regex over the text
     # here. Same stop / steer / follow-up guards as every sibling recovery.
-    elif (
-        _prompt_depth == 0
-        and not _agent_started
-        and _stop_reason == STOP_REASON_END_TURN
-        # isinstance, not a None check: like ``last_compaction_transient``
-        # this attribute is read through getattr on whichever client class
-        # serves the slot, and a provider (or test stand-in) that exposes an
-        # auto-created attribute must not be read as a verdict.
-        and isinstance(getattr(client, "last_infra_error", None), InfraError)
-        and not _should_suppress_requeue(slot)
-        and getattr(slot, "_stop_generation", _stop_gen_turn_start) == _stop_gen_turn_start
-        and not _has_user_queued_followup(slot)
-        and not getattr(slot, "_pending_steers", None)
-    ):
+    elif _capacity_retry_owed(turn):
         _infra = client.last_infra_error
         _l1 = default_ladder().observe_failure(
             L1_TOOL_CALL,
@@ -450,7 +498,9 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
         # recovery instead of being overridden by the announced action.
         no_pending_steers=(not getattr(slot, "_pending_steers", None)),
     ):
-        if state.is_yolo_active() or _slot_is_trusted(slot):
+        # The grant itself: a job's wake that takes no grant reads Trust as off.
+        yolo = _yolo_counts(state, slot)
+        if state.is_yolo_active() and yolo or _slot_is_trusted(slot, granted=True):
             # auto-approve downgrade: with no human
             # approval between an injected continuation and the tool it triggers,
             # a terminal-promise detector false-accept could auto-dispatch an
@@ -629,14 +679,17 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
         _prompt_depth == 0
         and (bool(turn.assistant_text.strip()) or turn._produced_visible_output)
         and _stop_reason == STOP_REASON_END_TURN
-        and not _refusal_reasons
+        and not _open_refusals
         and not _should_suppress_requeue(slot)
         and getattr(slot, "_stop_generation", _stop_gen_turn_start) == _stop_gen_turn_start
         and not _has_user_queued_followup(slot)
         and not getattr(slot, "_pending_steers", None)
         and (
             has_unfinished_progress_claim(turn.assistant_text)
-            or (_turn_tool_calls > 0 and is_promise_only_terminal(turn.assistant_text))
+            or (
+                (_turn_tool_calls > 0 or _refusal_reasons)
+                and is_promise_only_terminal(turn.assistant_text)
+            )
         )
     ):
         slot.append(
@@ -663,7 +716,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
         _prompt_depth == 0
         and bool(turn.assistant_text.strip())
         and _stop_reason == STOP_REASON_END_TURN
-        and not _refusal_reasons
+        and not _open_refusals
         and not _should_suppress_requeue(slot)
         and getattr(slot, "_stop_generation", _stop_gen_turn_start) == _stop_gen_turn_start
         and not _has_user_queued_followup(slot)
@@ -700,7 +753,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
         end_turn_reason=STOP_REASON_END_TURN,
         prompt_depth=_prompt_depth,
         is_cancelled=(_stop_reason == STOP_REASON_CANCELLED),
-        refusal_reasons=_refusal_reasons,
+        refusal_reasons=_open_refusals,
     ):
         # `_noticed_leak` stays False: the turn keeps whatever outcome its
         # own arm gave it, including the post-compaction continuation that

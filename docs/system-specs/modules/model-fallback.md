@@ -185,7 +185,7 @@ and each error surface must receive the same safe text.
   rewrites `result.txt` from, the copy `GET /api/spawn/{id}` returns for a done
   run (`spawn_status`, and the member text `spawn_sub_agents` inlines in place of
   the completion event); output kept after a generate failure appends the same
-  line to `result.txt` with its warning. After activity, with its one continue spent, it moves through
+  line to `result.txt` with its warning, unless another path already owns the run's ending. After activity, with its one continue spent, it moves through
   `llm_helpers.advance_fallback_after_activity` and the candidate's own continue
   (`_TRANSIENT_CONTINUE_MSG`) takes the in-turn retry with its `subagent_retrying` event
   and SEL record, never the dependency coordinator: the error's scope is the primary's,
@@ -463,6 +463,20 @@ families — a different model routinely accepts what another's filter declined
 The refusal retry is dashboard-only. Unattended surfaces (cron, heartbeat,
 sub-agents) keep the terminal refusal behavior.
 
+Every content-filter decline WARNING ends with the same fields, rendered by
+`chat_turn/turn_settle._decline_log_fields`: the retry line in
+`_refusal_fallback_retry`, and the streamed-explanation and text-less lines of
+a decline nothing retried. They are `model=` (the session's active model; on
+the retry line, the primary read before the swap; redacted and cut to 120
+characters), `origin=` (the turn's `_crew_log_actor`), `recovery=` (the turn
+is a queued recovery), `prompt_chars=` (the prompt's length in characters) and,
+only when the provider reports one, `context=<used>/<window>` (on the retry
+line, read before the swap, so it is the primary's window, not the fallback's).
+`_decline_context_tokens` reads it: a used count of 0 that the provider marks
+unknown (`context_usage_unknown()`, as right after a compaction) leaves the
+field out, so the line never reads `context=0/<window>` for an unmeasured
+context. No prompt text reaches the line.
+
 ## Engine-side fallback (kiro-cli)
 
 Users read this as the settings page's Kiro harness fallback note (`website/src/pages/settings/KiroHarnessFallbackNote.tsx`).
@@ -676,7 +690,7 @@ rather than naming the model that refused:
   model, records `""` (unknown) rather than keep the model that refused. A
   dashboard tab that was already open keeps the chip it last drew then: its
   store never clears a known model id to `""`.
-- The Telegram, Discord and Webex `/model` pickers show their own per-conversation
+- The Telegram, Discord and Webex `/model` pickers keep their own per-conversation
   `_model_pref`, which is also what a cold start re-applies. After each turn,
   `follow_engine_promotion` moves a pinned pick onto a model the engine promoted,
   the same rule as a pinned dashboard slot. An Auto pick stays Auto, and a

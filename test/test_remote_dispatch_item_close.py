@@ -12,13 +12,25 @@ pending close the close sweep drains. Pinned here:
 * after a hub restart (no backoff, no dispatch record in memory) the boot sweep
   drains an owner close, still holds a wake close on a running worker, and the
   owner's ``session_close(crew=)`` may still name the slot;
+* a closed item left bound with no ``retired`` entry is retired, then freed, by a sweep
+  while its crew reads connected; that retire never holds back a close ready on the
+  same board, a board whose crews are all down or removed takes no place in the sweep,
+  a sweep keeps no earlier board's items while it retires, and a try is forgotten once
+  its hour has passed;
 * the store admits a close reason only on a closed item, and only a close reason.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import gc
+import json
+import weakref
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import test_remote_dispatch_hub_ingest as hub
@@ -36,10 +48,14 @@ from test_remote_dispatch_hub_ingest import (
 from test_remote_dispatch_retire import _closes_done, _no_background_puller, clock
 from work_ledger_projection_helpers import CONDUCTOR
 
+from kiro_crew import remote_dispatch_mailbox as mailbox
 from kiro_crew import work_ledger
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.handlers import remote_dispatch_routes as crew_routes
 from kiro_crew.dashboard.handlers import remote_ingest, remote_puller
+from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.work_ledger_records import ConductorRecord, WorkItem
+from kiro_crew.work_ledger_store import _write_record, conductor_lock
 
 _isolated = helpers._isolated
 recorded = hub.recorded
@@ -114,7 +130,9 @@ async def _close(peer: StubCrew, item_id: str) -> None:
 
 
 async def _sweep(peer: StubCrew) -> None:
-    await remote_puller.sweep_closes(_state(peer))
+    state = _state(peer)
+    state.start_time = getattr(peer, "started", 0.0)  # epoch seconds this hub started
+    await remote_puller.sweep_closes(state)
     await _closes_done()
 
 
@@ -400,5 +418,336 @@ def test_a_close_whose_retire_does_not_land_still_ends_the_grant(recorded, peer,
         await _close(peer, item_id)
         assert _calls(peer) == [("PATCH", _PATCH, {"trust": False})]
         assert _item(item_id).worker_session_key == PEER_SLOT
+
+    asyncio.run(go())
+
+
+# ── a closed item frees its crew worker ──────────────────────────────────────
+
+
+def _crew_copy(peer: StubCrew, item_id: str) -> None:
+    """The crew's ``hub:`` copy of *item_id*; a DELETE of its slot closes it (``close_mailbox``)."""
+    request = mailbox.parse_work_item(
+        {"item_id": item_id, "title": "t", "acceptance": {"kind": "manual"}}
+        | {"decision": "", "conductor_key": CONDUCTOR}
+    )
+    mailbox.open_mailbox(request, PEER_SLOT)
+
+    def _delete(method: str, path: str, body: Any) -> None:
+        if method == "DELETE" and path == _DELETE:
+            mailbox.close_mailbox(PEER_SLOT)
+
+    _peer_answers(peer, _delete)
+
+
+async def _done_and_read(peer: StubCrew, *, running: bool) -> None:
+    peer.report("done", "pushed", "2026-11-18T12:00:00+00:00")
+    await _read(peer)
+    peer.slots = [{"key": PEER_SLOT, "running": running}]
+
+
+async def _finish(peer: StubCrew, item_id: str, state: str) -> None:
+    """A patrol wake closes the item: accepted after a pass verdict, or *state*."""
+    if state == "accepted":
+        status, body = await _record_via(
+            peer, {"action": "verdict", "item_id": item_id, "verdict": "pass"}
+        )
+        assert status == 200, body
+    status, body = await _record_via(peer, {"action": "close", "item_id": item_id, "state": state})
+    assert status == 200, body
+    await _closes_done()
+
+
+def _rewrite(item_id: str, **fields: Any) -> None:
+    """Set *fields* on the item's stored record, as the store writes a record."""
+    path = work_ledger.item_path(CONDUCTOR, item_id)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    _write_record(path, record | fields)
+
+
+async def _left_bound(peer: StubCrew, monkeypatch, item_id: str, how: str) -> None:
+    """Close *item_id* accepted with no ``retired`` entry behind it, as *how* leaves it."""
+    with monkeypatch.context() as m:
+        if how == "retire_not_recorded":
+            m.setattr(remote_ingest, "_record_retire", AsyncMock(return_value=None))
+        else:  # the hub stopped between the close and its close step
+            m.setattr(remote_ingest, "close_remote_item", AsyncMock(return_value=None))
+        await _finish(peer, item_id, "accepted")
+    item = _item(item_id)
+    assert item.is_terminal and item.worker_session_key == PEER_SLOT and not item.retired_bindings
+    _restart()
+    if how == "retire_not_recorded":  # this process closed it, past the grace
+        _rewrite(item_id, closed_at=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat())
+    else:  # a hub back at once, well inside the grace
+        peer.started = datetime.now(timezone.utc).timestamp() + 1  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("how", ["retire_not_recorded", "restart_before_retire", "crew_down"])
+def test_a_closed_item_left_bound_is_retired_and_freed_by_the_next_sweep(
+    recorded, peer, wake_turn, monkeypatch, how
+):
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        _crew_copy(peer, item_id)
+        await _done_and_read(peer, running=False)
+        await _left_bound(peer, monkeypatch, item_id, how)
+        assert mailbox.open_mailbox_workers() == 1
+        assert work_ledger.boards_with_pending_close() == [CONDUCTOR]
+        if how == "crew_down":  # found while its crew is down: left as it is until it is back
+            peer.state = "disconnected"
+            await _sweep(peer)
+            assert not _item(item_id).retired_bindings and _deletes(peer) == []
+            peer.state = "connected"
+        await _sweep(peer)
+        assert _deletes(peer) == [_DELETE]
+        entry = _entry(item_id)
+        assert entry["reason"] == "item_closed" and entry["state"] == "destroyed"
+        kinds = [e.kind for e in work_ledger.read_events(CONDUCTOR, item_id)]
+        assert kinds[-3:] == ["close", "retire", "destroy"]
+        assert mailbox.open_mailbox_workers() == 0
+        assert work_ledger.boards_with_pending_close() == []
+
+    asyncio.run(go())
+
+
+def test_a_left_bound_item_of_a_crew_removed_from_this_hub_is_left_as_it_was(
+    recorded, peer, wake_turn, monkeypatch
+):
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        await _done_and_read(peer, running=False)
+        await _left_bound(peer, monkeypatch, item_id, "restart_before_retire")
+        # A removed crew has no tunnel, so its manager reads no status for it.
+        monkeypatch.setattr(peer, "status", lambda instance_id: None)
+        await _sweep(peer)
+        item = _item(item_id)
+        assert item.worker_session_key == PEER_SLOT and not item.retired_bindings
+        assert _deletes(peer) == []
+        assert "close_pending" not in _row(await _read(peer, "compact=true"), item_id)
+
+    asyncio.run(go())
+
+
+def test_a_left_bound_retire_the_store_refuses_is_tried_again_an_hour_later(
+    recorded, peer, wake_turn, monkeypatch
+):
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        await _done_and_read(peer, running=False)
+        await _left_bound(peer, monkeypatch, item_id, "restart_before_retire")
+        old = [f"chat-78-17930000{i:02d}" for i in range(work_ledger.MAX_RETIRED_BINDINGS)]
+        entry = {"worker_instance_id": CREW, "state": "retired", "reason": "item_closed"}
+        _rewrite(item_id, retired_bindings=[entry | {"worker_session_key": s} for s in old])
+        peer.slots = [{"key": s, "running": s != PEER_SLOT} for s in [PEER_SLOT, *old]]
+        tried = AsyncMock(side_effect=remote_ingest._record_retire)
+        monkeypatch.setattr(remote_ingest, "_record_retire", tried)
+        await _sweep(peer)
+        await _sweep(peer)
+        # Refused once (``retired_history_full``, the older eight still in a turn).
+        assert tried.await_count == 1 and _item(item_id).worker_session_key == PEER_SLOT
+        pair = {"worker_session_key": old[0], "worker_instance_id": CREW}
+        work_ledger.apply_remote_destroy(CONDUCTOR, item_id, **pair)
+        peer.clock.now += remote_ingest.CLOSE_RETRY_MAX_SECS  # type: ignore[attr-defined]
+        await _sweep(peer)
+        assert tried.await_count == 2
+        assert _deletes(peer) == [_DELETE]
+
+    asyncio.run(go())
+
+
+def test_two_sweeps_at_once_retire_a_left_bound_item_once(recorded, peer, wake_turn, monkeypatch):
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        await _done_and_read(peer, running=False)
+        await _left_bound(peer, monkeypatch, item_id, "restart_before_retire")
+        await asyncio.gather(_sweep(peer), _sweep(peer))
+        kinds = [e.kind for e in work_ledger.read_events(CONDUCTOR, item_id)]
+        assert kinds.count("retire") == 1 and kinds.count("destroy") == 1
+        assert _deletes(peer) == [_DELETE]
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("stalled", [False, True])
+def test_a_sweep_leaves_a_just_closed_item_to_its_own_close_step(
+    recorded, peer, owner_turn, monkeypatch, stalled
+):
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.slots = [{"key": PEER_SLOT, "running": True}]
+        # The close is written; the owner turn's close step has not run yet.
+        work_ledger.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
+        if stalled:  # past the grace: a sweep's own retire starts, then lands second
+            _rewrite(item_id, closed_at="2026-11-18T12:00:00+00:00")
+        real, entered, stepped = remote_ingest._record_retire, asyncio.Event(), asyncio.Event()
+
+        async def _held(*a: Any, **k: Any) -> Any:
+            if a[3:] == (remote_ingest.CLOSE_BY_WAKE,):
+                entered.set()
+                await stepped.wait()
+            return await real(*a, **k)
+
+        monkeypatch.setattr(remote_ingest, "_record_retire", _held)
+        sweep = asyncio.ensure_future(_sweep(peer))
+        await (async_wait_until(entered.is_set) if stalled else sweep)
+        assert entered.is_set() is stalled
+        assert not _item(item_id).retired_bindings
+        await remote_ingest.close_remote_item(_state(peer), CONDUCTOR, item_id, owner_turn=True)
+        await _closes_done()
+        stepped.set()
+        await sweep
+        assert _entry(item_id)["reason"] == "owner_closed"
+        assert _deletes(peer) == [_DELETE]
+
+    asyncio.run(go())
+
+
+def test_a_held_left_bound_retire_never_holds_back_a_close_ready_on_its_board(
+    recorded, peer, wake_turn, monkeypatch
+):
+    old = "chat-78-1793000000"
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        await _done_and_read(peer, running=False)
+        await _left_bound(peer, monkeypatch, item_id, "restart_before_retire")
+        # A slot retired while the item was open, whose close may start at once.
+        entry = {"worker_session_key": old, "worker_instance_id": CREW, "state": "retired"}
+        _rewrite(item_id, retired_bindings=[entry | {"reason": "crew_unreachable"}])
+        peer.slots = [{"key": s, "running": False} for s in (PEER_SLOT, old)]
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def _held(*a: Any, **k: Any) -> None:
+            entered.set()
+            await release.wait()
+
+        monkeypatch.setattr(remote_ingest, "_record_retire", _held)
+        state = _state(peer)
+        state.start_time = peer.started  # type: ignore[attr-defined]
+        sweep = asyncio.ensure_future(remote_puller.sweep_closes(state))
+        try:
+            await await_until(entered, what="the sweep's own retire started")
+            sweep.cancel()  # as the sweep's time limit cuts it off inside that retire
+            with contextlib.suppress(asyncio.CancelledError):
+                await sweep
+        finally:
+            release.set()
+        await _closes_done()
+        assert _deletes(peer) == [f"api/chat/slots/{old}"]
+        assert _entry(item_id)["state"] == "destroyed"
+        assert _item(item_id).worker_session_key == PEER_SLOT
+
+    asyncio.run(go())
+
+
+def _board_left_bound_to(key: str, crew: str) -> None:
+    """A board whose one item closed long ago, still bound to *crew*, with no retire."""
+    directory = work_ledger.conductor_dir(key)
+    (directory / "items").mkdir(parents=True)
+    _write_record(directory / "conductor.json", ConductorRecord(slot_key=key).to_dict())
+    with conductor_lock(key):  # the lock file a store's writers refuse without
+        pass
+    item = WorkItem(
+        item_id="it_00000001",
+        title="t",
+        state="abandoned",
+        created_at="2026-11-18T11:00:00+00:00",
+        closed_at="2026-11-18T12:00:00+00:00",
+        worker_session_key="chat-1-1793000000",
+        worker_instance_id=crew,
+    )
+    _write_record(directory / "items" / f"{item.item_id}.json", item.to_dict())
+
+
+@pytest.mark.parametrize("gone", ["removed", "down"])
+def test_a_board_that_can_close_nothing_now_takes_no_place_in_the_sweep(
+    recorded, peer, owner_turn, monkeypatch, gone
+):
+    first = "chat-1-left-bound"  # sorts before CONDUCTOR
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.state = "disconnected"
+        await _close(peer, item_id)
+        assert _entry(item_id)["state"] == "retired"
+        _restart()
+        peer.state = "connected"
+        _board_left_bound_to(first, "inst-gone")
+        # A removed crew has no tunnel, so no status; a crew that is down reads so.
+        down = SimpleNamespace(state=SimpleNamespace(value="disconnected"))
+        unreachable = None if gone == "removed" else down
+        crew_status = peer.status
+        monkeypatch.setattr(peer, "status", lambda i: crew_status(i) if i == CREW else unreachable)
+        monkeypatch.setattr(remote_puller, "MAX_CLOSE_BOARDS_PER_SWEEP", 1)
+        monkeypatch.setattr(remote_puller, "_close_cursor", 0)
+        assert work_ledger.boards_with_pending_close() == [first, CONDUCTOR]
+        state = _state(peer)
+        state.start_time = 0.0
+        assert await remote_puller.sweep_closes(state) == [CONDUCTOR]
+        await _closes_done()
+        assert _deletes(peer) == [_DELETE]
+        assert _entry(item_id)["state"] == "destroyed"
+
+    asyncio.run(go())
+
+
+def test_a_sweep_keeps_no_earlier_board_items_while_it_retires(recorded, peer, monkeypatch):
+    boards = ["chat-1-left-bound", "chat-2-left-bound"]
+    listed: dict[str, list[weakref.ref[WorkItem]]] = {}
+    alive: list[int] = []
+    real_list, real_retire = work_ledger.list_work_items, remote_ingest._record_retire
+
+    def _list(board: str) -> list[WorkItem]:
+        items = real_list(board)
+        if board not in listed:  # the sweep's own read; a landed close lists the board again
+            listed[board] = [weakref.ref(item) for item in items]
+        return items
+
+    async def _retire(*a: Any, **k: Any) -> Any:
+        gc.collect()
+        alive.append(sum(ref() is not None for ref in listed.get(boards[0], [])))
+        return await real_retire(*a, **k)
+
+    async def go() -> None:
+        for board in boards:
+            _board_left_bound_to(board, CREW)
+        monkeypatch.setattr(work_ledger, "list_work_items", _list)
+        monkeypatch.setattr(remote_ingest, "_record_retire", _retire)
+        await _sweep(peer)
+        assert listed.get(boards[0])
+        # The first retire lands and frees its slot's hour, so the second board's starts too.
+        assert alive == [0, 0]
+
+    asyncio.run(go())
+
+
+def test_a_left_bound_try_is_forgotten_after_its_hour(recorded, peer, owner_turn, monkeypatch):
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.slots = [{"key": PEER_SLOT, "running": True}]
+        work_ledger.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
+        _rewrite(item_id, closed_at="2026-11-18T12:00:00+00:00")
+        real, entered, stepped = remote_ingest._record_retire, asyncio.Event(), asyncio.Event()
+
+        async def _held(*a: Any, **k: Any) -> Any:
+            if a[3:] == (remote_ingest.CLOSE_BY_WAKE,):
+                entered.set()
+                await stepped.wait()
+            return await real(*a, **k)
+
+        monkeypatch.setattr(remote_ingest, "_record_retire", _held)
+        sweep = asyncio.ensure_future(_sweep(peer))
+        await async_wait_until(entered.is_set)
+        # The close's own step retires the binding first, so the sweep's try is refused.
+        await remote_ingest.close_remote_item(_state(peer), CONDUCTOR, item_id, owner_turn=True)
+        await _closes_done()
+        stepped.set()
+        await sweep
+        key = (CREW, PEER_SLOT)
+        assert key in remote_puller._LEFT_BOUND_DUE
+        assert work_ledger.boards_with_pending_close() == []
+        peer.clock.now += remote_ingest.CLOSE_RETRY_MAX_SECS  # type: ignore[attr-defined]
+        await _sweep(peer)
+        assert key not in remote_puller._LEFT_BOUND_DUE
 
     asyncio.run(go())

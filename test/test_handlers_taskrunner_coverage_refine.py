@@ -39,6 +39,9 @@ from kiro_crew.dashboard.handlers.taskrunner import (
     api_taskrunner_refine_status,
 )
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 # ── refine ──
 
 

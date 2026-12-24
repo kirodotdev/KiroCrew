@@ -886,9 +886,12 @@ def _run_session_close(args: dict[str, Any], ctx: ToolContext) -> str:
             )
         return f"Error: could not close that session: {refused.error}"
     target = resp.get("target", args["target"])
+    from kiro_crew.mcp_session_crew import jobs_stopped
+
+    jobs = jobs_stopped(resp)
     return (
         f"\U0001f5d1\ufe0f Closed `{target}` — the tab is dismissed and the "
-        "conversation archived to history (it can be reopened later)."
+        f"conversation archived to history (it can be reopened later).{jobs}"
     )
 
 
@@ -1370,6 +1373,7 @@ def _activity_suffix(row: dict[str, Any]) -> str:
         "synthesis": "synthesis",
         "preparing": "preparation",
         "compaction": "compaction",
+        "background_job": "background job",
         "automation": "automation",
         "unknown": "unknown work",
     }

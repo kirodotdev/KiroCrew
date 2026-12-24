@@ -48,6 +48,7 @@ async def reset(
     ends_conversation: bool = False,
     stop_shared_children: bool = False,
     forget_unused_start: bool = False,
+    refuse_if: Callable[[], bool] | None = None,
     scope: Any | None = None,
 ) -> bool:
     """Reset a live session while preserving its persistence entry.
@@ -73,6 +74,7 @@ async def reset(
             ends_conversation=ends_conversation,
             stop_shared_children=stop_shared_children,
             forget_unused_start=forget_unused_start,
+            refuse_if=refuse_if,
             scope=opened,
         )
 
@@ -146,11 +148,15 @@ async def remove(self: SessionManager, key: str, *, forget_unused_start: bool = 
 
 
 async def retire_kiro_identity_sessions(
-    self: SessionManager, fingerprint: str = "", *, spare_children: bool = False
+    self: SessionManager,
+    fingerprint: str = "",
+    *,
+    spare_children: bool = False,
+    defer_sessions: bool = False,
 ) -> tuple[list[str], bool]:
     """Retire idle processes that loaded a superseded Kiro identity."""
     return await self._lifecycle_boundary().retire_kiro_identity_sessions(
-        fingerprint, spare_children=spare_children
+        fingerprint, spare_children=spare_children, defer_sessions=defer_sessions
     )
 
 
@@ -332,11 +338,12 @@ async def stop_turn(
     owned_by: Callable[[dict], bool] | None = None,
     on_soft: Callable[[], Awaitable[None]] | None = None,
     on_hard: Callable[[], Awaitable[None]] | None = None,
+    ack_budget: float | None = None,
 ) -> StopOutcome:
     """Cooperatively stop a turn, escalating to reset and eager respawn.
 
-    *owned_by* scopes the queue clear to one presser's entries
-    (``SessionLifecycle.stop_turn``).
+    *owned_by* scopes the queue clear to one presser's entries and *ack_budget*
+    replaces the configured cancel wait (``SessionLifecycle.stop_turn``).
     """
     return await self._lifecycle_boundary().stop_turn(
         key,
@@ -345,6 +352,7 @@ async def stop_turn(
         owned_by=owned_by,
         on_soft=on_soft,
         on_hard=on_hard,
+        ack_budget=ack_budget,
     )
 
 

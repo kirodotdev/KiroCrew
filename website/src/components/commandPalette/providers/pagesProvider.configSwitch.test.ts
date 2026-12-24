@@ -7,7 +7,7 @@ import type { NavigateFunction } from 'react-router-dom'
 
 const { surfaces } = vi.hoisted(() => ({
   surfaces: [
-    { navId: 'projects', label: 'Task Runner', route: '/projects', icon: null, configSwitch: 'taskrunner.enabled' },
+    { navId: 'projects', label: 'Task Runner', route: '/projects', icon: null, configSwitch: 'taskrunner.enabled', configSwitchDefault: false },
     { navId: 'channels', label: 'Channels', route: '/channels', icon: null, configSwitch: 'dashboard.channels_enabled', configSwitchDefault: false },
     { navId: 'schedule', label: 'Schedule', route: '/schedule', icon: null },
   ],
@@ -24,8 +24,8 @@ const routes = (config: unknown, query: string) =>
     .map(r => r.subtitle)
 
 describe('pages provider and a page switch', () => {
-  it('offers the page while its setting is on or not read yet', () => {
-    expect(routes(undefined, 'Task Runner')).toContain('/projects')
+  it('offers the page only once its setting is read as on', () => {
+    expect(routes(undefined, 'Task Runner')).not.toContain('/projects')
     expect(routes({ taskrunner: { enabled: true } }, 'Task Runner')).toContain('/projects')
   })
 
@@ -44,5 +44,7 @@ describe('pages provider and a page switch', () => {
   it('takes the /tasks alias, which redirects to Task Runner, out with it', () => {
     expect(routes({ taskrunner: { enabled: true } }, 'Tasks')).toContain('/tasks')
     expect(routes({ taskrunner: { enabled: false } }, 'Tasks')).not.toContain('/tasks')
+    // Off by default, so not offered before the config is read either.
+    expect(routes(undefined, 'Tasks')).not.toContain('/tasks')
   })
 })

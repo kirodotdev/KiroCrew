@@ -1703,16 +1703,16 @@ def sync_shared_server_refs(
 ) -> None:
     """Mount every user-installed server, strip disabled ones, and govern their grants.
 
-    *mount_only* names servers recorded as mounted without approval (the default
-    agent's mid-chat additions). They take the same path as a governance-ceiling
-    withhold: the ``@server`` ref stays in ``tools`` so the server runs, and no
-    ``allowedTools`` grant is written, so every call asks.
-
-    A scope entry that does not install its server (:func:`mcp_entry_installs_server`)
-    is the MCP page's placeholder: it mounts and mutes like any entry, and it never
-    earns the ``allowedTools`` grant. A grant the spec already holds is left alone,
-    because nothing tells the user's own (or another tool's) apart from one an
-    earlier rebuild wrote.
+    Each pass, every muted entry, a managed one too, strips its alias family's grants from
+    ``allowedTools``. Then, per scope entry of a mounted server not in ``managed_names``: a
+    muted one also loses its bare ``tools`` ref; one only this rebuild muted (``WITHHELD_KEY``)
+    loses its bare refs; any other joins ``tools``, and the first match decides ``allowedTools``.
+    Withheld by governance, ``hooks.confirm_tools``, ``hooks.auto_deny_tools`` or a muted entry
+    whose alias family it is in: every grant goes; :func:`add_sibling_grants` then grants each
+    known tool no deny names when only the deny withholds an installed, non-*mount_only* server.
+    Named in *mount_only* (mid-chat additions): the bare grant goes, per-tool ones stay. A
+    placeholder that installs nothing (:func:`mcp_entry_installs_server`): nothing changes.
+    Any other: the grants the spec holds stay, and a missing bare ``@server`` is added.
     """
     kirocrew_mcp = sources.kirocrew
     shared_mcp = sources.kiro_global

@@ -17,7 +17,6 @@ from kiro_crew.dashboard.chat_utils import (
     payload_for_replay,
     slot_history_key,
 )
-from kiro_crew.dashboard.member_message_notes import post_turn_reply
 from kiro_crew.dashboard.state import (
     STALE_RECOVERY_PREFIX,
     TOOL_STALL_RECOVERY_PREFIX,
@@ -42,10 +41,12 @@ if TYPE_CHECKING:
         build_stale_recovery_prompt,
         logger,
         persist_held_markers_sync,
+        post_turn_reply,
         runtime_death,
         save_slot_off_loop,
     )
     from kiro_crew.dashboard.chat_turn.file_changes import _flush_file_changes_off_loop
+    from kiro_crew.dashboard.chat_turn.host_refusals import _owed_refusal_reasons
     from kiro_crew.dashboard.chat_turn.queue_drain import _next_queued_is_recovery_continuation
     from kiro_crew.dashboard.chat_turn.recovery import (
         _COMPACTION_FAILED_RETRIES,
@@ -53,7 +54,6 @@ if TYPE_CHECKING:
         _turn_retry_outcomes,
     )
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
-    from kiro_crew.dashboard.chat_turn.tool_approval import _owed_refusal_reasons
     from kiro_crew.dashboard.chat_turn.turn_context import _record_consumed_merge_contexts
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_ledgers import (
@@ -398,6 +398,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 # was the user's own — on a recovery turn it is the
                 # runner's continuation.
                 payload=payload_for_replay(_is_synthetic),
+                provenance=turn._current_recovery_provenance,
             )
             # A recovery IS queued, so this notice is not terminal: the tag
             # stops the UI offering a retry that re-runs itself. The
@@ -466,6 +467,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 _requeue_text,
                 kind=SYNTHETIC_RECOVERY_KIND,
                 payload=_requeue_payload,
+                provenance=(turn._current_recovery_provenance if not _turn_emitted else None),
             )
             _emit_error(
                 turn,
@@ -592,30 +594,35 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
     _turn_start_mid = turn._turn_start_mid
     slot = turn.slot
     state = turn.state
+    # Attach per-turn stats (elapsed / credits) to the reply this turn
+    # recorded so the footer can show them (parity with kiro-cli).
+    # Scoped to this turn's rows via _turn_msg_boundary and
+    # _turn_start_mid, like the file-change flush below. A turn that the
+    # empty-response ladder or the capacity retry continues gets it only on a
+    # reply it recorded: text it showed before its last tool call is a reply the
+    # user read, and the continuation's footer covers only the continuation. With
+    # none recorded the position rule could name a workflow's row.
+    _reply_mids = getattr(slot, "_turn_reply_mids", None)
+    _continued = _retrying_empty or _recovering_infra
+    _stats_attached = (not _continued or bool(_reply_mids)) and _attach_turn_stats(
+        slot,
+        _turn_elapsed_ms,
+        _turn_credits,
+        _turn_cost_usd,
+        turn_boundary=_turn_msg_boundary,
+        model=_turn_model,
+        ttft_ms=_ttft_visible.ms,
+        first_event_ms=turn._first_event.ms,
+        first_visible_ms=_ttft_visible.visible_ms,
+        turn_start_mid=_turn_start_mid,
+        retries=sum(slot._turn_retries.values()) if _prompt_depth == 0 else 0,
+        cache_rewrite=turn._turn_cache_rewrite,
+        cache_likely=turn._turn_cache_likely,
+    )
+    turn._turn_footer_attached = True
+    if _prompt_depth == 0 and _stats_attached:
+        slot._carried_ttft_clock = None
     if not _retrying_empty:
-        # Attach per-turn stats (elapsed / credits) to the reply this turn
-        # recorded so the footer can show them (parity with kiro-cli).
-        # Scoped to this turn's rows via _turn_msg_boundary and
-        # _turn_start_mid, like the file-change flush below.
-        _reply_mids = getattr(slot, "_turn_reply_mids", None)
-        _stats_attached = _attach_turn_stats(
-            slot,
-            _turn_elapsed_ms,
-            _turn_credits,
-            _turn_cost_usd,
-            turn_boundary=_turn_msg_boundary,
-            model=_turn_model,
-            ttft_ms=_ttft_visible.ms,
-            first_event_ms=turn._first_event.ms,
-            first_visible_ms=_ttft_visible.visible_ms,
-            turn_start_mid=_turn_start_mid,
-            retries=sum(slot._turn_retries.values()) if _prompt_depth == 0 else 0,
-            cache_rewrite=turn._turn_cache_rewrite,
-            cache_likely=turn._turn_cache_likely,
-        )
-        turn._turn_footer_attached = True
-        if _prompt_depth == 0 and _stats_attached:
-            slot._carried_ttft_clock = None
         # Attach accumulated file changes to this turn's assistant row before
         # persist. Awaited: the turn-end disk reads, diffs (a whole file of up
         # to two megabytes for a large edited file), redaction and budget run
@@ -665,7 +672,11 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         # landed turn. Not for a turn the user stopped (they are here), nor
         # for one about to re-run (its re-run's reply is the answer).
         if _stop_reason != STOP_REASON_CANCELLED and not (
-            _recovering_promise or _recovering_compaction or _noticed_leak or _recovering_infra
+            _recovering_promise
+            or _recovering_compaction
+            or getattr(turn, "_recovering_provider_artifact", False)
+            or _noticed_leak
+            or _recovering_infra
         ):
             post_turn_reply(state, slot, _note_reply_mids)
     else:
@@ -682,6 +693,7 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         not _retrying_empty
         and not _recovering_promise
         and not _recovering_compaction
+        and not getattr(turn, "_recovering_provider_artifact", False)
         and not _noticed_leak
         and not _recovering_infra
     ):
@@ -715,6 +727,7 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
                 _turn_retry_outcomes(slot, "recovered")
         slot._empty_response_retries = 0
         slot._empty_episode_productive = False
+        slot._empty_episode_refused = False
         slot._prompt_busy_retries = 0
         slot._acp_pipe_death_retries = 0
         slot._stale_recovery_retries = 0
@@ -803,6 +816,7 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         not _retrying_empty
         and not _recovering_promise
         and not _recovering_compaction
+        and not getattr(turn, "_recovering_provider_artifact", False)
         and not _noticed_leak
         and not _recovering_infra
         and not _is_monitor_wake

@@ -407,12 +407,13 @@ class TestApiSpawnContinue:
         assert resp.status == 409
         assert _payload(resp)["code"] == "stopped_before_start"
 
-    def test_success_clamps_max_turns_and_echoes_conversation(self) -> None:
+    def test_success_passes_max_turns_through_and_echoes_conversation(self) -> None:
         mgr = _mgr()
         mgr.continue_conversation.return_value = _info(id="run2")
         resp = _run(mod.api_spawn_continue, self._req(mgr, {"task": "x", "max_turns": 5000}))
         assert _payload(resp) == {"id": "run2", "conversation": "conv1", "status": "spawned"}
-        assert mgr.continue_conversation.call_args.kwargs["max_turns"] == 1000
+        # A turn limit is the caller's own choice: it has no upper bound.
+        assert mgr.continue_conversation.call_args.kwargs["max_turns"] == 5000
 
     def test_unparsable_max_turns_falls_back_to_zero(self) -> None:
         mgr = _mgr()

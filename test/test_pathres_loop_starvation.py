@@ -45,7 +45,7 @@ from kiro_crew.skills import _iter_skill_files
 from kiro_crew.testing.wait import default_timeout
 
 
-def _refuse_candidate_resolution(expanded: str) -> set[str]:
+def _refuse_candidate_resolution(expanded: str, **_kwargs: bool) -> set[str]:
     raise AssertionError(
         f"candidate resolution reached the mc-pathres pool for {expanded!r}; "
         "the pre-resolved gate must match lexically"
@@ -119,9 +119,9 @@ class TestIsSensitiveResolvedPath:
         calls: list[str] = []
         real = security.paths._resolved_forms_bounded
 
-        def recording(expanded: str) -> set[str]:
+        def recording(expanded: str, **kwargs: bool) -> set[str]:
             calls.append(expanded)
-            return real(expanded)
+            return real(expanded, **kwargs)
 
         with pytest.MonkeyPatch.context() as patched:
             patched.setattr(security, "_resolved_forms_bounded", recording)

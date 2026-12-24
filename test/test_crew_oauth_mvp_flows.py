@@ -264,11 +264,31 @@ async def test_a_pair_that_does_not_decrypt_asks_for_a_reconnect_and_disconnect_
     _seal_under_another_key(tmp_path, crew_oauth.token_entry_name("github"))
     store = TokenStore(vault)
     with pytest.raises(Exception) as err:
-        await crew_oauth.access_token("github", store=store)
+        await crew_oauth.access_grant("github", store=store)
     assert isinstance(err.value, CrewOAuthError) and err.value.code == "needs_auth"
     result = await crew_oauth.disconnect("github", store=store)
     assert result == {"removed": True, "revoked": False}
     assert not store.present("github")
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_pair_asks_for_a_reconnect_and_disconnect_removes_it(tmp_path):
+    """A pair whose nonce is not hex reads as not connected; the rest of the vault opens."""
+    vault = SecretVault(tmp_path)
+    vault.set_sync("OTHER_SECRET", "opens")
+    store = TokenStore(vault)
+    store.replace("github", Tokens("a1", "r1", None, ""))
+    path = tmp_path / ".vault" / "secrets.enc"
+    doc = json.loads(path.read_text())
+    doc["entries"][crew_oauth.token_entry_name("github")]["nonce"] = "not hex"
+    path.write_text(json.dumps(doc))
+    with pytest.raises(Exception) as err:
+        await crew_oauth.access_grant("github", store=store)
+    assert isinstance(err.value, CrewOAuthError) and err.value.code == "needs_auth"
+    result = await crew_oauth.disconnect("github", store=store)
+    assert result == {"removed": True, "revoked": False}
+    assert not store.present("github")
+    assert vault.get("OTHER_SECRET").reveal() == "opens"
 
 
 @pytest.mark.asyncio
@@ -277,7 +297,7 @@ async def test_a_vault_key_that_opens_no_entry_keeps_the_pair_and_raises(tmp_pat
     store = TokenStore(SecretVault(tmp_path))
     store.replace("github", Tokens("a1", "r1", None, ""))
     (tmp_path / ".vault" / ".vault_key").write_bytes(b"\x07" * 32)
-    for call in (crew_oauth.access_token, crew_oauth.disconnect):
+    for call in (crew_oauth.access_grant, crew_oauth.disconnect):
         with pytest.raises(Exception) as err:
             await call("github", store=store)
         assert isinstance(err.value, ValueError) and "Restore the original" in str(err.value)
@@ -756,10 +776,10 @@ async def test_only_a_dead_grant_asks_the_user_to_reconnect(monkeypatch, code, s
     monkeypatch.setattr(crew_oauth, "manages", lambda slug: True)
     monkeypatch.setattr(crew_oauth, "custody_on", lambda slug: True)
 
-    async def _token(slug, *, force=False, store=None):
+    async def _token(slug, *, force=False, refused=None, store=None):
         raise CrewOAuthError(code)
 
-    monkeypatch.setattr(crew_oauth, "access_token", _token)
+    monkeypatch.setattr(crew_oauth, "access_grant", _token)
     monkeypatch.setattr(crew_oauth_proxy, "_bridges", {})
     crew_oauth_proxy.register_bridge(
         version="v1",

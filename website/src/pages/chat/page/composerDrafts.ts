@@ -1,18 +1,21 @@
-import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 
 import type { ComposerDraftStore } from '../../../chat-core/composer/draftStore'
-import { clearDictated, isDictated, noteComposerEdit } from '../../../chat-core/composer/dictationProvenance'
+import { PANE_DICTATION_SCOPE, clearDictated, isDictated, markDictated, noteComposerEdit } from '../../../chat-core/composer/dictationProvenance'
+import type { MessageQuote } from '../../../chat-core/composer/messageQuote'
 import type { RootState } from '../../../store'
-import { DRAFT_SAVE_DEBOUNCE_MS, loadDrafts, saveDrafts as persistDrafts, setDraft, appendTypedText, typedDuringCreate } from '../../../utils/chatDrafts'
-import { joinDraft, registerMainComposer } from '../../../utils/composerRestore'
+import { DRAFT_SAVE_DEBOUNCE_MS, loadDrafts, saveDrafts as persistDrafts, setDraft, appendTypedText, mergeIntoDraft, putFirstInDraft, trimTrailingNewlines, typedDuringCreate } from '../../../utils/chatDrafts'
+import { hasMainComposer, joinDraft, registerMainComposer } from '../../../utils/composerRestore'
 import { noteComposerDraftPresence } from '../../../utils/composerDraftPresence'
 import { loadFileDrafts, saveFileDrafts as persistFileDrafts, setFileDraft } from '../../../utils/chatFileDrafts'
 import { loadFileTokenDrafts, saveFileTokenDrafts as persistFileTokenDrafts } from '../../../utils/chatFileTokenDrafts'
-import { loadPasteDrafts, savePasteDrafts as persistPasteDrafts, setPasteDraft } from '../../../utils/chatPasteDrafts'
+import { loadPasteDrafts, pasteDraftsSaveFailed, savePasteDrafts as persistPasteDrafts, setPasteDraft } from '../../../utils/chatPasteDrafts'
 import { loadSessionRefDrafts, saveSessionRefDrafts as persistSessionRefDrafts, setSessionRefDraft } from '../../../utils/chatSessionRefDrafts'
 import { PREFILL_STORAGE_KEY } from '../../../utils/navIntent'
-import { markExternalPrefill } from '../../../utils/externalPrefill'
-import { type PasteBlock, carryPastes, pruneBlocks as pruneBlocksUtil } from '../../../utils/pasteTokens'
+import { isExternalPrefill, markExternalPrefill } from '../../../utils/externalPrefill'
+import { type PasteBlock, carryPastes, mergeCarriedDraft, pruneBlocks as pruneBlocksUtil } from '../../../utils/pasteTokens'
+import { type PaneDraft, type PaneDraftHost, textPrint, writePaneDraft } from '../../../utils/chatPaneDrafts'
+import { forgetSendRecovery } from '../../../utils/sendRecoveryStore'
 import { onSlotUploadFailureHeld, takeSlotUploadFailure } from '../../../utils/slotUploadFailures'
 import type { SessionRef } from '../../../utils/sessionRefs'
 import type { useKnowledgeFetch } from '../useKnowledgeFetch'
@@ -23,7 +26,7 @@ import { safeGetSessionItem } from '../../../utils/safeStorage'
  * Per-slot composer drafts: the four stores (text, staged files, collapsed
  * pastes, session references), their persistence, and the slot-switch
  * lifecycle that saves the outgoing slot's composer and restores the incoming
- * one.
+ * one, and the loan of a chat's draft to the Split View pane showing it.
  *
  * ChatPage calls these hooks at the positions the inline code held, because
  * React runs effects in declaration order and that order is the contract: the
@@ -102,7 +105,9 @@ export function useComposerDraftStores() {
   //   record:   recordSlotToken (file pick / typed-mention adoption)
   //   restore:  mergeSlotTokens <- transport-failure, queued-cancel stash,
   //             create-failure (all three recovery arms restore aliases)
-  //   clear:    send-clear (captures sentSlotTokens first), slot teardown
+  //   clear:    send-clear (captures sentSlotTokens first), slot teardown,
+  //             a Split View keep (a file the pane unstaged or whose mention
+  //             it took out)
   //   read:     reconciliation effect, insertion clamp,
   //             remove-chip strip, send-boundary replaceTokens
   //   persist:  saveDrafts writes it beside fileDrafts (chatFileTokenDrafts,
@@ -118,9 +123,286 @@ export function useComposerDraftStores() {
 
 export type ComposerDraftStores = ReturnType<typeof useComposerDraftStores>
 
+interface SplitPaneDraftsOptions {
+  /** The slot the last slot-change restore put in the composer. */
+  prevSlot: MutableRefObject<string | null>
+  composerSlotRef: MutableRefObject<string | null>
+  inputRef: MutableRefObject<string>
+  setInput: ComposerDraftStore['set']
+  stores: ComposerDraftStores
+  staging: ComposerStaging
+  /** The whole-message quote staged in the page's composer, for the slot it shows. */
+  quote: MessageQuote | null
+  knowledgeFetchRef: MutableRefObject<ReturnType<typeof useKnowledgeFetch>>
+  /** A widget's text, which the page's next send tags as the widget's (`composerSend`). */
+  widgetPrefillRef: MutableRefObject<string | null>
+}
+
+const sameList = <T,>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((x, i) => x === b[i])
+const sameDraft = (a: PaneDraft, b: PaneDraft) => a.text === b.text && sameList(a.files, b.files) && sameList(a.pastes, b.pastes)
+
+interface Gained { first: string; text: string; files: string[]; pastes: PasteBlock[] }
+
+/** What `cur` holds that `base` did not: the text put in front of it (a
+ *  palette `@prompt` goes first) and after it, less the line breaks that
+ *  joined them, new files and paste blocks. While `cur` starts with `put`, the
+ *  text the main composer noted putting in front, `base` is looked for after
+ *  it: an empty `base` has no position that tells a front insert from an
+ *  append. Otherwise where `base` sits in `cur` splits the two. When `cur` no
+ *  longer holds `base`'s text, all of it counts as added, so nothing is lost.
+ *  A page-side append trims `base`'s trailing line breaks (`mergeIntoDraft`)
+ *  or all its trailing white space (a widget's text), so `base` is looked for
+ *  without them too. Null when nothing was added. */
+function gainedSince(cur: PaneDraft, base: PaneDraft, put: string): Gained | null {
+  const was = [base.text, trimTrailingNewlines(base.text), base.text.trimEnd()].find(t => cur.text.includes(t)) ?? base.text
+  const at = put && cur.text.startsWith(put) ? cur.text.indexOf(was, put.length)
+    : cur.text.startsWith(was) ? 0
+    : cur.text.endsWith(was) ? cur.text.length - was.length : cur.text.indexOf(was)
+  const first = at > 0 ? cur.text.slice(0, at).replace(/\n+$/, '') : ''
+  const text = at < 0 ? cur.text : cur.text.slice(at + was.length).replace(/^\n+/, '')
+  const files = cur.files.filter(f => !base.files.includes(f))
+  const held = new Set(base.pastes.map(b => b.id))
+  const pastes = cur.pastes.filter(b => !held.has(b.id))
+  return first.trim() || text.trim() || files.length ? { first, text, files, pastes } : null
+}
+
+/** Two gains in the order the page got them: the later front text in front,
+ *  the later rest after, files and paste blocks once. */
+function joinGained(a: Gained | undefined, b: Gained | null): Gained | null {
+  if (!a || !b) return a ?? b
+  return {
+    first: putFirstInDraft(a.first, b.first),
+    text: mergeIntoDraft(a.text, b.text),
+    files: [...a.files, ...b.files.filter(f => !a.files.includes(f))],
+    pastes: [...a.pastes, ...b.pastes.filter(p => !a.pastes.some(q => q.id === p.id))],
+  }
+}
+
+/** `draft` with `gained` merged in: its front text first and the rest after,
+ *  blocks re-numbered past the held ones, files added once. */
+function withGained(draft: PaneDraft, gained: Gained): PaneDraft {
+  const head = carryPastes(gained.first, pruneBlocksUtil(gained.first, gained.pastes), draft.pastes)
+  const tail = carryPastes(gained.text, pruneBlocksUtil(gained.text, gained.pastes), head.pastes)
+  const body = gained.text ? mergeCarriedDraft(draft.text, tail) : draft.text
+  return {
+    text: gained.first ? putFirstInDraft(body, head.text) : body,
+    files: [...draft.files, ...gained.files.filter(f => !draft.files.includes(f))],
+    pastes: tail.pastes,
+  }
+}
+
+/**
+ * The page's unsent drafts and its Split View panes. A pane opening a chat
+ * shows the page's draft of it (the returned host's `lend`), and while it is
+ * open keeps that draft current here (`keep`): the page's stores, which
+ * survive a tab close and a crash, stay the one saved copy, and the page's own
+ * composer holds the same draft once the split closes. Anything the page
+ * gains on its own meanwhile (a palette insert, a send handed back, an upload
+ * landing) is merged in, never overwritten, and the merged draft is returned
+ * for the pane to show. Text the page puts in front (a palette `@prompt`) is
+ * noted where it is put (`putFirst`). The pane keeps no `@` aliases, so a keep
+ * drops the page's for a file the pane unstaged or whose mention it took out.
+ * A command the pane ran after handing its draft back leaves it (`drop`), and
+ * a send it made then that is handed back joins it (`restore`).
+ *
+ * A draft with a session reference, a whole-message quote or a knowledge
+ * selection staged is not lent: a send from the pane would leave it behind,
+ * staged for the page's next message. Nor is text a link put in the composer,
+ * or a widget's text: the pane's send does not ask to review the one
+ * (utils/externalPrefill) or tag the other as the widget's, so while such text
+ * is in the page, what it gains is saved but not shown in the pane. A
+ * dictated draft is lent with its dictation record, and the page's record
+ * follows the pane's back. A draft handed back (closing the pane, or at
+ * pagehide) that its stores refused parks in the pane's store too, as this
+ * page's copy is in memory only and a reload loses it. While this page lives,
+ * that copy is the newer one, so the next pane leaves the park, unless the park
+ * grew from it while the page kept that copy (`ownsPark`);
+ * once it is gone, the park names the saved text it supersedes (`over`), and a
+ * pane shows it in that text's place.
+ */
+export function useSplitPaneDrafts({ prevSlot, composerSlotRef, inputRef, setInput, stores, staging, quote, knowledgeFetchRef, widgetPrefillRef }: SplitPaneDraftsOptions): PaneDraftHost & { putFirst: (slot: string, text: string) => void; paneWrites: () => number } {
+  const { drafts, fileDrafts, pasteDrafts, sessionRefDrafts, pickedFileTokens, saveDrafts } = stores
+  const { stagedNowRef, pendingFilesRef, pasteBlocksRef, readPasteBlocks, installPasteBlocks, setPendingFiles } = staging
+  // The live composer holds `slot`'s draft: the restore ran for it and no switch is pending.
+  const showing = useCallback((slot: string) => prevSlot.current === slot && composerSlotRef.current === slot, [prevSlot, composerSlotRef])
+  // How many pane drafts went into the live composer: a page create carries none of them.
+  const liveWrites = useRef(0)
+  const paneWrites = useCallback(() => liveWrites.current, [])
+  // Whether the saved copy now holds `draft`; `live` puts it in the composer too.
+  // `was`: the files the page's copy staged. One the page unstaged itself keeps its aliases.
+  const write = useCallback((slot: string, draft: PaneDraft, was: readonly string[], live: boolean): boolean => {
+    setDraft(drafts.current, slot, draft.text)
+    setFileDraft(fileDrafts.current, slot, draft.files)
+    setPasteDraft(pasteDrafts.current, slot, draft.pastes)
+    const aliases = pickedFileTokens.current[slot] ?? {}
+    for (const [path, tokens] of Object.entries(aliases)) if (draft.files.includes(path) ? !tokens.some(t => draft.text.includes(t)) : was.includes(path)) delete aliases[path]
+    const stored = saveDrafts() && !pasteDraftsSaveFailed()
+    if (!live) return stored
+    liveWrites.current += 1
+    // The refs first: a flush in this same commit (the slot-change save, pagehide) reads them before a render.
+    inputRef.current = draft.text
+    pendingFilesRef.current = draft.files
+    pasteBlocksRef.current = draft.pastes
+    stagedNowRef.current = { ...stagedNowRef.current, files: draft.files, pastes: draft.pastes }
+    setInput(draft.text)
+    installPasteBlocks(draft.pastes)
+    setPendingFiles(draft.files)
+    return stored
+  }, [drafts, fileDrafts, pasteDrafts, pickedFileTokens, saveDrafts, inputRef, pendingFilesRef, pasteBlocksRef, stagedNowRef, setInput, installPasteBlocks, setPendingFiles])
+  const read = useCallback((slot: string, live: boolean): PaneDraft => (live
+    ? { text: inputRef.current, files: stagedNowRef.current.files, pastes: readPasteBlocks() }
+    : { text: drafts.current[slot] ?? '', files: fileDrafts.current[slot] ?? [], pastes: pasteDrafts.current[slot] ?? [] }),
+  [inputRef, stagedNowRef, readPasteBlocks, drafts, fileDrafts, pasteDrafts])
+  // Per lent chat: the draft the page held after the lend or the last keep, what it put in
+  // front since, and what it gained that the pane is not shown (`held`).
+  const lent = useRef(new Map<string, { base: PaneDraft; first: string; held?: Gained }>())
+  // True from this page's unmount on: deleting the page, React runs its layout
+  // cleanups before its children's, so a pane inside it sees it when it hands back.
+  const leaving = useRef(false)
+  useLayoutEffect(() => { leaving.current = false; return () => { leaving.current = true } }, [])
+  // Per chat: what a refused hand-back parked in the pane's store while this page lives.
+  const parks = useRef(new Map<string, PaneDraft>())
+  // `older`: the pane's park is the one noted here. `newer`: it grew at its end from it (a late arrival,
+  // or a pane the page lent nothing typing on) while the page's copy, just lent, is still the noted one.
+  const ownsPark = useCallback((slot: string, parked: PaneDraft): 'older' | 'newer' | null => {
+    const back = parks.current.get(slot)
+    parks.current.delete(slot)
+    if (!back) return null
+    const ids = (d: PaneDraft) => d.pastes.map(b => b.id)
+    const same = (d: PaneDraft) => d.text === back.text && sameList(d.files, back.files) && sameList(ids(d), ids(back))
+    if (same(parked)) return 'older'
+    const base = lent.current.get(slot)?.base
+    const grew = parked.text.startsWith(back.text) && back.files.every(f => parked.files.includes(f)) && ids(back).every(id => ids(parked).includes(id))
+    return grew && !!base && same(base) ? 'newer' : null
+  }, [])
+  // Whether `text` holds the widget's text the page's next send would tag.
+  const widgetIn = useCallback((text: string) => !!widgetPrefillRef.current && text.includes(widgetPrefillRef.current), [widgetPrefillRef])
+  const lend = useCallback((slot: string): PaneDraft | null => {
+    const live = showing(slot)
+    if ((live ? stagedNowRef.current.sessions : sessionRefDrafts.current[slot] ?? []).length || (live && quote) || knowledgeFetchRef.current.pendingFor(slot) || isExternalPrefill(slot)) return null
+    const draft = read(slot, live)
+    if (widgetIn(draft.text)) return null
+    lent.current.set(slot, { base: draft, first: '' })
+    // The pane's record starts as the page's for the lent draft: one left from an earlier loan does not carry over.
+    if (draft.text && isDictated(slot)) markDictated(slot, PANE_DICTATION_SCOPE)
+    else clearDictated(slot, PANE_DICTATION_SCOPE)
+    return draft
+  }, [showing, stagedNowRef, sessionRefDrafts, quote, knowledgeFetchRef, read, widgetIn])
+  const putFirst = useCallback((slot: string, text: string) => {
+    const loan = lent.current.get(slot)
+    if (loan) loan.first = putFirstInDraft(loan.first, text)
+  }, [])
+  const keep = useCallback((slot: string, draft: PaneDraft, done = false, park = done) => {
+    const loan = lent.current.get(slot)
+    if (!loan) return { shown: null, stored: false }
+    const live = showing(slot)
+    const cur = read(slot, live)
+    const gained = joinGained(loan.held, gainedSince(cur, loan.base, loan.first))
+    const next = gained ? withGained(draft, gained) : draft
+    // While a link's text (marked) or a widget's is in the page, what the page gains is saved
+    // with the draft but held back from the pane, whose send neither asks to review nor tags it.
+    const hold = !!gained && (isExternalPrefill(slot) || widgetIn(cur.text))
+    const shown = gained && !hold ? next : null
+    // What the page's stores refuse as the pane hands its draft back parks in the pane's store,
+    // as a reload loses the page's in-memory copy. The park is the saved copy only as this page
+    // unmounts and takes its copy along; while this page lives, its copy is the newer one.
+    // It names the text the stores hold after this write: the text a reloaded page lends.
+    const saved = write(slot, next, cur.files, live && !sameDraft(next, cur))
+    const back = park && !saved ? { ...(hold ? draft : next), applied: draft.applied, over: textPrint(loadDrafts()[slot] ?? '') } : null
+    const parked = !!back && writePaneDraft(slot, back)
+    // Noted even when sessionStorage refused it too: the pane store's in-memory mirror holds it.
+    // Once stored, the page's copy is the newest: a park noted at an earlier pagehide was taken back at pageshow.
+    if (back && !leaving.current) parks.current.set(slot, back)
+    else if (saved) parks.current.delete(slot)
+    const stored = saved || (parked && leaving.current)
+    // Once a saved copy holds the recovered sends' text, their records retire.
+    if (stored) for (const id of draft.applied ?? []) forgetSendRecovery(slot, id)
+    // The page's dictation record follows the pane's, which knows whether its words are still in it.
+    if (isDictated(slot, PANE_DICTATION_SCOPE)) markDictated(slot)
+    else clearDictated(slot)
+    if (done) {
+      lent.current.delete(slot)
+      // The words leave the pane with the loan; a later lend marks it again.
+      clearDictated(slot, PANE_DICTATION_SCOPE)
+    } else lent.current.set(slot, { base: next, first: '', held: (hold && gained) || undefined })
+    return { shown, stored }
+  }, [showing, read, write, widgetIn])
+  // Once this page is gone its maps are stale, and a save of them would overwrite
+  // newer drafts: a drop then edits only the stored text, as `keepInComposer` does.
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const drop = useCallback((slot: string, text: string): boolean => {
+    if (!mounted.current) {
+      const stored = loadDrafts()
+      if ((stored[slot] ?? '').trim() !== text) return false
+      setDraft(stored, slot, '')
+      clearDictated(slot)
+      return persistDrafts(stored)
+    }
+    const live = showing(slot)
+    const cur = read(slot, live)
+    if (cur.text.trim() !== text) return false
+    write(slot, { text: '', files: cur.files, pastes: [] }, cur.files, live)
+    clearDictated(slot)
+    return true
+  }, [showing, read, write])
+  // A payload handed back once the loan ended (a refused send) joins the page's copy as
+  // `mergePaneDraft` joins a park: appended, blocks re-numbered, files added once.
+  const restore = useCallback((slot: string, back: PaneDraft): boolean => {
+    const join = (cur: PaneDraft): PaneDraft => {
+      const carried = carryPastes(back.text, back.pastes, cur.pastes)
+      return { text: back.text ? mergeCarriedDraft(cur.text, carried) : cur.text, files: [...cur.files, ...back.files.filter(f => !cur.files.includes(f))], pastes: carried.pastes }
+    }
+    // The text last: a refused save never leaves a chip whose block is missing.
+    const persist = (t: Record<string, string>, f: Record<string, string[]>, p: Record<string, PasteBlock[]>) => persistPasteDrafts(p) && persistFileDrafts(f) && persistDrafts(t)
+    if (mounted.current) {
+      const live = showing(slot)
+      const was = read(slot, false)
+      const cur = read(slot, live)
+      const next = join(cur)
+      setDraft(drafts.current, slot, next.text)
+      setFileDraft(fileDrafts.current, slot, next.files)
+      setPasteDraft(pasteDrafts.current, slot, next.pastes)
+      // Stored first, shown only once stored: what the stores refuse goes to the pane's store instead.
+      if (!persist(drafts.current, fileDrafts.current, pasteDrafts.current)) {
+        setDraft(drafts.current, slot, was.text)
+        setFileDraft(fileDrafts.current, slot, was.files)
+        setPasteDraft(pasteDrafts.current, slot, was.pastes)
+        saveDrafts()
+        return false
+      }
+      // Its aliases follow the restored files; `live` puts the draft in the composer too.
+      write(slot, next, cur.files, live)
+    } else {
+      // A chat page mounted since owns the stored drafts and would overwrite this write with its own copy.
+      if (hasMainComposer()) return false
+      const texts = loadDrafts()
+      const files = loadFileDrafts()
+      const pastes = loadPasteDrafts()
+      const next = join({ text: texts[slot] ?? '', files: files[slot] ?? [], pastes: pastes[slot] ?? [] })
+      setDraft(texts, slot, next.text)
+      setFileDraft(files, slot, next.files)
+      setPasteDraft(pastes, slot, next.pastes)
+      if (!persist(texts, files, pastes)) return false
+    }
+    for (const id of back.applied ?? []) forgetSendRecovery(slot, id)
+    // A dictated send handed back marks the pane's record; its words are the page's now, so the record moves.
+    if (isDictated(slot, PANE_DICTATION_SCOPE)) {
+      markDictated(slot)
+      clearDictated(slot, PANE_DICTATION_SCOPE)
+    }
+    return true
+  }, [showing, read, write, drafts, fileDrafts, pasteDrafts, saveDrafts])
+  return useMemo(() => ({ lend, keep, drop, ownsPark, restore, putFirst, paneWrites }), [lend, keep, drop, ownsPark, restore, putFirst, paneWrites])
+}
+
 interface ComposerDraftLifecycleOptions {
   activeSlot: string | null
   stores: ComposerDraftStores
+  /** `useSplitPaneDrafts`' note of text put in front of a chat's draft. */
+  putFirst: (slot: string, text: string) => void
+  /** `useSplitPaneDrafts`' count of pane drafts written into the live composer. */
+  paneWrites: () => number
   /** Declared just before this hook: its state and refs, never its effects. */
   staging: ComposerStaging
   /** Outgoing-slot flush key, advanced inside the slot-change effect. */
@@ -148,6 +430,8 @@ interface ComposerDraftLifecycleOptions {
 export function useComposerDraftLifecycle({
   activeSlot,
   stores,
+  putFirst,
+  paneWrites,
   staging,
   prevSlot,
   composerSlotRef,
@@ -206,7 +490,9 @@ export function useComposerDraftLifecycle({
   // text without its files.
   // `dictated` is the origin's dictation record when the create started: the
   // origin keeps it only for a dictated draft from before the create.
-  type CreateCarry = { origin: string | null; baseline: string; staged: string; dictated: boolean }
+  // `paneWrites`: what a Split View pane wrote into the live composer since (its typing, with
+  // what the page gained merged in) is the origin chat's, so a create that saw one carries nothing.
+  type CreateCarry = { origin: string | null; baseline: string; staged: string; dictated: boolean; paneWrites: number }
   const createCarryRef = useRef<Map<string, CreateCarry>>(new Map())
   // Creates that write their own composer content and must never carry: the
   // Slack-link token flow sets its prompt with setInput and auto-sends it, so
@@ -221,10 +507,10 @@ export function useComposerDraftLifecycle({
     if (foregroundCreateId && !noCarryCreateIdsRef.current.has(foregroundCreateId)) {
       createCarryRef.current.set(foregroundCreateId, {
         origin: composerSlotRef.current, baseline: inputRef.current, staged: stagedIdentity(stagedNowRef.current.files, stagedNowRef.current.sessions),
-        dictated: isDictated(composerSlotRef.current),
+        dictated: isDictated(composerSlotRef.current), paneWrites: paneWrites(),
       })
     }
-  }, [foregroundCreateId, composerSlotRef, inputRef, stagedNowRef])
+  }, [foregroundCreateId, composerSlotRef, inputRef, stagedNowRef, paneWrites])
   // Per-slot draft: save current → restore target (persisted to localStorage)
   useEffect(() => {
     // Re-hydrate from localStorage — only pull in keys we don't already have
@@ -263,7 +549,7 @@ export function useComposerDraftLifecycle({
     // nothing staged now. A file or session ref staged at either end belongs
     // with the caption, so the whole draft stays in the old session instead.
     const nothingStaged = !!carry && carry.staged === NOTHING_STAGED && stagedIdentity(stagedNow.files, stagedNow.sessions) === NOTHING_STAGED
-    if (carry && activeSlot && prevSlotVal === carry.origin && nothingStaged) {
+    if (carry && activeSlot && prevSlotVal === carry.origin && nothingStaged && carry.paneWrites === paneWrites()) {
       const typed = typedDuringCreate(carry.baseline, inputRef.current)
       if (typed !== null) {
         // A large paste in the window became a `[ Paste #N ]` token whose block
@@ -341,7 +627,7 @@ export function useComposerDraftLifecycle({
         baseline: restoredInput ?? inputRef.current,
         // What this switch is about to stage, not what the outgoing slot had.
         staged: stagedIdentity(activeSlot ? fileDrafts.current[activeSlot] : undefined, activeSlot ? sessionRefDrafts.current[activeSlot] : undefined),
-        dictated: isDictated(activeSlot),
+        dictated: isDictated(activeSlot), paneWrites: paneWrites(),
       })
     }
     if (!seeded) setPrefillHint(false)
@@ -373,7 +659,7 @@ export function useComposerDraftLifecycle({
     // the slot it happened in; carried over, it reads as the new slot's.
     setActionError(prev => prev?.preserveOnSwitch ? prev : null)
     flushDrafts()
-  }, [activeSlot, flushDrafts, raisePrefillHint, setInput,
+  }, [activeSlot, flushDrafts, raisePrefillHint, setInput, paneWrites,
     // Refs and state setters: stable, so the effect still runs on a slot change only.
     drafts, fileDrafts, pasteDrafts, sessionRefDrafts, pickedFileTokens, prevSlot, stagedNowRef, lastCreatedActivationRef, inputRef,
     consumedPrefillRef, foregroundCreateIdRef, setPendingFiles, setPasteBlocks, setPendingSessions, knowledgeFetchRef,
@@ -418,14 +704,16 @@ export function useComposerDraftLifecycle({
   // Off screen it counts only once the text draft is stored: on a failed save the
   // in-memory draft is put back, so `keepInComposer` holds the text without a copy here.
   useEffect(() => registerMainComposer((slot, text, showingOnly, place) => {
-    if (slot === composerSlotRef.current) { setInput(prev => joinDraft(place, prev, text)); return true }
-    if (showingOnly) return false
-    const before = drafts.current[slot] ?? ''
-    setDraft(drafts.current, slot, joinDraft(place, before, text))
-    if (persistDrafts(drafts.current)) return true
-    setDraft(drafts.current, slot, before)
-    return false
-  }), [composerSlotRef, setInput, drafts])
+    if (slot === composerSlotRef.current) setInput(prev => joinDraft(place, prev, text))
+    else {
+      if (showingOnly) return false
+      const before = drafts.current[slot] ?? ''
+      setDraft(drafts.current, slot, joinDraft(place, before, text))
+      if (!persistDrafts(drafts.current)) { setDraft(drafts.current, slot, before); return false }
+    }
+    if (place === 'first') putFirst(slot, text)
+    return true
+  }), [composerSlotRef, setInput, drafts, putFirst])
   return { reconcileFileChipsRef, onComposerDraftCommit, noCarryCreateIdsRef }
 }
 

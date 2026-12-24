@@ -84,7 +84,7 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/context.py", "read_newest_first"),
         ("kiro_crew/context.py", "read_oldest_first"),
         ("kiro_crew/context.py", "recent"),
-        ("kiro_crew/context_assembly/turn_message.py", "recent"),
+        ("kiro_crew/context_assembly/turn_message_skills.py", "recent"),
         # Resume's cursor: counts slot detail's full-reader corpus, renders nothing;
         # and the chat's own history search pages that corpus, as slot detail does.
         ("kiro_crew/dashboard/archived_prefix.py", "read_messages_chained_full"),
@@ -272,12 +272,14 @@ _PUBLISH_MODULES = frozenset(
         "kiro_crew/dashboard/handlers/sessions_parts/app_scope.py",
         "kiro_crew/dashboard/handlers/sessions_parts/delete_claim.py",
         "kiro_crew/dashboard/handlers/sessions_parts/delete_routes.py",
+        "kiro_crew/dashboard/handlers/sessions_parts/health.py",
         "kiro_crew/dashboard/handlers/sessions_parts/history_reads.py",
         "kiro_crew/dashboard/handlers/sessions_parts/live_turn.py",
         "kiro_crew/dashboard/handlers/sessions_parts/restart.py",
         "kiro_crew/dashboard/handlers/sessions_parts/slot_teardown.py",
         "kiro_crew/dashboard/handlers/sessions_parts/summaries.py",
         "kiro_crew/dashboard/handlers/sessions_parts/tool_policy.py",
+        "kiro_crew/dashboard/handlers/sessions_parts/usage_refresh.py",
         "kiro_crew/dashboard/handlers/sessions_parts/usage_scrape.py",
         "kiro_crew/dashboard/session_export.py",
         "kiro_crew/dashboard/handlers_instances.py",

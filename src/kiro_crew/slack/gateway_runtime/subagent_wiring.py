@@ -637,12 +637,17 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
         ``visible=False`` queues the notice for the parent agent only: no row.
         """
         # Deliver to whichever tab shows the parent conversation, including a
-        # channel-born one; only a parent with no tab wants the owner DM.
-        slot_name = dashboard_slot_key(parent_session)
-        if not self.dashboard_state or not slot_name:
+        # channel-born one and a Task Runner result chat or workflow result tab
+        # (``_displaying_slot``); only a parent with no tab wants the owner DM.
+        if not self.dashboard_state:
             return False
-        slot = self.dashboard_state.get_slot(slot_name)
-        if slot is not None and getattr(slot, "window_pending", False) is True:
+        from kiro_crew.dashboard.state import _displaying_slot
+
+        slot = _displaying_slot(self.dashboard_state, parent_session)
+        if slot is None:
+            return False
+        slot_name = getattr(slot, "key", "") or dashboard_slot_key(parent_session)
+        if getattr(slot, "window_pending", False) is True:
             # A parent tab restored as a sidebar row loads its window before
             # the notice is appended, with the read off the loop. A window
             # that cannot be read is treated as no tab, so the manager falls
@@ -716,13 +721,96 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
             logger.warning("Failed to send orphan notification to Slack DM: %s", exc)
         return delivered
 
+    async def _health_notify(info: Any, text: str, *, reason: str = "") -> bool:
+        """Wake the parent's dashboard chat with a run's health notice.
+
+        With no run limit the parent model decides what a stalled child needs. Only a dashboard chat is woken: a cron, a channel thread or a
+        sub-agent parent is not one, with or without a tab that shows it, and the
+        run's completion still reaches it as before. The answer is whether the notice
+        started the chat's turn: a chat that is running, paused, closing, stopped by
+        its person or holding queued messages does not take it, nor does any chat
+        once the fact *reason* names has passed (the run ended, or a stalled run
+        streamed again or is inside a tool call: ``notice_fact_holds``).
+        """
+        state = self.dashboard_state
+        parent = getattr(info, "parent_session_key", "") or ""
+        # The parent's origin, not whether a tab shows it: a scheduled job or a channel
+        # conversation with an open tab runs on its own session and takes no extra turn.
+        if state is None or not parent.startswith("dashboard:") or not dashboard_slot_key(parent):
+            return False
+        # Imported here: the chat layer imports this one.
+        from kiro_crew import crew_pause
+        from kiro_crew.dashboard import stop_report_hold
+        from kiro_crew.dashboard.chat_delivery import (
+            COMMANDS_OFF_META_KEY,
+            EXPANSIONS_OFF_META_KEY,
+        )
+        from kiro_crew.dashboard.chat_utils_injected_rows import (
+            SUBAGENT_HEALTH_META,
+            SUBAGENT_HEALTH_PROMPT_KIND,
+            TEXT_INJECTED_META_KEY,
+        )
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+        from kiro_crew.dashboard.handlers.messaging import _slot_for_parent
+        from kiro_crew.dashboard.session_control import containment_meta
+        from kiro_crew.dashboard.session_deliver import drain_behind_waiting
+        from kiro_crew.subagent_manager.health_notice import notice_fact_holds
+
+        slot = _slot_for_parent(state, parent)
+        if slot is None or slot.executor == "remote":
+            return False
+        if getattr(slot, "window_pending", False) is True:
+            await load_window_off_loop(slot)
+        # The tab a stateless cron run falls back to is the job's, not the run's: its
+        # turns run on another session, which has none of this run's context.
+        if effective_session_key(slot) != parent:
+            return False
+        # Never left waiting: a notice that waits (a busy or paused parent) can outlive
+        # the fact it states. A declined notice is offered again after the gap.
+        stale = not notice_fact_holds(info, reason)
+        if stale or slot.running or slot._queue or crew_pause.holds_slot(slot):
+            return False
+        # A person's Stop keeps this tab's sub-agent reports for its next turn; a
+        # notice about one of those children starts no turn there either.
+        if stop_report_hold.holds(slot):
+            return False
+        text, _ = redact_exfiltration_urls(text)
+        text, _ = redact_credentials(text)
+        # Through the queue drain, the one dispatcher of kind-tagged injections, never a
+        # turn started here: it reads the slot's admission under its lock (a closing
+        # tab, a Stop, a sign-in hold, shutdown), bounds the turn by the chat's time
+        # limit, draws the `inject` row and names the turn's actor from the kind. The
+        # text is an automatic prompt, so commands and `$skill` expansions stay off, also
+        # on a recovery's replay. The queue is empty here, so the notice is its head.
+        # The entry names its run and reason: the drain waits for the slot's lock, and
+        # at its last synchronous point before the dequeue it drops a notice whose run
+        # ended or streamed again meanwhile (`_drop_stale_health_notices`).
+        meta = {
+            **containment_meta(state, slot),
+            TEXT_INJECTED_META_KEY: True,
+            COMMANDS_OFF_META_KEY: True,
+            EXPANSIONS_OFF_META_KEY: True,
+            SUBAGENT_HEALTH_META: {"id": info.id, "reason": reason},
+        }
+        queue_id = slot.queue_append(text, kind=SUBAGENT_HEALTH_PROMPT_KIND, meta=meta)
+        if not await drain_behind_waiting(state, slot, set()):
+            # Not started (refused, or dropped as stale): nothing is left waiting. The
+            # drain can publish the slot while the notice is still queued, so the queue
+            # as it is now is published after the removal.
+            slot.queue_remove_by_id(queue_id)
+            state.push_slots_update()
+            return False
+        state.push_slots_update()
+        return True
+
     self.subagent_mgr = SubagentManager(
         sessions=self.sessions,
         ctx_builder=self.ctx_builder,
         on_done=_subagent_done,
+        on_health_notice=_health_notify,
         max_concurrent=resolve_max_subagents(self._cfg),
-        default_turn_limit=self._cfg.agent.subagent_max_turns,
         default_timeout=self._cfg.agent.subagent_timeout_secs,
+        default_max_credits=self._cfg.agent.subagent_max_credits,
         stall_idle_secs=self._cfg.agent.subagent_stall_idle_secs,
         on_tool_approval=_approve_subagent,
         on_spawn_approval=_spawn_approve,

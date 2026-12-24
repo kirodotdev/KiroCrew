@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
 """Sensitive Change Review gate.
 
-A PR that touches a sensitive path (the sandbox, the command floor, secret
-scrubbing, redaction) needs a filled-in reasoning template for THE CURRENT
+A PR that touches a sensitive path (the OS sandbox, or this gate and its
+agent sign-off rules) needs a filled-in reasoning template for THE CURRENT
 HEAD. Either of two records counts:
 
 - the PR author's own PR comment that carries the template and names the
   current head SHA (the author did the checks, so the author writes them down);
 - a human approval on the current head whose review body carries the template.
+
+The author's comment may be an agent sign-off: an AI agent posting it from the
+author's own account, labelled with `<!-- agent-signoff on_behalf_of=<author> -->`, a visible
+"Agent sign-off on behalf of @<author>." line and a "Human permission:" line
+stating what the author allowed (agent_signoff.py), and the
+verdict says it is an agent sign-off. A malformed marker never counts as the
+author's own record, and a marker in a review never counts as an approval.
 
 A bare "Approve" click does not count. The gate checks format only: it cannot
 judge whether the reasoning is right, it only makes sure someone wrote it down.
@@ -41,30 +48,23 @@ import tempfile
 import time
 from typing import Any, Callable
 
-# Paths whose change can break every command, leak a secret, or lock a user
-# out. `*` in fnmatch also matches `/`, so a directory glob covers subdirs.
-# The gate's own files are listed so weakening the gate needs the same review.
+# agent_signoff.py sits beside this file; the workflow checks out both from the
+# default branch.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import agent_signoff  # noqa: E402
+
+# The minimum set that needs a written record. `*` in fnmatch also matches `/`,
+# so a directory glob covers subdirs.
 SENSITIVE_GLOBS: tuple[str, ...] = (
+    # The OS sandbox: the one enforcement point the agent cannot talk its way
+    # past (AGENTS.md, Keystone). Every other security path is read by the AI
+    # review lanes, Security Scope Review and the denial differential.
     "src/kiro_crew/sandbox*.py",
-    "src/kiro_crew/security/*",
-    "src/kiro_crew/secrets/*",
-    "src/kiro_crew/log_redaction.py",
-    "src/kiro_crew/snapshot_redact.py",
-    "src/kiro_crew/apps/scrub_sdk.py",
-    "src/kiro_crew/hooks.py",
-    "src/kiro_crew/hook_runtime/*",
-    "src/kiro_crew/deny_guidance.py",
-    "src/kiro_crew/platform/security_authority.py",
-    "src/kiro_crew/agent_sdk/tool_gate.py",
-    "src/kiro_crew/acp_tool_gate.py",
-    "src/kiro_crew/builtin_skills/security-conductor/rules-of-engagement.json",
-    "src/kiro_crew/builtin_skills/security-conductor/golden-paths.json",
-    "src/kiro_crew/security_posture.py",
-    "src/kiro_crew/security_posture_*.py",
-    "src/kiro_crew/computer_use/gate.py",
-    "src/kiro_crew/dashboard/handlers/*redaction*.py",
+    # This gate and the agent sign-off rules it reads, so a change to what
+    # the gate accepts is itself recorded.
     ".github/workflows/sensitive-change-review*.yml",
     ".github/scripts/sensitive_change_review.py",
+    ".github/scripts/agent_signoff.py",
 )
 
 HEADING = "## Sensitive change review"
@@ -263,6 +263,8 @@ def _approval_problems(
     why: list[str] = []
     if user.get("type") == "Bot" or login.endswith("[bot]"):
         why.append("bots do not count")
+    if agent_signoff.has_marker(review.get("body") or ""):
+        why.append("an agent sign-off never counts as an approval")
     if login == author:
         why.append("the PR author cannot approve their own change")
     if review.get("commit_id") != head:
@@ -282,8 +284,22 @@ def names_head(body: str, head: str) -> bool:
     return bool(head) and any(head.startswith(t) for t in _SHA_RE.findall((body or "").lower()))
 
 
+def agent_marker_problems(body: str, author: str) -> tuple[bool, list[str]]:
+    """``(is agent sign-off, why it does not count)`` for one author comment."""
+    marker = agent_signoff.parse_marker(body, author)
+    if not marker["present"]:
+        return False, []
+    if not marker["ok"]:
+        return True, [marker["notice"]]
+    return True, []
+
+
 def _author_comment_problems(
-    comment: dict, author: str, head: str, permission_of: Callable[[str], str]
+    comment: dict,
+    author: str,
+    head: str,
+    permission_of: Callable[[str], str],
+    pr: dict | None = None,
 ) -> list[str]:
     """Why one PR-author comment does not count ([] when it does).
 
@@ -291,9 +307,14 @@ def _author_comment_problems(
     """
     why: list[str] = []
     body = comment.get("body") or ""
-    if not names_head(body, head):
+    is_agent, marker_why = agent_marker_problems(body, author)
+    why.extend(marker_why)
+    # On an agent sign-off the sign-off lines are metadata, never an answer to a template field
+    # and never the head the template names. A person's record is judged on its own text.
+    template_body = agent_signoff.without_signoff_lines(body) if is_agent else body
+    if not names_head(template_body, head):
         why.append(f"does not name the current head {head[:12]}; post it again for this head")
-    why.extend(template_problems(body))
+    why.extend(template_problems(template_body))
     if not why and permission_of(author) not in WRITE_PERMISSIONS:
         why.append("the author has no write access")
     return why
@@ -353,15 +374,18 @@ def evaluate(
 
     owned = _author_comments(comments or [], author)
     for comment in owned:
-        if not _author_comment_problems(comment, author, head, permission_of):
-            return Verdict(
-                ok=True,
-                sensitive=hits,
-                head=head,
-                messages=[f"@{author} posted a complete reasoning template for {head[:12]}."],
-            )
+        if not _author_comment_problems(comment, author, head, permission_of, pr):
+            is_agent, _ = agent_marker_problems(comment.get("body") or "", author)
+            text = f"@{author} posted a complete reasoning template for {head[:12]}."
+            if is_agent:
+                text = (
+                    f"Agent sign-off on behalf of @{author}: a complete "
+                    f"reasoning template for {head[:12]}, posted by an AI agent from that "
+                    "account. It is not an approval."
+                )
+            return Verdict(ok=True, sensitive=hits, head=head, messages=[text])
     if owned:
-        latest = _author_comment_problems(owned[0], author, head, permission_of)
+        latest = _author_comment_problems(owned[0], author, head, permission_of, pr)
         note = f" ({len(owned)} comments checked, none complete)" if len(owned) > 1 else ""
         messages.append(f"@{author} comment{note}: " + "; ".join(latest))
 

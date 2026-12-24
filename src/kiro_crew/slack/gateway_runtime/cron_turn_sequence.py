@@ -68,6 +68,7 @@ if TYPE_CHECKING:
         consume_reinjection,
         cron_sequence_step_keys,
         cron_tab_name,
+        current_job,
         dataclass,
         declared_mcp_not_ready_note,
         declared_mcp_note_change,
@@ -84,6 +85,7 @@ if TYPE_CHECKING:
         publish_turn_identity,
         read_context_tokens,
         read_effective_agent,
+        reads_job_holds,
         rearm_reinjection,
         record_interaction_event,
         reinjection_landed,
@@ -141,6 +143,16 @@ async def _cron_run_sequence(
     _seq_released_key: str | None = None
     # The deny-rule refusals this run has not told the owner about yet.
     _deny_hits: list[tuple[str, str, bool]] = []
+    # The scheduler's current record of the job, so a switch off Trust asks at the next
+    # call, here and in what a step starts.
+    from kiro_crew.cron_service import run_mode as _run_mode
+
+    _run_mode_now = _run_mode.JobMode(
+        self.cron_svc,
+        job,
+        lambda of: effective_job_approval_mode(getattr(of, "approval_mode", "")),
+    )
+
     try:
         # Resolve once per fire so the pre-loop comparison and dispatch
         # use one runtime identity. Keep a list parallel to ``agents``:
@@ -233,6 +245,11 @@ async def _cron_run_sequence(
         # note under the job's key, recorded only once the result is stored, so
         # a step that raises or a superseded run delivers none.
         _seq_step_notes: list[tuple[str, str]] = []
+        # The MCP servers every step called, recorded once the result is stored.
+        from kiro_crew.cron_service.mcp_check import listed_server_aliases
+
+        _seq_listed_at_start = await listed_server_aliases()
+        _seq_servers_called: set[str] = set()
         # Run-scoped for the same reason: a refused person-only directive.
         _seq_directive_refusals: list[str] = []
         _seq_downgraded = False
@@ -514,12 +531,15 @@ async def _cron_run_sequence(
                     _turn_t0 = time.monotonic()
                     _seq_dispatched = True
                     _seq_directives: set[str] = set()
+                    # The browser tool's own card and what this step starts ask the mode.
+                    _run_mode.begin(agent_session_key, _run_mode_now)
                     result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
                         client,
                         full_message,
                         job_name=job.name,
                         directive_refusals=_seq_directive_refusals,
                         directives_completed=_seq_directives,
+                        mcp_servers_called=_seq_servers_called,
                         on_resume=lambda: settle_turn(self.sessions, agent_session_key),
                         # The gate resolves this session's governance profile, as it
                         # does for a chat turn, and refuses when it cannot evaluate.
@@ -548,7 +568,8 @@ async def _cron_run_sequence(
                                         "cron",
                                         requester=f"cron job {job.id}, agent {step.alias}: {job.name}",
                                         on_host_decision=cancelled_wait_raises,
-                                    )
+                                    ),
+                                    holds=lambda: _run_mode_now() == "auto",
                                 )
                                 if effective_job_approval_mode(job.approval_mode) == "auto"
                                 else self._interactive_approval(
@@ -559,6 +580,12 @@ async def _cron_run_sequence(
                             ),
                         ),
                         on_tool_gate=_gate.note,
+                        # Held as the prompt was taken; withdrawn per request, never added.
+                        trust_reads=(
+                            (lambda: reads_job_holds(current_job(self.cron_svc, job)))
+                            if cap.reads_at_capture
+                            else None
+                        ),
                         on_complete=_seq_note_complete,
                         on_compaction=_seq_note_compaction,
                         fallback_models=configured_fallback_chain(),
@@ -721,6 +748,8 @@ async def _cron_run_sequence(
                             ) from _seq_exc
                         raise _seq_reported_exc
                 finally:
+                    # Before the release below: the next turn on the key is another's.
+                    _run_mode.end(agent_session_key, _run_mode_now)
                     # Before the reset below: a turn that consumed the
                     # post-compaction flag but never landed, or whose backend
                     # compacted the session, sets the flag so a session that
@@ -902,6 +931,9 @@ async def _cron_run_sequence(
         rh = _result_hash(_dedup_text(_seq_dedup, _gate, empty_reply=_seq_empty_reply))
         job.set_run_result(result_text)
         declared_mcp_note_change(f"cron:{job.id}", _seq_note)
+        from kiro_crew.cron_service.mcp_check import after_agent_run
+
+        await after_agent_run(self, job, _seq_servers_called, listed_at_start=_seq_listed_at_start)
         # This path owns the same verdict as the single-agent one, so a
         # multi-agent job's failure counter moves in both directions —
         # which is what keeps auto-pause both reachable and clearable.
@@ -958,6 +990,14 @@ async def _cron_run_sequence(
             )
             return None
         logger.exception("Cron job '%s' failed", job.name)
+        _seq_auth_exc = exc if _seq_exc_for_auth is None else _seq_exc_for_auth
+        if (
+            getattr(_seq_auth_exc, "install_removed", False) is True
+            and not (_seq_steps_ran or _seq_dispatched)
+            and job.schedule.kind == "at"
+        ):
+            # No step could start on the removed install: kept for the restart, as above.
+            job.run_never_started = True
         _job_owns_failure, _hand_over_streak = _cron_failure_attribution(job, _seq_failing_provider)
         await self._cron_single_failure(
             job,
@@ -966,9 +1006,7 @@ async def _cron_run_sequence(
             _seq_gate_counted,
             _job_owns_failure,
             _hand_over_streak,
-            _auth_expiry=_cron_auth_expiry(
-                job, exc if _seq_exc_for_auth is None else _seq_exc_for_auth
-            ),
+            _auth_expiry=_cron_auth_expiry(job, _seq_auth_exc),
             _rerun_exc=_seq_rerun_exc,
         )
         raise

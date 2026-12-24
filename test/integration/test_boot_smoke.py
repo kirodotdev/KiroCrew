@@ -495,7 +495,9 @@ async def test_a_boot_reads_nothing_from_the_outer_home(
             assert refresh.status == 200, await refresh.text()
     finally:
         _path_reads = None
-    assert reached, "the credit refresh never reached the credential reader"
+    # A fresh home runs KAS on Kiro Crew's own engine: its credit refresh reads
+    # Kiro Crew's own vault, never kiro-cli's credential store.
+    assert not reached, "the credit refresh read kiro-cli's credential store on KAS"
     assert not outer(reads), f"the boot read the outer home: {outer(reads)}"
     anchored = {
         os.path.normcase(str(db))
@@ -538,6 +540,7 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.channel_host.boot", "host_entries"): "rebuilt by each boot",
     ("kiro_crew.channel_host.boot", "host_denied"): "rebuilt by each boot",
     ("kiro_crew.channel_host.boot", "host_grants"): "rebuilt by each boot",
+    ("kiro_crew.channel_host.boot", "host_shared"): "rebuilt by each boot",
     # Which apps have a public id, mapped to their version: each boot's
     # refresh_public_app_ids swaps in a new dict read from that boot's install
     # records, so no earlier boot's map carries over.
@@ -576,6 +579,9 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.security.argv_floor_hosts", "_OWN_HOST_RESOLVE_IN_FLIGHT"): "host names",
     ("kiro_crew.security.argv_floor_hosts", "_OWN_HOST_RESOLVE_NEXT_TRY"): "host probe clock",
     ("kiro_crew.security.argv_floor_hosts", "_OWN_HOST_RESOLVE_STAMP"): "host probe clock",
+    # The host's time zone and when it was read: the overnight wait reads it at each
+    # boot (``update_overnight.sleep_until_next``), from the host, not the home.
+    ("kiro_crew.host_timezone", "_STATE"): "host zone, re-read by each boot",
     # Per-boot objects the next boot replaces wholesale before any read; they
     # hold references, not home-derived decisions a later request would act on.
     ("kiro_crew.apps.builtins.auto_improvement.backend.crew", "_runtime"): "replaced per boot",
@@ -655,6 +661,7 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.executors", "_temp_copy_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_stt_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_governance_pool"): "lazy thread pool",
+    ("kiro_crew.executors", "_channel_settings_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_cron_gate_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_tool_gate_pool"): "lazy thread pool",
     ("kiro_crew.hook_fire_timing", "_pool"): "lazy thread pool",

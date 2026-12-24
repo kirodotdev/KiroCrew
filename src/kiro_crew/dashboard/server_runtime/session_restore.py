@@ -61,13 +61,43 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         # from here on a mode change is recorded as it happens.
         held_modes = await asyncio.to_thread(chat_trust_restart.arm, state)
         chat_trust_restart.start_prompt_writer(state)
+        from kiro_crew.dashboard import chat_yolo
+
+        # Each chat's own YOLO comes back before the chats do, so a restored turn
+        # that resumes under it finds it on.
+        await asyncio.to_thread(chat_yolo.restore_at_boot)
+        # Re-derive the stored policies after each per-chat YOLO change, and watch
+        # expiry. ``chat_yolo`` calls back from any thread, often under its lock:
+        # the resync is scheduled on this loop, never run there. The watch task
+        # ends a lapsed grant the moment nobody reads it (``chat_yolo.sweep``).
+        from kiro_crew.dashboard.chat_handlers import sync_session_policies
+
+        _loop = asyncio.get_running_loop()
+
+        def _resync() -> None:
+            sync_session_policies(state)
+            state.push_slots_update()
+
+        def _yolo_changed() -> None:
+            _loop.call_soon_threadsafe(_resync)
+
+        chat_yolo.set_change_callback(_yolo_changed)
+        # A chat's own Trust keeps the "auto" it wrote while its YOLO is masked.
+        from kiro_crew.dashboard.approval_posture import session_trust_writes_auto
+
+        chat_yolo.set_trust_reader(lambda session: session_trust_writes_auto(state, session))
+        _yolo_watch = asyncio.create_task(chat_yolo.watch(), name="chat-yolo-watch")
+        state._background_tasks.add(_yolo_watch)
+        _yolo_watch.add_done_callback(state._background_tasks.discard)
         # Session restores spawn a kiro-cli process per restored tab — the last
         # large group of the startup battery, so it too gets a cautious-boot window.
         await cautious_boot.pause_before("session restore")
+        from kiro_crew.history_first_lines import hold_first_lines
         from kiro_crew.shared_crew.host_hooks import mark_sessions_restored
 
         try:
-            with state.suspend_slots_push():
+            # Both restores and the listing between them need every first line.
+            with hold_first_lines(state.conversation_log), state.suspend_slots_push():
                 await chat.restore_open_slots_async(state)
                 restored = await chat.restore_recent_sessions_async(
                     state,
@@ -98,6 +128,11 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         # Give the kept ones their mode back, and tell the owner which came back
         # without it.
         await chat_trust_restart.restore_or_report(state, held_modes)
+        from kiro_crew.dashboard import yolo_migration
+
+        # An old YOLO the YOLO restore moved to Trust on all chats, once the chats
+        # are back (whichever of the two finishes last applies it).
+        await yolo_migration.apply_pending(state)
 
         from kiro_crew.dashboard.member_slot_retry import schedule_member_slot_retry
         from kiro_crew.dashboard.slot_queue_repository import drain_restored_parked_sends

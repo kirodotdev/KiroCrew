@@ -10,7 +10,7 @@
  * re-reads either on a timer.
  */
 import { useSyncExternalStore } from 'react'
-import { useMutation, useQueries, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { CancelledError, useMutation, useQueries, useQuery, useQueryClient, keepPreviousData, type QueryClient } from '@tanstack/react-query'
 
 import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot } from '../../../api/client'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
@@ -322,6 +322,47 @@ function chatRunsQuery(slotKey: string, enabled: boolean) {
  */
 export function useKasChatRuns(slotKey: string | null | undefined, enabled: boolean) {
   return useQuery(chatRunsQuery(slotKey ?? '', enabled))
+}
+
+/** The reads whose one follow-up already waits for them (`readKasAgain`). */
+const followedReads = new WeakSet<Promise<unknown>>()
+
+/**
+ * Re-read the queries under `queryKey` so each answers from after now. Every
+ * re-read that must see a change calls it (the socket's frames and opens in
+ * `hooks/websocket/kasWorkflows.ts`, and a recipe list's `recipesRevision` in
+ * `useKasRecipes.ts`); a query no view reads is only marked stale.
+ *
+ * React Query replaces a read that is out only when a view reads the query and
+ * it has an answer. Any other read goes on, and its answer, which may be from
+ * before the change, clears the mark. So each such read gets one follow-up,
+ * however many changes arrive during it: once that read itself answers or
+ * fails, the query is marked again, and read again if a view reads it. A read
+ * that a newer one replaced, or whose query left the cache, gets none.
+ *
+ * A follow-up that fails leaves an answer that was shown without an error as
+ * it was, still marked stale, so the next change or the next view reads again.
+ */
+export function readKasAgain(client: QueryClient, queryKey: readonly unknown[]): void {
+  for (const query of client.getQueryCache().findAll({ queryKey })) {
+    const read = query.promise
+    const replaced = query.state.data !== undefined && query.isActive()
+    if (!read || query.state.fetchStatus !== 'fetching' || replaced || followedReads.has(read)) continue
+    followedReads.add(read)
+    const followUp = () => {
+      const answered = query.state.status === 'success'
+      void client.invalidateQueries({ queryKey: query.queryKey, exact: true })
+      if (!answered) return
+      // The promise is now the follow-up's own; one that a newer read replaced rejects with no error in the state.
+      void query.promise?.catch(() => {
+        if (query.state.status === 'error') query.setState({ status: 'success', error: null })
+      })
+    }
+    void read.then(followUp, (error: unknown) => {
+      if (!(error instanceof CancelledError)) followUp()
+    })
+  }
+  void client.invalidateQueries({ queryKey })
 }
 
 /**

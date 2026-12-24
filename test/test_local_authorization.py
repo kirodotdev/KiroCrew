@@ -18,6 +18,7 @@ import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import fsync_dir
 from kiro_crew.crew_teams import TEAM_MEMBERS_MAX
 from kiro_crew.dashboard import local_authorization as la
@@ -217,6 +218,7 @@ def test_record_directory_sync_follows_write(
     assert synced == expected
     if tokens is not None:
         assert store.verify(tokens["access_token"]) is None
+        assert store.stopped_in_memory(tokens["grant_id"]) is True
 
 
 def test_expired_tokens_codes_and_requests_are_refused(store, clock):
@@ -240,6 +242,47 @@ def test_expired_tokens_codes_and_requests_are_refused(store, clock):
     clock.now += la.REQUEST_TTL_SECS
     with pytest.raises(la.UnknownRequest):
         store.decide(stale, True, caller=SUBJECT)
+
+
+@pytest.mark.parametrize("operation", ["exchange", "refresh"])
+def test_a_wait_for_the_records_lock_takes_nothing_off_a_tokens_lifetime(
+    store, clock, monkeypatch, operation
+):
+    waited = 9
+    take = platform_compat.open_lock_file
+
+    def after_a_wait(path):
+        clock.now += waited
+        return take(path)
+
+    def issue(presented: str) -> dict[str, Any]:
+        if operation == "refresh":
+            return store.refresh("notely-desktop", presented, "", ISSUER)
+        return store.exchange_code("notely-desktop", presented, REDIRECT, VERIFIER, ISSUER)
+
+    def to_present() -> str:
+        if operation == "refresh":
+            return _tokens(store, clock)["refresh_token"]
+        request_id = _pending(store)
+        store.decide(request_id, True, caller=SUBJECT)
+        return _code(store, clock, request_id)
+
+    presented = to_present()
+    with monkeypatch.context() as held:
+        held.setattr(platform_compat, "open_lock_file", after_a_wait)
+        tokens = issue(presented)
+        clock.now += tokens["expires_in"] - 1
+        assert store.verify(tokens["access_token"]) is not None
+        clock.now += 1
+        assert store.verify(tokens["access_token"]) is None
+    # What runs out during the wait has run out.
+    lifetime = la.REFRESH_IDLE_SECS if operation == "refresh" else la.CODE_TTL_SECS
+    late = to_present()
+    clock.now += lifetime - 1
+    with monkeypatch.context() as held:
+        held.setattr(platform_compat, "open_lock_file", after_a_wait)
+        with pytest.raises(la.AuthError, match="expired"):
+            issue(late)
 
 
 def test_an_app_cannot_answer_its_own_request(store, clock):
@@ -344,11 +387,11 @@ def test_a_grant_record_does_not_grow_with_rotations(store, clock, tmp_path):
     # Only the counter's own digits grow: "1" became "200".
     assert _grant_bytes(path, tokens["grant_id"]) == after_one + 2
     # The only lists are the ones the owner gave, which no rotation changes.
-    assert grant["entitlements"] == []
+    assert grant["entitlements"] == [] and grant["workspace_roots"] == []
     assert not any(
         isinstance(value, list) and value != grant["scopes"]
         for key, value in grant.items()
-        if key != "entitlements"
+        if key not in ("entitlements", "workspace_roots")
     )
 
 
@@ -538,8 +581,11 @@ def test_grants_lists_what_works_now_oldest_first_and_no_secret(store, clock, tm
         "memory": None,
         "chat_titles": None,
         "memory_global": False,
+        "workspace_roots": [],
         "status": "active",
         "pause": None,
+        # Not lowered: the gateway's own number applies.
+        "rate_limit_per_minute": None,
         "created_at": listed[0]["created_at"],
         "expires_at": listed[0]["created_at"] + la.REFRESH_MAX_SECS,
     }
@@ -553,6 +599,15 @@ def test_grants_lists_what_works_now_oldest_first_and_no_secret(store, clock, tm
     assert [g["grant_id"] for g in store.grants()] == [second["grant_id"]]
     clock.now += 1
     assert store.grants() == [] and la.REFRESH_IDLE_SECS < la.REFRESH_MAX_SECS
+
+
+@pytest.mark.parametrize("held", [0, -1, True, "3", 2.5, None])
+def test_a_request_limit_the_patch_could_not_have_written_reads_as_never_lowered(held):
+    # Only the validated PATCH writes the number; anything else on the record must not
+    # reach the gateway's counter, which needs at least one request a minute.
+    assert la._rate_limit({la.RATE_LIMIT: held}) is None
+    assert la._rate_limit({}) is None
+    assert la._rate_limit({la.RATE_LIMIT: 1}) == 1
 
 
 def test_a_restart_keeps_grants_and_pending_requests(store, clock, tmp_path):

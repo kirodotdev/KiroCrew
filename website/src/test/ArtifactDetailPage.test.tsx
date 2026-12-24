@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import type { MockedFunction } from 'vitest'
 import { screen, waitFor, fireEvent, act, within } from '@testing-library/react'
 import { confirmAction } from './confirmAction'
@@ -51,6 +51,11 @@ function renderRoute() {
   )
 }
 
+// The editor and the code view load lazily. A first load takes seconds and would land in a later
+// test, so it is done up front; after that each is ready a few ticks after it mounts.
+const loadLazyParts = () => Promise.all([import('../pierre/PierreEditorImpl'), import('../pierre/PierreImpl')])
+beforeAll(async () => { await loadLazyParts() })
+
 /**
  * The version picker's trigger. `SimpleSelect` wraps a Radix Select, so this is
  * a <button role="combobox"> — its current value is read with toHaveTextContent,
@@ -64,7 +69,9 @@ const versionTrigger = () => screen.getByRole('combobox', { name: /Version/i })
  */
 async function pickVersion(label: string) {
   fireEvent.click(versionTrigger())
-  fireEvent.click(await screen.findByRole('option', { name: label }))
+  const row = await screen.findByRole('option', { name: label })
+  // The page first awaits its unsaved-work checks, so the switch itself lands after the click.
+  await act(async () => { fireEvent.click(row) })
 }
 
 /** The version rows' labels. They exist in the DOM only while the popup is open. */
@@ -104,7 +111,9 @@ describe('ArtifactDetailPage', () => {
     vi.mocked(api).chatSlots = vi.fn().mockResolvedValue([])
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    // The page is still mounted: a part its last step asked for lands here, inside act.
+    await act(async () => { await loadLazyParts(); await new Promise(r => setTimeout(r, 0)) })
     vi.restoreAllMocks()
   })
 
@@ -618,6 +627,26 @@ describe('ArtifactDetailPage', () => {
     expect(screen.queryByText(/→ v2/)).toBeNull()
   })
 
+  it('shows a cut-off comment snippet line in the tip on keyboard focus, never in a native title', async () => {
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({ kind: 'markdown' }))
+    vi.mocked(api).artifactVersions = vi.fn().mockResolvedValue({ slug: 'cr-queue', versions: [1, 2] })
+    vi.mocked(api).artifactEvents = vi.fn().mockResolvedValue({
+      slug: 'cr-queue',
+      events: [{
+        ts: '2026-07-13T05:00:00.000Z', type: 'comment', by: 'agent', version: 2,
+        metadata: { action: 'deleted', comment_snippet: 'delete this paragraph', reason: 'applied in v2: paragraph removed' },
+      }],
+    })
+    renderRoute()
+    const line = await screen.findByText('“delete this paragraph” — applied in v2: paragraph removed')
+    expect(line.getAttribute('title')).toBe('')
+    expect(line.getAttribute('tabindex')).toBe('0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip').textContent).toBe(line.textContent)
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
   it('shows a stored actor and an unknown event type exactly as stored (#22834)', async () => {
     // `by` and an unknown `type` are stored text: <Trans> must never parse
     // them as markup or fill their placeholders.
@@ -764,9 +793,10 @@ describe('ArtifactDetailPage', () => {
     await waitFor(() => expect(screen.getByText('CR Queue')).toBeInTheDocument())
     // Enter edit mode (no Monaco interaction needed — dirty stays false).
     fireEvent.click(screen.getByRole('button', { description: 'Edit content' }))
-    // Back without dirty: no confirm.
-    fireEvent.click(screen.getByRole('button', { name: /Back/ }))
+    // Back without dirty: no confirm, it just leaves. The handler awaits the canvas flush first.
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Back/ })) })
     expect(confirmSpy).not.toHaveBeenCalled()
+    expect(screen.getByText('library page')).toBeInTheDocument()
     confirmSpy.mockRestore()
   })
 

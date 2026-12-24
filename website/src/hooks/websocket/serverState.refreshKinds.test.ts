@@ -7,13 +7,13 @@
  */
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { QueryClient, QueryObserver, focusManager } from '@tanstack/react-query'
-import { invalidateRefreshQueries, refreshMayChangeRegistry, TURN_END_CRON_REFRESH_MS, __resetTurnEndCronRefreshForTests } from './serverState'
+import { invalidateRefreshQueries, refreshServerStateAfterReconnect, refreshMayChangeRegistry, TURN_END_CRON_REFRESH_MS, __resetTurnEndCronRefreshForTests } from './serverState'
 import { crewWebhooksQueryKey } from '../../components/crew/wakesCrew'
 
 const KEYS = [
   ['cron-jobs'], ['crons', 'crew-wake', 'ada'], ['cron-history-all'],
   ['agents-installed'], ['kirocrew-agents'], ['kirocrew-agents', 'members-roster'],
-  ['default-agent'], ['agent-templates'], ['workspaces'], ['kirocrewConfig'], ['cloud', 'provisioners'],
+  ['default-agent'], ['agent-templates'], ['workspaces'], ['kirocrewConfig'], ['desktop-agent-state'], ['desktop-agent-config'], ['cloud', 'provisioners'],
   ['resolved-model'], ['agent-resolved-model'], ['artifacts', 'all-tags'], ['artifact-folders'],
 ]
 
@@ -62,6 +62,27 @@ describe('invalidateRefreshQueries', () => {
     expect(refetched(fetches)).toEqual(['agent-templates', 'cron-history-all', 'cron-jobs', 'crons/crew-wake/ada'])
   })
 
+  it('refetches only the voice config for a voice frame', async () => {
+    const fetches = await observeAll()
+    let voiceReads = 0
+    unsubscribe.push(new QueryObserver(qc, {
+      queryKey: ['voiceConfig'], queryFn: async () => ({ autoSpeak: ++voiceReads > 0 }),
+    }).subscribe(() => {}))
+    await settle()
+    voiceReads = 0
+    invalidateRefreshQueries(qc, ['voice'])
+    await settle()
+    expect(voiceReads).toBe(1)
+    expect(refetched(fetches)).toEqual([])
+  })
+
+  it('marks the voice config stale after a reconnect, which missed any voice frame', () => {
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    qc.setQueryData(['voiceConfig'], { autoSpeak: true })
+    refreshServerStateAfterReconnect(qc)
+    expect(qc.getQueryState(['voiceConfig'])?.isInvalidated).toBe(true)
+  })
+
   it('refetches only the library and its folder list for a folder frame', async () => {
     const fetches = await observeAll()
     const stale = vi.fn()
@@ -78,6 +99,21 @@ describe('invalidateRefreshQueries', () => {
     expect(refetched(fetches)).toEqual([
       'artifacts/all-tags', 'cron-history-all', 'cron-jobs', 'crons/crew-wake/ada', 'kirocrewConfig',
     ])
+  })
+
+  it('refetches an open job\'s Logs tab for the history frame a run\'s end pushes', async () => {
+    await observeAll()
+    let logReads = 0
+    const logs = new QueryObserver(qc, {
+      queryKey: ['cron-history', 'job-1', 0, false],
+      queryFn: async () => { logReads += 1; return { entries: [] } },
+    })
+    unsubscribe.push(logs.subscribe(() => {}))
+    await settle()
+    logReads = 0
+    invalidateRefreshQueries(qc, ['cron_history'])
+    await settle()
+    expect(logReads).toBe(1)
   })
 
   it.each([

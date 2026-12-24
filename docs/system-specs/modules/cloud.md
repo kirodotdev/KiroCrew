@@ -71,7 +71,7 @@ claim that a hostile in-process agent is fully contained.
 
 | Module | Role |
 |--------|------|
-| `aws.py` | The `run_aws` chokepoint for captured AWS CLI calls — fixed argv, no shell, sandbox-wrapped, `--profile` only (never boto3, never a raw key), and a child environment without the gateway's Python interpreter settings (`sandbox.without_python_env`), because aws-cli v1 is a Python program. On Linux a launch that another process's config save refused under the sandbox pin runs once more (`sandbox.refused_by_config_save`, see [security](security.md)), unless a signal ended it. `checked`/`checked_json`; `AccessDenied → exact IAM action` mapping; `env_credentials_hint()`; `configured_region(profile)`, the profile's own Region from the AWS config file (`aws configure get region`, "" when unset or in an agent session), which `cloud doctor` compares with the default Region it checks; `warn_if_started_from_agent_session()`, the gateway's log-only post-READY WARNING when its own process reads as an agent session (`_in_agent_session`, the check `assert_human_action` refuses on), e.g. restarted from an agent's shell. |
+| `aws.py` | The `run_aws` chokepoint for captured AWS CLI calls — fixed argv, no shell, sandbox-wrapped, `--profile` only (never boto3, never a raw key), and a child environment without the gateway's Python interpreter settings (`sandbox.without_python_env`), because aws-cli v1 is a Python program, and without the gateway-owned credentials the standard launcher keeps (`sandbox.scrub_agent_denied_env`). On Linux a launch that another process's config save refused under the sandbox pin runs once more (`sandbox.refused_by_config_save`, see [security](security.md)), unless a signal ended it. `checked`/`checked_json`; `AccessDenied → exact IAM action` mapping; `env_credentials_hint()`; `configured_region(profile)`, the profile's own Region from the AWS config file (`aws configure get region`, "" when unset or in an agent session), which `cloud doctor` compares with the default Region it checks; `warn_if_started_from_agent_session()`, the gateway's log-only post-READY WARNING when its own process reads as an agent session (`_in_agent_session`, the check `assert_human_action` refuses on), e.g. restarted from an agent's shell. |
 | `ec2.py` | `deploy`/`status`/`stop`/`start`/`destroy` via `aws cloudformation` + `ec2`; AZ- **and egress-**aware `discover_network` + `resolve_explicit_subnet` (`--subnet` pin, same guarantees); tag-based stateless discovery (`list_instances` drops an instance EC2 reports terminated, shutting down, or no longer has, so a crew whose stack was deleted leaves `list` as `status`/`destroy` already report it absent); `_validate_cidr`. `find_stack` verifies BOTH `kirocrew:managed=true` AND `kirocrew:instance==<tag>` before status/stop/start/destroy touch a stack — so a same-prefix managed stack with a different instance tag can't be acted on by the wrong `--tag`. |
 | `ec2_failure.py` | The plain-words cause `ec2.deploy` puts ahead of a failed `cloudformation deploy`: a denied action, an EC2 account refusal (vCPU quota, account validation) or no capacity in a zone, and the zone a capacity refusal names, which `deploy` uses to retry in another zone. |
 | `instance_types.py` | The launch form's custom instance type: `list_offered` reads `describe-instance-type-offerings` (per Availability Zone) and `describe-instance-types` (current generation, not bare metal), keeps the m, t, c and r families with an arm64 or x86_64 CPU and lists those with at least 16 GiB (Kiro Crew's memory floor, the one every size tier keeps; `find_offered` refuses a smaller offered type saying Kiro Crew needs at least 16 GB memory), and caches the list per (profile, Region) for five minutes; `custom_tier` turns an offered type into a `SizeTier` whose architecture picks the AMI and whose type drives `discover_network`'s zone filter. Offered is not in stock: capacity is known only at launch. |
@@ -79,11 +79,13 @@ claim that a hostile in-process agent is fully contained.
 | `release_dashboard.py` | `signed_wheel`: for `ec2.deploy`'s release launch, one bounded GET of the release's per-version manifest on the default CDN, validated by `wheel_engine.parse_and_validate_manifest` and signature-checked by `feed_trust.verify_manifest_signature`, answers the pure wheel's URL and signed SHA-256 for the instance's prebuilt dashboard. Any failure is a WARNING and `("", "")`, never an error. |
 | `iam.py` | Least-privilege launcher policy generator (applied by the user, never by KiroCrew) + read-only reachability check + the **content-fixed instance permissions-boundary document** (`boundary_policy_document`/`boundary_arn`) and its constants (`BOUNDARY_NAME`). |
 | `host_policy.py` | Reads and validates the edition's `cloud_instance_policy` seam (managed policies for the EC2 instance role, plus the boundary statements they need). The one reader for the boundary document, the second launcher policy (`iam.host_policy_document`) and the template's `ExtraManagedPolicyArns`; also checks before the deploy that the launch account holds each of those policies (`require_managed_policies`); see Security model. |
-| `ssm.py` | SSM `send-command` run-and-poll (base64-wrapped remote scripts) + `start-session` port-forward; `open_port_forward()` directly spawns the streaming `aws ssm start-session` child because `run_aws` captures output, calls `aws.assert_human_action()` before doing so, and passes the same `env=` that `run_aws` does (`aws_spawn_env` without the gateway's Python interpreter settings); `port_is_free` / `wait_for_local_port`. The local plugin installer (`install_session_manager_plugin()`) and the copy-paste command the dashboard shows (`session_manager_plugin_install_command()`, except its Homebrew line, which Homebrew checks against its own cask) fetch the plugin release pinned in `_SSM_PLUGIN_VERSION` and check the package's sha256 before any `sudo` step (the dashboard's command runs in a subshell and exits with the status of the step that ended it, so a failed `sudo` reads as a failure); the pins are a copy of `packaging/pins/aws-tools.env`, which the wheel does not ship, kept equal by `test/test_installer_tool_pins.py`. |
+| `ssm.py` | SSM `send-command` run-and-poll (base64-wrapped remote scripts) + `start-session` port-forward; `open_port_forward()` directly spawns the streaming `aws ssm start-session` child because `run_aws` captures output, calls `aws.assert_human_action()` before doing so, and passes `aws_spawn_env` without the gateway's Python interpreter settings, as `run_aws` does; `port_is_free` / `wait_for_local_port`. The local plugin installer (`install_session_manager_plugin()`) and the copy-paste command the dashboard shows (`session_manager_plugin_install_command()`, except its Homebrew line, which Homebrew checks against its own cask) fetch the plugin release pinned in `_SSM_PLUGIN_VERSION` and check the package's sha256 before any `sudo` step (the dashboard's command runs in a subshell and exits with the status of the step that ended it, so a failed `sudo` reads as a failure); the pins are a copy of `packaging/pins/aws-tools.env`, which the wheel does not ship, kept equal by `test/test_installer_tool_pins.py`. |
 | `ssm_forward_stdout.py` | The stdout drain of the forward `open_port_forward()` spawns with `capture_stdout=True`: it reads the child's stdout for its whole life (`read1`, so a line is seen when the plugin writes it), keeps the last 8 KiB for the close notice, and sets `port_opened` once a whole line starts with `Port <local port> opened for sessionId `, the line session-manager-plugin prints after it binds the port. `port_opened(proc)` gives a never-set event for a forward without a drain. |
+| `ssm_task_exec.py` | `task_exec_readiness()`, the Fargate sibling of `ssm.instance_is_managed()`: whether an ECS task can carry an SSM port-forward, from one `ecs describe-tasks` read of `enableExecuteCommand` and the execute-command agent's status, with a reason that names the missing prerequisite (a task launched without the channel is torn down and launched again; an agent not `RUNNING` is retried, or the task's subnets cannot reach `ssmmessages`). Callers read it through `ssm.py`. |
 | `login.py` | Device-code / social sign-in on the box over SSM -- `kiro-cli`'s, or Crew's own vault's on the KAS bundle route (every remote script asks the box which, see `login_vault.py`) -- plus `cancel_device_login` — which stops a login this crew started and removes the files holding its code, WITHOUT dropping the box's session, because a cancelled attempt must not sign the crew in later and must not take an older valid session with it — and `logout` — the account switch. `login` short-circuits on an existing session, so `logout` is what makes a different Kiro account reachable without a hand-run SSM command. It kills any still-polling background `kiro-cli login` **and** any live `kiro-cli acp` runtime **before** signing out (otherwise the login re-authenticates the old account, and an ACP runtime keeps serving the old account's in-memory credential until its next 401), removes the login log/PID/FIFO (they hold the previous device-code URL + code, which must never be re-shown as a fresh prompt), and confirms the result with `is_logged_in` rather than the exit code — `kiro-cli logout` exits non-zero when there was no session to drop, which is still the requested state. That confirmation fails CLOSED: it requires a positive signed-out sentinel (`__NOAUTH__`), so an SSM timeout or transport error — where the session may still be active — reports failure rather than a false "signed out". The same fail-closed applies to the cleanup command itself: if that SSM invocation doesn't return `Success`, the kills it was meant to do can't be trusted and logout reports failure without probing. The CLI warns the operator that in-flight chats/cron sessions are stopped (their runtimes are killed). Every kiro-cli target starts as one plain background `kiro-cli login --use-device-flow` with stdin on `/dev/null` and no terminal: an Identity Center target adds `--identity-provider <start URL> --region <r>` and never `--license`, because kiro-cli (the `packaging/kiro-cli-version` pin) takes those two as answers without a terminal only when `--license` is left out, and the start URL alone makes the sign-in Identity Center. |
-| `login_vault.py` | The on-box half of the sign-in when Crew's own vault owns the credential. The local `kirocrew cloud` command cannot read the instance's `config.json`, so **the box decides**: every remote script (`login.py`'s check / whoami / login / logout / callback / cancel) splices in `route_prelude()`, which resolves the box's `kirocrew` and runs its `kirocrew kas route`; only the exact answer `kas-bundle` (`agent.acp_backend == "kas"` AND `agent.kas_bundle` on, the positive shape `kiro_prerequisite_service._kas_bundle_route` uses) takes the vault branch -- an empty answer (a box whose Kiro Crew predates the verb, or no `kirocrew` at all) and every other answer take the kiro-cli branch, whose `kiro-cli` invocations are the ones the scripts always ran. Before either branch, `require_sign_in_program()` refuses readably in two cases. First, when the probe RAN and could not decide -- `kas route` exited `ROUTE_UNKNOWN_EXIT` (1: unreadable config, or a crash) -- it echoes `__KIROCREW_ROUTE_UNKNOWN__`, the probe's output and the remedy, and touches NEITHER program whether or not kiro-cli is installed: a box whose config just broke may be on the bundle route, and `kiro-cli logout` there would report a sign-out while the vault credential stays usable. Argparse's 2 (a `kirocrew` too old for the verb) and the shell's 127 (no `kirocrew`) are NOT that case: they are "no route answer" and keep the kiro-cli branch. Second, when the box has NEITHER program: the route was not `kas-bundle` (the probe's exit code, its stdout and its stderr are kept apart in `$KC_ROUTE_RC` / `$KC_ROUTE_OUT` / `$KC_ROUTE_ERR`; only stdout is compared, since the config loader warns on stderr while the verb still answers `kas-bundle`) and `kiro-cli` did not resolve. It echoes `__KIROCREW_NO_SIGNIN_PROGRAM__`, the probe's output (the `kas route` error for an unreadable config, or the shell's "not found" for a missing `kirocrew`) and the remedy, so the operator never reads `kiro-cli: command not found` for what is a bundle-route box whose config broke; the local side reads either sentinel as UNKNOWN (`_auth_probe` None, `remote_identity` None, `logout` False) and as the prompt's error, never as signed out and never as a reason to start a flow. On the vault branch the scripts drive `kirocrew kas whoami [--format json]`, `kirocrew kas login [--provider idc --start-url U --region R]` (one background launch for every target, as on the kiro-cli branch: the verb prompts for nothing) and `kirocrew kas logout` ([kas-auth.md](kas-auth.md) § Sign-in from a shell); their output is read by the SAME capture loop, `parse_login_output` and `parse_whoami_output`, because the verbs print kiro-cli's vocabulary (`https://…user_code=…`, `code: XXXX-XXXX`, the `accountType`/`startUrl` document) and use its exit codes. The device-login script echoes `__KIROCREW_VAULT_ROUTE__` on that branch so `start_device_login` never degrades a failed vault sign-in into the kiro-cli social-callback flow (there is no kiro-cli on that box); the callback script itself refuses with `__KIROCREW_VAULT_NO_CALLBACK__`. Cancel and replace `pkill` both command-line patterns (`kiro-cli login`, `kirocrew kas login`) and confirm the stop only when both are gone. The vault logout kills no engine process: the vault is part of the gateway's identity fingerprint and its pre-turn identity-change check retires the agent processes on the next turn. Nothing crosses SSM but the prompt the user must open; the device code and the token stay between the box's `kirocrew` and the issuer. |
+| `login_vault.py` | The on-box half of the sign-in when Crew's own vault owns the credential. The local `kirocrew cloud` command cannot read the instance's `config.json`, so **the box decides**: every remote script (`login.py`'s check / whoami / login / logout / callback / cancel) splices in `route_prelude()`, which resolves the box's `kirocrew` and runs its `kirocrew kas route`; only the exact answer `kas-bundle` (which a box on this release prints for any config it can read, whatever its main harness, since Crew owns the Kiro sign-in on every host) takes the vault branch -- an empty answer (a box whose Kiro Crew predates the verb, or no `kirocrew` at all) and every other answer take the kiro-cli branch, whose `kiro-cli` invocations are the ones the scripts always ran. Before either branch, `require_sign_in_program()` refuses readably in two cases. First, when the probe RAN and could not decide -- `kas route` exited `ROUTE_UNKNOWN_EXIT` (1: unreadable config, or a crash) -- it echoes `__KIROCREW_ROUTE_UNKNOWN__`, the probe's output and the remedy, and touches NEITHER program whether or not kiro-cli is installed: a box whose config just broke may be on the bundle route, and `kiro-cli logout` there would report a sign-out while the vault credential stays usable. Argparse's 2 (a `kirocrew` too old for the verb) and the shell's 127 (no `kirocrew`) are NOT that case: they are "no route answer" and keep the kiro-cli branch. Second, when the box has NEITHER program: the route was not `kas-bundle` (the probe's exit code, its stdout and its stderr are kept apart in `$KC_ROUTE_RC` / `$KC_ROUTE_OUT` / `$KC_ROUTE_ERR`; only stdout is compared, since the config loader warns on stderr while the verb still answers `kas-bundle`) and `kiro-cli` did not resolve. It echoes `__KIROCREW_NO_SIGNIN_PROGRAM__`, the probe's output (the `kas route` error for an unreadable config, or the shell's "not found" for a missing `kirocrew`) and the remedy, so the operator never reads `kiro-cli: command not found` for what is a bundle-route box whose config broke; the local side reads either sentinel as UNKNOWN (`_auth_probe` None, `remote_identity` None, `logout` False) and as the prompt's error, never as signed out and never as a reason to start a flow. On the vault branch the scripts drive `kirocrew kas whoami [--format json]`, `kirocrew kas login [--provider idc --start-url U --region R]` (one background launch for every target, as on the kiro-cli branch: the verb prompts for nothing) and `kirocrew kas logout` ([kas-auth.md](kas-auth.md) § Sign-in from a shell); their output is read by the SAME capture loop, `parse_login_output` and `parse_whoami_output`, because the verbs print kiro-cli's vocabulary (`https://…user_code=…`, `code: XXXX-XXXX`, the `accountType`/`startUrl` document) and use its exit codes. The device-login script echoes `__KIROCREW_VAULT_ROUTE__` on that branch so `start_device_login` never degrades a failed vault sign-in into the kiro-cli social-callback flow (there is no kiro-cli on that box); the callback script itself refuses with `__KIROCREW_VAULT_NO_CALLBACK__`. Cancel and replace `pkill` both command-line patterns (`kiro-cli login`, `kirocrew kas login`) and confirm the stop only when both are gone. The vault logout kills no engine process: the vault is part of the gateway's identity fingerprint and its pre-turn identity-change check retires the agent processes on the next turn. Nothing crosses SSM but the prompt the user must open; the device code and the token stay between the box's `kirocrew` and the issuer. |
 | `login_target.py` | `KiroLoginTarget`, the durable identity a managed launch signs in as (Builder ID default, or an Identity Center start URL + region; a refused start URL's `LoginTargetError.reason` names the broken rule), the `whoami` parser both routes share, `identity_matches_target`, and `discover_local_identity` -- the launching machine's own sign-in, inherited by `cloud launch` / `setup`. On a local KAS bundle route that reading comes from Crew's own vault (`local_vault_identity`, rendered through `auth/whoami.whoami_document` and read back through the same parser), with the same three answers as the kiro-cli reading: an identity, `{}` for none to inherit, `None` for unknown. A stored entry that can no longer produce a token is `{}`; for an Identity Center one `cloud launch` then prints why (`lapsed_local_vault_sign_in`). An explicitly supplied `kiro_bin` still asks kiro-cli. |
+| `ssm_handout.py` | `mint(target, command, …)`: runs a token command on an SSM host so that the token never reaches Run Command output. The script holds a fixed stdlib program (`PROGRAM`, zlib-compressed and run with `-c` by the Python `find_python` finds, so the default Instances script stays well under the 8,191-character command line a batch-file AWS CLI gets), the command (compressed too), a port in `HANDOUT_PORTS` and the SHA-256 of a one-time secret, which reaches the program in `KCHO_DIGEST` rather than its arguments; the program listens on the host's `127.0.0.1:<port>`, writes `listener_proof` of the digest first on each connection (the gateway sends the secret only after reading it, so whatever held the port before never sees the secret), runs the command only for the connection that sends a line with that SHA-256 (constant-time compare), writes the token back on it only when the command exited 0, and prints the command's output with every `?token=` value and every bare token shape (`eyJ…` with one to four `.` segments) replaced, then a `KCHO-HANDOUT {…}` result line. One budget covers the whole mint (the caller's `total_wait`: 90 s for `connect.mint_token`, `instances.mint_timeout_secs` for the Instances mint): the Run Command's polling, the host's wait for the secret plus the command's run, and the gateway's wait for the reply. A host that answers `port_busy` before running anything is asked again on another port, up to `PORT_TRIES` (3) times, and a token counts only when the result line says `handed: true`. The gateway sends the command on one thread and on another opens a port forward to that port (`take`), sends the secret and reads the token. `find_python` looks, in order, for `python3` on `PATH`; the interpreter of the host's own Kiro Crew install, read from the `kirocrew` launcher the token command runs (its `#!` line, links followed, else a `python3` or `python` beside it, as in a virtual environment): for an Instances entry with a custom `remote_bin`, that launcher alone; otherwise the launcher the Instances mint's gateway port recorded in its run marker (`instances/token_mint.run_marker_words`), then `default_launchers`, `kirocrew` on `PATH` plus the install locations `instances/token_mint.REMOTE_BIN_CANDIDATES` lists; then `python3.X` on `PATH`, newest first; each candidate must run as Python 3.6 or later. A host where none is found fails closed: the token command does not run, the script prints a `no_python` result line and exits 78, and `mint` raises `NoPython`, whose text is the one sentence `connect()` and the Instances mint show. Used by `connect.mint_token` and `instances/ssm_token_mint.mint_remote_token_ssm` |
 | `connect.py` | SSM port-forward + token mint + open browser; Instances-registry integration; `redact_token`. **The Fargate lane has no connect verb here.** A Fargate crew is reached by the instances layer's `fargate` connection method, surfaced as **Settings > Remote Crew**, whose card opens the forward and shows the task's turn API URL. What this module contributes to that lane is `FARGATE_TURN_PATH`, the path that forward dials, spelled here rather than imported from an image's source; `FARGATE_HEALTH_PATH` beside it is dialled from nowhere in the gateway and exists so the container-contract test can assert the pair. Nothing mints for a Fargate task: it runs the crew container, whose only listener is a front proxy serving a JSON turn API with the backend loopback-only and every control path authorisation-gated and then 404, so there is no mint route to call and no browser to open. There is no CLI counterpart either, and the asymmetry is the reason -- `cloud connect` addresses a crew by EC2 tag, and `cloud launch` cannot create a Fargate crew at all, because that engine is reachable only through the dashboard's provisioner API -- so `cloud connect`'s no-instance failure names Settings > Remote Crew rather than a verb that would dial a crew the CLI cannot make. `is_launched_instance()` prevents the generic instance PATCH endpoint from rewriting a correlated launch’s connection method, SSM target, AWS profile, or region, so Stop/Start/Delete retain the stack address and a running billable instance is not stranded. |
 | `source.py` | Detect and package an editable local checkout (`git archive`, tarfile fallback) and upload it to a per-account S3 bucket; packaged installs instead use the template's public-repo clone fallback, pinned to this build's release tag by `ec2.resolve_public_ref` (see Provisioning shape and source). The secret-excluding filter is shared by both packaging paths. Also **`ensure_instance_boundary`** — creates the shared, immutable `kirocrew-ec2-boundary` managed policy once (create-if-not-exists, never re-versioned) and returns its ARN; `delete_instance_boundary` for admin cleanup. **`ensure_crew_boundary`** and **`ensure_crew_exec_boundary`** do the same for the two Fargate ceilings (`kirocrew-crew-boundary`, `kirocrew-crew-exec-boundary`), and all three route through one `_ensure_boundary` sequence whose ORDER is the security property: an existing policy is verified against the expected content-fixed document BEFORE it is reused, and a lost create race is verified on the way back, so a permissive policy seeded at either name is refused rather than trusted to cap nothing. |
 | `config.py` | Persisted profile / region / tag **plus the optional `fargate` and `microvm` blocks** (**never credentials**); `load()` tolerates a hand-edited/corrupt `cloud.json` -- bad JSON *or* a non-object shape falls back to defaults rather than crashing every cloud command. The `fargate` and `microvm` fields hold each block **exactly as read**, and `fargate_config()` / `microvm_config()` are what judge them (see "The MicroVM lane" below for the second). **This module has no writer:** no `save()`, no `apply_update()`, no lock. `profile` / `region` / `last_tag` are still READ here so an install whose pointer predates `launch_state.py` keeps resuming, and `launch_state.py` is where those three are written now. See "The Fargate lane's configuration home" and "Where launch state lives" below. |
@@ -698,11 +700,13 @@ The image's two review-sensitive fetches are pinned to what was reviewed: the
 base image, `public.ecr.aws/amazonlinux/amazonlinux:2023` like the gateway's
 `docker/Dockerfile`, by manifest-list digest in every stage (a tag can move;
 the digest names the multi-arch index, from which the builder's platform
-selects the per-arch manifest) and the kiro-cli tarball by a per-arch sha256
-recorded in the Dockerfile. The host publishes checksums beside the tarballs,
-but a checksum served by the same host it protects verifies transport, not
-review, so the reviewed values live in the repo. A moved tag or a re-published
-tarball fails the build instead of silently changing the image. The remaining
+selects the per-arch manifest) and the AWS CLI and gh releases by a per-arch
+sha256 recorded in the Dockerfile. A host may publish checksums beside its
+artifacts, but a checksum served by the same host it protects verifies
+transport, not review, so the reviewed values live in the repo. A moved tag or
+a re-published artifact fails the build instead of silently changing the image.
+The image carries no kiro-cli: the backend runs Kiro Crew's own KAS engine,
+which it installs into the data home when it first needs it. The remaining
 fetches are bounded but not content-addressed:
 `container/requirements.txt` pins direct versions yet carries no `--hash`
 entries (pip's hash-checking mode is all-or-nothing per invocation and the same
@@ -752,11 +756,14 @@ The startup order is a correctness requirement rather than a preference:
    empty set over the record of which conversations existed. A restore that fails
    for any reason other than the objects being absent refuses the boot, because
    reading a denial as absence is that same empty flush by another route.
-5. Start the backend. `wait_until_ready` returns only when the port answers **and**
+5. Start the front process and the backup sidecar, and wait until both have cleared
+   their dumpable flag (see "The processes that keep those values are non-dumpable"
+   below). Each then waits on its stdin for the supervisor's go, before it reads its
+   settings.
+6. Start the backend. `wait_until_ready` returns only when the port answers **and**
    the boot secret file exists; process-alive is not ready.
-6. Start the front process.
-7. Start the backup sidecar, last, because its first cycle should see a task that
-   is already serving.
+7. Send the front its go, so it binds its port only now, and then the sidecar,
+   last, because its first cycle should see a task that is already serving.
 
 **The task owns its agent-spec directory, and that is what lets the backend write
 it.** `KIRO_HOME` is set to `<data home>/kiro`, so the crew's spec and Kiro Crew's own
@@ -1117,6 +1124,20 @@ removed on the same grounds, in both of its shapes: the identity reaches the eng
 from the crew's vault through the host auth callback, so the worker needs none in its
 environment.
 
+**The processes that keep those values are non-dumpable.** The supervisor holds the
+delivered identity, the control secret and the task role; the front keeps the control
+secret (its header check) and the task role (its transcript reads); the sidecar keeps
+the task role (its bucket writes) and is started without the control secret, which it
+does not read. With no PID namespace, a same-uid worker could read any of them from
+`/proc/<pid>/environ`, and an exec sets the dumpable flag again, so each of the three
+clears its own (`container/common/dumpable.py`): the supervisor before it spawns
+anything, the front and the sidecar at the start of their `main`, before they read
+their settings. The worker then gets `EACCES`. A `prctl` that runs and refuses stops
+that process from starting. A child is readable from its exec until its own `prctl`, so
+the supervisor starts the front and the sidecar before the backend, and starts the backend
+only once each child has read the first byte the supervisor writes to its stdin, which it
+reads right after its `prctl`.
+
 **The crew's spec is installed inside a namespace the derivation cannot own.** It lands
 at `<kiro agents>/crew-<crew_name>.json` and DECLARES `crew-<crew_name>`; `mcp.json` and
 `skills/` go to the data home unchanged. Kiro Crew derives specs of its own into the same
@@ -1165,7 +1186,8 @@ The record the prune reads sits in the data home, so its contents are an INPUT a
 state this code owns; constraining what the list may contain does not change that. It
 carries an HMAC tag keyed on `SMC_CONTROL_SECRET` -- the one value the supervisor holds
 that the worker provably does not, since `build_backend_env` removes it from the
-environment the backend is launched with and the worker inherits that environment.
+environment the backend is launched with and the worker inherits that environment, and
+the supervisor and the front, which keep it, are non-dumpable.
 Relocating the marker instead is not available: the image runs the supervisor and the
 worker as the same user, so no directory on the persistent volume is writable by one and
 not the other, and a location in the read-only image layer cannot record what a previous
@@ -1284,52 +1306,16 @@ reason: the harness strips the key from the relay's environment and the relay as
 host for a token over `_kiro/auth/getAccessToken`, answered by
 `acp/kas_host_auth.answer_get_access_token` inside the backend process.
 
-Seeding the vault is necessary and not sufficient. `kiro-cli acp` validates its OWN
-credential store before it offers an ACP handshake, so on a store it has never signed
-into it exits `rc=1` "You are not logged in" and that token request is never reached:
-the container answers `/health` 200 and every dashboard turn with
-`503 kiro_prerequisite_required`. So `kiro_login.seed_kiro_cli_login` runs after
-`require_model_identity` and after `write_backend_config` -- which program owns the
-sign-in is a property of the WRITTEN config (a crew bundle may ship one), so the seed
-reads that file first (`kiro_login.kas_bundle_route`). It empties that store's `auth_kv` table
-(`DELETE FROM auth_kv`; `$XDG_DATA_HOME/kiro-cli/data.sqlite3`, falling back to
-`$HOME/.local/share/...`, plain JSON), writes one row, and then requires
-`kiro-cli whoami` to accept it; a non-zero exit is a startup refusal. Emptying the
-table first means the check passes on this row and no other.
-
-**That row is a non-secret sentinel, not a copy of the credential.** It carries a
-labelled placeholder access token, no refresh token, and a fixed far-future expiry;
-nothing in it comes from the vault, and it takes no argument, so nothing in it is
-worth reading. That is sound because Crew is the auth owner: the engine raises its
-credential request on the wire and `answer_get_access_token` answers it from the
-vault, which the shipped binary confirms by logging `Auth: --auth=acp-callback
-(host-mediated refresh via _kiro/auth/getAccessToken)` with this exact row in the
-store. The row answers only "has this store been signed into".
-
-A real identity here would be strictly worse, and the reason is the same threat model
-as `build_backend_env`'s: this store is pinned OUT of the sandbox masking tiers on
-purpose, so a raw `open()` from a spawned shell reads it, and the model worker
-auto-approves every tool it calls on untrusted prompt content. A sentinel's expiry is also a fixed
-far-future constant rather than the vault's, so a long-lived task's later spawns pass
-the same check as its first, and an aged delivery the vault can still renew does not
-become a startup refusal.
-
-It is written in the container supervisor and nowhere else, which is what keeps it
-internal-only: a desktop host signs kiro-cli in by itself. Every failure inside it is
-a startup refusal, because the alternative is the 503 above with a healthy-looking
-task in front of it.
-
-**On the KAS bundle route none of this runs.** When the written config names the KAS
-harness with `agent.kas_bundle` on -- positive on both halves, the shape
-`kiro_prerequisite_service._kas_bundle_route` reads -- the backend spawns the installed
-engine directly: there is no kiro-cli in the task, no login check in front of the
-engine's credential request, and so no store to seed. The vault `seed_model_identity`
-fills is the engine's only credential there, exactly as on a bundle-route desktop
-([kas-auth.md](kas-auth.md)). Whether the engine is installed is not re-checked here:
-the gateway's own readiness gate (`kiro_prerequisite_service`) names a missing engine on
-every turn, and the image this spec describes pins kiro-cli and ships no engine, so the
-route is reachable today only by a crew bundle or data home that carries one. A config
-that cannot be read answers "relay route", the one the image was measured on.
+Seeding the vault is all the sign-in a task needs. The image carries no kiro-cli,
+so the backend spawns Kiro Crew's own KAS engine directly: there is no login check in
+front of the engine's credential request, and no second credential store to seed. The
+vault `seed_model_identity` fills is the engine's only credential, exactly as on a
+desktop ([kas-auth.md](kas-auth.md)). Whether the engine is installed is not checked
+here: the gateway installs the pinned engine into the data home at the first spawn, and
+its own readiness gate (`kiro_prerequisite_service`) names an engine it cannot install.
+The supervisor once wrote a sentinel row into kiro-cli's own store so `kiro-cli acp`
+would pass its login check; with no kiro-cli in the image that seed is gone
+(`test_supervisor_main.py`, `test_the_supervisor_ships_no_kiro_cli_login_seed`).
 
 **That is defence in depth, not a licence to drop the sandbox.** What decides whether
 an auto-approved worker is safe is whether it can REACH a credential, not whether one
@@ -1624,14 +1610,15 @@ all matter more to the operator than a pointer -- and those flags reach the stac
   weekly `.github/workflows/kas-node-watch.yml` keeps one issue open while
   nodejs.org lists a newer 22.x release than `NODE_V`; a person moves the pin
   and both sums, after the release's `SHASUMS256.txt.asc` verifies against the
-  Node release keys. kiro-cli is the musl zip of the
-  `packaging/kiro-cli-version` release, fetched from `prod.download.cli.kiro.dev`
-  over `--proto '=https' --tlsv1.2` and checked against its
-  `packaging/kiro-cli-sha256` SHA-256 before it is unzipped; the binary presence
-  is asserted afterward (fail-closed WaitCondition on a broken install). That
-  host sits outside every `*.amazonaws.com` service namespace, so no AWS service
-  endpoint's private DNS zone (Amazon Q's owns `q.<region>.amazonaws.com`) can
-  answer NXDOMAIN for it.
+  Node release keys. The box installs no kiro-cli: `install.sh` downloads Kiro
+  Crew's own KAS engine, the release `acp/kas_pin.py` pins, from
+  `kas.crew.kiro.dev` and checks its manifest against the pin's SHA-256, and
+  the bootstrap then runs `kirocrew kas install` itself so a failed download
+  fails the WaitCondition instead of handing over a box whose chats all error.
+  That host sits outside every `*.amazonaws.com` service namespace, so no AWS
+  service endpoint's private DNS zone (Amazon Q's owns
+  `q.<region>.amazonaws.com`) can answer NXDOMAIN for it, and the launch's
+  private-zone preflight (`ec2._BOOTSTRAP_DOWNLOAD_HOSTS`) checks it.
 - **Least-privilege, tag-/prefix-scoped IAM.** The RCE-adjacent SSM verbs
   (`ssm:StartSession` / `ssm:SendCommand` on instances) and the EC2 destructive
   verbs (`DeleteSecurityGroup` / `RevokeSecurityGroup{Ingress,Egress}` / `DeleteTags`)
@@ -1928,15 +1915,14 @@ all matter more to the operator than a pointer -- and those flags reach the stac
   reused — not just on create, so a pre-existing `kirocrew-src-*` bucket whose
   BPA was disabled can't silently receive private source (the call is idempotent).
 - **SSM-only by default** — no inbound ports, no SSH key; the gateway binds
-  loopback and is reached via tunnel + minted token. The dashboard token transits
-  `send-command` output (retained in SSM history); accepted trade-off, mitigated
-  by short TTL, loopback-only use (needs a tunnel = `StartSession`), the
-  `ListCommandInvocations`-denied grant above, and the agent-session chokepoint
-  denying `GetCommandInvocation`. `connect()` mints the token **only after** the
+  loopback and is reached via tunnel + minted token. The dashboard token is minted
+  through `ssm_handout.py`, so it crosses a second, short port forward and never the
+  `send-command` output SSM keeps; a host with no Python for the hand-over gets no
+  token at all, and `connect()` returns `ready=False` with the sentence "This host has
+  no Python to hand the token over safely." `connect()` mints the token **only after** the
   tunnel is confirmed ready (the forward's own plugin reported that it opened the
   local port, the port answers, and the child is still running), so a failed
-  connect attempt never leaves an unused token sitting in SSM history for its
-  TTL. If the mint then fails on a ready tunnel, `connect()` tears the tunnel
+  connect attempt mints no token at all. If the mint then fails on a ready tunnel, `connect()` tears the tunnel
   down (`_terminate`) and returns `ready=False` rather than a ready-but-URL-less
   connection that would orphan the SSM child or hang the wizard.
   The on-box `kiro-cli login` log + FIFO under `/tmp` (device-code

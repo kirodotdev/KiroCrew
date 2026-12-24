@@ -44,6 +44,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("kiro_crew.cron_script")
 
+#: Said after a session call's ``member_scope_denied`` refusal, whose own text names no
+#: call a script has: what a cron bound to a Bot uses instead of the session calls.
+_BOT_CRON_SESSION_HINT = (
+    "a cron bound to a Bot cannot drive dashboard sessions; "
+    'ctx.notify(text, session="origin") instead starts or queues a turn in the chat that '
+    "owns the job if that chat is reachable, else the text is sent like a plain notify()"
+)
+
 
 def _delivered_text(message: object) -> str:
     """The text a ``Done`` or ``Report`` raised with *message* carries.
@@ -243,20 +251,34 @@ class ScriptContext:
         return result
 
     def open_session(
-        self, name: str = "", *, folder_id: str = "", agent: str = "", model: str = ""
+        self,
+        name: str = "",
+        *,
+        folder_id: str = "",
+        agent: str = "",
+        model: str = "",
+        muted: bool = False,
     ) -> str:
         """Open a dashboard session and return its slot key (``POST /api/chat/slots``).
 
         An omitted argument is left out of the request, so the gateway applies
-        its own default for it. The name is redacted the way ``notify()``
+        its own default for it. ``muted=True`` opens a new session muted, as
+        its menu's Mute does: no turn-done chime, toast or unread badge, while
+        a tool-approval prompt still shows. The person can unmute it, and
+        reopening a session this job closed keeps the mute it had. The name is redacted the way ``notify()``
         redacts its text, because it is rendered in the dashboard sidebar.
         A name starting with ``cron-`` or ``workflow-`` is the gateway's own
         for a scheduled run's tab and is refused with ``not_creator``.
         When ``agent.session_control`` is false the gateway refuses with
         ``session_control_disabled``, and this method raises RuntimeError
-        carrying that code. Raises RuntimeError if the gateway refuses or
-        cannot be reached.
+        carrying that code. A cron bound to a Bot is refused with
+        ``member_scope_denied``; ``notify(text, session="origin")`` instead
+        starts or queues a turn in the chat that owns the job if that chat is
+        reachable, and otherwise sends the text like a plain ``notify(text)``.
+        A *muted* that is not a bool raises TypeError before anything is sent.
+        Raises RuntimeError if the gateway refuses or cannot be reached.
         """
+        muted = require_bool_muted(muted)
         body = {
             key: value
             for key, value in (
@@ -265,13 +287,14 @@ class ScriptContext:
                 ("folder_id", folder_id),
                 ("agent", agent),
                 ("model", model),
+                ("muted", muted),
             )
             if value
         }
         result = self._post("/api/chat/slots", body)
         key = result.get("key") if isinstance(result, dict) else None
         if not isinstance(key, str) or not key or "error" in result:
-            raise RuntimeError(f"open_session() failed: {self._reason(result)}")
+            raise RuntimeError(f"open_session() failed: {self._reason(result, session_call=True)}")
         return key
 
     def send_to_session(self, slot: str, message: str) -> dict:
@@ -285,14 +308,20 @@ class ScriptContext:
         message is redacted the way ``notify()`` redacts its text. When
         ``agent.session_control`` is false the gateway refuses with
         ``session_control_disabled``, and a slot another creator made, the chat
-        that armed the job included, with ``not_creator``; this method raises
-        RuntimeError carrying that code. A *slot* name no session or transcript
-        uses yet opens a new session owned by this cron. Raises RuntimeError if
-        the gateway refuses or cannot be reached.
+        that armed the job included, with ``not_creator``, and a cron bound to
+        a Bot with ``member_scope_denied``; this method raises RuntimeError
+        carrying that code. A Bot's cron uses ``notify(text, session="origin")``
+        instead, which starts or queues a turn in the chat that owns the job if
+        that chat is reachable, and otherwise sends the text like a plain
+        ``notify(text)``. A *slot* name no session or transcript uses yet opens a
+        new session owned by this cron. Raises RuntimeError if the gateway
+        refuses or cannot be reached.
         """
         result = self._post("/api/chat?ws=1", {"slot": slot, "message": redact(message)})
         if not isinstance(result, dict) or "error" in result:
-            raise RuntimeError(f"send_to_session() failed: {self._reason(result)}")
+            raise RuntimeError(
+                f"send_to_session() failed: {self._reason(result, session_call=True)}"
+            )
         return result
 
     def set_session_mode(self, slot: str, mode: str) -> dict:
@@ -303,9 +332,13 @@ class ScriptContext:
         one session named and leave the process-global override alone. The
         gateway refuses any other mode, ``yolo`` and ``normal`` included, with
         ``mode_not_allowed``, a slot another creator made with ``not_creator``,
-        a name no live session uses with ``unknown slot``, and the call itself
+        a name no live session uses with ``unknown slot``, the call itself
         with ``session_control_disabled`` while
-        ``agent.session_control`` is false; it audits each call and each refusal.
+        ``agent.session_control`` is false, and a cron bound to a Bot with
+        ``member_scope_denied``; it audits each call and each refusal. A Bot's
+        cron uses ``notify(text, session="origin")`` instead, which starts or
+        queues a turn in the chat that owns the job if that chat is reachable,
+        and otherwise sends the text like a plain ``notify(text)``.
         The mode is sent as given, so the gateway, not this method, is the one
         place that rule lives. Returns the gateway's receipt, ``{"ok": True,
         "mode": <mode>}``. Raises RuntimeError carrying the gateway's code if it
@@ -313,7 +346,9 @@ class ScriptContext:
         """
         result = self._post("/api/chat/mode", {"slot": slot, "mode": mode})
         if not isinstance(result, dict) or "error" in result:
-            raise RuntimeError(f"set_session_mode() failed: {self._reason(result)}")
+            raise RuntimeError(
+                f"set_session_mode() failed: {self._reason(result, session_call=True)}"
+            )
         return result
 
     def close_session(self, slot: str) -> dict:
@@ -337,7 +372,7 @@ class ScriptContext:
             )
         )
         if not isinstance(result, dict) or "error" in result:
-            raise RuntimeError(f"close_session() failed: {self._reason(result)}")
+            raise RuntimeError(f"close_session() failed: {self._reason(result, session_call=True)}")
         return result
 
     # ── The crewmate's crew log ──
@@ -384,8 +419,10 @@ class ScriptContext:
         return result
 
     @staticmethod
-    def _reason(result: object) -> str:
+    def _reason(result: object, *, session_call: bool = False) -> str:
         if isinstance(result, dict) and result.get("error"):
+            if session_call and result.get("code") == "member_scope_denied":
+                return f"{result['error']}; {_BOT_CRON_SESSION_HINT}"
             return str(result["error"])
         return f"unexpected response {json.dumps(result)[:200]}"
 
@@ -512,6 +549,13 @@ class ScriptContext:
         except Exception as exc:
             logger.warning("ScriptContext %s failed: %s", where, exc)
             return {"error": str(exc)}
+
+
+def require_bool_muted(muted: object) -> bool:
+    """*muted* as given, or TypeError when it is not a bool (a ``"true"`` read from a file)."""
+    if not isinstance(muted, bool):
+        raise TypeError(f"open_session() muted must be True or False, not {type(muted).__name__}")
+    return muted
 
 
 def _redact_pair(key: str, value: str) -> str:

@@ -1067,6 +1067,8 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     ],
     # The zero-tool confirmation reads the published alias file the harness loaded
     # after start; a link or an oversized file at the alias reads as unconfirmed.
+    # A claude session's pinned spec, read for the prompt its envelope carries.
+    "kiro_crew/acp/claude_spec_prompt.py": [("agent_prompt", "acp")],
     "kiro_crew/acp/client_mcp_array.py": [("zero_tool_confirmation", "acp")],
     # Three reads, deliberately labelled apart: the session-MCP translation resolves
     # the PROJECT checkout first (kiro-cli resolves --agent there before the user
@@ -1148,7 +1150,7 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("steering_resources", "unknown"),
     ],
     "kiro_crew/cron_script_mcp.py": [("cron_resolve_mcp_server", "cron")],
-    "kiro_crew/knowledge/llm_pool.py": [("knowledge_spec_refusal", "unknown")],
+    "kiro_crew/knowledge/llm_pool_refusals.py": [("knowledge_spec_refusal", "unknown")],
     "kiro_crew/dashboard/agent_admin/agent_detail.py": [
         ("api_agent_detail", "dashboard"),
         ("api_agent_detail", "dashboard"),
@@ -1437,6 +1439,8 @@ _EXPECTED_DECLARED_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/dashboard/handlers/sessions_parts/tool_policy.py": [
         ("session_tool_policy", "dashboard")
     ],
+    # The gateway-start copy of kiro-cli's MCP sign-ins serves no one channel.
+    "kiro_crew/mcp_grant_import.py": [("mcp_grant_import", "unknown")],
 }
 
 
@@ -1510,6 +1514,8 @@ _EXPECTED_SCOPE_GUARD_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
 
 
 _EXPECTED_TEMPLATE_SPEC_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
+    # The spec a claude session's envelope prompt comes from, chosen as the block chooses it.
+    "kiro_crew/acp/claude_spec_prompt.py": [("agent_prompt", "acp")],
     # The agent prompt, and the ``includeCrossSessionContext`` key of the same spec.
     "kiro_crew/context_assembly/agent_spec.py": [
         ("agent_context_scope", "context"),

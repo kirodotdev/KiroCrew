@@ -60,7 +60,7 @@ RECENT_TINT_COUNT_MAX RECENT_TINT_COUNT_MIN ROLE_MODEL_KEYS ResolvedBindings
 ResourceLimitsConfig SECRET_URI_PREFIX SESSION_FOLDER_NAME_MAX SESSION_START_TIMEOUT_MAX
 SESSION_START_TIMEOUT_MIN SESSION_TIMEOUT_MAX SESSION_TIMEOUT_MIN SOFT_STOP_BUDGET_MAX
 SOFT_STOP_BUDGET_MIN STT_LANGUAGE_AUTO STT_LANGUAGE_FALLBACK STT_PROVIDER_LOCAL STT_PROVIDER_OFF
-SUBAGENT_AUTO_MAX_CEILING SUBAGENT_MAX_TURNS_CEILING SWEEP_CHUNK_BUDGET_MAX SessionConfig
+SUBAGENT_AUTO_MAX_CEILING SWEEP_CHUNK_BUDGET_MAX SessionConfig
 SessionSummaryConfig SkillsConfig SlackConfig SttConfig TELEGRAM_ACTIVATIONS THRESHOLD_PCT_MAX
 THRESHOLD_PCT_MIN TOOL_APPROVAL_TIMEOUT_MAX TOOL_APPROVAL_TIMEOUT_MIN TailscaleConfig
 TaskRunnerConfig TeamsConfig TelegramAccountConfig TelegramConfig TelemetryConfig TunnelConfig
@@ -72,12 +72,13 @@ _CONNECT_TIMEOUT_CEILING _CU_DEFAULT_ATTACH_SCREENSHOT _CU_DEFAULT_MAX_TREE_DEPT
 _CU_DEFAULT_MAX_TREE_NODES _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY _CU_DEFAULT_SCREENSHOT_MAX_PX
 _CU_DEFAULT_TEXT_LIMIT _DEFAULT_BACKOFF_MAX _DEFAULT_BEACON_ENDPOINT
 _DEFAULT_CHAT_TURN_TIMEOUT_SECS _DEFAULT_MAX_RECOVERY _DEFAULT_PROBE_FAILS
-_DEFAULT_SSH_COMPRESSION _DEFAULT_SUBAGENT_MAX_TURNS _DEFAULT_TUNNEL_BASE_PORT
+_DEFAULT_SSH_COMPRESSION _DEFAULT_SUBAGENT_MAX_CREDITS _DEFAULT_SUBAGENT_MAX_TURNS
+_DEFAULT_SUBAGENT_TIMEOUT_SECS _DEFAULT_TUNNEL_BASE_PORT
 _DEFAULT_WARM_SET_CAP _GITLAB_HOST_NAME_RE _MANAGED_SERVICE_ENV _MAX_RECOVERY_CEILING
 _MINT_TIMEOUT_CEILING _MINT_TIMEOUT_FLOOR _OBSERVED_DEGRADED_SECTIONS _RECOVER_BACKOFF_CEILING
 _RETIRED_STT_PROVIDERS _STT_CATALOG _STT_DEFAULT_IDLE_EVICT_SECS _STT_DEFAULT_MODEL
-_STT_DEFAULT_PARTIAL_INTERVAL_MS _STT_DEFAULT_SILENCE_MS _SUBAGENT_TIMEOUT_MAX
-_SUBAGENT_TIMEOUT_MIN _SUBAGENT_TIMEOUT_SECS _VALID_ACTIVATIONS _VALID_CHANNEL_PREFIXES
+_STT_DEFAULT_PARTIAL_INTERVAL_MS _STT_DEFAULT_SILENCE_MS
+_SUBAGENT_TIMEOUT_MIN _VALID_ACTIVATIONS _VALID_CHANNEL_PREFIXES
 _VALID_COMPLETION_KEEP _VALID_JAIL_MODES _VALID_STT_MODELS _VALID_STT_PROVIDERS
 _WARM_SET_CAP_AUTO _WARNED_RESOURCE_LIMIT_KEYS _WARNED_STT_PROVIDERS
 _WHATSAPP_GROUP_COOLDOWN_DEFAULT _WHATSAPP_GROUP_MODES _YOLO_DURATION_DEFAULT
@@ -131,7 +132,7 @@ POOL_TTL_SECS_MAX POOL_TTL_SECS_MIN Path PublishConfig RECENT_TINT_COUNT_MAX
 RECENT_TINT_COUNT_MIN ROLE_MODEL_KEYS ResolvedBindings ResourceLimitsConfig
 SESSION_FOLDER_NAME_MAX SESSION_START_TIMEOUT_MAX SESSION_START_TIMEOUT_MIN SESSION_TIMEOUT_MAX
 SESSION_TIMEOUT_MIN SOFT_STOP_BUDGET_MAX SOFT_STOP_BUDGET_MIN STT_PROVIDER_LOCAL
-SUBAGENT_AUTO_MAX_CEILING SUBAGENT_MAX_TURNS_CEILING SUBAGENT_TIMEOUT_MAX SUBAGENT_TIMEOUT_MIN
+SUBAGENT_AUTO_MAX_CEILING SUBAGENT_TIMEOUT_MIN
 SUBAGENT_TIMEOUT_SECS SWEEP_CHUNK_BUDGET_MAX SessionConfig SessionSummaryConfig SkillsConfig
 SlackConfig SttConfig SupersededDefault TELEGRAM_ACTIVATIONS THRESHOLD_PCT_MAX THRESHOLD_PCT_MIN
 TOOL_APPROVAL_TIMEOUT_MAX TOOL_APPROVAL_TIMEOUT_MIN TailscaleConfig TaskRunnerConfig TeamsConfig
@@ -464,26 +465,26 @@ class TestLoaderSeamsReachTheOwners:
     ) -> None:
         events: list[tuple] = []
         monkeypatch.setattr(loader, "_log_config_clamp_event", lambda *a: events.append(a))
-        cfg = _load_document(tmp_path, monkeypatch, {"agent": {"subagent_max_turns": 0}})
-        assert cfg.agent.subagent_max_turns == 1
-        assert [e[0] for e in events] == ["agent.subagent_max_turns"]
+        cfg = _load_document(tmp_path, monkeypatch, {"agent": {"subagent_timeout_secs": 5}})
+        assert cfg.agent.subagent_timeout_secs == 60
+        assert [e[0] for e in events] == ["agent.subagent_timeout_secs"]
 
     def test_patched_ledger_writer_reaches_the_migration_transform(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         seen: dict[str, object] = {}
         monkeypatch.setattr(loader, "record_adoptions", lambda values: seen.update(values))
-        doc = {"agent": {"subagent_timeout_secs": 1800}}
+        doc = {"agent": {"chat_turn_timeout_secs": 7200}}
         changed = loader._apply_document_migrations(
             doc,
             frozenset({loader.MIGRATE_SUPERSEDED_DEFAULTS}),
             overlay_kiro_agent=None,
             default_kiro_agent="kirocrew",
-            adopt_keys=frozenset({"agent.subagent_timeout_secs"}),
+            adopt_keys=frozenset({"agent.chat_turn_timeout_secs"}),
             recorded_adoptions=[],
         )
         assert changed is True
-        assert seen == {"agent.subagent_timeout_secs": 1800}
+        assert seen == {"agent.chat_turn_timeout_secs": 7200}
         assert doc == {"agent": {}}
 
     def test_patched_env_path_steers_the_credential_reader(

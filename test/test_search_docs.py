@@ -55,7 +55,8 @@ def test_search_docs_says_where_the_default_approval_mode_is_set():
     d = mcp_guide.search_docs("default approval mode")
     lines = [ln for r in d["results"] for ln in r["lines"]]
     row = next(ln for ln in lines if "`dashboard.default_approval_mode`" in ln)
-    assert "Settings" in row
+    # Set in Settings > Chat > Sessions, named before the cut.
+    assert "Default Approval Mode" in row
 
 
 def test_the_config_page_says_a_key_has_no_control_before_the_line_cut():

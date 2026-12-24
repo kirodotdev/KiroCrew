@@ -1887,7 +1887,7 @@ async def api_beacon_status(request: web.Request) -> web.Response:
     ``config.local.json`` entry, which deep-merges OVER ``config.json`` at load —
     the toggle writes the base file, so an overlay entry would otherwise let the
     switch snap back with no explanation (the CLI reports this same case; see
-    ``cli_commands._telemetry``). ``governance_override`` reports the third and
+    ``cli_commands_telemetry._telemetry``). ``governance_override`` reports the third and
     strongest case: an enterprise ceiling pinning ``capabilities.telemetry`` off,
     where the PATCH route itself returns 403 — so the panel must disable the
     control AND say who pinned it, since this is the one the user cannot lift.

@@ -445,22 +445,50 @@ def _build_response_preferences_section(
     )
 
 
-def reply_language_refresh(cfg: "KiroCrewConfig", auto_language: str = "") -> str:
-    """The follow-up turn's short ``## Reply language`` reminder, or ``""``.
+#: The follow-up turn's one-line reminder per ``dashboard.verbosity`` level. The
+#: full rules ride session start, resume and post-compaction; a later turn (a
+#: Slack message, a worker report, a wake) carries only this, so the level the
+#: user chose still reaches it. ``default`` has no rules, so no reminder.
+_REPLY_STYLE_REMINDERS = {
+    "concise": (
+        "## Reply style: Concise (still on)\n\n"
+        "Lead with the answer. Short sentences, no filler, no play-by-play."
+    ),
+    "answer_only": (
+        "## Reply style: Answer Only (still on)\n\n"
+        "Say only the answer, in small words and short sentences. No preamble, "
+        "no recap of what you did, no offers. Turn this mode off for any reply "
+        "where the user asks for depth."
+    ),
+}
+
+
+def reply_language_refresh(
+    cfg: "KiroCrewConfig", auto_language: str = "", *, soul_voice: bool = False
+) -> str:
+    """The follow-up turn's short reply-style and ``## Reply language`` reminder, or ``""``.
 
     The full frame rides only session start, resume and post-compaction. A long
-    session's later turns -- auto-nudge and monitor cycles, work-ledger wakes,
-    worker reports, crons -- carry English nudge text and tool output, and the
-    model drifts to English without this line. Only the language half repeats:
-    the style rules are long and their loss is not the reported failure. Under
-    Auto the chat's stored *auto_language* names it instead.
+    session's later turns -- Slack messages, auto-nudge and monitor cycles,
+    work-ledger wakes, worker reports, crons -- carry English nudge text and tool
+    output, and the model drifts to English and to long replies without this
+    block. It repeats the language rule whole and the style level as one line
+    (:data:`_REPLY_STYLE_REMINDERS`), not the long rules. A *soul_voice* Bot gets
+    no style line, as its session frame gets none. Under Auto the chat's stored
+    *auto_language* names the language instead.
     """
-    rule = _reply_language_rule(
-        getattr(getattr(cfg, "dashboard", None), "preferred_language", "")
+    from kiro_crew.config.sections import normalize_verbosity
+
+    dashboard = getattr(cfg, "dashboard", None)
+    level = "default" if soul_voice else normalize_verbosity(getattr(dashboard, "verbosity", ""))
+    style = _REPLY_STYLE_REMINDERS.get(level, "") if isinstance(level, str) else ""
+    language = _reply_language_rule(
+        getattr(dashboard, "preferred_language", "")
     ) or _auto_language_rule(auto_language)
-    if not rule:
+    rules = "\n\n".join(part for part in (style, language) if part)
+    if not rules:
         return ""
-    return f"{_RESPONSE_PREFERENCES_HEADER}\n{rule}\n{_RESPONSE_PREFERENCES_FOOTER}\n\n"
+    return f"{_RESPONSE_PREFERENCES_HEADER}\n{rules}\n{_RESPONSE_PREFERENCES_FOOTER}\n\n"
 
 
 def runtime_identity_block(agent_label: str, runtime: str) -> str:
@@ -869,6 +897,36 @@ def background_jobs_section(prompt: str) -> str:
     """
     prompt = prompt.replace(RUNTIME_PROCESS_RULE, JOBS_RUNTIME_PROCESS_RULE, 1)
     return prompt.replace(WAIT_UNTIL_PID_SENTENCE, JOBS_WAIT_SENTENCE, 1)
+
+
+# What a dispatched worker and a conductor are told when their session start stated
+# background jobs on: how a job meets the work ledger. Appended to their own contract,
+# so every other chat, and these two with jobs off, keep theirs byte for byte.
+JOBS_WORKER_RULE = (
+    "**A background job you started is live work on your item.** While it runs you may "
+    "end your turn with a `work_report` `progress`: your item is not flagged stale "
+    "while the job runs. When the job ends, a new turn usually starts that tells you "
+    "how it ended; go on from there and send your next report in that turn. If too "
+    "many such turns ran this hour, none starts: your item then goes stale and your "
+    "conductor checks on you. Never report `done` while a job you started still runs: "
+    "that report is refused, and closing your session would stop the job."
+)
+JOBS_CONDUCTOR_RULE = (
+    "**A worker's background job is live work.** A worker whose job runs may end its "
+    "turn with `progress`; its item is not stale while the job runs, and the turn the "
+    "job's end usually starts sends its next report. Past the hourly cap on such turns "
+    "none starts, and the item goes stale: then ask the worker for the job's result. "
+    "Do not close or redispatch a worker while its job runs: closing its session stops "
+    "the job. A job you start yourself works the same way: end your turn, and the turn "
+    "its end starts brings you the result, or ask for it if none comes."
+)
+
+
+def background_jobs_role_rule(kind: str) -> str:
+    """The job rule for a chat of *kind* (``background_tasks.chat_kind``), or ``""``."""
+    from kiro_crew.agent_sdk.background_tasks import CHAT_CONDUCTOR, CHAT_WORKER
+
+    return {CHAT_WORKER: JOBS_WORKER_RULE, CHAT_CONDUCTOR: JOBS_CONDUCTOR_RULE}.get(kind, "")
 
 
 def names_background_jobs_rules(prompt: str) -> bool:

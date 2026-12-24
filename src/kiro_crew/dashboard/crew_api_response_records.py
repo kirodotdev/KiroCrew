@@ -40,6 +40,7 @@ from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.crew_api_approval_records import set_aside
+from kiro_crew.llm_helpers import good_usage
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +93,11 @@ FIELDS: Final = (
 #: A field an earlier build wrote and nothing read. A file that carries it is still
 #: a record; the field is left out of what a read is given.
 _FORMER_FIELDS: Final = ("slot",)
+#: A key only some records carry: ``created_by_schedule`` is ``True`` on the turn of
+#: a Crew API schedule's run, which ``schedules:manage`` may read back. It is kept in a
+#: marker file beside the record, never in the record file, so a build that does not
+#: know it still believes the record.
+SCHEDULE_FIELD: Final = "created_by_schedule"
 #: Every record's namespace, as on a grant of local authorization.
 NAMESPACE: Final = "default"
 
@@ -106,6 +112,14 @@ _ID_RE: Final = re.compile(r"resp_[0-9a-f]{32}")
 _CONVERSATION_ID_RE: Final = re.compile(r"conv_[0-9a-f]{32}")
 _ITEM_ID_RE: Final = re.compile(r"msg_[0-9a-f]{32}")
 _SUFFIX: Final = ".json"
+#: The empty marker file that says a record's turn was a schedule's run. Its name does
+#: not end in ``_SUFFIX``, so no record reader or sweep of any build takes it for one.
+_SCHEDULE_SUFFIX: Final = ".schedule"
+#: The file beside a record that holds its ``Response``'s ``usage``. The record file
+#: itself always says ``null`` there: a build that knows no usage believes only that.
+_USAGE_SUFFIX: Final = ".usage"
+#: The most of a usage file that is read; four numbers take far less.
+_MAX_USAGE_BYTES: Final = 4096
 #: What follows a record's file name once ``crew_api_approval_records.set_aside``
 #: moved it aside; the sweep finds the copies by it.
 _ASIDE: Final = ".damaged-"
@@ -148,9 +162,17 @@ _ROLES_SENT: Final = ("user", "assistant", "developer", "system")
 _ITEM_STATUSES: Final = ("in_progress", "completed", "incomplete")
 #: How a turn can have ended, and so every status a kept ``Response`` can have.
 _ENDED: Final = ("completed", "failed", "cancelled", "incomplete")
-#: The one error code and the one cut-short reason ``POST /v1/responses`` gives.
+#: The key of a running turn's entry in ``ResponseStore.live`` that says a stop was
+#: asked for it (``crew_api_response_cancel``): a ``json_schema`` turn reads it
+#: between its attempts (``crew_api_responses._answer_turn``).
+STOP_ASKED: Final = "stop_asked"
+#: The one error code and the cut-short reasons ``POST /v1/responses`` gives: a turn
+#: out of time, and a ``json_schema`` turn with no result that matches its schema
+#: (``crew_api_structured_output.MISMATCH``), and a background turn whose grant could
+#: not be verified when its lease ran out (``crew_api_response_background``).
 _ERROR_CODE: Final = "server_error"
-_CUT_REASONS: Final = ("turn_time_limit",)
+GRANT_UNVERIFIED: Final = "grant_unverified"
+_CUT_REASONS: Final = ("turn_time_limit", "output_schema_mismatch", GRANT_UNVERIFIED)
 _RESPONSE_KEYS: Final = frozenset(
     {
         "id",
@@ -380,6 +402,72 @@ class ResponseStore:
     def _path(self, response_id: str) -> Path:
         return self._dir() / (response_id + _SUFFIX)
 
+    def _marker(self, response_id: str) -> Path:
+        return self._dir() / (response_id + _SCHEDULE_SUFFIX)
+
+    def _usage_path(self, response_id: str) -> Path:
+        return self._dir() / (response_id + _USAGE_SUFFIX)
+
+    def _remove(self, response_id: str) -> None:
+        """Remove a record and the files beside it. Under ``RETENTION_LOCK``."""
+        self._path(response_id).unlink(missing_ok=True)
+        self._marker(response_id).unlink(missing_ok=True)
+        self._usage_path(response_id).unlink(missing_ok=True)
+
+    def _load_usage(self, response_id: str) -> dict[str, Any] | None:
+        """The usage kept beside a record, or ``None``: there is none, or it cannot be
+        read. The figures never keep a caller from the reply they came with. Only their
+        good items are served (``llm_helpers.good_usage``)."""
+        path = self._usage_path(response_id)
+        try:
+            parsed = json.loads(read_bytes_with_retry(path, max_bytes=_MAX_USAGE_BYTES))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, RecursionError) as exc:
+            logger.warning(
+                "The usage of Crew API response %s cannot be read (%s); it reads as null",
+                response_id,
+                type(exc).__name__,
+            )
+            return None
+        usage = good_usage(parsed)
+        if usage is None:
+            logger.warning(
+                "The usage of Crew API response %s holds nothing good; it reads as null",
+                response_id,
+            )
+        elif usage != parsed:
+            logger.warning(
+                "The usage of Crew API response %s holds a bad item; it is left out",
+                response_id,
+            )
+        return usage
+
+    def _save_usage(self, response_id: str, usage: Any, created_at: int) -> None:
+        """Keep the good items of *usage* (``llm_helpers.good_usage``) beside a record,
+        with the record's time; when none is good, no file is kept. One that cannot be
+        kept is logged, and the record is written without it."""
+        path = self._usage_path(response_id)
+        usage = good_usage(usage)
+        try:
+            path.unlink(missing_ok=True)
+            if usage is None:
+                return
+            atomic_write(
+                path,
+                json.dumps(usage) + "\n",
+                fsync=True,
+                restrict_to_owner=True,
+                newline="\n",
+            )
+            os.utime(path, (created_at, created_at))
+        except (OSError, ValueError) as exc:
+            logger.warning(
+                "The usage of Crew API response %s was not kept (%s)",
+                response_id,
+                type(exc).__name__,
+            )
+
     def _expired(self, created_at: float) -> bool:
         return created_at + RETENTION_SECS <= self.clock()
 
@@ -390,6 +478,8 @@ class ResponseStore:
         if not is_response_id(response_id):
             raise ValueError("not a response id")
         kept = {name: record[name] for name in FIELDS}
+        usage = kept["response"]["usage"]
+        kept["response"] = {**kept["response"], "usage": None}
         if reply_bytes(kept) > MAX_REPLY_BYTES:
             raise ValueError("the reply is too large to keep")
         serialized = json.dumps(kept) + "\n"
@@ -403,6 +493,16 @@ class ResponseStore:
             platform_compat.restrict_dir_to_owner(path.parent)
         except OSError:
             pass
+        marker = self._marker(response_id)
+        if record.get(SCHEDULE_FIELD) is True:
+            # Before the record: a record never reads back as a schedule's run without
+            # its marker, and a marker whose record was never written goes with the sweep.
+            atomic_write(marker, "", fsync=True, restrict_to_owner=True, newline="\n")
+            os.utime(marker, (kept["created_at"], kept["created_at"]))
+        else:
+            marker.unlink(missing_ok=True)
+        # Before the record, as the marker is, so no read finds the record without it.
+        self._save_usage(response_id, usage, kept["created_at"])
         # No newline translation: the file holds the bytes the size above counted.
         atomic_write(path, serialized, fsync=True, restrict_to_owner=True, newline="\n")
         # From here the record reads back, so a failure is not "nothing was written".
@@ -446,15 +546,21 @@ class ResponseStore:
                 except FileNotFoundError:
                     return None
             if self._expired(kept_from):
-                path.unlink(missing_ok=True)
+                self._remove(response_id)
                 return None
+            # With renewal and expiry excluded, so the two files are one answer.
+            record["response"]["usage"] = self._load_usage(response_id)
+        # A marker that cannot be seen reads as none: the turn is then not readable
+        # with schedules:manage alone, which only refuses more.
+        if os.path.isfile(self._marker(response_id)):
+            record[SCHEDULE_FIELD] = True
         return record
 
     def discard(self, response_id: str) -> None:
         """Remove the record of *response_id*, so the turn reads as one not kept."""
         if is_response_id(response_id):
             with RETENTION_LOCK:
-                self._path(response_id).unlink(missing_ok=True)
+                self._remove(response_id)
 
     def keep_with(self, response_ids: list[str], latest_turn_at: float) -> None:
         """Keep the records of a conversation's turns as long as the conversation.
@@ -523,6 +629,17 @@ class ResponseStore:
         except OSError:
             return 0
         for entry in entries:
+            marked = entry.name.removesuffix(_SCHEDULE_SUFFIX).removesuffix(_USAGE_SUFFIX)
+            if marked != entry.name:
+                # A file beside a record goes once its record is gone and its own time is up.
+                if is_response_id(marked) and not os.path.lexists(self._path(marked)):
+                    try:
+                        with RETENTION_LOCK:
+                            if self._expired(os.stat(entry.path, follow_symlinks=False).st_mtime):
+                                os.unlink(entry.path)
+                    except OSError:
+                        pass
+                continue
             name, _, aside = entry.name.partition(_ASIDE)
             if not name.endswith(_SUFFIX) or not is_response_id(name.removesuffix(_SUFFIX)):
                 continue
@@ -531,7 +648,10 @@ class ResponseStore:
             try:
                 with RETENTION_LOCK:
                     if self._expired(os.stat(entry.path, follow_symlinks=False).st_mtime):
-                        os.unlink(entry.path)
+                        if aside:
+                            os.unlink(entry.path)
+                        else:
+                            self._remove(name.removesuffix(_SUFFIX))
                         removed += 1
             except OSError:
                 continue

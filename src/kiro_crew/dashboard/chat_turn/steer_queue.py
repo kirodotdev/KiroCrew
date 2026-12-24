@@ -25,6 +25,7 @@ from kiro_crew.dashboard.chat_utils import (
     SUBAGENT_COMPLETION_KIND,
     _remove_queued_by_id,
     _stamped_turn_actor,
+    extend_user_authority,
     is_synthetic_payload_item,
     is_system_injection_item,
 )
@@ -33,8 +34,11 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_WIRE_KEY,
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
+    SUBAGENT_HEALTH_META,
+    SUBAGENT_HEALTH_PROMPT_KIND,
     TEXT_INJECTED_META_KEY,
 )
+from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, another_persons
 from kiro_crew.dashboard.session_deliver import WAKE_GENERATION
 from kiro_crew.dashboard.slot_queue_repository import (
     RESTORED_QUEUE_KEY,
@@ -529,6 +533,12 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
             # takes the mark the hand-off's queued entry carries: the text is the
             # sender's words, never a dashboard command to run on drain.
             _meta[COMMANDS_OFF_META_KEY] = True
+        if another_persons(_origin, _owner, _channel) or (
+            not _owner and getattr(slot, "_turn_foreign_steered", False) is True
+        ):
+            # Another person's words take no chat mode as their own turn either: a dashboard
+            # user's, or, in a turn such words reached, any text that is not the owner's.
+            _meta[OUTSIDE_TEXT_META_KEY] = True
         _maybe_delivered: set[str] = getattr(slot, "_steer_possibly_delivered", set())
         # An RPC still in flight counts too: its frame may already be in the
         # pipe, and its verdict lands after this entry may have drained.
@@ -687,6 +697,9 @@ _QUEUE_KIND_ACTORS: dict[str, str] = {
     # A re-routed automation or person-only refusal is the runtime talking, so
     # the turn it rides is attributed to the autonudge actor, never the person.
     AUTOMATION_NOTICE_KIND: "autonudge",
+    # A sub-agent health notice is the runtime talking too: the crew log and the
+    # turn's sound read it as automation, and no person-only path runs for it.
+    SUBAGENT_HEALTH_PROMPT_KIND: "autonudge",
 }
 
 
@@ -837,12 +850,23 @@ def _drop_stale_admissions(
         _remove_queued_by_id(slot.messages, q["id"])
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": q["id"]})
         _change = _sc.describe_containment_change(changed, mirror_unverified=_mirror_unverified)
+        # Another session's message, or a channel conversation's, has a sender
+        # who is told on its own transcript or in its channel (below), so the
+        # notice here offers no resend step; a message typed in this chat keeps it.
+        _from_session = (
+            _sc.send_origin_slot(q.get("meta")) not in ("", slot.key)
+            or _sc.channel_recipient_of(q.get("meta")) is not None
+        )
         slot.append(
             "notice",
             f"⚠️ Queued message dropped: {_change} after it was queued, so the "
             "authorization that admitted it no longer holds.",
             "msg msg-info",
-            meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_QUEUED_MESSAGE_DROPPED, change=_change),
+            meta=gn.gateway_notice_meta(
+                gn.GATEWAY_NOTICE_QUEUED_MESSAGE_DROPPED,
+                change=_change,
+                **({"from_session": 1} if _from_session else {}),
+            ),
         )
         # A cross-session delivery has a SENDER waiting on it, and the notice
         # above is on the target's transcript, which that sender does not read.
@@ -941,6 +965,55 @@ def _drop_stale_resource_wakes(state: DashboardState, slot: _ChatSlot) -> None:
         logger.info("Dropped %d stale queued resource wake(s) for slot %s", len(doomed), slot.key)
 
 
+def _drop_stale_health_notices(state: DashboardState, slot: _ChatSlot) -> None:
+    """Drop queued sub-agent health notices whose fact has passed.
+
+    A notice says a child of this slot's session is running and, for a stall, silent.
+    The child can end or stream again while the entry waits for the slot's lock, so this
+    runs beside the resource-wake sweep at the drain's last synchronous point before the
+    dequeue: a notice that becomes a turn is still true then, about a run that is still
+    this session's child. A person's Stop that landed in that wait holds the tab
+    (``stop_report_hold``), and every notice queued there is dropped with it.
+    """
+    if not any(entry.get("kind") == SUBAGENT_HEALTH_PROMPT_KIND for entry in slot._queue):
+        return
+    # Imported here: ``stop_report_hold`` imports the chat runner, which imports this.
+    from kiro_crew.dashboard import stop_report_hold
+    from kiro_crew.subagent_manager.health_notice import notice_fact_holds
+
+    held = stop_report_hold.holds(slot)
+    subs = state.subagents
+    session_key = effective_session_key(slot)
+    doomed: list[dict] = []
+    for entry in slot._queue:
+        if entry.get("kind") != SUBAGENT_HEALTH_PROMPT_KIND:
+            continue
+        meta = entry.get("meta")
+        fact = meta.get(SUBAGENT_HEALTH_META) if isinstance(meta, dict) else None
+        run_id, reason = (
+            (fact.get("id"), fact.get("reason")) if isinstance(fact, dict) else ("", "")
+        )
+        run = None
+        if subs is not None and isinstance(run_id, str) and run_id:
+            try:
+                run = subs.get(run_id)
+            except Exception:
+                run = None
+        if (
+            held
+            or run is None
+            or not notice_fact_holds(run, reason if isinstance(reason, str) else "")
+            or run.parent_session_key != session_key
+        ):
+            doomed.append(entry)
+    for entry in doomed:
+        slot.queue_remove_by_id(entry["id"])
+        _remove_queued_by_id(slot.messages, entry["id"])
+        state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": entry["id"]})
+    if doomed:
+        logger.info("Dropped %d stale queued health notice(s) for slot %s", len(doomed), slot.key)
+
+
 async def _on_steer_dropped(turn: _ChatTurn, event) -> None:
     """kiro-cli dropped the steers it held, unread, on a take-back's clear.
 
@@ -961,13 +1034,15 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
     _refusal_notices_settled = turn._refusal_notices_settled
     slot = turn.slot
     state = turn.state
-    _had_person_steer = bool(getattr(slot, "_pending_steers", None))
+    _steers_before_settle = list(getattr(slot, "_pending_steers", None) or ())
+    _user_steers = [s for s in _steers_before_settle if slot._steer_user_origin.get(s)]
     _consumed_wake = _settle_consumed_steers(slot, event.text or "", state)
     if _consumed_wake is not None:
         # This turn took a loop's steered wake, so it carries that loop's cycle: a
         # fault that ends it is charged to the loop. It gains no wake authority. The
         # steer names the slot's live loop at its current generation.
         turn._wake_cycle = _consumed_wake
+    _had_person_steer = bool(_steers_before_settle)
     if _had_person_steer:
         # A person's steer is in this turn (kiro-cli echoes
         # consumption BEFORE the model's reply streams). Whether
@@ -976,6 +1051,20 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
         # before the settle, which clears the entry.
         _person_steered_turn = True
         turn._person_steered_turn = _person_steered_turn
+    # The provider-budget banner's topic/count signal, read before the settle
+    # released the origin records. A consumed steer the session's own human typed
+    # extends the user authority the capacity gate and the count check read; a
+    # peer's or app's never does. Consumed means what the settle released:
+    # registered before, gone after.
+    _consumed = [_s for _s in _steers_before_settle if _s not in slot._pending_steers]
+    turn._user_authority_text, _authority_overflowed = extend_user_authority(
+        turn._user_authority_text, (_s for _s in _user_steers if _s in _consumed)
+    )
+    if _authority_overflowed:
+        # The size bound dropped a consumed user steer, so a capacity request or
+        # the banner's count it carried is not in the authority. Remember it so
+        # the settle's banner classifier fails open instead of demoting an answer.
+        turn._user_authority_overflowed = True
     if _refusal_notices:
         # Same echo, same parser as the user-steer ledger: an
         # empty echo is no evidence, and treating it as delivery

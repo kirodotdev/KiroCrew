@@ -254,11 +254,12 @@ class ComputerUseService:
     def session_refusal(self, state: "dict | None" = None) -> "str | None":
         """Why no call can run in this desktop session, or ``None`` when nothing refuses.
 
-        A read that never starts or changes anything, so :meth:`live_frame` asks it. On
-        a Linux gateway with no desktop session the native driver can use, while the
-        keystone *state* (read here when omitted) leaves the private desktop off, that is
-        the offer to start one (``private_desktop.offer_refusal``). Otherwise, and always
-        under the open-source driver, it is the backend's own read
+        A read that starts no desktop and takes no notice a call is owed; the live view
+        asks :meth:`live_block`, which makes no owner either. On a Linux gateway with no
+        desktop session the native driver can use, while the keystone *state* (read here
+        when omitted) leaves the private desktop off, that is the offer to start one
+        (``private_desktop.offer_refusal``). Otherwise, and always under the open-source
+        driver, it is the backend's own read
         (``backend.session_refusal``).
         """
         from kiro_crew.computer_use import private_desktop
@@ -747,6 +748,25 @@ class ComputerUseService:
 
     # ── the owner's live stream ──
 
+    def live_block(self, *, session_key: str, agent: str = "", scope_app: str = "") -> str:
+        """What keeps every frame of this session back, whatever window it drives, or ``""``.
+
+        One of ``live_source.BLOCK_REASONS``: no desktop session here until the person
+        acts, or a caller whose screenshots are withheld. Two reads that start and capture
+        nothing, which the live source also asks with no stream.
+        """
+        from kiro_crew.computer_use import gate, private_desktop
+
+        none_here = private_desktop.no_desktop_here(self.backend)
+        if none_here is None:
+            none_here = self.backend.session_refusal() is not None
+        if none_here:
+            return live_source.REASON_NO_DESKTOP_SESSION
+        channels = gate.permitted_observation_channels(
+            session_key=session_key, agent=agent, app=scope_app
+        )
+        return "" if OBS_SCREENSHOT in channels else live_source.REASON_OBSERVATION_WITHHELD
+
     def live_frame(
         self,
         app: AppRef,
@@ -758,33 +778,36 @@ class ComputerUseService:
     ) -> live_source.LiveFrame:
         """One live-stream frame of *app*, under the model's own screenshot floors.
 
-        The keystone is read first, on every frame: Computer Use off, or kept off by a
-        policy, holds it ``disabled``. Then the screenshot channel and the desktop
-        session are asked, then the backend walks and captures once, and the result is
-        hardened and checked as the model's capture is: :func:`floors.harden_snapshot`,
-        then :func:`floors.live_hold_reason`, then the target policy on the title that
-        walk read. Nothing here writes the index, spools a file or relays a frame: the
-        JPEG goes back to the hub in memory and nowhere else. Never raises; a failure
+        The keystone is read first, on every frame: Computer Use off holds it
+        ``disabled``, or ``not_allowed`` when a policy keeps it off. Then the desktop
+        session and the screenshot channel are asked (:meth:`live_block`), then the
+        backend walks and captures once, and the result is hardened and checked as the
+        model's capture is: :func:`floors.harden_snapshot`, then
+        :func:`floors.live_hold_reason`, then the target policy on the title that walk
+        read. Nothing here writes the index, spools a file or relays a frame: the JPEG
+        goes back to the hub in memory and nowhere else. Never raises; a failure
         holds the frame.
         """
-        from kiro_crew.computer_use import enable_state, gate, policy
+        from kiro_crew.computer_use import enable_state, policy
 
         try:
             state = enable_state.load_state()
             if not enable_state.is_enabled(state):
-                return live_source.held(live_source.REASON_DISABLED)
-            channels = gate.permitted_observation_channels(
-                session_key=session_key, agent=agent, app=scope_app
-            )
-            if OBS_SCREENSHOT not in channels:
-                return live_source.held(live_source.REASON_OBSERVATION_WITHHELD)
-            if self.session_refusal() is not None:
-                return live_source.held(live_source.REASON_NO_DESKTOP_SESSION)
+                return live_source.held(
+                    live_source.REASON_NOT_ALLOWED
+                    if enable_state.locked_by_policy()
+                    else live_source.REASON_DISABLED
+                )
+            block = self.live_block(session_key=session_key, agent=agent, scope_app=scope_app)
+            if block:
+                return live_source.held(block)
             cfg = enable_state.load_policy_config(state)
             verify_anchor = self.anchor_verifier()
             if policy.check_app(app, cfg, verify_anchor=verify_anchor) is not None:
                 return live_source.held(live_source.REASON_DENIED_APP)
             result = self.backend.live_frame(app, req)
+            if not result.ok and result.text == live_source.TICK_YIELDED:
+                return live_source.LiveFrame(yielded=True)
             if not result.ok or result.snapshot is None:
                 return live_source.held(result.text if not result.ok else "")
             snap = floors.harden_snapshot(result.snapshot)

@@ -13,7 +13,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api } from '../../../api/client'
 import type { KasRecipe } from '../../../api/client'
-import { kasRecipesKey, useKasRecipes, useKasState } from './useKasWorkflows'
+import { kasRecipesKey, readKasAgain, useKasRecipes, useKasState } from './useKasWorkflows'
 
 /** One recipe's steps, kept under its project's list key: the steps and the
  *  list are read from the same files, so every read of the list again (a
@@ -41,7 +41,8 @@ export function useKasRecipesList(cwd: string, enabled: boolean): KasRecipesResu
   const query = useKasRecipes(cwd, enabled)
 
   // Follow KAS's `recipes_changed` push: the shared live state surfaces the
-  // revision, so a change to the recipe set on disk re-reads the list here.
+  // revision, so a change to the recipe set on disk re-reads the list here,
+  // once more after a first read that was out when the revision moved.
   const state = useKasState(enabled && !!cwd)
   const revision = state.data?.recipesRevision
   const lastRevision = useRef<number | undefined>(undefined)
@@ -53,7 +54,7 @@ export function useKasRecipesList(cwd: string, enabled: boolean): KasRecipesResu
     }
     if (revision !== lastRevision.current) {
       lastRevision.current = revision
-      if (cwd) void queryClient.invalidateQueries({ queryKey: kasRecipesKey(cwd) })
+      if (cwd) readKasAgain(queryClient, kasRecipesKey(cwd))
     }
   }, [revision, cwd, queryClient])
 

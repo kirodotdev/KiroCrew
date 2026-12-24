@@ -5,10 +5,13 @@ access token of its installed grant (:mod:`local_authorization_installed`) inste
 an App Kit token. The route checks the secret first, as for every exchange; this module
 reads the body and answers. It sits behind the ``installed_app_crew_api`` feature preview: while it is off
 the route reads no body and answers the App Kit token exactly as before, whatever the body says.
-It fails closed: a body that is not a JSON object, or an
-``audience`` this gateway does not know, is 400 and no token of any kind; an App with no
-live grant, or a paused one, is refused with no token. Neither the answer nor any log
-line carries the secret or a token.
+The preview is on by default. With it on, only a body that is a JSON object whose
+``audience`` is exactly ``"crew-api"`` changes the answer: every other body (empty, too
+long, not JSON, not an object, no ``audience``, another value) gets the App Kit token
+exactly as before the preview existed, which is what that App could get with an empty
+body anyway. An App with no live grant, or a paused one, that asks for the Crew API
+audience is refused with no token. Neither the answer nor any log line carries the
+secret or a token.
 """
 
 from __future__ import annotations
@@ -30,17 +33,15 @@ PREVIEW_OFF: Final = "crew_api_preview_off"
 _BODY_MAX: Final = 1024
 
 
-class BadBody(Exception):
-    """The body is too long, is not a JSON object, or names an unknown ``audience``."""
-
-
 async def requested_audience(request: web.Request) -> str:
-    """``""`` for the App Kit token, :data:`CREW_API_AUDIENCE` for a Crew API one.
+    """:data:`CREW_API_AUDIENCE` when the body asks for a Crew API token, else ``""``.
 
-    Raises :class:`BadBody` for anything else. An empty body, the one every client
-    before this sends, asks for the App Kit token."""
+    Asking is a JSON object of at most :data:`_BODY_MAX` bytes whose ``audience`` is
+    exactly :data:`CREW_API_AUDIENCE`. Anything else, an empty body (the one every
+    client before this sends) included, asks for the App Kit token, so an App that does
+    not use the Crew API gets the answer it got before. Never raises for the body."""
     if request.content_length is not None and request.content_length > _BODY_MAX:
-        raise BadBody("the body is too large")
+        return ""
     # One read returns what has arrived, not the whole body: read to its end.
     raw = b""
     while len(raw) <= _BODY_MAX:
@@ -48,21 +49,15 @@ async def requested_audience(request: web.Request) -> str:
         if not chunk:
             break
         raw += chunk
-    if len(raw) > _BODY_MAX:
-        raise BadBody("the body is too large")
-    if not raw.strip():
+    if len(raw) > _BODY_MAX or not raw.strip():
         return ""
     try:
         body = json.loads(raw)
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise BadBody("the body must be a JSON object") from exc
-    if not isinstance(body, dict):
-        raise BadBody("the body must be a JSON object")
-    if "audience" not in body:
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return ""
-    if body["audience"] != CREW_API_AUDIENCE:
-        raise BadBody(f"audience must be {CREW_API_AUDIENCE!r} or left out")
-    return CREW_API_AUDIENCE
+    if isinstance(body, dict) and body.get("audience") == CREW_API_AUDIENCE:
+        return CREW_API_AUDIENCE
+    return ""
 
 
 def still_this_install(app_name: str, presented_install: str) -> bool:
@@ -75,11 +70,6 @@ def still_this_install(app_name: str, presented_install: str) -> bool:
     return app_token_mintable(app_name) and same_install_digest(
         presented_install, install_of(app_name)
     )
-
-
-def bad_body(exc: Exception) -> web.Response:
-    """The 400 for :class:`BadBody`."""
-    return web.json_response({"error": str(exc), "code": "invalid_request"}, status=400)
 
 
 async def crew_api_token_response(
@@ -203,8 +193,6 @@ def issue_in_process_crew_api_token(app_name: str, issuer: str) -> str:
 __all__ = [
     "CREW_API_AUDIENCE",
     "PREVIEW_OFF",
-    "BadBody",
-    "bad_body",
     "crew_api_token_response",
     "issue_in_process_crew_api_token",
 ]

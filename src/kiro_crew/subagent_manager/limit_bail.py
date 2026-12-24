@@ -13,24 +13,126 @@ prompt's credits" entry in ``docs/decisions/``).
 :func:`keep_streamed_partial` keeps the text a run's other cut endings (its deadline,
 a reap, a cancel, a give-up) streamed the way a limit's is kept.
 
-Before the turn limit, :func:`warn_near_turn_limit` tells the model once, inside the
-running turn, how few tool calls it has left, so a model that writes its answer last
-can write it before the limit ends the run.
+The turn limit counts the run's own tool calls that need approval (:class:`OwnCalls`),
+once per call however many permission requests the call raises. Before the limit,
+:func:`warn_near_turn_limit` tells the model once, inside the running turn, how few tool
+calls it has left, so a model that writes its answer last can write it before the limit
+ends the run.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
+from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED, InFlightIdSet
 from kiro_crew.context_management import apply_completion_keep
 from kiro_crew.deny_notice import steer_notice_into_refused_turn
 from kiro_crew.llm_helpers import usage_has_billing
 
+if TYPE_CHECKING:
+    from kiro_crew.tool_permission import BailReason
+
 #: The run is told how many tool calls it has left once this many or fewer remain.
 TURN_LIMIT_WARN_CALLS = 3
+
+#: The most permission requests a run's child processes may raise, whatever its turn
+#: limit: with one the bound is three times it, at least 60 and never above this, and
+#: with none it is this. A run's own tool-call limit has no ceiling; this separate bound
+#: keeps the one it had when that limit could not pass 1000.
+CHILD_ESCALATION_CEILING = 3000
+
+
+#: The transport deadline of a prompt that has no run deadline: a year, so no real run
+#: reaches it and the provider still gets a finite number.
+NO_DEADLINE_SECS = 365 * 24 * 3600
+
+
+def mark_limit_ended(manager: Any, info: Any, result_text: str, error: str) -> bool:
+    """Record a run ended at a limit: its partial result, its failure, the in-run
+    terminal flip. The caller then ends the prompt with :func:`end_limited_prompt`.
+
+    The one writer of a limit's ending (a turn limit, the credit budget, the
+    child-escalation limit). ``False``, with nothing recorded, when another ending
+    already owns the run (:func:`ending_owned`): a Stop that landed while the limit's
+    request was being answered keeps its ending, and the caller leaves the run to it.
+    """
+    from kiro_crew import subagent as ns
+
+    if ending_owned(info):
+        return False
+    info.result = result_text or "_Partial output._"
+    info.error = error
+    info.done = True
+    manager.arm_report_in_flight(info)
+    ns.Stats().inc_subagent_failed()
+    ns.logger.warning("Subagent %s hit %s", info.id, error)
+    return True
+
+
+def ending_owned(info: Any) -> bool:
+    """Whether another ending already owns *info*: it is done, an error is already
+    stamped (a failed child under ``on_child_failure=fail_parent`` and an expired wait
+    stamp it and only schedule their cancel), or a Stop, a parent end or a reap has
+    begun (their teardown cancels the run task only later, so the run can still be
+    reading its stream). A limit crossed then must not replace that ending with its
+    own failure, nor name itself as the reason a request is refused."""
+    # Imported here: ``run`` imports the modules that import this one.
+    from kiro_crew.subagent_manager.run import _stop_in_progress
+
+    return bool(info.done or info.error) or _stop_in_progress(info)
+
+
+async def end_if_spent(
+    manager: Any,
+    info: Any,
+    usage: Any,
+    text: str,
+    end_prompt: "Callable[[BailReason], Awaitable[None]]",
+) -> bool:
+    """End the prompt in flight when the run has crossed its credit budget.
+
+    For the point where no request waits to be refused: a tool the engine runs itself
+    surfaces as a tool-call frame, so the run loop asks this once every dispatched call
+    has returned. *end_prompt* cancels the prompt and reads it to its terminal
+    (:func:`end_limited_run`). ``True`` when the run ended.
+    """
+    cause, error = limit_reached(manager, 0, 0, usage, info)
+    if cause is None or not mark_limit_ended(manager, info, text, error):
+        return False
+    await end_prompt(cause)
+    return True
+
+
+def child_escalation_limit(turn_limit: int) -> int:
+    """The volume bound on a run's child-origin permission requests, which a turn limit
+    does not count."""
+    if turn_limit <= 0:
+        return CHILD_ESCALATION_CEILING
+    return min(max(turn_limit * 3, 60), CHILD_ESCALATION_CEILING)
+
+
+def limit_reached(
+    manager: Any, turns: int, turn_limit: int, usage: Any, info: Any = None
+) -> "tuple[BailReason | None, str]":
+    """The limit a run has crossed at its own tool call, as ``(bail reason, error)``.
+
+    A turn limit and a credit budget (``manager._default_max_credits``) end a run; each
+    is off at 0, and a run with neither is ended by its parent, its user or its own
+    finish. ``(None, "")`` when no limit is crossed, and when *info* is given and its
+    ending is already owned (:func:`ending_owned`), so a request that arrives during a
+    Stop is answered as the stop's, not as a limit's. *usage* is the run's credit
+    accounting, read only when a credit budget is set.
+    """
+    if info is not None and ending_owned(info):
+        return None, ""
+    if turn_limit > 0 and turns > turn_limit:
+        return "turn_limit", f"turn_limit:{turn_limit}"
+    credit_limit = float(manager._default_max_credits)
+    if credit_limit > 0 and usage.live_credits() > credit_limit:
+        return "credit_limit", f"credit_limit:{credit_limit:g}"
+    return None, ""
 
 
 def turn_limit_warning(turns: int, turn_limit: int) -> str:
@@ -40,7 +142,7 @@ def turn_limit_warning(turns: int, turn_limit: int) -> str:
     The warning goes with the call after which at most :data:`TURN_LIMIT_WARN_CALLS`
     remain, or with the first call when the limit is that small, so it is sent once.
     """
-    if turns != max(turn_limit - TURN_LIMIT_WARN_CALLS, 1):
+    if turn_limit <= 0 or turns != max(turn_limit - TURN_LIMIT_WARN_CALLS, 1):
         return ""
     left = turn_limit - turns
     limit = f"{turn_limit} tool call{'' if turn_limit == 1 else 's'}"
@@ -73,6 +175,70 @@ async def warn_near_turn_limit(
     return True
 
 
+class OwnCalls:
+    """The run's own calls that need approval, counted by its turn limit and not finished.
+
+    An auto-approved call raises no request, so it is not counted here (it bumps
+    ``info.tool_count``). One call that needs approval is one turn, however many
+    requests it raises: KAS asks for an ``execute_bash`` call that passes ``cwd``
+    twice on the call's one id, for the command and then for the directory ("List
+    Directory"). Only that one repeat is free: each request past the second on one
+    id counts again. An id is kept from its first counted request until the call's
+    terminal result (:meth:`finished`) or the next prompt (:meth:`clear`), so a later
+    call that reuses a finished call's id counts again. The ids are held in two
+    :class:`InFlightIdSet` instances, the bounded set of one turn's open calls: an id
+    the counted set evicted counts again at its next request, as a request with no id
+    always does; an id the spent set evicted gets one more free repeat. The first
+    eviction in a prompt logs one WARNING naming the run.
+    """
+
+    def __init__(self) -> None:
+        self._ids = InFlightIdSet()  # counted calls
+        self._repeated = InFlightIdSet()  # counted calls whose free repeat is spent
+
+    async def count(self, client: Any, info: Any, turns: int, turn_limit: int, event: Any) -> int:
+        """The run's tool-call count after its own permission request *event*.
+
+        The second request for a kept id leaves *turns* as it is; any other counts and
+        may carry the near-limit notice (:func:`warn_near_turn_limit`).
+        """
+        from kiro_crew import subagent as ns
+
+        call_id = event.tool_call_id or ""
+        if call_id and call_id in self._ids and call_id not in self._repeated:
+            self._keep(self._repeated, call_id, info.id)
+            return turns
+        if call_id and call_id not in self._ids:
+            self._keep(self._ids, call_id, info.id)
+        info.turns = turns = turns + 1
+        await warn_near_turn_limit(client, turns, turn_limit, log=ns.logger, run_id=info.id)
+        return turns
+
+    def _keep(self, held: InFlightIdSet, call_id: str, run_id: str) -> None:
+        from kiro_crew import subagent as ns
+
+        first_eviction = not (self._ids.evicted_count or self._repeated.evicted_count)
+        held.add(call_id)
+        if first_eviction and held.evicted_count:
+            # Once per prompt: :meth:`clear` resets the sets' eviction counts.
+            ns.logger.warning(
+                "Subagent %s: too many calls that need approval are open in this "
+                "prompt to keep them all; a repeat approval for an older one may "
+                "now cost another turn",
+                run_id,
+            )
+
+    def finished(self, tool_call_id: str) -> None:
+        """Forget a call its terminal result ended."""
+        self._ids.discard(tool_call_id)
+        self._repeated.discard(tool_call_id)
+
+    def clear(self) -> None:
+        """Forget every call at a new prompt: an id names a call within one prompt."""
+        self._ids.clear()
+        self._repeated.clear()
+
+
 def keep_limit_partial(info: Any, text: str, mode: str, max_chars: int) -> None:
     """Flag the text a limit stopped as the run's partial, held to the completion keep.
 
@@ -98,6 +264,54 @@ def keep_limit_partial(info: Any, text: str, mode: str, max_chars: int) -> None:
         cleaned, _ = redact_credentials(cleaned)
         info.result_truncated = max_chars > 0 and len(cleaned) > max_chars
         info.result = apply_completion_keep(cleaned, mode, max_chars)
+
+
+async def end_limited_run(
+    manager: Any,
+    info: Any,
+    client: Any,
+    stream: Callable[[], Any],
+    usage: Any,
+    persist_row: Callable[[Any], None],
+    refuse: Callable[[Any], Awaitable[object]],
+    text: str,
+    cause: "BailReason",
+    *,
+    log: logging.Logger,
+) -> None:
+    """End a run at a limit: keep its partial, end the prompt, write the tombstone."""
+    keep_limit_partial(info, text, manager._completion_keep, manager._completion_keep_chars)
+    try:
+        await end_limited_prompt(
+            client, stream, refuse, usage, persist_row, log=log, run_id=info.id
+        )
+    finally:
+        await manager._write_tombstone_off_loop(info, cause)
+
+
+async def over_budget(manager: Any, info: Any, usage: Any, text: str, bailed: list[bool]) -> bool:
+    """End a run whose settled credits crossed its budget, before it opens a prompt.
+
+    The run's stream settles a prompt's usage in four places, and each is followed by
+    this check before the run waits or sends anything: the top of the prompt loop (after
+    a refusal resume or a Stop hook continuation settled and looped), the withheld
+    terminal's branch before its stop-recovery or infrastructure-retry wait, and the
+    failed prompt's branch before its usage-limit park or retry backoff. Those prompts
+    open with no tool call ahead of them, so the per-call checks never see the spend of
+    the one just settled; a recovery that starts the same record again carries the
+    credits its first attempt spent, so its first prompt is checked too. No prompt is in
+    flight here, so there is nothing to cancel. The partial kept is this attempt's text,
+    or what an earlier attempt of the record streamed. ``True`` when the run ended, with
+    *bailed* set so the run loop writes no second ending.
+    """
+    cause, error = limit_reached(manager, 0, 0, usage, info)
+    text = text or getattr(info, "streaming_text", "") or ""
+    if cause is None or not mark_limit_ended(manager, info, text, error):
+        return False
+    bailed[0] = True
+    keep_limit_partial(info, text, manager._completion_keep, manager._completion_keep_chars)
+    await manager._write_tombstone_off_loop(info, cause)
+    return True
 
 
 def keep_streamed_partial(info: Any, manager: Any) -> None:

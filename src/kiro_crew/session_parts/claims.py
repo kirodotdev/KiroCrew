@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import weakref
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
@@ -447,10 +448,16 @@ async def get_or_create(
             # extraction) gets the shared session, never a session created as
             # that agent. A live ``_bg`` already ignores the requested agent.
             agent = BACKGROUND_AGENT
-            if key not in self._sessions:
-                # Created on first use on a shared-runtime backend, and after a
-                # failed boot start on any other: through the same path the boot
-                # uses, so it keeps its start stamping.
+            live = self._sessions.get(key)
+            if live is not None:
+                # Marked used before anything here suspends, so an idle sweep about
+                # to end it declines instead (``SessionCleanup._expire_idle``), and
+                # this claim never cold-starts outside the single-flight start below.
+                live.last_used = time.monotonic()
+            else:
+                # Created on first use on a shared-runtime backend (again after an
+                # idle end), and after a failed boot start on any other: through the
+                # same path the boot uses, so it keeps its start stamping.
                 await self._ensure_background(start_priority=start_priority)
         provider, is_new, resumed = await self._allocation_boundary().get_or_create(
             key,
@@ -944,9 +951,13 @@ async def is_provider_alive(self: SessionManager, key: str) -> bool | None:
     return await self._allocation_boundary().is_provider_alive(key)
 
 
-def get_approval_policy(self: SessionManager, key: str) -> str:
-    """Return a folded session approval policy."""
-    return self._allocation_boundary().get_approval_policy(key)
+def get_approval_policy(self: SessionManager, key: str, *, yolo_session: str = "") -> str:
+    """Return a folded session approval policy.
+
+    *yolo_session*: the chat whose own YOLO also keeps a stored ``"auto"``
+    (``turn_session.yolo_session_of``, for a sub-agent key).
+    """
+    return self._allocation_boundary().get_approval_policy(key, yolo_session=yolo_session)
 
 
 def approval_revocation(self: SessionManager, key: str) -> int:

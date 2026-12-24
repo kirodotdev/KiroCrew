@@ -116,7 +116,6 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "defer_replay_sid_promotion": ("property", False, "a6632a57e602", "acp"),
     "discard_unanswered_prompt": ("function", True, "a6632a57e602", "acp"),
     "disown_work_dir": ("function", False, "b60c5fea256e", "acp_lifecycle"),
-    "engine_fallback_notice": ("property", False, "bb418bb7ece8", "acp"),
     "exit_code": ("property", False, "8dc15be1dfda", "acp"),
     "fast_mode_enabled": ("function", False, "16180c63d5e6", "acp_model_effort"),
     "fast_mode_unavailable": ("function", False, "f21e39ec5ffb", "acp_model_effort"),
@@ -203,6 +202,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "set_work_dir_claim_probe": ("function", False, "5fa0fa7a5959", "acp_lifecycle"),
     "settings_withheld_cause": ("function", False, "bb418bb7ece8", "acp"),
     "shutdown": ("function", True, "b60c5fea256e", "acp_lifecycle"),
+    "shell_refused_notice": ("property", False, "bb418bb7ece8", "acp"),
     "start": ("function", True, "b60c5fea256e", "acp_lifecycle"),
     "steer": ("function", True, "19314a5fce4a", "acp_turns"),
     "steer_needs_loss_recovery": ("property", False, "a6632a57e602", "acp"),
@@ -226,6 +226,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "wait_turn_done": ("function", True, "48da118c69ff", "acp"),
     "watch_agent_turns": ("function", False, "42d751137554", "acp_turns"),
     "withheld_credentials_notice": ("property", False, "bb418bb7ece8", "acp"),
+    "withheld_notice_names_refusal": ("property", False, "a6632a57e602", "acp"),
     "work_scratch_dir": ("property", False, "d921fd8d443d", "acp"),
     "zero_tool_ban_notice": ("property", False, "bb418bb7ece8", "acp"),
 }

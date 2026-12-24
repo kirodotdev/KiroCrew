@@ -275,6 +275,30 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
                 service.attach_task_runner(None)
 
 
+def workflow_not_ready(state: DashboardState, path: str) -> web.Response | None:
+    """The 503 for a workflow route *path* while the workflow service is not ready.
+
+    ``None`` for any other path, and once the service is ready. The middleware below
+    asks it for every request, and a change card's Owner decision for each step it runs.
+    """
+    # TaskRunner owns its typed mutation gate; status and cancel stay usable.
+    dependent = path == "/api/workflows" or path.startswith("/api/workflows/")
+    if not dependent or state.workflow_startup_status == "ready":
+        return None
+    failed = state.workflow_startup_status == "failed"
+    return web.json_response(
+        {
+            "error": (
+                "Workflow initialization failed; restart the gateway."
+                if failed
+                else "Workflows are not ready; retry later"
+            ),
+            "code": "workflow_initialization_failed" if failed else "workflows_unavailable",
+        },
+        status=503,
+    )
+
+
 def _register_workflow_lifecycle(app: web.Application, state: DashboardState) -> None:
     """Install gates before bind, without starting imports or disk recovery."""
     state.workflow_startup_status = "pending"
@@ -284,21 +308,9 @@ def _register_workflow_lifecycle(app: web.Application, state: DashboardState) ->
 
     @web.middleware
     async def _workflow_ready(request: web.Request, handler: Any) -> web.StreamResponse:
-        # TaskRunner owns its typed mutation gate; status and cancel stay usable.
-        dependent = request.path == "/api/workflows" or request.path.startswith("/api/workflows/")
-        if dependent and state.workflow_startup_status != "ready":
-            failed = state.workflow_startup_status == "failed"
-            return web.json_response(
-                {
-                    "error": (
-                        "Workflow initialization failed; restart the gateway."
-                        if failed
-                        else "Workflows are not ready; retry later"
-                    ),
-                    "code": "workflow_initialization_failed" if failed else "workflows_unavailable",
-                },
-                status=503,
-            )
+        refused = workflow_not_ready(state, request.path)
+        if refused is not None:
+            return refused
         return await handler(request)
 
     async def _workflow_stop_publication(_app: web.Application) -> None:
