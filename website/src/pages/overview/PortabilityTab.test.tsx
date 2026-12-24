@@ -484,6 +484,19 @@ describe('PortabilityTab restoring browser settings', () => {
     expect(screen.getByText(/Import complete \(2 items\)\. To apply every change, restart the gateway: Settings → About → Restart gateway\./)).toBeTruthy()
     expect(reload).not.toHaveBeenCalled()
   })
+
+  it('names the cron jobs the import dropped, without calling them unchanged', async () => {
+    await importWith({ items: ['crons'], rejected_crons: ['nightly', 'digest'] })
+    const text = (await screen.findByTestId('portability-import-refused')).textContent
+    expect(text).toContain('Cron jobs not imported: nightly and digest.')
+    expect(text).not.toContain('left unchanged')
+  })
+
+  it('counts dropped cron jobs that share a name', async () => {
+    await importWith({ items: ['crons'], rejected_crons: ['nightly', '<unnamed>', '<unnamed>'] })
+    const text = (await screen.findByTestId('portability-import-refused')).textContent
+    expect(text).toContain('Cron jobs not imported: nightly, <unnamed>, and 1 more.')
+  })
 })
 
 describe('chatImportLines', () => {

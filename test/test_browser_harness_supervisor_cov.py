@@ -259,7 +259,7 @@ async def test_status_reads_current_choice_after_a_failed_chromium_start(
     assert status["connection"] == supervisor.ERROR and "not downloaded" in status["detail"]
 
 
-@pytest.mark.parametrize("lifecycle", ["connected", "dead_daemon", "starting"])
+@pytest.mark.parametrize("lifecycle", ["connected", "dead_daemon", "starting", "direct_start"])
 @pytest.mark.asyncio
 async def test_status_keeps_the_held_browser_choice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lifecycle: str
@@ -273,6 +273,9 @@ async def test_status_keeps_the_held_browser_choice(
     if lifecycle == "starting":
         task = asyncio.create_task(asyncio.Event().wait())
         monkeypatch.setattr(sup, "_ensure_task", task)
+    elif lifecycle == "direct_start":
+        # A helper call's own ensure() is starting a browser, with no background task.
+        sup._starts_running = 1
     else:
         sup._handle = _handle(daemon=_Proc(None if lifecycle == "connected" else 1))
         sup._handle.choice = sup._choice

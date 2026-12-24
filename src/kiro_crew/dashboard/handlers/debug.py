@@ -803,12 +803,15 @@ def _systemd_drop_ins() -> list[str]:
     """
     names: list[str] = []
     try:
-        from kiro_crew.service.linux import SERVICE_NAME, USER_UNIT_SUBDIR
+        # The Make Live cutover's own unit directory and unit names, so this
+        # lists the drop-in where the cutover writes it.
+        from kiro_crew.gateway_cutover.service import _LIVE_GATEWAY_UNITS, _user_unit_dir
     except Exception:
         return names
     candidates = [
-        Path.home() / USER_UNIT_SUBDIR / f"{SERVICE_NAME}.service.d",
-        _SYSTEM_UNIT_ROOT / f"{SERVICE_NAME}.service.d",
+        root / f"{unit}.d"
+        for root in (_user_unit_dir(), _SYSTEM_UNIT_ROOT)
+        for unit in _LIVE_GATEWAY_UNITS
     ]
     for directory in candidates:
         try:

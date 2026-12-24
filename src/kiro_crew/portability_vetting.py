@@ -181,7 +181,7 @@ _UNREADABLE_STORE = "<the whole cron store was unreadable>"
 
 
 def _sanitize_imported_crons(
-    crons_path: Path, *, drop_malformed: bool = True
+    crons_path: Path, *, drop_malformed: bool = True, unloadable: list[str] | None = None
 ) -> tuple[list[str], list[str], list[str]]:
     """Make an imported cron store safe to load and safe to run.
 
@@ -189,7 +189,9 @@ def _sanitize_imported_crons(
     restore, whose merge skips an unusable store and whose replace validates it):
     an unreadable or misshapen store, and a job that is not an object, are left
     exactly as they are for that caller to judge, and only rules 2 to 4 below are
-    applied to the jobs that are objects.
+    applied to the jobs that are objects. When that caller will install the store
+    whole, it also passes *unloadable*: each job the scheduler's loader rejects is
+    then removed, and a line naming it and the reason is appended to that list.
 
     Returns ``(dropped, paused, unrunnable)`` — three lists, because they are three
     different outcomes and a caller that conflates them tells the user the wrong
@@ -211,7 +213,8 @@ def _sanitize_imported_crons(
 
     Four rules, each closing a different way an archive can act on the host:
 
-    1. A job that is not an object, or whose ``schedule`` is not one, is DROPPED.
+    1. A job that is not an object, whose ``schedule`` is not one, or that the
+       scheduler's loader rejects (``record_load_error``) is DROPPED.
        ``CronService._load`` skips such a record with a warning on every load and
        the store keeps it, never running — dead weight only the log mentions.
        Dropping it at import, with the drop REPORTED to the user, keeps an
@@ -275,7 +278,9 @@ def _sanitize_imported_crons(
         except IsADirectoryError:
             # Not a file at all: left alone exactly as the by-name `is_file()` did.
             return [], [], []
-        return _sanitize_cron_text(raw, crons_path, dir_fd, drop_malformed=drop_malformed)
+        return _sanitize_cron_text(
+            raw, crons_path, dir_fd, drop_malformed=drop_malformed, unloadable=unloadable
+        )
     finally:
         if dir_fd is not None:
             os.close(dir_fd)
@@ -331,11 +336,17 @@ def _publish_staged_cron_store(crons_path: Path, dir_fd: int | None, data: objec
 
 
 def _sanitize_cron_text(
-    raw: bytes | None, crons_path: Path, dir_fd: int | None, *, drop_malformed: bool = True
+    raw: bytes | None,
+    crons_path: Path,
+    dir_fd: int | None,
+    *,
+    drop_malformed: bool = True,
+    unloadable: list[str] | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """Apply the four rules of :func:`_sanitize_imported_crons` to the bytes read once."""
     # Imported here, as the create doors do: a module-scope import would bind the
     # name into the portability facade's mirrored surface.
+    from kiro_crew.cron_service.store import record_load_error
     from kiro_crew.mcp_cron import _command_cron_platform_refusal
 
     try:
@@ -388,8 +399,16 @@ def _sanitize_cron_text(
             or not all(isinstance(job.get(f), str) for f in ("id", "name", "message"))
             or not isinstance(job.get("schedule"), dict)
             or not isinstance(job["schedule"].get("kind"), str)
+            or record_load_error(job) is not None
         ):
             dropped.append(_name_of(job))
+            changed = True
+            continue
+        if unloadable is not None and (error := record_load_error(job)) is not None:
+            unloadable.append(
+                f"Left out cron job {job.get('name')!r} (id={job.get('id')!r}): "
+                f"the scheduler cannot load it ({error!r})"
+            )
             changed = True
             continue
 
