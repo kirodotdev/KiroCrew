@@ -23,7 +23,7 @@ SLOT = "slot-1"
 
 def _state(restoring: bool) -> SimpleNamespace:
     slot = SimpleNamespace(key=SLOT)
-    return SimpleNamespace(restore_progress=(0, 0) if restoring else None, _slots={SLOT: slot})
+    return SimpleNamespace(mode_picks_held=restoring, _slots={SLOT: slot})
 
 
 @pytest.fixture
@@ -82,3 +82,30 @@ def test_no_refusal_once_the_restore_is_over() -> None:
     assert mode_scope.refuse_while_restoring(_state(restoring=False)) is None
     assert mode_scope.refuse_while_restoring(MagicMock(spec=[])) is None
     assert mode_scope.refuse_while_restoring(MagicMock()) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["trust_reads", "trust"])
+async def test_a_card_trust_while_chats_are_restoring_leaves_the_card_open(
+    tmp_path, action: str
+) -> None:
+    from test_security_modes_card_picks import _chat_with_a_card, _press
+
+    state, slot, fut = _chat_with_a_card(tmp_path)
+    state.mode_picks_held = True
+    assert await _press(state, action) == 409
+    # The card still waits, and the chat's mode is as it was.
+    assert not fut.done()
+    assert (slot._trust, slot._trust_reads) == (False, False)
+    state.mode_picks_held = False
+    assert await _press(state, action) == 200
+
+
+def test_the_hold_starts_with_the_restore() -> None:
+    from kiro_crew.dashboard.state import DashboardState
+
+    state = DashboardState.__new__(DashboardState)
+    state.push_slots_update = MagicMock()  # type: ignore[method-assign]
+    assert state.mode_picks_held is False
+    state.begin_slot_list_rebuild()
+    assert state.mode_picks_held is True

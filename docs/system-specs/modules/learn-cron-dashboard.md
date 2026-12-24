@@ -3392,10 +3392,13 @@ The owners, lowest layer first:
   sends nothing while another block is open, and moves the mint counter past every open
   and still-owed tab first. Kept approval modes still come back in one step when
   both restores are done (`chat_trust_restart.restore_or_report`), so a chat listed
-  before then asks until then. Until the restore ends (`restore_progress` is set), every
-  dashboard mode pick (a chat's mode, Approve for me, All chats, turning YOLO on) is
-  refused with 409 `chats_loading` and changes nothing
-  (`mode_scope.refuse_while_restoring`); turning YOLO off is never held back.
+  before then asks until then. Until those modes are back (`mode_picks_held`, from
+  `begin_slot_list_rebuild` until the YOLO migration after `restore_or_report`), a
+  dashboard mode pick (a chat's mode, Approve for me, All chats, turning YOLO on in
+  Settings, an approval card's Trust or Trust reads) is refused with 409
+  `chats_loading` and changes nothing (`mode_scope.refuse_while_restoring`). Turning
+  YOLO off in Settings is never held back. A Bot Profile's mode goes through
+  `apply_approval_mode`, whose `note_mode_pick` makes the restore skip that chat.
 - `state_parts/slots_diff.py` — the coalesced slot list as row deltas for
   `slot_diff.1` sockets: the per-view base (`DiffBase`), the delta and its full-frame
   fallbacks, the shared row texts every slots frame of a pass is built from, the

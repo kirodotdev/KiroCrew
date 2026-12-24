@@ -220,6 +220,9 @@ class DashboardState:
     # while the open-tab pass runs, ``(0, 0)`` (no count) before and after it until
     # the first channel pass has returned; None otherwise (``end_restore_progress``).
     restore_progress: tuple[int, int] | None = None
+    # True from the start of the startup restore until its kept approval modes are
+    # back (``mode_scope.refuse_while_restoring``).
+    mode_picks_held: bool = False
 
     # False until the startup open-tab restore has run once. The periodic flush
     # loop is armed BEFORE that restore, so a flush firing in the gap sees a

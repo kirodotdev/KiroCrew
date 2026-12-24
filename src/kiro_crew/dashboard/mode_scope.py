@@ -148,13 +148,14 @@ def not_saved_response() -> web.Response:
 
 
 def refuse_while_restoring(state: Any) -> web.Response | None:
-    """409 ``chats_loading`` while the startup restore still brings chats back.
+    """409 ``chats_loading`` while the startup restore still brings kept modes back.
 
-    Chats are listed as they come back, but their kept modes return only when the
-    restore ends (``chat_trust_restart.restore_or_report``). A pick made before then
-    could race that step, so the picker says to try again; nothing is changed or saved.
+    Chats are listed as they come back, but their kept modes return in one step
+    after both restores (``chat_trust_restart.restore_or_report``, then the YOLO
+    migration). A pick made before then could race that step, so the picker says to
+    try again; nothing is changed or saved. ``mode_picks_held`` ends right after it.
     """
-    if not isinstance(getattr(state, "restore_progress", None), tuple):
+    if getattr(state, "mode_picks_held", False) is not True:
         return None  # no startup restore running (or a test double without one)
     return web.json_response(
         {"ok": False, "error": "chats are still loading", "code": "chats_loading"},

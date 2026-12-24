@@ -9,7 +9,7 @@ name and keeps the fields on itself.
 
 Fields of ``DashboardState`` this module reads and writes:
 
-Writes: ``slot_list_rebuilding``, ``restore_progress``, ``_slot_list_channel_held_keys``,
+Writes: ``slot_list_rebuilding``, ``restore_progress``, ``mode_picks_held``, ``_slot_list_channel_held_keys``,
 ``_slot_list_released_keys``, ``_slot_list_hold_channels``,
 ``_slot_list_rebuild_finish_requested``, ``_slot_list_rebuild_began``,
 ``_slot_list_rebuild_deadline``, ``startup_tabs_rebuilt``.
@@ -58,6 +58,7 @@ def begin_slot_list_rebuild(self: DashboardState) -> None:
     self._slot_list_rebuild_began = time.monotonic()
     # Restoring, no count yet: the open-tab pass fills one in.
     self.restore_progress = (0, 0)
+    self.mode_picks_held = True
 
 
 def end_restore_progress(self: DashboardState) -> None:

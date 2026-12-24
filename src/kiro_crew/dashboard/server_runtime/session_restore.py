@@ -37,7 +37,7 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
     a slow restore shows its chats as they come back. Each batch moves the mint
     counter first, past the tabs still owed too, so clients never see slots under a
     counter that could still re-mint a colliding index. Kept approval modes come back
-    after both restores, as before (``restore_or_report``); until the restore ends, a
+    after both restores, as before (``restore_or_report``); until they are back, a
     mode pick in the dashboard is refused (``mode_scope.refuse_while_restoring``).
 
     Slot lists are labelled partial while this runs (see
@@ -144,6 +144,8 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         # An old YOLO the YOLO restore moved to Trust on all chats, once the chats
         # are back (whichever of the two finishes last applies it).
         await yolo_migration.apply_pending(state)
+        # Every kept mode is back: a mode pick no longer races the restore.
+        state.mode_picks_held = False
 
         from kiro_crew.dashboard.member_slot_retry import schedule_member_slot_retry
         from kiro_crew.dashboard.slot_queue_repository import drain_restored_parked_sends
@@ -182,6 +184,7 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         # Every pass that can rebuild an owed tab has run (or the restore raised).
         state.restoring_open_slot_keys = frozenset()
         state.owed_slot_keys_known.set()
+        state.mode_picks_held = False
         if not reconciler_started:
             state.replace_channel_slot_holds((), hold_channels=False)
             state.finish_slot_list_rebuild()
