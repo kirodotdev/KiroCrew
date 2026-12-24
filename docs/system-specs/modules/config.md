@@ -2350,7 +2350,8 @@ summary are byte-identical to one built without the Bot work.
   of the Bots it resolved (its imported Bots) that this install already had as the same
   Bot (`portability_bots.was_here`, the
   same-Bot rule against the `PreImport` roster, version-1 Bots included, in both
-  modes). It derives `carried_slugs` by the same rule against the archive's own roster
+  modes), and `owned_names`, the names of those same Bots. It derives `carried_slugs` by
+  the same rule against the archive's own roster
   (`PreImport.archive_roster`, read by `portability_bots._archive_roster` from the
   archive's `config.json` with its overlay merged over it; empty when the archive's
   `config.json` was refused or is absent, since an overlay alone does not say which
@@ -2387,12 +2388,14 @@ summary are byte-identical to one built without the Bot work.
   minimal crewmate files (`portability_bot_crewmates.restore_crewmate_files`, with
   the notices from `crewmate_file_notices`; see [crew-mode](crew-mode.md)), the bindings
   (`portability_bot_bindings.rebuild_bindings`, see [history](history.md)) and the
-  orphan transcript list. The stores, crewmate and binding steps take `owned_slugs`:
+  orphan transcript list. The stores and binding steps take `owned_slugs`:
   an entry already at a Bot's path (its dashboard, briefing or binding) counts as
-  that Bot's own only when its slug is owned, and a crewmate file only by
+  that Bot's own only when its slug is owned. The crewmate step takes `owned_names`
+  instead, because a crewmate file and a user-level agent file are found by the Bot's
+  name and two names can derive one slug. A crewmate file counts as the Bot's own only by
   `portability_bot_crewmates.restore_crewmate_files`'s own-file rule, never when its
   owner record names another data home (`foreign_owner`) or cannot be read
-  (`write_failed`): its slug is owned; or the file is
+  (`write_failed`): the Bot's name is in `owned_names`; or the file is
   minimal (`portability_bot_types.is_minimal_crewmate_file`, read through
   `crewmate_file_state`: `name` is the Bot's and every other key holds the empty value
   of its own type (`""`, `[]` or `{}`), so the boot
@@ -2401,7 +2404,7 @@ summary are byte-identical to one built without the Bot work.
   a pure read) AND this install had neither config file before the import (`fresh_home`). A
   Bot whose name a user-level agent
   file declares gets no crewmate file: its part is `not_needed` with
-  `user_agent_named` when its slug is owned or the home is fresh (the fresh-home case
+  `user_agent_named` when its name is in `owned_names` or the home is fresh (the fresh-home case
   with the notice `runs_on_user_agent`), and `not_written` with `user_agent_named`
   otherwise. One that
   belonged to a different Bot is left alone and reported `held_by_other_bot`

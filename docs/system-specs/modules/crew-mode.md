@@ -6896,8 +6896,10 @@ is never own or free, minimal or not. A user-level agent file of the Bot's name 
 checked first and decides the part on its own (below). Otherwise an owner record that
 cannot be read fails the write before the path is checked (`write_mate_config` reads
 the record first), so the part is `not_written` / `write_failed` whether or not a file
-is there. With a readable record, a file is the Bot's own when its slug is in
-`owned_slugs` (the Bots this install had as the same Bot before the import); or when
+is there. With a readable record, a file is the Bot's own when its name is in
+`owned_names` (the names of the Bots this install had as the same Bot before the import,
+not their slugs, since a crewmate file is named by the Bot's name and two names can
+derive one slug); or when
 the file is minimal (`portability_bot_types.is_minimal_crewmate_file`, read through
 `crewmate_file_state`: `name` is the Bot's and every other key holds the empty value
 of its own type, so the boot migration's shorter file counts as well as
@@ -6923,7 +6925,7 @@ install with no `config.json` installs the archive's, with each Bot its
 `config.local.json` adds or re-identifies entered (`merge_roster_step` then imports
 its whole roster; when that install fails, no Bot is imported and each is
 `config_rejected`); neither runs that scan. In the table a fresh data home had neither
-`config.json` nor `config.local.json` before the import; the same Bot was here before it (`owned_slugs`); a
+`config.json` nor `config.local.json` before the import; the same Bot was here before it (`owned_names`); a
 Bot not here as the same Bot lands in an install that has a `config.json` but not this
 Bot (another Bot of that name may be there); and a Bot new here lands in an install
 whose config lacks the name. Each cell is the `crewmate_file` status / reason
@@ -6989,7 +6991,7 @@ the loader's write-back) gets no crewmate file: it runs on that file whatever th
 import writes, because a user-level file of that name wins
 (`mate_worker._mate_file_on_disk`; main's rule, from #23010 and #24894). Its part is
 `not_needed` with reason `user_agent_named`, which is whole, when this install had the
-same Bot (its slug is in `owned_slugs`) or had neither config file before the import
+same Bot (its name is in `owned_names`) or had neither config file before the import
 (`fresh_home`): a legacy template crew the agent sync wrote, restored onto its own
 install or into a fresh data home on the same Kiro home, runs on the person's own
 agent as before. A Bot accepted only through `fresh_home` also gets the notice

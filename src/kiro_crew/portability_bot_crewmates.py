@@ -80,7 +80,7 @@ def safe_crewmate_name(name: str) -> bool:
 
 def _restore_one(
     bot: ImportedBot,
-    owned_slugs: Collection[str] | None,
+    owned_names: Collection[str] | None,
     fresh_home: bool,
     minimal: set[str] | None = None,
     *,
@@ -95,7 +95,7 @@ def _restore_one(
     if not safe_crewmate_name(bot.name):
         return outcome("not_written", "unsafe_name")
     if mate_config.user_agent_named(bot.name, pins=pins):
-        return _on_user_agent(bot, owned_slugs, fresh_home, notices)
+        return _on_user_agent(bot, owned_names, fresh_home, notices)
     try:
         path = mate_config.write_mate_config(bot.name, only_if_absent=True)
     except mate_config.ForeignMateFileError:
@@ -107,7 +107,7 @@ def _restore_one(
         return outcome("written")
     if _owner_of(bot.name) == "foreign":
         return outcome("not_written", "foreign_owner")
-    claim = _own_claim(bot, owned_slugs, fresh_home=fresh_home)
+    claim = _own_claim(bot, owned_names, fresh_home=fresh_home)
     if not claim:
         return outcome("not_written", "held_by_other_bot")
     if claim == _MINIMAL and minimal is not None:
@@ -117,21 +117,23 @@ def _restore_one(
 
 def _on_user_agent(
     bot: ImportedBot,
-    owned_slugs: Collection[str] | None,
+    owned_names: Collection[str] | None,
     fresh_home: bool,
     notices: dict[str, list[str]] | None,
 ) -> PartOutcome:
     """The part of *bot*, whose name a user-level agent file declares.
 
     ``not_needed`` with ``user_agent_named`` when the destination had the same Bot
-    (its slug is in *owned_slugs*; ``None``: every slug), or had neither config file
+    (its name is in *owned_names*; ``None``: every Bot), or had neither config file
     before the import (*fresh_home*): the Bot runs on that file as the loader binds
     it. A Bot accepted only through *fresh_home* gets :data:`NOTICE_RUNS_ON_USER_AGENT`
     in *notices*. Otherwise ``not_written`` with ``user_agent_named``. Not the
-    :data:`_FRESH_OWN` rule: a user-level agent file has no owner record.
+    :data:`_FRESH_OWN` rule: a user-level agent file has no owner record. The same Bot
+    is told by its name, never by its slug: the file a Bot runs on is found by its
+    name, and two names can derive one slug.
     """
     reason = "user_agent_named"
-    if owned_slugs is None or bot.slug in owned_slugs:
+    if owned_names is None or bot.name in owned_names:
         return PartOutcome(bot=bot.name, part=PART, status="not_needed", reason=reason)
     if not fresh_home:
         return PartOutcome(bot=bot.name, part=PART, status="not_written", reason=reason)
@@ -142,25 +144,27 @@ def _on_user_agent(
     return PartOutcome(bot=bot.name, part=PART, status="not_needed", reason=reason)
 
 
-def _own_claim(bot: ImportedBot, owned_slugs: Collection[str] | None, *, fresh_home: bool) -> str:
+def _own_claim(bot: ImportedBot, owned_names: Collection[str] | None, *, fresh_home: bool) -> str:
     """Which rule makes an existing crewmate file at *bot*'s name *bot*'s own; ``""`` for none.
 
     Never when the crewmate owner record names ANOTHER data home
     (:func:`_owner_of`): that file is another instance's, whatever it holds.
     Otherwise :data:`_OWNED` when the destination had the same Bot before the import
-    (its slug is in *owned_slugs*; ``None``: every slug); :data:`_MINIMAL` when the
+    (its name is in *owned_names*; ``None``: every Bot); :data:`_MINIMAL` when the
     file is the minimal file :func:`mate_config.write_mate_config` writes for that name
     (``portability_bot_types.crewmate_file_state``: it grants nothing, whoever wrote
     it); :data:`_FRESH_OWN` when the destination had neither config file before the
     import (*fresh_home*) and the owner record names this data home: a backup restored
     into a fresh data home at the same path, on a host whose Kiro home kept the file.
     A file with additions that this data home wrote for a Bot its roster does not hold
-    is not the imported Bot's: it carries that other Bot's grants.
+    is not the imported Bot's: it carries that other Bot's grants. The same Bot is
+    told by its name, since the file is named by it: a Bot that shares only the slug
+    of one that was here is not that Bot.
     """
     owner = _owner_of(bot.name)
     if owner == "foreign":
         return ""
-    if owned_slugs is None or bot.slug in owned_slugs:
+    if owned_names is None or bot.name in owned_names:
         return _OWNED
     if crewmate_file_state(bot.name) == "minimal":
         return _MINIMAL
@@ -222,7 +226,7 @@ def crewmate_file_held(name: str, *, fresh_home: bool = False) -> str:
 def restore_crewmate_files(
     bots: Sequence[ImportedBot],
     *,
-    owned_slugs: Collection[str] | None = None,
+    owned_names: Collection[str] | None = None,
     fresh_home: bool = False,
     minimal: set[str] | None = None,
     notices: dict[str, list[str]] | None = None,
@@ -240,7 +244,10 @@ def restore_crewmate_files(
     ``foreign_owner`` or ``write_failed`` otherwise. Never raises for one Bot: an
     unexpected error is that Bot's ``write_failed``. What the archive says about a
     customised file changes nothing written here; :func:`crewmate_file_notices`
-    reports it. *minimal*, when given, receives the name of each Bot the destination
+    reports it. *owned_names* names the Bots this install had as the same Bot before
+    the import (``None``: every Bot), by name and not by slug: a crewmate file is named
+    by the Bot's name, and two names can derive one slug.
+    *minimal*, when given, receives the name of each Bot the destination
     did not have whose ``kept`` file this step judged to be the minimal file, so the
     caller reads that classification instead of the file again. *notices*, when
     given, receives by Bot name the notice ``runs_on_user_agent`` of each Bot that
@@ -253,7 +260,7 @@ def restore_crewmate_files(
     for bot in bots:
         try:
             outcomes.append(
-                _restore_one(bot, owned_slugs, fresh_home, minimal, notices=notices, pins=pins)
+                _restore_one(bot, owned_names, fresh_home, minimal, notices=notices, pins=pins)
             )
         except Exception:  # noqa: BLE001 - one Bot's failure is reported, never raised
             logger.exception("import crewmate file step failed for Bot %r", bot.name)

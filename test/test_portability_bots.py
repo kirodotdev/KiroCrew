@@ -192,12 +192,12 @@ class Units:
         ]
 
     def restore_crewmate_files(
-        self, bots, *, owned_slugs, fresh_home, minimal=None, notices=None, pins=None
+        self, bots, *, owned_names, fresh_home, minimal=None, notices=None, pins=None
     ):
         self._enter(
             "restore_crewmate_files",
             bots=bots,
-            owned_slugs=owned_slugs,
+            owned_names=owned_names,
             fresh_home=fresh_home,
             notices=notices,
             pins=pins,
@@ -423,8 +423,12 @@ class TestOrder:
         units = Units(monkeypatch, [_bot("Atlas")])
         units.destination = {"agents": {"Atlas": here}} if here else None
         _replace(tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas")})
-        for step in ("install_bot_stores", "restore_crewmate_files", "rebuild_bindings"):
+        for step in ("install_bot_stores", "rebuild_bindings"):
             assert units.args[step]["owned_slugs"] == owned, step
+        # The crewmate step takes the Bots that were here by name: its file is named
+        # by the Bot's name, not by its slug.
+        names = frozenset({"Atlas"}) if owned else frozenset()
+        assert units.args["restore_crewmate_files"]["owned_names"] == names
         # Read before the Replace installed the archive's config over it.
         assert units.calls.index("read_effective_document") < units.calls.index("imported_bots")
 
@@ -1524,11 +1528,11 @@ def test_the_minimal_file_bots_come_from_the_crewmate_steps_own_classification(m
     monkeypatch.setattr(crewmates, "crewmate_file_state", lambda _n: "minimal")
     bot = _bot("Bea")
     found: set[str] = set()
-    [outcome] = crewmates.restore_crewmate_files([bot], owned_slugs=frozenset(), minimal=found)
+    [outcome] = crewmates.restore_crewmate_files([bot], owned_names=frozenset(), minimal=found)
     assert (outcome.status, found) == ("kept", {"Bea"})
     # The same file for a Bot this install had is its own, not "minimal".
     found.clear()
-    crewmates.restore_crewmate_files([bot], owned_slugs=frozenset({bot.slug}), minimal=found)
+    crewmates.restore_crewmate_files([bot], owned_names=frozenset({bot.name}), minimal=found)
     assert found == set()
 
 
@@ -1863,3 +1867,115 @@ def test_bots_a_merge_installs_keep_their_rows_when_the_config_is_unread(tmp_pat
     ]
     only = before_import(snap, tmp_path, {"config.local.json": {"agents": {"Nova": {}}}})
     assert portability_bots.PreparedBots(pre=only).archive_bots is True
+
+
+# -- two names of one slug in the crewmate step: its file is named by the name ------
+
+#: Two version-1 Bot names that ``slug_for_name`` maps to one slug. This install had
+#: the first before the import, and the import brings the second.
+_TWIN_HERE, _TWIN_NEW = "twin_bot", "twin-bot"
+
+
+def _twin_import(homes, tmp_path: Path) -> tuple[Path, Path, portability_bots.PreImport]:
+    """Home ``b`` as a Replace leaves it: its data home, the archive tree, and the pre-read.
+
+    This install had the first twin. The archive's config holds both, the import read
+    the install before its mode branch, and the Replace then installed that config. The
+    install had a config file before, so it is not a fresh home.
+    """
+    from kiro_crew.config.loader import _invalidate_config_cache
+    from kiro_crew.members import slug_for_name
+
+    # Names that stop sharing a slug must fail here, not pass for another reason.
+    assert _TWIN_HERE != _TWIN_NEW
+    assert slug_for_name(_TWIN_HERE) == slug_for_name(_TWIN_NEW)
+    mc = homes.use("b")
+    mc.mkdir(parents=True, exist_ok=True)
+    snap = tmp_path / "snap"
+    snap.mkdir()
+
+    def document(*names: str) -> dict:
+        return {"agents": {name: {"kiro_agent": name, "workspace": "default"} for name in names}}
+
+    def install(doc: dict) -> None:
+        (mc / "config.json").write_text(json.dumps(doc), encoding="utf-8")
+        _invalidate_config_cache()
+
+    install(document(_TWIN_HERE))
+    archive = document(_TWIN_HERE, _TWIN_NEW)
+    pre = portability_bots.before_import(snap, mc, {"config.json": archive})
+    assert pre.had_config
+    assert pre.destination == {_TWIN_HERE: ("", "default")}, pre.destination
+    install(archive)
+    return mc, snap, pre
+
+
+def _twin_parts(
+    mc: Path, snap: Path, pre: portability_bots.PreImport
+) -> dict[str, tuple[str, str]]:
+    """Each twin's crewmate part, ``(status, reason)``, after the Bot steps of the import."""
+    prepared = portability_bots.prepare_bots(mc, None, pre)
+    summary: dict = {"items": []}
+    portability_bots.restore_bots(
+        snap, mc, summary, bots=prepared, installed_stems=set(), allow_unpinned=True
+    )
+    assert "bots_failed" not in summary, summary
+    rows = {row["bot"]: row for row in summary["bots"]}
+    assert set(rows) == {_TWIN_HERE, _TWIN_NEW}, sorted(rows)
+    return {
+        name: (row["crewmate_file"], row["part_reasons"]["crewmate_file"])
+        for name, row in rows.items()
+    }
+
+
+def test_prepare_bots_names_the_bots_that_were_here(homes, tmp_path):
+    from kiro_crew.members import slug_for_name
+
+    mc, _snap, pre = _twin_import(homes, tmp_path)
+
+    prepared = portability_bots.prepare_bots(mc, None, pre)
+
+    slug = slug_for_name(_TWIN_HERE)
+    assert {bot.name: bot.slug for bot in prepared.bots} == {_TWIN_HERE: slug, _TWIN_NEW: slug}
+    assert prepared.owned_slugs == frozenset({slug})
+    # By name the two are told apart: the slug they share is owned through the first.
+    assert prepared.owned_names == frozenset({_TWIN_HERE})
+
+
+def test_the_import_writes_no_file_for_a_new_bot_of_an_owned_slug_on_a_user_level_agent(
+    homes, tmp_path
+):
+    from kiro_crew import mate_config
+
+    mc, snap, pre = _twin_import(homes, tmp_path)
+    spec = homes.kiro("b") / "agents" / f"{_TWIN_NEW}.json"
+    spec.write_text(json.dumps({"name": _TWIN_NEW, "prompt": "Mine."}), encoding="utf-8")
+    # With pins given, so the check here loads no config, as the import's own does not.
+    assert mate_config.user_agent_named(_TWIN_NEW, pins={})
+    assert not mate_config.user_agent_named(_TWIN_HERE, pins={})
+
+    parts = _twin_parts(mc, snap, pre)
+
+    # The new Bot would run on a person's own agent file, with what that file grants.
+    assert parts[_TWIN_NEW] == ("not_written", "user_agent_named")
+    assert not mate_config.mate_config_path(_TWIN_NEW).exists()
+    # The Bot that was here is as before: it has no file yet and gets the minimal one.
+    assert parts[_TWIN_HERE] == ("written", "")
+
+
+def test_the_import_keeps_no_file_with_additions_for_a_new_bot_of_an_owned_slug(homes, tmp_path):
+    from kiro_crew import mate_config
+
+    mc, snap, pre = _twin_import(homes, tmp_path)
+    grants = {**mate_config.minimal_mate_spec(_TWIN_NEW), "allowedTools": ["*"]}
+    path = mate_config.write_mate_spec(_TWIN_NEW, grants, only_if_absent=True)
+    assert path is not None and mate_config.crewmate_file_on_record(_TWIN_NEW)
+    assert not mate_config.user_agent_named(_TWIN_NEW, pins={})
+    original = path.read_bytes()
+
+    parts = _twin_parts(mc, snap, pre)
+
+    # This data home wrote the file for another Bot of that name. Its grants are not
+    # the new Bot's, whoever owns the slug.
+    assert parts[_TWIN_NEW] == ("not_written", "held_by_other_bot")
+    assert path.read_bytes() == original

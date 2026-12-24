@@ -104,7 +104,7 @@ def test_existing_file_is_this_bots_only_when_it_was_here(
     original = b'{"name": "ada", "tools": ["fs_read"]}'
     path.write_bytes(original)
 
-    assert _only(restore_crewmate_files([_bot("ada")], owned_slugs=owned)) == expected
+    assert _only(restore_crewmate_files([_bot("ada")], owned_names=owned)) == expected
     assert path.read_bytes() == original
 
 
@@ -131,7 +131,7 @@ def test_a_file_on_record_with_grants_is_own_only_in_a_fresh_data_home(
     path = _on_record_with_grants("ada")
     before = path.read_bytes()
 
-    outcome = restore_crewmate_files([_bot("ada")], owned_slugs=frozenset(), fresh_home=fresh_home)
+    outcome = restore_crewmate_files([_bot("ada")], owned_names=frozenset(), fresh_home=fresh_home)
 
     assert _only(outcome) == expected
     assert path.read_bytes() == before
@@ -149,7 +149,7 @@ def test_an_exactly_minimal_file_is_kept_whoever_wrote_it(kiro: Path, on_record:
         )
     assert mate_config.crewmate_file_on_record("ada") is on_record
 
-    outcome = restore_crewmate_files([_bot("ada")], owned_slugs=frozenset())
+    outcome = restore_crewmate_files([_bot("ada")], owned_names=frozenset())
 
     assert _only(outcome) == ("kept", "")
 
@@ -161,7 +161,7 @@ def test_the_minimal_document_in_other_whitespace_is_still_minimal(kiro: Path) -
     path.write_text(json.dumps(mate_config.minimal_mate_spec("ada")), encoding="utf-8")
 
     assert crewmate_name_held("ada") == ""
-    assert _only(restore_crewmate_files([_bot("ada")], owned_slugs=frozenset())) == ("kept", "")
+    assert _only(restore_crewmate_files([_bot("ada")], owned_names=frozenset())) == ("kept", "")
 
 
 def test_a_bom_saved_minimal_crewmate_file_is_still_minimal(kiro: Path) -> None:
@@ -225,7 +225,7 @@ def test_a_file_another_data_home_owns_is_never_own_or_free(
     path = _foreign_file("ada", minimal)
 
     assert crewmate_name_held("ada", fresh_home=fresh_home) == "foreign_owner"
-    outcome = restore_crewmate_files([_bot("ada")], owned_slugs=owned, fresh_home=fresh_home)
+    outcome = restore_crewmate_files([_bot("ada")], owned_names=owned, fresh_home=fresh_home)
     assert _only(outcome) == ("not_written", "foreign_owner")
     assert path.read_bytes() == minimal
 
@@ -361,7 +361,7 @@ def test_a_mate_service_name_never_reaches_the_crewmate_step(kiro: Path) -> None
 
 
 def test_a_user_level_agent_on_a_bot_that_was_here_is_not_needed(kiro: Path) -> None:
-    # The default owned_slugs (None) owns every slug: the Bot was here and runs on the
+    # The default owned_names (None) owns every Bot: the Bot was here and runs on the
     # person's own user-level agent of its name, as it did before the import.
     (kiro / "agents" / "ada.json").write_text(
         json.dumps({"name": "ada", "prompt": "mine"}), encoding="utf-8"
@@ -384,7 +384,7 @@ def test_a_user_level_agent_on_a_bot_new_here_is_still_not_written(kiro: Path) -
     )
     before = _tree(kiro)
 
-    outcomes = restore_crewmate_files([_bot("ada")], owned_slugs=frozenset())
+    outcomes = restore_crewmate_files([_bot("ada")], owned_names=frozenset())
     assert _only(outcomes) == ("not_written", "user_agent_named")
     assert not mate_config.mate_config_path("ada").exists()
     assert _tree(kiro) == before
@@ -399,11 +399,73 @@ def test_a_user_level_agent_on_a_bot_of_a_fresh_home_is_not_needed_with_a_notice
     notices: dict[str, list[str]] = {}
 
     outcomes = restore_crewmate_files(
-        [_bot("ada")], owned_slugs=frozenset(), fresh_home=True, notices=notices
+        [_bot("ada")], owned_names=frozenset(), fresh_home=True, notices=notices
     )
     assert _only(outcomes) == ("not_needed", "user_agent_named")
     assert notices == {"ada": ["runs_on_user_agent"]}
     assert not mate_config.mate_config_path("ada").exists()
+
+
+def _twins() -> tuple[ImportedBot, ImportedBot]:
+    """Two version-1 Bots whose names derive one slug: the first was here, the second is new."""
+    from kiro_crew.members import slug_for_name
+
+    here, new = "twin_bot", "twin-bot"
+    slug = slug_for_name(here)
+    # Names that stop sharing a slug must fail here, not pass for another reason.
+    assert here != new and slug_for_name(new) == slug
+
+    def bot(name: str) -> ImportedBot:
+        return ImportedBot(
+            name=name,
+            slug=slug,
+            member_id="",
+            memory_store="default",
+            generation="",
+            slot_key=f"member-{slug}",
+            kiro_agent=name,
+        )
+
+    return bot(here), bot(new)
+
+
+def test_a_new_bot_that_shares_an_owned_slug_on_a_user_level_agent_is_not_written(
+    kiro: Path,
+) -> None:
+    # The file a Bot runs on is found by the Bot's name, so the Bot that was here is told
+    # from the new one by name. A slug that the two share proves nothing about either.
+    here, new = _twins()
+    for bot in (here, new):
+        (kiro / "agents" / f"{bot.name}.json").write_text(
+            json.dumps({"name": bot.name, "prompt": "mine"}), encoding="utf-8"
+        )
+    before = _tree(kiro)
+
+    outcomes = restore_crewmate_files([here, new], owned_names=frozenset({here.name}))
+
+    assert [(out.bot, out.status, out.reason) for out in outcomes] == [
+        (here.name, "not_needed", "user_agent_named"),
+        (new.name, "not_written", "user_agent_named"),
+    ]
+    assert _tree(kiro) == before
+
+
+def test_a_new_bot_that_shares_an_owned_slug_does_not_keep_a_file_with_additions(
+    kiro: Path,
+) -> None:
+    # The file at the new Bot's name carries grants this data home wrote for another
+    # Bot of that name. The Bot that was here owns the slug, not that file.
+    here, new = _twins()
+    path = _on_record_with_grants(new.name)
+    original = path.read_bytes()
+
+    outcomes = restore_crewmate_files([here, new], owned_names=frozenset({here.name}))
+
+    assert [(out.bot, out.status, out.reason) for out in outcomes] == [
+        (here.name, "written", ""),
+        (new.name, "not_written", "held_by_other_bot"),
+    ]
+    assert path.read_bytes() == original
 
 
 def test_foreign_owner_is_reported_and_its_file_kept(kiro: Path, monkeypatch, tmp_path) -> None:

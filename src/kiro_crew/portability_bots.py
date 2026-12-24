@@ -179,7 +179,9 @@ class PreparedBots:
     """The imported Bots with their derived slots, and the roster outcomes so far.
 
     ``owned_slugs`` holds the slug of each imported Bot that this install already had
-    (:func:`was_here`): an entry at one of its paths is its own. ``carried_slugs``
+    (:func:`was_here`): an entry at one of its paths is its own. ``owned_names`` holds
+    the names of those same Bots, for the crewmate step: a crewmate file is named by
+    the Bot's name, and two names can derive one slug. ``carried_slugs``
     holds the slug of each imported Bot the archive's own config names as that same Bot
     (``PreImport.archive_roster``, by the same rule): the stores the archive holds at
     its slug were carried for it. ``None`` when no archive roster was read, which
@@ -216,6 +218,7 @@ class PreparedBots:
     slugs: dict[str, str] = field(default_factory=dict)
     roster_status: str = "imported"
     owned_slugs: frozenset[str] = frozenset()
+    owned_names: frozenset[str] = frozenset()
     carried_slugs: frozenset[str] | None = None
     pre: PreImport = field(default_factory=PreImport)
     config: Any = None
@@ -709,9 +712,11 @@ def prepare_bots(mc: Path, step: RosterStep | None, pre: PreImport | None = None
     for bot in prepared.bots:
         prepared.slugs[bot.name] = bot.slug
     prepared.in_roster = _in_roster(config, names)
-    prepared.owned_slugs = frozenset(
-        bot.slug for bot in prepared.bots if was_here(bot, pre.destination)
-    )
+    here = [bot for bot in prepared.bots if was_here(bot, pre.destination)]
+    prepared.owned_slugs = frozenset(bot.slug for bot in here)
+    # By name for the crewmate step: its file is named by the Bot's name, and two
+    # names can derive one slug.
+    prepared.owned_names = frozenset(bot.name for bot in here)
     roster = pre.archive_roster
     if roster is not None:
         # The same-Bot rule again, against the archive's roster: only such a Bot's
@@ -1138,7 +1143,8 @@ def _restore_bots(
         {"crewmate_file": "not_written"},
         lambda some: portability_bot_crewmates.restore_crewmate_files(
             some,
-            owned_slugs=owned,
+            # By name, not by slug: a crewmate file is named by the Bot's name.
+            owned_names=bots.owned_names,
             fresh_home=bots.fresh_home,
             minimal=minimal_kept,
             notices=crewmate_notices,
