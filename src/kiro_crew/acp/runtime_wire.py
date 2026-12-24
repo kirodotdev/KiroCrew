@@ -251,6 +251,10 @@ async def send_notification(self: AcpRuntime, method: str, params: dict[str, Any
     except (BrokenPipeError, ConnectionResetError) as exc:
         self._mark_dead(f"pipe broken: {exc}")
         raise AcpRuntimeDead(f"pipe broken: {exc}") from exc
+    if runtime_fabric_on():
+        from kiro_crew.acp.engine_stuck_fabric import note_notification  # noqa: PLC0415
+
+        note_notification(self, method, params)
 
     # Only a drained frame is evidence the backend moved: an unlocked append
     # or a stall must not refresh the activity clock the idle/wedged-turn
@@ -420,6 +424,11 @@ async def _write_request_bounded(
     await refuse_moved_workspace_on_open(
         method, (getattr(self, "_governance_scope", None) or ("",))[0]
     )
+
+    if runtime_fabric_on():
+        from kiro_crew.acp.engine_stuck_fabric import note_ask  # noqa: PLC0415
+
+        note_ask(self, method, request_id)
 
     def checks() -> None:
         self._refuse_write_if_dead()

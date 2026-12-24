@@ -1133,6 +1133,14 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                         len(orphaned),
                     )
 
+    def end_stuck(self, runtime: OwnedRuntime) -> None:
+        """End *runtime*, just declared dead because its engine answers nothing
+        (``acp.engine_stuck_fabric``), now rather than at the next placement."""
+        held = any(e.runtime is runtime for e in self._entries)
+        self._drop_dead()
+        if not held:
+            self._reap_dead(runtime, [])
+
     def _reap_dead(self, runtime: OwnedRuntime, session_keys: list[str]) -> None:
         """Kill and reap a runtime declared dead whose process still runs.
 

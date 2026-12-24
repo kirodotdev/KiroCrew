@@ -802,6 +802,8 @@ class AcpRuntime:
         # runtime, frozen at ``_mark_dead`` before any turn's teardown runs.
         self._stall_turn_sessions: frozenset[str] = frozenset()
         self._last_activity: float = 0.0
+        # When the reader last took a line: unlike ``_last_activity``, no write moves it.
+        self._last_read: float = 0.0
         self._stderr_lines: list[str] = []
         # Latched auth-failure observation. ``_stderr_lines`` is a 20-line ring,
         # so on a noisy startup the auth line can be evicted before anything asks

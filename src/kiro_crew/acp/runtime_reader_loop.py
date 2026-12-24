@@ -7,7 +7,7 @@ Each function here whose first parameter is ``self`` is an ``AcpRuntime`` method
 binds it by name, so it reads and writes the runtime's own state on the instance, and a patch
 of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_answer_tasks``, ``_last_activity``, ``_load_replay_frames``,
+Instance fields written: ``_answer_tasks``, ``_last_activity``, ``_last_read``, ``_load_replay_frames``,
 ``_pending_requests``, ``_routed_requests``, ``_session_activity_at``,
 ``_unrouted_child_frames``.
 
@@ -591,7 +591,7 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 await self._retire_tracking_after_exit()
                 return
 
-            self._last_activity = time.monotonic()
+            self._last_activity = self._last_read = time.monotonic()
 
             # Only a JSON object is a frame. Every other line is skipped here
             # and never reaches the crash arm below, which would mark this

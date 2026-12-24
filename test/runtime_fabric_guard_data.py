@@ -581,6 +581,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.runtime_process_tree", "guarded_tree_pass"),
         ("kiro_crew.acp.runtime_tree_kill", "_record_tree_in_background"),
         ("kiro_crew.acp.runtime_wire", "_busy_probe"),
+        ("kiro_crew.acp.runtime_wire", "_write_request_bounded"),
+        ("kiro_crew.acp.runtime_wire", "send_notification"),
         ("kiro_crew.acp.session_handle_class", "AcpSessionHandle.__init__"),
         ("kiro_crew.acp.session_handle_dispatch", "_dispatch_events"),
         ("kiro_crew.acp.session_handle_updates", "_handle_update_frame"),

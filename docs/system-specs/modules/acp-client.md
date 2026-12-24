@@ -268,6 +268,7 @@ names its responsibility, bound in the class under that owner's header.
 | `acp/runtime_session_registry.py` | the sessions this runtime holds and how each one leaves: init frames staged before a session id is known, the start-stall MCP diagnostics, turn-active marks, and terminate and unregister |
 | `acp/runtime_mode_activation.py` | putting a started session on its agent: the bracketed `session/set_mode` with its skill-view aliases and the one-at-a-time projection generation, the spawn-agent checks, and the model an agent switch selected |
 | `acp/runtime_wire.py` | JSON-RPC over the child's stdin: requests, notifications, responses and errors under the one write lock and the no-progress bound, the answer futures, and the awaited control-plane request (`_send_and_await`) |
+| `acp/engine_stuck_fabric.py` | Runtime Fabric only: watches the engine while a request or a cancelled prompt is unanswered, and ends one that is stopped or silent to everybody ([runtime-ownership.md](runtime-ownership.md), *A stuck engine*) |
 | `acp/runtime_liveness.py` | whether the runtime is alive, busy, dead or due to recycle: the exit watch, the stderr drain and its latches, death attribution and its summary, reap tracking, session occupancy and the age and RSS staleness checks |
 | `acp/runtime_host_requests.py` | requests the agent sends this host that no session turn answers: permission requests for unregistered sessions (bounded off-loop answers and their audit), the host credential callback, MCP sign-in and re-attempt, the consent URL, the engine's MCP secret store (`_kiro/secret/*`), and ownerless requests |
 | `acp/runtime_frame_accounting.py` | what the reader drops or truncates, counted instead of logged per frame: the backend subagent roster and its overflow episodes, whether a roster child's frames reach a session (`routes_roster_children_to`) and how many frames naming a session reached none (`unrouted_child_frames`), and the unroutable-frame drop summaries |
@@ -4821,7 +4822,7 @@ locally and is not retried. A load stopped after its answer is closed the same w
 stopped before its answer, times out or whose answer is
 dropped over the frame limit is kept to its end and closed the same way (`acp/abandoned_load_fabric.py`): the next
 load of that id on the engine waits for the close. When the engine confirms neither
-close, the chat's next start goes back there. That close holds only with the runtime fabric on
+close, the chat's next start goes back there, unless it ends as stuck first. That close holds only with the runtime fabric on
 (`runtime_fabric_on()`); off, as on main, every host's failed load except a sandbox
 rule refusal is only unregistered locally and nothing is sent. Any other host's
 failed load is only unregistered locally, as before. No first prompt is

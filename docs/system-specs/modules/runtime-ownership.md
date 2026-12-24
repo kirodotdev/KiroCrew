@@ -80,7 +80,7 @@ release only drops a reference.
 
 **A shared process is recycled by draining, never by a kill that takes its
 co-tenants down.** It is closed to joins, keeps its holders, and dies with the last
-of them. With the switch off that happens in one case, as on main: its tree is over the scaled RSS
+of them. The one exception is an engine that answers nobody ("A stuck engine" below). With the switch off that happens in one case, as on main: its tree is over the scaled RSS
 ceiling (`session_cleanup_spare.rss_limit_for`). With the runtime fabric on there are six cases:
 a join's session start failed MCP init there
 (`chat_share_fabric._close_poisoned`: one failed init left an engine failing every later
@@ -123,6 +123,48 @@ age or its class, a new conversation included. The cap and the pool key still ho
 start of the session never shares its process, and the record lapses with the engine's end or
 a later close the host answers (`_unconfirmed_teardowns`); then the chat is placed as any
 other. No other chat joins that engine.
+
+**A stuck engine is ended, and all its chats go on elsewhere** (fabric on,
+`acp/engine_stuck_fabric.py`). A frozen or deadlocked process never exits: the rule above
+kept sending a chat back to one stopped with SIGSTOP, whose other chats kept it leased, and
+11 minutes of Stop and send again brought no answer. So the runtime watches its engine
+while it owes an answer (`runtime_wire` names every request and every cancelled prompt),
+looking once a second. It judges the engine and never one chat: a line read for ANY session
+starts it over, so a single cancel or close left unanswered beside 63 working chats ends
+nothing. It looks once nothing was read for `QUIET_SECS` (5 s), or `PROMPT_QUIET_SECS`
+(60 s) while all it owes are prompts nobody cancelled, sends KAS a request it refuses at
+once (`PROBE_METHOD`), and has two verdicts:
+
+| Verdict | Evidence, all of it without one line read | After an ask nobody answers |
+|---|---|---|
+| stopped | the engine's process reads suspended (`platform_compat_stopped`) at 4 looks in a row; every harness | about 9 s; about 64 s with only prompts owed |
+| silent | the probe unanswered for `SILENT_SECS` (120 s), or for `FLAT_SECS` (30 s) in which its process tree used no CPU; KAS only | about 125 s or 35 s; 60 s more with only prompts owed |
+
+- **What a busy engine shows.** It is not suspended, it uses CPU, and it has 120 s to send
+  one line, the time a busy engine has to read its stdin (`_BUSY_READER_BOUND_SECS`). An
+  engine whose one thread runs without a break for longer than that is ended: that is the
+  worst case, and it cannot be told from an endless loop. The tree's CPU counts its MCP
+  servers and commands, so one of them at work only delays the verdict. macOS has no
+  reading of a tree's CPU, so there the silent verdict takes the 120 s.
+- **A pause of the gateway or of the host is not silence.** A look counts at most two
+  seconds, on the clock that stops while the host sleeps.
+- **A model that thinks is not silence** either: the probe is answered meanwhile. While
+  only prompts are owed the silent verdict needs an engine that answered a probe before,
+  and a harness never measured to answer an unknown request (any but KAS) is judged by the
+  state of its process alone.
+- **What the verdict does.** It declares the runtime dead (`_mark_dead`), so each chat takes
+  the recovery of a killed engine ("A death is a process event"): a running turn is queued
+  again, a start in flight starts again, a stopped turn stays stopped.
+  `FabricRuntimeOwnership.end_stuck` then drops the entry and ends the process tree, MCP
+  servers included, at once ("A dead runtime whose process still runs"). A chat waits for
+  that end before it is placed, so no two engines hold one session, which is what the
+  return to the old engine protects; that record lapses with the engine.
+- **Every way back to an engine is covered by the ask it makes**: a return after an
+  unconfirmed close, the sticky placement, a new chat, a warm spare, a wake from
+  hibernation, a watchdog's reset, and an MCP change that reloads the session each send it a
+  request, and the first of them left unanswered starts the watch.
+
+Pinned by `test_engine_stuck_fabric.py`.
 
 **Long turns spread by count.** A session that runs one long turn, a workflow step (`wf-pool:`, `wf:`, `wf-unpooled:`) or a spawn_run sub-agent (`subagent:`), counts against its engine for as long as it holds its lease (`runtime_spread`): an engine takes `BUSY_PER_ENGINE` (2) of them before the next founds another, up to `cpus // 4` engines of a key, and past that each joins the engine holding the fewest. 100 workers dispatched one after another otherwise landed 64 to an engine, whose node thread then left the next workers' MCP servers unconnected past the 180-270 s readiness bound.
 
@@ -932,7 +974,8 @@ refused commit with none
 
 ### A dead runtime whose process still runs
 
-A stalled stdin write marks a shared runtime dead with its process unreaped.
+A stalled stdin write marks a shared runtime dead with its process unreaped. So
+does the verdict on a stuck engine.
 `RuntimeOwnership._drop_dead` forgets the entry, so no last release hands it back,
 and the live engine kept owning its sessions: the next engine asked to load one
 refused it ("This session is loaded in another program"). So the drop starts a reap
