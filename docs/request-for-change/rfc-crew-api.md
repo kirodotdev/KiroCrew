@@ -621,7 +621,7 @@ concurrency or wake limit was hit).
 | 403 | `permission_error` | `file_storage_full` | Proposed, 2026-12-16: on `POST /v1/files`, the grant's files hold 512 MiB, the ceiling of one dashboard upload, each file counting at least 64 KiB. A delete makes room. Not 429: waiting does not help |
 | 403 | `permission_error` | `channel_limit_reached` | Planned, proposed amendment, 2026-12-16: on `POST /v1/crew/channels`, the app's grant keeps 1,000 channels it created. Not 429: waiting does not help |
 | 403 | `permission_error` | `not_bound` | Planned, proposed amendment, 2026-12-16: a worker reported on a work-ledger item it is not bound to |
-| 403 | `permission_error` | `lts_gate_closed` | Proposed, 2026-12-19: on `/v1/crew/owner/cards` and `/v1/crew/owner/cards/{card_id}/decision` (proposed, 2026-12-23: and on every route under `/v1/crew/chats`), an LTS build whose Kiro sign-in was lost while it runs refuses every route but sign-in until the owner signs in again |
+| 403 | `permission_error` | `lts_gate_closed` | Proposed, 2026-12-19: on `/v1/crew/owner/cards` and `/v1/crew/owner/cards/{card_id}/decision` (proposed, 2026-12-23: and on every route under `/v1/crew/chats`, and on `/v1/crew/owner/settings`), an LTS build whose Kiro sign-in was lost while it runs refuses every route but sign-in until the owner signs in again |
 | 403 | `permission_error` | `origin_not_allowed` | Proposed, 2026-12-23: on `POST /v1/crew/chats` and `POST /v1/crew/chats/{chat_id}/messages`, the `Host` header, or the `Origin` of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. On the web address of an app or of a relayed Crew, and for a request the HTTP server itself refuses, the answer is not this error object |
 | 404 | `not_found_error` | `not_found`, `model_not_found` | Missing, or the caller may not know it exists |
 | 404 | `not_found_error` | `idempotency_result_gone` | Proposed, 2026-12-03: the first result of this `Idempotency-Key` is no longer kept; it is not run again |
@@ -646,9 +646,10 @@ concurrency or wake limit was hit).
 | 429 | `rate_limit_error` | `quota_exhausted` | The grant's credit quota is used up; `Retry-After` runs until the quota resets |
 | 429 | `rate_limit_error` | `notification_limited` | The grant's notification limit is reached; with `Retry-After` |
 | 500 | `server_error` | `internal_error` | Gateway error. Retry with the same `Idempotency-Key` |
+| 500 | `server_error` | `config_unreadable` | Owner tier only, proposed amendment, 2026-12-23: on `GET /v1/crew/owner/settings`, the settings file could not be read |
 | 503 | `server_error` | `instance_unavailable` | The user's Kiro Crew is offline |
 | 503 | `server_error` | `prune_in_progress` | Only on endpoints that read the Bot roster: the gateway is still tidying it after a start. Proposed, 2026-12-23: also on a `POST` under `/v1/crew/chats` |
-| 503 | `server_error` | `audit_unavailable` | Owner tier only, proposed amendment, 2026-12-18: on `PATCH /v1/crew/owner/bots/{slug}`, a change that gives the Bot more trust could not be recorded, so it was not made |
+| 503 | `server_error` | `audit_unavailable` | Owner tier only, proposed amendment, 2026-12-18: on `PATCH /v1/crew/owner/bots/{slug}`, a change that gives the Bot more trust could not be recorded, so it was not made. Also on `GET /v1/crew/owner/settings` (proposed amendment, 2026-12-23), when the security event log cannot start |
 
 Both `type` and `code` are open sets: a client treats an unknown `code` by its HTTP status.
 
@@ -977,10 +978,27 @@ listed here so the count is not read as "everything the gateway exposes":
 | Embed page: `GET /embed` and its sign-in routes | The embedded page where the user signs in and answers approvals; `/embed?approval=<id>` shows one approval. Proposed amendment, 2026-12-16, for an app of local authorization in phase 1a: the page signs in through a small window on the gateway's own address, `GET /embed/sign-in?approval=<id>`, where the host owner's own sign-in lets the page answer the approvals of that one conversation for 15 minutes; the window is a static page that names neither the app nor the tool; its `POST /embed/sign-in`, made with that sign-in, gives a one-time code (with no sign-in, the window asks the owner to sign in to the dashboard and try again), which it passes to the page with `postMessage` aimed at the gateway's own origin; the page trades it for the embed credential at `POST /embed/session`, keeps it in its own memory and sends it in the `X-Crew-Embed-Credential` header, never in a cookie (a cookie of a loopback host is sent to every port of that host, an app's own server included), and reads the waiting approval (tool, reason, arguments) at `GET /embed/approval?id=<id>`. The page sends a Deny itself; an Allow is confirmed in another small window, `GET /embed/confirm?approval=<id>`, which no page can frame, so the app cannot cover the button; an approval whose arguments were cut is shown with how much was kept, and its Allow is refused (403 `approval_requires_dashboard`), so the owner allows it on the dashboard. Only a direct request from the same machine is served, the page may be framed only by a page on this machine (a loopback address, `kirocrew.localhost`, or an installed app's own `<app>.apps.localhost` origin), and the credential stops working when its grant does. Until a maintainer accepts this amendment, `POST /v1/crew/approvals/{approval_id}/decision` is labelled preview | Reachable without a token; reads no conversation data. The sign-in window's code needs the host owner's own sign-in, and the approval read needs the embed credential | 2 (the routes in the amendment: 1a) | No OpenAPI yet |
 | Site connection: `GET /connect/start`, `GET /connect/callback` | Connects the user's account at an app's site when the app's MCP server needs it | Reachable without a token; accepts only a one-time code and `state` | 2 | No OpenAPI yet |
 | `POST /v1/chat/completions` | Frozen transition route | The owner and local apps | Exists today | Not specified here |
+| Gateway settings without a dashboard: `GET /v1/crew/owner/settings` (proposed amendment, 2026-12-23) | Reads the gateway-wide settings on a fixed list, each with the value the gateway loads, its saved value, which file sets it and whether it waits for a restart | Host-owner credential, including authenticated remote access; Shared Crew teammates and app credentials get 403 `owner_only` | 1b, preview | In `crew-owner.yaml` |
 | Every other `/api/*` route | Internal | The gateway and the dashboard | — | None |
 
 The routes that are reachable without a token need a specification as detailed as the `/v1`
 operations before phase 2 starts ([Q8](#open-questions)).
+
+**Gateway settings (proposed amendment, 2026-12-23).** Waiting for a maintainer's sign-off. An
+owner whose gateway has no dashboard can read these settings and no others: `agent.model`,
+`agent.fallback_model`, `agent.acp_backend`, `agent.max_subagents`, `cron.max_workers`,
+`agent.log_level` and `timezone`.
+
+1. The list is closed. Sign-in, credentials, listeners, sandboxing, approval modes, deny rules,
+   policy, MCP servers and commands stay off it.
+2. `value` is what the gateway loads. When a file names a harness this machine's policy denies,
+   `value` is the harness that new sessions use, and `saved` still says what `config.json`
+   holds. `value` does not say that this harness is installed or signed in. When the policy denies every harness, `value` is null: no session can start.
+3. A setting that `config.local.json` sets is reported with `source: local_override`. A value
+   that waits for a restart is reported with `restart_pending: true`. A change made to a file by
+   hand that waits for the owner's review is not in use, and is not reported.
+4. A client reads the feature `gateway_settings` of `GET /v1/crew/capabilities` to know that the
+   route is there; it is false to an app.
 
 **Local authorization: how the app waits for the owner** (amendment, 2026-11-19; accepted by a
 maintainer on 2026-12-02, except the last sentence, "Proposals to be confirmed", which stays

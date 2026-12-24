@@ -1454,6 +1454,13 @@ pub struct CapabilitiesFeatures {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub fork: ::std::option::Option<bool>,
+    #[doc = "Proposed amendment, 2026-12-23: whether GET /v1/crew/owner/settings is served. False to an app credential: only the machine owner can call it."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub gateway_settings: ::std::option::Option<bool>,
     #[serde(
         default,
         deserialize_with = "::json_serde::deserialize_some",
@@ -8983,6 +8990,51 @@ pub struct OwnerKeyResultsWriteItemsItem {
     pub id: ::std::option::Option<::std::string::String>,
     pub target: ::std::string::String,
     pub text: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "One gateway-wide setting."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq)]
+pub struct OwnerSetting {
+    #[doc = "True when the running gateway still uses the value it started with, until it is restarted. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart."]
+    pub restart_pending: bool,
+    #[doc = "What config.json stores, in the version the gateway accepted; null when it stores nothing for this setting. A change made to the file by hand that waits for the owner's review is not in use, and no field shows it. A number that JSON has no form for, such as NaN, is given as text."]
+    pub saved: ::serde_json::Value,
+    #[doc = "Which file sets it. config is config.json. local_override is config.local.json, which wins over config.json, also when it replaces the whole section the setting is in. default means that neither does. Known values: default, config, local_override. Open set: a later server may send others."]
+    pub source: ::std::string::String,
+    #[doc = "The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override."]
+    pub value: OwnerSettingValue,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(untagged)]
+pub enum OwnerSettingValue {
+    Null,
+    Integer(i64),
+    String(::std::string::String),
+}
+impl ::std::convert::From<i64> for OwnerSettingValue {
+    fn from(value: i64) -> Self {
+        Self::Integer(value)
+    }
+}
+#[doc = "The gateway-wide settings the Owner API serves."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
+pub struct OwnerSettings {
+    #[doc = "One entry per setting on the list, by its key, such as agent.model."]
+    pub settings: ::std::collections::HashMap<::std::string::String, OwnerSetting>,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,

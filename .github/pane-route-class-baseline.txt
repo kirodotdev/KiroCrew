@@ -314,6 +314,7 @@ GET /v1/crew/owner/cards
 GET /v1/crew/owner/grant-requests
 GET /v1/crew/owner/grant-requests/{request_id}
 GET /v1/crew/owner/grants
+GET /v1/crew/owner/settings
 GET /v1/crew/schedules
 GET /v1/crew/workflows/runs
 GET /v1/crew/workflows/runs/{run_id}

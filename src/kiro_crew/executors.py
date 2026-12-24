@@ -589,6 +589,11 @@ def size_cron_pool_for_gateway(size: object) -> None:
         _MAX_CRON_WORKERS = size
 
 
+def cron_pool_size() -> int:
+    """How many cron workers this process runs, or will run once the pool is made."""
+    return _MAX_CRON_WORKERS
+
+
 def cron_queue_depth() -> int:
     pool = _cron_pool
     if pool is None:

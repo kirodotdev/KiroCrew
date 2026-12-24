@@ -755,6 +755,16 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "get_owner_settings": Operation(
+        "getOwnerSettings",
+        "get_v1_crew_owner_settings",
+        "GET",
+        "/v1/crew/owner/settings",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
     "list_schedules": Operation(
         "listSchedules",
         "get_v1_crew_schedules",
@@ -3420,6 +3430,28 @@ def resume_owner_grant(
             500: m.Error,
             503: m.Error,
         },
+    )
+    return result
+
+
+def get_owner_settings(
+    t: Transport, *, crew_api_version: str | None = None, x_request_id: str | None = None
+) -> m.OwnerSettings:
+    """Read the gateway-wide settings on a fixed list
+
+    Proposed amendment, 2026-12-23. An owner whose gateway has no dashboard reads these settings and no others: agent.model, agent.fallback_model, agent.acp_backend, agent.max_subagents, cron.max_workers, agent.log_level and timezone. Each has the value the gateway loads (value), what config.json stores (saved), which file sets it (source) and whether a restart is needed before the value is in use (restart_pending). No other setting is named or returned. An unreadable config.json is 500 config_unreadable. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    """
+    result: m.OwnerSettings = t.call(
+        "GET",
+        "/v1/crew/owner/settings",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.OwnerSettings},
+        errors={401: m.Error, 403: m.Error, 500: m.Error, 503: m.Error},
     )
     return result
 

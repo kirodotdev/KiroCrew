@@ -28,6 +28,8 @@ info:
       Four more do the same for one Bot's configuration (proposed amendment, 2026-12-18): GET, PATCH
       and DELETE /v1/crew/owner/bots/{slug} wrap GET /api/members, PUT /api/agents/{name} and DELETE
       /api/agents/{name}, and POST /v1/crew/owner/bots/{slug}/avatar wraps POST /api/agents/{name}/avatar.
+      GET /v1/crew/owner/settings (proposed amendment, 2026-12-23) has no /api twin: it reads a fixed list
+      of gateway-wide settings.
     - x-crew-reused-routes lists the 96 existing routes the inventory assigns to the Owner tier (98
       registrations, 96 distinct method+path once 2 duplicates are removed), with only path, method,
       summary and source, no full schema; all are x-crew-stability: experimental. They are candidates,
@@ -70,6 +72,8 @@ tags:
   description: Tool approvals without a dashboard (amendment, 2026-11-20)
 - name: cards
   description: Change cards without a dashboard (proposed amendment, 2026-12-18)
+- name: settings
+  description: Gateway-wide settings without a dashboard (proposed amendment, 2026-12-23)
 - name: artifacts
   description: An artifact's versions (Owner view; proposed amendment, 2026-12-15)
 - name: connectors
@@ -2049,6 +2053,141 @@ paths:
         row that names the caller, the card, its kind and the route, and marks a card that loosens trust (risk widen
         or code_exec). The host owner''s credential is required; authenticated remote access is allowed. Shared Crew
         teammates, app tokens and loopback internal callers receive 403 owner_only, before the card is read.'
+  /v1/crew/owner/settings:
+    get:
+      operationId: get_v1_crew_owner_settings
+      summary: Read the gateway-wide settings on a fixed list
+      tags:
+      - settings
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      responses:
+        '200':
+          description: Every setting on the list
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerSettings'
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          description: 'owner_only: the caller is not the host owner; lts_gate_closed: an LTS build is locked
+            until its owner signs in to Kiro'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                owner_only:
+                  summary: This endpoint is only for the owner's own clients.
+                  value:
+                    error:
+                      type: permission_error
+                      code: owner_only
+                      message: This endpoint is only for the owner's own clients.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                lts_gate_closed:
+                  summary: An LTS build is locked until its owner signs in to Kiro.
+                  value:
+                    error:
+                      type: permission_error
+                      code: lts_gate_closed
+                      message: Kiro Crew is locked until you sign in to Kiro.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '500':
+          description: 'config_unreadable: config.json could not be read as settings; internal_error: the gateway
+            could not answer'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                config_unreadable:
+                  summary: config.json could not be read.
+                  value:
+                    error:
+                      type: server_error
+                      code: config_unreadable
+                      message: config.json could not be read as settings
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                internal_error:
+                  summary: Gateway internal error.
+                  value:
+                    error:
+                      type: server_error
+                      code: internal_error
+                      message: the gateway could not answer
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '503':
+          description: 'audit_unavailable: the security event log cannot start; instance_unavailable: the crew is
+            offline'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                audit_unavailable:
+                  summary: The security event log cannot be written.
+                  value:
+                    error:
+                      type: server_error
+                      code: audit_unavailable
+                      message: the audit log is not available
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                instance_unavailable:
+                  summary: The crew is offline; usually answered before the request reaches the gateway.
+                  value:
+                    error:
+                      type: server_error
+                      code: instance_unavailable
+                      message: The crew is offline; usually answered before the request reaches the gateway.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+      x-crew-tier: owner
+      x-crew-scope: instance:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - src/kiro_crew/config/loader_pipeline.py (build_config)
+      - src/kiro_crew/config/loosening_provenance.py (endorsed_bytes)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-23. An owner whose gateway has no dashboard reads these settings
+        and no others: agent.model, agent.fallback_model, agent.acp_backend, agent.max_subagents,
+        cron.max_workers, agent.log_level and timezone. Each has the value the gateway loads (value), what
+        config.json stores (saved), which file sets it (source) and whether a restart is needed before the value is
+        in use (restart_pending). No other setting is named or returned. An unreadable config.json is 500
+        config_unreadable. The host owner''s credential is required; authenticated remote access is allowed. Shared
+        Crew teammates, app tokens and loopback internal callers receive 403 owner_only.'
   /v1/crew/owner/artifacts:
     get:
       operationId: get_v1_crew_owner_artifacts
@@ -3600,6 +3739,52 @@ components:
           - 'null'
           minimum: 0
           description: The card revision the owner saw; the card's own revision when left out or null.
+    OwnerSettings:
+      type: object
+      required:
+      - settings
+      description: The gateway-wide settings the Owner API serves.
+      properties:
+        settings:
+          type: object
+          description: One entry per setting on the list, by its key, such as agent.model.
+          additionalProperties:
+            $ref: '#/components/schemas/OwnerSetting'
+    OwnerSetting:
+      type: object
+      required:
+      - value
+      - saved
+      - source
+      - restart_pending
+      description: One gateway-wide setting.
+      properties:
+        value:
+          type:
+          - string
+          - integer
+          - 'null'
+          description: The value the gateway loads. It differs from what a file holds when the gateway cannot use that,
+            such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that
+            this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every
+            harness and no session can start. For
+            agent.log_level it is the configured level, which the -v flag of the gateway can override.
+        saved:
+          description: What config.json stores, in the version the gateway accepted; null when it stores nothing for
+            this setting. A change made to the file by hand that waits for the owner's review is not in use, and no
+            field shows it. A number that JSON has no form for, such as NaN, is given as text.
+        source:
+          enum:
+          - default
+          - config
+          - local_override
+          description: Which file sets it. config is config.json. local_override is config.local.json, which wins over
+            config.json, also when it replaces the whole section the setting is in. default means that neither does.
+        restart_pending:
+          type: boolean
+          description: True when the running gateway still uses the value it started with, until it is restarted. For
+            agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn
+            ceiling, which is raised to this figure, follows at the next restart.
     OwnerArtifactList:
       type: object
       required:
