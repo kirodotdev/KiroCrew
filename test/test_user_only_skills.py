@@ -708,6 +708,24 @@ def test_a_dollar_search_names_the_skill_chat_would_start(tmp_path):
     assert both.search_skills_report("handoff").matches[0]["name"] == "handoff"
 
 
+@pytest.mark.parametrize(("size", "kept"), [(30, True), (60_000, False)])
+def test_the_facts_kept_across_starts_hold_no_long_name(tmp_path, size, kept):
+    name = "n" * size
+    _create_skill(tmp_path, "held", HELD.format(name, FLAG))
+
+    facts = kas_skill_scope._skill_facts(tmp_path / "held" / "SKILL.md")
+
+    assert facts is not None and facts.authored == (name if kept else None)
+
+
+def test_a_rule_holds_the_name_kas_read_past_a_long_header(tmp_path):
+    header = f"metadata:\n  note: {'x' * 66_000}\n"
+    text = f"---\ndescription: d\n{FLAG}{header}name: handoff\n---\nb\n"
+    _create_skill(tmp_path, "handoff-v2", text)
+
+    assert user_only_names([str(tmp_path / "*" / "SKILL.md")], ALL_LOAD) == {"handoff"}
+
+
 @pytest.mark.parametrize("query", ["$handoff", "$handoff skill", "$handoff now"])
 def test_a_dollar_search_that_starts_nothing_in_chat_finds_no_user_only_skill(tmp_path, query):
     root = tmp_path / "skills"
@@ -727,6 +745,12 @@ def test_a_dollar_search_that_starts_nothing_in_chat_finds_no_user_only_skill(tm
         ("Skill Builder", {"Skill Builder"}),
         ("builder", set()),
         ("skill Skill Builder", {"Skill Builder"}),
+        ("writing skill assessment", set()),
+        ("skill", set()),
+        ("$$mine/handoff", set()),
+        ("$Mine/handoff", set()),
+        ("skill $mine/handoff", {"handoff"}),
+        ("$mine/handoff now", set()),
         ("Skill Builder skill", {"Skill Builder"}),
         ("builder skill", set()),
         ("handoff skill", {"handoff"}),
@@ -741,6 +765,7 @@ def test_a_search_finds_a_user_only_skill_by_its_whole_name(query, found):
         {"key": "sk/one", "name": "Skill Builder", "user_only": True},
         {"key": "builder", "name": "builder"},
         {"key": "mine/handoff", "name": "handoff", "user_only": True},
+        {"key": "sk/two", "name": "Writing Assessment", "user_only": True},
     ]
 
     kept = search._rows_a_search_may_return(query, rows)

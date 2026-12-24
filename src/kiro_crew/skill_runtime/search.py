@@ -161,18 +161,26 @@ def _body_matches(
 def _rows_a_search_may_return(query: str, rows: list[dict]) -> list[dict]:
     """*rows* less each skill only the user may start that *query* does not name.
 
-    *query* names a skill when it is its name or key and nothing else (``$`` and the word
-    "skill" aside). A full key names that one skill, as in :func:`resolve_dollar_skills`.
+    *query* names a skill when it is its name, its key or the ``$`` token that starts it in
+    chat, with at most one word "skill" before or after it, and nothing else.
     """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
     words = query.split()
-    less = [word for word in words if word.casefold() != "skill"]
-    if any(word.startswith("$") for word in words):
-        # ``$name`` means the one skill it starts in chat, or none.
-        named = dollar_lookup(rows)(less[0].lstrip("$")) if len(less) == 1 else None
-        return [r for r in rows if not r.get("user_only") or r["key"] == named]
-    # As typed first, then less one end's "skill": a skill's own name may hold the word.
-    ends = [part for part in (words[:-1], words[1:]) if len(part) == len(less) + 1]
-    for spelled in map(" ".join, (words, *ends, less)):
+    # As typed first: a skill's own name may hold the word.
+    spellings = [words]
+    if words and words[-1].casefold() == "skill":
+        spellings.append(words[:-1])
+    if words and words[0].casefold() == "skill":
+        spellings.append(words[1:])
+    if "$" in query:
+        for spelled in map(" ".join, spellings):
+            token = sk._DOLLAR_SKILL_PATTERN.fullmatch(spelled)
+            if token:
+                named = dollar_lookup(rows)(token.group(1))
+                return [r for r in rows if not r.get("user_only") or r["key"] == named]
+        return [row for row in rows if not row.get("user_only")]
+    for spelled in map(" ".join, spellings):
         # The key as typed comes first: another key can differ only by case.
         for names in (_key, _folded_key, _own_names):
             asked = spelled if names is _key else spelled.casefold()

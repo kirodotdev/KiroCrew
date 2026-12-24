@@ -263,11 +263,10 @@ def _skill_files(
     A file two globs match is read and counted once. A path in *skip* counts
     without being read. A match whose ``stat`` fails, such as one behind a folder
     the process may not search, counts as no file. The walk stops past
-    :data:`_MAX_SKILL_FILES` files and then answers ``False``. Each pattern's
-    matches are listed whole and read in sorted order. ``skill_glob``
-    lists each pattern, with ``**`` read recursively. With *screen_links*, :func:`_matches`
-    lists it instead, so on Windows a link is checked before anything is listed or
-    stat-ed through it.
+    :data:`_MAX_SKILL_FILES` files and then answers ``False``. ``skill_glob`` lists each
+    pattern whole, ``**`` read recursively, and its matches are read in sorted order.
+    With *screen_links*, :func:`_matches` lists it instead, so on Windows a link is
+    checked before anything is listed or stat-ed through it.
     """
     names: dict[str, str | None] = {}
     counted: set[str] = set()
@@ -1445,7 +1444,7 @@ class SkillFacts(NamedTuple):
     name: str
     loads_native: bool
     loads_resource: bool
-    #: The name a rule would hold it by (:func:`_skill_name`).
+    #: The name a rule would hold it by, ``None`` when no rule can name it.
     authored: str | None
     user_only: bool
 
@@ -1475,12 +1474,13 @@ def _skill_facts(path: Path) -> SkillFacts | None:
     native, resource = _kas_loads(front, native=True), _kas_loads(front, native=False)
     # Only a name KAS accepts can clash with a copy's (``_free_name``), so no other is kept.
     name = str((front or {})["name"]) if resource else ""
+    authored = name.strip() or _name_in(text[:_FRONTMATTER_BYTES].encode("utf-8"), path) or ""
     facts = SkillFacts(
         size,
         name if _valid_kas_name(name) else "",
         native,
         resource,
-        _name_in(text[:_FRONTMATTER_BYTES].encode("utf-8"), path),
+        authored if _literal(authored) else None,
         is_user_only(text),
     )
     if seen - max(st.st_mtime_ns, st.st_ctime_ns) >= _SETTLED_NS:
