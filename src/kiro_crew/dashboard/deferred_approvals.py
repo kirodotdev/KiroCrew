@@ -25,6 +25,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import weakref
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -117,6 +118,44 @@ class LateAnswer:
     #: Too old, or one too many, to answer its call (:func:`keep_late_answer`). The agent
     #: still hears that the person said yes; the call it then makes draws a card.
     dropped: bool = False
+
+    #: Asked when the yes is used (:func:`yes_holds_while`). ``None``: it holds till its hour.
+    holds: Callable[[], bool] | None = None
+
+
+#: What the yes each of these cards' futures took holds on.
+_HOLDS: "weakref.WeakKeyDictionary[Any, Callable[[], bool]]" = weakref.WeakKeyDictionary()
+
+
+def yes_holds_while(future: Any, holds: Callable[[], bool]) -> None:
+    """Record, right before *future* takes a yes, what a later use of it depends on: a
+    credential that can be revoked between the answer and the call it approves. *holds*
+    reads files, and ``False`` leaves the yes unused."""
+    _HOLDS[future] = holds
+
+
+def holds_of(future: Any) -> Callable[[], bool] | None:
+    return _HOLDS.get(future)
+
+
+async def still_holds(holds: Callable[[], bool] | None) -> bool:
+    """Whether a kept yes may still be used; ``False`` also when that cannot be read."""
+    if holds is None:
+        return True
+    try:
+        return await asyncio.to_thread(holds)
+    except Exception:
+        logger.warning("A kept approval could not be checked, so it is not used", exc_info=True)
+        return False
+
+
+async def drop_lapsed_answer(slot: Any, key: str) -> None:
+    """Remove the yes kept for *key* when what it holds on is gone: the call draws a card."""
+    answer = slot._late_answers.get(key) if key else None
+    if answer is None or not answer.allowed or await still_holds(answer.holds):
+        return
+    if slot._late_answers.get(key) is answer:
+        del slot._late_answers[key]
 
 
 #: The event fields a harness states a tool's name in. None is read off the model's text.

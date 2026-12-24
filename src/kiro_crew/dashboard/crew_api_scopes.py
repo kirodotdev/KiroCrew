@@ -263,6 +263,7 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("PATCH", "/v1/crew/owner/grants/{grant_id}"): _own("grants:manage"),
     ("DELETE", "/v1/crew/owner/grants/{grant_id}"): _own("grants:manage"),
     ("POST", "/v1/crew/owner/grants/{grant_id}/resume"): _own("grants:manage"),
+    ("POST", "/v1/crew/owner/grants/{grant_id}/renew"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/grants/{grant_id}/decisions"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/grant-requests"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/grant-requests/{request_id}"): _own("grants:manage"),

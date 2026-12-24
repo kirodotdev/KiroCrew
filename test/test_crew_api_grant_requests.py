@@ -869,10 +869,25 @@ async def test_a_decision_exceeding_the_body_limit_is_refused(client, bots):
     padded = {"decision": "approve", "bots": ["scout"] * 1000}
     answered = await client.post(_decision(request_id), json=padded, headers=AS_OWNER)
     assert answered.status == 400
-    assert (await answered.json())["error"]["message"] == (
-        "the body is missing its length or too large"
-    )
+    assert (await answered.json())["error"]["message"] == "the body is too large"
     assert [r["status"] for r in client.store.pending()] == ["pending"]
+
+
+@pytest.mark.asyncio
+async def test_a_chunked_decision_is_read_and_capped_on_the_bytes_received(client, bots):
+    request_id = await _ask_for_bots(client)
+
+    async def chunked(body: bytes):
+        yield body
+
+    headers = {**AS_OWNER, "Content-Type": "application/json"}
+    over = json.dumps({"decision": "approve", "bots": ["scout"] * 1000}).encode()
+    answered = await client.post(_decision(request_id), data=chunked(over), headers=headers)
+    assert (await answered.json())["error"]["message"] == "the body is too large"
+    assert [r["status"] for r in client.store.pending()] == ["pending"]
+    denied = chunked(json.dumps({"decision": "deny"}).encode())
+    answered = await client.post(_decision(request_id), data=denied, headers=headers)
+    assert answered.status == 200
 
 
 @pytest.mark.asyncio

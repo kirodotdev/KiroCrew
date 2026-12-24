@@ -140,6 +140,18 @@ def test_an_available_operation_says_which_callers_it_serves() -> None:
         assert f"| Status | Available now: {status} |" in page
         assert "A teammate the owner let into this Kiro Crew" in page
 
+    read["x-crew-available-to"] = ["owner", "app"]
+    read["description"] = (
+        'Proposed: a remote owner credential (RFC, "Remote owner credential") is served\n'
+        "too, with owner:read or bots:manage. More."
+    )
+    page = generator.render(docs)["public-widgets.md"]
+    assert "| Status | Available now: owner, remote owner credential and apps |" in page
+    assert "a remote owner credential that holds `owner:read` or `bots:manage`." in page
+    read["x-crew-available-to"] = "owner"
+    page = generator.render(docs)["public-widgets.md"]
+    assert "| Status | Available now: owner and remote owner credential |" in page
+
     read["x-crew-available-to"] = "anyone"
     with pytest.raises(ValueError, match="x-crew-available-to"):
         generator.render(docs)

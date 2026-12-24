@@ -485,7 +485,12 @@ def register_logs_parser(sub: _Commands) -> None:
 def register_grants_parser(sub: _Commands) -> None:
     """``kirocrew grants``: answer an app's grant request and manage the grants apps
     hold, from a terminal (``cli_grants``, ``cli_grants_held``)."""
-    from kiro_crew.cli_grants import MEMORY_SETTINGS
+    from kiro_crew.cli_grants import (
+        MEMORY_SETTINGS,
+        REMOTE_DAYS,
+        REMOTE_DAYS_MAX,
+        REMOTE_SCOPES,
+    )
 
     # No flag abbreviations here or on a verb: the deny floor reads these words, and an
     # accepted ``--po`` for ``--port`` is one more spelling it would have to know.
@@ -581,6 +586,42 @@ def register_grants_parser(sub: _Commands) -> None:
     )
     revoke.add_argument("grant_id", help="The grant's id (grt_...)")
     revoke.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
+    remote = verbs.add_parser(
+        "create-remote",
+        help="Make a credential for your own program on another machine",
+        description=(
+            "Make a credential that your own program on another machine uses through the "
+            "entry port. It shows what the credential may do, asks you to type its name, "
+            f"and prints the secret once. {person}"
+        ),
+        allow_abbrev=False,
+    )
+    remote.add_argument("name", help="A name you will know it by in `kirocrew grants list`")
+    remote.add_argument(
+        "--scope",
+        action="append",
+        choices=REMOTE_SCOPES,
+        required=True,
+        help="Give this scope; repeat it",
+    )
+    renew = verbs.add_parser(
+        "renew-remote",
+        help="Give a credential made with create-remote a new secret and a new end",
+        description=(
+            "Renew a credential made with create-remote, an expired one included. It keeps "
+            "its id, name and scopes; its old secret stops working at once. It shows the "
+            f"credential, asks you to type its name, and prints the new secret once. {person}"
+        ),
+        allow_abbrev=False,
+    )
+    renew.add_argument("grant_id", help="The credential's grant id (grt_...)")
+    for issued in (remote, renew):
+        issued.add_argument(
+            "--days",
+            type=int,
+            default=REMOTE_DAYS,
+            help=f"Days until it ends, 1 to {REMOTE_DAYS_MAX} (default: {REMOTE_DAYS})",
+        )
 
 
 def register_token_parser(sub: _Commands) -> None:

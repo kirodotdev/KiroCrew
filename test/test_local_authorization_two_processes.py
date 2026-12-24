@@ -364,7 +364,7 @@ def test_what_another_gateway_approves_while_a_start_narrows_is_kept(tmp_path, s
 
         with monkeypatch.context() as watched:
             watched.setattr(installed, "narrow", narrow)
-            la._STOPPED.clear()
+            la._WORKING.clear()
             asyncio.run(crew_api_grant.reconcile_after_listen())
         rest, _ = other.communicate(timeout=FALLBACK_TIMEOUT_SECS)
     assert other.returncode == 0 and "approved\n" in said + [rest]

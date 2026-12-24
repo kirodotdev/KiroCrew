@@ -149,6 +149,7 @@ GET /api/computer-use/desktop-agent/voice-provider
 GET /api/connected-computers/devices
 GET /api/connected-computers/local/grants
 GET /api/connections/oauth/callback
+GET /api/crew-api/remote-credential-record
 GET /api/crew-log/resolve
 GET /api/crew-log/sessions
 GET /api/crew-log/units/{unit}/page
@@ -655,6 +656,7 @@ POST /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore
 POST /v1/crew/owner/bots/{slug}/wake
 POST /v1/crew/owner/cards/{card_id}/decision
 POST /v1/crew/owner/grant-requests/{request_id}/decision
+POST /v1/crew/owner/grants/{grant_id}/renew
 POST /v1/crew/owner/grants/{grant_id}/resume
 POST /v1/crew/schedules
 POST /v1/crew/schedules/{schedule_id}/run
