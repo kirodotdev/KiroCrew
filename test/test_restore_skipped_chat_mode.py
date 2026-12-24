@@ -28,6 +28,7 @@ from kiro_crew.dashboard import chat_persistence, chat_trust_restart, chat_yolo,
 from kiro_crew.dashboard import server as srv
 from kiro_crew.dashboard import yolo_migration
 from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+from kiro_crew.dashboard.chat_trust_restart import HeldMode
 from kiro_crew.dashboard.chat_utils import _history_key_for
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.effective_mode import effective_chat_mode
@@ -222,7 +223,7 @@ async def test_skipped_chats_left_without_an_entry_are_counted_in_one_warning(
 
     names = [f"chat-{n:04d}{pad}" for n in range(had + new)]
     state, _ = await start()
-    held = (chat_trust_restart.HeldMode(k, "trust", f"dashboard:{k}", True) for k in names[:had])
+    held = (HeldMode(k, "trust", f"dashboard:{k}", True) for k in names[:had])
     chat_trust_restart._set_pending(state, frozenset(held))
     await asyncio.to_thread(chat_trust_restart.record, state)
     state, last = await start()
@@ -237,6 +238,53 @@ async def test_skipped_chats_left_without_an_entry_are_counted_in_one_warning(
     assert all(name in kept for name in names[: len(last)] if not pad)
     warned = [r.args for r in caplog.records if "keep no entry" in r.getMessage()]
     assert warned == ([(len(names) - len(kept),)] if len(kept) < len(names) else [])
+
+
+def _count_sizing(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """One item for each time the record module serializes: it does so only to size the record."""
+    sized: list[int] = []
+    spy = SimpleNamespace(loads=json.loads, dumps=lambda *a: sized.append(1) or json.dumps(*a))
+    monkeypatch.setattr(chat_trust_restart, "json", spy)
+    return sized
+
+
+async def test_a_start_with_no_skipped_chat_never_sizes_the_record(
+    data_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = [f"chat-3-{n}" for n in range(6)]
+    log = _make_state(data_home / "sessions").conversation_log
+    for name in names:
+        log.append(_history_key_for(name), "user", "x")
+    state = await _start(data_home)
+    for name in names:
+        state.get_slot(name)._trust = True
+    await _stop(state)
+    sized = _count_sizing(monkeypatch)
+
+    state = await _start(data_home)
+
+    assert all(state.get_slot(name)._trust for name in names) and sized == []
+
+
+# (pending entries, key width): none, some, many, about seven eighths of what a start reads, over it.
+NO_SKIP = [(0, 20), (3, 20), (600, 20), (400, 220), (600, 220)]
+
+
+@pytest.mark.parametrize(("pending", "width"), NO_SKIP)
+async def test_with_no_skipped_chat_the_record_holds_what_it_always_did(
+    data_home: Path, monkeypatch: pytest.MonkeyPatch, pending: int, width: int
+) -> None:
+    state = await _start(data_home)
+    state.get_slot(KEY)._trust = True
+    writer = getattr(state, chat_trust_restart._WRITER_ATTR)
+    names = [f"chat-7-{n:03d}".ljust(width, "p") for n in range(pending)]
+    entries = [HeldMode(k, "trust", f"dashboard:{k}", True) for k in [*names, KEY]]
+    chat_trust_restart._set_pending(state, frozenset(entries))
+    sized = _count_sizing(monkeypatch)
+    with writer.commit:
+        held = chat_trust_restart._held_or_pending(state, writer)
+    # The live modes, and each pending entry of a chat that holds none: the live chat's own wins.
+    assert held == chat_trust_restart._held_now(state) | frozenset(entries[:-1]) and sized == []
 
 
 @pytest.mark.parametrize("mode", MODES[:4])

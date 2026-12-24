@@ -92,8 +92,7 @@ _ALL_SESSIONS = "*"
 _RESTORED_ATTR = "_chat_trust_restored"
 #: The report task this boot's restore started (:func:`report_task`).
 _REPORT_ATTR = "_chat_trust_report"
-#: The chats this boot's restore skipped that may keep an entry (:func:`note_restore_skipped`),
-#: how many it left out, and the most of them that had no entry in the last record.
+#: The skipped chats that may keep an entry (:func:`note_restore_skipped`), how many were left out, the cap.
 _SKIPPED_ATTR = "_chat_trust_skipped"
 _SKIPPED_LEFT_ATTR = "_chat_trust_skipped_left"
 _SKIPPED_CAP = 256
@@ -263,6 +262,8 @@ def _held_or_pending(state: Any, writer: _Writer) -> frozenset[HeldMode]:
         return held
     keys = {h.key for h in held}
     held |= frozenset(p for p in writer.pending.difference(writer.skipped) if p.key not in keys)
+    if not writer.skipped:
+        return held
     # A skipped chat's entry comes last, only while the record stays well under a boot's read.
     room = kept_grants._MAX_RECORD_BYTES * 7 // 8 - len(json.dumps(_chats_body(held)))
     for entry in writer.skipped:
