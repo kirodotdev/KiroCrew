@@ -345,7 +345,8 @@ def enable_app(
             kept += [e for e in acceptable[family] if e in shown and e not in kept_set]
             kept_set.update(kept)
             approved[family] = kept
-            still_staged = still_staged or any(e not in kept_set for e in offerable[family])
+            if family != CONNECTION_CALLS:  # read per sign-in, once the approval is saved
+                still_staged = still_staged or any(e not in kept_set for e in offerable[family])
             approval_saved = approval_saved or bool(shown & kept_set)
         turned_on = frozenset(
             e.partition("@")[0]
@@ -392,11 +393,13 @@ def enable_app(
             )
         meta.approvedGrantsStored = True
         if not still_staged and declared[CONNECTION_CALLS]:
-            # A tool approved under an older sign-in still waits, though its name is stored.
+            # What the page can still approve: a tool approved under an older sign-in counts,
+            # one whose Connection is not connected does not.
             try:
                 still_staged = bool(connection_calls_waiting(name, live))
             except Exception:  # noqa: BLE001 - the approval is already saved
                 logger.warning("Could not read which Connection tools still wait", exc_info=True)
+                still_staged = True
         sel().log_api_access(
             caller="app_enable",
             operation="grants_approved",

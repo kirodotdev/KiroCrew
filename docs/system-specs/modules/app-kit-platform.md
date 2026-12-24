@@ -3861,9 +3861,10 @@ the one-time import first, so the import's lock is the only lock needed.
   separate watch yes of a `browserRecipes` entry, a `browserSites` entry its grant
   row does not stage, one the owner ruled on, and a `frameSources` or link
   declaration that fails validation, which its row offers none of; a
-  re-registration is not validated). A Connection
-  tool approved under an older sign-in is added
-  (`connection_call_grants.connection_calls_waiting`). What an install or a first
+  re-registration is not validated). Connection
+  tools are the ones the page can approve now
+  (`connection_call_grants.connection_calls_waiting`): one approved under an older
+  sign-in waits again, one whose Connection has no readable sign-in does not. What an install or a first
   registration leaves waiting rings nothing. The approval on this page, a site
   change on it, the disable route and the uninstall route remove the note once
   nothing waits, and a disabled app gets none
