@@ -736,6 +736,56 @@ def test_an_apply_that_turns_a_swapped_job_off_says_it_waits(monkeypatch, tmp_pa
     assert "OFF until the person turns it on" in mcp_panel._refresh_tail({"refresh": counts})
 
 
+def test_an_apply_that_restores_a_missing_file_turns_its_job_off_first(
+    monkeypatch, tmp_path
+) -> None:
+    """A gone file is repaired like a changed one: its job waits for the owner again."""
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.enabled = True
+    page_refresh._spec_file(job.script).unlink()
+    counts = asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert page_refresh._spec_file(job.script).read_text() == _SRC
+    assert store.jobs[0].enabled is False and counts["turned_off"] == 1
+
+
+def test_a_changed_file_is_refused_even_while_recording_is_off(monkeypatch, tmp_path) -> None:
+    """A refusal comes before a skip, so the owner is told of the change at once."""
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.enabled = True
+    page_refresh._spec_file(job.script).write_text(_SRC + "import os\n")
+    monkeypatch.setattr(page_refresh, "recording_off", lambda: "the crew log")
+    assert page_refresh.run_refusal(job) == page_refresh.TAMPERED_ERROR
+
+
+def test_a_file_changed_during_the_body_scan_is_the_changed_refusal(monkeypatch, tmp_path) -> None:
+    from kiro_crew import mcp_cron_vet
+
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.enabled = True
+    job.command = ""
+    path = page_refresh._spec_file(job.script)
+
+    def scan_meanwhile(_path: Any) -> str:
+        path.unlink()  # gone between the refusal check and the body scan's read
+        return "Error: the script could not be read"
+
+    monkeypatch.setattr(mcp_cron_vet, "_vet_app_owner_enabled", lambda _job: None)
+    monkeypatch.setattr(mcp_cron_vet, "_vet_cron_capability_governance", lambda **_kw: None)
+    monkeypatch.setattr(mcp_cron_vet, "_audit_fire_time_decision", lambda *_a: None)
+    monkeypatch.setattr(mcp_cron_vet, "resolve_script_path", lambda spec, **_kw: (spec, "refresh"))
+    monkeypatch.setattr(mcp_cron_vet, "_vet_script_file", scan_meanwhile)
+    assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.TAMPERED_ERROR
+
+
 def test_an_approved_script_edited_in_place_does_not_run(monkeypatch, tmp_path) -> None:
     from kiro_crew import mcp_cron_vet
 

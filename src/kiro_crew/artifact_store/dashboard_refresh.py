@@ -182,8 +182,8 @@ def validate_refresh(raw: Any) -> list[dict[str, Any]]:
         if "__" in type_name:
             # The record door refuses it too: '__' spells an installed app's key.
             raise _refuse(f"{path}.type", "must not contain '__', reserved for app records")
-        # Compared without case: the script files are named by type, and a
-        # case-insensitive disk would give two such types one file.
+        # Compared without case, so a page never declares two sources a person
+        # cannot tell apart in Schedule.
         if type_name.lower() in {name.lower() for name in out}:
             raise _refuse(f"{path}.type", f"{type_name!r} is already refreshed by another entry")
         every = entry.get("every_min")
