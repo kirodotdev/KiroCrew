@@ -325,11 +325,17 @@ def _moved_store_targets(
             named = (path,) if keep_missing and not named_in_default else ()
             spellings = [*named, real, *windowed]
             kept.update(dict.fromkeys(spellings))
-            if mode is not None:
+            # The plan masks no store that holds a folder the spawn is to see.
+            lifted = sandbox_plan.hidden_path_contains_visible_path(real, visible)
+            if mode is not None and not lifted:
                 _note(_STORE_HIDDEN, name, request.tier)
                 folder = request.project_folder
                 # Resolved, unlike the exemption above: nothing is lifted by this answer.
-                if not is_file and os.path.isabs(folder) and _inside(os.path.realpath(folder), real):
+                if (
+                    not is_file
+                    and os.path.isabs(folder)
+                    and _inside(os.path.realpath(folder), real)
+                ):
                     _note(_PROJECT_HIDDEN, name, request.tier)
             if not is_file:
                 # A folder on the way is never carved: that would open its listing. Each
@@ -343,7 +349,7 @@ def _moved_store_targets(
                     for spelling in spellings
                     if (held := _inside(os.path.dirname(p), spelling))
                 )
-            if keep_missing and not sandbox_plan.hidden_path_contains_visible_path(real, visible):
+            if keep_missing and not lifted:
                 walked.update((e, None) for e in way if not sandbox_plan.path_within(e, real))
     parents = tuple(
         entry

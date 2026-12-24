@@ -331,6 +331,14 @@ def test_a_project_inside_a_hidden_moved_store_is_logged_once_and_lifts_nothing(
 
     for elsewhere in ("", str(beside), os.path.dirname(kube)):
         assert lines(elsewhere) == [], elsewhere
+    # A spawn that is to see the project hides no store around it, so it logs nothing and
+    # leaves the line to a later one that does.
+    caplog.clear()
+    _moved_stores()._NOTED.clear()
+    plan = sandbox._spawn_plan(
+        backend, "standard", project_folder=str(project), extra_visible_dirs=(str(project),)
+    )
+    assert str(store) not in _hidden(plan) and not _logged(caplog, "sandbox level")
     (line,) = lines(str(project))
     assert "DOCKER_CONFIG" in line and "strict" in line
     assert str(tmp_path) not in line and "moved" not in line
