@@ -1126,6 +1126,7 @@ def _isolate_member_records_seal(_floor_monkeypatch):
     if member_records is None:
         return
     _floor_monkeypatch.setattr(member_records, "_sealed_homes", set(), raising=False)
+    _floor_monkeypatch.setattr(member_records, "_stranded_checked", set(), raising=False)
 
 
 @per_test_guard
