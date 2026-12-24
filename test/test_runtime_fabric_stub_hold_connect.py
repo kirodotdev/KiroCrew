@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.mcp_gateway import stub_bridge, stub_connect_fabric, stub_link
+from kiro_crew.mcp_gateway import stub, stub_bridge, stub_connect_fabric, stub_link
 from kiro_crew.testing.wait import finished
 
 _CAPS = ["ensure_backend", "spawn_queue", "poolable_ack", "tenant_nonce"]
@@ -28,9 +28,9 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def close(writer: Any) -> None:
         closed.append(writer)
 
-    monkeypatch.setattr(stub_link, "_reconnect_wait", no_wait)
-    monkeypatch.setattr(stub_link, "_reconnect_now", lambda: 0.0)
-    monkeypatch.setattr(stub_bridge, "_safe_close", close)
+    monkeypatch.setattr(stub, "_reconnect_wait", no_wait)
+    monkeypatch.setattr(stub, "_reconnect_now", lambda: 0.0)
+    monkeypatch.setattr(stub, "_safe_close", close)
 
     async def run(answers: list[Any], outcomes: tuple[Any, ...] = (), poolable: bool = True) -> Any:
         said, verdicts = iter(answers), iter(outcomes)
@@ -45,8 +45,8 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Any:
         async def admitted(reader: Any, writer: Any, **kwargs: Any) -> Any:
             return next(verdicts)
 
-        monkeypatch.setattr(stub_link, "handshake", handshake)
-        monkeypatch.setattr(stub_link, "_ensure_backend_admitted", admitted)
+        monkeypatch.setattr(stub, "handshake", handshake)
+        monkeypatch.setattr(stub, "_ensure_backend_admitted", admitted)
         hold = stub_connect_fabric.hold_connect(
             "sock", {}, asyncio.Event(), poolable=poolable, server="notes", pool_label="notes"
         )
