@@ -529,6 +529,14 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     } finally { setRefreshing(false) }
   }, [filePath, onRefresh, refreshing, dirty, readFromDisk, applyDiskRead, reportActionError, setMissingOnDisk])
 
+  /** Which close is current. Each guardedClose takes the next number, and a
+   *  confirmed Cancel, a path change or an unmount moves it on: a close still
+   *  waiting on the disk that sees another number was replaced (by a newer
+   *  close, a discard, another file or no panel at all) and stops, leaving the
+   *  decision to whatever replaced it. */
+  const closeGenRef = useRef(0)
+  useEffect(() => () => { closeGenRef.current++ }, [filePath])
+
   // Discard pending edits (matches the artifact detail page's Cancel button).
   // Re-reads the file from disk into the buffer, clearing dirty. Confirms first
   // because edits are gone for good. Only markdown-ish files have a preview to
@@ -544,6 +552,10 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       title: i18nT('components.markdownPanel.discard_unsaved_changes'),
       confirmLabel: i18nT('components.markdownPanel.discard_changes_button'),
     }))) return
+    // The discard is the newer decision. A close still waiting on the disk
+    // stops here: asking again, it would overtake this re-read, keep the edits
+    // just let go and ask about them once more.
+    closeGenRef.current++
     setRefreshing(true)
     try {
       if (onRefresh) { await onRefresh(filePath) }
@@ -1120,6 +1132,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   }, [])
 
   const guardedClose = useCallback(async (beforePrompt?: () => void) => {
+    const closeGen = ++closeGenRef.current
     // A buffer whose file is gone from disk is the only copy there is, edited
     // or not, so the file being gone decides the prompt: "Discard unsaved
     // changes?" would imply a saved version survives the close, and none does.
@@ -1136,22 +1149,31 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     // the redaction tag would close unasked.
     let gone = lastCopy
     let unverified = false
-    if (!gone && liveWatch) {
+    // Only a buffer that can be the last copy has anything the disk's answer
+    // could protect. An empty buffer, the seeded "file not found" sentence and
+    // a binary tab's empty text buffer close without a read, so no other read
+    // of the tab can overtake their close.
+    if (!gone && liveWatch && bufferIsLastCopy()) {
+      const editGen = editGenRef.current
       // Quiet: whatever this read cannot answer, the dialog below says, so a
       // notice as well would tell it twice and outlive a Cancel.
-      const verdict = await adoptDisk({ quietFailure: true })
-      // The user may have typed while the read was out (which also aborts it):
-      // `dirty` captured above is stale, so nothing below trusts it, and an
-      // overtaken read closes nothing -- the next Escape asks again. A read
-      // that FAILED could not say whether the file is there: that is a
-      // question for the user, not a silent refusal (a gateway that is down
-      // would otherwise make the tab impossible to close).
-      if (verdict === 'superseded') return
-      // ...and only when there is a copy the answer could protect: an empty
-      // buffer, the seeded "file not found" sentence or a binary tab's empty
-      // text buffer would be told it "may hold the only remaining version" of
-      // nothing.
-      unverified = verdict === 'failed' && bufferIsLastCopy()
+      let verdict = await adoptDisk({ quietFailure: true })
+      // A newer read of this tab overtakes this one -- the watch re-reads on
+      // every frame that lands while a read is out -- and leaves the buffer and
+      // this close as they were, so the close asks the disk once more instead
+      // of doing nothing.
+      if (verdict === 'superseded' && editGenRef.current === editGen && closeGenRef.current === closeGen) verdict = await adoptDisk({ quietFailure: true })
+      // A replaced close stops. So does one the user typed past (the first
+      // keystroke on a clean buffer aborts the read): the render's `dirty` may
+      // be stale, so nothing below reads it, and the next Escape asks about
+      // the edits.
+      if (closeGenRef.current !== closeGen || (verdict === 'superseded' && editGenRef.current !== editGen)) return
+      // A read that FAILED, or was overtaken twice, could not say whether the
+      // file is there: that is a question for the user, not a silent refusal
+      // (a gateway that is down would otherwise make the tab impossible to
+      // close). Asked only while the buffer is still a copy, which the host can
+      // change while the close waits.
+      unverified = (verdict === 'failed' || verdict === 'superseded') && bufferIsLastCopy()
       gone = verdict === 'missing' && bufferIsLastCopy()
     }
     const ask: typeof confirm = (opts) => { beforePrompt?.(); return confirm(opts) }
