@@ -40,7 +40,8 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_synthesis_completion_turns``, ``_synthesis_final_turn_ran``, ``_synthesis_inflight``,
 ``_synthesis_recheck``, ``_synthesis_rechecks``,
 ``_tool_stall_exhausted_emitted``, ``_tool_stall_retries``, ``_transient_5xx_retries``,
-``_transient_ladder_started``, ``_turn_agent_started``, ``_turn_channel_narrowed``,
+``_transient_ladder_paced``, ``_transient_ladder_started``, ``_turn_agent_started``,
+``_turn_channel_narrowed``,
 ``_turn_channel_origin``, ``_turn_out_of_memory``, ``_turn_owner_sent``, ``_turn_retries``,
 ``_turn_row``, ``_turn_run_from_channel``, ``_turn_steered``,
 ``_turn_user_sent``, ``_run_automation_started``, ``_turn_wrote_text``,
@@ -150,6 +151,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # start of the network-drop recovery window. Re-stamped whenever the
     # ladder starts from zero, so it needs no reset of its own.
     self._transient_ladder_started = 0.0
+    # True once the request limit gate paced a retry of the current ladder (a
+    # Kiro per-user throttle). Only such a ladder's re-send has a wait expiry at
+    # the gate. Set again whenever the ladder starts from zero, as above.
+    self._transient_ladder_paced = False
     # time.monotonic() when the latest scheduled retry wait ends (``retry_wait``),
     # read by session health so that a wait is not counted as a stall.
     self._retry_wait_until = 0.0

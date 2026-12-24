@@ -5876,9 +5876,9 @@ The rules below apply while it is on.
   `PRIORITY_BACKGROUND`. A typed turn queued in a cool-down is ahead of every other
   waiter when it ends. A waiter whose event loop closed leaves the queue, so it holds
   no waiter behind it. The chat runner's `request_limit_gate.bind` holds the priority,
-  the hold row and the wait watch for the turn's own task only. A task that the turn
-  starts, such as a tool-risk check, copies the turn's context but waits as it would
-  with no binding, with no row.
+  the hold row, the wait watch and the wait expiry for the turn's own task only. A task
+  that the turn starts, such as a tool-risk check, copies the turn's context but waits
+  as it would with no binding, with no row and no expiry.
 - **Switch read.** The gate reads `agent.request_limit_gate` and
   `agent.request_limit_wait_secs` from the config watcher's snapshot
   (`config.live.snapshot`), an attribute read with no file access on the event loop.
@@ -5897,9 +5897,13 @@ The rules below apply while it is on.
   budget, and `TRANSIENT_RETRIES` does not apply (`request_limit_gate.paces`). The
   ladder re-sends only when the rest of the cool-down ends inside that wait, and waits
   only that rest. When the cool-down ends past the wait, the turn ends on the throttle
-  row with Resume. The wait bounds only that choice: a re-send it made waits at the gate,
-  so a cool-down that another throttle extends during the backoff delays it but does not
-  end the turn. The throttle row does not count toward the poisoned-conversation streak
+  row with Resume. The wait also bounds the re-send's hold at the gate. A ladder that the
+  gate paced sets `_transient_ladder_paced`, and `_bind_request_limit` binds the rest of
+  the wait as the re-send's expiry (`request_limit_gate.bind(expiry=)`). When a cool-down
+  that another throttle extends, or the cap, holds the re-send past it, the gate ends the
+  wait with nothing sent and the turn settles as after a Stop in the hold. A 5xx or
+  connection ladder binds no expiry, so its re-send waits at the gate as before. The
+  throttle row does not count toward the poisoned-conversation streak
   (`_on_acp_error_card`), because the limit is the account's, not the conversation's.
 - **Waits.** A wait at the gate is the gateway's own, and the clocks that time a sent
   prompt skip it. A chat turn's 60 s first-event notice is disarmed while its prompt

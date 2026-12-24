@@ -315,6 +315,106 @@ async def test_the_hold_listener_is_told_once():
     await _admitted(task)
 
 
+def _bound(gate: rlg.RequestLimitGate, owner: object, left: float, expired: list[bool]):
+    """A task that admits *owner* with a wait expiry of *left* seconds bound."""
+
+    async def run() -> rlg.Ticket:
+        token = rlg.bind(rlg.PRIORITY_NORMAL, expiry=(lambda: left, lambda: expired.append(True)))
+        try:
+            return await gate.admit(owner, KAS)
+        finally:
+            rlg.unbind(token)
+
+    return asyncio.create_task(run())
+
+
+@pytest.mark.asyncio
+async def test_a_wait_past_its_bound_expiry_ends_unsent():
+    clock = _Clock()
+    gate = _gate(clock)
+    gate.note_throttle()
+    gate.cool_until = clock.t + 600.0
+    owner = object()
+    expired: list[bool] = []
+    task = _bound(gate, owner, 60.0, expired)
+    await _settle()
+    clock.t += 59.0
+    gate.poke()
+    await _settle()
+    assert gate.is_waiting(owner) and expired == []
+    clock.t += 1.0
+    gate.poke()
+    ticket = await _admitted(task)
+    assert ticket.aborted and not ticket.counted
+    assert expired == [True]
+    assert gate.in_flight == 0 and not gate.is_waiting(owner)
+
+
+@pytest.mark.asyncio
+async def test_an_admission_at_the_expiry_goes_first():
+    clock = _Clock()
+    gate = _gate(clock)
+    gate.note_throttle()
+    gate.cool_until = clock.t + 60.0
+    expired: list[bool] = []
+    task = _bound(gate, object(), 60.0, expired)
+    await _settle()
+    clock.t += 60.0
+    gate.poke()
+    ticket = await _admitted(task)
+    assert ticket.counted and not ticket.aborted and expired == []
+    ticket.release()
+
+
+@pytest.mark.asyncio
+async def test_a_gate_switched_off_during_a_bound_wait_admits_as_main_does():
+    clock = _Clock()
+    switch = {"on": True}
+    gate = rlg.RequestLimitGate(
+        clock=clock, wall=lambda: clock.t, rng=random.Random(7), enabled=lambda: switch["on"]
+    )
+    gate.note_throttle()
+    gate.cool_until = clock.t + 600.0
+    expired: list[bool] = []
+    task = _bound(gate, object(), 60.0, expired)
+    await _settle()
+    switch["on"] = False
+    clock.t += 120.0
+    gate.poke()
+    ticket = await _admitted(task)
+    assert ticket.counted and not ticket.aborted and expired == []
+    ticket.release()
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_a_bound_task_starts_has_no_wait_expiry():
+    clock = _Clock()
+    gate = _gate(clock)
+    gate.note_throttle()
+    gate.cool_until = clock.t + 600.0
+    child_owner = object()
+    expired: list[bool] = []
+
+    async def run() -> asyncio.Task:
+        token = rlg.bind(rlg.PRIORITY_NORMAL, expiry=(lambda: 1.0, lambda: expired.append(True)))
+        try:
+            return asyncio.create_task(gate.admit(child_owner, KAS))
+        finally:
+            rlg.unbind(token)
+
+    child = await run()
+    await _settle()
+    clock.t += 300.0
+    gate.poke()
+    await _settle()
+    assert gate.is_waiting(child_owner) and expired == []
+    clock.t = gate.cool_until + 0.1
+    gate.poke()
+    ticket = await _admitted(child)
+    assert ticket.counted and expired == []
+    ticket.release()
+
+
 @pytest.mark.asyncio
 async def test_switched_off_the_gate_holds_nothing():
     clock = _Clock()
