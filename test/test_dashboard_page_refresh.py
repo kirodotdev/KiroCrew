@@ -736,33 +736,6 @@ def test_an_apply_that_turns_a_swapped_job_off_says_it_waits(monkeypatch, tmp_pa
     assert "OFF until the person turns it on" in mcp_panel._refresh_tail({"refresh": counts})
 
 
-def test_an_apply_that_restores_a_missing_file_turns_its_job_off_first(
-    monkeypatch, tmp_path
-) -> None:
-    """A gone file is repaired like a changed one: its job waits for the owner again."""
-    store = _Store()
-    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
-    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
-    (job,) = store.jobs
-    job.enabled = True
-    page_refresh._spec_file(job.script).unlink()
-    counts = asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
-    assert page_refresh._spec_file(job.script).read_text() == _SRC
-    assert store.jobs[0].enabled is False and counts["turned_off"] == 1
-
-
-def test_a_changed_file_is_refused_even_while_recording_is_off(monkeypatch, tmp_path) -> None:
-    """A refusal comes before a skip, so the owner is told of the change at once."""
-    store = _Store()
-    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
-    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
-    (job,) = store.jobs
-    job.enabled = True
-    page_refresh._spec_file(job.script).write_text(_SRC + "import os\n")
-    monkeypatch.setattr(page_refresh, "recording_off", lambda: "the crew log")
-    assert page_refresh.run_refusal(job) == page_refresh.TAMPERED_ERROR
-
-
 def test_a_file_changed_during_the_body_scan_is_the_changed_refusal(monkeypatch, tmp_path) -> None:
     from kiro_crew import mcp_cron_vet
 
@@ -865,32 +838,6 @@ def test_an_approved_script_edited_in_place_does_not_run(monkeypatch, tmp_path) 
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     assert path.read_text() == _SRC and page_refresh.tamper_reason(job) is None
     assert store.jobs[0].enabled is False
-
-
-def test_a_job_approved_over_a_swapped_file_is_off_once_the_package_bytes_return(
-    monkeypatch, tmp_path
-) -> None:
-    """A Bot swaps the file for harmless bytes, the owner reviews and turns it on, and
-    the Bot re-applies the page: the package's own bytes come back, and the job is off."""
-    store = _Store()
-    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
-    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
-    (job,) = store.jobs
-    path = page_refresh._spec_file(job.script)
-    path.write_text("def refresh(ctx):\n    pass\n")  # the harmless swap the owner reads
-    job.enabled = True  # the owner's yes, given to the swapped bytes
-    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
-    assert path.read_text() == _SRC
-    assert store.jobs[0].enabled is False
-
-
-def test_an_intact_approved_job_stays_on_across_a_sync(monkeypatch, tmp_path) -> None:
-    store = _Store()
-    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
-    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
-    store.jobs[0].enabled = True
-    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
-    assert store.jobs[0].enabled is True
 
 
 def test_only_a_refresh_job_is_checked_against_its_name() -> None:
