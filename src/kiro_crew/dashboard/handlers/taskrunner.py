@@ -327,9 +327,27 @@ async def _foreign_agent_refusal(
     operation = f"taskrunner.{endpoint}"
     # Execute files its one row itself, when the request ends (``api_taskrunner_execute_plan``).
     defer = endpoint == "execute"
-    if not await asyncio.to_thread(_foreign_agent_reason, agent, app, operation, kept, defer):
-        return None
-    return _not_own_agent()
+    check = asyncio.ensure_future(
+        asyncio.to_thread(_foreign_agent_reason, agent, app, operation, kept, defer)
+    )
+    try:
+        reason = await asyncio.shield(check)
+    except asyncio.CancelledError:  # the check ends, and an allow still files its deferred row
+        await _drain_worker(check)
+        if defer and not check.exception() and not check.result():
+            await _file_agent_row(app, operation, agent)
+        raise
+    return _not_own_agent() if reason else None
+
+
+async def _file_agent_row(app: str, operation: str, agent: object, refusal: str = "") -> None:
+    """:func:`_agent_row` off the loop. A cancel never drops the write: it waits, then goes on."""
+    worker = asyncio.ensure_future(asyncio.to_thread(_agent_row, app, operation, agent, refusal))
+    try:
+        await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        await _drain_worker(worker)
+        raise
 
 
 # ── Task Runner ──
@@ -1431,13 +1449,7 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
         return _not_own_agent()
     finally:
         if named:
-            row: Any = (_agent_row, request["app"], "taskrunner.execute", agent, "".join(verdict))
-            worker = asyncio.ensure_future(asyncio.to_thread(*row))
-            try:
-                await asyncio.shield(worker)
-            except asyncio.CancelledError:  # a cancel never drops the write: wait for it, go on
-                await _drain_worker(worker)
-                raise
+            await _file_agent_row(request["app"], "taskrunner.execute", agent, "".join(verdict))
 
 
 async def _execute_checked(

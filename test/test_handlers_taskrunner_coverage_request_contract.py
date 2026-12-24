@@ -441,6 +441,8 @@ _ENDS = {  # every way an app's execute can end once its agent passed the check:
     "cleanup-cancelled": asyncio.CancelledError,
     "agent-refused-then-cleanup-cancelled": asyncio.CancelledError,
     "cancelled-while-the-row-waits": asyncio.CancelledError,
+    "cancelled-during-the-check": asyncio.CancelledError,
+    "agent-refused-at-the-check-then-cancelled": asyncio.CancelledError,
 }
 
 
@@ -456,6 +458,8 @@ async def test_an_app_execute_that_passed_the_check_files_exactly_one_row(
     req = _execute_on(runner, status, _OWN_AGENT if begun else "x")
     if case == "not-found":
         del runner._runs["p1"]
+    if case == "agent-refused-at-the-check-then-cancelled":
+        (app_agents / "exampleapp--helper.json").unlink()  # the proof now refuses the name
     if case in ("runner-full", "cleanup-cancelled"):
         runner._tasks = {str(n): MagicMock(done=lambda: False) for n in range(9)}
     if case == "runner-refuses-the-start":
@@ -467,13 +471,13 @@ async def test_an_app_execute_that_passed_the_check_files_exactly_one_row(
     slot.abandon.side_effect = asyncio.CancelledError() if "cleanup-cancelled" in case else None
     raised = {"admission-raises": RuntimeError(), "cancelled": asyncio.CancelledError()}.get(case)
     route, replay = "kiro_crew.dashboard.handlers.taskrunner", web.json_response({}, status=202)
+    admit = AsyncMock(return_value=slot, side_effect=raised)
 
     async def _to_thread(func: Any, *args: Any) -> Any:
-        if (
-            case == "cancelled-while-the-row-waits"
-            and getattr(func, "__name__", "") == "_agent_row"
-        ):
-            call.cancel()  # the request is cancelled while its row write still waits for a worker
+        name = getattr(func, "__name__", "")
+        at_row = case == "cancelled-while-the-row-waits" and name == "_agent_row"
+        if at_row or ("the-check" in case and name == "_foreign_agent_reason"):
+            call.cancel()  # the request is cancelled while this hop still waits for a worker
             await asyncio.sleep(0)
         return await real(func, *args)
 
@@ -481,7 +485,7 @@ async def test_an_app_execute_that_passed_the_check_files_exactly_one_row(
         patch(
             "kiro_crew.taskrunner.asyncio.create_task", side_effect=lambda c: MagicMock(c.close())
         ),
-        patch(f"{route}._admit_existing_run", AsyncMock(return_value=slot, side_effect=raised)),
+        patch(f"{route}._admit_existing_run", admit),
         patch(f"{route}._link_existing_run", AsyncMock(return_value=None)),
         patch(
             "kiro_crew.shared_crew.admission_entry.background_replay_response", return_value=replay
@@ -498,6 +502,7 @@ async def test_an_app_execute_that_passed_the_check_files_exactly_one_row(
             end = type(exc)
     assert end == _ENDS[case]
     assert (allows.call_count, denials.call_count) == ((0, 1) if refused else (1, 0))
+    assert admit.await_count == ("the-check" not in case)  # a cancel at the check ends there
 
 
 @pytest.mark.asyncio

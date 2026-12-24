@@ -117,7 +117,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "defer_workflow_attachment": ("function", False, "f14c5ff17c14", "workflow_port"),
     "delete_run": ("function", True, "ae22938dd735", "run_lifecycle"),
     "end_recovery_wait": ("function", False, "b60c5fea256e", "taskq_bridge"),
-    "execute_plan": ("function", True, "912f368aeeb5", "taskrunner"),
+    "execute_plan": ("function", True, "f0ea6662941b", "taskrunner"),
     "mint_task_id": ("function", False, "1c1aaf154bb8", "run_lifecycle"),
     "pause": ("function", False, "2b842e351101", "run_lifecycle"),
     "plan": ("function", True, "cebb5d4eb646", "plan_mode"),
