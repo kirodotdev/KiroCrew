@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import math
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from kiro_crew.skills import _ScopedSkillEntry
 
 
 def readable_user_only_files(
@@ -60,19 +63,25 @@ def readable_user_only_files(
                         sk.PROJECT_SKILL_BODY_CAP if entry.project_root else hooks.MAX_FILE_BYTES
                     ),
                 )
-                if read.content is not None and _fits_kas(read.content, entry.key):
+                if read.content is not None and _fits_kas(read.content, entry):
                     readable.add(os.path.realpath(entry.path))
         return readable
     finally:
         loader.close()
 
 
-def _fits_kas(content: str, key: str) -> bool:
-    """Whether *content* reaches a KAS model: whole, as ``$name`` loads it, or in the
-    whole-line pages of an exact read by *key*."""
+def _fits_kas(content: str, entry: _ScopedSkillEntry) -> bool:
+    """Whether *content* reaches a KAS model: whole, as ``$name`` loads *entry*'s file, or
+    in the pages an exact read by its key returns."""
     from kiro_crew import skills_body_reads as reads
 
-    if len(content.encode("utf-8", "replace")) <= reads.PINNED_SKILL_BODIES_CAP:
+    if os.path.getsize(entry.path) <= reads.PINNED_SKILL_BODIES_CAP:
         return True
-    page = reads.kas_read_capacity(key, reads.SKILL_READ_CAPACITY)
-    return all(len(line.encode("utf-8", "replace")) <= page for line in content.splitlines(True))
+    capacity = reads.kas_read_capacity(entry.key, reads.SKILL_READ_CAPACITY)
+    offset: int | None = 0
+    while offset is not None:
+        page = reads._page_skill_body(content, offset=offset, limit=None, capacity=capacity)
+        if isinstance(page, reads.SkillReadRefusal):
+            return False
+        offset = page.next_offset
+    return True

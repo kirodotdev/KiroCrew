@@ -501,7 +501,7 @@ async def test_a_hidden_skill_kas_refuses_does_not_free_the_name(
     assert rule["match"] == ["shared"]
 
 
-@pytest.mark.parametrize(("line", "times"), [("x", 99_500), ("x\n", 60_000)])
+@pytest.mark.parametrize(("line", "times"), [("x", 99_500), ("x\u2028", 30_000), ("x\n", 60_000)])
 def test_a_body_no_page_can_carry_is_not_delivered(tmp_path, line, times):
     _create_skill(tmp_path / "own", "held", HELD.format("held", FLAG) + line * times)
 
