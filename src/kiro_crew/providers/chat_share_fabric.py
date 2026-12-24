@@ -32,7 +32,11 @@ from kiro_crew import (
     runtime_recovery_fabric,
     turn_timing,
 )
-from kiro_crew.acp import chat_runtime_sharing_fabric, engine_native_leave
+from kiro_crew.acp import (
+    chat_runtime_sharing_fabric,
+    engine_native_leave,
+    kas_deferral_share_fabric,
+)
 from kiro_crew.acp.chat_runtime_sharing import (
     agent_pins_tool_surface,
     agent_spawns_native_subagents,
@@ -222,7 +226,8 @@ class ChatSharePlacement:
         p = self._provider
         return ChatRuntimeKey.build(
             work_dir=self._work_dir,
-            agent=self._agent,
+            # A chat that defers its MCP tools shares by the settings, not by the agent.
+            agent="" if self._shares_by_surface else self._agent,
             sandbox_mode=self._sandbox_tier,
             spawn_sandbox_mode=self._sandbox_mode,
             extra_env=self._extra_env,
@@ -247,6 +252,18 @@ class ChatSharePlacement:
             kas_code_intelligence=self._kas_code_intelligence,
             mask_tree=mask_tree(_facts_of(p), self.session_key),
         )
+
+    def _deferral_key(self) -> str:
+        """:func:`_deferral_key` for this chat as its spec stands now. Blocking."""
+        if not self._tool_surface_pinned:
+            return ""
+        return _deferral_key(self._provider, self._work_dir, self._agent, self.session_key)
+
+    @property
+    def _shares_by_surface(self) -> bool:
+        """Whether the key's spec field holds the Tool Search settings this chat's engine is
+        sent (``kas_deferral_share_fabric.deferral_surface``) in place of its spec."""
+        return self._spec_generation.startswith(kas_deferral_share_fabric.SURFACE_PREFIX)
 
     @property
     def tree_kind(self) -> str:
@@ -275,7 +292,8 @@ class ChatSharePlacement:
         from kiro_crew.sandbox import _forward_ssh_auth_sock, effective_sandbox_mode
 
         generation = (
-            await asyncio.to_thread(agent_spec_generation, self._work_dir, self._agent)
+            await asyncio.to_thread(self._deferral_key)
+            or await asyncio.to_thread(agent_spec_generation, self._work_dir, self._agent)
             if self._keys_spec
             else ""
         )
@@ -522,6 +540,10 @@ class ChatSharePlacement:
                     self.session_key,
                 )
                 record_refused(refusal, backend=backend)
+            sent = kas_deferral_share_fabric.surface_of(runtime)
+            if sent and sent != self._spec_generation:
+                # The spec moved before the handshake: what it defers is on no key.
+                runtime.chat_joinable = False
             return runtime
 
         return found
@@ -868,6 +890,16 @@ def _log_why_not_joined(key: ChatRuntimeKey, session_key: str, runtime: object) 
         logger.debug("chat-runtime-sharing: key diff log failed", exc_info=True)
 
 
+def _deferral_key(provider: AcpProvider, work_dir: str | Path, agent: str, session_key: str) -> str:
+    """What a KAS chat of *agent* that defers its MCP tools keys in place of its spec: the
+    Tool Search settings its engine is sent. ``""`` for every other chat. Blocking."""
+    if provider._client.backend != ACP_BACKEND_KAS:
+        return ""
+    return kas_deferral_share_fabric.deferral_surface(
+        provider._tool_search_settings(), agent, work_dir, session_key
+    )
+
+
 async def _read_facts(
     provider: AcpProvider,
     session_key: str,
@@ -1063,7 +1095,8 @@ async def resolve_chat_share(
         )
         return (
             (
-                agent_spec_generation(work_dir, agent)
+                (pinned and _deferral_key(provider, work_dir, agent, session_key))
+                or agent_spec_generation(work_dir, agent)
                 if pinned or "spec_generation" not in per_session
                 else ""
             ),

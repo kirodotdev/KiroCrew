@@ -13,7 +13,8 @@ The KAS spawn asks :func:`defers_behind_engine_loader` once. It defers only when
 every row of :data:`GATE_ROWS` is sure; any other answer, an input no row names,
 or a check that raises keeps every granted tool loaded, as before. A session is
 never refused for it: a deferring process is published closed to other chats
-(``runtime_spawn_entry``), its sub-agents and run steps take a process of their
+(``runtime_spawn_entry``; with the runtime fabric on it takes the chats that would have
+sent the same settings, ``kas_deferral_share_fabric``), its sub-agents and run steps take a process of their
 own (``kas_subagent_sharing``, ``session_allocation``), and a spec that changes
 mid-chat keeps what the spawn decided until the chat's process next starts.
 """

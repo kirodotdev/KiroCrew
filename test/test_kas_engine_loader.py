@@ -499,7 +499,8 @@ class TestADeferringProcessTakesNoOneElse:
 
 def test_the_wire_value_has_one_reader():
     """``enabled: false`` on a deferring process is safe only while the refusal in
-    ``runtime_session_setup`` is the one code that reads what was sent."""
+    ``runtime_session_setup`` is the one code that acts on what was sent. The share key
+    compares the bytes of the whole and reads no field."""
     root = pathlib.Path(kas_engine_loader.__file__).resolve().parents[1]
     uses = {}
     for path in root.rglob("*.py"):
@@ -508,6 +509,7 @@ def test_the_wire_value_has_one_reader():
         if n:
             uses[path.relative_to(root).as_posix()] = n
     assert uses == {
+        "acp/kas_deferral_share_fabric.py": 1,
         "acp/runtime_class.py": 1,
         "acp/runtime_spawn_launch.py": 1,
         "acp/runtime_session_setup.py": 1,

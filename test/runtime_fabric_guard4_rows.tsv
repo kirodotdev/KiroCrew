@@ -76,6 +76,7 @@ kiro_crew.acp.runtime_session_setup	_narrowed_for_guard	82b8b955ebdf0ce4	shaped	
 kiro_crew.acp.runtime_session_setup	_own_stub_session	6b007f20bccb0bf1	main	L6b		kiro_crew.acp.runtime_session_setup:_own_stub_session	6b007f20bccb0bf1	e3b0c44298fc1c14
 kiro_crew.acp.runtime_session_setup	_refuse_if_loader_unreachable	00b9f801ee610223	main	L6b		kiro_crew.acp.runtime_session_setup:_refuse_if_loader_unreachable	00b9f801ee610223	e3b0c44298fc1c14
 kiro_crew.acp.runtime_session_setup	_session_work_dir	cbe499803bc9b585	main	L6b		kiro_crew.acp.runtime_session_setup:_session_work_dir	cbe499803bc9b585	e3b0c44298fc1c14
+kiro_crew.acp.runtime_spawn_entry	spawn	6a44dc8ce860237b	main	?		kiro_crew.acp.runtime_spawn_entry:spawn	6a44dc8ce860237b	e3b0c44298fc1c14
 kiro_crew.acp.runtime_spawn_launch	_engine_scope_argv	0f15d101a66440e8	shaped	L3	P3: off it returns cgroup_scope_argv(argv), the collaborator main's _launch_tools passed; edition_locks and sandbox are already loaded (sandbox imported at :118)			
 kiro_crew.acp.runtime_spawn_launch	_handshake_client_capabilities	c040f796d8002ebd	ungated	L3	same-as-main (reason 3) (ungated-read-1.md); re-read at main 9e8c0e59cef (#56558): main's edit is merged whole and our lines against main are the same	kiro_crew.acp.runtime_spawn_launch:_handshake_client_capabilities	8f211dfa0b8259b8	4df9bc1ad0bb39af
 kiro_crew.acp.runtime_spawn_launch	_launch_tools	653c987552c4b2a1	ungated	L3	same-as-main (reason 3) (ungated-read-1.md)	kiro_crew.acp.runtime_spawn_launch:_launch_tools	f7d11cd2134bc36b	6a4f4450390d516d
