@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Check } from 'lucide-react'
+import { Check, Loader2 } from 'lucide-react'
 import { Card, CardTitle, Btn } from '../../components/ui'
 import InfoTip from '../../components/InfoTip'
 import { MemoryScopeNotice, memoryQueryRetry } from './MemoryStoreCard'
@@ -24,7 +24,8 @@ export default function MemoryDocCard({ docKey, store, title, info, rows, mono, 
   mono?: boolean
   placeholder: string
   read: (store?: string) => Promise<{ content?: string; content_redacted?: boolean }>
-  write: (content: string, store?: string) => Promise<unknown>
+  /** `base` is the loaded text the draft was started from. */
+  write: (content: string, store?: string, base?: string) => Promise<unknown>
   onDirtyChange?: (dirty: boolean) => void
   /** Overrides the bare "Save" on the button. The crewmate editor passes a
    *  surface-specific label ("Save profile") so it does not collide with the
@@ -55,9 +56,22 @@ export default function MemoryDocCard({ docKey, store, title, info, rows, mono, 
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => { if (savedTimer.current) clearTimeout(savedTimer.current) }, [])
 
+  /** The text the next Save is checked against (its `base`): the loaded text the
+   *  draft was started from. A background refetch never moves it, so a draft typed
+   *  over an older copy is refused (409) and stays in the card instead of replacing
+   *  what was written since. The box takes no typing while its Save is in flight,
+   *  so no draft outlives a Save with a base the user never saw. */
+  const draftBase = useRef<string | undefined>(undefined)
+  const loaded = doc.data?.content
+  /** True from a written Save until the read that follows it lands. The box is
+   *  read-only for that read, not disabled, so focus and the caret stay in it. */
+  const [settling, setSettling] = useState(false)
+  useEffect(() => { if (!doc.isFetching) setSettling(false) }, [doc.isFetching])
+
   const save = useMutation({
-    mutationFn: (content: string) => write(content, store || undefined),
-    onSuccess: (_result, saved) => {
+    mutationFn: ({ content, base }: { content: string; base: string | undefined }) => write(content, store || undefined, base),
+    onSuccess: (_result, { content: saved }) => {
+      setSettling(true)
       // Clear the draft ONLY when it is still what was saved. A PUT of a whole
       // document is not instant, and the textarea stays editable while it is in
       // flight — so an unconditional reset discards every keystroke typed during
@@ -77,13 +91,15 @@ export default function MemoryDocCard({ docKey, store, title, info, rows, mono, 
   // keeping `draft` intact here lets the owner recover unrelated edits after the
   // refusal instead of losing them to the newly masked response.
   const editable = doc.isSuccess && !doc.isFetching && !doc.error && !contentRedacted
-  const value = draft ?? doc.data?.content ?? ''
+  const saving = save.isPending || (settling && doc.isFetching && doc.isSuccess && !contentRedacted)
+  const value = draft ?? loaded ?? ''
   return (
     <Card>
       <CardTitle>
         {title} {info && <InfoTip text={info} />}{' '}
-        <Btn disabled={save.isPending || !editable} onClick={() => save.mutate(value)}>
-          {saved && draft === null ? <><Check className="lucide-inline" /> {i18nT('pages.overview.memoryTab.saved')}</> : saveLabel ?? i18nT('pages.overview.memoryTab.save')}
+        <Btn disabled={!saving && !editable} busy={saving} onClick={() => save.mutate({ content: value, base: draft === null ? loaded : draftBase.current })}>
+          {saving ? <><Loader2 size={14} className="lucide-inline animate-spin" aria-hidden="true" /> {i18nT('pages.settings.remoteCrewPanel.saving')}</>
+            : saved && draft === null ? <><Check className="lucide-inline" /> {i18nT('pages.overview.memoryTab.saved')}</> : saveLabel ?? i18nT('pages.overview.memoryTab.save')}
         </Btn>
       </CardTitle>
       <MemoryScopeNotice error={doc.error ?? save.error} />
@@ -91,11 +107,16 @@ export default function MemoryDocCard({ docKey, store, title, info, rows, mono, 
       {contentRedacted && <p role="status" className="mb-3 text-[13px] text-warn">{i18nT('memoryV2.sensitive_document_read_only')}</p>}
       <textarea
         aria-label={title}
-        disabled={!editable}
-        className={`w-full bg-bg-elevated border border-border rounded-md p-3 text-text text-sm ${mono ? 'font-mono' : 'font-body'} outline-hidden resize-y leading-relaxed transition-colors focus-ring`}
+        disabled={!editable && !saving}
+        readOnly={saving}
+        aria-busy={saving || undefined}
+        className={`w-full bg-bg-elevated border border-border rounded-md p-3 text-text text-sm ${mono ? 'font-mono' : 'font-body'} outline-hidden resize-y leading-relaxed transition-colors focus-ring ${saving ? 'cursor-progress' : ''}`}
         rows={rows}
         value={value}
-        onChange={e => setDraft(e.target.value)}
+        onChange={e => {
+          if (draft === null) draftBase.current = loaded
+          setDraft(e.target.value)
+        }}
         placeholder={placeholder}
       />
     </Card>

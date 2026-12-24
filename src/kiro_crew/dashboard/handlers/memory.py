@@ -116,6 +116,10 @@ class _MemoryDocumentRedacted(Exception):
     """The current whole-document source contains hidden sensitive content."""
 
 
+class _MemoryDocumentChanged(Exception):
+    """The document no longer holds the text the editor started from."""
+
+
 def _memory_document_response(content: str) -> web.Response:
     """Return display-safe document text and whether the response was transformed."""
     safe = _redact_memory_field(content)
@@ -142,7 +146,8 @@ def _memory_document_redacted_response() -> web.Response:
 def _memory_document_changed_response() -> web.Response:
     return web.json_response(
         {
-            "error": "memory changed while this document was being saved",
+            "error": "This document changed after it was opened here, so nothing was saved. Copy any "
+            "text you have not saved on this page, reload the page, then make your change again.",
             "code": "memory_document_changed",
         },
         status=409,
@@ -404,6 +409,14 @@ async def api_memory_preferences(request: web.Request) -> web.Response:
             )
         if _utf8_or_none(content) is None:
             return await _memory_content_not_encodable_response(request, operation)
+        # ``base`` is the text the editor loaded. With one, the Save is written only
+        # while the document still holds exactly that text; with none the baseline
+        # is the server's own read below, which the document always matches.
+        base = body.get("base")
+        if base is not None and not isinstance(base, str):
+            return web.json_response(
+                {"error": "base must be a string", "code": "invalid_memory_content"}, status=400
+            )
         # Offloaded to a worker thread: write_preferences does synchronous
         # atomic file I/O plus an FTS index update, and this handler runs on
         # the gateway event loop — inline, a slow filesystem stalls every
@@ -423,6 +436,8 @@ async def api_memory_preferences(request: web.Request) -> web.Response:
                     def validate_private_preferences(normalized: str) -> None:
                         current = mem.read_preferences()
                         _require_editable_memory_document(current)
+                        if base is not None and current != base:
+                            raise _MemoryDocumentChanged
                         _validate_private_profile_update(state, store, "preferences.md", normalized)
 
                     await asyncio.to_thread(
@@ -433,6 +448,8 @@ async def api_memory_preferences(request: web.Request) -> web.Response:
                     )
                 except _MemoryDocumentRedacted:
                     return _memory_document_redacted_response()
+                except _MemoryDocumentChanged:
+                    return _memory_document_changed_response()
                 except (UnknownMemoryStore, OSError) as exc:
                     return _private_profile_unavailable_response(store, exc)
                 except ValueError as exc:
@@ -449,7 +466,8 @@ async def api_memory_preferences(request: web.Request) -> web.Response:
                     def write_preferences() -> bool:
                         current = mem.read_preferences()
                         _require_editable_memory_document(current)
-                        return mem.write_preferences(content, expected_baseline=current)
+                        expected = current if base is None else base
+                        return mem.write_preferences(content, expected_baseline=expected)
 
                     wrote = await asyncio.to_thread(write_preferences)
                     if not wrote:
@@ -501,6 +519,11 @@ async def api_memory_projects(request: web.Request) -> web.Response:
             )
         if _utf8_or_none(content) is None:
             return await _memory_content_not_encodable_response(request, operation)
+        base = body.get("base")
+        if base is not None and not isinstance(base, str):
+            return web.json_response(
+                {"error": "base must be a string", "code": "invalid_memory_content"}, status=400
+            )
         # Offloaded for the same reason as api_memory_preferences above.
         private = getattr(mem, "_memory_version", 1) == 2
         write_lock = _profile_write_lock if private else _projects_write_lock
@@ -511,6 +534,8 @@ async def api_memory_projects(request: web.Request) -> web.Response:
                     def validate_private_projects(normalized: str) -> None:
                         current = mem.read_projects()
                         _require_editable_memory_document(current)
+                        if base is not None and current != base:
+                            raise _MemoryDocumentChanged
                         _validate_private_profile_update(state, store, "projects.md", normalized)
 
                     await asyncio.to_thread(
@@ -521,6 +546,8 @@ async def api_memory_projects(request: web.Request) -> web.Response:
                     )
                 except _MemoryDocumentRedacted:
                     return _memory_document_redacted_response()
+                except _MemoryDocumentChanged:
+                    return _memory_document_changed_response()
                 except (UnknownMemoryStore, OSError) as exc:
                     return _private_profile_unavailable_response(store, exc)
                 except ValueError as exc:
@@ -537,7 +564,8 @@ async def api_memory_projects(request: web.Request) -> web.Response:
                     def write_projects() -> bool:
                         current = mem.read_projects()
                         _require_editable_memory_document(current)
-                        return mem.write_projects(content, expected_baseline=current)
+                        expected = current if base is None else base
+                        return mem.write_projects(content, expected_baseline=expected)
 
                     wrote = await asyncio.to_thread(write_projects)
                     if not wrote:
@@ -604,6 +632,11 @@ async def api_memory_history(request: web.Request) -> web.Response:
             )
         if _utf8_or_none(content) is None:
             return await _memory_content_not_encodable_response(request, operation)
+        base = body.get("base")
+        if base is not None and not isinstance(base, str):
+            return web.json_response(
+                {"error": "base must be a string", "code": "invalid_memory_content"}, status=400
+            )
 
         # Write to today's history file. Offloaded like the two handlers
         # above (synchronous file I/O on the event loop stalls every other
@@ -616,7 +649,7 @@ async def api_memory_history(request: web.Request) -> web.Response:
             _require_editable_memory_document(current)
             return mem.write_today_history(
                 content,
-                expected_baseline=current,
+                expected_baseline=current if base is None else base,
                 validate_current=_require_editable_memory_document,
             )
 
