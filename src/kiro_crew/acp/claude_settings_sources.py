@@ -36,15 +36,19 @@ from kiro_crew.user_json import loads_user_json, loads_user_jsonc
 CLAUDE_SETTINGS_MAX_BYTES = 1 << 20
 
 
-def claude_config_dir() -> Path | None:
+def claude_config_dir(env: Mapping[str, str] | None = None) -> Path | None:
     """The user's Claude config directory, or None when no home directory resolves.
 
     The resolution the ``claude`` CLI itself makes (``CLAUDE_CONFIG_DIR``, else
     ``~/.claude``), read in the gateway because the child inherits its environment.
+    A launch with variables of its own passes the child's whole *env*.
     """
-    override = os.environ.get("CLAUDE_CONFIG_DIR")
+    override = (os.environ if env is None else env).get("CLAUDE_CONFIG_DIR")
     if override:
         return Path(override)
+    home = env.get("USERPROFILE" if platform_compat.IS_WINDOWS else "HOME") if env else None
+    if home:
+        return Path(home) / ".claude"
     try:
         return Path.home() / ".claude"
     except RuntimeError:
@@ -502,3 +506,44 @@ def user_models_a_family_entry_covers(
         if policy is not None and policy.get("availableModelsMatch") == "exact":
             return []
     return covered
+
+
+def listed_model_ids(
+    *,
+    config_dir: Path | None = None,
+    managed_dir: Path | None = None,
+) -> tuple[dict[str, str], str]:
+    """The model id for each version the user's enforced ``availableModels`` names, by its
+    entry, and whose list it is: ``"user"`` or ``"managed"``.
+
+    A managed list replaces the user's, as in Claude Code. The project's list is not
+    read: a cloned repository controls it. An alias (``opus``) is left out, since Claude
+    Code can refuse an alias beside the versioned ids the same list holds. An entry that
+    ``modelOverrides`` maps is returned as its target, the id claude-agent-acp gives that
+    entry's picker row: under any other spelling the adapter matches the alias's row and
+    asks for the alias. They keep the list's own order.
+
+    ``({}, "")`` when no readable file holds a list. Blocking; never raises.
+    """
+    user_dir = config_dir or claude_config_dir()
+    managed = managed_dir or platform_compat.claude_code_managed_settings_dir()
+    user_files = [user_dir / "settings.json"] if user_dir is not None else []
+    entries: list[str] = []
+    source = ""
+    overrides: dict[str, Any] = {}
+    for tier, files in (("user", user_files), ("managed", _managed_settings_files(managed))):
+        tier_entries: list[str] | None = None
+        for path in files:
+            settings = _settings_object(path) or {}
+            mapped = settings.get("modelOverrides")
+            if isinstance(mapped, dict):
+                overrides.update(mapped)
+            listed = settings.get("availableModels")
+            if isinstance(listed, list):
+                tier_entries = tier_entries or []
+                tier_entries.extend(e.strip() for e in listed if isinstance(e, str))
+        if tier_entries is not None:
+            entries, source = tier_entries, tier
+    versioned = [e for e in entries if any(ch.isdigit() for ch in _split_window_marker(e)[0])]
+    ids = {entry: overrides.get(entry) or entry for entry in versioned}
+    return {entry: i for entry, i in ids.items() if isinstance(i, str)}, source

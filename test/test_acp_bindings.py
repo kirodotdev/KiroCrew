@@ -151,6 +151,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "last_compaction_transient": ("property", False, "a6632a57e602", "acp"),
     "last_infra_error": ("property", False, "134c3f4bdad2", "acp"),
     "last_steer_monotonic": ("property", False, "59162e39f6f1", "acp"),
+    "listed_model_notice": ("property", False, "bb418bb7ece8", "acp"),
     "loaded_capability_template": ("property", False, "bb418bb7ece8", "acp"),
     "manual_compact_unsupported_backend": ("property", False, "f21e39ec5ffb", "acp"),
     "mate_worker_kit_supported": ("property", False, "a6632a57e602", "acp"),
