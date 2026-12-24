@@ -317,7 +317,7 @@ class TestStepTextSentBackMasked:
         _secret_plan(runner)
         steps = _steps_as_the_page_reads(runner)
         steps[2]["description"] = "Write a short summary of the results"
-
+        steps.append({"description": steps[0]["description"]})  # no title: skipped, not counted
         run = await runner.update_plan("plan_test", steps)
 
         assert [(t.title, t.description) for t in run.tasks] == [

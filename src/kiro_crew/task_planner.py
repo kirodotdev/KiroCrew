@@ -685,7 +685,7 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
         for masked_as, raw in ((masked_titles, old.title), (masked_descriptions, old.description)):
             if raw:
                 masked_as.setdefault(masked_step_text(raw), set()).add(raw)
-    rows = [item for item in tasks if isinstance(item, dict)]
+    rows = [item for item in tasks if isinstance(item, dict) and "title" in item]
     sent_titles = Counter(t for r in rows if isinstance(t := r.get("title"), str))
     sent_descriptions = Counter(d for r in rows if isinstance(d := r.get("description"), str))
     for i, item in enumerate(tasks, 1):
