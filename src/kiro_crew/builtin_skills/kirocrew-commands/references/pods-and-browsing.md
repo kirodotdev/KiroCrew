@@ -7,7 +7,7 @@ Moved verbatim from the kirocrew-commands `SKILL.md` core.
 Ephemeral, full-stack Kiro Crew gateways — one per feature worktree — that run on
 their own port + isolated `KIROCREW_HOME` and never touch the live `:5476`
 gateway or shared data. Linux `systemd --user`, macOS `launchd`, Windows Task
-Scheduler. `<wt>` is a worktree name
+Scheduler, or a detached process on Linux not booted with systemd. `<wt>` is a worktree name
 (resolved by directory basename or `feat/<name>` branch convention).
 
 | Command | Description |
@@ -37,8 +37,14 @@ Scheduler. `<wt>` is a worktree name
 | `kirocrew pod api <wt> POST config --data '{…}' --allow-write` | GET and HEAD are permitted by default; every other method needs `--allow-write` |
 
 **Platform:** Linux (`systemd --user`), macOS (`launchd`; no memory/CPU ceiling)
-and Windows (Task Scheduler; no restart on crash, `pod api` unsupported). On a
-host with none of those, every service-manager verb refuses with a one-line
+and Windows (Task Scheduler; no restart on crash, `pod api` unsupported). A Linux
+host not booted with systemd (a plain Docker or hosted dev container, where
+`/run/systemd/system` is missing) runs each pod as a detached process tracked by
+a run record: no memory, CPU or task ceiling and no restart on crash.
+`pod up` and `pod restart` say so, and `pod status --json` and
+each `pod ls --json` row carry `backend` and `not_enforced`. `KIROCREW_POD_BACKEND=systemd` keeps such a host on the
+systemd backend. A host booted with systemd whose user manager is down keeps
+the systemd refusal. On a host with none of those, every service-manager verb refuses with a one-line
 message pointing at `./dev-backend.sh` — it does not crash, and `pod install`
 writes no unit file. `pod url` works anywhere (pure computation).
 

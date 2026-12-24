@@ -370,9 +370,12 @@ from a host shell, or have an administrator run
 `sudo loginctl enable-linger <uid>` — the numeric uid resolves where a name
 lookup answers `Failed to look up user <user>: No such process`. A Cloud Dev
 Desktop reaches the stale case by exporting `DBUS_SESSION_BUS_ADDRESS` from a
-login session whose manager has since stopped. To preview a worktree with no
-systemd at all, use `./dev-backend.sh` from the root of a Kiro Crew source
-checkout; it is a repository script and is not installed with the package.
+login session whose manager has since stopped. A Linux host not booted with
+systemd at all (a plain Docker or hosted dev container) needs none of this:
+pods run there as detached processes, with no memory or CPU ceiling and no
+restart on crash. To preview a worktree without pods, use `./dev-backend.sh`
+from the root of a Kiro Crew source checkout; it is a repository script and is
+not installed with the package.
 
 If doctor reports `session bus: not applicable (no systemd per-user manager on
 this host)`, the host's systemd ships without `user@.service` — Enterprise
@@ -640,6 +643,11 @@ setting does not change that. If compaction fires often:
 - Keep `skills.lazy_load` on (the default) so a large skills set injects only a ranked top-K
   instead of the whole catalog
 - Lower `session.timeout_secs` to recycle sessions more often
+- If one compaction takes minutes on a large window, set
+  `session.compaction_method` to `soft` (Settings → Chat → Advanced →
+  **Compaction Method**): a dashboard chat then starts a fresh session that
+  carries only its recent turns, with no summary call. Older turns leave the
+  agent's memory; the transcript on screen stays whole
 
 ### Build failures
 

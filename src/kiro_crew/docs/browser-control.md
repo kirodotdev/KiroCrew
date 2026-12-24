@@ -98,6 +98,13 @@ finish, read the browser console, take a screenshot (saved as a PNG it can show
 you in the chat), and list, switch or close its own tabs. Like typing, filling
 never reaches a password field.
 
+A read can also return the page's HTML structure instead of its words
+(`read` with `format: "html"`): the tags of the top document, or of one
+element's subtree, with only a fixed set of attributes (ids, classes, roles,
+links, image sources). Every text is shown as `…`, field values and secrets
+are blanked, and `data-*`, `style` and `title` attributes, nested shadow roots
+and frames are left out. The agent reads the words with the ordinary text read.
+
 When the agent reads a page, what a field marked as secret holds is left out: a
 password box, and a field whose name, id or autocomplete says it takes a password,
 passcode, one-time code, card code or token. The agent still sees that the field is
