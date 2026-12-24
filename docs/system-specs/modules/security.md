@@ -6059,8 +6059,12 @@ deny-list`, `kirocrew security report` and `kirocrew policy show` read the same
 snapshot, and `policy show` counts the rules that are on, not the catalog. The
 git-publish category has eight rules, but only
 `git-publish-push-brace-expansion-refspec` is floor-enforced and locked; the other
-git-publish predicates consult the effective enabled set.
-`floor_enforced_builtin_command_ids()` exposes that explicit ungated set for the
+git-publish predicates consult the effective enabled set. The three rows the
+always-on environment-credential check runs by id
+(`denied_rules_tables._ENV_CRED_SHARED_RULE_IDS`: `credential-exfil-env-grep-aws`,
+`credential-exfil-env-awk-sed-aws`, `credential-exfil-printenv-aws`) are
+floor-enforced and locked too, because that check reads no opt-out state.
+`floor_enforced_builtin_command_ids()` exposes those explicit ungated ids for the
 display/API guard. Disabling a locked id returns 409 `floor_enforced`; re-enabling
 is a no-op success. The disable-all control remains available when governance pins
 exist because `compute_effective_denied` force-re-adds only pinned rules.
@@ -6083,7 +6087,10 @@ reaches:
 - **Still always-on, opt-out cannot touch it:** `is_sensitive_path` on every
   resolved path the file tools open, and the OS sandbox's bind-mask of the
   credential stores; no catalog row stands between a shell command and
-  `~/.aws/credentials`, so there is nothing there to opt out of.
+  `~/.aws/credentials`, so there is nothing there to opt out of. The
+  environment-credential check (`_check_env_credential_access`) is always-on as
+  well, and the three catalog rows it runs by id render on and locked
+  (`lock_reason` `floor`), so their toggle cannot report an opt-out it ignores.
 - **Now gated by the rule's own toggle:** the IMDS gate (`_check_imds_access`,
   keyed to `credential-exfil-imds-any`) and the bash exfiltration branches
   (`audit_bash_exfiltration`, each branch keyed to the catalog rule(s) it
