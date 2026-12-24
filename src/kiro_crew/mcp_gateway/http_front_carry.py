@@ -4,11 +4,12 @@ An engine keeps its MCP session id when gatewayd is replaced, and the next daemo
 rebuild that session only from what the one before knew of it: the engine's
 ``initialize`` params and the handshake answer the session was given. A stdio stub
 outlives the daemon and keeps both itself (``stub_bridge``); here the gateway does, on the
-session's grant record. It asks on each liveness pong and before a restart it starts
-(``http_session.keep_handshakes``), and the re-grant brings them back, so a crash loses
-only what the last pong did not see, and a session it did not see is not rebuilt.
+session's grant record. It asks about once a second while sessions open, on each liveness
+pong and before a restart it starts (``http_session.keep_handshakes``), and the re-grant
+brings them back, so a crash loses only what the last ask did not see, and a session it
+did not see is not rebuilt.
 
-What must never be rebuilt cannot wait for a pong: a session its client deleted, and one
+What must never be rebuilt cannot wait for an ask: a session its client deleted, and one
 that asks for a resource subscription, which dies with the daemon. :func:`end_rebuilds`
 writes such an id to a file beside the daemon's socket before the DELETE is answered or
 the subscribe is sent on, and the next daemon reads the file before it serves

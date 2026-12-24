@@ -34,7 +34,7 @@ from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 from kiro_crew import platform_compat
 from kiro_crew.mcp_gateway import http_front, http_session, transport
 from kiro_crew.slack.gateway_runtime import mcp_broker
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import async_wait_until, finished
 
 # The Runtime Fabric's own behaviour: it runs with the fabric on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -615,3 +615,127 @@ async def test_every_liveness_pong_of_the_serving_daemon_asks(monkeypatch):
     _record("s1").daemon_pid = 4321
     await http_session.regrant_after_restart("/sock", 4321)
     assert kept == ["/sock"]
+
+
+# -- between two pongs -------------------------------------------------------------------
+
+
+def _stub(name: str) -> dict[str, Any]:
+    argv = ["-m", http_session.STUB_MODULE, "--server", name]
+    return {"name": name, "command": "python3", "args": argv, "env": []}
+
+
+@needs_listener_handoff
+@pytest.mark.asyncio
+async def test_a_session_opened_after_the_last_pong_is_resumed_after_a_crash(daemon, monkeypatch):
+    """No pong comes here: the grant's own asks bring what the engine was told."""
+    monkeypatch.setattr(http_session, "_FOLLOW_GAP_SECS", 0.0)
+    monkeypatch.setattr(http_session.http_listener, "serving_daemon", lambda _path: ME)
+    daemon.init_reply = _TOLD
+    port = await _front(daemon)
+
+    async def ask(_path: str, frame: dict[str, Any]) -> Any:
+        return json.loads(json.dumps(http_front.apply_grant(frame, ME, ME, {"own": {"time"}})))
+
+    monkeypatch.setattr(http_session, "_ask", ask)
+    try:
+        (element,) = await http_session.serve_over_http(
+            "/sock", ME, "dashboard:chat-a", "stub-new", [_stub("time")]
+        )
+        assert element["type"] == "http", "the front did not take the server"
+        frame = http_session._GRANTED["stub-new"].frame
+        monkeypatch.setitem(globals(), "TOKEN", frame["token"])
+        sid = await _open(port, "time")
+        await async_wait_until(
+            lambda: sid in http_session._GRANTED["stub-new"].frame[http_session.SESSIONS_FIELD],
+            describe=lambda: "the gateway never heard of the session",
+        )
+    finally:
+        await http_front.stop()
+        http_front._GRANTS.clear()
+    # As the engine's answer to the session start leaves it on the record (``http_rule``).
+    kept = dict(http_session._GRANTED["stub-new"].frame, rule="not_in_force")
+    port = await _front(daemon, dict(kept, regrant=True))
+    try:
+        headers = dict(_headers(sid=sid), Authorization=f"Bearer {frame['token']}")
+        status, reply, again = await _post(port, headers, server="time")
+        assert (status, again) == (200, sid) and "result" in reply
+    finally:
+        await http_front.stop()
+
+
+def _answer(seq: int, **sessions: Any) -> dict[str, Any]:
+    fields = {http_session.SESSIONS_FIELD: sessions, "seq": seq}
+    return {"type": "http-handshakes", "handshakes": [], **fields}
+
+
+@pytest.mark.asyncio
+async def test_many_chats_opened_at_once_share_one_line_of_asks(monkeypatch):
+    """One ask at a time for the whole gateway, a gap apart, whatever the number of grants."""
+    monkeypatch.setattr(http_session, "_FOLLOW_GAP_SECS", 0.0)
+    monkeypatch.setattr(http_session.http_listener, "serving_daemon", lambda _path: ME)
+    now = [100.0]
+    monkeypatch.setattr(http_session, "_follow_clock", lambda: now[0])
+    out, most, asked = 0, 0, []
+
+    async def ask(_path: str, frame: dict[str, Any]) -> Any:
+        nonlocal out, most
+        out += 1
+        most = max(most, out)
+        asked.append(frame["since"])
+        await asyncio.sleep(0)
+        out -= 1
+        if len(asked) == 3:
+            now[0] += http_session._FOLLOW_SECS  # quiet for the whole window
+        return _answer(7)  # one change, heard with the first ask
+
+    monkeypatch.setattr(http_session, "_ask", ask)
+    for n in range(500):
+        _record(f"s{n}")
+        http_session._follow("/sock")
+    try:
+        await finished(http_session._FOLLOWING["/sock"], "the asks end once nothing changes")
+        assert asked == [0, 7, 7] and most == 1
+    finally:
+        http_session._GRANTED.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["hung or gone", "no session left"])
+async def test_the_asks_end_with_the_daemon_or_the_last_session(monkeypatch, caplog, why):
+    monkeypatch.setattr(http_session, "_FOLLOW_GAP_SECS", 0.0)
+    asks = AsyncMock(side_effect=asyncio.TimeoutError)
+    monkeypatch.setattr(http_session, "_ask", asks)
+    if why == "hung or gone":
+        _record("s1")
+    try:
+        http_session._follow("/sock")
+        await finished(http_session._FOLLOWING["/sock"], "the asks")
+        assert asks.await_count == (1 if why == "hung or gone" else 0)
+    finally:
+        http_session._GRANTED.clear()
+
+
+@pytest.mark.asyncio
+async def test_an_answer_older_than_one_already_heard_takes_nothing_back(monkeypatch):
+    """A pong's ask and a grant's can be out together, and end in either order."""
+    monkeypatch.setattr(http_session.http_listener, "serving_daemon", lambda _path: ME)
+    record = _record("s1")
+    late: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+    answers = iter([late, None])
+
+    async def ask(_path: str, _frame: dict[str, Any]) -> Any:
+        held = next(answers)
+        return await held if held is not None else _answer(9, s1={"new": "d"})
+
+    monkeypatch.setattr(http_session, "_ask", ask)
+    try:
+        first = asyncio.ensure_future(http_session.keep_handshakes("/sock"))
+        await asyncio.sleep(0)
+        await http_session.keep_handshakes("/sock")
+        late.set_result(_answer(5, s1={}))
+        await finished(first, "the older ask")
+        assert record.frame[http_session.SESSIONS_FIELD] == {"new": "d"}
+        assert http_session._HEARD["/sock"] == (ME, 9)
+    finally:
+        http_session._GRANTED.clear()
