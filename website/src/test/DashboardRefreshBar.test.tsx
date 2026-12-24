@@ -68,7 +68,7 @@ describe('DashboardRefreshBar', () => {
     await waitFor(() => expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled())
   })
 
-  it('a teammate sees a script switched off after failing, with its age and who turns it on', async () => {
+  it('a source with a notice gets one repair line: no row tail, no turn-on link', async () => {
     vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(false)
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
       sources: [source('deploys', { off: true, failed_at: '2026-01-01T00:01:00Z', last_error: 'x' }), source('ci', { off: true, at: '2026-01-01T00:00:00Z', failed_at: '2026-01-01T00:01:00Z', last_error: 'x' })],
@@ -76,9 +76,44 @@ describe('DashboardRefreshBar', () => {
     })
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
     await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-source').map((l) => l.textContent)).toEqual([
-      "deploys refresh was switched off after it failed · the Crew's owner turns it on",
-      expect.stringMatching(/^ci refresh was switched off after it failed · updated .+ · the Crew's owner turns it on$/),
+      'deploys refresh was switched off after it failed',
+      expect.stringMatching(/^ci refresh was switched off after it failed · updated [^·]+$/),
     ]))
+    expect(screen.getAllByTestId('dashboard-refresh-script-failed')).toHaveLength(2)
+  })
+
+  it.each([
+    ['changed', { off: true, job: 'j1', changed: true }],
+    ['failed', { off: true, job: 'j1', failed_at: '2026-01-01T00:01:00Z', last_error: 'x' }],
+  ])('the owner gets no turn-on link on an off source that is %s', async (_name, extra) => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci', extra)], wait_s: 0 })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    await screen.findByTestId('dashboard-refresh-source')
+    await waitFor(() => expect(screen.getByTestId('dashboard-refresh-button')).toBeInTheDocument())
+    expect(screen.queryByTestId('dashboard-refresh-turn-on')).toBeNull()
+  })
+
+  it('a press that starts nothing offers no agent hand-off', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci')], wait_s: 0 })
+    vi.spyOn(api, 'memberDashboardRefresh').mockRejectedValue(
+      new ApiError(409, 'refresh_not_started', JSON.stringify({ error: 'x', code: 'refresh_not_started' })),
+    )
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    fireEvent.click(await screen.findByTestId('dashboard-refresh-button'))
+    const notice = await screen.findByTestId('dashboard-refresh-press-failed')
+    expect(within(notice).queryByRole('button', { name: /ask the agent/i })).toBeNull()
+  })
+
+  it('a press on an unreadable store that started nothing does not hold the button', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci')], wait_s: 0 })
+    const press = vi.spyOn(api, 'memberDashboardRefresh').mockRejectedValue(
+      new ApiError(503, 'refresh_state_unreadable', JSON.stringify({ error: 'x', code: 'refresh_state_unreadable' })),
+    )
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    fireEvent.click(await screen.findByTestId('dashboard-refresh-button'))
+    await waitFor(() => expect(press).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByTestId('dashboard-refresh-button')).not.toBeDisabled())
+    expect(screen.queryByText(/Can refresh again/)).toBeNull()
   })
 
   it('a job paused after failures keeps its row saying how to resume it', async () => {

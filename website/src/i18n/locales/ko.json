@@ -21044,13 +21044,11 @@
         "off_teammate_updated": "{{source}} 새로 고침이 꺼져 있음 · {{ago}} 업데이트됨 · Crew 소유자가 켭니다",
         "changed": "페이지를 적용한 뒤 디스크의 스크립트 파일이 변경되었습니다.",
         "ask_restore": "{{source}}의 대시보드 새로 고침 스크립트가 디스크에서 변경되어 실행되지 않습니다. 페이지를 다시 적용해 복원하세요.",
-        "all_off": "사용하려면 스케줄에서 새로 고침을 켜세요",
+        "all_off": "켜진 새로 고침이 없습니다. 스케줄에서 하나를 켜세요.",
         "script_failed_title": "{{source}} 새로 고침에 실패했습니다. 에이전트에게 스크립트 수정을 요청하세요.",
         "changed_title": "{{source}} 새로 고침이 멈췄습니다. 에이전트에게 페이지를 다시 적용해 달라고 요청하세요.",
         "off_failed": "{{source}} 새로 고침이 실패한 뒤 꺼졌습니다",
-        "off_failed_teammate": "{{source}} 새로 고침이 실패한 뒤 꺼졌습니다 · Crew 소유자가 켭니다",
-        "off_failed_updated": "{{source}} 새로 고침이 실패한 뒤 꺼졌습니다 · {{ago}} 업데이트됨",
-        "off_failed_teammate_updated": "{{source}} 새로 고침이 실패한 뒤 꺼졌습니다 · {{ago}} 업데이트됨 · Crew 소유자가 켭니다"
+        "off_failed_updated": "{{source}} 새로 고침이 실패한 뒤 꺼졌습니다 · {{ago}} 업데이트됨"
       }
     },
     "tasksCapacityCard": {

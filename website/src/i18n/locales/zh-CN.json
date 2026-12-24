@@ -21048,9 +21048,7 @@
         "script_failed_title": "{{source}} 刷新失败。请让代理修复脚本。",
         "changed_title": "{{source}} 刷新已停止。请让代理重新应用页面。",
         "off_failed": "{{source}} 刷新失败后已关闭",
-        "off_failed_teammate": "{{source}} 刷新失败后已关闭 · 由 Crew 所有者开启",
-        "off_failed_updated": "{{source}} 刷新失败后已关闭 · {{ago}}更新",
-        "off_failed_teammate_updated": "{{source}} 刷新失败后已关闭 · {{ago}}更新 · 由 Crew 所有者开启"
+        "off_failed_updated": "{{source}} 刷新失败后已关闭 · {{ago}}更新"
       }
     },
     "tasksCapacityCard": {

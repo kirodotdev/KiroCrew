@@ -16307,9 +16307,7 @@
         "script_failed_title": "{{source}} yenilemesi başarısız oldu. Betiği düzeltmesini ajandan isteyin.",
         "changed_title": "{{source}} yenilemesi durdu. Sayfayı yeniden uygulamasını ajandan isteyin.",
         "off_failed": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı",
-        "off_failed_teammate": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı · Crew sahibi açar",
-        "off_failed_updated": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı · {{ago}} güncellendi",
-        "off_failed_teammate_updated": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı · {{ago}} güncellendi · Crew sahibi açar"
+        "off_failed_updated": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı · {{ago}} güncellendi"
       }
     },
     "migrationPage": {

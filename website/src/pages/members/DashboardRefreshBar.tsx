@@ -8,7 +8,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { MEMBER_DASHBOARD_QUERY_PREFIX } from '../../hooks/useWebSocket'
 import { api } from '../../api/client'
 import type { DashboardRefreshSource } from '../../api/client/agents'
-import { apiErrorCode } from '../../api/apiError'
+import { ApiError, apiErrorCode } from '../../api/apiError'
 import { timeAgo } from '../../utils/timeAgo'
 import { reportForError } from '../../utils/errorReport'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
@@ -16,14 +16,33 @@ import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 /** How often the bar re-reads when each source last landed, so its ages move. */
 const POLL_MS = 60_000
 
+/** Whether a press's 503 says its scripts started (`started` in the body), so the press
+ *  was spent; a store that could not be read starts none and spends nothing. */
+function pressStarted(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false
+  try {
+    const started = (JSON.parse(err.body) as { started?: unknown }).started
+    return typeof started === 'number' && started > 0
+  } catch {
+    return false
+  }
+}
+
+/** Whether a notice below covers *source*: a changed script, or a failing one. That
+ *  notice is the source's one repair line, so its row names no other step. */
+function hasNotice(source: DashboardRefreshSource): boolean {
+  return Boolean(source.changed || source.failed_at)
+}
+
 function sourceLine(source: DashboardRefreshSource, owner: boolean, t: (key: string, values?: Record<string, unknown>) => string): string {
   const name = source.label || source.type
   const at = source.at ? Date.parse(source.at) : NaN
   if (source.off && source.failed_at) {
     // Off after a failure (the cron service's auto-pause, or the owner pausing it):
-    // the row says so, and keeps the data's age like any off row.
-    if (Number.isFinite(at)) return t(owner ? 'pages.membersPage.dashboardRefresh.off_failed_updated' : 'pages.membersPage.dashboardRefresh.off_failed_teammate_updated', { source: name, ago: timeAgo(at / 1000) })
-    return t(owner ? 'pages.membersPage.dashboardRefresh.off_failed' : 'pages.membersPage.dashboardRefresh.off_failed_teammate', { source: name })
+    // the row says so, and keeps the data's age like any off row. Its failure notice
+    // below is its repair line, for the owner and a teammate alike.
+    if (Number.isFinite(at)) return t('pages.membersPage.dashboardRefresh.off_failed_updated', { source: name, ago: timeAgo(at / 1000) })
+    return t('pages.membersPage.dashboardRefresh.off_failed', { source: name })
   }
   if (source.off) {
     // Off is when the data stops moving, so its age stays on the row.
@@ -94,7 +113,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
     },
     onError: (err) => {
       const code = apiErrorCode(err)
-      if (code === 'refresh_state_unreadable') {
+      if (code === 'refresh_state_unreadable' && pressStarted(err)) {
         // The scripts started; only the read after them failed. The press is spent,
         // so the button waits out the gateway's hold, and the state read's own
         // notice says when the ages cannot be read.
@@ -134,9 +153,11 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           waits to be turned on, beside the failure notice below. */}
       {sources.map((source) => (
         <span key={source.type} className="min-w-0 max-w-full [overflow-wrap:anywhere]" data-testid="dashboard-refresh-source">
-          {sourceLine(source, owner, t)}
+          {/* A source with a notice below gets its row's status only: the notice is
+              its one repair line (no "owner turns it on" tail, no turn-on link). */}
+          {sourceLine(source, owner || hasNotice(source), t)}
           {/* The owner turns an off script on right from its row. */}
-          {owner && source.off && source.job && (
+          {owner && source.off && source.job && !hasNotice(source) && (
             <>{' · '}<Link to={`/schedule?job=${encodeURIComponent(source.job)}`} onClick={(event) => openSchedule(event, `/schedule?job=${encodeURIComponent(source.job ?? '')}`)} className="underline" data-testid="dashboard-refresh-turn-on">{t('pages.membersPage.dashboardRefresh.turn_on')}</Link></>
           )}
         </span>
@@ -186,8 +207,9 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           message={pressCode === 'refresh_not_started'
             ? t('pages.membersPage.dashboardRefresh.not_started')
             : t('pages.membersPage.dashboardRefresh.press_failed')}
-          report={reportForError(press.error)}
-          askAgent
+          {...(pressCode === 'refresh_not_started'
+            ? { noHandoffReason: 'The next step is the owner’s own: turn a refresh on in Schedule, or wait for the running one.' }
+            : { report: reportForError(press.error), askAgent: true, onStage })}
           testId="dashboard-refresh-press-failed"
         />
       )}

@@ -22058,9 +22058,7 @@
         "script_failed_title": "L’actualisation de {{source}} a échoué. Demande à l’agent de corriger le script.",
         "changed_title": "L’actualisation de {{source}} est arrêtée. Demande à l’agent d’appliquer de nouveau la page.",
         "off_failed": "L’actualisation de {{source}} a été désactivée après un échec",
-        "off_failed_teammate": "L’actualisation de {{source}} a été désactivée après un échec · le propriétaire de la Crew l’active",
-        "off_failed_updated": "L’actualisation de {{source}} a été désactivée après un échec · mis à jour {{ago}}",
-        "off_failed_teammate_updated": "L’actualisation de {{source}} a été désactivée après un échec · mis à jour {{ago}} · le propriétaire de la Crew l’active"
+        "off_failed_updated": "L’actualisation de {{source}} a été désactivée après un échec · mis à jour {{ago}}"
       }
     },
     "tasksCapacityCard": {

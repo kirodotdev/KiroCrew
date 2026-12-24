@@ -22058,9 +22058,7 @@
         "script_failed_title": "A atualização de {{source}} falhou. Peça ao agente para corrigir o script.",
         "changed_title": "A atualização de {{source}} está parada. Peça ao agente para aplicar a página de novo.",
         "off_failed": "A atualização de {{source}} foi desativada depois de falhar",
-        "off_failed_teammate": "A atualização de {{source}} foi desativada depois de falhar · o dono da Crew a ativa",
-        "off_failed_updated": "A atualização de {{source}} foi desativada depois de falhar · atualizado {{ago}}",
-        "off_failed_teammate_updated": "A atualização de {{source}} foi desativada depois de falhar · atualizado {{ago}} · o dono da Crew a ativa"
+        "off_failed_updated": "A atualização de {{source}} foi desativada depois de falhar · atualizado {{ago}}"
       }
     },
     "tasksCapacityCard": {
