@@ -1077,7 +1077,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "platform_compat_ports.py::probe_port_listeners",
         # Read-only kernel socket attribution: trusted absolute lsof binary,
         # fixed flags and a validated numeric port, no shell/user command.
-        "platform_compat_ports.py::_macos_tcp_peer_pid",
+        "platform_compat_ports.py::_macos_tcp_peer_pids",
         "platform_compat_runtime.py::find_python_interpreter",
         # Windows opener child for os.startfile / webbrowser.open. Fixed argv:
         # `sys.executable -I -c` plus a module constant (and an int for `new`); the

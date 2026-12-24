@@ -11,6 +11,7 @@ different is an issue, so an environment whose release cannot be read stays read
 
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,17 @@ from kiro_crew.agent_sdk.backends_launch import STRANDS_PYTHON_REQUIREMENT
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 
 PINNED = STRANDS_PYTHON_REQUIREMENT.rpartition("==")[2]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_metadata_lookup() -> None:
+    """Drop importlib.metadata's per-path lookup cache before each test builds its site.
+
+    The cache is keyed on the path and its mtime. A passed test's tmp dir is deleted,
+    so the next test can get the same path, and a rebuild inside the same mtime tick
+    would read the deleted test's dist-info.
+    """
+    importlib.invalidate_caches()
 
 
 def _venv_with_harness(project: Path, version: str | None, *, metadata: str | None = None) -> None:

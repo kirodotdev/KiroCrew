@@ -282,7 +282,13 @@ carries none for the same reason (not run live here), and `SendMessage` and
 
 Claude's file tools ask before they touch a host credential path. Every seed carries a
 `permissions.ask` rule for `Read` and for `Edit` on each
-`security.sandbox_credential_targets()` entry, as itself and as everything under it
+`security.sandbox_credential_targets()` entry, and on each Windows profile-folder store
+under a folder `%APPDATA%` or `%LOCALAPPDATA%` moves off its default place, as the
+environment names it (fully qualified), and on each profile-folder store where root resolution
+finds its folder, moved or not (`security.credential_rule_targets()`, which builds them with the
+mask's list from one root lookup: no store is looked up, and a root
+held as written keeps its written spelling alone; the mask holds such a store where its folder
+resolves to only on the home folder's drive), as itself and as everything under it
 (`_claude_credential_ask_rules` in `acp/client_claude_session.py`), after the scheduler
 rules, so such a call reaches Crew's sensitive-path floor in every permission mode,
 `auto` included, and is refused there. In `default`, `plan` and `acceptEdits` a
@@ -1443,6 +1449,11 @@ context assembly, which then leaves out an `AGENTS.md` the project's `CLAUDE.md`
 links to or directly imports, from the steering load and from a member's essential
 snapshot alike
 ([memory-skills-hooks](memory-skills-hooks.md), the steering-resources paragraph).
+`_claude_user_memory_loaded` records which files of `~/.claude/rules` that are also in
+`~/.kiro/steering` this session loads whole: the ones
+`claude_start_memory.user_memory_at_start` read just before the start, when the envelope leaves the `user` source in, which every envelope does today.
+`user_memory_loaded` passes them on, and context assembly leaves out each steering file
+that is one of them and has not changed since.
 
 What the project tiers REFUSE is carried, not dropped. Leaving a tier out must drop its
 allows, never its restrictions, so `_project_settings_restrictions` reads the
@@ -2408,6 +2419,72 @@ child stamp because the call can be the parent's own. A call still open at the t
 is looked for again in the next turn. Tests:
 `test/test_claude_workflow_agent_calls.py`.
 
+### A message sent while a Workflow's agents work
+
+Claude Code moves its own running tool to the background when it takes a steer, and ends
+the turn early, so a steer waits for that tool. A Workflow agent's call looks the same on
+the wire but runs in the agent, where a steer changes nothing. `acp/workflow_steer.py`
+tells them apart for `AcpClient` and the shared runtime's handle.
+
+**Whose call it is.** The look described above also reads the ids of the `tool_use` rows
+it passes; a call named there is an agent's. The row is on disk about a second after the
+call's frame, while the call still runs (measured with claude-agent-acp 0.115.0). A call
+with no such row counts as Claude's own, as does one with an id over `MAX_CALL_ID_BYTES`.
+Past `MAX_AGENT_CALLS` proofs, those of calls no longer open go first; an open call that
+loses its proof counts as Claude's own again, and the log says how many did.
+
+**In a turn a prompt started,** only a call that may be Claude's own holds a steer. The
+steer goes out before the loop's next read once no such call is open, also when a call is
+proven to be an agent's and no result came. A steer still held when the turn ends or is
+stopped is dropped unsent and never reported consumed, so the caller queues it. Every
+person's steer the caller queues counts as a refused message (below): refused at once, held
+and dropped, sent and not taken or not answered, or accepted by a turn that ended without
+running it.
+
+A shared session holds none: `steer()` returns False at once with nothing written, and the
+caller queues the text; a peer message the dashboard holds stays saved and is tried again
+at the next tool boundary. Known gap: on a shared session, a message that lands in the
+second before an agent's call is proven is queued instead of sent.
+
+**In a turn Claude Code started,** no steer is taken and the caller queues the text. A
+person's refused message then ends that turn with a normal `end_turn`, so the text runs
+next, when all of this holds: the session ran a Workflow; every call the turn showed is
+an agent's; Claude itself sent no text, thought, plan or question in it; no approval is
+unanswered; it was not stopped; and nothing arrived for `QUIET_SECS`. Only our read ends.
+Nothing is sent to Claude Code, the agents go on, frames not read yet stay for the next
+turn, and a call still open closes there on its own row. If Claude itself works in the
+turn, the message waits for the turn's own end. A notice of Crew's own (its steer origin
+is not the person's) ends nothing, and neither does text sent in Queue mode, which never
+asks for a steer. The refusal also counts for a turn that begins within `ASK_CARRY_SECS`
+of it, of the end of the turn it was refused in, or of the first turn that ended
+for it, because an agent's next frame can open one before the caller has queued the text
+or its turn has begun. A later end does not start that time again. The next prompted turn
+ends the wait, and so does cancelling the last refused message on the dashboard, also
+when a message sent in Queue mode is still queued
+(`steer_retract.forget_refused_steer`). A refused message that a later try gets into the
+turn waits no more; any other refused one still does (`note_taken`). Known limits: who
+wrote a steer a turn accepted is not kept, so one of Crew's own that its turn did not
+run counts as a person's and can end one agent turn early. Which text it was is not kept
+either, so cancelling it, or one edited in the queue, ends the wait only when no other
+message is left. And a cancel made while no turn runs does not reach the client, so the
+wait goes on until `ASK_CARRY_SECS` is over and can end one agent turn early with no
+message waiting.
+
+**A Stop in a turn Claude Code started** ends the whole Workflow: Claude Code reports each
+running one as `killed`, its agents' open calls get a rejected result, and no agent
+starts another call (measured with claude-agent-acp 0.115.0). Nothing on the wire closes
+the turn, since no prompt is open to answer `cancelled` and Claude's own cycle never ran.
+The turn therefore ends as `cancelled`, with the session kept, once every Workflow that
+ran at the Stop is reported ended and the agents' calls have their results. The other
+conditions above hold here too: while Claude itself works, or a call has no proven owner,
+the turn waits for its own closing frame. `STOP_SETTLE_SECS` after the Workflow's end, a
+call with no result in one last look is shown as failed; if any of the Workflows finished by itself
+just before the Stop, Claude gets that long to wake. With no report of the Workflow's end the
+cancel's grace window runs out and the Stop resets the session, as for any agent that does
+not answer. A cancel the shared runtime's watchdog sends on its own is no Stop here.
+
+Tests: `test/test_claude_workflow_steer.py`, `test/test_dashboard_workflow_steer.py`.
+
 ### Images Claude reads
 
 A Claude Code Read of an image file shows the thumbnail a kiro-cli image-mode read gets
@@ -2455,7 +2532,9 @@ PostToolUse hooks, SEL records, redaction and persistence are a user turn's own.
 writes no user row, its assistant rows carry `meta.origin = {"kind": "agent"}`, it
 records crew-log actor `agent`, and it ends through the normal end-of-turn path,
 so the unread badge and turn sound fire. A message sent while it runs queues
-behind it: the turn is responsive-protected, so a send never cancels it. It is
+behind it: the turn is responsive-protected, so a send never cancels it. When only a
+Workflow's agents work in it, the turn ends for the message (see *A message sent while a
+Workflow's agents work*). It is
 spawned under `independent_turn`, so Shared Crew admits it on its own rather than
 as the finished turn's work. A Stop pressed while it is still being prepared finds
 no open turn to cancel, but the agent's cycle runs natively anyway, so the turn
@@ -2491,8 +2570,8 @@ has no approver behind it, so it cannot inherit the gap below. It is started wit
 only the read built-ins (`tools`: Read, Grep, Glob, WebFetch, WebSearch), an empty
 `mcpServers` array and `strictMcpConfig`, inline settings that add a `permissions.ask`
 rule for each of those five tools (so an in-work-dir read asks too), deny the read tools every host sensitive path
-(`security.sandbox_credential_targets()`, as `Read(//<target>)` and
-`Read(//<target>/**)`) and set `disableAllHooks`, and bypass off; it is pinned
+(`security.sandbox_credential_targets()` and each Windows profile-folder store as configured and where its folder resolves, from one
+root lookup by `security.credential_rule_targets()`, as `Read(//<target>)` and `Read(//<target>/**)`) and set `disableAllHooks`, and bypass off; it is pinned
 like the exclusion path above, and refused below the same version floor. Its setting
 sources are not narrowed, because the user tier carries the provider routing and
 model ids the session needs: an allow rule or `additionalDirectories` entry there

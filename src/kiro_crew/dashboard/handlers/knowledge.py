@@ -75,6 +75,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _build_context_card,
         _internal_only,
         _read_knowledge_config,
+        _session_keeps_nothing,
         add_agent_document_route,
         agent_remove_source,
         agent_scope,
@@ -335,6 +336,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.knowledge.url_fetch import fetch_page  # noqa: F401
     from kiro_crew.knowledge.url_fetch import url_fetch_refusal  # noqa: F401
     from kiro_crew.knowledge.watcher import KnowledgeWatcher  # noqa: F401
+    from kiro_crew.security import as_written_refusal  # noqa: F401
     from kiro_crew.security import is_sensitive_path  # noqa: F401
     from kiro_crew.security import redact  # noqa: F401
     from kiro_crew.sel import sel  # noqa: F401

@@ -65,6 +65,12 @@ A generated function returns `{ data, error, response }`. `unwrap` gives the dat
 Streaming sends a request once and never retries it, because a second `POST /v1/responses`
 runs a second turn.
 
+To create an empty chat in the owner's dashboard, the machine owner uses `createChat`
+(`create_chat` in Python and Rust). It takes no body. The answer is the chat's row, whose `id`
+the other chat calls take. Give each create its own `Idempotency-Key`: a retry
+then gets the same chat, within 24 hours of the first request's arrival and while the gateway has
+not stopped. While Shared Crew is on it is refused (422 `capability_unavailable`).
+
 To follow a dashboard chat's running turn, the machine owner uses
 `crew.streamChat(chatId, { responseId, startingAfter })` in TypeScript,
 `stream_chat(crew, chat_id, response_id=response_id, starting_after=cursor)` in Python,
@@ -75,6 +81,53 @@ chat raises `CrewApiError` with status `404` and code `turn_not_running`. A stre
 ends before `response.completed`, `response.failed` or `response.incomplete` raises
 `StreamClosedError` with the last response id and sequence number seen; resume with
 that `response_id` and `starting_after`.
+
+To know when to open that stream, follow the instance's events: `chat.turn.started` names
+the chat in `data.chat`. This follows the next turn that starts, in any chat, and then stops:
+
+```ts
+for await (const event of crew.streamEvents()) {
+  if (event.type !== 'chat.turn.started') continue;
+  for await (const part of crew.streamChat(event.data.chat as string)) console.log(part.type);
+  break;
+}
+```
+
+```python
+for event in stream_events(crew):
+    if event.type == "chat.turn.started":
+        for part in stream_chat(crew, event.data["chat"]):
+            print(part.type)
+        break
+```
+
+The samples leave these cases to the caller:
+
+- The turn ended before the stream opened: `CrewApiError` with status `404` and code
+  `turn_not_running`. The reply is in the chat's items. The code is `not_found` when the chat
+  was closed.
+- A newer turn of that chat is already running: the stream carries that one. To tell, compare
+  `response.metadata.turn` of the `response.created` event, a string, with `data.turn` of the
+  start event, a number. A regenerated turn runs again under the same number, so equal numbers
+  do not prove it is the same run; `response.id` is new for each run.
+- The event stream ends before a turn starts, as when the gateway stops: the loop ends with no
+  turn followed. Open the event stream again.
+- The chat is closed while its turn streams: the reply is cut off. The stream ends with
+  `response.incomplete`, or with `StreamClosedError` when the chat leaves the list before its
+  turn ends. Read `GET /v1/crew/chats` again to see which chats are open.
+
+A cron job's scheduled run in a chat's tab sends no `chat.turn.started`, so these loops do not
+see it. `streamChat` still follows such a run when it has a stream; a run without one is the
+`404 turn_not_running` above.
+
+An app that follows every chat reads the events in one task and follows each turn in its own.
+
+To follow one chat's own events (`turn.started`, `tool.called`, `approval.requested`,
+`turn.completed` and others), the machine owner names it: `crew.streamEvents({ chat, since })`
+in TypeScript, `stream_events(crew, chat=chat_id, since=seq)` in Python, and
+`EventsFilter { chat, since, .. }` in Rust. Resume with the last `seq` as `since`; a cursor the
+server cannot continue from raises `CrewApiError` with status `410` and code
+`resync_required`. All three refuse `conversation` and `chat` together before sending.
 
 ## Names
 

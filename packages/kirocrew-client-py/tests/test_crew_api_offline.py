@@ -24,6 +24,7 @@ from kirocrew_client import (
     aio,
     api,
     astream_chat,
+    astream_events,
     astream_response,
     models,
     stream_chat,
@@ -280,6 +281,55 @@ def test_a_request_model_goes_out_under_the_spec_field_names() -> None:
         assert json.loads(request.content)["text"]["format"]["schema"] == {"type": "object"}
 
 
+def test_a_chat_is_created_with_the_key_and_no_body_and_the_201_is_its_row() -> None:
+    seen: list[httpx.Request] = []
+    row = {
+        "id": "chat_" + "0" * 32,
+        "object": "chat",
+        "instance": "crew-1",
+        "title": None,
+        "model": "ada",
+        "parent_id": None,
+        "conductor": False,
+        "created_at": 1,
+        "last_turn_at": None,
+        "last_activity_at": None,
+        "status": "idle",
+        "last_speaker": None,
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(201, json=row)
+
+    chat = api.create_chat(_crew(handler, token="tok-1"), idempotency_key="key-1")
+    assert (chat.id, chat.title) == (row["id"], None)
+    [request] = seen
+    assert (request.method, request.url.path) == ("POST", "/v1/crew/chats")
+    assert request.headers["idempotency-key"] == "key-1"
+    assert request.content == b""
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (403, "lts_gate_closed"),
+        (403, "origin_not_allowed"),
+        (415, "unsupported_media_type"),
+        (503, "instance_unavailable"),
+        (503, "prune_in_progress"),
+    ],
+)
+def test_a_refused_create_carries_the_error_the_spec_gives(status: int, code: str) -> None:
+    media = _deref(SPEC["paths"]["/v1/crew/chats"]["post"]["responses"][str(status)])["content"]
+    body = media["application/json"]["examples"][code]["value"]
+    with pytest.raises(CrewApiError) as caught:
+        api.create_chat(_crew(lambda request: httpx.Response(status, json=body)))
+    error = caught.value
+    assert (error.status, error.code, error.request_id) == (status, code, body["error"]["request_id"])
+    assert isinstance(error.body, models.Error)
+
+
 def test_a_file_upload_goes_out_as_multipart_with_its_name() -> None:
     seen: list[httpx.Request] = []
     stored = {
@@ -375,6 +425,33 @@ def test_an_event_stream_that_ends_in_an_error_frame_raises_resync_required() ->
             seen.append(event.seq)
     assert (caught.value.status, caught.value.code, caught.value.raw["error"]["latest_seq"]) == (410, "resync_required", 9)
     assert seen == [4]
+
+
+def test_stream_events_names_one_chat_or_one_conversation_and_refuses_both_without_sending() -> None:
+    seen: list[tuple[str, list[tuple[str, str]]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, request.url.params.multi_items()))
+        return httpx.Response(200, text="", headers={"content-type": "text/event-stream"})
+
+    filters: list[dict[str, Any]] = [{"chat": "chat 1&x", "bot": ["bot_1", "bot_2"], "since": 42}, {"conversation": "conv_1"}, {}]
+    both = {"conversation": "conv_1", "chat": "chat_1"}
+    crew = _crew(handler, token="t")
+    for chosen in filters:
+        assert list(stream_events(crew, **chosen)) == []
+    with pytest.raises(ValueError, match="cannot be combined"):
+        stream_events(crew, **both)
+
+    async def run() -> None:
+        async with _acrew(handler, token="t") as acrew:
+            for chosen in filters:
+                assert [event async for event in astream_events(acrew, **chosen)] == []
+            with pytest.raises(ValueError, match="cannot be combined"):
+                astream_events(acrew, **both)
+
+    asyncio.run(run())
+    queries = [[("chat", "chat 1&x"), ("bot", "bot_1"), ("bot", "bot_2"), ("since", "42")], [("conversation", "conv_1")], []]
+    assert seen == [("/v1/crew/events", query) for query in queries] * 2
 
 
 def test_a_responses_stream_error_event_is_yielded_not_raised() -> None:

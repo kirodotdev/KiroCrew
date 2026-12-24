@@ -240,6 +240,26 @@ async def test_pass_runs_the_exchange_and_binds_every_timeout(granted):
 
 
 @pytest.mark.asyncio
+async def test_a_fixture_tool_on_a_later_page_of_the_list_is_found(granted):
+    result = {"tools": [{"name": "other_tool"}], "nextCursor": "p2"}
+    first = FakeResponse(200, {"jsonrpc": "2.0", "id": 2, "result": result})
+    session = FakeSession([*upto_list(first), tools_list_ok(tools=("other_tool", FIXTURE_TOOL))])
+    result = await run_one(session, cache_dir=granted)
+    assert (result["verdict"], result["tools_listed"]) == ("PASS", 2)
+    assert session.calls[-1][1]["json"]["params"] == {"cursor": "p2"}
+
+
+@pytest.mark.asyncio
+async def test_a_later_page_with_no_tools_field_is_malformed_not_a_missing_tool(granted):
+    result = {"tools": [{"name": FIXTURE_TOOL}], "nextCursor": "p2"}
+    first = FakeResponse(200, {"jsonrpc": "2.0", "id": 2, "result": result})
+    second = FakeResponse(200, {"jsonrpc": "2.0", "id": 4, "result": {}})
+    result = await run_one(FakeSession([*upto_list(first), second]), cache_dir=granted)
+    assert result["verdict"] == "FAIL"
+    assert result["errors"] == ["tools/list did not return a list"]
+
+
+@pytest.mark.asyncio
 async def test_the_sweep_never_invokes_a_provider_tool(granted):
     """No tools/call even fully credentialed with the tool advertised -- a call
     from here would skip governed dispatch and its SEL record."""

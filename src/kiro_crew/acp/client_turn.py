@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, AsyncGenerator, AsyncIterator, Callable
 from kiro_crew import platform_compat
 from kiro_crew.acp import (
     batch_guard,
+    client_mimocode_session,
     disposed_session,
     harness_notices,
     launch_tuning,
@@ -47,6 +48,7 @@ from kiro_crew.acp import (
     plan_checklist,
     raw_sdk_tasks,
     workflow_agent_calls,
+    workflow_steer,
 )
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
@@ -84,6 +86,7 @@ from kiro_crew.acp.session_handle_native_children import (
     NATIVE_CHILD_ROSTER_CAP,
     closed_child_sid,
 )
+from kiro_crew.acp.tool_call_facts import facts_event
 from kiro_crew.acp.transport_errors import (
     AcpError,
     AcpProcessDied,
@@ -126,6 +129,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     claude_steer_runs,
 )
+from kiro_crew.acp.types_stop import engine_stop_reason
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_FORBIDDEN_MODES,
     ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST,
@@ -427,6 +431,7 @@ async def _prompt_loop(
         self._codex_compaction_pending = False
         deadline = time.monotonic() + timeout
         consecutive_empty = 0
+        mimo_answered = False  # a MiMo Code frame of this turn's answer was read
         # The idle clocks below, and every stamp they measure from, are on
         # platform_compat.awake_now(), which a host sleep does not advance: on
         # Windows time.monotonic() counts a sleep, so a turn silent across one
@@ -505,6 +510,7 @@ async def _prompt_loop(
                 lambda wait: self._read_message(timeout=wait),
                 min(remaining, _READ_TIMEOUT),
                 none_is_silence=True,
+                agent_turn_id=req_id if req_id == _AGENT_STARTED_REQUEST_ID else None,
             )
             if msg is None:
                 consecutive_empty += 1
@@ -725,6 +731,10 @@ async def _prompt_loop(
                 # A grant ``approve_tool`` refused under an ``mcp`` control installed
                 # mid-session: stopped here, where the turn can carry the remedy.
                 await self._tripwire_mimocode_governed_mcp(msg)
+                # A model call that returned nothing fails the turn.
+                mimo_answered = mimo_answered or client_mimocode_session.is_turn_content(msg)
+                if action == "complete" and not mimo_answered:
+                    client_mimocode_session.raise_if_empty_turn(self, msg)
             if action == "permission" and (
                 (
                     self._defers_shell_permission
@@ -780,6 +790,7 @@ async def _prompt_loop(
         # stops taking steers on every exit.
         if self._steering_turn_req == req_id:
             self._steering_turn_req = None
+        workflow_steer.end_turn(self)
         # Release any cooperative-stop waiter regardless of how the loop
         # ends. The callers set the precise stop reason on the clean
         # "complete" path before this runs (idempotent); on abnormal exit
@@ -1139,7 +1150,7 @@ async def _dispatch_events(
     """Shared event dispatch loop for prompts and commands."""
     self.last_prompt_stats = self.last_prompt_stats.carry_over()
     self._reset_native_child_turn()
-    _draws_background = raw_sdk_tasks.begin_draw(self)
+    _draws_background = raw_sdk_tasks.begin_draw(self, prompted=req_id != _AGENT_STARTED_REQUEST_ID)
     self._engine_fallback.begin_prompt(self)
     # Credits held between turns (see ``_track_metadata``): billed here, once.
     stats = self.last_prompt_stats
@@ -1233,6 +1244,7 @@ async def _dispatch_events(
             reason = ""
             if isinstance(result, dict):
                 reason = result.get("stopReason", "") or ""
+            _stated = reason
             self._track_prompt_usage(result)
             if _pi_model_error is not None and reason == STOP_REASON_END_TURN:
                 await _prompt_events.aclose()
@@ -1283,6 +1295,7 @@ async def _dispatch_events(
             yield AcpEvent(
                 kind=EVENT_COMPLETE,
                 stop_reason=reason,
+                engine_stop_reason=engine_stop_reason(_stated, refused=_refusal is not None),
                 refusal=_refusal,
                 usage=self.last_prompt_stats.to_turn_usage(),
             )
@@ -1306,6 +1319,7 @@ async def _dispatch_events(
                 yield AcpEvent(
                     kind=EVENT_COMPLETE,
                     stop_reason=reason,
+                    engine_stop_reason=engine_stop_reason("", refused=_refusal is not None),
                     refusal=_refusal,
                     usage=self.last_prompt_stats.to_turn_usage(),
                 )
@@ -1526,6 +1540,11 @@ async def _dispatch_events(
             if tool_refine_event:
                 await self._skill_reads.note(tool_refine_event)
                 yield tool_refine_event
+            elif not tool_event and not tool_result_event:
+                # A status or a location with nothing to show (``facts_event``).
+                _facts = facts_event((msg.params or {}).get("update") or {})
+                if _facts is not None:
+                    yield _facts
         elif action == "metadata":
             self._track_metadata(msg)
         elif action == "compaction":

@@ -19,14 +19,14 @@ Instance fields written: ``_agent``, ``_agent_capabilities``, ``_agent_version``
 ``_pid``, ``_private_state_dir``, ``_process``, ``_process_instance``,
 ``_process_tree_confirmed_dead``, ``_prompt_capabilities``, ``_reader_task``, ``_sandbox_cleanup``, ``_scope_unit``,
 ``_skill_projection_generation``, ``_spawn_agent_env``, ``_spawn_monotonic``,
-``_spawn_skill_projection``, ``_spawn_spec``, ``_kas_telemetry_sent``, ``_spawn_start_token``, ``_start_time``, ``_stderr_task``,
+``_spawn_skill_projection``, ``_spawn_wall``, ``_spawn_spec``, ``_kas_telemetry_sent``, ``_spawn_start_token``, ``_start_time``, ``_stderr_task``,
 ``_tool_search_wire``, ``defers_mcp_tools``.
 
 ``_with_mcp_sign_in_storage`` (a plain function handed the runtime) also writes
 ``_mcp_secret_server`` and ``_mcp_prereg_sent``, and ``_with_mcp_apps`` writes
 ``_mcp_apps_declared``.
 
-Instance fields read: ``_acp_backend``, ``_agent_env_override``, ``_background_qos``, ``_extra_env``, ``_kas_telemetry_override``, ``_forward_ssh_auth_sock_override``,
+Instance fields read: ``_acp_backend``, ``_agent_env_override``, ``_background_qos``, ``_codex_external_sandbox_override``, ``_extra_env``, ``_kas_telemetry_override``, ``_forward_ssh_auth_sock_override``,
 ``_founder_hosts_other_sessions``, ``_founder_session_key``, ``_governance_scope``, ``_harness_pin``, ``_launch_agent``, ``_member_context``, ``_model``, ``_native_skill_projection_enabled``, ``_record_tree_in_background``, ``_refuse_over_ceiling_launch``, ``_sandbox_mode``, ``_scratch_dir``, ``_shared_scratch``, ``_ssh_auth_sock_forwarded``,
 ``_tool_search``, ``_work_dir``.
 """
@@ -418,6 +418,7 @@ async def _resolve_spawn_plan(self: AcpRuntime) -> SpawnPlan:
             harness_pin=self._harness_pin,
             extra_env=dict(self._extra_env or {}),
             agent_env=getattr(self, "_agent_env_override", None),
+            codex_external_sandbox=getattr(self, "_codex_external_sandbox_override", None),
         )
     )
     # The ONE derived-spec gate on this path, and the one host-level gate that is
@@ -964,6 +965,9 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         _point_private_state_at_scratch(env, plan.private_state_env, private_state_dir)
 
     step_t0 = time.monotonic()
+    # Read before the child exists, so no log it writes predates the cutoff
+    # its exited-log copy compares mtimes with.
+    spawn_wall = time.time()
     launched = await launch(
         self,
         LaunchRequest(
@@ -1002,6 +1006,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
     _add_spawn_step(self, "launch", step_t0)
     self._process = launched.process
     self._pid = self._process.pid
+    self._spawn_wall = spawn_wall
     # The same token the child carries in its environment (minted above, so
     # it could be passed in); random, not pid-derived, so it cannot
     # false-match a later spawn that the OS handed a recycled pid.

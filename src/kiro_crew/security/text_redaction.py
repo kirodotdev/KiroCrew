@@ -61,9 +61,29 @@ def redact_with_findings(text: str) -> tuple[str, list[str], list[str]]:
     return pass_compose.compose(text)
 
 
-def redact(text: str) -> str:
-    """Apply all redaction passes (exfiltration URLs + credentials)."""
-    return redact_with_findings(text)[0]
+def redact(text: str, *, escaped_quotes: bool = False) -> str:
+    """Apply all redaction passes (exfiltration URLs + credentials).
+
+    ``escaped_quotes`` is for a cron's run text: a script or command cron's output, failure
+    reason and ``notify()`` text, which its Last Error, run history and notifications show,
+    and the job name and reason ``cron_failure._scrubbed`` reads for a failure, auto-pause or
+    interrupted-run notice (an agent turn's exception alert keeps its own redaction, job name
+    included).
+    There a quoted value after a credential label is read on past a quote its own quoting
+    escapes, so the value is masked whole
+    (:data:`~kiro_crew.security.redaction_structured.known_key.ESCAPED_QUOTES`). Every other
+    caller reads a quoted value to its first quote.
+    """
+    if not escaped_quotes:
+        return redact_with_findings(text)[0]
+    # Lazy: the structured detectors load on first use, as redaction.py loads them.
+    from .redaction_structured.known_key import ESCAPED_QUOTES
+
+    reading = ESCAPED_QUOTES.set(True)
+    try:
+        return redact_with_findings(text)[0]
+    finally:
+        ESCAPED_QUOTES.reset(reading)
 
 
 #: The letters of one short plain word closing a sentence ("settled.", "they've.").

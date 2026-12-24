@@ -55,7 +55,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -63,7 +63,7 @@ from typing import Any, TypeGuard
 from urllib.parse import urlencode, urlsplit
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
+from kiro_crew.atomic_write import atomic_write, fsync_dir, on_event_loop, read_bytes_with_retry
 from kiro_crew.crew_teams import TEAM_MEMBERS_MAX
 from kiro_crew.dashboard import (
     crew_api_chat_names,
@@ -78,6 +78,7 @@ from kiro_crew.dashboard.crew_api_instance_events import (
 )
 from kiro_crew.dashboard.token_auth_tokens import _b64url_decode, _b64url_encode, _ct_eq
 from kiro_crew.members import MEMBER_NAME_MAX_CHARS, is_dispatchable_member_name
+from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -102,7 +103,7 @@ PAUSED_BY_USER = "user"
 PAUSED_BY_APP_OFF = "app_off"
 #: :meth:`LocalAuthorization.in_memory_stop`: a stop only the record replacing the file holds.
 STOP_PENDING = "pending"
-#: :meth:`LocalAuthorization.in_memory_stop`: a stop the record this process wrote holds.
+#: :meth:`LocalAuthorization.in_memory_stop`: a stop the record this process wrote or read holds.
 STOP_WRITTEN = "written"
 #: A grant's ``kind`` (:func:`_kind`); the installed and entry modules write the last two.
 KIND_LOCAL = "local"
@@ -227,18 +228,80 @@ _PRINTABLE_RE = re.compile(r"^[\x20-\x7e]+\Z")
 # (grant, rotation) has exactly one spelling.
 _REFRESH_RE = re.compile(r"lr_(grt_[A-Za-z0-9_-]{16})\.(0|[1-9][0-9]{0,15})\.([A-Za-z0-9_-]{43})")
 _USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ23456789"
-# shortcut: one lock, so one gateway process owns the record. Take a file lock when a
-# second process serves these routes.
+#: Held around each read and write of the record in this process. A change also holds
+#: :func:`_one_writer`, taken first: another process may be changing the record too.
 _LOCK = threading.Lock()
-#: Per record path, a pair: the grants the last record this process wrote holds stopped
-#: (paused, revoked or dropped), and those only the record now replacing the file stops.
+#: One changing thread of this process at a time waits for the record's lock file.
+_WRITER = threading.Lock()
+#: How long a change waits for each of the two, :data:`_WRITER` and the lock file, before it
+#: fails: twice this in all. A change reads and writes one small file and an audit row, so a
+#: longer hold is a stuck holder.
+RECORD_LOCK_SECS = 10.0
+#: Per record path, a pair: the grants the last record this process wrote or read holds
+#: stopped (paused, revoked or dropped), and those only the record now replacing the file stops.
 #: Set under :data:`_LOCK`, the pair in one assignment: the second just before a record
 #: replaces the file; once it has, the first to its stops and the second emptied, before
 #: the write returns (so before a route stops the grant's turns); a record that is not
 #: written empties the second. A check that must not read the file
 #: (``crew_api_unattended``, under a transport's write lock) still sees a stop this
-#: process writes at once; one another process wrote is seen at the next file read.
+#: process writes at once; one another process wrote is here from this process's next read
+#: of the file (:meth:`LocalAuthorization._load`).
 _STOPPED: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
+
+
+class RecordNotLocked(ValueError):
+    """The record's lock could not be taken, so nothing was changed: its lock file cannot be
+    used, or (:class:`RecordBusy`) somebody else holds it. A ``ValueError``:
+    ``InstanceLog.change`` marks its stream lost on an ``OSError``, which may follow a
+    write, and this never does."""
+
+
+class RecordBusy(RecordNotLocked):
+    """The record's lock was not free in time, so trying again later can work."""
+
+
+@contextmanager
+def _one_writer(path: Path) -> Iterator[None]:
+    """Around a whole change of the record at *path*, its read included: one at a time, in
+    any thread or process. Raises :class:`RecordBusy` when either lock is not free within
+    :data:`RECORD_LOCK_SECS`; on the event loop, where neither is waited for, at once.
+    A lock file that cannot be used raises :class:`RecordNotLocked` from its cause. The lock
+    file stays: removing it would let two in. A change that issues a token reads its clock
+    inside: the wait can be longer than what it times."""
+    if not _WRITER.acquire(timeout=0 if on_event_loop() else RECORD_LOCK_SECS):
+        raise RecordBusy("the grant record is being changed")
+    try:
+        with ExitStack() as held:
+            lock_file = f"{path}.lock"
+            try:
+                mkdirs_owner_only(path.parent)
+                fd = held.enter_context(platform_compat.open_lock_file(lock_file))
+                held.enter_context(platform_compat.file_lock(fd, timeout=RECORD_LOCK_SECS))
+            except OSError as exc:
+                if exc.errno is None:  # file_lock's own refusal: the lock is still held
+                    raise RecordBusy("the grant record's lock could not be taken") from exc
+                raise RecordNotLocked(
+                    f"the lock file {lock_file} cannot be used ({type(exc).__name__})"
+                ) from exc
+            yield
+    finally:
+        _WRITER.release()
+
+
+@contextmanager
+def _unwaited_on_loop(lock: Any) -> Iterator[None]:
+    """Hold *lock*. On the event loop it is not waited for: held elsewhere, it raises
+    :class:`RecordBusy`."""
+    if not on_event_loop():
+        with lock:
+            yield
+        return
+    if not lock.acquire(blocking=False):
+        raise RecordBusy("the grant record is in use")
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 class AuthError(Exception):
@@ -721,39 +784,47 @@ class LocalAuthorization:
         self._gone: list[str] = []
 
     @contextmanager
-    def _revocations(self, announce: bool = True) -> Iterator[list[str]]:
+    def _revocations(self, announce: bool = True, tidy: bool = True) -> Iterator[list[str]]:
         """Around every write of the record. Collect the grants a change revokes, and
         announce each once the change is over. Enter it before :data:`_LOCK` (``with
         self._revocations() as revoked, _LOCK:``), so the stream is prepared before the
         lock is taken and written after it is let go. Add a grant's id only after the
         record that revokes it was written: a change whose write fails announces nothing.
         *announce* is false for a change that revokes nothing: it then prepares nothing.
+        The body holds :func:`_one_writer`, let go before the announcement too.
 
         Last, with :data:`_LOCK` let go, the instance stream of each grant the change
-        revoked or its write dropped as expired is removed (:meth:`_remove_streams`)."""
+        revoked or its write dropped as expired is removed (:meth:`_remove_streams`). That
+        waits for the streams' lock; with *tidy* false it is left to the startup sweep."""
         events = self._instance_events
         revoked: list[str] = []
         if events is None:
-            yield revoked
+            with _one_writer(self._path):
+                yield revoked
             return
         try:
             if not announce:
-                yield revoked
+                with _one_writer(self._path):
+                    yield revoked
             else:
                 with events.change():
                     try:
-                        yield revoked
+                        with _one_writer(self._path):
+                            yield revoked
                     finally:
                         for grant_id in revoked:
                             events.announce(GRANT_REVOKED, None, grant_id=grant_id)
         finally:
-            self._remove_streams(events, revoked)
+            if tidy:
+                self._remove_streams(events, revoked)
 
     def _remove_streams(self, events: InstanceLog, revoked: list[str]) -> None:
         """Remove the stream of each grant in *revoked* and of each a successful write
         dropped. Call it without :data:`_LOCK`. Never raises: a file that cannot be
-        removed stays for the startup sweep (``InstanceLog.remove_ended``)."""
-        with _LOCK:
+        removed stays for the startup sweep (``InstanceLog.remove_ended``), and so do the
+        dropped grants' when this runs on the event loop and the lock is held."""
+        gone: list[str] = []
+        with suppress(RecordBusy), _unwaited_on_loop(_LOCK):
             gone, self._gone = self._gone, []
         for grant_id in dict.fromkeys([*revoked, *gone]):
             try:
@@ -766,8 +837,11 @@ class LocalAuthorization:
 
     # ── the record ────────────────────────────────────────────────────
 
-    def _load(self) -> dict[str, dict[str, dict[str, Any]]]:
-        """The record. A missing file is empty; an unreadable one raises, so nothing is granted."""
+    def _read(self) -> dict[str, dict[str, dict[str, Any]]]:
+        """The record. A missing file is empty; an unreadable one raises, so nothing is granted.
+
+        Needs no lock: a write replaces the whole file, so this is the record before or
+        after it. For a first look; what decides a change is read by :meth:`_load`."""
         try:
             raw = read_bytes_with_retry(self._path, max_bytes=_STATE_MAX_BYTES)
         except FileNotFoundError:
@@ -779,6 +853,21 @@ class LocalAuthorization:
             and isinstance(data.get("grants"), dict)
         ):
             raise ValueError("local authorization record is malformed")
+        return data
+
+    def _load(self) -> dict[str, dict[str, dict[str, Any]]]:
+        """:meth:`_read`, and put the stops it holds into :data:`_STOPPED`: another process
+        may have written them. Call it under :data:`_LOCK`."""
+        data = self._read()
+        grants, key = data["grants"], str(self._path)
+        # A grant a write here dropped is in no file; it stays stopped.
+        dropped = _STOPPED.get(key, (frozenset(), frozenset()))[0] - grants.keys()
+        stopped = {
+            gid
+            for gid, grant in grants.items()
+            if not isinstance(grant, dict) or grant.get("status") != ACTIVE
+        }
+        _STOPPED[key] = (dropped | stopped, frozenset())
         return data
 
     def _encode(self, state: dict[str, dict[str, dict[str, Any]]], now: float) -> str:
@@ -897,8 +986,8 @@ class LocalAuthorization:
             "state": state_param,
             "code_challenge": challenge,
         }
-        now = self._clock()
         with self._revocations(announce=False), _LOCK:
+            now = self._clock()
             state = self._load()
             request_id = query.get("request_id", "")
             if request_id:
@@ -1084,7 +1173,7 @@ class LocalAuthorization:
         return grant if _works_now(grant, now) else None
 
     def in_memory_stop(self, grant_id: str) -> str:
-        """:data:`STOP_WRITTEN` when the last record this process wrote holds grant
+        """:data:`STOP_WRITTEN` when the last record this process wrote or read holds grant
         *grant_id* stopped, :data:`STOP_PENDING` when only the record now replacing the
         file does, else ``""``. No file."""
         written, pending = _STOPPED.get(str(self._path), (frozenset(), frozenset()))
@@ -1093,7 +1182,7 @@ class LocalAuthorization:
         return STOP_PENDING if grant_id in pending else ""
 
     def stopped_in_memory(self, grant_id: str) -> bool:
-        """Whether the last record this process wrote, or the one it is writing, holds grant
+        """Whether the last record this process wrote or read, or the one it writes, holds grant
         *grant_id* stopped. No file."""
         return bool(self.in_memory_stop(grant_id))
 
@@ -1107,6 +1196,11 @@ class LocalAuthorization:
         same test app token auth makes before it lets a grant's token act."""
         grant = self._working_grant(grant_id)
         return grant is not None and grant.get("status") == ACTIVE and not _app_off(grant)
+
+    def holds_scope(self, grant_id: str, scope: str) -> bool:
+        """Whether grant *grant_id* works now and its scopes in effect hold *scope*."""
+        grant = self._working_grant(grant_id)
+        return grant is not None and scope in _effective_scopes(grant)
 
     def memory_global(self, grant_id: str) -> bool:
         """Whether grant *grant_id*'s Global memory switch is on now. ``False`` for a
@@ -1212,8 +1306,8 @@ class LocalAuthorization:
         _require_subject(caller)
         if memory is not None and memory not in MEMORY_SETTINGS:
             raise MemorySettingUnknown("memory must be read, read_write or none")
-        now = self._clock()
         with self._revocations(announce=False), _LOCK:
+            now = self._clock()
             state = self._load()
             rec = _pending_request(state["requests"], request_id, now)
             given_ent = list(entitlements or ())
@@ -1303,8 +1397,8 @@ class LocalAuthorization:
         """Revoke one grant and every token under it, audited under *caller*. ``False``
         when there is none. A grant already revoked stays so: nothing is written or audited."""
         _require_subject(caller)
-        now = self._clock()
         with self._revocations() as revoked, _LOCK:
+            now = self._clock()
             state = self._load()
             grant = state["grants"].get(grant_id)
             if grant is None or grant["expires_at"] <= now:
@@ -1380,8 +1474,8 @@ class LocalAuthorization:
     ) -> tuple[dict[str, Any], bool] | None:
         """:meth:`update`'s write under the lock: the grant's record and whether this call paused it."""
         _require_subject(caller)
-        now = self._clock()
         with self._revocations(announce=False), _LOCK:
+            now = self._clock()
             state = self._load()
             grant = state["grants"].get(grant_id)
             if not _works_now(grant, now):
@@ -1473,9 +1567,9 @@ class LocalAuthorization:
         grant that lists chats has its instance stream marked lost, so its next read is
         ``410 resync_required``: the chat events of the pause were not written to it."""
         _require_subject(caller)
-        now = self._clock()
         resumed = False
         with self._revocations(announce=False), _LOCK:
+            now = self._clock()
             state = self._load()
             grant = state["grants"].get(grant_id)
             if not _works_now(grant, now):
@@ -1513,9 +1607,9 @@ class LocalAuthorization:
     ) -> dict[str, Any]:
         if max(map(len, (client_id, code, redirect_uri, verifier))) > PRESENTED_MAX:
             raise AuthError("invalid_request", "a field is too long")
-        now = self._clock()
         presented = _digest(code)
         with self._revocations() as revoked, _LOCK:
+            now = self._clock()
             state = self._load()
             rec = next(
                 (
@@ -1587,9 +1681,9 @@ class LocalAuthorization:
     ) -> dict[str, Any]:
         if max(map(len, (client_id, refresh_token, scope))) > PRESENTED_MAX:
             raise AuthError("invalid_request", "a field is too long")
-        now = self._clock()
         parts = self._refresh_parts(refresh_token)
         with self._revocations() as revoked, _LOCK:
+            now = self._clock()
             state = self._load()
             grant = state["grants"].get(parts[0]) if parts else None
             # A paused grant refreshes too: refusing would make the app drop its token,
@@ -1678,8 +1772,8 @@ class LocalAuthorization:
         parts = self._refresh_parts(token)
         claims = None if parts else self._claims(token)
         grant_id = parts[0] if parts else str(claims.get("grant_id")) if claims else ""
-        now = self._clock()
         with self._revocations() as revoked, _LOCK:
+            now = self._clock()
             state = self._load()
             grant = state["grants"].get(grant_id)
             # A paused grant can be given up as well: that only takes power away.

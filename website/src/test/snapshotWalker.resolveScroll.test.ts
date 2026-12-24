@@ -17,6 +17,7 @@ const HARNESS_DIR = join(__dirname, '../../../src/kiro_crew/browser_harness')
 function walker(): {
   snapshot: () => { nodes: { name: string; ref?: string }[] }
   resolve: (ref: string, scroll?: boolean) => { ok: boolean; x?: number; y?: number }
+  check: (ref: string, kind: string) => { ok: boolean; x?: number; y?: number }
 } {
   const lines = readFileSync(join(HARNESS_DIR, 'snapshot_walker.js'), 'utf8').split('\n')
   while (lines.length && (!lines[0].trim() || lines[0].trimStart().startsWith('//'))) lines.shift()
@@ -76,5 +77,31 @@ describe('resolve', () => {
     boxes.set(link, [100, 340, 200, 44])
     expect(w.resolve(ref, false)).toMatchObject({ ok: true, y: 362 })
     expect(scrolls).toBe(1)
+  })
+})
+
+describe('with the page zoomed by a pinch', () => {
+  it('gives each centre as input takes it, from the corner of what is in view', () => {
+    setHtml(document.body, '<main><button id="t">Go</button></main>')
+    const button = document.querySelector('#t') as Element
+    boxes.set(document.querySelector('main') as Element, [0, 0, 800, 600])
+    boxes.set(button, [500, 400, 200, 44])
+    ;(document as unknown as { elementFromPoint: unknown }).elementFromPoint = () => button
+    const real = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    const pinch = (offsetLeft: number, offsetTop: number) =>
+      Object.defineProperty(window, 'visualViewport', { configurable: true, value: { offsetLeft, offsetTop } })
+    try {
+      const w = walker()
+      const ref = w.snapshot().nodes.find(n => n.name === 'Go')?.ref as string
+      for (const [left, top] of [[0, 0], [400, 300]]) {
+        pinch(left, top)
+        const at = { ok: true, x: 600 - left, y: 422 - top }
+        expect(w.resolve(ref)).toMatchObject(at)
+        expect(w.check(ref, 'click')).toEqual(at)
+      }
+    } finally {
+      if (real) Object.defineProperty(window, 'visualViewport', real)
+      else delete (window as { visualViewport?: unknown }).visualViewport
+    }
   })
 })

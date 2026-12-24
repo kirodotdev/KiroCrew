@@ -483,14 +483,15 @@ def _record_lock_path(name: str) -> Path:
 
 
 @contextmanager
-def app_record_lock(name: str) -> Iterator[None]:
+def app_record_lock(name: str, *, timeout: float | None = None) -> Iterator[None]:
     """Hold *name*'s cross-process record lock; reentrant within one thread.
 
     POSIX ``flock`` / Windows ``msvcrt.locking`` via ``platform_compat.file_lock``,
     bounded and FAIL-CLOSED: a lock that cannot be taken raises, so no writer
     proceeds unserialized. A nested acquire in the same thread (a transaction
     calling ``_write_installed``) reuses the held lock instead of deadlocking on
-    a second descriptor.
+    a second descriptor. *timeout* is how long to wait, ``file_lock``'s own ceiling
+    when ``None``; 0 tries once.
     """
     held: dict[str, int] = getattr(_record_lock_state, "held", None) or {}
     _record_lock_state.held = held
@@ -507,7 +508,7 @@ def app_record_lock(name: str) -> Iterator[None]:
     ensure_directory(path.parent)
     fd = platform_compat.open_create_or_existing(path, os.O_RDWR)
     try:
-        with platform_compat.file_lock(fd, exclusive=True):
+        with platform_compat.file_lock(fd, exclusive=True, timeout=timeout):
             held[name] = 1
             try:
                 yield
@@ -1299,6 +1300,8 @@ def _declared_grant_entries(permissions: Any) -> dict[str, list[str]]:
 #: entries its trust card listed (``install_app(agent_tools_consent=...)``).
 #: ``harnessRequirements``: the guarantees an app's runs may require, which may move
 #: such a run off the owner's default harness.
+#: ``hosts``: machines the app launches in the owner's cloud account, which bill them. An
+#: install approves it only where its card showed it (``hosts_grant.approved_on_install``).
 _OWNER_APPROVED_FAMILIES = (
     BOT_GRANT_FAMILY,
     "browserSites",
@@ -1308,6 +1311,7 @@ _OWNER_APPROVED_FAMILIES = (
     "browserRecipeWatch",
     "agentTools",
     "harnessRequirements",
+    "hosts",
 )
 
 
@@ -1696,9 +1700,14 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     """
     # Deferred, the second one off the MCP servers' listing path, which imports this module.
     from kiro_crew.apps import browser_recipes  # noqa: PLC0415
-    from kiro_crew.apps import pull_requests_grant  # noqa: PLC0415
     from kiro_crew.apps import unattended_grant  # noqa: PLC0415
-    from kiro_crew.apps import members_grant, pods_grant, slack_grant  # noqa: PLC0415
+    from kiro_crew.apps import (  # noqa: PLC0415
+        hosts_grant,
+        members_grant,
+        pods_grant,
+        pull_requests_grant,
+        slack_grant,
+    )
     from kiro_crew.apps.host_data_grants import GRANT_KEY as HOST_DATA_KEY  # noqa: PLC0415
 
     name = str(app_info.get("name", ""))
@@ -1709,6 +1718,7 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
         slack_grant.GRANT_FAMILY,
         pods_grant.GRANT_FAMILY,
         pull_requests_grant.GRANT_FAMILY,
+        hosts_grant.GRANT_FAMILY,
     )
     for family in STAGED_GRANT_FAMILIES:
         if (
@@ -1719,7 +1729,7 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
             or family == HOST_DATA_KEY
         ):
             # ``permissions.workerAutoApprove``, ``members``, ``unattended``, ``slack``,
-            # ``pods`` and ``pullRequests`` are flags, not entry lists, and
+            # ``pods``, ``pullRequests`` and ``hosts`` are flags, not entry lists, and
             # ``permissions.hostData`` builds its seams from what is declared: each stays
             # as declared, because every use re-reads the owner's approval
             # (``app_holds_worker_auto_approve``, ``app_members_sdk.grant_refusal``,

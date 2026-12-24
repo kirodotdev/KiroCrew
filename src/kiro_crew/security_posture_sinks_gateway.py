@@ -1102,6 +1102,20 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "before it is cut. The dashboard's own view is unchanged.",
     ),
     (
+        "Crew API tool call details",
+        "dashboard/crew_tool_data.py",
+        "What the engine said of a tool call and of an approval's options, served to the "
+        "machine owner in GET /v1/crew/chats/{chat_id}/stream and .../items and in the owner's "
+        "approvals: the input object, the edits, the paths, the kind, the call's id and the stop "
+        "reason. All of it is redacted in full (`always_scan`), whatever the owner's switch says. "
+        "The whole value is redacted as one text, before any part is left out for its size, "
+        "and each string of it alone, names too, and a "
+        "string is served only when both leave it standing, so a private key sent line by line "
+        "is not. A token cut in two over two values is known by neither reading, here as in the "
+        "text form. What cannot be settled is dropped and marked. A chat's saved row keeps the "
+        "kind and the status alone; the rest is only in the running turn's memory.",
+    ),
+    (
         "Crew API chat list",
         "dashboard/crew_api_chat_rows.py",
         "The title of each chat served by GET /v1/crew/chats, to the owner and to an app "
@@ -1351,6 +1365,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "read's reason, on their way to the app (App Kit seam level 97). Core's own cache "
         "answers; the result passes `redacted_value_for_app` as a new structure, and the "
         "provider sign-in never leaves core.",
+    ),
+    (
+        "An app's remote hosts",
+        "apps/hosts_sdk.py",
+        "A host an app launched through `ctx.hosts`, as ids, states and times, and a failed "
+        "call's reason, on their way to the app (App Kit seam level 105). The launch job's "
+        "error line and a failure's text pass `redacted_for_app`, with a name from the "
+        "owner's profile registry replaced; the device-code sign-in prompt, AWS's unredacted "
+        "text and the failure log never cross.",
     ),
     (
         "An app's workflow runs",

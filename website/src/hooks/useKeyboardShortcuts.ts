@@ -323,6 +323,7 @@ export const SHORTCUT_LABEL_KEY: Record<string, string> = {
   'edit-last-message': 'hooks.useKeyboardShortcuts.edit_last_message',
   // Reused: the "+" menu tile this chord opens.
   'upload-file': 'components.chatInput.upload_file',
+  'submit-comments': 'hooks.useKeyboardShortcuts.submit_all_comments',
   'list-indent': 'hooks.useKeyboardShortcuts.indent_list_line',
   'list-outdent': 'hooks.useKeyboardShortcuts.outdent_list_line',
   'stash-prompt': 'components.promptStash.shortcut_label',

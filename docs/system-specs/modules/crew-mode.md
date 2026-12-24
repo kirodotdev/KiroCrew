@@ -4191,7 +4191,7 @@ view: a stage opened for another of its sessions closes the older one.
   "Heartbeat (each run uses credits)", whose value when it turns on always
   names how often and the daily bound, the default too ("On, every 1 hr (up to
   24 runs a day)"), and "Every 1 hr (up to 24 runs a day)" for a changed
-  interval (`member_goals.wakes_per_day`: 48, 24, 12 or 6 over the whole day, and
+  interval (`member_goals.wakes_per_day`: 144, 48, 24, 12 or 6 over the whole day, and
   the wakes inside the Heartbeat's active hours when it has them, read off the
   snapshot's `heartbeat_hours` (`change_card_catalog_kinds.HEARTBEAT_HOURS_KEY`) or
   the goal card's `heartbeat.hours` -- the window is the Schedules tab's, never a
@@ -4307,12 +4307,12 @@ view: a stage opened for another of its sessions closes the older one.
   with `heartbeat` off and `interval` 60, and with no `heartbeat_offer` (the
   answer to a goal card's Heartbeat checkbox, `accepted` or `declined`; any
   other stored value reads as none). Its `interval` is one of
-  `member_goals.HEARTBEAT_INTERVALS` (30, 60, 120, 240 minutes; anything
+  `member_goals.HEARTBEAT_INTERVALS` (10, 30, 60, 120, 240 minutes; anything
   else is refused `invalid_interval`, and a stored value outside the list reads
   as 60), and its one schedule (`goal-heartbeat:<slug>`, removed with the
   Bot by `crew_removal._remove_goal_check_ins` like the others) runs on the
-  clock's marks (`goal_reminder.cron_expr_for`: `*/30 * * * *`, `0 * * * *`,
-  `0 */2 * * *`, `0 */4 * * *`), never at the shared time of day. Its active
+  clock's marks (`goal_reminder.cron_expr_for`: `*/10 * * * *`, `*/30 * * * *`,
+  `0 * * * *`, `0 */2 * * *`, `0 */4 * * *`), never at the shared time of day. Its active
   hours (`member_goals_hours.active_hours`), `active_from` (a whole hour, 0-23)
   up to but not including `active_to` (1-24), in the zone the schedule runs in
   (the record's timezone when it names one, else the gateway's default zone:
@@ -4976,6 +4976,28 @@ returns a piece, `crewmate_prompts.fill(key, **values)` fills its named
 `test_crewmate_prompts.py` holds the rule: every piece is read by an
 assembler, every key an assembler names exists, and no sentence of any piece
 is left as a literal in those modules.
+
+A Bot with a member id is also told of its own knowledge library. The execution record
+decides, not the desk (`mate_worker.is_told_of_own_library`):
+
+| Turn | Text |
+|---|---|
+| the Bot itself: its desk, a channel turn, a task run or hook, a scheduled turn or sequence on its own agent, a sub-agent that runs as it on its own agent | `conductor.knowledge_item` |
+| its own worker (`mate_worker.is_own_worker_execution`): a hand-off, a scheduled turn, a sub-agent run on it | `worker.knowledge` |
+| a delegate on any other template | none |
+| a Bot with no member id, and its worker | none |
+| a heartbeat, a chat that is no Bot's | none |
+
+An incognito or temporary session gets its row's text, which says that such a chat adds
+nothing. `test_every_caller_gets_the_text_its_record_calls_for` pins the table. At the
+desk the text follows `conductor.crew_log_section`; elsewhere it follows the identity.
+Both texts name what goes there with
+`knowledge_add_document` (an SOP or runbook, a long write-up, a research result, a
+retro), to search it with `local_knowledge_search` before that work is done again, and
+what stays in memory; the worker also names the `source_uri` in its report's
+`artifacts`. A Bot with no member id has no such library (its documents go to the Global
+one), so it and its worker are told neither. That is why the text is not in
+`worker.principles`: the worker template is shared and cannot tell the two apart.
 
 Every crewmate-only concept and tool is named once in the conductor's own
 system section: `conductor.crew_log_section` (`[YOUR CREW LOG, DASHBOARD AND
@@ -7199,9 +7221,39 @@ each one the worker keeps exactly is written into the Bot's file and runs on KAS
 form) is written as the object-form entry Crew fires the same way, with its
 `timeout` in seconds as `timeout_ms`, and one switched off (`enabled: false`) is
 left out, since it runs nowhere (`mate_spec_policy.object_form_hooks`); an `agent`
-action, a trigger with no object-form event, `confirm: true` and a document with a
-name of its own have no such entry (the object form has no slot for the name the
-`hooks` governance list knows it by, `<agent>/<Event>/<name>`).
+action, a trigger with no object-form event and `confirm: true` have no such entry.
+A document with a name of its own keeps the name the old agent's `hooks` governance
+list knew it by, `<old agent>/<Event>/<name>`, in the entry's Crew-only
+`_crewHookName` key (`mate_spec_policy.hook_names`), so a rule written for that
+name still applies on the worker; one whose name the list cannot use alone (two of
+its documents share it) has no such entry. Its number on the old agent
+(`<old agent>/<Event>/<n>`) is not kept: like every carried hook, it is numbered
+on the worker. The Bot's own sessions can edit its file, so the key alone names
+nothing: the name is honoured only from the Bot-move ledger's rows for that Bot
+(`migrated.json` `carried_hook_names.<member_id>`, each a name with the event,
+command and matcher of the entry carried for it, `hook_event_governance.carried_identity`,
+sealed read-only to every sandboxed process).
+The move and the repair write a Bot's rows under the ledger lock with its hold
+(`mate_restriction_carry.record_carry`), from the old agent's own documents and
+only for an entry the carry wrote, never from a key the file already held; a
+failed repoint undoes them with the hold, and a person's release of a hold keeps
+them. A repair that leaves the file as it is (nothing missing, or a recheck that
+keeps its hold) still drops each row for a name the old agent does not give now
+for an entry the file holds.
+A Bot's worker session reads its Bot's rows, for the `member_id` its merged
+spec was built for, in both readers that judge its hooks by name (the turn's
+`crew_fired_spec_hooks` and the sub-agent cover's `kas_target_hooks.session_hooks`;
+`mate_restriction_carry.session_hook_names`); every other reader (a user-level,
+project or folder agent's turn, a sub-agent target) reads every entry by its own
+number, and so does the worker for an entry the rows do not list, one a template
+copied included. While the ledger is damaged on disk (a file that cannot be read,
+or a row of that Bot of another shape or missing a field), or the session's record
+or its member id cannot be read, that name cannot be confirmed: a `preToolUse`
+entry whose `_crewHookName` holds a name fails both readers as a spec that cannot be
+read does (a gated turn's tool calls are blocked, the cover covers nothing), and
+such an entry on another event does not run; a ledger file that cannot be read also
+makes every call of a Bot the ledger names ask a person (below). No spec Crew sends
+kiro-cli or KAS carries the Bot file's hooks.
 Each other one, and every one of a Bot whose
 worker backend applies none of them (`applies_restrictions`), is **held** instead,
 never written in a form that would stop the worker from starting. A held
@@ -7519,8 +7571,10 @@ tool appends to its reply. `work_dispatch` makes both calls and appends the note
 once, the seed's (the newer), or the create's when the seed carried none. A server of the worker's
 that the worker spec withholds from every session on its harness, decided from the
 spec before any session starts (`mate_capability_catalog.spec_unusable`, the
-start's own rule: `kas_spec_projection.spec_withheld` on KAS,
-`session_mcp_withheld.spec_withheld` on claude and codex), or that the target
+start's own rule: on KAS, `kas_spec_projection.spec_withheld` and each entry the
+spec itself switches off, which KAS is never handed, named "switched off" as the
+session's report names it; on claude and codex, `session_mcp_withheld.spec_withheld`),
+or that the target
 worker slot's MCP report says its session cannot use, is left off the worker's
 list and named in a sentence of its own instead (`dispatch.worker_unusable`).
 The spec answers on `session_create`, on a send that starts a new session and
@@ -8121,8 +8175,27 @@ resolved `member` selection on the conductor into the worker's record shape (a
 `template` selection on `kirocrew-mate-worker`; member, store, memory mode and
 app kept), the shape a hand-off and a scheduled turn give it. Answered from the
 record alone, so it reads no file on the loop. The run is never looked up by
-name (`_validate_agent` is unchanged, so neither the conductor nor the worker
-can be spawned as `agent=`); the run turn publishes the session as the
+name (`_validate_agent` is unchanged, so the conductor cannot be spawned as
+`agent=`). A spawn that names `kirocrew-mate-worker` where the omitted agent
+resolves to that Bot's worker is the omitted spawn: `resolve_spawn_agent`
+(`gate_execution`) drops the name and takes the omitted spawn's execution, and
+anywhere else the name is refused `agent_not_found` as before. A spawn that
+targets a crewmate (`crew` or `target_member`), an app spawn and a
+continuation keep the name, so the app-ownership check and governance's agent
+scope still judge it. A spawn with no name that runs the caller's own worker,
+the named worker included, is judged by the agent scope as `kirocrew-mate-worker`
+(`mate_worker.spawn_policy_agent`), the name its turn is judged by, so a policy
+that leaves the worker out refuses it at admission. A spawn that selects a
+`crew` is not judged that way, since its turn is judged by the crew's name. That
+decision is
+made once, from the parent's execution: a gate re-entry carries the child record
+the first pass wrote, which a kept name already rewrote into the worker's shape,
+so it keeps the name (`/api/spawn` marks the execution it hands over as the
+parent's, `_execution_is_parent`). `/api/spawn` also counts that name as
+omitted for the light tier, so a `light` spawn naming the worker gets the same
+pins as one that omits it, from the worker or from its Bot's conductor chat:
+both ask the one predicate, `mate_worker.names_own_worker`. The run turn
+publishes the session as the
 Bot's worker (`note_worker_session`), so its backend selection and kit
 follow the Bot, and refuses a worker whose backend cannot carry its kit
 (`worker_kit_backend_refusal` over `crewmate_worker_backend`, or the spawn's own
@@ -8405,6 +8478,7 @@ the unfiled crew members and the stamps all stay.
 | A PEER's crew members stay rows in the federated session list (`sessionSources.ts`): a local crew member leaves the list because its root's Crew panel lists it, but a peer's root opens in the crew window, which has no such panel, and the panel reads this gateway's slots and routes, so for a peer's crew member the list is the one way in. The rows keep their `crew_root` / `crew_mode_root` stamps for the marks | `website/src/pages/chat-sidebar/sessionSources.ts`, `website/src/hooks/useInstanceSessions.ts` |
 | What a hidden crew member (its root open) owes the person rides on its root. The Command Bar's Needs You lifts a conductor mode root whose workers wait on a tool approval with the Approve pill and the count (`crewWaitingApprovals` over the FULL slot set, the count the fleet page's command center uses); the root's own approval, when it has one, reads as any session's. The sessions view still lists no crew member | `website/src/components/commandBar/CommandBarOverlay.tsx`, `website/src/components/commandBar/CommandBarOverlayRootRows.tsx` |
 | Crew panel data: a worker's group (`approval`, `working`, `with_conductor`, `interrupted`, `waiting`, `done`; an idle worker whose own bounded loop will wake it, `ledger_wake.worker_looping` sent as `looping`, is `working`, and so is its milestone, its goal-board card and, when every open item loops, its conductor's row: "N running", no new word; any other idle worker whose slot row reads `interrupted`, its last turn ended with no reply, is `interrupted`, "Turn interrupted", and the conductor's row counts it as waiting), the root summary, the sub-dispatcher order, the Status view's milestone state, Done-when and Recap rules, and the steer receipt notice | `lib/crewWorkers.ts`, `pages/chat/command-center/ConductorModeCrewPanel.tsx`, `lib/crewSteerNotice.ts`, `types/index.chat.ts` |
+| **What the conductor's row calls stalled.** Each open item in the root's `crew_work` that does not wait on a person carries `stale_at_ms`, the time it goes stale unless its worker's turn is running (`0`: never), from the ledger's own `is_stale`. Two kinds are always `0`: a remote worker's item, and an item with no worker and no report, which the Board shows as Not started, so the row names no crew member for it. A bound worker that never reported still goes stale, and so does an item that reported and then lost its worker. The conductor's patrol and the Board's `stale` flag keep `is_stale` as it is | `dashboard/crew_work.py` (`summarize`), `website/src/lib/crewWork.ts`, `website/src/components/crew/useCrewRootAttention.ts` |
 | **The Status view cuts no text.** Every Status text wraps, a long word (a SHA, a path) included, with no ellipsis, line clamp or tooltip standing in for it. The Overview shows the goal's whole first sentence (`goalSentence`, parentheticals removed), the goal's whole own "Done when" sentence (`goalDoneWhen`, ending at a sentence end, never inside a number such as "0.63 s", or where `Plan:` starts) and, when the goal text has a `Changed:` part, its last entry as **Latest change** (`latestChange`): an entry starts with its time at the start of the part, a line or after a ";", and one that carries a date also says how long ago it was ("Latest change, 2d ago: ...", the entry's own stamp in the `title`), so a goal the main chat never re-planned reads as old. No `Changed:` entry, no line. The line reads only the goal text: nothing is stored for it and the conductor's prompts are unchanged. A milestone whose member sits in the List's Turn interrupted group and would read waiting, quiet or not started says Turn interrupted instead, in the sidebar's interrupted-line words for that member's session (`useInterruptedRowLabel`: then Resume, or the sign-in first; the words alone where its composer offers no Resume, or for a member whose session row this browser does not hold), then the PR it named and the member's last words. A milestone's right column is the time since its last report, a running turn's too (the spinner says it runs). The done fold reads only "N done", folded or open. A sort menu beside the Milestones heading (the session list's Sort by rows: Started, Updated, A → Z, each both ways) orders every group alike; its default, "Open by start, done by finish", lists open milestones in dispatch order, oldest first, and the done and dropped folds by finish time (`closed_at`, else the last report), newest first. The choice is kept per browser (`mc-conductor-milestones-sort`). Every sort compares parsed instants, never stamp text, because the ledger writes each stamp in its host's own offset. From six milestones up a search box (the Workers list's) narrows the rows by title, summary or PR number ("#62"), opens both folds when a search starts (the person can still fold and unfold them during it, and their own fold choice comes back when the box is cleared), and says "No milestone matches." when nothing does; the query is kept per root for the tab. Sort and search change only the rows, and while the box holds a query the header reads "Milestones · 3 of 12 shown" (matching rows, folded ones included, of every milestone) in place of the done count; the Recap and the Overview read every milestone. An accepted milestone whose session works again (a comment on a doc it made wakes it) leaves the fold while it works: it reads **Running**, without its summary (that is its done report), or **Needs you** while it waits on an approval, and returns to the fold when the session goes idle. Dropped milestones (closed as `abandoned`) fold the same way into one "N dropped" row below the open ones, folded by default; a rejected one stays in the open list, and the header still counts every milestone. The Recap's milestone sentence counts running milestones ("87 of 94 done; 7 running.") instead of naming them; waiting, stuck and quiet ones are still named | `pages/chat/command-center/ConductorModeCrewPanel.tsx`, `website/capture/conductor-mode-board-long.tsx` |
 | **When a run is done.** The gateway sends the part only it holds as `run` on the root's `crew_work` (once its board has an item) and on `GET /api/crew-board` (`dashboard/conductor_mode_run.py`): with items and no active loop on the conductor's slot, `settled` is `done` when every item is closed and `stopped` when some are open, else `""`, and the board read also keeps a new goal that has created no item yet (the header's `goal_items_used` is 0) unsettled; `at_limit` marks a patrol that ended at its time or budget bound, and `patrol_on` whether the loop is on. Nothing is stored, so a new goal, a re-armed patrol or a new item leaves it on the next read. A stop the conductor made and one a person made both record `USER_STOP`, so no surface says who stopped a run. The Status view's Overview opens with one line (`conductorModeRunState`): **Paused**, **Waiting for you** (anything under Needs your input), **Working** (a turn or a milestone running, or an unsettled board with milestones whose patrol is on; a new goal waiting on its first milestone with no patrol and nothing running draws no line), then the verdict's **Done** or **Stopped**, each with one sentence and no numbers, and no control of its own: the panel's Back row stays the one way back to the main chat. No line says a final report exists: a stop at a limit or by a person sends none, and the board cannot tell them apart. No milestone and nothing running: no line. A rejected or abandoned milestone is `not_done` (a muted ✕, "Not done · failed its check" / "Not done · dropped") and is not counted in "X of Y"; a rejected one stays among the open rows, and an abandoned one sits in the "N dropped" fold. The Sessions row reads **Done** only when `run.settled` is `done` (a root with no ledger keeps the every-crew-member-done rule); a stopped run keeps the row's usual line. Known limit: the row's `run` comes from the work fold, which keeps no goal start, so a new goal with no item yet still shows the previous goal's Done on the row until its first item | `src/kiro_crew/dashboard/conductor_mode_run.py`, `dashboard/crew_work.py`, `dashboard/handlers/work_ledger_board.py`, `lib/conductorModeRun.ts`, `pages/chat/command-center/ConductorModeCrewPanel.tsx`, `pages/chat-sidebar/SessionRow.tsx` |
 | While a crew member is on screen, the Crew tab opens with a **Back to main chat** row (`CrewPanelBack`, above both views); it reads **Open main chat** while the root is closed, and then reopens the root from its saved transcript before opening it. Desktop keeps the side panel open on the root; a phone lands on the chat. A failed reopen shows the inline notice under the row (`commandCenter.worker_reopen_failed`, with the agent hand-off). The row takes its label and action from `useCrewBack`, the one place a Back comes from; the worker view's breadcrumb (`CrewWorkerBreadcrumb`) uses the same `useCrewBack` on its root crumb, so clicking the main chat's name does what the row does, and its sub-team lead crumb opens that member the way its Crew tab row does (reopening a closed one first); the current member and its status stay plain text | `components/crew/useCrewBack.ts`, `pages/chat/command-center/CrewWorkerList.tsx`, `pages/chat/command-center/ConductorModeCrewPanel.tsx`, `components/crew/CrewWorkerBreadcrumb.tsx` |

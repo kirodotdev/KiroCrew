@@ -56,6 +56,8 @@ class _Relay:
         self._fail = fail_close_targets
         self.start_gate: asyncio.Event | None = None
         self.started = asyncio.Event()
+        self.ended: list[int] = []
+        self.end_call = self.ended.append
 
     async def start(self, upstream: Any) -> str:
         self.started.set()
@@ -257,7 +259,7 @@ async def test_status_reads_current_choice_after_a_failed_chromium_start(
     assert status["connection"] == supervisor.ERROR and "not downloaded" in status["detail"]
 
 
-@pytest.mark.parametrize("lifecycle", ["connected", "dead_daemon", "starting"])
+@pytest.mark.parametrize("lifecycle", ["connected", "dead_daemon", "starting", "direct_start"])
 @pytest.mark.asyncio
 async def test_status_keeps_the_held_browser_choice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lifecycle: str
@@ -271,6 +273,9 @@ async def test_status_keeps_the_held_browser_choice(
     if lifecycle == "starting":
         task = asyncio.create_task(asyncio.Event().wait())
         monkeypatch.setattr(sup, "_ensure_task", task)
+    elif lifecycle == "direct_start":
+        # A helper call's own ensure() is starting a browser, with no background task.
+        sup._starts_running = 1
     else:
         sup._handle = _handle(daemon=_Proc(None if lifecycle == "connected" else 1))
         sup._handle.choice = sup._choice
@@ -399,6 +404,7 @@ async def test_call_reuses_a_live_worker_discards_a_fatal_one_and_raises_failure
     with pytest.raises(supervisor.HelperError, match="timed out"):
         await sup.call("wait_for_load", timeout=5)
     assert live.worker is None and stopped == [first]
+    assert live.relay.ended == [sent[1]["id"]], "what that call attached is let go of"
     with pytest.raises(supervisor.HelperError, match="helper failed"):
         await sup.call("current_tab")
     assert sent[2]["proc"] is replacements[0], "the next call starts a fresh worker"

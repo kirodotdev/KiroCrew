@@ -137,6 +137,7 @@ from kiro_crew.config.sections import (
     BOT_MAX_WORKERS_MIN,
     STAR_ORDER_MAX,
     AgentConfig,
+    AppHostsConfig,
     BrowserConfig,
     ChannelConfig,
     DecisionsConfig,
@@ -159,6 +160,7 @@ from kiro_crew.config.sections import (
     build_channel_servers_config,
     coerce_effort,
     dashboard_replacing_non_object,
+    fail_closed_app_hosts,
     previews_replacing_non_object,
 )
 from kiro_crew.config.superseded_defaults import (
@@ -680,6 +682,10 @@ def read_config_document() -> ConfigDocument:
             **local_data,
             "taskrunner": {k: v for k, v in overlay_runner.items() if k != "enabled"},
         }
+    if local_data and "app_hosts" in local_data:
+        # A base ``app_hosts`` that is not an object reads as no launches; the overlay's
+        # keys then change only the fields they name, never the count it closed.
+        fail_closed_app_hosts(data)
     if local_data:
         # Remember the base copy of what the overlay is about to shadow —
         # the last moment both documents exist. See _shadowed_base_sections.
@@ -811,6 +817,7 @@ def read_config_document() -> ConfigDocument:
         _dashboard_section["default_memory_mode"] = _default_memory_mode_from(
             _dashboard_section["default_memory_mode"]
         )
+    fail_closed_app_hosts(data)
     # Validate against JSON Schema (advisory — never fatal)
     agents_named = "agents" in data
     agents_before = data.get("agents")
@@ -1154,11 +1161,16 @@ def build_config(
     messaging_data = _coerced_section(data, "messaging", _degraded)
     telemetry_data = _coerced_section(data, "telemetry", _degraded)
     channel_servers_data = _coerced_section(data, "channel_servers", _degraded)
+    if not isinstance(channel_servers_data.get("servers", {}), dict) or any(
+        not isinstance(entry, dict) for entry in channel_servers_data.get("servers", {}).values()
+    ):
+        _degraded.add("channel_servers")
     watchdog_data = _coerced_section(data, "watchdog", _degraded)
     work_ledger_data = _coerced_section(data, "work_ledger", _degraded)
     power_data = _coerced_section(data, "power", _degraded)
     decisions_data = _coerced_section(data, "decisions", _degraded)
     browser_data = _coerced_section(data, "browser", _degraded)
+    app_hosts_data = _coerced_section(data, "app_hosts", _degraded)
     files_data = _coerced_section(data, "files", _degraded)
     resource_limits_data = _coerced_section(data, "resource_limits", _degraded)
 
@@ -1525,6 +1537,7 @@ def build_config(
         monitoring=_build_monitoring_config(monitoring_data, monitoring_prefer_structured_arming),
         decisions=DecisionsConfig.from_raw(decisions_data),
         browser=BrowserConfig.from_raw(browser_data),
+        app_hosts=AppHostsConfig.from_raw(app_hosts_data),
         files=FilesConfig.from_raw(files_data),
         skills=_build_skills_config(skills_data),
         session_summary=_build_session_summary_config(session_summary_data),

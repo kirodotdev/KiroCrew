@@ -75,11 +75,9 @@ class _GateMixin(ManagerComponent):
     # Each name below IS its owner module's function, whose first parameter is ``self``:
     # ``_hoist_impls`` and ``bind_component_globals`` see a bound ``*_impl`` exactly as
     # one defined in this class body, and a member without the suffix runs on its
-    # owner's globals.
-    #
-    # The execution a spawn runs under (store, identity, template, app):
-    # ``gate_execution``.
+    # owner's globals. The execution and agent a spawn runs under: ``gate_execution``.
     resolve_spawn_execution = _gate_execution.resolve_spawn_execution
+    resolve_spawn_agent = _gate_execution.resolve_spawn_agent
 
     def spawn_impl(
         self,
@@ -126,6 +124,7 @@ class _GateMixin(ManagerComponent):
         require: "tuple[str, ...] | list[str]" = (),
         task_kind: str = "",
         _execution_context: dict | None = None,
+        _execution_is_parent: bool = False,
         _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
         _parent_project_dirs: "list[str] | None" = None,
         _parent_held_spawn: "tuple[str, ...] | None" = None,
@@ -527,7 +526,7 @@ class _GateMixin(ManagerComponent):
 
         # Capture the immutable parent/continuation before queueing or awaiting.
         try:
-            execution = self.resolve_spawn_execution(
+            agent, execution = self.resolve_spawn_agent(
                 parent_session_key=parent_session_key,
                 agent=agent,
                 conversation_key=conversation_key,
@@ -537,6 +536,7 @@ class _GateMixin(ManagerComponent):
                 target_member=target_member,
                 _memory_mode=_memory_mode,
                 _execution_context=_execution_context,
+                _execution_is_parent=_execution_is_parent,
             )
             app = execution.app
             memory_store = execution.store.legacy_name
@@ -598,7 +598,15 @@ class _GateMixin(ManagerComponent):
         resolved_cwd = cwd if cwd and not _gate else ""
         if cwd and _gate:
             try:
-                allowed_roots = KiroCrewConfig.load().agent.subagent_cwd_allowed_roots
+                from kiro_crew.config import load_memo
+
+                allowed_roots = list(
+                    load_memo.memoized(
+                        "agent.subagent_cwd_allowed_roots",
+                        KiroCrewConfig.load,
+                        lambda c: tuple(c.agent.subagent_cwd_allowed_roots),
+                    )
+                )
             except Exception:
                 # Fail closed: if config is unavailable, treat cwd override as
                 # disabled. Defaulting to the permissive default here would
@@ -653,12 +661,14 @@ class _GateMixin(ManagerComponent):
         # must be permitted; with none named, the parent's surface decides.
         gov_spawn_err = None
         if _gate:
+            from kiro_crew.mate_worker import spawn_policy_agent
+
             for _parent_agent in _spawning_agents(
                 self._manager._agents.values(), parent_session_key or ""
             ) or ("",):
                 gov_spawn_err = _vet_spawn_governance(
                     parent_session_key,
-                    agent,
+                    spawn_policy_agent(agent, execution, crew),
                     app=app,
                     **({"parent_agent": _parent_agent} if _parent_agent else {}),
                 )
@@ -1091,7 +1101,10 @@ class _GateMixin(ManagerComponent):
         agents_snapshot = list(self._manager._agents.values())
         loaded_cfg = None
         try:
-            loaded_cfg = KiroCrewConfig.load()
+            from kiro_crew.config import load_memo
+
+            # Read-only and shared across spawns while the config files are unchanged.
+            loaded_cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
         except Exception:
             logger.debug("Subagent spawn: config unreadable; pricing at defaults", exc_info=True)
         # Clamped once here, so every price below is built on the same

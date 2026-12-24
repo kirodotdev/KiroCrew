@@ -37,6 +37,7 @@ from kiro_crew import platform_compat
 from kiro_crew.bounded_read import bounded_read_regular_file
 from kiro_crew.computer_use import desktop_env, desktop_session, x11_wire
 from kiro_crew.computer_use.types import (
+    TOOL_LIST_APPS,
     AmbiguousLaunchTarget,
     ComputerUseError,
     LaunchIdentity,
@@ -61,6 +62,9 @@ SYMLINKED_DIR_ROOTS: dict[str, str] = {
 _DELETED_SUFFIX = " (deleted)"
 #: Bytes of a ``.flatpak-info`` read, far more than one holds.
 _FLATPAK_INFO_BYTES = 64 * 1024
+#: The NixOS system profile's desktop entries. The catalog does not read it, so an
+#: empty catalog on a host that has it is the layout, not a missing app.
+NIXOS_PROFILE_APPLICATIONS = "/run/current-system/sw/share/applications"
 #: The PATH an Exec program is resolved on. Never the gateway's own PATH.
 SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:/usr/games"
 
@@ -79,6 +83,12 @@ ERR_TERMINAL = (
 ERR_UNSAFE_PROGRAM = (
     "'{name}' cannot be launched: its program is not a root-owned file on the system "
     "path ({detail})"
+)
+ERR_LAYOUT_UNSUPPORTED = (
+    "no application matches '{query}': computer use reads no applications on this host, "
+    "which keeps them in the NixOS system profile ({path}), a folder it does not read: "
+    "launching an app by name is not supported on this host, so another name will not "
+    "help. Call {tool} if the app is already running"
 )
 ERR_FLATPAK_DISPLAY = (
     "'{name}' was not started: it is a Flatpak app, which reaches the X display through "
@@ -229,7 +239,6 @@ def _matches(entry: DesktopEntry, wanted: str) -> bool:
     return wanted in (
         entry.name.casefold(),
         entry.desktop_id.casefold(),
-        os.path.basename(entry.argv[0]).casefold(),
     ) or entry.desktop_id.casefold().endswith("." + wanted)
 
 
@@ -248,6 +257,13 @@ def resolve_target(
     wanted = query.strip().casefold()
     exact = [e for e in entries if _matches(e, wanted)]
     if not exact:
+        # A program name is a key only when one entry runs it: many entries share
+        # a wrapper (env, flatpak, python3) or one suite program.
+        exact = [e for e in entries if os.path.basename(e.argv[0]).casefold() == wanted]
+        if len(exact) > 1:
+            names = ", ".join(sorted(e.name for e in exact)[:MAX_SUGGESTIONS])
+            raise AmbiguousLaunchTarget(names, len(exact))
+    if not exact:
         prefixed = [e for e in entries if e.name.casefold().startswith(wanted)]
         if len(prefixed) > 1:
             names = ", ".join(sorted(e.name for e in prefixed)[:MAX_SUGGESTIONS])
@@ -255,6 +271,12 @@ def resolve_target(
         exact = prefixed
     if not exact:
         near = sorted({e.name for e in entries if wanted in e.name.casefold()})
+        if not entries and os.path.isdir(NIXOS_PROFILE_APPLICATIONS):
+            raise ComputerUseError(
+                ERR_LAYOUT_UNSUPPORTED.format(
+                    query=query, path=NIXOS_PROFILE_APPLICATIONS, tool=TOOL_LIST_APPS
+                )
+            )
         raise NoSuchLaunchTarget(", ".join(near[:MAX_SUGGESTIONS]))
     entry = exact[0]
     if entry.terminal_emulator:

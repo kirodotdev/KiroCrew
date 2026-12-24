@@ -25,7 +25,9 @@ import os
 import secrets
 import socket
 import sys
+from collections import defaultdict
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -93,6 +95,10 @@ RESPAWN_CAP_SECS = 60.0
 POLICY_RECHECK_SECS = 30.0
 #: How long a server's replacement waits for a shim to finish the page it delivers.
 TAKING_WAIT_SECS = 10.0
+#: The longest a bot's removal waits to tell the server no, a posting push in flight for
+#: the bot included: the client's three requests at 30 seconds each. Past it the restart
+#: alone takes the bot's keys away.
+REVOKE_WAIT_SECS = 90.0
 
 #: ``deliver(server, bot, session_key, event) -> taken``.
 #: True when delivered, False to retry later, or :data:`DROPPED`.
@@ -232,6 +238,9 @@ class ServerProcess:
         #: Per bot, the start number whose process took its ``set_posting``: until
         #: the running one has (``posted_now``), the bot's tools are refused there.
         self.posted: dict[str, int] = {}
+        #: Per bot, held while a ``set_posting`` for it is sent, so they land in order.
+        #: Goes with the bot's keys (:meth:`remove_bot`).
+        self._posting: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         #: Bumped by :meth:`add_bot`; a child started from an older count lacks a
         #: Bot's keys and is restarted before anyone is told it is ready.
         self.keys_version = 0
@@ -241,14 +250,7 @@ class ServerProcess:
 
     def add_bot(self, bot: BotSpec) -> None:
         """Mint *bot*'s keys and restart the server so it knows them."""
-        self.spec = ServerSpec(
-            self.spec.name,
-            self.spec.command,
-            self.spec.env,
-            self.spec.account,
-            (*self.spec.bots, bot),
-            self.spec.channel_type,
-        )
+        self.spec = replace(self.spec, bots=(*self.spec.bots, bot))
         self.action_keys[bot.name] = secrets.token_urlsafe(32)
         self.event_keys[bot.name] = secrets.token_urlsafe(32)
         self.keys_version += 1
@@ -264,26 +266,22 @@ class ServerProcess:
         event_key = self.event_keys.pop(name, None)
         if event_key is None:
             return
-        # Dropped first, so no posting push (``_push_posting``) for it follows the no.
+        # Dropped first, so no new posting push (``_push_posting``) for it starts; the no
+        # below waits for one in flight, on the lock that one holds.
         self.action_keys.pop(name, None)
         self.posted.pop(name, None)
-        self.spec = ServerSpec(
-            self.spec.name,
-            self.spec.command,
-            self.spec.env,
-            self.spec.account,
-            tuple(b for b in self.spec.bots if b.name != name),
-            self.spec.channel_type,
-        )
+        posting = self._posting.pop(name, asyncio.Lock())
+        self.spec = replace(self.spec, bots=tuple(b for b in self.spec.bots if b.name != name))
         if self.ready.is_set():
             # Best-effort: the restart below drops the key in any case, and until
             # then the server refuses the Bot's model tools.
             try:
-                async with McpHttpClient(self.url, event_key) as client:
-                    await client.call_tool("set_posting", {"allowed": False}, timeout=30)
-            except (ChannelServerError, OSError) as exc:
+                async with asyncio.timeout(REVOKE_WAIT_SECS), posting:
+                    async with McpHttpClient(self.url, event_key) as client:
+                        await client.call_tool("set_posting", {"allowed": False}, timeout=30)
+            except (ChannelServerError, OSError) as exc:  # a TimeoutError is an OSError
                 logger.warning(
-                    "channel host: %s/%s posting not revoked (%s)", self.spec.name, name, exc
+                    "channel host: %s/%s posting not revoked (%r)", self.spec.name, name, exc
                 )
         try:
             await asyncio.to_thread(
@@ -427,6 +425,10 @@ class ServerProcess:
                 ),
             }
         )
+        if self.spec.shared:
+            env["CHANNEL_CONVERSATIONS"] = json.dumps(
+                {b.name: list(b.allow_conversations) for b in self.spec.bots}
+            )
         env.update(self.host_env)
         return env
 
@@ -594,19 +596,28 @@ class ServerProcess:
         Asked per bot, for its own session: its ``capabilities.messaging`` grant and
         its ``channels`` member. The server refuses a bot's tool calls until told
         yes, so a bot that calls it without the facade is held to the same answer.
+        A bot's answer is sent under its own lock and only for the key it was asked
+        for, so none is sent once :meth:`remove_bot` says no. One this gave up on (a
+        timeout) may still land after that no; the restart that follows ends it.
         """
         start = self.starts
         for b in self.spec.bots:
+            key = self.event_keys.get(b.name)
+            if key is None:
+                continue  # removed meanwhile
             allowed = self.bot_permitted is None or await self.bot_permitted(
                 b.session, self.spec.policy_member
             )
-            key = self.event_keys.get(b.name)
-            if key is None:
-                continue  # removed meanwhile (remove_bot): its last word was no
+            if self.event_keys.get(b.name) != key:
+                continue  # removed meanwhile, or made again: this answer was for the old key
             try:
-                async with McpHttpClient(self.url, key) as client:
-                    await client.call_tool("set_posting", {"allowed": allowed}, timeout=30)
-                self.posted[b.name] = start
+                async with self._posting[b.name]:
+                    if self.event_keys.get(b.name) != key:
+                        continue  # removed while this waited: its last word was no
+                    async with McpHttpClient(self.url, key) as client:
+                        await client.call_tool("set_posting", {"allowed": allowed}, timeout=30)
+                    if self.event_keys.get(b.name) == key:
+                        self.posted[b.name] = start
             except (ChannelServerError, OSError) as exc:
                 logger.warning(
                     "channel host: %s/%s posting not set (%s)", self.spec.name, b.name, exc

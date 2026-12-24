@@ -2361,8 +2361,9 @@ defers cron firings and task-runner steps (fail-open, off with
 `agent.admission_gate: false`), and the gate logs one INFO line per skip. The raise
 lands where a failed acquisition already does, so the skipped call sends and bills
 nothing and each caller's own failure path runs (history consolidation backs off and
-retries). A one-liner its caller starts at `FOREGROUND` is never skipped, and neither
-is a call passing `memory_gate=False`: the `nudge.wake` judge, whose refusal would fire the
+retries). The automatic title paths (`chat_title.py`, `messaging/auto_title.py`) log it as
+one WARNING line with the reason and no traceback. A one-liner its caller starts at
+`FOREGROUND` is never skipped, and neither is a call passing `memory_gate=False`: the `nudge.wake` judge, whose refusal would fire the
 full wake turn it exists to suppress, and an explicit retitle (`chat_title_explicit`), which a
 person is waiting on.
 

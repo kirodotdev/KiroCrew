@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import * as sdk from '../src/index.js';
-import { createCrew, CrewApiError, getConversation, listModels, StreamClosedError, unwrap } from '../src/index.js';
+import { createChat, createCrew, CrewApiError, getConversation, listModels, StreamClosedError, unwrap } from '../src/index.js';
 
 // Compiled to dist/test/, so the spec is three levels up.
 const spec = JSON.parse(
@@ -47,6 +47,22 @@ test('a call sends the credential, the version and the escaped path', async () =
   assert.equal(new URL(request.url).pathname, '/v1/conversations/conv%2F1');
   assert.equal(request.headers.get('authorization'), 'Bearer tok-1');
   assert.equal(request.headers.get('crew-api-version'), '1.0');
+});
+
+test('createChat sends the key and no body and reads the row of the 201', async () => {
+  const row = {
+    id: 'chat_1', object: 'chat', instance: 'crew-1', title: null, model: 'ada', parent_id: null,
+    conductor: false, created_at: 1, last_turn_at: null, last_activity_at: null, status: 'idle', last_speaker: null,
+  };
+  const { seen, fetch } = fake(() => json(201, row));
+  const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  const chat = unwrap(await createChat({ client: crew.client, headers: { 'Idempotency-Key': 'key-1' } }));
+  assert.deepEqual([chat.id, chat.title], ['chat_1', null]);
+  const request = seen[0]!;
+  assert.equal(request.method, 'POST');
+  assert.equal(new URL(request.url).pathname, '/v1/crew/chats');
+  assert.equal(request.headers.get('idempotency-key'), 'key-1');
+  assert.equal(await request.text(), '');
 });
 
 test('a refusal is typed, and unwrap throws it', async () => {
@@ -237,6 +253,23 @@ test('an event stream that ends in an error frame throws resync_required', async
     (e: unknown) => e instanceof CrewApiError && e.status === 410 && e.code === 'resync_required',
   );
   assert.deepEqual(seen, [4]);
+});
+
+test('streamEvents names one chat or one conversation, and refuses both without sending', async () => {
+  const { seen, fetch } = fake(() => new Response('', { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+  const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  for (const options of [{ chat: 'chat 1&x', bot: ['bot_1', 'bot_2'], since: 42 }, { conversation: 'conv_1' }, undefined]) {
+    for await (const _ of crew.streamEvents(options)) void _;
+  }
+  assert.throws(() => crew.streamEvents({ conversation: 'conv_1', chat: 'chat_1' }), TypeError);
+  assert.deepEqual(
+    seen.map((request) => request.url),
+    [
+      'http://crew.test/v1/crew/events?chat=chat+1%26x&bot=bot_1&bot=bot_2&since=42',
+      'http://crew.test/v1/crew/events?conversation=conv_1',
+      'http://crew.test/v1/crew/events',
+    ],
+  );
 });
 
 test("a Responses stream's error event is yielded, not thrown", async () => {

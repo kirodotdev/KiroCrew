@@ -16,6 +16,8 @@ superseded-by: []
 
 **Status:** Draft. Acceptance requested from a maintainer: no maintainer has accepted this RFC as a whole. The owner decisions below are the maintainer's, restated on #54695. Built and on `main`: Part A, the Ask app and its Settings row (Phase 1), in #54957, with the Ask app's Quit ending the panel's listening in #56322; Part B, the permissions card and the guide (Phase 2), in #54855; and D.5 to D.8, the hands-free session (the voice half of Phase 3), in #54861. Not built: D.2 (provider prewarm), D.3's stable partials, D.4 (early planning), Part C, and Part E apart from `voice.addressed`'s Model too slow row. #54861 took out, back to `main`'s behaviour, the provider prewarm and its warm at summon, the shared threshold module (E.5) and declared speeds for edition decision models (E.2); each can come back in its own pull request. For the built parts this RFC keeps the design intent and the reasons, and each section points to the spec that owns the shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.md) ("The desktop agent (macOS)", "The hands-free voice session", "The permissions card and the guide"), [`decisions.md` section 18](../system-specs/modules/decisions.md#18-the-desktop-agents-addressee-check-voiceaddressed) and [`stt-streaming.md`](../system-specs/modules/stt-streaming.md) ("The model-free endpoint"). Current state describes `main` before those pull requests, read at d59b8ba8e5, dcb669c3bf and 261733827d; the pointers were checked at e029a1d964. The one-contact rule is read from `computer-use.md` on `main` after #54882. The status moves to `partial` when a maintainer records acceptance here. This RFC amends the accepted [Computer Use desktop agent RFC](rfc-computer-use-desktop-agent.md), "the desktop RFC" from here on. Section G lists each amendment.
 
+**Changed since, not signed off:** on 2026-12-22 the owner decided that no build ships the Ask app (Part A) for now, because an install or an update must not bring a second app that the person was not told about. The panel opens from the shortcut and the menu bar item. The source stays in the repository.
+
 ## Summary
 
 The person clicks **Ask {{productName}}** ("Ask Kiro Crew" on the public build): the Open button beside the Computer Use switch in Settings, or the app in the Dock, in Spotlight or in Finder. A separate Mac app opens the desktop agent's panel over the app they were using. The Ask app has its own name, icon, bundle id, Dock tile, Cmd-Tab entry and Quit. It ships inside the desktop app and updates with it.
@@ -39,6 +41,8 @@ What this RFC does not add or change:
 ## Owner decisions
 
 The repository owner decided these points. This RFC designs within them.
+
+Decided by the owner on 2026-12-22, not signed off on this page yet: Ask {{productName}} is not finished, so it is a feature preview (`ask_kiro_crew`), off by default, that the person turns on in Settings, Developer, Feature Previews. While it is off, no way in shows, no new run starts, and the `kirocrew://ask` link opens that switch. No build ships the Ask app (above), so with the preview on the ways in are the shortcut and the menu bar item. Every other section describes the design with the preview on.
 
 | # | Decision |
 |---|---|
@@ -175,7 +179,7 @@ The Ask app is nested in the desktop app's `Contents/Applications`. Its bundle i
 
 - The Ask app hands off to the desktop app through a payload-free link, and its Quit opens a second one. A link carries nothing, and the shell hands it to the desktop agent's owner, never to the dashboard.
 - The shell compares the string it was handed with each link and never parses it as a URL, so every other spelling and every other path is refused. There is no regex.
-- The summon link shows the panel, as the tray's Ask item does. It never starts listening, never sends, never stops and never changes a setting. When the desktop agent cannot be used, it opens Settings, Computer Use instead.
+- The summon link shows the panel, as the tray's Ask item does. It never starts listening, never sends, never stops and never changes a setting. When the desktop agent cannot be used, it opens Settings, Computer Use instead, or the preview's switch while the preview is off.
 - The quit link ends the panel's listening, as a screen lock does. A run goes on.
 - The Ask app opens a link at its own containing bundle, found by path alone. It never resolves the app by scheme or bundle id, because stable and nightly share both, and it never sends an Apple Event, because that would raise an Automation prompt. It reads no file outside its own bundle, so it raises no folder prompt.
 
@@ -602,7 +606,7 @@ The parts not built yet (C, D.2 to D.4, and E) add and change these modules. The
 | Website | none | the panel's step feed (C.5), the Decisions card (E.2) |
 
 - **Routes:** the parts not built add none. The built parts' routes are owner only, sit on the existing listener, and refuse app tokens and the shim credential; [`route-access.md`, "Picking an action name"](../system-specs/modules/route-access.md#picking-an-action-name) labels them.
-- **Settings:** none added beyond the strict `desktop_text` consent scope of E.1, which the Decisions card's switch records. No config key, no keystone leaf and no electron-store key.
+- **Settings:** none added beyond the feature preview's switch and the strict `desktop_text` consent scope of E.1, which the Decisions card's switch records. No other config key, no keystone leaf and no electron-store key.
 - **Line caps:** `agent.py` is untouched, because no MCP server is added. A phase that grows a file toward the line cap splits it first.
 
 ### G. Amendments to the desktop RFC

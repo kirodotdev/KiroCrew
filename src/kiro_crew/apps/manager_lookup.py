@@ -482,6 +482,7 @@ def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
         harness_requirements_grant_row,
     )
     from kiro_crew.apps.host_data_grants import host_data_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.hosts_grant import hosts_grant_row  # noqa: PLC0415
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
     from kiro_crew.apps.pods_grant import pods_grant_row  # noqa: PLC0415
@@ -563,6 +564,7 @@ def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
                     **slack_grant_row(entry.name, manifest_data),
                     **pods_grant_row(entry.name, manifest_data),
                     **pull_requests_grant_row(entry.name, manifest_data),
+                    **hosts_grant_row(entry.name, manifest_data),
                     **agent_tools_grant_row(entry.name, manifest_data),
                     **github_cli_grant_row(entry.name, manifest_data),
                     **crew_api_grant_row(entry.name, manifest_data),
@@ -604,6 +606,7 @@ def get_app(name: str) -> dict[str, Any] | None:
         harness_requirements_grant_row,
     )
     from kiro_crew.apps.host_data_grants import host_data_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.hosts_grant import hosts_grant_row  # noqa: PLC0415
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
     from kiro_crew.apps.pods_grant import pods_grant_row  # noqa: PLC0415
@@ -649,6 +652,7 @@ def get_app(name: str) -> dict[str, Any] | None:
         **slack_grant_row(name, manifest_data),
         **pods_grant_row(name, manifest_data),
         **pull_requests_grant_row(name, manifest_data),
+        **hosts_grant_row(name, manifest_data),
         **agent_tools_grant_row(name, manifest_data),
         **github_cli_grant_row(name, manifest_data),
         **crew_api_grant_row(name, manifest_data),

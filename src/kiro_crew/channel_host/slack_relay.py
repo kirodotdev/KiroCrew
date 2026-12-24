@@ -391,8 +391,10 @@ class BotRelay:
         scheme, _, key = header.partition(" ")
         if scheme.lower() != "bearer" or not key:
             return None
+        # A header's raw byte arrives as a lone surrogate, which a strict encode raises on.
+        presented = key.encode("utf-8", "surrogatepass")
         for name, mine in self.keys.items():
-            if hmac.compare_digest(key.encode(), mine.encode()):
+            if hmac.compare_digest(presented, mine.encode()):
                 return name
         return None
 

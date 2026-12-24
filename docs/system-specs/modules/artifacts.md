@@ -3659,6 +3659,14 @@ sidecar beside `meta.json` and are served by a dedicated endpoint; the textual
 widget paths — `ArtifactBodyImage` handles it, bypassing both Monaco and the
 sandboxed iframe.
 
+Only `create_image` makes one, and its one caller is the
+[auto-registration from chat](#auto-registration-from-chat-kiro_crewimage_artifacts).
+`create` and `check_create` take text, so they refuse `kind="image"`
+(`IMAGE_NEEDS_PICTURE`) with a message that says to show the picture in a chat
+reply: `POST /api/artifacts` and the `artifact_save` tool answer it as a 400, before
+the `source_path` dedup that would update an existing record, and
+`kirocrew artifact save --kind image` exits 2 with it before reading any content.
+
 SVG is deliberately **not** an image artifact: it is markup, stored as
 `kind="svg"` text and rendered through the sanitizing `SvgViewer`. Serving
 agent-authored SVG as an image would reintroduce a same-origin script vector.
