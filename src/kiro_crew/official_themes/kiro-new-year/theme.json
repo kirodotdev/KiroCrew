@@ -1,0 +1,57 @@
+{
+  "formatVersion": 1,
+  "slug": "kiro-new-year",
+  "name": "Kiro New Year",
+  "emoji": "🎆",
+  "level": 2,
+  "description": "The Kiro ghost, a neon KIRO sign and golden fireworks. A band of art sits in the header on desktop, fireworks play beside the composer in dark mode when there is room, and the full scene shows when the theme is switched on and after 90 s idle. No sound. Motion stops under reduced motion.",
+  "branding": {
+    "logo": "logo.png",
+    "favicon": "favicon.png",
+    "welcome": "welcome.png",
+    "splash": "splash.png",
+    "preview": "preview.png"
+  },
+  "codeTheme": {
+    "dark": "tokyo-night",
+    "light": "github-light-default"
+  },
+  "overlays": [
+    {
+      "id": "activate",
+      "src": "overlays/activate.html",
+      "position": "fullscreen",
+      "zIndex": 40,
+      "pointerEvents": false,
+      "layer": "above",
+      "animation": "once",
+      "trigger": "activate"
+    },
+    {
+      "id": "idle-scene",
+      "src": "overlays/idle-scene.html",
+      "position": "fullscreen",
+      "zIndex": 40,
+      "pointerEvents": false,
+      "layer": "above",
+      "animation": "continuous",
+      "trigger": "idle-90s"
+    },
+    {
+      "id": "idle-intro",
+      "src": "overlays/idle-intro.html",
+      "position": "fullscreen",
+      "zIndex": 41,
+      "pointerEvents": false,
+      "layer": "above",
+      "animation": "continuous",
+      "trigger": "idle-90s"
+    }
+  ],
+  "topbar": {
+    "dark": "topbar/dark.html",
+    "light": "topbar/light.html",
+    "height": "40px",
+    "hideOnMobile": true
+  }
+}
