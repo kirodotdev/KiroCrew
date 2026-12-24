@@ -758,7 +758,13 @@ def _tables_without_row_ids(conn: "sqlite3.Connection") -> set[str]:
 
 
 def _refuse_read_only_columns_with_credentials(
-    conn: "sqlite3.Connection", table: str, columns: list[str], rel: str, *, why: str
+    conn: "sqlite3.Connection",
+    table: str,
+    columns: list[str],
+    rel: str,
+    *,
+    why: str,
+    plain_text_only: bool = False,
 ) -> None:
     """Refuse the database when a column this pass cannot rewrite carries a credential.
 
@@ -781,6 +787,9 @@ def _refuse_read_only_columns_with_credentials(
     column. Unlike the row pass there is no text-shaped/structured split to make
     here: that distinction exists to decide whether a value can be safely REWRITTEN, and
     these columns are read-only, so every hit ends the same way -- refuse.
+
+    *plain_text_only* also refuses a text or byte value that is not plain text (UTF-8, no
+    NUL), hit or not, because such a value cannot be read for certain.
     """
     quoted = ", ".join(_quote_ident(c) for c in columns)
     try:
@@ -797,6 +806,13 @@ def _refuse_read_only_columns_with_credentials(
                     continue
                 if not text:
                     continue
+                if plain_text_only and not _is_text_shaped(
+                    value.encode("utf-8") if isinstance(value, str) else bytes(value)
+                ):
+                    raise _TableNotInspectable(
+                        f"{table}: {why}, and one of its values is not plain text, so it "
+                        "cannot be shown free of credentials"
+                    )
                 _scrubbed, hits = _scrub(text)
                 if hits or wide:
                     raise _SchemaCarriesCredential(
@@ -1036,7 +1052,12 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
                     if table in read_only:
                         # In every pass, so a value a trigger writes here later is read too.
                         _refuse_read_only_columns_with_credentials(
-                            conn, table, cols, rel, why="the table has no row ids"
+                            conn,
+                            table,
+                            cols + generated,
+                            rel,
+                            why="the table has no row ids",
+                            plain_text_only=True,
                         )
                         continue
                     quoted = ", ".join(_quote_ident(c) for c in cols)

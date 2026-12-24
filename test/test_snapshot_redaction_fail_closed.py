@@ -251,9 +251,31 @@ class TestATableThatCannotBeInspectedRefusesTheUpload:
         "value, clean",
         [
             ("b", True),
+            (b"plain bytes", True),
+            (b"", True),
+            (7, True),
+            (None, True),
             (f"token {TOKEN}", False),
             (f"token {TOKEN}".encode(), False),
             (f"token {TOKEN}".encode("utf-16-le"), False),
+            (b"\x01" + f"token {TOKEN}".encode("utf-16-le"), False),
+            (b"\x01" + f"token {TOKEN}".encode("utf-32-le"), False),
+            (b"\x00\x00\x80\x3f\x00\x00\x00\x40", False),
+            ("no token\x00here", False),
+        ],
+        ids=[
+            "text",
+            "text-bytes",
+            "empty-bytes",
+            "number",
+            "null",
+            "token",
+            "token-bytes",
+            "token-utf16",
+            "token-utf16-odd-length",
+            "token-utf32-odd-length",
+            "embedding-without-a-token-refuses-too",
+            "text-with-nul-refuses-too",
         ],
     )
     def test_a_rowidless_table_leaves_only_when_every_value_reads_clean(
@@ -277,6 +299,20 @@ class TestATableThatCannotBeInspectedRefusesTheUpload:
             redact.redact_bundle_for_egress(stage)
         assert "memory.db" in e.value.paths, "a rowid-less table was silently skipped"
         assert db.exists()
+
+    def test_a_generated_column_of_a_rowidless_table_is_held_to_plain_text_too(self, tmp_path):
+        stage = tmp_path / "stage"
+        stage.mkdir()
+        with contextlib.closing(redact.sqlite3.connect(str(stage / "memory.db"))) as conn:
+            conn.execute(
+                "CREATE TABLE odd (k TEXT PRIMARY KEY, v TEXT, "
+                "made AS (CAST(char(1) || replace(v, '.', char(0)) AS BLOB))) WITHOUT ROWID"
+            )
+            conn.execute("INSERT INTO odd (k, v) VALUES ('a', ?)", (".".join(TOKEN) + ".",))
+            conn.commit()
+
+        with pytest.raises(redact.PayloadDatabaseUnprovable):
+            redact.redact_bundle_for_egress(stage)
 
     def test_a_token_a_trigger_copies_into_a_rowidless_table_refuses(self, tmp_path):
         """The table is read again after the rows that feed it were rewritten."""
