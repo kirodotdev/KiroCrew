@@ -433,6 +433,9 @@ async def _remove_member_leftovers(
         summary_slug = member_slug(name, cfg)
         if not await asyncio.to_thread(_member_slug_is_claimed, summary_slug):
             await asyncio.to_thread(page_summaries.forget, summary_slug)
+            from kiro_crew.dashboard import page_upgrade
+
+            await asyncio.to_thread(page_upgrade.forget, summary_slug)
     except Exception:
         logger.warning("crew delete: could not drop the page summaries of %r", name, exc_info=True)
 

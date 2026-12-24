@@ -129,3 +129,17 @@ def mark_noted(slug: str, version: int) -> None:
         logger.warning(
             "page upgrade: the noted version for %r was not recorded", slug, exc_info=True
         )
+
+
+def forget(slug: str) -> None:
+    """Drop Bot *slug*'s row from the book, when the Bot is deleted, so a Bot re-made
+    under that slug gets its hint. Blocking IO; never raises."""
+    from kiro_crew.atomic_write import atomic_write
+
+    try:
+        with _BOOK_LOCK:
+            book = _read_book_strict()
+            if book.pop(slug, None) is not None:
+                atomic_write(_book_path(), json.dumps(book, sort_keys=True) + "\n")
+    except Exception:
+        logger.warning("page upgrade: %r's noted version was not dropped", slug, exc_info=True)

@@ -165,14 +165,16 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Internal secret plus an attested bot turn in its own thread
     # (handlers/member_memory_self.py); reads the bot's own memory, writes nothing.
     ("POST", "/api/member/self/memory/list"): RouteAccess("member.memory.list", UNSTABLE),
-    # Owner only (require_owner_dashboard_request in handlers/members_soul.py): a Bot's
-    # own Soul, read and written from the Bot editor's Soul section.
+    # The Dashboard tab's Refresh bar (handlers/member_dashboard_refresh.py): the read
+    # admits the owner or a relay teammate who reads the page; the press is the owner's.
     ("GET", "/api/members/{slug}/dashboard/refresh"): RouteAccess(
         "members.dashboard_refresh.read", UNSTABLE
     ),
     ("POST", "/api/members/{slug}/dashboard/refresh"): RouteAccess(
         "members.dashboard_refresh", UNSTABLE
     ),
+    # Owner only (require_owner_dashboard_request in handlers/members_soul.py): a Bot's
+    # own Soul, read and written from the Bot editor's Soul section.
     ("GET", "/api/members/{slug}/soul"): RouteAccess("members.soul.read", UNSTABLE),
     ("PUT", "/api/members/{slug}/soul"): RouteAccess("members.soul.write", UNSTABLE),
     # Owner only, writes from the gateway's own machine only (handlers/bot_channels.py):

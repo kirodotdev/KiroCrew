@@ -67,6 +67,14 @@ def test_the_noted_version_is_kept_on_disk_across_a_restart(page, tmp_path) -> N
     assert page_upgrade.note_for("ada-bot") == ("", 4)
 
 
+def test_a_deleted_bots_noted_version_is_forgotten(page) -> None:
+    page_upgrade.mark_noted("ada-bot", 4)
+    page_upgrade.mark_noted("bea-bot", 2)
+    page_upgrade.forget("ada-bot")
+    assert page_upgrade._read_book() == {"bea-bot": 2}
+    assert page_upgrade.note_for("ada-bot")[0]  # a Bot re-made under the slug is told
+
+
 def test_a_count_field_is_never_told_to_bind_a_list(page) -> None:
     page["package"] = {
         "model": {

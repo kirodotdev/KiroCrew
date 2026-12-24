@@ -20,8 +20,8 @@ function sourceLine(source: DashboardRefreshSource, owner: boolean, t: (key: str
   const name = source.label || source.type
   const at = source.at ? Date.parse(source.at) : NaN
   if (source.off && source.failed_at) {
-    // Switched off after failing (the cron service's auto-pause): the row says why,
-    // and keeps the data's age like any off row.
+    // Off after a failure (the cron service's auto-pause, or the owner pausing it):
+    // the row says so, and keeps the data's age like any off row.
     if (Number.isFinite(at)) return t(owner ? 'pages.membersPage.dashboardRefresh.off_failed_updated' : 'pages.membersPage.dashboardRefresh.off_failed_teammate_updated', { source: name, ago: timeAgo(at / 1000) })
     return t(owner ? 'pages.membersPage.dashboardRefresh.off_failed' : 'pages.membersPage.dashboardRefresh.off_failed_teammate', { source: name })
   }

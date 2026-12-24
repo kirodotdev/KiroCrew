@@ -23,7 +23,7 @@ from kiro_crew.config import config_dir
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service.store import _CRONS_FILE
-from kiro_crew.dashboard import goal_reminder, page_summaries
+from kiro_crew.dashboard import goal_reminder, page_summaries, page_upgrade
 from kiro_crew.dashboard.agent_admin import avatars
 from kiro_crew.dashboard.handlers import agents as agents_facade
 from kiro_crew.member_goals import CADENCES
@@ -163,6 +163,8 @@ def test_an_unreadable_cron_store_is_a_failed_step_not_none_to_remove(
     _seed(agents_dir)
     slug = member_slug(CREW, KiroCrewConfig.load())
     page_summaries._write_book({slug: {"ci_summary": {"hash": "h"}}, "other": {}})
+    page_upgrade.mark_noted(slug, 4)
+    page_upgrade.mark_noted("other", 2)
     (config_dir() / _CRONS_FILE).write_text("{not json", encoding="utf-8")
 
     with pytest.raises(SystemExit) as exc:
@@ -172,6 +174,8 @@ def test_an_unreadable_cron_store_is_a_failed_step_not_none_to_remove(
     assert CREW not in KiroCrewConfig.load().agents
     # The page summaries' rows go apart from the cron store that could not be read.
     assert page_summaries._read_book() == {"other": {}}
+    # So is its noted page version: a Bot re-made under this slug gets its hint.
+    assert page_upgrade._read_book() == {"other": 2}
     out = capsys.readouterr()
     assert f"Removed private template copy: {CREW}" in out.out
     assert out.err.strip() == f"Error: could not remove the goal check-ins of '{CREW}'"

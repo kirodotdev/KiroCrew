@@ -4415,7 +4415,7 @@ view: a stage opened for another of its sessions closes the older one.
   Before any thread check, right after the pause check, a Heartbeat wake starts
   the Bot page's own refresh jobs (`dashboard/page_refresh.run_page_refresh`):
   each enabled script cron whose installer key is
-  `dashboard-refresh:<slug>:<type>` and whose `member_id` is the Bot's, through
+  `dashboard-refresh:<slug>:<type>` (matched by that key alone), through
   `CronService.trigger_run` (a job with a run in flight is left to it). Their
   `ctx.crew_log_append` records reach the page through the `custom` fold with no
   model turn, so the page is current even on a wake that skips as busy or ends
@@ -4428,7 +4428,8 @@ view: a stage opened for another of its sessions closes the older one.
   rollback undoes it. It sits above the `nothing_to_do` rule as this wake's work, and
   is said once per page version: `page_upgrade.mark_noted` records the version in
   `dashboard-upgrade-notes.json` once the wake is dispatched, and only when
-  `dispatch_hidden_turn` started it. A template page, or one
+  `dispatch_hidden_turn` started it; deleting the Bot drops its row
+  (`page_upgrade.forget`). A template page, or one
   with nothing to fix, carries no note. Nothing rewrites a page on its own.
   The quiet end is admitted on that turn because a hidden turn is opened by the
   gateway (`_turn_actor="gateway"`, no user, channel or self-wake origin), and
