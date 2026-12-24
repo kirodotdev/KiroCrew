@@ -12,6 +12,7 @@ them off nothing starts, and the built-in channels never depend on this package.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import replace
@@ -166,7 +167,9 @@ async def apply_config(restart: Collection[str] = ()) -> list[str] | None:
     return None if _apply is None else await _apply(restart)
 
 
-async def _reload_chat(orch: Any, session_key: str) -> None:
+async def _reload_chat(
+    orch: Any, session_key: str, on_reloaded: Callable[[], None] | None = None
+) -> None:
     """Reload the open chat *session_key* onto its spec now, or at its turn end when
     it is busy. One with no agent process reads the spec at its next start."""
     from kiro_crew.dashboard.crewmate_worker_reload import is_owed, reload_if_idle
@@ -182,6 +185,7 @@ async def _reload_chat(orch: Any, session_key: str) -> None:
             slot,
             notice="Session reloaded so this bot's chat picks up its channel connection. "
             "The conversation is kept.",
+            on_reloaded=on_reloaded,
         )
 
 
@@ -780,6 +784,8 @@ async def _start_channel_host(
     #: Pays ``owed`` once the servers it waits for listen (``settle``), while any is owed.
     settling: asyncio.Task[None] | None = None
 
+    changed = asyncio.Event()
+
     def waiting(failed: Collection[str] = ()) -> set[str]:
         """The Bots with a server that does not listen now, or is in *failed*: a
         reload owed to one of them waits for that server."""
@@ -790,6 +796,17 @@ async def _start_channel_host(
             for b in s.bots
         }
 
+    def reloaded(bot: str) -> None:
+        """A reload left for a busy chat's turn end runs whatever its servers do.
+        If one is down again, the chat lacks its tools and the Bot is owed another
+        reload when the server comes back."""
+        if _listens is listens and bot in waiting():
+            owed.add(bot)
+            if settling is None or settling.done():
+                resettle()
+            else:
+                changed.set()
+
     async def pay(sessions: dict[str, str], failed: Collection[str] = ()) -> None:
         """Reload the open chat of each Bot owed one whose servers all listen. Called
         under ``applying``. Asked again after each reload: a server may come up
@@ -797,7 +814,7 @@ async def _start_channel_host(
         while due := sorted(owed - waiting(failed)):
             owed.discard(due[0])
             if due[0] in sessions:
-                await _reload_chat(orch, sessions[due[0]])
+                await _reload_chat(orch, sessions[due[0]], functools.partial(reloaded, due[0]))
 
     async def up(name: str, server: Any) -> None:
         """Wait until *server*, the host's server *name*, listens."""
@@ -812,6 +829,7 @@ async def _start_channel_host(
         """Pay each reload still owed once the servers it waits for listen: one that
         comes back by its own retry (after a chat app outage, say) starts with no apply."""
         while True:
+            changed.clear()
             async with applying:
                 try:
                     await pay(
@@ -834,7 +852,10 @@ async def _start_channel_host(
                 }
             if not down:
                 return
-            ups = [asyncio.ensure_future(up(name, server)) for name, server in down.items()]
+            ups = [
+                *(asyncio.ensure_future(up(name, server)) for name, server in down.items()),
+                asyncio.ensure_future(changed.wait()),
+            ]
             try:
                 await asyncio.wait(ups, return_when=asyncio.FIRST_COMPLETED)
             finally:
@@ -843,7 +864,7 @@ async def _start_channel_host(
 
     def resettle() -> None:
         """Start :func:`settle` over on what is owed now. Called under ``applying``,
-        so the one it replaces is not in the middle of a payment."""
+        or with none alive, so the one it replaces is not in the middle of a payment."""
         nonlocal settling
         if settling is not None:
             settling.cancel()

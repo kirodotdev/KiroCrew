@@ -152,9 +152,7 @@ def test_running_job_defers_reload_until_wake_turn_ends(reloads, monkeypatch):
     state = _state("w1")
     slot = state._slots["w1"]
     running = {state.sessions.providers["dashboard_w1"]}
-    monkeypatch.setattr(
-        "kiro_crew.agent_sdk.background_tasks.provider_running_jobs", lambda p: int(p in running)
-    )
+    monkeypatch.setattr("kiro_crew.dashboard.background_tasks.jobs_held", lambda p: p in running)
     assert asyncio.run(reload_mod.reload_if_idle(state, slot)) == reload_mod.BUSY
     assert reloads == [] and reload_mod.is_owed(state, slot)
 
@@ -170,9 +168,7 @@ def test_running_job_defers_reload_until_wake_turn_ends(reloads, monkeypatch):
 def test_reset_guard_rechecks_jobs_on_current_provider(reloads, monkeypatch):
     state = _state("w1")
     running = _Provider()
-    monkeypatch.setattr(
-        "kiro_crew.agent_sdk.background_tasks.provider_running_jobs", lambda p: int(p is running)
-    )
+    monkeypatch.setattr("kiro_crew.dashboard.background_tasks.jobs_held", lambda p: p is running)
     assert asyncio.run(reload_mod.reload_if_idle(state, state._slots["w1"])) == reload_mod.RELOADED
     assert state.refuse_if() is False
     state.sessions.providers["dashboard_w1"] = running

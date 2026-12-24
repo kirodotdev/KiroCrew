@@ -15,7 +15,7 @@ import copy
 import dataclasses
 import sys
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -452,7 +452,7 @@ class TestApplyConfig:
     ) -> None:
         reloaded: list[str] = []
 
-        async def reload(orch: Any, session_key: str) -> None:
+        async def reload(orch: Any, session_key: str, then: Any = None) -> None:
             reloaded.append(session_key)
 
         monkeypatch.setattr(boot, "_reload_chat", reload)
@@ -479,7 +479,7 @@ class TestApplyConfig:
         # after that. A fix for that limit changes this test with it.
         order: list[str] = []
 
-        async def reload(orch: Any, session_key: str) -> None:
+        async def reload(orch: Any, session_key: str, then: Any = None) -> None:
             order.append(f"reload {session_key}")
 
         monkeypatch.setattr(boot, "_reload_chat", reload)
@@ -500,7 +500,7 @@ class TestApplyConfig:
     ) -> None:
         reloaded: list[str] = []
 
-        async def reload(orch: Any, session_key: str) -> None:
+        async def reload(orch: Any, session_key: str, then: Any = None) -> None:
             reloaded.append(session_key)
 
         monkeypatch.setattr(boot, "_reload_chat", reload)
@@ -519,12 +519,35 @@ class TestApplyConfig:
             assert reloaded == ["dashboard:chat-Momo"]
 
     @pytest.mark.asyncio
+    async def test_issue_56763_a_reload_that_ran_with_its_server_down_again_is_owed_once_more(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        calls: list[Callable[[], None]] = []
+
+        async def reload(orch: Any, session_key: str, then: Callable[[], None]) -> None:
+            assert session_key == "dashboard:chat-Momo"
+            calls.append(then)
+
+        monkeypatch.setattr(boot, "_reload_chat", reload)
+        async with _running_host(monkeypatch, tmp_path, {}) as h:
+            h.down.add("slack-momo")
+            h.save({"slack-momo": _entry([OWNER])})
+            await boot.apply_config()
+            assert not calls
+            h.up("slack-momo")
+            await async_wait_until(lambda: len(calls) == 1, timeout=FALLBACK_TIMEOUT_SECS)
+            h.down.add("slack-momo")
+            calls[0]()
+            h.up("slack-momo")
+            await async_wait_until(lambda: len(calls) == 2, timeout=FALLBACK_TIMEOUT_SECS)
+
+    @pytest.mark.asyncio
     async def test_issue_56763_a_reload_waits_for_every_server_of_its_bot(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         reloaded: list[str] = []
 
-        async def reload(orch: Any, session_key: str) -> None:
+        async def reload(orch: Any, session_key: str, then: Any = None) -> None:
             reloaded.append(session_key)
 
         monkeypatch.setattr(boot, "_reload_chat", reload)
@@ -548,7 +571,7 @@ class TestApplyConfig:
         reloaded: list[str] = []
         began, may_end = asyncio.Event(), asyncio.Event()
 
-        async def reload(orch: Any, session_key: str) -> None:
+        async def reload(orch: Any, session_key: str, then: Any = None) -> None:
             began.set()
             await await_until(may_end, timeout=FALLBACK_TIMEOUT_SECS, what="the reload's release")
             reloaded.append(session_key)
@@ -576,7 +599,7 @@ class TestApplyConfig:
     ) -> None:
         reloaded: list[str] = []
 
-        async def reload(orch: Any, session_key: str) -> None:
+        async def reload(orch: Any, session_key: str, then: Any = None) -> None:
             if session_key == "dashboard:chat-Momo":
                 raise OSError("the chat could not be reloaded")
             reloaded.append(session_key)
@@ -601,7 +624,7 @@ class TestApplyConfig:
     ) -> None:
         reloaded: list[str] = []
 
-        async def reload(orch: Any, session_key: str) -> None:
+        async def reload(orch: Any, session_key: str, then: Any = None) -> None:
             reloaded.append(session_key)
 
         monkeypatch.setattr(boot, "_reload_chat", reload)
@@ -655,7 +678,7 @@ class TestApplyConfig:
     ) -> None:
         reloaded: list[str] = []
 
-        async def reload(orch: Any, session_key: str) -> None:
+        async def reload(orch: Any, session_key: str, then: Any = None) -> None:
             reloaded.append(session_key)
 
         monkeypatch.setattr(boot, "_reload_chat", reload)
