@@ -681,6 +681,32 @@ async def test_a_receipt_held_when_the_turn_is_cancelled_counts_as_a_waiting_mes
 
 
 @pytest.mark.asyncio
+async def test_a_receipt_held_when_a_shared_stream_is_closed_counts_at_once() -> None:
+    """The consumer stops reading at an event that left the receipt held: the mark is
+    there when the close returns, before the turn's end is noted."""
+    running = _SharedTurn()
+    running.connect()
+    stream = running.client.prompt("first", timeout=default_timeout())
+    first = asyncio.ensure_future(anext(stream))
+    try:
+        await running.running()
+        await running.steer()
+        child = _call("c1", _meta={"claudeCode": {"parentToolUseId": "toolu_agent"}})
+        running.feed(CYCLE_RESULT, _text("On it.", "m1"), child)
+        event = await await_until(first, what="the first event")
+        while event.kind != EVENT_TEXT_CHUNK:
+            event = await await_until(asyncio.ensure_future(anext(stream)), what="the text")
+        steer = workflow_steer._state(running.client)
+        assert steer is not None and steer.asked_at is None
+        await stream.aclose()
+        assert steer.asked_at is not None
+    finally:
+        first.cancel()
+        running._loop.cancel()
+        await asyncio.gather(first, running._loop, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("message_id", ["m" * 257, 7], ids=["too-long", "no-string"])
 async def test_a_text_with_an_invalid_id_keeps_its_receipt_held_and_the_id_out(
     turn, message_id

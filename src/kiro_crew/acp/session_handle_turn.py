@@ -1424,6 +1424,10 @@ async def _run_turn(
             )
         raise
     finally:
+        # A consumer that stopped reading leaves the dispatch chain paused; close it
+        # now, as a clean end would have, so what it holds is settled before the
+        # turn's end is noted (``hold_read_receipts``).
+        await _dispatch.aclose()
         # The ask ends with its turn: a later cron or sub-agent turn never
         # matches an old message.
         self._mcp_sign_in_ask = ""
