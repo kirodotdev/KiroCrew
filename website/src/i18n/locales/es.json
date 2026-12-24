@@ -3572,6 +3572,8 @@
       "no_picture_yet": "Todavía no hay imagen.",
       "password_windows_never_shown": "Las ventanas con un campo de contraseña nunca se muestran.",
       "read_only": "Solo lectura",
+      "sub_agent": "Subagente",
+      "sub_agent_named": "Subagente: {{name}}",
       "view_full_screen": "Ver en pantalla completa"
     },
     "contentRenderer": {
@@ -8889,12 +8891,12 @@
       "reason_not_driving": "Vista en vivo en pausa: agente inactivo",
       "reason_consent_pending": "La vista en vivo espera la primera captura del agente",
       "reason_stalled": "Vista en vivo en pausa: captura lenta",
-      "reason_busy": "Empieza cuando termine la vista en vivo de otro chat.",
+      "reason_busy": "La vista en vivo empieza cuando termine otra.",
       "reason_disabled": "Vista en vivo detenida: sin Computer Use",
       "reason_not_allowed": "Vista en vivo detenida: Computer Use no permitido aquí",
       "reason_live_off": "Vista en vivo detenida: desactivada en Ajustes",
       "reason_unsupported": "Vista en vivo no disponible aquí",
-      "reason_another_window": "Pausa: esperando la ventana de otro chat",
+      "reason_another_window": "Vista en vivo en pausa: otra ventana está ocupada. Se reanuda sola.",
       "reason_other": "Vista en vivo en pausa"
     },
     "yoloMigrationNotice": {

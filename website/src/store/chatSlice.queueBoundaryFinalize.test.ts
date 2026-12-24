@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import reducer, { sseChatMessage } from './chatSlice'
+import reducer, { appendQueuedMessage, removeQueuedMessage, sseChatMessage, sseChatMessagePatchByTs } from './chatSlice'
 import { parseOptions } from '../app-sdk/protocol/options'
 import '../test/mockApiClient'
 
@@ -41,6 +41,52 @@ const apply = (frames: Array<Parameters<typeof sseChatMessage>[0]>) => {
 
 const textRows = (state: ReturnType<typeof apply>) =>
   state.messages.filter(m => m.role === 'assistant' || m.role === 'streaming')
+
+describe('queue-boundary turn-end patch', () => {
+  it.each(['before the finalize', 'after it'])('reaches a reply this page built from chunks, which has no id (%s)', when => {
+    const patch = sseChatMessagePatchByTs({ slot: SLOT, ts: '1780000001', mid: 'm-server', meta: { turn_end: true } })
+    const segment = sseChatMessage({ slot: SLOT, role: '_segment', content: '' })
+    let state = apply([{ slot: SLOT, role: 'user', content: 'ask' }, { slot: SLOT, role: 'chunk', content: TURN1_TEXT, seq: 1 }])
+    for (const action of when === 'after it' ? [segment, patch] : [patch, segment]) state = reducer(state, action)
+    state = reducer(state, sseChatMessage({ slot: SLOT, role: 'chunk', content: TURN2_CHUNK, seq: 2 }))
+    expect(textRows(state).map(m => m.meta?.turn_end === true)).toEqual([true, false])
+  })
+
+  it('goes past a queued bubble that came in between, which the next turn then makes its own', () => {
+    const patch = sseChatMessagePatchByTs({ slot: SLOT, ts: '1780000001', mid: 'm-server', meta: { turn_end: true } })
+    let state = apply([{ slot: SLOT, role: 'user', content: 'ask' }, { slot: SLOT, role: 'chunk', content: TURN1_TEXT, seq: 1 }])
+    state = reducer(state, appendQueuedMessage({ slot: SLOT, content: 'and then', ts: '1780000002', queue_id: 'q1' }))
+    expect(state.messages.at(-1)?.role).toBe('queued')
+    state = reducer(state, patch)
+    state = reducer(state, removeQueuedMessage({ slot: SLOT, content: 'and then', queue_id: 'q1' }))
+    expect(state.messages.map(m => [m.role, m.meta?.turn_end === true])).toEqual([['user', false], ['streaming', true], ['user', false]])
+  })
+
+  it('goes past the message that waits, and to no earlier reply when the row it names never came', () => {
+    const patch = sseChatMessagePatchByTs({ slot: SLOT, ts: '1780000001', mid: 'm-server', meta: { turn_end: true } })
+    const said = [{ slot: SLOT, role: 'user', content: 'ask' }, { slot: SLOT, role: 'chunk', content: TURN1_TEXT, seq: 1 }]
+    const waits = { slot: SLOT, role: 'user', content: 'and then', meta: { queuedEntryId: 'q1' } }
+    const marks = (frames: Parameters<typeof apply>[0]) => reducer(apply(frames), patch).messages.filter(m => m.meta?.turn_end === true).map(m => m.role)
+    expect(marks([...said, waits])).toEqual(['streaming'])
+    // It drove a window after that reply and ended on an error this page never got.
+    expect(marks([...said, { slot: SLOT, role: '_segment', content: '' }, { slot: SLOT, role: 'tool', content: '🔧 computer_click', meta: { tool_call_id: 'tc-1' } }, waits])).toEqual([])
+  })
+
+  it('marks the end alone: the reply takes no id or time of the row that is named', () => {
+    let state = apply([{ slot: SLOT, role: 'user', content: 'ask' }, { slot: SLOT, role: 'chunk', content: TURN1_TEXT, seq: 1 }])
+    const before = textRows(state)[0]
+    // The named row can be an error the turn ended on, which this page never got.
+    state = reducer(state, sseChatMessagePatchByTs({ slot: SLOT, ts: '1780000001', mid: 'm-error', meta: { turn_end: true } }))
+    const [reply] = textRows(state)
+    expect([reply.ts, reply.meta?.mid, reply.meta?.turn_end]).toEqual([before.ts, before.meta?.mid, true])
+  })
+
+  it('never lands on another row when it is any other patch, or its row is here', () => {
+    const state = apply([{ slot: SLOT, role: 'chunk', content: TURN1_TEXT, seq: 1 }])
+    const other = reducer(state, sseChatMessagePatchByTs({ slot: SLOT, ts: '', mid: 'm-x', meta: { resolved: true } }))
+    expect(textRows(other)[0].meta?.resolved).toBeUndefined()
+  })
+})
 
 describe('queue-boundary finalize frame (defect mechanism + fixed contract)', () => {
   it('with the chat_segment finalize: two rows, and the first row\'s [OPTIONS:] parses', () => {

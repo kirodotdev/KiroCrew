@@ -3641,6 +3641,8 @@
       "no_picture_yet": "Изображения пока нет.",
       "password_windows_never_shown": "Окна с полем пароля никогда не показываются.",
       "read_only": "Только чтение",
+      "sub_agent": "Субагент",
+      "sub_agent_named": "Субагент: {{name}}",
       "view_full_screen": "Открыть во весь экран"
     },
     "contentRenderer": {
@@ -9053,12 +9055,12 @@
       "reason_not_driving": "Просмотр на паузе: агент бездействует",
       "reason_consent_pending": "Просмотр ждёт первого снимка агента",
       "reason_stalled": "Просмотр на паузе: съёмка медленная",
-      "reason_busy": "Начнётся, когда закончится просмотр в другом чате.",
+      "reason_busy": "Просмотр начнётся, когда закончится другой.",
       "reason_disabled": "Просмотр остановлен: Computer Use выкл.",
       "reason_not_allowed": "Просмотр остановлен: Computer Use здесь не разрешён",
       "reason_live_off": "Просмотр остановлен: выключен в настройках",
       "reason_unsupported": "Просмотр здесь недоступен",
-      "reason_another_window": "Пауза: ожидание окна другого чата",
+      "reason_another_window": "Просмотр на паузе: другое окно занято. Возобновится сам.",
       "reason_other": "Просмотр на паузе"
     },
     "yoloMigrationNotice": {

@@ -18,6 +18,8 @@ export interface ComputerUseFrameDetail {
   height?: number | null
   /** Opaque session id: the chat whose dispatch took the screenshot. */
   session_key?: string
+  /** The sub-agent's run that took it. A follow-up runs on the same session. */
+  run?: string
   /** Display name of the mirrored application (never the window title). */
   app?: string
   /** When the gateway relayed it, epoch seconds on the gateway's clock. */
@@ -35,6 +37,8 @@ export interface RelayedPicture {
   gatewayTs: number | null
   /** Mirrored application's display name, if the frame named one. */
   appName: string | null
+  /** The sub-agent's run that took it, or null for a chat's own. */
+  run: string | null
 }
 
 /** Window event the WS layer dispatches for each `computer_use_frame` message. */
@@ -43,13 +47,15 @@ export const COMPUTER_USE_FRAME_EVENT = 'kirocrew-computer-use-frame'
 /** Chats whose newest screenshot is kept; the one that sent least recently goes first. */
 const MAX_SESSIONS = 16
 
-const NONE: RelayedPicture = { frame: null, lastTs: null, gatewayTs: null, appName: null }
+const NONE: RelayedPicture = { frame: null, lastTs: null, gatewayTs: null, appName: null, run: null }
 
 /** A gateway session key and a chat's slot key, folded to the one key both name: the
  *  slot fold the gateway's live registry also uses (`_normalize_slot_key`), so a chat a
- *  channel started (`slack:<ts>`, slot `slack_<ts>`) meets its own screenshots. */
+ *  channel started (`slack:<ts>`, slot `slack_<ts>`) meets its own screenshots. A
+ *  sub-agent's session keeps its own key, as in that registry: folded, it would read as a
+ *  chat a person may name `subagent_<id>`. */
 export function relaySessionKey(key: string): string {
-  return dashboardAutomationSlotKey(key)
+  return key.startsWith('subagent:') ? key : dashboardAutomationSlotKey(key)
 }
 
 /**
@@ -82,6 +88,7 @@ export class ComputerUseRelayStore {
       lastTs: Date.now(),
       gatewayTs: typeof d.ts === 'number' && Number.isFinite(d.ts) ? d.ts * 1000 : null,
       appName: typeof d.app === 'string' && d.app ? d.app : null,
+      run: typeof d.run === 'string' && d.run ? d.run : null,
     }
     this.pictures.delete(key)
     this.pictures.set(key, picture)
@@ -136,18 +143,61 @@ registerModuleStateReset(() => turns.clear())
  * with no time, or a gateway that stamps no relay) the bound is this browser's clock
  * when the card first saw the turn run. Once the turn is over it
  * is the last one it showed, so an earlier card never shows a later turn's picture; a
- * card no page ever saw running shows none.
+ * card no page ever saw running shows none. The card of a sub-agent's run (`run`) goes by
+ * the run a screenshot names, and by no time: its follow-up has the same session.
  */
-export function useTurnRelayedPicture(sessionKey: string, turnKey: string, anchorTs: number | null, running: boolean): RelayedPicture {
+const turnPictureKey = (sessionKey: string, turnKey: string) => `${relaySessionKey(sessionKey)}\n${turnKey}`
+
+/** Whether a screenshot of that turn's card is still kept. */
+export const hasTurnPicture = (sessionKey: string, turnKey: string): boolean => !!turns.get(turnPictureKey(sessionKey, turnKey))?.picture.frame
+
+/** How many mounted cards of each key show a picture of any kind, or are open full screen:
+ *  two panes can hold the same card. A live picture lives on a card's own canvas, so only the card can say it has one. */
+const showing = new Map<string, number>()
+const showingListeners = new Set<() => void>()
+let showingVersion = 0
+registerModuleStateReset(() => showing.clear())
+
+/** Says, while its card is mounted, whether it has something to show. */
+export function useShows(sessionKey: string, turnKey: string, shows: boolean): void {
+  const key = turnPictureKey(sessionKey, turnKey)
+  useEffect(() => {
+    if (!shows) return
+    const count = (by: number) => {
+      const cards = (showing.get(key) ?? 0) + by
+      if (cards > 0) showing.set(key, cards)
+      else showing.delete(key)
+      showingVersion += 1
+      for (const l of showingListeners) l()
+    }
+    count(1)
+    return () => count(-1)
+  }, [key, shows])
+}
+
+/** Moves each time a card begins or stops to have something to show. */
+export const useShowingVersion = (): number => useSyncExternalStore(cb => {
+  showingListeners.add(cb)
+  return () => { showingListeners.delete(cb) }
+}, () => showingVersion)
+
+/** Whether that card, once ended, has something to show: a kept screenshot, or what its
+ *  mounted card says. */
+export const showsTurn = (sessionKey: string, turnKey: string): boolean =>
+  hasTurnPicture(sessionKey, turnKey) || showing.has(turnPictureKey(sessionKey, turnKey))
+
+export function useTurnRelayedPicture(sessionKey: string, turnKey: string, anchorTs: number | null, running: boolean, run?: string): RelayedPicture {
   const [firstSeen] = useState(Date.now)
   const now = useComputerUseFrame(running ? sessionKey : null)
-  const key = `${relaySessionKey(sessionKey)}\n${turnKey}`
+  const key = turnPictureKey(sessionKey, turnKey)
   const kept = turns.get(key)
   const since = kept?.since ?? firstSeen
   // An ended card subscribes to nothing, so it never takes a later turn's screenshot.
-  const own = anchorTs !== null && now.gatewayTs !== null
-    ? now.gatewayTs >= anchorTs
-    : now.lastTs !== null && now.lastTs >= since
+  const own = run
+    ? now.run === run
+    : anchorTs !== null && now.gatewayTs !== null
+      ? now.gatewayTs >= anchorTs
+      : now.lastTs !== null && now.lastTs >= since
   const fresh = now.frame !== null && own ? now : null
   useEffect(() => {
     if (!running) return

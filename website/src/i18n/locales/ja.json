@@ -3434,6 +3434,8 @@
       "no_picture_yet": "まだ画像はありません。",
       "password_windows_never_shown": "パスワード欄のあるウィンドウは表示されません。",
       "read_only": "読み取り専用",
+      "sub_agent": "サブエージェント",
+      "sub_agent_named": "サブエージェント：{{name}}",
       "view_full_screen": "全画面で表示"
     },
     "contentRenderer": {
@@ -8561,12 +8563,12 @@
       "reason_not_driving": "ライブビュー一時停止中：エージェント待機中",
       "reason_consent_pending": "ライブビューはエージェントの最初のスクリーンショット待ち",
       "reason_stalled": "ライブビュー一時停止中：キャプチャが遅すぎます",
-      "reason_busy": "別のチャットのライブビューが終わると始まります。",
+      "reason_busy": "ライブビューは別のライブビューが終わると始まります。",
       "reason_disabled": "ライブビュー停止：コンピューター使用がオフ",
       "reason_not_allowed": "ライブビュー停止：ここではコンピューター使用が許可されていません",
       "reason_live_off": "ライブビュー停止：設定でオフになりました",
       "reason_unsupported": "ライブビューはここでは使えません",
-      "reason_another_window": "一時停止：別のチャットのウィンドウを待機中",
+      "reason_another_window": "ライブビュー一時停止中：別のウィンドウが使用中です。自動的に再開します。",
       "reason_other": "ライブビュー一時停止中"
     },
     "yoloMigrationNotice": {

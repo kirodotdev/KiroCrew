@@ -1805,7 +1805,7 @@
       "agent_screenshot": "Agent's screenshot {{time}}",
       "last_live_picture": "Last live picture {{time}}",
       "live_view_off": "Live view is off",
-      "reason_another_window": "Paused: waiting for another chat's window",
+      "reason_another_window": "Live view paused: another window is busy. Resumes by itself.",
       "allow_screenshots_in_settings": "Allow screenshots in Settings",
       "turn_on_computer_use_in_settings": "Turn on Computer Use in Settings",
       "turn_on_in_settings": "Turn on in Settings"
@@ -1817,6 +1817,8 @@
       "no_picture_yet": "No picture yet.",
       "password_windows_never_shown": "Windows with a password field are never shown.",
       "read_only": "Read-only",
+      "sub_agent": "Sub-agent",
+      "sub_agent_named": "Sub-agent: {{name}}",
       "view_full_screen": "View full screen"
     },
     "contextBar": {

@@ -267,6 +267,15 @@ export const isChipSubagent = (a: SubagentActivity) =>
 const engineTurnOf = (v: unknown): string | undefined =>
   typeof v === 'string' && /^[0-9a-f]{1,32}$/.test(v) ? v : undefined
 
+/** A frame's `computer_use` stamp (epoch seconds) in ms, or undefined for any other value. */
+const computerUseOf = (v: unknown): SubagentActivity['computerUse'] => {
+  const { since, started, row, top } = (v && typeof v === 'object' ? v : {}) as { since?: unknown; started?: unknown; row?: { mid?: unknown; ts?: unknown }; top?: unknown }
+  const ok = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0
+  const text = (t: unknown) => (typeof t === 'string' ? t : '')
+  if (!ok(since) || !ok(started)) return undefined
+  return { since: since * 1000, started: started * 1000, ...(row ? { row: { mid: text(row.mid), ts: text(row.ts) } } : {}), ...(top ? { top: text(top) } : {}) }
+}
+
 /** The start (ms) a replayed engine card's done frame names, or undefined. */
 const engineStartOf = (p: { engine?: boolean; started?: unknown }): number | undefined =>
   p.engine === true && typeof p.started === 'number' && Number.isFinite(p.started) && p.started > 0 ? p.started * 1000 : undefined
@@ -498,7 +507,24 @@ export function markParentStopped(state: ChatState, slot: string) {
   }
 }
 
+/** *a*'s card leaves *slot*'s list. The window it drove stays in the transcript, which is a
+ *  record, so what its card says there is kept: its names alone, as the list cuts them. */
+function keepDrivenRun(state: ChatState, slot: string | null, a: SubagentActivity) {
+  if (!a.computerUse || !slot || isUnsafeKey(slot) || isUnsafeKey(a.id)) return
+  const { id, label, agent, childSession, computerUse } = a
+  const kept = ((state.drivenRuns ??= {})[safeKey(slot)] ??= {})
+  kept[safeKey(id)] = { id, label, agent, childSession, computerUse, task: a.task.slice(0, 81) }
+}
+
 export const subagentReducers = {
+  /** Dismissed runs whose card and picture are both gone (`useForgetGoneRuns`). */
+  forgetDrivenRuns(state: ChatState, action: PayloadAction<{ slot: string; ids: readonly string[] }>) {
+    const kept = state.drivenRuns?.[safeKey(action.payload.slot)]
+    if (!kept) return
+    for (const id of action.payload.ids) delete kept[safeKey(id)]
+    if (!Object.keys(kept).length) delete state.drivenRuns![safeKey(action.payload.slot)]
+  },
+
   /** Start reconciling the held subagent view against the replay the gateway
    *  sends after `subscribe_subagents`. Every card except a pending spawn
    *  approval is marked unconfirmed rather than dropped: the replay's snapshot
@@ -544,13 +570,15 @@ export const subagentReducers = {
     const unconfirmed = state.subagentReplayUnconfirmed
     if (!unconfirmed) return
     state.subagentReplayUnconfirmed = null
-    const sweep = (subs: Record<string, SubagentActivity>) => {
+    const sweep = (slot: string | null, subs: Record<string, SubagentActivity>) => {
       for (const id of Object.keys(subs)) {
-        if (unconfirmed[id] && subs[id].status !== 'pending') delete subs[id]
+        if (!unconfirmed[id] || subs[id].status === 'pending') continue
+        keepDrivenRun(state, slot, subs[id])
+        delete subs[id]
       }
     }
-    sweep(state.subagents)
-    for (const activity of Object.values(state.slotActivity)) sweep(activity.subagents)
+    sweep(state.activeSlot, state.subagents)
+    for (const [slot, activity] of Object.entries(state.slotActivity)) sweep(slot, activity.subagents)
   },
   /** The gateway's `subagent_replay_truncated`: per slot, how many finished
    *  runs the replay left out. Each slot named is SET from its own entry; a
@@ -784,6 +812,7 @@ export const subagentReducers = {
       batchId: action.payload.batch_id || existing?.batchId || undefined,
       engine: action.payload.engine === true || existing?.engine || undefined,
       engineTurn: engineTurnOf(action.payload.engine_turn) || existing?.engineTurn,
+      computerUse: sameRun?.computerUse,
       status: 'running', streaming: sameRun?.streaming || '', lastTool: '', startedAt: sameRun?.startedAt || Date.now(), elapsed: 0,
       ...(sameRun?.thinking ? { thinking: sameRun.thinking } : {}),
       // Reusing an entry's start time inherits whether that time was ASSUMED.
@@ -793,6 +822,16 @@ export const subagentReducers = {
       startedAtAssumed: sameRun?.startedAt ? sameRun.startedAtAssumed : undefined,
       toolCount: 0, stalled: false,
     }
+  },
+  /** The run drives a window of this machine (`subagent_computer_use`): the gateway
+   *  names the chat, which draws that window's live view beside the run. */
+  sseSubagentComputerUse(state: ChatState, action: PayloadAction<{ slot: string; id: string; child_session?: string; computer_use?: unknown }>) {
+    const { slot, id, child_session } = action.payload
+    const computerUse = computerUseOf(action.payload.computer_use)
+    const a = computerUse && upsertSlotSub(state, slot, id)
+    if (!a || a.computerUse) return
+    a.computerUse = computerUse
+    if (child_session) a.childSession = child_session
   },
   sseSubagentTool(state: ChatState, action: PayloadAction<{ slot: string; id: string; tool: string; tool_kind?: string; turns?: number; tool_count?: number; tool_call_id?: string; is_update?: boolean }>) {
     const { slot, id } = action.payload
@@ -946,7 +985,9 @@ export const subagentReducers = {
     if (!subs) return
     for (const id of Object.keys(subs)) {
       const st = subs[id]?.status
-      if (st === 'done' || st === 'error' || st === 'stopped') delete subs[id]
+      if (st !== 'done' && st !== 'error' && st !== 'stopped') continue
+      keepDrivenRun(state, slot, subs[id])
+      delete subs[id]
     }
   },
   sseSubagentDone(state: ChatState, action: PayloadAction<{ slot: string; id: string; elapsed: number; credits?: number; cost_usd?: number; error?: string; stopped?: boolean; outcome?: 'completed' | 'failed' | 'stopped'; task?: string; agent?: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string; result?: string; engine?: boolean; engine_turn?: string; started?: number }>) {
@@ -1055,7 +1096,7 @@ export const subagentReducers = {
       if (copy !== a && isActiveSubagent(copy)) copy.status = doneStatus
     }
   },
-  sseSubagentSnapshot(state: ChatState, action: PayloadAction<{ id: string; slot: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string; streaming: string; last_tool: string; last_tool_call_id?: string; started: number; tool_count?: number; stalled?: boolean; idle_secs?: number; engine?: boolean; engine_turn?: string }>) {
+  sseSubagentSnapshot(state: ChatState, action: PayloadAction<{ id: string; slot: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string; streaming: string; last_tool: string; last_tool_call_id?: string; started: number; tool_count?: number; stalled?: boolean; idle_secs?: number; engine?: boolean; engine_turn?: string; computer_use?: unknown }>) {
     const d = action.payload
     // A snapshot without an owning slot is an orphan, not evidence that it
     // belongs to whichever chat this browser happens to show. Popout windows
@@ -1103,6 +1144,7 @@ export const subagentReducers = {
         batchId: d.batch_id || existing.batchId,
         engine: d.engine === true || existing.engine || undefined,
         engineTurn: engineTurnOf(d.engine_turn) || existing.engineTurn,
+        computerUse: existing.computerUse ?? computerUseOf(d.computer_use),
         startedAt: d.started * 1000, startedAtAssumed: undefined,
       }
       if (!jsonEqual(withoutUndefined(existing), withoutUndefined(hydrated))) subs[safeKey(d.id)] = hydrated
@@ -1135,6 +1177,7 @@ export const subagentReducers = {
       batchId: d.batch_id || existing?.batchId || undefined,
       engine: d.engine === true || existing?.engine || undefined,
       engineTurn: engineTurnOf(d.engine_turn) || existing?.engineTurn,
+      computerUse: existing?.computerUse ?? computerUseOf(d.computer_use),
       // No replayed frame restores a Stop, so a reconnect keeps the mark it left.
       parentStopped: existing?.parentStopped || undefined,
       status: d.last_tool ? 'tool' : 'running', streaming: d.streaming, lastTool: d.last_tool,

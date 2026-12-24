@@ -2,6 +2,7 @@ import type { ChatMessage } from '../../types'
 import type { DisplayItem, TurnItem } from './types'
 import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
 import { isNoteRow } from '../../lib/noteContract'
+import { isStopEvent, stopCardStoppedTurn } from '../../lib/stopEvent'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import { injectOpensTurn } from './RecoveryCard'
 import { liveWakeStart, wakeTurnStartingAt, type LiveWake, type WakeOrigin } from './backgroundTasks/wakeRows'
@@ -198,6 +199,16 @@ export const isSynthesisInjection = (msg: ChatMessage): boolean =>
 export const isTurnEnd = (msg: ChatMessage): boolean =>
   msg.role === 'assistant' &&
   !!(msg.meta as Record<string, unknown> | undefined)?.turn_stats
+
+/** How a row ends a run turn. `final`: the row the gateway marked as the turn's last,
+ *  whatever its kind (`meta.turn_end`, `_mark_turn_end`), or a Stop that ended it; nothing
+ *  takes that turn up again. `resumable`: a reply with its footer and no mark, which a
+ *  `recovery` below it still resumes. Null for any other row. An error row alone says
+ *  nothing: one is also written while a turn goes on (a call the host declined), before
+ *  the turn is taken up again (a lost connection), and by the page itself (a message that
+ *  was not sent). */
+export const endsRunTurn = (msg: ChatMessage): 'final' | 'resumable' | null =>
+  msg.meta?.turn_end === true || (isStopEvent(msg) && stopCardStoppedTurn(msg.meta)) ? 'final' : isTurnEnd(msg) ? 'resumable' : null
 
 /** A `recovery` inject: the runner resuming the SAME turn after it ended
  *  abnormally (`build_recovery_requeue`), not a prompt of its own. */
