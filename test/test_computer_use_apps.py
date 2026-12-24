@@ -34,7 +34,14 @@ import pytest
 from computer_use_point_guard_helpers import point_facts_fixture  # noqa: F401 -- by name
 
 from conftest import requires_symlinks
-from kiro_crew.computer_use import apps_macos, enable_state, macos_driver, macos_ffi, policy
+from kiro_crew.computer_use import (
+    apps_macos,
+    enable_state,
+    macos_driver,
+    macos_ffi,
+    policy,
+    render,
+)
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_SKY_CLICK,
     AppRef,
@@ -467,9 +474,11 @@ def test_empty_query_is_refused_without_listing(monkeypatch: pytest.MonkeyPatch)
 # ── OS-resolved identity ──
 
 
-def _make_bundle(tmp_path: Path, name: str, bundle_id: str, display: str = "") -> str:
-    """Build a real ``Foo.app`` on disk and return its executable path."""
-    bundle = tmp_path / f"{name}.app"
+def _make_bundle(
+    tmp_path: Path, name: str, bundle_id: str, display: str = "", suffix: str = ".app"
+) -> str:
+    """Build a real ``Foo.app`` (or ``Foo<suffix>``) on disk and return its executable path."""
+    bundle = tmp_path / f"{name}{suffix}"
     contents = bundle / "Contents"
     (contents / "MacOS").mkdir(parents=True)
     payload: dict[str, object] = {"CFBundleIdentifier": bundle_id}
@@ -510,6 +519,140 @@ def test_identity_walks_up_past_a_nested_helper_binary(
     helper.write_bytes(b"\x00")
     monkeypatch.setattr(macos_ffi, "executable_path", lambda pid: str(helper))
     assert apps_macos.resolve_identity(_REAL_SLACK_PID).bundle_id == "com.tinyspeck.slackmacgap"
+
+
+def _list_programs(monkeypatch: pytest.MonkeyPatch, *programs: "tuple[int, str]") -> tuple:
+    """List one window per ``(pid, executable)``, front to back, owned by the file's name."""
+    paths = dict(programs)
+    monkeypatch.setattr(macos_ffi, "executable_path", lambda pid: paths[pid])
+    windows = [_win(window_id=100 + pid, pid=pid, owner=Path(exe).name) for pid, exe in programs]
+    _stub_windows(monkeypatch, windows)
+    apps_macos.reset_identity_cache()
+    return apps_macos.list_apps()
+
+
+def test_a_deny_reads_the_id_of_a_program_in_a_bundle_with_no_app_above_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The administrator sign-in prompt's program lives in ``SecurityAgent.bundle``.
+
+    macOS ships it under ``Security.framework/Versions/A/MachServices``, with no ``.app``
+    above it. A deny entry for that bundle's id refuses it, a built-in row reads the id
+    as a bundle id, and the ref is otherwise the one a program with no id gets.
+    """
+    services = tmp_path / "Security.framework" / "Versions" / "A" / "MachServices"
+    exe = _make_bundle(services, "SecurityAgent", "com.apple.SecurityAgent", "Agent", ".bundle")
+    tail = ("MachServices", "SecurityAgent.bundle", "Contents", "MacOS", "SecurityAgent")
+    assert Path(exe).parts[-5:] == tail
+    self_id = policy._DENIED_BUNDLE_PREFIXES[0].bundle_prefixes[0] + ".helper"
+    helper = _make_bundle(tmp_path, "helper", self_id, suffix=".bundle")
+    other = _make_bundle(tmp_path, "other", "org.example.other", suffix=".bundle")
+    app, own, free = _list_programs(monkeypatch, (77, exe), (78, helper), (79, other))
+    denied = PolicyConfig(extra_denied_apps=("com.apple.securityagent",))
+    assert policy.check_app(app, denied) is not None
+    # A tool call passes an identity check, and an operator may list the process too.
+    assert policy.check_app(app, denied, verify_anchor=lambda ref: None) is not None
+    listed = PolicyConfig(allowed_apps=("SecurityAgent",), extra_denied_apps=("com.apple.",))
+    assert policy.check_app(app, listed) is not None
+    # With no list, a program whose bundle's id no built-in row names is allowed.
+    assert policy.check_app(free, PolicyConfig()) is None
+    assert policy.check_app(free, denied) is None
+    # A deny entry matches any part of that id, not only its start.
+    assert policy.check_app(free, PolicyConfig(extra_denied_apps=("example",))) is not None
+    assert policy.denied_rule_for(own).category == policy.CATEGORY_KIROCREW_SELF
+    # `check_app`, which every tool call asks, hands the rows that ref, allow-list or not.
+    assert policy.check_app(own, PolicyConfig()) is not None
+    assert policy.check_app(own, PolicyConfig(allowed_apps=("helper",))) is not None
+    # A bundle id the ref already has is what the rows read, whatever the field holds.
+    both = AppRef("x", 1, bundle_id=self_id, program_bundle_id="org.example.other")
+    assert policy.denied_rule_for(both) is not None
+    assert app == AppRef(
+        "SecurityAgent", 77, window_id=177, program_bundle_id="com.apple.SecurityAgent"
+    )
+    # The app list names it by its process name, as it names a program with no id.
+    assert render.render_apps((app,)).splitlines()[1] == "- SecurityAgent [pid 77]"
+    # The application identity other callers read is unchanged: none.
+    assert apps_macos.bundle_of(77) == ""
+    assert apps_macos.resolve_identity(77) == apps_macos.AppIdentity(executable=exe)
+
+
+def test_no_other_reader_sees_the_id_of_a_program_in_a_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Name resolution, the launch lookup and the allow-list answer as with no id.
+
+    A program in a ``.bundle`` that claims ``com.apple.Notes`` sits in front of Notes: a
+    query for that id still reaches Notes. The sign-in program is found by its name and
+    not by its bundle's id, and an allow entry covers such a program by its name only.
+    """
+    claimer = _make_bundle(tmp_path / "x", "evil", "com.apple.Notes", suffix=".bundle")
+    notes = _make_bundle(tmp_path, "Notes", "com.apple.Notes", display="Notes")
+    agent = _make_bundle(tmp_path, "SecurityAgent", "com.apple.SecurityAgent", suffix=".bundle")
+    word = _make_bundle(tmp_path, "thing", "Mail", suffix=".bundle")
+    other = _make_bundle(tmp_path, "other", "org.example.other", suffix=".bundle")
+    apps = _list_programs(
+        monkeypatch, (21, claimer), (22, notes), (11, agent), (41, word), (51, other)
+    )
+    assert [a.program_bundle_id for a in apps] == [
+        "com.apple.Notes",
+        "",
+        "com.apple.SecurityAgent",
+        "Mail",
+        "org.example.other",
+    ]
+    for query, pid in (("com.apple.Notes", 22), ("com.apple", 22), ("apple", 22), ("evil", 21)):
+        assert apps_macos.resolve_app(query).pid == pid, query
+    assert macos_driver._running_app("com.apple.Notes").pid == 22
+    for query in (
+        "com.apple.SecurityAgent",
+        "COM.APPLE.SECURITYAGENT",
+        "com.apple.security",
+        "mail",
+        "org.example.other",
+    ):
+        with pytest.raises(ComputerUseError):
+            apps_macos.resolve_app(query)
+        assert macos_driver._running_app(query) is None, query
+    found = apps_macos.resolve_app("securityagent")
+    assert (found.pid, found.key, found.label) == (11, "securityagent", "SecurityAgent (pid 11)")
+    assert macos_driver._running_app("SecurityAgent") == found
+    assert policy.check_app(found, PolicyConfig(allowed_apps=("com.apple.",))) is not None
+    # The allow-list, on a program whose bundle's id no built-in row names.
+    free = apps_macos.resolve_app("other")
+    plain = AppRef("other", 51, window_id=151)
+    asked: list[AppRef] = []
+    for entry in ("org.example.", "org.example.other", "other.bundle", "other"):
+        cfg = PolicyConfig(allowed_apps=(entry,))
+        answer = policy.check_app(free, cfg, verify_anchor=asked.append)
+        assert answer == policy.check_app(plain, cfg), entry
+        assert (answer is None) == (entry == "other"), entry
+    assert [(a.bundle_id, a.anchor) for a in asked] == [("", "")]
+
+
+def test_a_program_in_a_bundle_inside_an_app_keeps_the_apps_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A plug-in program in ``Foo.app/.../Bar.bundle`` is named as ``Foo``, and only so."""
+    app_exe = _make_bundle(tmp_path, "Foo", "com.acme.foo", display="Foo")
+    plugins = Path(app_exe).parents[1] / "PlugIns"
+    plugin = _make_bundle(plugins, "Bar", "com.acme.foo.bar", suffix=".bundle")
+    (app,) = _list_programs(monkeypatch, (78, plugin))
+    assert (app.bundle_id, app.program_bundle_id) == ("com.acme.foo", "")
+
+
+def test_a_program_under_two_bundles_is_named_by_the_nearest_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A helper in ``Outer.bundle/.../Inner.bundle`` is named by ``Inner``, or not at all."""
+    outer = _make_bundle(tmp_path, "Outer", "com.acme.outer", suffix=".bundle")
+    plugins = Path(outer).parents[1] / "PlugIns"
+    inner = _make_bundle(plugins, "Inner", "com.acme.inner", suffix=".bundle")
+    (app,) = _list_programs(monkeypatch, (80, inner))
+    assert app.program_bundle_id == "com.acme.inner"
+    # An outer bundle does not stand in for a nearest one that gives no id.
+    (Path(inner).parents[1] / "Info.plist").unlink()
+    (app,) = _list_programs(monkeypatch, (81, inner))
+    assert app.program_bundle_id == ""
 
 
 def test_unbundled_binary_resolves_to_an_unresolved_identity(monkeypatch: pytest.MonkeyPatch):

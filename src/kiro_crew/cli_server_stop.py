@@ -760,7 +760,11 @@ def _stop(
         # lock file whether or not `lsof`/`netstat` can be trusted, and the
         # tool diagnostic is reserved for the case where nothing else found a
         # gateway either. Graceful API first -- it signals no guessed pid.
-        if _report_authenticated_shutdown(port):
+        # Read before the request: a gateway removes its pid file as it exits. The
+        # request is pinned to it, so the gateway waited for is the one that answered.
+        recorded = _recorded_gateway_pid(port)
+        if _report_authenticated_shutdown(port, expect_pid=recorded):
+            _wait_for_stopping_gateway([] if recorded is None else [recorded])
             return
         # The port probe found nothing, but the port probe is not how a gateway
         # is actually kept single-instance — the gateway.lock flock is (see
@@ -837,10 +841,9 @@ def _stop(
     # recycled. Acceptable risk for an interactive CLI tool with low blast radius.
     unrecognized = [p for p in pids if not _is_kirocrew_process(p)]
     pids = [p for p in pids if _is_kirocrew_process(p)]
-    if (
-        not pids
-        and _verified_loopback_gateway_pids(port)
-        and _report_authenticated_shutdown(port, "argv_declined_listener")
+    verified = [] if pids else _verified_loopback_gateway_pids(port)
+    if verified and _report_authenticated_shutdown(
+        port, "argv_declined_listener", expect_pid=verified[0]
     ):
         # argv is not the only identity a gateway has, and it is the weakest:
         # every spawn shape has to be taught to the patterns, and the desktop
@@ -851,6 +854,7 @@ def _stop(
         # a process it has not identified. The request is only made once the
         # process that will receive that secret is proven to be our gateway
         # (_verified_loopback_gateway_pids); unproven keeps the refusal below.
+        _wait_for_stopping_gateway(verified)
         return
     if not pids:
         # Something holds the port, but nothing on it classifies as a Kiro Crew
@@ -960,13 +964,6 @@ def _stop(
         except PermissionError:
             denied.append(pid)
 
-    # Wait briefly for processes to exit so the port is freed
-    if sent:
-        for _ in range(10):  # up to 1s
-            time.sleep(0.1)
-            if all(_pid_exited(p) for p in sent):
-                break
-
     if sent:
         _via = " via=tree_kill" if platform_compat.IS_WINDOWS else ""
         sel().log_api_access(
@@ -977,7 +974,8 @@ def _stop(
             resources=f"pids={sorted(sent)} port={port}{_via}",
         )
         _verb = "Terminated" if platform_compat.IS_WINDOWS else "Sent SIGTERM to"
-        print(f"✅ {_verb} gateway (pid {', '.join(str(p) for p in sorted(sent))}).")
+        print(f"✅ {_verb} gateway (pid {', '.join(str(p) for p in sorted(sent))}).", flush=True)
+        _wait_for_stopping_gateway(sorted(sent))
     if sent or graceful:
         _stop_mcp_gateway_daemon()
     if denied:
@@ -1177,12 +1175,28 @@ def _stop_mcp_gateway_daemon() -> None:
 
 
 def _pid_exited(pid: int) -> bool:
-    """Return True if *pid* does not exist.
+    """Return True if *pid* does not exist, or has exited and only waits to be reaped.
 
     Routes through ``platform_compat.pid_exists`` — a raw ``os.kill(pid, 0)``
-    would TERMINATE the process on Windows instead of probing it.
+    would TERMINATE the process on Windows instead of probing it. A zombie holds
+    no lock, and a container whose pid 1 reaps nothing keeps one for good.
     """
-    return not platform_compat.pid_exists(pid)
+    return not platform_compat.pid_exists(pid) or platform_compat.pid_is_zombie(pid) is True
+
+
+def _wait_for_stopping_gateway(pids: list[int]) -> None:
+    """Return once the gateway told to stop is gone; name one that outlives the wait.
+
+    A stopping gateway holds ``gateway.lock`` until it exits, and a gateway started
+    before then refuses and exits. The wait is as long as a service manager's before
+    its hard kill.
+    """
+    still = _wait_for_pids_exit(pids, TOTAL_SHUTDOWN_BUDGET_SECS) if pids else []
+    if still:
+        print(
+            f"⏳ Gateway (pid {', '.join(str(p) for p in still)}) is still shutting down; "
+            "a new gateway cannot start until it exits."
+        )
 
 
 def _wait_for_pids_exit(pids: list[int], timeout: float) -> list[int]:
@@ -1198,8 +1212,8 @@ def _wait_for_pids_exit(pids: list[int], timeout: float) -> list[int]:
     and MCP child reaping. The replacement's acquire is a single non-blocking
     attempt that prints a refusal and exits 1, so spawning it too early leaves NO
     gateway running at all. ``_stop`` reports nothing back, which is why restart
-    does its own bounded wait; ``_stop`` itself uses this on Windows to give a
-    gateway that accepted the authenticated shutdown time to finish it.
+    does its own bounded wait; ``_stop`` itself waits here too, so a start typed
+    right after a stop finds the lock free.
 
     Pid reuse is possible but fails SAFE: the caller classifies the pids as
     Kiro Crew gateways once, before the stop, and a pid recycled onto an unrelated

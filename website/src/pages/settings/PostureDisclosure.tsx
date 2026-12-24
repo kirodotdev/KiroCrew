@@ -5,7 +5,8 @@ import { ChevronRight, AlertTriangle, ExternalLink } from 'lucide-react'
 import { Badge, SearchInput } from '../../components/ui'
 import Clickable from '../../components/Clickable'
 import ErrorNotice from '../../components/ErrorNotice'
-import type { PostureControl, PostureItem } from '../../api/client'
+import { queryOptions } from '@tanstack/react-query'
+import { api, type PostureControl, type PostureItem, type SecurityPostureData } from '../../api/client'
 
 import { i18nT } from '../../i18n/t'
 /* ── Expandable security-posture row ──
@@ -83,6 +84,32 @@ export function postureLabel(key: string, label: string): string {
     case 'token_auth': return i18nT('pages.settings.postureDisclosure.label_token_auth')
     default: return label
   }
+}
+
+/** The posture read both SEL rows share. Nothing pushes when the security log stops
+ *  or resumes recording, so each section reads again when it opens and while open. */
+export const securityPostureQuery = queryOptions<SecurityPostureData>({
+  queryKey: ['security-posture'],
+  queryFn: () => api.securityPosture(),
+  staleTime: 0,
+  refetchInterval: 30_000,
+})
+
+/** The security log's state chip while it drops events, on both of its rows (here
+ *  and Defense-in-depth). The reason and its repair render beside it through
+ *  `RecordingProblemNotice`. */
+export function NotRecordingBadge() {
+  return (
+    <Badge variant="warn" className="shrink-0">
+      <AlertTriangle className="lucide-inline" /> {i18nT('pages.settings.postureDisclosure.not_recording')}
+    </Badge>
+  )
+}
+
+/** Why the security log drops events, in the gateway's words. askAgent on: both
+ *  hosts are read-only lists with nothing to lose. */
+export function RecordingProblemNotice({ problem }: { problem?: string }) {
+  return <ErrorNotice variant="inline" impact="partial" askAgent message={problem} />
 }
 
 export const POSTURE_LINK_CLS = 'inline-flex items-center gap-0.5 rounded text-[12px] text-accent hover:underline focus-ring'
@@ -189,9 +216,12 @@ export function PostureDisclosureRow({
   // hearing only "Show Output redaction details" would miss the count entirely.
   const name = postureLabel(control.key, control.label)
   const amount = unresolved ? null : postureAmount(control.key, count, control.unit)
+  const notRecording = !unresolved && !!control.recording_problem
   const labelVars = {
     label: name,
-    amount: amount ?? i18nT('pages.settings.postureDisclosure.currently_unavailable'),
+    amount: notRecording
+      ? i18nT('pages.settings.postureDisclosure.not_recording')
+      : amount ?? i18nT('pages.settings.postureDisclosure.currently_unavailable'),
   }
   const headerLabel = !canExpand
     ? undefined
@@ -226,6 +256,8 @@ export function PostureDisclosureRow({
              row's Clickable, so a hand-off button here would nest a button in a
              button and toggle the disclosure on click. */
           <Badge variant="warn"><AlertTriangle className="lucide-inline" /> {i18nT('pages.settings.postureDisclosure.unavailable')}</Badge>
+        ) : notRecording ? (
+          <NotRecordingBadge />
         ) : (
           <Badge variant="ok" className="tabular-nums">{amount}</Badge>
         )}
@@ -267,6 +299,11 @@ export function PostureDisclosureRow({
           />
         </div>
       )}
+      {notRecording && (
+        <div className="pb-2 pl-6">
+          <RecordingProblemNotice problem={control.recording_problem} />
+        </div>
+      )}
       <AnimatePresence initial={false}>
         {open && canExpand && (
           <motion.div
@@ -278,7 +315,9 @@ export function PostureDisclosureRow({
             style={{ overflow: 'hidden' }}
           >
             <div className="pb-2 pl-6">
-              {control.summary && (
+              {/* The notice above already gives the reason; the summary would repeat
+                  it, or still claim a verifiable chain. */}
+              {control.summary && !notRecording && (
                 <div className="text-[12px] text-muted leading-relaxed pr-2 pb-1.5">{control.summary}</div>
               )}
               {note && <div className="text-[12px] text-muted leading-relaxed pr-2 pb-1.5">{note}</div>}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import logging
 from pathlib import Path
 
@@ -96,6 +97,42 @@ def test_a_refused_save_and_the_live_watcher_name_the_line() -> None:
     for text in (str(refused.value), tear):
         assert f"{config_path()} {AT} To fix it: " in text
         assert not [word for word in RAW if word in text]
+
+
+WIDE = '{\n  "secret": "café"\n}\n'
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        codecs.BOM_UTF16_LE + WIDE.encode("utf-16-le"),
+        codecs.BOM_UTF16_BE + WIDE.encode("utf-16-be"),
+    ],
+    ids=["utf16le", "utf16be"],
+)
+@pytest.mark.parametrize("overlay", [False, True], ids=["config", "local"])
+def test_a_file_saved_as_utf16_is_named_as_utf16_everywhere(
+    caplog: pytest.LogCaptureFixture, raw: bytes, overlay: bool
+) -> None:
+    path = config_local_path() if overlay else config_path()
+    path.write_bytes(raw)
+
+    with caplog.at_level(logging.WARNING):
+        KiroCrewConfig.load()
+    (logged,) = [r.getMessage() for r in caplog.records if str(path) in r.getMessage()]
+    (found,) = syntax_report.find_config_syntax_errors()
+    texts = [logged, found.explain()]
+    if not overlay:
+        with pytest.raises(ConfigReadError) as refused:
+            read_config_for_update()
+        texts += [str(refused.value), *live.ConfigWatch._document_tear()]
+
+    for text in texts:
+        assert f"{path} is not UTF-8 text at line 1, column 1: it is saved as UTF-16." in text
+        assert "choose UTF-8 as the encoding" in text
+        assert "check the character there" not in text
+        assert not [word for word in (*RAW, "0xff", "0xfe") if word in text]
+    assert path.read_bytes() == raw
 
 
 def _log_a_failed_boot_step() -> None:

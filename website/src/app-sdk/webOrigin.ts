@@ -16,6 +16,8 @@
  * App Kit seam level 8.
  */
 
+import { isPodLinkHost } from '../lib/loopbackHost'
+
 /** The characters of one DNS label, as the gateway requires of the app name. */
 const LABEL_CHARS = new Set('abcdefghijklmnopqrstuvwxyz0123456789-')
 const LABEL_MAX_LENGTH = 63
@@ -68,7 +70,8 @@ export function appWebOriginStatus(appName: string, location: DashboardLocation 
   const hostname = location.hostname.toLowerCase()
   // The URL parser always spells IPv6 loopback this way.
   if (hostname === '[::1]') return { origin: null, reason: 'ipv6' }
-  if (location.protocol !== 'http:' || !DASHBOARD_LOOPBACK_HOSTS.has(hostname)) {
+  const ownName = DASHBOARD_LOOPBACK_HOSTS.has(hostname) || isPodLinkHost(hostname, location.port)
+  if (location.protocol !== 'http:' || !ownName) {
     return { origin: null, reason: 'remote-front-door' }
   }
   const port = location.port || '80'
