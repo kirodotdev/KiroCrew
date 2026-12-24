@@ -489,7 +489,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 # Shielded: a waiter's cancellation must not cancel the shared
                 # signal every other waiter is parked on.
                 bound = LAUNCH_WAIT_SECS if person else BACKGROUND_LAUNCH_WAIT_SECS
-                await asyncio.wait_for(asyncio.shield(founding.done), bound)
+                with cron_wake_fabric.waiting():  # no run time: main waits for no other start
+                    await asyncio.wait_for(asyncio.shield(founding.done), bound)
             except asyncio.TimeoutError:
                 # The first of its waiters opens an engine and the others join that one.
                 founding.stuck = True

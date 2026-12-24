@@ -434,3 +434,109 @@ async def test_with_the_fabric_off_mains_deadline_runs(tmp_path, monkeypatch) ->
     assert job.last_status == "ok"
     armed.assert_not_called()
     fabric.assert_not_called()
+
+
+@fabric_on
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held_by", ["another start's launch", "the end of its dead engine"])
+async def test_a_wait_for_an_engine_to_open_or_end_is_not_run_time(
+    tmp_path, world, monkeypatch, held_by
+) -> None:
+    """Both waits come before the run has a session, and main has neither."""
+    from kiro_crew import runtime_ownership_leases_fabric as rof
+
+    monkeypatch.setattr(rof, "BACKGROUND_LAUNCH_WAIT_SECS", 2 * _A_WEEK)  # flake-ok: injected clock
+    monkeypatch.setattr(rof, "REAP_BOUND_SECS", 2 * _A_WEEK)  # flake-ok: injected clock
+    table, go, begun = rof.FabricRuntimeOwnership(), asyncio.Event(), asyncio.Event()
+
+    async def _spawn() -> _Engine:
+        begun.set()
+        await go.wait()
+        return _Engine(1)
+
+    class _Stalled(_Engine):
+        """Declared dead by a stalled write while its process runs on."""
+
+        dead, _process = False, SimpleNamespace(returncode=None)
+
+        def is_alive(self) -> bool:
+            return not self.dead
+
+        async def kill(self, **_how: object) -> None:
+            begun.set()
+            await go.wait()
+            self._process.returncode = -9
+
+    if held_by == "another start's launch":
+        others = asyncio.ensure_future(table.acquire("k", "w0", _spawn, cap=4))
+        await begun.wait()
+
+        def waits() -> bool:
+            return len(table._foundings[0].sessions) == 2
+
+    else:
+        stalled = _Stalled(2)
+
+        async def _old() -> _Engine:
+            return stalled
+
+        others = asyncio.ensure_future(table.acquire("k", "cron:o", _old, cap=4))
+        await others
+        stalled.dead = True
+        waits = begun.is_set
+
+    async def _place(job: CronJob) -> None:
+        await table.acquire("k", f"cron:{job.id}", _spawn, cap=4)
+
+    svc = CronService(base_dir=tmp_path, on_job=_place)
+    job = _job("o")
+    claim = _RunClaim(trigger="", claimed_at=0.0, job=job)
+    run = asyncio.ensure_future(svc._execute_with_timeout(job, claim))
+    await async_wait_until(waits, describe=lambda: held_by)
+    await world.pass_time(_A_WEEK)
+    assert not run.done()
+    go.set()
+    await finished(run, "the run")
+    assert job.last_status == "ok"
+    await others
+
+
+@fabric_on
+@pytest.mark.asyncio
+async def test_a_wait_for_an_earlier_runs_abandoned_load_is_not_run_time(tmp_path, world) -> None:
+    """A run that timed out left its load to the engine; the job's next run waits it out."""
+    from kiro_crew.acp import abandoned_load_fabric
+
+    go, asked = asyncio.Event(), asyncio.Event()
+
+    class _Shared:
+        async def evict_session(self, _sid: str) -> bool:
+            asked.set()
+            await go.wait()
+            return True
+
+    async def _answered() -> None:
+        await answer.wait()
+
+    engine, answer = _Shared(), asyncio.Event()
+    first = asyncio.ensure_future(
+        abandoned_load_fabric.load_or_close(engine, "sid", "cron:l", _answered())
+    )
+    await asyncio.sleep(0)
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
+    answer.set()
+    await finished(asked.wait(), "the close of what the load left")
+
+    svc = CronService(
+        base_dir=tmp_path, on_job=lambda _job: abandoned_load_fabric.wait_closed(engine, "sid")
+    )
+    job = _job("l")
+    claim = _RunClaim(trigger="", claimed_at=0.0, job=job)
+    run = asyncio.ensure_future(svc._execute_with_timeout(job, claim))
+    await async_wait_until(lambda: claim.deadline_awake is not None, describe=lambda: "the run")
+    await world.pass_time(_A_WEEK)
+    assert not run.done()
+    go.set()
+    await finished(run, "the run")
+    assert job.last_status == "ok"

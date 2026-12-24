@@ -13,6 +13,7 @@ import logging
 from collections.abc import Coroutine
 from typing import Any
 
+from kiro_crew import cron_wake_fabric
 from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout, answer_lost
 from kiro_crew.acp.session_provider_shared import close_after_unconfirmed_close
 
@@ -27,7 +28,8 @@ async def wait_closed(runtime: Any, session_id: str) -> None:
     """Wait until no load of *session_id* that was given up is left on *runtime*."""
     closing = _CLOSING.get((id(runtime), session_id))
     if closing is not None:
-        await asyncio.wait({closing})
+        with cron_wake_fabric.waiting():  # another start's load: no run time
+            await asyncio.wait({closing})
 
 
 async def load_or_close(
