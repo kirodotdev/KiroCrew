@@ -53,6 +53,7 @@ from kiro_crew.acp.mcp_reattempt import (
     is_start_timeout_failure,
     mcp_pre_registered,
     note_shortage,
+    note_start_status,
     reattempt_front_now,
     shortage_holds,
     start_reattempt_reason,
@@ -1095,6 +1096,7 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
             dropped += 1
             continue
         present.add(name)
+        note_start_status(self, name, server.get("status"))
         # A first entry that is already ``failed`` is one this session never saw
         # start: the engine handed it a binding that failed in another session.
         room = len(self._mcp_seen_starting) < BUCKET_CAP

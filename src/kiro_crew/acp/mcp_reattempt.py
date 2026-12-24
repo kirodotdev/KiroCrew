@@ -201,13 +201,19 @@ def is_front_connection_failure(
 #: it does while it cannot open the session (a restarting daemon, no descriptors left).
 _FRONT_REFUSED = "Error POSTing to endpoint:"
 #: How a start that ran into a passing shortage reads: gatewayd refusing a start while
-#: its breaker is open, its server gone before the handshake, a spawn the host refused, a
-#: stub or launcher that ended because its own spawn was refused, and the front holding a
-#: server back because the engine's organization rule did not arrive in time.
+#: it is full, a spawn the host refused, and the front holding a server back because the
+#: engine's organization rule did not arrive in time.
 _SHORTAGE = re.compile(
-    r"^MCP gateway at capacity for |^(?:the MCP server '.*' did not start: )?backend gone: "
-    r"|^Connection closed$|^the MCP server is not accepting requests$"
+    r"^MCP gateway at capacity for (?!.*circuit breaker OPEN)"
     r"|^spawn .* (?:EAGAIN|EMFILE|ENFILE|ENOMEM)$|named no organization rule for this session within"
+)
+#: How a start reads whether it met a shortage or its server is broken (not signed in, not
+#: installed): the server gone before the handshake, a stub or launcher that ended, and
+#: gatewayd's breaker, which opens on either. ``mcp_start_history_fabric`` tells them apart.
+_SHORTAGE_OR_BROKEN = re.compile(
+    r"^MCP gateway at capacity for .*circuit breaker OPEN"
+    r"|^(?:the MCP server '.*' did not start: )?backend gone: "
+    r"|^Connection closed$|^the MCP server is not accepting requests$"
 )
 #: :func:`start_reattempt_reason`'s answer for a lost front connection, the one failure
 #: that is over within seconds and so is re-attempted at once (:func:`reattempt_front_now`).
@@ -219,13 +225,19 @@ def is_passing_shortage(error_message: object, stub_session_token: str, server: 
 
     One shared engine's death moves dozens of chats at once, so the shortage that killed
     it (no process or descriptor left, gatewayd's breaker open) would take the server from
-    all of them for good. The front's empty refusal (:data:`_FRONT_REFUSED`) counts only
+    all of them for good. A failure a broken server gives too counts only for one that
+    connected here lately: each try of the others ends the same way, on an engine whose
+    chats wait behind it. The front's empty refusal (:data:`_FRONT_REFUSED`) counts only
     for a *server* this session was granted there. Off this is always ``False``.
     """
     if not runtime_fabric_on() or not isinstance(error_message, str):
         return False
     if _SHORTAGE.search(error_message) is not None:
         return True
+    if _SHORTAGE_OR_BROKEN.search(error_message) is not None:
+        from kiro_crew.acp.mcp_start_history_fabric import may_recover  # noqa: PLC0415
+
+        return may_recover(server)
     if error_message.strip() != _FRONT_REFUSED:
         return False
     from kiro_crew.mcp_gateway import http_session  # noqa: PLC0415
@@ -243,6 +255,14 @@ _SHORTAGE_LONGEST_WAIT_SECS = 120.0
 _SHORTAGES: "weakref.WeakKeyDictionary[Any, dict[str, tuple[int, float]]]" = (
     weakref.WeakKeyDictionary()
 )
+
+
+def note_start_status(handle: Any, server: str, status: object) -> None:
+    """Record whether *server* is up in *handle*'s session (``may_recover``). Off: nothing."""
+    if runtime_fabric_on():
+        from kiro_crew.acp.mcp_start_history_fabric import note_status  # noqa: PLC0415
+
+        note_status(handle, server, status)
 
 
 def note_shortage(handle: Any, server: str, error_message: object) -> None:

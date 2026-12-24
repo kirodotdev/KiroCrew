@@ -52,6 +52,8 @@ _CONTAINERS = (
     ("kiro_crew.acp.fabric_liveness_proc", "_tree_pruned"),
     ("kiro_crew.acp.fabric_liveness_proc", "_tree_walk_locks"),
     ("kiro_crew.acp.front_upgrade_fabric", "_MOVED"),
+    ("kiro_crew.acp.mcp_start_history_fabric", "_FAILING_SINCE"),
+    ("kiro_crew.acp.mcp_start_history_fabric", "_UP"),
     ("kiro_crew.agent_parts.spec_lookup", "_SCANNED_NAMES"),
     ("kiro_crew.context_turn_fabric", "_PROBE_HELD"),
     ("kiro_crew.dashboard.create_rate_limit_fabric", "_waiters"),

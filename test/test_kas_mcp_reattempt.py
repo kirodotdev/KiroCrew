@@ -21,7 +21,7 @@ import pytest
 from named_cases_helpers import named_cases
 from session_handle_helpers import bare_session_handle
 
-from kiro_crew.acp import mcp_reattempt
+from kiro_crew.acp import mcp_reattempt, mcp_start_history_fabric
 from kiro_crew.acp.mcp_reattempt import MAX_ATTEMPTS, is_recoverable_auth_failure
 from kiro_crew.acp.mcp_session_report import BUCKET_CAP, NAME_CAP
 from kiro_crew.acp.runtime import AcpRuntime
@@ -732,14 +732,22 @@ def _fail_again(handle: AcpSessionHandle, error: str) -> None:
 @pytest.fixture
 def shortage_clock(monkeypatch):
     now = [1000.0]
-    monkeypatch.setattr(mcp_reattempt, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(mcp_reattempt, "time", clock)
+    monkeypatch.setattr(mcp_start_history_fabric, "time", clock)
     return now
+
+
+def _connected_before(server: str) -> None:
+    """*server* came up in another chat of this gateway, so its failure may pass."""
+    mcp_reattempt.note_start_status(_handle([]), server, "connected")
 
 
 def test_a_shortage_longer_than_the_budget_does_not_lose_the_server(
     runtime_fabric_on, shortage_clock
 ):
     """13 of 64 chats spent all three tries inside one process shortage."""
+    _connected_before("aws")
     begun: list = []
     handle = _handle(begun)
     _fail_again(handle, "backend gone: exit rc=1")
@@ -759,14 +767,26 @@ def test_a_shortage_longer_than_the_budget_does_not_lose_the_server(
 def test_a_server_that_never_recovers_from_its_shortage_stops_being_tried(
     runtime_fabric_on, shortage_clock
 ):
+    full = "MCP gateway at capacity for aws: pool full"
     begun: list = []
     handle = _handle(begun)
-    _fail_again(handle, "Connection closed")
+    _fail_again(handle, full)
     for _ in range(40):
         handle._reattempt_failed_mcp_servers()
-        _fail_again(handle, "Connection closed")
+        _fail_again(handle, full)
         shortage_clock[0] += 120.0
     assert len(begun) == mcp_reattempt.SHORTAGE_TRIES + MAX_ATTEMPTS
+
+
+def test_a_server_that_never_connected_is_not_tried_again(runtime_fabric_on, shortage_clock):
+    """Seven servers not signed in made each chat's second message 5 s slower."""
+    begun: list = []
+    handle = _handle(begun)
+    _fail_again(handle, "backend gone: exit rc=1")
+    for _ in range(3):
+        handle._reattempt_failed_mcp_servers()
+        shortage_clock[0] += 120.0
+    assert begun == []
 
 
 def test_off_nothing_is_given_back(monkeypatch, shortage_clock):
@@ -785,6 +805,7 @@ def test_off_nothing_is_given_back(monkeypatch, shortage_clock):
 def test_a_first_try_given_back_frees_its_place_in_a_full_table(runtime_fabric_on, shortage_clock):
     """A zero kept in the table of 64 names was refused the place it held, on every turn."""
     handle = _handle([])
+    _connected_before("cal")
     handle._mcp_reattempt_counts["cal"] = 1
     mcp_reattempt.note_shortage(handle, "cal", "Connection closed")
     assert mcp_reattempt.shortage_holds(handle, "cal")

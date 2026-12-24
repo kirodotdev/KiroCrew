@@ -398,11 +398,7 @@ def test_the_fronts_empty_refusal_is_a_shortage_only_on_a_front_server(granted, 
 @pytest.mark.parametrize(
     "error",
     [
-        "MCP gateway at capacity for rf-echo uid=1: circuit breaker OPEN for server 'rf-echo'",
-        "backend gone: exit rc=1",
-        "the MCP server 'rf-flood' did not start: backend gone: exit rc=1",
-        "the MCP server is not accepting requests",
-        "Connection closed",
+        "MCP gateway at capacity for rf-echo uid=1: pool full (64 backends in use)",
         "spawn /opt/crew/.venv/bin/python EAGAIN",
         "spawn npx EMFILE",
         f"the MCP server 'rf-echo' is not started: {http_rule._REFUSALS[http_rule.PENDING]}",
@@ -415,6 +411,41 @@ def test_a_start_that_met_a_passing_shortage_qualifies_on_any_path(granted, erro
     assert is_passing_shortage(error, "github") is True
     monkeypatch.setattr(mcp_reattempt, "runtime_fabric_on", lambda: False)
     assert is_passing_shortage(error, "github") is False
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "MCP gateway at capacity for rf-echo uid=1: circuit breaker OPEN for server 'rf-echo'",
+        "backend gone: exit rc=1",
+        "backend gone: stdout EOF",
+        "the MCP server 'rf-flood' did not start: backend gone: exit rc=1",
+        "the MCP server is not accepting requests",
+        "Connection closed",
+    ],
+)
+def test_an_ended_start_is_a_shortage_only_for_a_server_that_connected_lately(
+    granted, error, monkeypatch
+):
+    """A server not signed in or not installed ends the same way on every try."""
+    from kiro_crew.acp import mcp_reattempt, mcp_start_history_fabric
+
+    now = [1000.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(mcp_start_history_fabric, "time", clock)
+    granted()
+    assert is_passing_shortage(error, "github") is False
+    assert is_passing_shortage(error, "kirocrew-core") is True, "Crew's own needs no sign-in"
+
+    chat, other = _handle(), _handle()
+    mcp_reattempt.note_start_status(chat, "github", "connected")
+    assert is_passing_shortage(error, "github") is True
+    now[0] += mcp_start_history_fabric.RECENT_SECS
+    # A chat it is still up in repeats that in every frame; it is not a new connect.
+    mcp_reattempt.note_start_status(chat, "github", "connected")
+    assert is_passing_shortage(error, "github") is False, "its sign-in expired"
+    mcp_reattempt.note_start_status(other, "github", "connected")
+    assert is_passing_shortage(error, "github") is True, "it starts again"
 
 
 @pytest.mark.parametrize(
