@@ -49,7 +49,6 @@ authorizationEndpoint
 builder_id_callback_token
 mcpSandboxing
 registryBaseUrl
-requestTimeout
 
 # KAS engine MCP OAuth provider (kiro-team/kiro-agent), cited by acp-client.md
 invalidateTokens
