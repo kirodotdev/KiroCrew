@@ -1344,7 +1344,9 @@ and `KIROCREW_TRUSTED_FRONT_PORT` give that front a port of its own
 socket it arrived on (`TrustedFrontGate.owns`: the port and an address the listener
 bound), never because of a header. No Crew token, cookie or internal secret is
 read for it. In `header` mode the port admits the owner the front names in a
-header; `signed` mode admits no caller.
+header. In `signed` mode it admits the owner whom the front's credential names, as
+the edition's verifier (`PlatformContext.front_verifier`) reads it; the public
+Default verifies nothing, so there the mode admits no caller.
 
 `header` mode trusts the front for who the person is and the port for who the
 front is. Any program that can connect to the port can send the header, commands an
@@ -1381,10 +1383,12 @@ the port it:
 1. makes the request the rest of the chain serves: a copy that carries the mark
    (`origin.TRUSTED_FRONT_REQUEST_KEY`, read through
    `origin.is_trusted_front_request`), whose `request.remote` is `trusted-front`,
-   which is no address, and which has no subject header. So no barrier, handler,
-   app backend or log line reads it; its values are kept under a request key that
-   token auth removes, and a request whose headers cannot be rebuilt without it is
-   answered 400.
+   which is no address, and which has no subject header and, in `signed` mode, none
+   of the headers the verifier declares (`FrontVerifier.credential_headers`). So no
+   barrier, handler, app backend or log line reads them; their values are kept
+   under request keys that token auth removes, and a request whose headers cannot
+   be rebuilt without them is answered 400. On every other port these headers are
+   left as they are and mean nothing.
    With that peer, `origin.is_direct_local_request` and `is_host_forwarded_request`
    are false, `is_proxied_request` is true, and every test of the form
    `is_loopback(request.remote)` reads the request as remote. A later copy of the
@@ -1437,6 +1441,33 @@ owner's dashboard subject (`relay_owner_subject`: `owner_id`, else `local-app`),
 at the machine, while every gate that asks for a local request refuses it. No
 cookie is set on the response.
 
+In `signed` mode token auth hands the verifier the declared headers the request
+carried once each, and admits the request when its answer has a `subject` equal to
+the owner subject byte for byte (`trusted_front._signed_refusal`). The answer is a
+`VerifiedFront(subject, expires_at)`; the two attributes are read off it, so an
+edition may return that class or one of its own with the same two. The interface
+is `FrontVerifier`: `credential_headers()` and `async verify(headers)`, nothing else.
+Every failure refuses, and none falls back to the subject header, which `signed`
+mode never reads:
+
+- an unset owner subject, checked before the verifier is asked;
+- no verifier in the slot, or a context that cannot be read;
+- a declaration the core cannot use: none (the public Default declares none),
+  `credential_headers()` raising, a name that is not a header name, or a
+  header the core reads itself (`Host`, `Origin`, `Referer`, `Cookie`, a body,
+  encoding or upgrade header, `Sec-WebSocket-*`, a local credential header);
+- a declared header sent twice, or none sent;
+- `verify()` raising, or not answering within `VERIFY_TIMEOUT_SECS` (5 s);
+- `None`, an answer without a `subject` or without an `expires_at`, a subject that
+  is not a string or is not the owner subject, an expiry that is not a number, is
+  not finite or has passed.
+
+An admitted response is closed when the credential expires (`_close_at`), or after
+`STREAM_CAP_SECS` (900 s) when the verifier gave no expiry, so a WebSocket or event
+stream ends with its credential and the page reconnects through the front. The next
+request on the connection is verified again. `header` mode has no expiry and no
+deadline.
+
 Identity. The actor is `identity.trusted_front_principal`: the local operator's id
 for that subject with provenance `trusted_front` (`Provenance.TRUSTED_FRONT`),
 device `trusted-front`, transport `remote`. People records it as the local operator
@@ -1473,7 +1504,8 @@ Every site that tests a peer address as "this machine" is listed with the reason
 cannot take a request on this port for a local one in
 `test/test_trusted_front_port.py` (`RAW_SITE_DECISIONS`), keyed by the same file
 list the SSM listener's test keeps, so a new site fails until it is decided for both.
-Pinned by `test/test_trusted_front_port.py` and `test/test_trusted_front_header.py`.
+Pinned by `test/test_trusted_front_port.py`, `test/test_trusted_front_header.py` and
+`test/test_trusted_front_signed.py`.
 
 #### Direct tailnet listener: daemon identity instead of a token
 
@@ -2712,7 +2744,7 @@ already names where to sign in.
 | Internal call that names no session, from an app backend this gateway spawned | `internal_auth.sessionless_caller`, `source=token_auth` | `attributed_to_app` (both modes, at most one per app and path per 600 s) | request path; `error` is `names no session; app=<app>`; caller as above. A path that is not the app's own is refused in both modes: outcome `denied` on every refusal, `error` `names no session; app=<app>; not one of its own paths`. In enforce mode a backend on a unix socket that the host check does not admit is refused instead: outcome `denied`, `error` `names no session; app backend not verified`. Each refusal also writes a `dashboard.token_auth` `denied` row. |
 | Request refused by the trusted-front layer | `trusted_front`, `source=trusted_front` | `denied` | request path; `error` is the refusal's `code`; caller is the socket's peer address; `forwarded=true` |
 | Request refused at token auth on the trusted-front port | `dashboard.token_auth` | `denied` | `trusted front: <reason>`; caller is `trusted-front`; the value the front presented is never logged |
-| Request admitted on the trusted-front port | `dashboard.token_auth` | `granted` | `trusted front header`; caller `trusted-front` |
+| Request admitted on the trusted-front port | `dashboard.token_auth` | `granted` | `trusted front header` or `trusted front signed`; caller `trusted-front` |
 | SPA shell served on cold-start nav | `dashboard.token_auth` | `shell_unauth` (no token) / `shell_unauth_invalid_token` (expired/forged token) | request path. **These replace `denied`/403 for non-API `GET`/`HEAD` navigations** — any volume-based scanning/brute-force alert keyed on `denied` or 403 counts for nav paths MUST also watch these two outcomes, or credential-less probing of a remote-exposed dashboard goes invisible. A forged token on a nav serves the secret-free shell but keeps the distinct `shell_unauth_invalid_token` signal (not `ok`). |
 
 ## Security Properties

@@ -1641,8 +1641,13 @@ exactly the owner subject, as the owner. They can use the dashboard as you do, b
 never as someone at this computer: secret reveals, config writes, Kiro memory and
 local sign-in routes stay closed, Remote Control cannot be turned off, and no entry
 grant can be made. No dashboard token, cookie or local secret is read there, and
-signing out is your front's job: the port has no Kiro Crew session to end. `signed`
-mode lets nobody in yet.
+signing out is your front's job: the port has no Kiro Crew session to end.
+
+In `signed` mode the front sends a credential instead of a plain name, and a
+verifier that an edition of Kiro Crew supplies checks it; the person must again be
+exactly the owner subject. A live connection ends when that credential expires, or
+after 15 minutes when it has no expiry, and the page connects again. The public
+build ships no verifier, so there `signed` mode lets nobody in.
 
 Risk: in `header` mode any program on this computer that can reach the port can
 send the header, including commands your agents run and app backends. Use it only

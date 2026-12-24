@@ -8,6 +8,7 @@ runner. Each test sends the same request to one or both.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 from aiohttp import web
@@ -32,6 +33,9 @@ INTERNAL_SECRET = "internal-secret-for-tests"
 STRICT = "/api/strict"
 PROBE = "/api/probe"
 SOCKET = "/api/socket"
+STREAM = "/api/stream"
+#: How long :data:`STREAM` stays open on its own, past any deadline a test sets.
+STREAM_HOLD_SECS = 30.0
 #: Routes the fixture serves beside :data:`PROBE`; each answers ``reached``.
 ROUTES = (
     "/api/health",
@@ -68,6 +72,16 @@ async def _probe(request: web.Request) -> web.Response:
 
 async def _reached(request: web.Request) -> web.Response:
     return web.Response(text="reached")
+
+
+async def _stream(request: web.Request) -> web.StreamResponse:
+    """An event stream that stays open until the client or the server ends it."""
+    resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+    await resp.prepare(request)
+    await resp.write(b"data: open\n\n")
+    await asyncio.sleep(STREAM_HOLD_SECS)
+    await resp.write(b"data: still-open\n\n")
+    return resp
 
 
 async def _socket(request: web.Request) -> web.StreamResponse:
@@ -217,6 +231,7 @@ async def serve(
     for method, path, handler in routes:
         app.router.add_route(method, path, handler)
     app.router.add_get(SOCKET, _socket)
+    app.router.add_get(STREAM, _stream)
     client = TestClient(TestServer(app, host="127.0.0.1"))
     try:
         await client.start_server()
