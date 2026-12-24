@@ -704,7 +704,8 @@ there. They use the same read routes, checks and CSP as an installed pack.
 - A pack or theme the person already has under the same slug wins, and the official
   one is not listed. Deleting theirs brings the official one back.
 - Their files may be hard links, because an installer such as uv makes them. The
-  asset read accepts that for these packs only.
+  asset read accepts one, for these packs only, when its bytes match the digest in the
+  installed package's RECORD (`skills_discovery._recorded_bytes_match`).
 - An official pack carries no persona and no sound.
 
 ## Sample / Test Packs

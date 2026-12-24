@@ -93,6 +93,7 @@ from kiro_crew.security import (
     is_sensitive_canonical_path,
     redact_and_truncate,
 )
+from kiro_crew.skills_discovery import _recorded_bytes_match
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.user_json import loads_user_json
 
@@ -518,13 +519,14 @@ def _read_theme_bytes_nolink(slug: str, target: Path) -> bytes | None:
     if safe is None:  # invalid slug — fail closed (route responds 404)
         return None
     base = _theme_pack_dir(safe)
-    # An installer (uv, the desktop bundle) may hard-link the files it unpacks, and
-    # the read refuses a hard link. Official packs are Kiro Crew's own files.
+    # An installer such as uv hard-links package files, and the read refuses a hard
+    # link. An official pack's file is admitted when its bytes are the ones the
+    # installed package recorded.
     official = base.parent == _OFFICIAL_THEMES_DIR
     return safe_read_file_bytes_nolink(
         str(target),
         within_root=str(base),
-        admit_hardlinked=(lambda _path, _data: True) if official else None,
+        admit_hardlinked=_recorded_bytes_match if official else None,
     )
 
 

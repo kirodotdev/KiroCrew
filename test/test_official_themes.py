@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import configparser
+import hashlib
 import json
 import os
 import shutil
@@ -12,6 +14,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+import kiro_crew.skills as skills_mod
 from kiro_crew.dashboard import theme_validate as tv
 from kiro_crew.dashboard.handlers import themes as th
 from kiro_crew.dashboard.routes import themes as routes
@@ -91,20 +94,36 @@ async def test_official_packs_are_listed_first_and_every_part_is_served(own_them
 
 
 @pytest.mark.asyncio
-async def test_a_pack_file_an_installer_hard_linked_is_served(
+async def test_a_hard_linked_pack_file_is_served_only_with_its_recorded_bytes(
     own_themes: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     slug = SLUGS[0]
-    root = tmp_path / "official_themes"
+    package = tmp_path / "site" / "kiro_crew"
+    root = package / "official_themes"
     shutil.copytree(tv._OFFICIAL_THEMES_DIR / slug, root / slug)
-    os.link(root / slug / "branding" / "logo.png", tmp_path / "cache-copy.png")
     own = own_themes / "mine"
     shutil.copytree(root / slug, own)
+    (package / "__init__.py").touch()
+    rows = ["kiro_crew/__init__.py,,"]
+    for path in (p for p in root.rglob("*") if p.is_file()):
+        digest = base64.urlsafe_b64encode(hashlib.sha256(path.read_bytes()).digest())
+        rel = path.relative_to(package.parent).as_posix()
+        rows.append(f"{rel},sha256={digest.rstrip(b'=').decode()},{path.stat().st_size}")
+    dist_info = package.parent / "kirocrew-0.0.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "RECORD").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    for n, name in enumerate(("logo.png", "splash.png")):
+        os.link(root / slug / "branding" / name, tmp_path / f"cache-{n}.png")
+    (root / slug / "branding" / "splash.png").write_bytes(b"\x89PNG swapped")
     os.link(own / "branding" / "logo.png", tmp_path / "other.png")
     for module in (tv, th):
         monkeypatch.setattr(module, "_OFFICIAL_THEMES_DIR", root)
+    monkeypatch.setattr(skills_mod, "_INSTALLED_PACKAGE_DIR", package)
+    monkeypatch.setattr(skills_mod, "_package_record_cache", {})
     async with _client() as client:
-        assert (await client.get(f"/api/theme/{slug}/assets/branding/logo.png")).status == 200
+        assets = f"/api/theme/{slug}/assets/branding"
+        assert (await client.get(f"{assets}/logo.png")).status == 200
+        assert (await client.get(f"{assets}/splash.png")).status == 404
         assert (await client.get("/api/theme/mine/assets/branding/logo.png")).status == 404
 
 
