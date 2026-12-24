@@ -815,6 +815,9 @@ class _Provider:
         self.approved: dict[str, frozenset[str]] = {}
         self.rejected: list[str] = []
 
+    def is_process_alive(self) -> bool:
+        return True
+
     async def approve_tool(
         self, request_id: Any, deny_waivers: frozenset[str] = frozenset()
     ) -> bool:
