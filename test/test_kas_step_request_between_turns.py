@@ -321,7 +321,7 @@ async def test_a_stalled_turn_s_request_read_in_the_cancel_wait_opens_no_turn_af
     request = _step_permission(61)
     request["params"]["sessionId"] = PARENT
 
-    async def cancel() -> None:
+    async def cancel(**_how: object) -> None:
         queue.put_nowait(JsonRpcMessage.from_dict(request))
         queue.put_nowait(JsonRpcMessage(id=1, result={"stopReason": "cancelled"}))
 
@@ -369,7 +369,7 @@ async def test_a_request_left_by_an_ended_turn_never_heads_a_later_turn():
     stranded = _step_permission(61)
     stranded["params"]["sessionId"] = PARENT
 
-    async def cancel() -> None:
+    async def cancel(**_how: object) -> None:
         queue.put_nowait(JsonRpcMessage.from_dict(stranded))
         queue.put_nowait(JsonRpcMessage(id=1, result={"stopReason": "cancelled"}))
 
@@ -454,7 +454,7 @@ async def _stall_leaving(handle, queue, rt, left: JsonRpcMessage, *, on_terminal
     """Run a prompt whose tool stalls; *left* arrives inside the cancel wait, and
     *on_terminal* runs while the consumer holds the stall's terminal."""
 
-    async def cancel() -> None:
+    async def cancel(**_how: object) -> None:
         queue.put_nowait(left)
         queue.put_nowait(JsonRpcMessage(id=1, result={"stopReason": "cancelled"}))
 
@@ -770,7 +770,7 @@ async def test_a_request_an_agent_started_turn_s_stall_left_is_rejected(mode, mo
     _start_engine_turn(queue, 62)
     await asyncio.sleep(0)
 
-    async def cancel() -> None:
+    async def cancel(**_how: object) -> None:
         queue.put_nowait(_parent_request(66))
 
     async def stall(req_id, *_args, **_kwargs):
@@ -816,7 +816,7 @@ async def test_a_stalled_turn_s_late_request_opens_no_turn_and_is_rejected(mode,
     else:
         cancel_frames = [JsonRpcMessage(id=1, result={"stopReason": "cancelled"})]
 
-    async def cancel() -> None:
+    async def cancel(**_how: object) -> None:
         for frame in cancel_frames:
             queue.put_nowait(frame)
 

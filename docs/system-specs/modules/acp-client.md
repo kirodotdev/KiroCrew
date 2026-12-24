@@ -4810,25 +4810,19 @@ limitation is tracked as kirodotdev/Kiro#12231.
 Errors name the required server and sanitize backend failure text. On failure,
 runtime death, or cancellation, no handle escapes. A failed fresh `session/new`
 is terminated through the bounded per-session teardown, freeing its resident state
-and MCP children without touching siblings. A failed `session/load` on a host in
-`ACP_BACKENDS_SESSION_EVICTION` is closed with `evict_session` (`session/close`,
-shielded and bounded by its own request timeout), never deleted: KAS's delete verb
-would destroy the existing native history, and the close keeps it for a later
-resume. Left resident, the engine would keep owning the session and refuse a
-prompt from any other engine ("loaded in another program"); on a shared engine
-that outlives the failed start, that lasted until its last tenant left (a
-1000-worker engine kill, half an hour). An unconfirmed close still unregisters
-locally and is not retried. A load stopped after its answer is closed the same way
+and MCP children without touching siblings. A failed `session/load` is closed with
+`session/close` (`evict_session`), which frees the same, because KAS's delete verb
+would destroy the existing native history; that history remains available to a
+later resume. With the runtime fabric on (`runtime_fabric_on()`) three more cases are
+covered on a host in `ACP_BACKENDS_SESSION_EVICTION`, because there the engine outlives
+the failed start and would refuse a prompt from any other engine ("loaded in another
+program"). A load stopped after its answer is closed the same way
 (`mcp_gateway/http_session._close_noted`), which ends its HTTP grant. A load that is
-stopped before its answer, times out or whose answer is
-dropped over the frame limit is kept to its end and closed the same way (`acp/abandoned_load_fabric.py`): the next
-load of that id on the engine waits for the close. When the engine confirms neither
-close, the chat's next start goes back there, unless it ends as stuck first. That close holds only with the runtime fabric on
-(`runtime_fabric_on()`); off, as on main, every host's failed load except a sandbox
-rule refusal is only unregistered locally and nothing is sent. Any other host's
-failed load is only unregistered locally, as before. No first prompt is
-sent on these paths. Harnesses without this opt-in retain their existing
-initialization drain.
+stopped before its answer, times out or whose answer is dropped over the frame limit is
+kept to its end and closed the same way (`acp/abandoned_load_fabric.py`): the next load of
+that id on the engine waits for the close. When the engine confirms neither close, the
+chat's next start goes back there, unless it ends as stuck first. No first prompt is sent
+on these paths. Harnesses without this opt-in retain their existing initialization drain.
 
 ### Crew's own servers under an MCP registry (`kas_registry_loopback.py`)
 

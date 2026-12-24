@@ -16,8 +16,9 @@ readers of a flat command substitution (``_static_substitution_output``,
 above this module.
 ``kiro_crew.security.argv_floor`` serves every name defined here, and a patch through it
 reaches this module (:mod:`kiro_crew._facade_mirror`). This module reads the shell reader,
-the inline-payload checks, the Windows by-name kill reader (``self_kill_windows``) and the
-shared name vocabulary below it, and imports no other part of the argv floor.
+the inline-payload checks, the Windows by-name kill reader (``self_kill_windows``), the
+``git grep`` pager read (``self_kill_git_pager``) and the shared name vocabulary below it,
+and imports no other part of the argv floor.
 """
 
 from __future__ import annotations
@@ -1207,6 +1208,8 @@ def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple
     pattern); bare ``kill`` takes PIDs, reaching the product only via a
     substitution that resolves the name (``kill $(pgrep -f kirocrew)``, a pidfile,
     backticks) -- a ``kill <pid>`` that merely mentions a product path is not one.
+    A third is the pager a ``git grep`` opens, read by the git/tar floor's own
+    extractor (``_git_grep_pagers``) and spanning the whole command.
     """
     if raw_text is not None and "KIROCREW_SCRATCH" in raw_text:  # judged with the path in
         from .self_kill_scratch_var import scratch_verdict as _sv
@@ -1410,7 +1413,9 @@ def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple
                     _shell_normalizer._resolved_word_view(word)
                 ):
                     return whole
-    return None
+    from .self_kill_git_pager import git_grep_pager_kills  # local: it imports this module
+
+    return whole if git_grep_pager_kills(text_lower, cased) else None
 
 
 # ── Self-protection subcommand floor (argv-structural) ──────────────────────

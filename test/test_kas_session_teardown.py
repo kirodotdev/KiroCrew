@@ -5,8 +5,9 @@ the transcript for the caller to unlink. KAS's extension namespace is ``_kiro/``
 (no ``.dev``), and its teardown, the delete, disposes the resident AND removes the
 persisted record. Reusing the kiro verb against KAS returns ``-32603``, so the
 session would never be freed and RSS would grow with every background task. KAS's
-evict-only ``session/close`` is sent only to release a session whose record is
-kept for a while (``test_kas_released_sessions.py``).
+evict-only ``session/close`` is sent where the record must outlive the resident
+copy: a resume that failed after its load, or a session whose record is kept for a
+while (``test_kas_released_sessions.py``).
 """
 
 from __future__ import annotations
@@ -135,25 +136,17 @@ def _set_fabric(monkeypatch, fabric: str) -> None:
 
 def _assert_readiness_cleanup(runtime, send, sibling_queue, *, resumed):
     assert runtime._session_queues == {"sibling": sibling_queue}
-    if resumed and not runtime_fabric_on():
-        # Main's answer with the runtime fabric off: unregistered locally, nothing sent.
-        send.assert_not_awaited()
-    elif resumed:
-        # Closed, never deleted: the engine lets go of its copy and the stored
-        # conversation stays loadable. Only the failed id; the sibling is untouched.
-        send.assert_awaited_once()
-        assert send.await_args.args == (METHOD_SESSION_CLOSE, {"sessionId": "failed"})
-        assert send.await_args.kwargs == {"timeout": _CLOSE_TIMEOUT}
-    else:
-        send.assert_awaited_once_with(
-            METHOD_KAS_SESSION_DELETE,
-            {"sessionId": "failed"},
-            timeout=_TERMINATE_TIMEOUT,
-        )
+    # The fabric gives a close longer: other chats keep the engine that owes the answer.
+    on = resumed and runtime_fabric_on()
+    send.assert_awaited_once_with(
+        METHOD_SESSION_CLOSE if resumed else METHOD_KAS_SESSION_DELETE,
+        {"sessionId": "failed"},
+        timeout=_CLOSE_TIMEOUT if on else _TERMINATE_TIMEOUT,
+    )
 
 
 class TestReadinessFailureLifetime:
-    """Fresh failures are disposable; resumed KAS history is not."""
+    """Both are freed on the host; only a resumed session keeps its record."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("fabric", ["off", "on"])

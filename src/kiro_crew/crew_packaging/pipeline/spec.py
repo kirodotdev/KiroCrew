@@ -9,6 +9,7 @@ tools that survive.
 from __future__ import annotations
 
 import json
+import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -43,7 +44,18 @@ def _clean_mcp_server(name: str, server: dict, notes: list[str]) -> dict:
 
     ``args`` and ``url`` are LOAD-BEARING: a credential there refuses the export
     rather than being edited out, because a server minus one arg connects and
-    misbehaves. (Ported unchanged from spec.py.)
+    misbehaves. The JSON text of a list of ``args`` puts ``", "`` between a flag and
+    its value, and the detectors need the label next to the value, so
+    ``["--token", "<value>"]`` is not a finding there. So each option (a word that
+    starts with ``-`` and holds no ``=``) is also read with the word after it, the
+    same way ``candidates.mcp_candidates`` reads it for the plan. As
+    ``--flag=value`` in JSON text, which is exactly what the one-element form
+    scans, so a pair answers as that form does: splitting a flag from its value
+    never hides it, and never refuses a pair that form lets through. One case goes
+    further. A value that holds a space is also read as ``--flag 'value'``,
+    shell-quoted, because the detectors end a value at a space unless it is quoted.
+    Only such a pair is joined: a whole joined line would put a finished value next
+    to the following word and read the two as one thing.
     """
     out = dict(server)
     for field_name in ("env", "headers"):
@@ -71,7 +83,15 @@ def _clean_mcp_server(name: str, server: dict, notes: list[str]) -> dict:
         value = out.get(field_name)
         if not value:
             continue
-        if _scan.scan_text(json.dumps(value, ensure_ascii=False), f"mcp/{name}/{field_name}"):
+        views = [json.dumps(value, ensure_ascii=False)]
+        if field_name == "args" and isinstance(value, list):
+            words = [str(element) for element in value]
+            for flag, word in zip(words, words[1:]):
+                if flag.startswith("-") and "=" not in flag:
+                    views.append(json.dumps(f"{flag}={word}", ensure_ascii=False))
+                    if any(char.isspace() for char in word):
+                        views.append(f"{flag} {shlex.quote(word)}")
+        if any(_scan.scan_text(view, f"mcp/{name}/{field_name}") for view in views):
             raise ExportRefused(
                 f"MCP server {name!r} carries a credential in {field_name!r}. That "
                 f"field cannot be stripped without breaking the server, so the export "

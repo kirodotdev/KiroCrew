@@ -3,10 +3,9 @@
 Left resident, the engine keeps owning the session's execution and refuses a prompt
 from any other engine ("This session is loaded in another program"). The close is
 ``session/close`` (``evict_session``), which keeps the stored record for a later
-resume; KAS's delete verb would not. Only a host in ``ACP_BACKENDS_SESSION_EVICTION``
-is closed, and only with the runtime fabric on; any other host, and every host with
-it off (main's answer, ``test_runtime_fabric_off_gates_3.py``), keeps the local
-unregister.
+resume; KAS's delete verb would not. With the runtime fabric on, a host in
+``ACP_BACKENDS_SESSION_EVICTION`` also has a close it did not confirm remembered
+(``abandoned_load_fabric.close_left``).
 """
 
 from __future__ import annotations
@@ -177,7 +176,7 @@ async def test_a_sandbox_rule_refusal_is_closed_on_any_host_as_before(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_a_host_without_a_proved_close_keeps_the_local_unregister(monkeypatch):
+async def test_a_host_without_a_proved_close_is_closed_as_on_main(monkeypatch):
     assert ACP_BACKEND_CLAUDE not in ACP_BACKENDS_SESSION_EVICTION
     rt, _, _ = _make_runtime()
     rt._acp_backend = ACP_BACKEND_CLAUDE
@@ -191,6 +190,6 @@ async def test_a_host_without_a_proved_close_keeps_the_local_unregister(monkeypa
     with pytest.raises(AcpRuntimeError):
         await _run_arm(rt, {"sessionId": "sid-a"}, AcpRuntimeError(_MCP_FAILED))
 
-    unregister.assert_called_once_with("sid-a")
-    evict.assert_not_awaited()
+    evict.assert_awaited_once_with("sid-a")
+    unregister.assert_not_called()
     terminate.assert_not_awaited()

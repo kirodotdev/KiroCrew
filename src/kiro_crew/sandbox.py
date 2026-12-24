@@ -588,6 +588,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _LINK_WARNED_MAX,
         _MAX_REGISTRY_LINK_HOPS,
         SandboxCeilingUnsealable,
+        _broken_hook_link_seals,
         _default_kiro_hooks_dirs,
         _delete_file_command,
         _is_link_or_junction,

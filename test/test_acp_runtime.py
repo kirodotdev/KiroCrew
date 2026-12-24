@@ -55,7 +55,6 @@ from kiro_crew.acp.runtime import AcpRuntimeError, AcpSessionHandle
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     METHOD_MCP_OAUTH_REQUEST,
-    METHOD_SESSION_CLOSE,
     METHOD_SESSION_LOAD,
     METHOD_SESSION_NEW,
     METHOD_SESSION_UPDATE,
@@ -816,19 +815,11 @@ async def test_kas_readiness_refuses_failure_or_missing_report(
             if state in ("timeout", "unreported", "foreign-only", "missing-catalog")
             else AcpRuntimeError
         )
-        if not resume:
-            deletion = await wire.take(wire.sent)
-            assert deletion["method"] == "_kiro/session/delete"
-            assert deletion["params"] == {"sessionId": "ready-session"}
-            _feed(wire.reader, {"id": deletion["id"], "result": {}})
-        elif runtime_fabric_on():
-            # A failed load is closed, never deleted: ``session/close`` frees the
-            # engine's resident copy and keeps the stored record for a later resume.
-            # Off, as on main, it is only unregistered locally and nothing is sent.
-            close = await wire.take(wire.sent)
-            assert close["method"] == METHOD_SESSION_CLOSE
-            assert close["params"] == {"sessionId": "ready-session"}
-            _feed(wire.reader, {"id": close["id"], "result": {}})
+        # A loaded session is closed, which keeps its record; a new one is deleted.
+        teardown = await wire.take(wire.sent)
+        assert teardown["method"] == ("session/close" if resume else "_kiro/session/delete")
+        assert teardown["params"] == {"sessionId": "ready-session"}
+        _feed(wire.reader, {"id": teardown["id"], "result": {}})
         with pytest.raises(expected, match="kirocrew-core") as raised:
             await await_until(start, what="the session start")
         if state == "legacy-provenance":

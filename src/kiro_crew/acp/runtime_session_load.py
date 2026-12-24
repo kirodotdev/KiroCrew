@@ -1464,20 +1464,20 @@ async def _wait_managed_mcp(
         # KAS 0.66.117 and later send the ``model`` select after ``session/new``;
         # read it and run the served-default check on it before any prompt.
         await handle.settle_kas_model_select()
-    except BaseException as failure:
-        # No handle escapes a failure: a new session is deleted, a load closed with its record kept.
-        if "sessionId" in params and (
-            isinstance(failure, SandboxRuleRefusal)
-            or (self.acp_backend in ACP_BACKENDS_SESSION_EVICTION and runtime_fabric_on())
-        ):
-            if runtime_fabric_on():
+    except BaseException:
+        # No handle escapes on failure. A fresh session/new has no history
+        # to preserve, so evict it from the host and reap its MCP children.
+        # A loaded one is closed instead, which frees the same but keeps its
+        # record for a later resume. A SandboxRuleRefusal needs that too: the load
+        # is sent again, and the engine takes a new array only for a session it
+        # does not hold. Shielded, so a second cancel cannot cut the close.
+        if "sessionId" in params:
+            if self.acp_backend in ACP_BACKENDS_SESSION_EVICTION and runtime_fabric_on():
                 from kiro_crew.acp.abandoned_load_fabric import close_left  # noqa: PLC0415
 
                 await asyncio.shield(close_left(self, handle.session_id, handle._session_key))
             else:
                 await asyncio.shield(self.evict_session(handle.session_id))
-        elif "sessionId" in params:
-            self.unregister_session(handle.session_id)
         else:
             await self.terminate_session(handle.session_id)
         raise

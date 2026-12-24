@@ -54,11 +54,18 @@ from kiro_crew.acp.raw_sdk_tasks import (
     END_STOPPED,
     NOTICE_KIND_API_RETRY,
     NOTICE_KIND_TASK_ENDED,
+)
+from kiro_crew.acp.raw_sdk_tasks import end_running_agents as end_running_background_agents
+from kiro_crew.acp.raw_sdk_tasks import (
     expect_dashboard_turn,
 )
 from kiro_crew.acp.raw_sdk_tasks import live_card_ids as live_background_card_ids
+from kiro_crew.acp.raw_sdk_tasks import on_agent_end as on_background_agent_end
 from kiro_crew.acp.raw_sdk_tasks import on_cards_lost as on_background_cards_lost
-from kiro_crew.acp.raw_sdk_workflow_cards import BackgroundCardRow
+from kiro_crew.acp.raw_sdk_tasks import (
+    running_agent_ids,
+)
+from kiro_crew.acp.raw_sdk_workflow_cards import AgentCardRow, BackgroundCardRow
 from kiro_crew.acp.session_handle_native_children import (
     AUTO_REJECT_MISSING_SECURITY_CONTEXT,
     AUTO_REJECT_STRANDED_BETWEEN_TURNS,
@@ -197,18 +204,25 @@ __all__ = [
     "SEVERITY_WARNING",
     "title_ends_sentence",
     # Claude Code's background work (``acp/raw_sdk_tasks.py``): the kinds of the two
-    # notices it makes, how a task ended, the row type of a Workflow agent's card, the
+    # notices it makes, how a task ended, the row types of an Agent's card (which also says
+    # whether it works now) and of a Workflow agent's, the
     # mark that has a dashboard turn's stream draw them, the cards the harness still
-    # runs, and the watch that says when the client lost them.
+    # runs (a Workflow agent's, a background Agent's), and the watches that say when the
+    # client lost them and when such an Agent ended between turns, and the mark that a
+    # lost session took its Agents with it.
+    "AgentCardRow",
     "BackgroundCardRow",
     "END_COMPLETED",
     "END_FAILED",
     "END_STOPPED",
     "NOTICE_KIND_API_RETRY",
     "NOTICE_KIND_TASK_ENDED",
+    "end_running_background_agents",
     "expect_dashboard_turn",
     "live_background_card_ids",
+    "on_background_agent_end",
     "on_background_cards_lost",
+    "running_agent_ids",
     # A call whose own silence timer ended the turn, handed back to the model on
     # the same session (``acp/timed_out_continuation.py``) by a surface with no
     # tool-stall recovery queue of its own.

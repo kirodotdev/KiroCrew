@@ -776,11 +776,14 @@ class _CountedDrain:
 async def _manager_with_a_pending_sweep(
     manager: SessionManager, prerequisites: _ReadablePrerequisites, clock: ManualClock
 ) -> None:
-    """Leave a sweep pending: a session held through the switch keeps it incomplete.
+    """Leave a sweep pending: a holdout the sweep cannot flag keeps it incomplete.
 
+    A session held through the switch is flagged and replaced at its own next claim, so
+    on its own it does not keep a sweep open; a warm pool that will not empty does.
     The installed check reads *clock*, so the test decides whether its next acquire
     falls inside the retry interval of the check that left the sweep pending.
     """
+    manager._retire_kiro_warm_pool = AsyncMock(return_value=False)  # type: ignore[method-assign]
     held, _is_new, _resumed = await manager.get_or_create("channel:member")
     held.spawn_identity = "fp-previous"
     install_acquire_identity_check(
@@ -1171,7 +1174,9 @@ async def test_thirty_cold_starts_inside_the_minute_do_not_re_run_a_pending_swee
     baseline = await service.current_identity_fingerprint(allow_cached=False)
     async with _manager(_unstamped_kiro_provider) as manager:
         # Held through the switch, so the sweep cannot finish. Its non-empty stamp
-        # lets acquires inside the retry interval use the recorded check.
+        # lets acquires inside the retry interval use the recorded check. The warm pool
+        # that will not empty is what holds the sweep open: a flagged session does not.
+        manager._retire_kiro_warm_pool = AsyncMock(return_value=False)  # type: ignore[method-assign]
         held, _is_new, _resumed = await manager.get_or_create("channel:member")
         held.spawn_identity = baseline
         # From here each cold start reads the store before and after its spawn.
@@ -1620,6 +1625,8 @@ async def test_an_acquire_rechecks_pending_after_the_recorded_covers_read(
         acquire = asyncio.ensure_future(manager.get_or_create("workflow:agent-0"))
         try:
             await until_parked(prerequisites.reads_released)
+            # The warm pool empties now, so this sweep can complete.
+            manager.__dict__.pop("_retire_kiro_warm_pool")
             _retired, complete = await manager.retire_kiro_identity_sessions(
                 fingerprint="fp-current"
             )
@@ -1756,3 +1763,115 @@ async def test_an_acquire_inside_the_retry_interval_checks_itself_unless_the_rea
         await manager.get_or_create("workflow:agent-0")
 
         assert drains.count == drains_after_acquire
+
+
+class _DroppedSourcePrerequisites(_Prerequisites):
+    """A switch that also lost a credential source, which keeps children cancelled."""
+
+    def identity_component_dropped(self, live: str) -> bool:
+        return True
+
+
+async def _sweeps_with_one_busy_session(
+    manager: SessionManager, prerequisites: _Prerequisites, monkeypatch, *, checks: int
+) -> tuple[Any, _CountedDrain]:
+    """Run the dashboard chat turn's account check *checks* times with one session mid-turn.
+
+    The busy session stays registered and unreleased the whole time, like a worker polling
+    inside one turn. After the first check the service's baseline has moved to the live
+    account, as the real service's does once a sweep completes.
+    """
+    from kiro_crew.dashboard.chat_runner import _retire_sessions_on_identity_change
+
+    busy, _is_new, _resumed = await manager.get_or_create("chat:busy")
+    busy.spawn_identity = "fp-previous"
+    idle, _is_new, _resumed = await manager.get_or_create("chat:idle")
+    manager.release("chat:idle")
+    idle.spawn_identity = "fp-previous"
+    drains = _CountedDrain(manager)
+    drains.release.set()
+    monkeypatch.setattr(manager._start_sem, "drain", drains)
+    state = SimpleNamespace(kiro_prerequisite_service=prerequisites, sessions=manager)
+    for _ in range(checks):
+        await _retire_sessions_on_identity_change(state)
+        prerequisites._changed = False
+    return busy, drains
+
+
+@pytest.mark.asyncio
+async def test_one_busy_session_does_not_make_every_later_chat_turn_re_sweep(monkeypatch) -> None:
+    async with _manager() as manager:
+        prerequisites = _Prerequisites(changed=True, live="fp-current")
+
+        busy, drains = await _sweeps_with_one_busy_session(
+            manager, prerequisites, monkeypatch, checks=4
+        )
+
+        # One sweep retired the idle session and flagged the busy one. The three turns after
+        # it found nothing pending, so none drained the start permits or emptied the warm pool.
+        assert drains.count == 1
+        assert manager.pending_identity_sweep_fingerprint == ""
+        assert prerequisites.reconciled == ["fp-current"]
+        assert "chat:idle" not in manager._sessions
+        # The busy session is neither killed mid-turn nor left to serve its next turn.
+        busy.shutdown.assert_not_awaited()
+        assert manager.is_retiring("chat:busy")
+
+
+@pytest.mark.asyncio
+async def test_the_busy_session_is_recycled_at_its_own_next_acquire(monkeypatch) -> None:
+    async with _manager() as manager:
+        prerequisites = _Prerequisites(changed=True, live="fp-current")
+        busy, _drains = await _sweeps_with_one_busy_session(
+            manager, prerequisites, monkeypatch, checks=2
+        )
+        manager.release("chat:busy")
+
+        assert await manager.try_acquire("chat:busy") is False
+        successor, is_new, _resumed = await manager.get_or_create("chat:busy")
+
+        assert is_new is True
+        assert successor is not busy
+        busy.shutdown.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_busy_session_keeps_the_sweep_pending_after_a_dropped_credential_source(
+    monkeypatch,
+) -> None:
+    async with _manager() as manager:
+        prerequisites = _DroppedSourcePrerequisites(changed=True, live="fp-current")
+
+        _busy, drains = await _sweeps_with_one_busy_session(
+            manager, prerequisites, monkeypatch, checks=3
+        )
+
+        # Where a credential was lost the retry is what cancels an idle parent's children
+        # once its turn ends, so the busy holdout still keeps the sweep going.
+        assert drains.count == 3
+        assert manager.pending_identity_sweep_fingerprint == "fp-current"
+
+
+@pytest.mark.asyncio
+async def test_a_busy_session_that_lost_a_credential_source_keeps_the_sweep_pending(
+    monkeypatch,
+) -> None:
+    from kiro_crew.dashboard.chat_runner import _retire_sessions_on_identity_change
+
+    async with _manager() as manager:
+        prerequisites = _Prerequisites(changed=True, live="fp-current")
+        busy, _is_new, _resumed = await manager.get_or_create("chat:busy")
+        # Its own stamp carries a vault source the live reading lacks, so a child it
+        # started may still run on that credential and only a retry of the sweep cancels it.
+        busy.spawn_identity = "fp-previous+crew:vault"
+        drains = _CountedDrain(manager)
+        drains.release.set()
+        monkeypatch.setattr(manager._start_sem, "drain", drains)
+        state = SimpleNamespace(kiro_prerequisite_service=prerequisites, sessions=manager)
+
+        for _ in range(3):
+            await _retire_sessions_on_identity_change(state)
+            prerequisites._changed = False
+
+        assert drains.count == 3
+        assert manager.pending_identity_sweep_fingerprint == "fp-current"
