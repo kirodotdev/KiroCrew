@@ -129,6 +129,7 @@ Response body fields (`application/json`), [Artifact](schemas.md#artifact):
 | `tags` | array of string | no |  |
 | `version` | integer | yes |  |
 | `content` | string | no | Returned only when reading a single artifact. |
+| `content_token` | string | no | Names the current content. Returned with a read of the current content, a create and a change of content; never for an artifact linked to a file. Send it back as expected_token. |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
 | `updated_at` | [Timestamp](schemas.md#timestamp) | no | Unix seconds. |
 
@@ -206,6 +207,7 @@ Response body fields (`application/json`), [Artifact](schemas.md#artifact):
 | `tags` | array of string | no |  |
 | `version` | integer | yes |  |
 | `content` | string | no | Returned only when reading a single artifact. |
+| `content_token` | string | no | Names the current content. Returned with a read of the current content, a create and a change of content; never for an artifact linked to a file. Send it back as expected_token. |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
 | `updated_at` | [Timestamp](schemas.md#timestamp) | no | Unix seconds. |
 
@@ -236,7 +238,7 @@ Not served yet:
 
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the owner or an agent created, and an id no artifact has are the same 404 not_found. (2) The body takes name, content, description and tags only, at least one of them; any other field, kind included, is 400 invalid_request. The limits are the create's: content at most 25 MiB in UTF-8 (413 payload_too_large), a body without a Content-Length 400 invalid_request, a body over the content limit plus 1 MiB 413 payload_too_large before it is read. (3) An app credential changes only an artifact whose kind is text or json; one whose kind is now another is 400 invalid_request and is not changed. A change never changes the kind. (4) A change of content is a new version, and the store keeps the 50 newest. The answer carries no content.
+Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the owner or an agent created, and an id no artifact has are the same 404 not_found. (2) The body takes name, content, description and tags only, at least one of them; any other field, kind included, is 400 invalid_request. The limits are the create's: content at most 25 MiB in UTF-8 (413 payload_too_large), a body without a Content-Length 400 invalid_request, a body over the content limit plus 1 MiB 413 payload_too_large before it is read. (3) An app credential changes only an artifact whose kind is text or json; one whose kind is now another is 400 invalid_request and is not changed. A change never changes the kind. (4) A change of content is a new version, and the store keeps the 50 newest. The answer carries no content. Amendment, 2026-12-23, proposed: the body also takes expected_token, with content only (else 400 invalid_request). When the content changed since the read that gave it, or the artifact is linked to a file now, the answer is 409 artifact_conflict and nothing is written: read the artifact again and make the change on what it holds now. A body without it replaces the content whatever it is now.
 
 Path parameters:
 
@@ -259,6 +261,7 @@ Request body fields (`application/json`), [UpdateArtifactRequest](schemas.md#upd
 | `content` | string | no |  |
 | `description` | string | no |  |
 | `tags` | array of string | no |  |
+| `expected_token` | string | no | The content_token of the read this content was made from. When the content changed since, the answer is 409 artifact_conflict and nothing is written. Goes with content only. Without it, the content is replaced whatever it is now. |
 
 Response `200`: Success.
 
@@ -284,6 +287,7 @@ Response body fields (`application/json`), [Artifact](schemas.md#artifact):
 | `tags` | array of string | no |  |
 | `version` | integer | yes |  |
 | `content` | string | no | Returned only when reading a single artifact. |
+| `content_token` | string | no | Names the current content. Returned with a read of the current content, a create and a change of content; never for an artifact linked to a file. Send it back as expected_token. |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
 | `updated_at` | [Timestamp](schemas.md#timestamp) | no | Unix seconds. |
 
@@ -295,6 +299,7 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 403 | `entitlement_required`, `insufficient_scope`, `approval_requires_first_party`, `tool_not_registered`, `connector_definition_changed`, `use_responses_api`, `grant_paused` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 404 | `not_found`, `model_not_found`, `idempotency_result_gone` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests. |
+| 409 | `artifact_conflict` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 409: artifact_conflict. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 413 | `payload_too_large` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 413: payload_too_large. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 500 | `internal_error` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |

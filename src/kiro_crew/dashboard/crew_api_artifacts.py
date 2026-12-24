@@ -127,7 +127,12 @@ def _unix(stamp: str) -> int:
 
 
 def served(art: Artifact, with_content: bool) -> dict[str, Any]:
-    """The contract's ``Artifact`` for *art*; the body only when *with_content*."""
+    """The contract's ``Artifact`` for *art*; the body only when *with_content*.
+
+    The ``content_token`` only when *art* carries the content it names, which is a read
+    of the current content and a write of content. A list or a change of metadata gives
+    none: its caller has not seen the content, and the token would let it overwrite it.
+    """
     row: dict[str, Any] = {
         "id": art.slug,
         "object": "artifact",
@@ -141,6 +146,8 @@ def served(art: Artifact, with_content: bool) -> dict[str, Any]:
     }
     if with_content:
         row["content"] = art.content or ""
+    if art.content is not None and art.content_token:
+        row["content_token"] = art.content_token
     return row
 
 
@@ -396,7 +403,7 @@ def _read_one(grant_id: str | None, artifact_id: str, version: int | None) -> Ar
     store = _store()
     judged(store, grant_id, artifact_id)
     try:
-        art = store.get(artifact_id, version=version)
+        art = store.get(artifact_id, version=version, assign_token=True)
     except ArtifactNotFoundError as exc:
         raise _NoSuchArtifact from exc
     if not _visible(art, grant_id):
