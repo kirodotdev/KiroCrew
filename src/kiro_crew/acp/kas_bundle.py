@@ -112,6 +112,7 @@ __all__ = [
     "KAS_BUNDLE_MANIFEST_NAME",
     "ArtifactRef",
     "InstalledKasBundle",
+    "KasAlreadyInstalled",
     "KasBundleError",
     "KasBundleManifest",
     "KasHostUnsupported",
@@ -193,6 +194,10 @@ class KasHostUnsupported(KasBundleError):
 
     Retrying the download cannot help, so callers must not suggest it.
     """
+
+
+class KasAlreadyInstalled(KasBundleError):
+    """This version is already in place, and this install was not to replace it."""
 
 
 @dataclass(frozen=True)
@@ -933,7 +938,7 @@ def install_bundle(
 
     final = root / manifest.version
     if final.exists() and not force:
-        raise KasBundleError(
+        raise KasAlreadyInstalled(
             f"KAS {manifest.version} is already installed at {final} (use --force to replace it)"
         )
 
@@ -1010,7 +1015,7 @@ def install_bundle(
         except FileExistsError as exc:
             if retired is not None and not final.exists():
                 os.rename(retired, final)
-            raise KasBundleError(
+            raise KasAlreadyInstalled(
                 f"KAS {manifest.version} was installed by another process while this "
                 f"install ran; it is at {final} (re-run with --force to replace it)"
             ) from exc
@@ -1095,6 +1100,9 @@ def install_pinned(
     # This host's pin (the AL2 one on a Linux host below glibc 2.28), read
     # now: a host whose glibc moved since its last install gets the other pin.
     pin = host_pin_version()
+    # Read before the lookup: only a directory that was there and did not resolve is
+    # damaged. One that appears later is another process's finished install.
+    was_there = (root / pin).exists()
     present = installed_bundle(root=root, version=pin)
     if present is None and not explicit_root:
         # A platform wheel carries the pin inside the package: nothing to fetch.
@@ -1108,15 +1116,22 @@ def install_pinned(
     host_platform_key()
     host_node_key()
     manifest, url = fetch_manifest(base_url, version=pin, sha256=KAS_PIN_MANIFESTS[pin])
-    # A directory at the pin's name that did not resolve above is a damaged
-    # install (an interrupted --force, a hand edit): replace it rather than refuse.
-    return install_bundle(
-        manifest,
-        source=url,
-        root=root,
-        force=(root / pin).exists(),
-        on_progress=on_progress,
-    )
+    # A damaged install (an interrupted --force, a hand edit) is replaced, not refused.
+    try:
+        return install_bundle(
+            manifest,
+            source=url,
+            root=root,
+            force=was_there,
+            on_progress=on_progress,
+        )
+    except KasAlreadyInstalled:
+        # The gateway and a CLI chat both install a missing pin on a first run. The
+        # one that publishes second wanted this same engine, so it uses the winner's.
+        winner = installed_bundle(root=root, version=pin)
+        if winner is None:
+            raise
+        return winner
 
 
 # ── shipping a staged copy (packaging/build-desktop.sh) ─────────────────────────

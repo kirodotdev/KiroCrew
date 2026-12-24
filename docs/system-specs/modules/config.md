@@ -6242,7 +6242,11 @@ allows a direct read of the live files only inside `read_config_text`.
 
 A file that is not UTF-8 raises `resolution.ConfigNotUtf8Error` there, a
 `UnicodeDecodeError` whose text is the path, the line and column of the first byte
-that does not decode, and the fix, and never text of the file. A refused save and the
+that does not decode, and the fix, and never text of the file. A file saved as UTF-16 or
+UTF-32 (Windows PowerShell 5.1's `>`, Notepad's "Unicode"), which
+`user_json.wide_encoding` recognises by its byte-order mark or its NUL pattern, is
+named as such at line 1, column 1, and the file stays ignored rather than decoded: its
+settings would otherwise take effect unreviewed. A refused save and the
 live watcher repeat that text. The loader and the agent-spec readers log it through
 `resolution.log_unread_config`, once in a process for each such place, and
 `syntax_report` reports the file at start as it reports a JSON syntax error. The loader

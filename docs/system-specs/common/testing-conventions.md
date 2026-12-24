@@ -4020,6 +4020,34 @@ Measured: before the rootdir conftest shared the per-item fixture bookkeeping, t
 collection from 3,248 to 3,126 MiB. `TestCollectionCostPerItem` budgets what is left
 per item.
 
+**5. Build an exception a test raises inside the test, never in a module table.** A
+raised exception keeps `__traceback__`, and the traceback keeps every frame it passed
+through, with the test's gateway, mocks and state. pytest keeps every test module for
+the session, so an exception instance in a module-level scenario table or `parametrize`
+value keeps its last raise alive in every worker that ran it.
+
+```python
+# Wrong: each row's error keeps the frames of the last test that raised it
+_SCENARIOS = {"a delivery error": _Scenario(delivery_error=RuntimeError("delivery failed"))}
+
+# Right: the table holds a factory, and the test builds the error it raises
+_SCENARIOS = {"a delivery error": _Scenario(delivery_error=lambda: RuntimeError("delivery failed"))}
+```
+
+The rootdir conftest backs this up for the common shapes: `release_module_tracebacks`
+(`test/conftest_floor_restores.py`) drops the tracebacks of exceptions in an item's own
+parameters after its teardown, and in the module's plain containers, exception chains and
+instances of the module's own classes when the worker leaves the module. It does not look
+inside mocks, closures or a helper module's classes, so a `side_effect` exception or a row
+class imported from a helper still keeps its frames: build those inside the test.
+
+Measured: `test_cron_agent_arm_parity.py`'s `_SCENARIOS` kept 45,499 mocks and 529 MiB
+alive after its 46 tests (`-n0`, tracemalloc after `gc.collect()`). With this release and
+the per-test resets of `turn_gate._UNADMITTED_RUNNING` and `taskq.dependency._current`
+(two more process globals that held a finished test's mocks), Windows shard 5 on a 16 GiB
+8-vCPU host at `-n 8` peaked at 13,511 MiB in 1,416 s, against 14,881 MiB in 1,595 s
+before.
+
 ### Where the temp root points, and what else is running
 
 Two things about the HOST decided the outcome of a full run before any test did:

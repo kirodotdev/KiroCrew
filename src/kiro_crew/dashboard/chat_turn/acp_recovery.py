@@ -39,7 +39,7 @@ from kiro_crew.dashboard.chat_utils import (
     payload_for_replay,
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
-from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS
+from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS, retry_wait
 from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.llm_helpers import (
@@ -174,7 +174,8 @@ async def _recover_posttoken_transient(
         # the model resumes from the preserved context and appends the
         # continued answer as a new message below. Consume the one-shot
         # allowance HERE — only a real enqueue burns it.
-        await _recovery_delay(_delay)
+        with retry_wait(slot, _delay):
+            await _recovery_delay(_delay)
         # Re-read every interrupt signal after the backoff: `_will_recover`
         # was decided before it, and an interrupt arriving during the wait
         # resolves while no prompt is active, so nothing downstream drops
@@ -1001,9 +1002,11 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
             from kiro_crew.dashboard import chat_recovery_fabric  # noqa: PLC0415
 
             if not await chat_recovery_fabric.hold_retry(turn, _delay, _throttled):
-                await _recovery_delay(_delay)
+                with retry_wait(slot, _delay):
+                    await _recovery_delay(_delay)
         else:
-            await _recovery_delay(_delay)
+            with retry_wait(slot, _delay):
+                await _recovery_delay(_delay)
         # The rewind awaits a KAS answer, so it runs BEFORE the Stop
         # re-read below: a Stop landing during it still drops the re-send.
         if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):

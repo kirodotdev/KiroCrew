@@ -83,6 +83,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # before its launch (_prepare_claude_side_read_denies). Empty until then,
         # and a side session whose envelope would carry none is not started.
         self._claude_side_read_denies: tuple[str, ...] = ()
+        # True when either file-ask build failed for the next session envelope.
+        self._claude_file_asks_incomplete = False
         # Credential-path ask rules (_prepare_claude_credential_asks); empty if unbuilt.
         self._claude_credential_asks: tuple[str, ...] = ()
         # Write-protected ask rules (_prepare_claude_write_asks); empty if unbuilt.
@@ -127,6 +129,15 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # True when that file is another open Crew session's seed and the folder's
         # settings hold decides ``settings.json`` (_exclude_foreign_local_settings).
         self._claude_project_tier_by_hold = False
+        # True when the last exclusion left out another Crew session's seed and this
+        # client requested ``auto``. The envelope takes it for the session it starts
+        # (_claude_session_meta), which keeps ``auto`` on that answer until it is
+        # replaced: no re-seed in between changes it.
+        self._claude_exclusion_keeps_auto_pending = False
+        self._claude_exclusion_keeps_auto = False
+        # True for a session that would have kept it but whose envelope left some of its
+        # own file asks out: it stays held to ``default``, whatever a re-seed finds.
+        self._claude_exclusion_asks_left_out = False
         self._claude_inline_settings: dict[str, Any] | None = None
         # The project file's own ask rules among them, which the envelope never drops
         # to fit the command line (client_claude_session._inline_settings_for_delivery).

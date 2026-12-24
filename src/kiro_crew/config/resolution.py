@@ -15,6 +15,8 @@ from collections.abc import Callable
 from dataclasses import fields, is_dataclass
 from pathlib import Path
 
+from kiro_crew.user_json import wide_encoding
+
 logger = logging.getLogger("kiro_crew.config.loader")
 
 
@@ -979,14 +981,22 @@ _LOGGED_NOT_UTF8: set[str] = set()
 class ConfigNotUtf8Error(UnicodeDecodeError):
     """A config file that does not decode, named by its path, line and column.
 
-    The text quotes nothing from the file: the line can hold a credential.
+    The text quotes nothing from the file: the line can hold a credential. A file
+    saved as UTF-16 or UTF-32 (Windows PowerShell 5.1's ``>``, Notepad's "Unicode")
+    is named as such, from its first byte: no single character in it is wrong.
     """
 
     def __init__(self, path: Path, error: UnicodeDecodeError) -> None:
         super().__init__(error.encoding, error.object, error.start, error.end, error.reason)
+        self.path = path
+        #: ``"UTF-16"`` or ``"UTF-32"`` when the whole file is in that encoding, else None.
+        self.wide_encoding = wide_encoding(bytes(error.object))
+        if self.wide_encoding is not None:
+            self.line, self.column = 1, 1
+            self.fix = "open the file in a text editor and choose UTF-8 as the encoding"
+            return
         before = error.object[: error.start].decode("utf-8", "replace").removeprefix("\ufeff")
         lines = before.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-        self.path = path
         self.line = len(lines)
         self.column = len(lines[-1]) + 1
         self.fix = (
@@ -995,7 +1005,10 @@ class ConfigNotUtf8Error(UnicodeDecodeError):
         )
 
     def summary(self) -> str:
-        return f"{self.path} {NOT_UTF8_AT} {self.line}, column {self.column}."
+        at = f"{self.path} {NOT_UTF8_AT} {self.line}, column {self.column}"
+        if self.wide_encoding is not None:
+            return f"{at}: it is saved as {self.wide_encoding}."
+        return f"{at}."
 
     def __str__(self) -> str:
         return f"{self.summary()} To fix it: {self.fix}, then save it."

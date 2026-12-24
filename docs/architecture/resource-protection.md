@@ -226,7 +226,11 @@ JSON: `max_user_processes`, `max_open_files`, `max_cpu_seconds`, `max_address_sp
 `max_processes` and `max_memory_mb` (per-scope), plus `max_total_memory_mb` and
 `max_total_processes`
 (aggregate, on the slice), each a positive int to set; `0` leaves an rlimit inherited and gives
-a scope or slice key its default. A
+a scope or slice key its default. `max_processes` is accepted up to 4294967295 and
+`max_memory_mb` up to 2^44 - 1, the widths of the Windows Job fields they fill
+(`ActiveProcessLimit`, a 32-bit count, and `JobMemoryLimit`, a 64-bit byte count); a
+larger value is refused with one warning and the default applies on every platform,
+because the Job field would otherwise wrap it to a small ceiling or none. A
 requested limit is always clamped **down**
 to the inherited hard limit, so the helper only tightens, never raises. On non-POSIX
 platforms (no `resource` module) it is a no-op; on a platform lacking a specific rlimit

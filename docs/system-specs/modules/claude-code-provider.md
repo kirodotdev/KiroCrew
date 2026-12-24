@@ -612,9 +612,11 @@ case also writes a `mode_change:claude_auto` SEL record with outcome
 `kept_inherited_mode`, so the operator can see that the requested mode was not applied.
 A session whose current mode is not reported is retained with a warning because Crew
 cannot safely replace an unconfirmed mode. A Side Chat session, a zero-tool
-spec and a session that leaves a foreign `settings.local.json` out ("A project-owned
-settings file" below: it keeps the mode the pin left it in, and its chat says why; a
-settled `auto` it reaches anyway stops it, below) are never moved. Nor is a session whose foreign
+spec and a session that leaves a foreign `settings.local.json` out, other than
+another Crew session's seed whose file-ask builds succeeded and whose own file asks
+were all sent ("A project-owned settings file" below: it keeps the mode the pin left it
+in, and its chat says why; a settled `auto` it reaches anyway stops it, below) are never
+moved. Nor is a session whose foreign
 `settings.local.json` Crew could not leave out (a project file that sets `hooks` or
 `sandbox` or cannot be examined, or an adapter below the floor): that file loads, so
 Crew does not govern the session's permissions (`_permission_surface_governed`) and
@@ -754,8 +756,9 @@ session in a mode it may not hold stops the captured process immediately instead
 waiting for `ensure_ready` (`_claude_settled_report_needs_a_stop`): `acceptEdits` or
 `bypassPermissions`, which the session never requested, or `auto` while
 `_claude_auto_withdrawn` is set, the session left a foreign `settings.local.json` out
-(`_claude_session_excludes_local`: that path cannot keep `auto`, and its unasked calls get
-no SEL row), or `_claude_auto_permitted` answers no (as it does while a ceiling that
+and does not keep `auto` beside another Crew session's seed ("A project-owned settings file" below)
+(`_session_excludes_local_settings`: that path
+cannot keep `auto`, and its unasked calls get no SEL row), or `_claude_auto_permitted` answers no (as it does while a ceiling that
 narrows the scope is still being installed). The reader awaits that stop
 before it can consume the next frame, so an agent-started turn cannot dispatch a tool in
 such a mode; the stop starts no second stdout reader and uses the same interrupted-call
@@ -1599,12 +1602,30 @@ inherited"), which this path does not widen. The exclusion is never taken below
 `default`, `auto` or `bypassPermissions`, so neither case reaches the pin. A requested
 `auto` (or `bypassPermissions`) does take it: this path cannot keep that mode, so the
 pin moves the session to `default` like any other approving starting mode, and the
-session keeps Crew's tools in the asking mode instead of losing them all.
+session keeps Crew's tools in the asking mode instead of losing them all. One case keeps
+`auto`: when the file's bytes are the ones Crew's durable record names, it is another open
+Crew session's seed (`_foreign_settings_is_crew_seed`; its agent's `disabledTools` differ,
+say), and `session/set_mode` needs no file. `_claude_exclusion_keeps_auto` records it
+as the session's envelope is built, so a later re-seed (a model switch, say) does not change it,
+no notice is set, and after the pin the session is treated as one off this path: moved to
+`auto` under the same ceiling, allowed to hold it, and given a row for each unasked call.
+It keeps `auto` only when both file-ask builds succeeded and that envelope carries every
+file ask of the session's own (`_own_claude_file_asks`); one that only repeats another
+under the home's second spelling (`_claude_respelled_asks`) may be missing. This session
+has no file that carries them, so when a build fails or rules are left out to fit the
+command line (above), `auto` would approve an edit of a protected file with no rule
+sending it to Crew: the session holds its pinned mode instead, and
+`_CLAUDE_MODE_PINNED_ASKS_LEFT_OUT_NOTICE` says why in the chat. That session stays held,
+with the same notice, after the other chat closes (`_claude_exclusion_asks_left_out`),
+because its own request does not change. A chat alone in its folder still starts when a
+rule build fails, as before.
+A project's own file, or a seed anyone edited before that (Claude Code saving a choice in it
+included), still holds `default`.
 Every establishment path (`session/new`, a successful `session/load`, and the
 `session/new` of a fresh conversation on the live adapter, below) calls the pin, and
 after the startup model `_apply_claude_requested_mode`, which moves only a session that
-requested `auto` (above) and never one on this path: an excluded session keeps the mode the pin left
-it in, and its unasked calls get no `auto_approved` row. A settled report that puts it in
+requested `auto` (above) and, on this path, only that case: any other excluded session
+keeps the mode the pin left it in, and its unasked calls get no `auto_approved` row. A settled report that puts it in
 `auto` anyway, after its plan is approved with the adapter's "use auto mode" option, stops
 its process before the reader takes another frame (`_claude_settled_report_needs_a_stop`,
 above), so the session does not go on running classifier approvals that get no row.
@@ -1643,7 +1664,7 @@ The array stays withheld when the session asked for a permission mode other than
 `default`, `auto` or `bypassPermissions`, since the pin sets only `default` (a request
 for `default` itself is what the pin sets, so it keeps the array; a request for
 `auto` or `bypassPermissions` is one the pin moves to `default`, so it keeps the array
-and runs in `default`), when a project file's deny rules cannot be read
+and runs in `default`, or in `auto` beside another Crew session's seed), when a project file's deny rules cannot be read
 (above), when the adapter is below the `settingSources` floor or reports no version,
 and when the path is a link (below). The floor is decided before the array exists: the
 claude adapter's launch reads the installed version (`_claude_adapter_installed_version`)
