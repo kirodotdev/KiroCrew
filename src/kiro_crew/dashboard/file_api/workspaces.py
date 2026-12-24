@@ -324,7 +324,7 @@ async def api_workspaces_create(request: web.Request) -> web.Response:
                 staging,
                 symlinks=True,
                 ignore=_ignore_sensitive,
-                copy_function=_workspace_copy_function(src_path, is_sensitive_path, []),
+                copy_function=_workspace_copy_function(src_path, []),
             )
 
         def _drop_staging() -> None:

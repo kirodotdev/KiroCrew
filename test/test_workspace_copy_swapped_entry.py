@@ -66,17 +66,12 @@ def _swap_after_verdict(monkeypatch: pytest.MonkeyPatch, home: Path, what: str) 
     return entry
 
 
-def _sensitive_on_second_look(monkeypatch: pytest.MonkeyPatch) -> None:
+def _opened_notes_is_sensitive(monkeypatch: pytest.MonkeyPatch) -> None:
     """``notes.md`` passes the screen; the file the copy opened is then judged sensitive."""
-    seen: list[str] = []
-
-    def gate(path: str, *args: object, **kwargs: object) -> bool:
-        if Path(path).name != "notes.md":
-            return False
-        seen.append(path)
-        return len(seen) > 1
-
-    _gate(monkeypatch, gate)
+    monkeypatch.setattr(
+        "kiro_crew.security.is_sensitive_canonical_path",
+        lambda path: Path(path).name == "notes.md",
+    )
 
 
 def _nothing_was_made(home: Path) -> None:
@@ -114,14 +109,14 @@ class TestEntrySwappedForALinkAfterItsScreen:
 
 class TestEntryWhoseOpenedPathIsSensitive:
     def test_cli_refuses_the_create(self, home: Path, monkeypatch, capsys) -> None:
-        _sensitive_on_second_look(monkeypatch)
+        _opened_notes_is_sensitive(monkeypatch)
         assert _create_with_cli(home)[0] == "exit 1; registered=False"
         assert "refused to copy 'notes.md'" in capsys.readouterr().err
         _nothing_was_made(home)
 
     @pytest.mark.asyncio
     async def test_dashboard_fails_the_create(self, home: Path, monkeypatch) -> None:
-        _sensitive_on_second_look(monkeypatch)
+        _opened_notes_is_sensitive(monkeypatch)
         with pytest.raises(shutil.Error, match="refusing to copy 'notes.md'"):
             await _create_with_dashboard(home)
         _nothing_was_made(home)
@@ -141,7 +136,7 @@ def test_without_a_pinned_walk_the_copy_is_copy2(tmp_path: Path) -> None:
     from kiro_crew.cli_commands_workspace import _workspace_copy_function
 
     with unittest.mock.patch("kiro_crew.pinned_fs.supports_pinned_walk", return_value=False):
-        assert _workspace_copy_function(tmp_path, lambda _p: False, []) is shutil.copy2
+        assert _workspace_copy_function(tmp_path, []) is shutil.copy2
 
 
 def _entry_facts(root: Path) -> dict[str, tuple]:
@@ -191,7 +186,7 @@ def test_the_copied_tree_is_the_tree_copy2_made(tmp_path: Path) -> None:
         src,
         tmp_path / "by-descriptor",
         symlinks=True,
-        copy_function=_workspace_copy_function(src, lambda _p: False, []),
+        copy_function=_workspace_copy_function(src, []),
     )
     # Access times first, before anything below reads a file: a read can move one.
     for path in src.rglob("*"):

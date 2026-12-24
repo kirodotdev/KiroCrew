@@ -252,13 +252,13 @@ def _locked_config_write(
         raise
 
 
-def _workspace_copy_function(source, is_sensitive, refused: list[str]):
+def _workspace_copy_function(source, refused: list[str]):
     """The ``copy_function`` a workspace copy hands to ``copytree``.
 
     ``copy2`` opens each entry by name after the screen judged that name, so an entry
     replaced by a link in between is copied as the link target's bytes. This one opens
     the entry by walking the resolved *source* folder without following a link at any
-    component, judges the path it walked with *is_sensitive*, and copies the bytes and
+    component, judges the path it walked with the sensitive-path gate, and copies the bytes and
     ``copy2``'s metadata from that descriptor. A hardlinked file is copied as before:
     its other names cannot be read from the descriptor. A refused entry raises
     ``OSError`` naming its path relative to *source*, which fails the whole copy, and
@@ -270,7 +270,7 @@ def _workspace_copy_function(source, is_sensitive, refused: list[str]):
     import stat
 
     from kiro_crew import pinned_fs
-    from kiro_crew.security import caller_canonicalised
+    from kiro_crew.security import is_sensitive_canonical_path
 
     if not pinned_fs.supports_pinned_walk():
         # shortcut: no descriptor-relative open here (Windows), so the entry is still
@@ -309,10 +309,10 @@ def _workspace_copy_function(source, is_sensitive, refused: list[str]):
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 # copy2 raises the same type for a named pipe.
                 raise shutil.SpecialFileError(f"{relative!r} is not a regular file")
-            # The walk followed no link, so *walked* is this file's real path.
-            with caller_canonicalised(walked):
-                if is_sensitive(walked):
-                    raise _refuse(relative, "it is a protected path")
+            # The walk followed no link, so *walked* is this file's real path: the
+            # gate for a path its caller resolved judges it with no second resolve.
+            if is_sensitive_canonical_path(walked):
+                raise _refuse(relative, "it is a protected path")
             with open(dst, "wb") as fdst:
                 shutil.copyfileobj(fsrc, fdst)
             # copystat reads its source with os.stat and os.listxattr, which take a
@@ -487,9 +487,7 @@ def _handle_workspace(args: argparse.Namespace) -> None:
                         staging,
                         symlinks=True,
                         ignore=_ignore_sensitive,
-                        copy_function=_workspace_copy_function(
-                            src_path, is_sensitive_path, refused
-                        ),
+                        copy_function=_workspace_copy_function(src_path, refused),
                     )
                 except OSError as exc:
                     # A source that cannot be read (a folder that denies
