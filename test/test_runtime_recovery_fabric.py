@@ -306,3 +306,30 @@ async def _second_engine(engines, first: _Runtime) -> _Runtime:
     first._turn_active_sessions.clear()
     second._turn_active_sessions.update(f"busy-{i}" for i in range(rof.BUSY_TURNS))
     return second
+
+
+@pytest.mark.asyncio
+async def test_a_chat_whose_start_failed_is_still_in_its_wave(engines):
+    """It has no engine yet, so its next start waits for the wave's one, not opens another."""
+    dead = _Runtime(900)
+    chats = [_chat(i) for i in range(5)]
+    _die(dead, tenants=5)
+    for chat in chats:
+        recovery.note_lost_turn(dead, chat, chat)
+    table = ro.table()
+
+    async def fails():
+        raise RuntimeError("the launch failed")
+
+    async def spawn():
+        engines.made.append(_Runtime(1))
+        return engines.made[-1]
+
+    with pytest.raises(RuntimeError, match="the launch failed"):
+        await table.acquire("k", chats[0], fails, cap=64)
+    placed = [await table.acquire("k", chat, spawn, cap=64) for chat in chats[1:]]
+    again = asyncio.ensure_future(table.acquire("k", chats[0], spawn, cap=64))
+    await async_wait_until(lambda: again.done() or bool(table._place_waiters))
+    assert len(engines.made) == 1
+    table.mark_started(placed[0].lease)
+    assert (await finished(again, "the chat's second start")).runtime is engines.made[0]

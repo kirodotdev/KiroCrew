@@ -1287,7 +1287,7 @@ chats of one death are one wave:
   past `BUSY_TURNS` too; with none free and the wave's engines open, it waits for a place.
   An engine whose heap has no room for it ("An engine's JavaScript heap") is passed over and
   not counted as one of the wave's.
-- A chat leaves the wave when it is placed. After `WAVE_SECS` (120 s) a chat still in it is
+- A chat leaves the wave when it is placed; one whose start failed is still in it. After `WAVE_SECS` (120 s) a chat still in it is
   placed as any other start. A chat an unconfirmed close sends back to its engine goes there
   first.
 - A chat that loses its turn to `ALONE_AFTER` (2) shared deaths in a row may be what ends

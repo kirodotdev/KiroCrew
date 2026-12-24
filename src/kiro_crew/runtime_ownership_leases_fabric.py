@@ -380,12 +380,13 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         """
         parked: list[float] = []
         try:
-            return await self._acquire(
+            got = await self._acquire(
                 key, session_key, spawn, cap=cap, clock=clock, parked=parked, loads=loads
             )
         finally:
-            runtime_recovery_fabric.placed(session_key)
             _log_place_waits(parked)
+        runtime_recovery_fabric.placed(session_key)  # a start that failed stays in its wave
+        return got
 
     async def _acquire(
         self,
