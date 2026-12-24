@@ -49,8 +49,26 @@ cp $V1/wrong-cpu.json "$FEED"; refuse "bundle for another CPU" "does not match"
 rm "$FEED"; refuse "release with no bundle" "no signed bundle"
 serve $V1
 
+# Capture pip's own log if configuration or environment overrides reach it, even on a quiet update.
+other=https://wheels.invalid
+export PIP_INDEX_URL=$other/index PIP_EXTRA_INDEX_URL=$other/extra PIP_FIND_LINKS=$other/env PIP_NO_INDEX=0
+export PIP_CONFIG_FILE=/tmp/override.conf PIP_LOG=/tmp/pip-install.log PIP_RETRIES=0
+export UV_INDEX_URL=$other/uv UV_PYTHON_INSTALL_MIRROR=$other/python
+mkdir -p ~/.config/pip || exit 1
+for conf in /etc/pip.conf ~/.config/pip/pip.conf "$PIP_CONFIG_FILE"; do
+  printf '[install]\nfind-links = %s%s\nlog = %s\nretries = 0\n' "$other" "$conf" "$PIP_LOG" > "$conf" || exit 1
+done
+# Compare distinct successful requests: update can check the same feed more than once.
+check_sources() {  # <version> [additional expected requests]
+  local base=/cli/nightly/$1
+  if grep -Fm1 'wheels.invalid' "$PIP_LOG" /tmp/log; then no "$1 used external package source"; fi
+  diff -u <(printf '%s 200\n' "${FEED#/cdn}" "$base/kirocrew-$1-py3-none-$TAG.whl" \
+    "$base/kirocrew-bundle-$1-$TAG.tar.gz" "${@:2}" | sort) <(sort -u /tmp/requests) || no "$1 unexpected downloads"
+}
+: > "$PIP_LOG" || exit 1
 : > /tmp/requests; s=$(date +%s)
 if install --bundle && $KC --version | grep -qx 'kirocrew 9.0.0.dev1' && [ "$(cat ~/.kiro/crew/python-mode)" = bundle ]; then ok "fresh install ($(($(date +%s) - s)) s)"; else no "fresh install"; fi
+check_sources 9.0.0.dev1 "${V1#/cdn}/cli-manifest-$TAG.json"
 echo "-- downloads"; cat /tmp/requests
 "$HOME/.kiro/crew-venv/bin/python" -c 'import sys; print("python", sys.base_prefix)'
 PY1=$(ls -d ~/.kiro/crew-python/*)
@@ -60,8 +78,10 @@ cp $V2/kirocrew-bundle-9.0.0.dev2-$TAG.tar.gz /tmp/good2
 printf x | dd of=$V2/kirocrew-bundle-9.0.0.dev2-$TAG.tar.gz bs=1 seek=5000 conv=notrunc 2>/dev/null
 if $KC update > /tmp/log 2>&1; then no "update with a tampered bundle succeeded"; elif grep -q 'SHA-256 mismatch' /tmp/log && $KC --version | grep -qx 'kirocrew 9.0.0.dev1'; then ok "failed update keeps the old version"; else no "failed update"; fi
 cp /tmp/good2 $V2/kirocrew-bundle-9.0.0.dev2-$TAG.tar.gz
+: > "$PIP_LOG" || exit 1
 : > /tmp/requests; s=$(date +%s)
 if $KC update > /tmp/log 2>&1 && $KC --version | grep -qx 'kirocrew 9.0.0.dev2'; then ok "update ($(($(date +%s) - s)) s)"; else no "update"; fi
+check_sources 9.0.0.dev2
 echo "-- downloads"; cat /tmp/requests
 
 serve $V1
@@ -74,7 +94,7 @@ cp /tmp/good "$B"
 
 rm -rf ~/.kiro ~/.local
 if [ -d /small ]; then
-  TMPDIR=/small sh /cdn/cli.sh --channel nightly --bundle > /tmp/log 2>&1 && no "small disk installed" || { grep -q 'needs about' /tmp/log && nothing && ok "small disk refused before any download"; }
+  TMPDIR=/small sh /cdn/cli.sh --channel nightly --bundle > /tmp/log 2>&1 && no "small disk installed" || { grep -q 'needs about' /tmp/log && nothing && ok "small disk refused before any download" || no "small disk refusal"; }
   sed 's/_require_free_mb "${TMP%\/\*}" [0-9]*/_require_free_mb "${TMP%\/*}" 1/' /cdn/cli.sh > /tmp/cli2.sh
   TMPDIR=/small sh /tmp/cli2.sh --channel nightly --bundle > /tmp/log 2>&1 && no "full disk installed" || { grep -q 'the disk filled up' /tmp/log && nothing && ok "disk full while unpacking leaves nothing" || no "disk full while unpacking"; }
 fi

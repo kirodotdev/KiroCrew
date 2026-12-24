@@ -773,9 +773,8 @@ def build_shadow_venv(
     )
     shadow_pip = [str(shadow_dir / "bin" / "python3"), "-I", "-m", "pip"]
     if offline is not None:
-        _run(
-            shadow_pip + offline, _PIP_INSTALL_TIMEOUT_SECS, "pip install from the bundle", ctx=ctx
-        )
+        argv = ["/usr/bin/env", f"PIP_CONFIG_FILE={os.devnull}", *shadow_pip, *offline]
+        _run(argv, _PIP_INSTALL_TIMEOUT_SECS, "pip install from the bundle", ctx=ctx)
         return
     try:
         # Best-effort pip refresh, exactly as cli.sh does; a failure here is

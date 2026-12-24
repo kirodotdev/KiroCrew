@@ -19,8 +19,8 @@ import zipfile
 from pathlib import Path
 
 tree, real, out = (Path(a).resolve() for a in sys.argv[1:4])
-shutil.rmtree(out, ignore_errors=True)
-(out / "cdn").mkdir(parents=True)
+out.mkdir(parents=True)
+(out / "cdn").mkdir()
 BASE = "https://download.crew.kiro.dev"
 VERSIONS = ("9.0.0.dev1", "9.0.0.dev2")
 

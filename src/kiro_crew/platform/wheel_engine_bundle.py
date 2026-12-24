@@ -101,8 +101,8 @@ def pip_arguments(
 ) -> list[str]:
     """Download and unpack the signed bundle; return what ``pip install`` takes.
 
-    ``--isolated`` has to come before ``install``, so the list starts there. With it
-    no ``PIP_*`` variable or ``pip.conf`` can add an index back.
+    ``--isolated`` ignores user settings. The caller also sets ``PIP_CONFIG_FILE``
+    to the null device so system and venv configuration cannot add remote links.
     """
     free = shutil.disk_usage(workdir).free
     if free < _MIN_FREE_BYTES:

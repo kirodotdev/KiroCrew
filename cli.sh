@@ -1493,9 +1493,9 @@ print(",".join(named))
   # fails it like any other dependency.
   _pip_rc=0
   if [ "${BUNDLE:-}" = 1 ]; then
-    # --isolated: no PIP_* variable or pip.conf can add an index back.
+    # --isolated ignores user settings; /dev/null also excludes system and venv config.
     _run_step "$TMP/pip-install.log" "Installing kirocrew $VER from the bundle" \
-      "$VENV/bin/python" -I -m pip --isolated install --progress-bar off --no-index --require-hashes \
+      /usr/bin/env PIP_CONFIG_FILE=/dev/null "$VENV/bin/python" -I -m pip --isolated install --progress-bar off --no-index --require-hashes \
       --only-binary=:all: --find-links "$TMP/bundle/wheels" -r "$TMP/bundle/requirements.txt" || _pip_rc=$?
   else
     # shellcheck disable=SC2086

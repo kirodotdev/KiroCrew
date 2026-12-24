@@ -301,3 +301,21 @@ def test_an_offline_build_runs_one_pip_command_and_no_other(tmp_path: Path, monk
     )
     pip = [argv[argv.index("pip") + 1 :] for argv, _kw in seen if "pip" in argv]
     assert pip == [offline]
+
+
+def test_only_the_bundle_pip_child_disables_config_files(tmp_path: Path, monkeypatch) -> None:
+    seen = _stub_children(monkeypatch)
+    shadow = tmp_path / "crew-venv-9.9.9"
+    offline = _pip_arguments(tmp_path, monkeypatch)
+    wheel_engine.build_shadow_venv(tmp_path / "k.whl", shadow, offline=offline)
+    venv, pip = (argv for argv, _kw in seen)
+    assert f"PIP_CONFIG_FILE={os.devnull}" not in venv
+    assert pip == [
+        "/usr/bin/env",
+        f"PIP_CONFIG_FILE={os.devnull}",
+        str(shadow / "bin/python3"),
+        "-I",
+        "-m",
+        "pip",
+        *offline,
+    ]
