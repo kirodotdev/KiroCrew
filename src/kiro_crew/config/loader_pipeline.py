@@ -171,10 +171,10 @@ from kiro_crew.config.superseded_defaults import (
     adoption_held,
     auto_adoptable,
 )
-from kiro_crew.config.syntax_report import log_repeated_keys
 from kiro_crew.config.validation import _CONFIG_CACHE
 from kiro_crew.config.validation import validate_config_data as _validate_config_data
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, memory_store_name_defect
+from kiro_crew.user_json import log_repeated_keys
 
 logger = logging.getLogger("kiro_crew.config.loader")
 

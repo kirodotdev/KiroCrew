@@ -1,7 +1,7 @@
 """A member named twice in ``config.json`` or ``config.local.json`` is reported.
 
 Contract under test:
-- ``syntax_report.repeated_keys`` names each member a JSON text gives more than
+- ``user_json.repeated_keys`` names each member a JSON text gives more than
   once, as a dotted key, at most eleven of them, and names nothing for a text with
   none, one that does not parse, one nested too deep or one over its size cap;
 - a load that reads such a file from disk logs one WARNING per file that names the
@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.config import syntax_report
+from kiro_crew import user_json
 from kiro_crew.config.loader import KiroCrewConfig, config_local_path, config_path
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 
@@ -111,22 +111,22 @@ def _settled(*members: str) -> Path:
         pytest.param("", (), id="empty"),
         pytest.param("[" * 200_000, (), id="too-deep-to-parse"),
         pytest.param(
-            '{"a": 1, "a": 2, "pad": "%s"}' % ("x" * syntax_report.REPEAT_SCAN_MAX),
+            '{"a": 1, "a": 2, "pad": "%s"}' % ("x" * user_json.REPEAT_SCAN_MAX),
             (),
             id="over-the-size-cap",
         ),
     ],
 )
 def test_repeated_keys_names_each_repeated_member(text: str, named: tuple[str, ...]) -> None:
-    assert syntax_report.repeated_keys(text) == named
-    assert syntax_report.repeated_keys(text.encode("utf-8")) == named
+    assert user_json.repeated_keys(text) == named
+    assert user_json.repeated_keys(text.encode("utf-8")) == named
 
 
 def test_a_repeat_under_deep_nesting_is_named_without_recursion() -> None:
     depth = 400
     text = '{"n": ' * depth + '{"k": 1, "k": 2}' + "}" * depth
 
-    assert syntax_report.repeated_keys(text) == ("n." * depth + "k",)
+    assert user_json.repeated_keys(text) == ("n." * depth + "k",)
 
 
 @pytest.mark.parametrize(
@@ -270,7 +270,7 @@ def test_a_scan_that_raises_reports_nothing_and_the_file_loads_as_before(
     def _raise(_text: object) -> tuple[str, ...]:
         raise error
 
-    monkeypatch.setattr(syntax_report, "repeated_keys", _raise)
+    monkeypatch.setattr(user_json, "repeated_keys", _raise)
     with caplog.at_level(logging.WARNING, logger=LOADER_LOG):
         loaded = _load_unmigrated(_object(DENY, CONFIRM))
 
@@ -281,7 +281,7 @@ def test_a_scan_that_raises_reports_nothing_and_the_file_loads_as_before(
 def test_a_file_over_the_scan_cap_loads_as_before_and_is_not_scanned(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    padding = '"padding": "%s"' % ("x" * syntax_report.REPEAT_SCAN_MAX)
+    padding = '"padding": "%s"' % ("x" * user_json.REPEAT_SCAN_MAX)
     _load_unmigrated("{}\n")
     expected = _load_unmigrated(_object(CONFIRM, padding))
 
@@ -303,7 +303,7 @@ def test_the_warning_cuts_names_short_and_lists_at_most_ten(
     )
 
     with caplog.at_level(logging.WARNING, logger="test.repeats"):
-        syntax_report.log_repeated_keys(logging.getLogger("test.repeats"), "config.json", text)
+        user_json.log_repeated_keys(logging.getLogger("test.repeats"), "config.json", text)
 
     (record,) = caplog.records
     message = record.getMessage()
