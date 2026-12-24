@@ -553,7 +553,7 @@ async def test_a_hidden_skill_kas_refuses_does_not_free_the_name(
 
 @pytest.mark.parametrize(("size", "delivered"), [(98_000, True), (99_500, False)])
 def test_a_body_too_large_to_load_whole_is_not_delivered(tmp_path, size, delivered):
-    _create_skill(tmp_path / "own", "held", HELD.format("held", FLAG) + "x\n" * (size // 2))
+    _create_skill(tmp_path / "own", "held", HELD.format("held", FLAG) + "x" * size)
 
     files = readable_user_only_files(None, [str(tmp_path / "own" / "*" / "SKILL.md")])
 
@@ -693,6 +693,9 @@ async def test_a_copy_keeps_the_name_it_took_from_a_held_skill_kas_drops(
 
 
 @requires_symlinks
+@pytest.mark.skipif(
+    not skill_trust._PROJECT_SKILL_TRAVERSAL_SUPPORTED, reason="Crew reads no project skill here"
+)
 @pytest.mark.asyncio
 async def test_a_workspace_skill_is_denied_only_where_the_project_walk_serves_it(
     monkeypatch, kas_skill_home, tmp_path  # noqa: F811
