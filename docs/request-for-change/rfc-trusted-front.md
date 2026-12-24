@@ -58,7 +58,7 @@ ships no verifier. `signed` with no verifier refuses every request.
 
 A request admitted there is the owner, with a new provenance, and is never
 treated as a request from the machine itself. It is held to the same route
-limits as a relayed request.
+limits as a relayed request, and three more routes are refused (section 5.7).
 
 ## 2. Motivation
 
@@ -147,7 +147,9 @@ Verified at `60aa471934`: no file under `src/kiro_crew/` contains the strings
   forwarding header is read to find "the real client". See section 9.
 - **Refactoring the existing branches into one interface.** The SSM, tailnet and
   relay branches stay as they are. See section 9.
-- **Changing the entry port, the relay, or any existing listener.**
+- **Changing the entry port, the relay, or any existing listener.** One answer
+  outside the new listener narrows when it is on with a front origin
+  configured: the managed browser refuses a page on that origin (section 5.6).
 
 ## 5. Design
 
@@ -230,8 +232,10 @@ Two layers, as the entry port has.
 (`dashboard/server_runtime/middleware_chain.py`): outer to the deny-audit
 boundary, both web-origin routers, the Host redirect, Host validation, CSRF and
 token auth. Most of the sites in section 5.8 run before or outside token auth,
-so a mark set in token auth would be too late. For a request the listener
-owns, the marker layer does this, in order:
+so a mark set in token auth would be too late. The layer is installed only
+when a mode is in force. With the mode unset, empty or `off`, the chain holds
+no such layer and the gateway's start does not import the feature's module.
+For a request the listener owns, the marker layer does this, in order:
 
 1. Makes the request the rest of the chain serves: a copy whose
    `request.remote` is the constant `trusted-front`, which is not an address,
@@ -402,13 +406,13 @@ front's public `Host`. Three barriers on main would refuse or misroute it, and
 each gets one rule that applies only to a request this listener owns.
 
 - **Origins.** `check_origin` reads the shared `app["allowed_origins"]` set. The
-  front's origins are not added to that set. They are honoured only for a
-  request this listener owns, the way `_ssm_origins_for` adds the SSM origins
-  only for a request on the SSM port, and for the reason given there: the
-  shared set is read by every listener. For such a request they are the whole
-  allowed set: the gateway's own origins are not served on this port. Each
-  configured origin is asked of the `dashboard_origins` policy through
-  `origin_permitted` (`dashboard/urls.py`) when the settings are read.
+  front's origins are not added to that set. They are honoured as an `Origin`
+  only for a request this listener owns, the way `_ssm_origins_for` adds the
+  SSM origins only for a request on the SSM port, and for the reason given
+  there: the shared set is read by every listener. For such a request they are
+  the whole allowed set: the gateway's own origins are not served on this
+  port. Each configured origin is asked of the `dashboard_origins` policy
+  through `origin_permitted` (`dashboard/urls.py`) when the settings are read.
 - **A missing `Origin`.** On a mutating request or a WebSocket upgrade it is
   refused. `check_origin` trusts a missing `Origin` only from a loopback peer;
   on this listener `request.remote` is not an address, so that branch is closed
@@ -424,10 +428,23 @@ each gets one rule that applies only to a request this listener owns.
   listener, as it is for the relay and SSM. Otherwise the browser would be sent
   to the gateway's own loopback name.
 
+The front's origins have two more readers. The managed browser's navigate gate
+refuses a page on this dashboard's own origins (`_own_origins` in
+`dashboard/handlers/browser_ops.py`). It refuses the front's origins too, on
+every listener, because they name this dashboard whichever listener asks. With
+no `dashboard.url` set, the WakaTime sign-in takes its callback address from
+`X-Forwarded-Host` when that host is an allowed one (`_forwarded_host` in
+`dashboard/handlers/wakatime.py`). For a request this listener owns, the
+front's origins take the place of the shared set: the allowed hosts are theirs
+and the loopback names every listener allows (`build_allowed_hosts` in
+`dashboard/urls.py`). With no front origin configured, no forwarded host is
+honoured there.
+
 ### 5.7 Remote limits and credentials
 
 A trusted-front request is held to the route boundary a relayed request is
-held to. The table is the relay's, read through `remote_route_limit` and
+held to, and to the three routes listed under the table. The table is the
+relay's, read through `remote_route_limit` and
 `is_local_credential_path` (`dashboard/kiro_relay/limits.py`), plus
 `LOCAL_CREDENTIAL_HEADERS` and the gateway's strict internal set.
 `remote_limit_for` itself is not reused: it takes a `RelayCaller`, and its codes
@@ -441,13 +458,16 @@ and sentences say "relay".
 | Shutdown | `/api/shutdown` | `trusted_front_shutdown_refused` |
 | Path form | A path not in canonical form | `trusted_front_path_noncanonical` |
 
-Two routes beyond the relay's table are refused on this listener only, with
+Three routes beyond the relay's table are refused on this listener only, with
 `trusted_front_local_credential`:
 
 - `POST /v1/crew/owner/grants`. It hands out a client secret for another
   listener, the entry port, which honours it after the front's session ends.
 - `POST /api/auth/logout`. It reads the Crew cookies it is sent, revokes them
   and answers `Set-Cookie`.
+- `POST /api/security/redacted-value`. It answers, in plain text, a
+  credential that was removed from an agent's reply, as the secrets vault
+  answers a stored one.
 
 Credentials on this listener:
 
@@ -518,7 +538,8 @@ with the mark. Its callers set Crew cookies or build redirect addresses
 (`_set_access_cookie` and `_set_refresh_cookie` in
 `dashboard/handlers/auth_refresh.py`, the WakaTime OAuth handlers,
 `_prefix_origin` in `dashboard/instance_pane_relay_route.py`). The cookie
-routes and instances are refused on this listener.
+routes and instances are refused on this listener. The WakaTime callback also
+takes its host from `X-Forwarded-Host` there, under the rule in section 5.6.
 
 **Class 2: the three request predicates.** `is_direct_local_request`,
 `is_host_forwarded_request` and `is_proxied_request` (`dashboard/origin.py`)
@@ -527,7 +548,9 @@ never host-forwarded, always proxied. 46 call sites in 27 files read the first
 two (search 2 below). None of them changes.
 
 **Class 3: the origin barriers.** `check_origin`, `check_ws_origin`,
-`check_host` and the canonical redirect. Section 5.6.
+`check_host` and the canonical redirect. Section 5.6. Two more sites read the
+dashboard's origins outside these barriers; they are the last two rows of the
+class 5 table.
 
 **Class 4: the web-origin routers.** `build_app_web_origin_middleware`
 (`apps/app_web_origin.py`) and `build_relay_origin_middleware`
@@ -555,10 +578,14 @@ runs before both, so neither is reachable on this listener.
 | `dashboard/instance_pane_relay.py`, `_mint_peer_key`; `dashboard/token_auth_paths.py`, `_exact_method_bypass`; `dashboard/token_auth.py`, `_check_pin`, `_peer_key_for_request` | Entry-port carve-outs | Not reached: no token flow, no instances, no token-free path |
 | `apps/routes_listing.py`, `handle_list_apps` | App listing for an SSM guest | Does not apply: the caller is the owner |
 | `shared_crew/routes_identity.py`, `_tailnet_person`; `shared_crew/teammate_access.py`, `_tailnet_collaborator` | Tailnet person lookups | Does not apply: no tailnet peer |
+| `dashboard/handlers/wakatime.py`, `_forwarded_host` | `X-Forwarded-Host` is honoured when its host is one the shared origin set allows | For a request this listener owns, the front's origins take the shared set's place (section 5.6) |
+| `dashboard/handlers/browser_ops.py`, `_own_origins` | The managed browser refuses a page on the shared origin set | It refuses the front's origins too, on every listener (section 5.6) |
 
 For this table the lines around each hit were read, except the entry-port
-carve-outs row and the last row, which were located by search. For the relay
-viewer row, each handler's test of the relay caller was read.
+carve-outs row and the tailnet person lookups row, which were located by
+search. For the relay viewer row, each handler's test of the relay caller was
+read. The last two rows name no gate on main, so none of the three searches
+below finds them.
 
 **Class 6: identity and provenance.** Section 5.9.
 
@@ -619,6 +646,9 @@ A WebSocket or an event stream outlives the request that opened it. The rule:
 - `header` mode: no expiry and no re-check. The front's statement has no
   lifetime, and the front ends the session by closing its connection.
 
+The rule also covers a response body that is sent after its handler returned,
+such as a file download: it ends when its credential does.
+
 Re-verifying is not offered. A stream holds only the credential it started
 with, so a second look can learn nothing but "expired", which the expiry
 already says. The transport is closed the way `run_with_reverify`
@@ -665,10 +695,10 @@ Each phase is one pull request, safe to ship alone and safe to drop.
 **Phase 0: this document.** Docs only.
 
 **Phase 1: the listener that admits nobody.** The mode, port and bind settings,
-the listener in both modes, the marker layer with the peer rewrite and the
-mark, the three predicates, the `Host` rule for the listener's own address, the
-route limits, the refusal of local credentials and the LTS lock. Admission
-refuses every request.
+the listener in `header` mode on loopback, the marker layer with the peer
+rewrite and the mark, the three predicates, the `Host` rule for the listener's
+own address, the skipped canonical redirect, the route limits, the refusal of
+local credentials and the LTS lock. Admission refuses every request.
 
 Exit criteria:
 
@@ -685,13 +715,21 @@ Exit criteria:
   listener in phase 2, once a request can reach a handler.)
 - `test/test_entry_gate.py` and the SSM, tailnet and relay suites pass
   unchanged. `test/test_dashboard_server_composition_contract_reach.py` pins
-  the chain's order, so its pinned order gains the marker layer, and it passes.
+  the default chain, which holds no marker layer, and passes unchanged: the
+  layer is installed only when a mode is in force.
+  `test/test_trusted_front_boot_path.py` and `test/test_trusted_front_port.py`
+  pin both: with the mode unset, empty or `off` the module is not imported and
+  the chain has no such layer, and with a mode in force the layer sits just
+  inside the entry gate.
 
 **Phase 2: `header` mode.** The owner subject, subject header and origins
 settings, admission by the subject header, the published keys, the provenance,
-audit, the origin rules, `auth_method`, the class 5 edits. Blocked on Q1:
-without `header` mode this phase ships everything except admission by the
-subject header, because phase 3 needs the rest.
+audit, the other origin rules, `auth_method`, the other class 5 edits and the
+refusal of the three routes listed under the table in section 5.7
+(`POST /v1/crew/owner/grants`, `POST /api/auth/logout`,
+`POST /api/security/redacted-value`). Blocked on Q1: without `header` mode
+this phase ships everything except admission by the subject header, because
+phase 3 needs the rest. No mode value then admits a caller before phase 3.
 
 Exit criteria:
 
@@ -710,16 +748,21 @@ Exit criteria:
   route that requires the local operator refuses.
 - The dashboard page behind the listener shows no session-expired state.
 
-**Phase 3: the verifier slot and `signed` mode.** The `front_verifier` field,
-its default, admission through it, header removal by declared names and stream
-expiry. Until it lands, `signed` mode opens the listener and admits no caller.
+**Phase 3: the verifier slot and `signed` mode.** The `signed` mode value, the
+bind address off loopback, the `front_verifier` field, its default, admission
+through it, header removal by declared names and stream expiry. Until it
+lands, `signed` is an unknown mode and opens no listener.
 
 Exit criteria, all with a stub verifier that compares an opaque string:
 
+- `signed` is accepted as a mode value. A bind address off loopback that the
+  `bind_address` policy permits is bound, one it refuses binds loopback, and an
+  LTS build ignores `signed`.
 - No verifier, a verifier that raises, and one that exceeds the timeout each
   refuse, and none admits through `header` mode.
 - A stream opened with a credential that expires in a few seconds is closed at
-  expiry.
+  expiry, and so is a response body still being sent after its handler
+  returned.
 - No log or audit line holds the credential value.
 - `test/test_platform_cpp_seam_coverage.py` and
   `test/test_cpp_wiring_standalone.py` pass.
@@ -733,7 +776,9 @@ configuration guide, in the phase that ships each.
 - **Default off.** With `KIROCREW_TRUSTED_FRONT_MODE` unset, the gateway binds
   nothing new and no request is decided differently. Phase 1 has a test for
   each half.
-- **No existing setting, route, cookie or token changes.**
+- **No existing setting, route, cookie or token changes.** With the listener on
+  and a front origin configured, the managed browser refuses a page on that
+  origin, on every listener (section 5.6).
 - **One one-way door.** A record written with the new provenance is read by an
   older build as `NONE` (section 5.9). Nothing is lost but the label. After a
   downgrade, records written while the listener was in use show no provenance.
@@ -783,8 +828,13 @@ above does not rely on it.
 
 The remote limits bound the damage but do not remove it. Through the listener
 itself, a process that became the owner this way is given no Crew token,
-cannot read the secrets vault or shut the gateway down, and is never "local".
-It can do everything else the owner does from a remote tab, and that includes
+cannot read the secrets vault, reveal a hidden value or shut the gateway down,
+and is never "local".
+It can do everything else the owner does from a remote tab. That includes the
+general config routes, `/api/config/kirocrew` and `/api/config/theme` among
+them: they ask for the owner and not for a request from this machine, so an
+owner admitted here writes those settings as a relayed owner does. Channel
+settings are read-only there, as for every remote session. It also includes
 the next point.
 
 **The gate fences requests, not what the owner starts.** The gate itself
@@ -884,7 +934,8 @@ review happened. A person has to do one.
 - **Q1. Is `header` mode worth shipping at all?** It is the cheapest mode and
   the one section 8 warns about. Phase 2 is blocked on this question. Without
   `header` mode, phase 2 ships everything except admission by the subject
-  header, and the listener then always needs a verifier.
+  header, no mode value admits a caller before phase 3, and the listener then
+  always needs a verifier.
 - **Q2. Can a sandboxed agent command connect to a loopback port?** Not
   verified. Phase 2 runs the probe from an agent shell and from an app backend
   and records the answer in the spec.
