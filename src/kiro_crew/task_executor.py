@@ -1888,9 +1888,11 @@ async def run_tests(test_cmd: list[str], work_dir: Path) -> tuple[bool | None, s
     """
     # The test command and its working directory are both agent-influenced, so
     # route the spawn through the sandbox chokepoint: OS-level isolation plus a
-    # credential-scrubbed environment.
+    # credential-scrubbed environment, at the operator's tier (the test command
+    # loads files the agent wrote).
+    tier = await asyncio.to_thread(git_coord.operator_spawn_tier)
     argv, env, cleanup = await sandboxed_spawn_argv_async(
-        list(test_cmd), _prepare=sandboxed_spawn_argv
+        list(test_cmd), mode=tier, _prepare=sandboxed_spawn_argv
     )
     proc: asyncio.subprocess.Process | None = None
     try:
