@@ -30,6 +30,7 @@ from kiro_crew.mcp_gateway import (
     http_listener,
     manager_http_regrant,
 )
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, finished
 
 pytestmark = [
@@ -153,6 +154,7 @@ async def test_a_front_that_stops_leaves_the_listener_to_the_next(threaded) -> N
 async def test_a_client_that_leaves_and_a_refused_accept_do_not_end_the_thread(
     threaded, monkeypatch
 ) -> None:
+    # flake-ok: the pause is what is skipped
     monkeypatch.setattr(http_front_accept, "_RETRY_SECS", 0.01)
     refusals = [OSError(24, "no more sockets"), ConnectionResetError(), BlockingIOError()]
     tried: list[int] = []
@@ -223,9 +225,9 @@ def test_the_new_daemons_stdin_gets_its_duplicate_and_always_ends(fails: bool) -
     real = hold(SOCK)
     http_listener._HELD[SOCK].sock = SimpleNamespace(share=share, close=real.close)
     pipe = SimpleNamespace(write=said.append, close=lambda: said.append("closed"))
-    http_listener.hand_over(SOCK, SimpleNamespace(pid=7, stdin=pipe))
-    assert said == ([] if fails else [b"for 7"]) + ["closed"]
-    http_listener.hand_over(SOCK, SimpleNamespace(pid=7, stdin=None))  # not Windows
+    http_listener.hand_over(SOCK, SimpleNamespace(pid=UNALLOCATABLE_PID, stdin=pipe))
+    assert said == ([] if fails else [b"for %d" % UNALLOCATABLE_PID]) + ["closed"]
+    http_listener.hand_over(SOCK, SimpleNamespace(pid=UNALLOCATABLE_PID, stdin=None))  # not Windows
 
 
 def test_with_nothing_to_hand_over_the_spawn_is_mains() -> None:
