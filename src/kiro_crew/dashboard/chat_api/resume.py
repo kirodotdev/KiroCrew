@@ -352,9 +352,8 @@ def _materialise_slot_from_history(
             state._slots.pop(slot.key, None)
             state._restricted_keys.discard(f"dashboard:{slot.key}")
         raise
-    # A slot built here has no creator (RESUME leaves ``created_by`` to a revive that corroborates
-    # it), so it is not thread-born: a mark this process still holds from before the close is
-    # dropped, and a revive marks it again from the creator it verifies.
+    # A slot built here has no creator (RESUME leaves ``created_by`` to a revive), so it is not
+    # thread-born: an older mark is dropped, and a revive marks it again from its verified creator.
     members_mod.note_worker_lineage(slot.key, "")
     chat_trust_restart.give_back(state, slot)  # its kept mode, while the boot restore runs
     # DELIBERATELY does NOT end construction on success -- the caller ends it at
