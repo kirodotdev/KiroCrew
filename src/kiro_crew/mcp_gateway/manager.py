@@ -39,7 +39,8 @@ from kiro_crew.env import (
     resolve_krb5_ccname,
 )
 from kiro_crew.jsonl_util import rotate_jsonl_at
-from kiro_crew.mcp_gateway import agent_socket, backend_record, transport
+from kiro_crew.mcp_gateway import agent_socket, backend_record, daemon_endpoint, transport
+from kiro_crew.mcp_gateway.daemon_endpoint import _SOCKET_POLL_INTERVAL_SECS
 from kiro_crew.mcp_gateway.folder_scope import shared_crew_off
 from kiro_crew.mcp_gateway.hashing import GATEWAY_PATH_ENV, gateway_path
 from kiro_crew.mcp_gateway.pool import READ_BUFFER_LIMIT_BYTES
@@ -67,8 +68,6 @@ _SOCKET_READY_TIMEOUT_SECS = 5.0
 # common on Windows) can take longer than 5s to bind; killing that daemon drops
 # every session to per-session MCP, which spawns many more cold processes.
 _SOCKET_READY_SLOW_START_SECS = 30.0
-# Polling interval while waiting for the socket.
-_SOCKET_POLL_INTERVAL_SECS = 0.1
 # Ping/pong round-trip deadline after the socket appears. The daemon is
 # serving if it echoes a pong within this window; otherwise we treat the
 # spawn as failed and fall back to per-session MCP.
@@ -289,6 +288,8 @@ class GatewayManager:
     _owner_port_warned: bool = False
     #: Whether adopting an unowned daemon was already logged at WARNING.
     _unowned_adoption_warned: bool = False
+    #: Whether a socket path too long to bind was already logged at WARNING.
+    _socket_refusal_warned: bool = False
 
     def __init__(self, spec: GatewaySpec) -> None:
         self._spec = spec
@@ -462,6 +463,9 @@ class GatewayManager:
         # no _process, so this explicit guard is required.
         if self._adopted:
             return True
+        # Also refused before the adoption ping, whose connect would warn on the same limit.
+        if self._socket_path_refused():
+            return False
 
         # Singleton adoption: if a healthy daemon already owns the socket
         # (a sibling manager in this process won the spawn race, or a
@@ -791,6 +795,8 @@ class GatewayManager:
 
         try:
             await self._spawn_once()
+        except daemon_endpoint.SocketPathRefused:
+            return None
         except Exception:
             logger.exception("mcp-gateway: initial spawn failed")
             return None
@@ -877,8 +883,19 @@ class GatewayManager:
         await self._terminate_process(grace_secs=_SHUTDOWN_GRACE_SECS)
         await self._clear_stale_socket()
 
+    def _socket_path_refused(self) -> bool:
+        """Whether gatewayd cannot bind the socket path; WARNING the first time, DEBUG after."""
+        refusal = daemon_endpoint.socket_path_refusal(self._spec.socket_path)
+        if refusal is not None:
+            log = logger.debug if self._socket_refusal_warned else logger.warning
+            self._socket_refusal_warned = True
+            log("mcp-gateway: %s", refusal)
+        return refusal is not None
+
     async def _spawn_once(self) -> None:
         """Low-level spawn — sets ``self._process``. Raises on failure."""
+        if self._socket_path_refused():  # here, so that no spawn path can bypass it
+            raise daemon_endpoint.SocketPathRefused(self._spec.socket_path)
         # Scrub credential env vars — the gateway daemon and every MCP
         # backend it forks would otherwise inherit AWS secrets, SSH agent
         # sockets, etc.  See ``_scrub_sensitive_env`` docstring for why the
@@ -1634,6 +1651,8 @@ class GatewayManager:
                     try:
                         await self._clear_stale_socket()
                         await self._spawn_once()
+                    except daemon_endpoint.SocketPathRefused:
+                        return
                     except Exception:
                         logger.exception(
                             "mcp-gateway: re-spawn after adopted-daemon "
@@ -1662,6 +1681,8 @@ class GatewayManager:
                 try:
                     await self._clear_stale_socket()
                     await self._spawn_once()
+                except daemon_endpoint.SocketPathRefused:
+                    return
                 except Exception:
                     logger.exception(
                         "mcp-gateway: owner respawn failed — will retry"
@@ -1802,6 +1823,8 @@ class GatewayManager:
             try:
                 await self._clear_stale_socket()
                 await self._spawn_once()
+            except daemon_endpoint.SocketPathRefused:
+                return
             except Exception:
                 logger.exception("mcp-gateway: respawn failed — will retry")
                 continue
@@ -1972,29 +1995,6 @@ class GatewayManager:
         )
 
     async def _clear_stale_socket(self) -> None:
-        """Remove an endpoint left behind by a prior crash.
+        await daemon_endpoint._clear_stale_socket(self._spec.socket_path)
 
-        Delegates to :func:`transport.remove_stale`, which verifies the
-        endpoint is not live before removing it (a live one means another
-        daemon is bound; leaving it in place lets the bind fail with
-        EADDRINUSE, which is the correct user-visible error) and offloads the
-        blocking probe so the event loop is never stalled. A no-op on Windows,
-        where a named pipe leaves nothing behind to clean up.
-        """
-        await transport.remove_stale(self._spec.socket_path)
-
-    @staticmethod
-    async def _wait_for_socket(path: Path, timeout: float) -> bool:
-        """Poll until the endpoint is reachable, or the deadline passes.
-
-        Reachability rather than a directory entry: a Windows named pipe has no
-        filesystem presence, so ``transport.endpoint_exists`` probes it. The
-        Windows probe blocks briefly, so it runs off the loop.
-        """
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout
-        while loop.time() < deadline:
-            if await asyncio.to_thread(transport.endpoint_exists, path):
-                return True
-            await asyncio.sleep(_SOCKET_POLL_INTERVAL_SECS)
-        return await asyncio.to_thread(transport.endpoint_exists, path)
+    _wait_for_socket = staticmethod(daemon_endpoint._wait_for_socket)
