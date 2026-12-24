@@ -129,8 +129,9 @@ class SandboxRequest:
     #: The folder the spawn works in. Its project MCP files
     #: (``project_mcp_files.project_mcp_targets``) join the kiro-cli seals, so a
     #: server planted there cannot start in the next session, and a tool store its own
-    #: variable moves inside it is not masked unless the folder holds ``$HOME`` or a link
-    #: the agent could replace leads to it or to the store (``sandbox_moved_stores``).
+    #: variable moves inside it, or a folder store that holds it, is not masked unless
+    #: the folder holds ``$HOME`` or a link the agent could replace leads to it or to the
+    #: store (``sandbox_moved_stores``).
     #: Empty: none sealed.
     project_folder: str = ""
 

@@ -268,14 +268,55 @@ def test_a_store_on_the_data_home_or_holding_it_plans_as_unset(
 
 
 @pytest.mark.parametrize("backend", _BACKENDS)
-def test_a_spawn_folder_inside_a_moved_store_leaves_it_masked(
-    backend, tmp_path, monkeypatch
+def test_a_moved_store_that_holds_the_project_folder_plans_as_unset_unless_a_link_leads_there(
+    backend, tmp_path, monkeypatch, _home
 ) -> None:
+    # Masked, the session could not see its own project and would start in ``/``.
     store = tmp_path.resolve() / "ghp" / "gh"
-    (store / "sub").mkdir(parents=True)
+    project = store / "sub" / "app"
+    project.mkdir(parents=True)
+    unset = sandbox._spawn_plan(backend, "strict", project_folder=str(project))
     monkeypatch.setenv("GH_CONFIG_DIR", str(store))
-    plan = sandbox._spawn_plan(backend, "strict", project_folder=str(store / "sub"))
+    assert sandbox._spawn_plan(backend, "strict", project_folder=str(project)) == unset
+    beside = tmp_path.resolve() / "ghp" / "gh-2" / "app"  # the store's name as a prefix
+    beside.mkdir(parents=True)
+    (tmp_path / "linked").symlink_to(project)
+    for folder in (str(beside), str(tmp_path / "linked"), _home, str(tmp_path), ""):
+        plan = sandbox._spawn_plan(backend, "strict", project_folder=folder)
+        assert str(store) in _hidden(plan), folder
+    # A replaceable link on the setting's own way.
+    (tmp_path.resolve() / "via").symlink_to(store.parent)
+    monkeypatch.setenv("GH_CONFIG_DIR", str(tmp_path.resolve() / "via" / "gh"))
+    plan = sandbox._spawn_plan(backend, "strict", project_folder=str(project))
     assert str(store) in _hidden(plan)
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_a_hidden_moved_store_is_logged_once_per_tier_by_its_setting_s_name_alone(
+    backend, tmp_path, monkeypatch, caplog
+) -> None:
+    store = tmp_path.resolve() / "moved-docker"
+    store.mkdir()
+    monkeypatch.setenv("DOCKER_CONFIG", str(store))
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(tmp_path.resolve() / "not-there"))
+    kube = _write(str(tmp_path.resolve() / "moved-kube"))
+    monkeypatch.setenv("KUBECONFIG", kube)
+
+    def lines(tier: str) -> list[str]:
+        caplog.clear()
+        assert str(store) in _hidden(sandbox._spawn_plan(backend, tier))
+        return [r.getMessage() for r in caplog.records if "looks signed out" in r.getMessage()]
+
+    caplog.set_level("INFO", logger="kiro_crew.sandbox")
+    # The standard tier keeps the kubeconfig readable, so its line names Docker's alone.
+    (standard,) = lines("standard")
+    assert "the standard sandbox level" in standard and "DOCKER_CONFIG" in standard
+    strict = lines("strict")
+    assert all("the strict sandbox level" in line for line in strict), strict
+    named = [[n for n in _MOVED if n in line] for line in strict]
+    assert named == [["DOCKER_CONFIG"], ["KUBECONFIG"]]
+    assert not [line for line in (standard, *strict) if str(tmp_path) in line or "moved-" in line]
+    assert lines("standard") == lines("strict") == []
 
 
 @pytest.mark.parametrize("backend", _BACKENDS)

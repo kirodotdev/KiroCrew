@@ -8,6 +8,7 @@ helper that only imports the sandbox never loads it.
 
 from __future__ import annotations
 
+import logging
 import os
 import stat
 from pathlib import Path, PurePosixPath
@@ -17,6 +18,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     from kiro_crew import sandbox_plan
+
+logger = logging.getLogger("kiro_crew.sandbox")
 
 
 #: Where a tool's own environment variable moves a store that a tier entry hides at its
@@ -38,6 +41,28 @@ _MOVED_STORE_VARS: tuple[tuple[str, str, str, bool], ...] = (
 #: written once. That plan comes before any child it sandboxes ran, so for the gateway it
 #: is the way to the file it loaded at its start.
 _FIRST_REACHED: dict[str, tuple[str, ...] | None] = {}
+
+#: ``(setting, tier)`` of each hidden store this process has logged (:func:`_note_hidden`).
+_NOTED: set[tuple[str, str]] = set()
+
+
+def _note_hidden(setting: str, tier: str) -> None:
+    """Log once per process and *tier* that the store *setting* names is hidden there.
+
+    The tool itself only says that nobody is signed in, so this line is where the owner
+    finds the reason. It names the setting, never its value. One process plans at more
+    than one tier, and a store hidden at one can be readable at another.
+    """
+    if (setting, tier) in _NOTED:
+        return
+    _NOTED.add((setting, tier))
+    logger.warning(
+        "Commands that run at the %s sandbox level cannot see the folder or file that %s "
+        "names; there the tool looks signed out. See agent.sandbox in the configuration "
+        "guide.",
+        tier,
+        setting,
+    )
 
 
 def _moved_store_targets(
@@ -64,7 +89,8 @@ def _moved_store_targets(
     it holds, so it is also listed under that window's spelling, and is not a folder
     holding ``$HOME`` under either spelling. Nor is it a store whose
     resolved path is or lies inside *request*'s ``project_folder``, where the agent works (a
-    mask there makes git see the store's tracked files as deleted), as that folder's own
+    mask there makes git see the store's tracked files as deleted), or a folder store that
+    holds that folder (a mask on it hides the project itself), as that folder's own
     *walk* reaches it, counted only when the folder is absolute, is not and does not hold
     ``$HOME`` under either spelling, and neither that walk nor the store's own crosses a link
     the agent could have replaced. A store whose resolved path
@@ -216,7 +242,8 @@ def _moved_store_targets(
                 continue
             if not is_file and any(_inside(h, real) for h in home_spellings):
                 continue
-            # The agent works in its project folder, where a mask makes git see the store deleted.
+            # The agent works in its project folder, where a mask makes git see the store
+            # deleted; a mask on a store that holds the project hides the project itself.
             # A link the agent could have replaced, on either walk, may point anywhere, and a
             # folder holding $HOME would hold every store there: no lift.
             if project is None and not planted:
@@ -225,7 +252,11 @@ def _moved_store_targets(
                 project = "" if linked else found or ""
                 if project and any(_inside(h, project) for h in home_spellings):
                     project = ""
-            if not planted and project and _inside(real, project):
+            if (
+                not planted
+                and project
+                and (_inside(real, project) or (not is_file and _inside(project, real)))
+            ):
                 continue
             roots_real = roots_real or tuple(os.path.realpath(p) for p in roots)
             if any(_inside(root, real) for root in roots_real):
@@ -296,6 +327,8 @@ def _moved_store_targets(
             named = (path,) if keep_missing and not named_in_default else ()
             spellings = [*named, real, *windowed]
             kept.update(dict.fromkeys(spellings))
+            if mode is not None:
+                _note_hidden(name, request.tier)
             if not is_file:
                 # A folder on the way is never carved: that would open its listing. Each
                 # hop is spelled under each spelling the store is masked at, by its folder:
