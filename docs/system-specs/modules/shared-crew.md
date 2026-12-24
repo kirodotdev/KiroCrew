@@ -930,8 +930,10 @@ teammate's new chat in a session starts on the saved default as the owner's does
 (`chat_default_mode._teammate_seeder`: live access checked, the seed audited as
 `chat_default_mode:<subject>`), so the trust-default tip reaches them through the same
 session gate (`TrustDefaultTip`, `useApprovalModeGate`), hidden outside a session.
-This follows the 2026-12-22 decision on teammates in a session and the maintainer's
-2026-12-23 standard that a teammate is treated as the owner. Kept the owner's, with
+This is the recorded decision
+`docs/decisions/2026-12-23-a-teammates-new-chat-in-a-session-opens-on-the-saved-default.md`,
+which supersedes the 2026-12-22 entry's sentence keeping the default to the owner's own
+chats. Kept the owner's, with
 the reason: the owner mark (`_directive_owner_origin`), which only a crew-scoped
 session read and `crew=` dispatch read (other crews' sessions); the gateway-wide YOLO
 scope and its migration, the narrower "Always allow" tiers and the YOLO
