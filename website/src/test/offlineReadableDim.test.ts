@@ -10,14 +10,20 @@ import { resolve } from 'node:path'
 const css = readFileSync(resolve(process.cwd(), 'src/styles/focus-and-state-cues.css'), 'utf-8').replace(/\/\*[\s\S]*?\*\//g, '')
 const dimSelector = css.split('}').map(r => r.trim()).find(r => r.includes('filter:grayscale(.6) opacity(.45)'))!.split('{')[0].trim()
 
-afterEach(() => { document.documentElement.removeAttribute('data-reads-offline'); document.body.innerHTML = '' })
+afterEach(() => { document.documentElement.removeAttribute('data-reads-offline'); document.body.replaceChildren() })
 
 describe('offline dim', () => {
   it('greys a refused icon button and leaves a readable row as it is', () => {
     document.documentElement.setAttribute('data-reads-offline', '')
-    document.body.innerHTML = '<button id="icon" data-offline=""></button><div id="row" role="button" data-offline="" data-offline-readable=""></div>'
-    expect(document.getElementById('icon')!.matches(dimSelector)).toBe(true)
-    expect(document.getElementById('row')!.matches(dimSelector)).toBe(false)
+    const icon = document.createElement('button')
+    icon.setAttribute('data-offline', '')
+    const row = document.createElement('div')
+    row.setAttribute('role', 'button')
+    row.setAttribute('data-offline', '')
+    row.setAttribute('data-offline-readable', '')
+    document.body.replaceChildren(icon, row)
+    expect(icon.matches(dimSelector)).toBe(true)
+    expect(row.matches(dimSelector)).toBe(false)
   })
 
   it('marks the session row and its title, the session tab and both chat title controls readable', () => {
