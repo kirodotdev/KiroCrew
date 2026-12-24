@@ -587,3 +587,48 @@ async def test_a_refused_add_is_not_logged_as_a_failure(svc, caplog):
             )
     # The callback runs before the shield wakes the caller: it was added first.
     assert not [r for r in caplog.records if "detached add() failed" in r.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_no_caller_receives_is_still_logged(svc, caplog):
+    """A caller cancelled while its add waits never sees the refusal, so the
+    detached task's callback keeps the warning that says the arm did not land."""
+    await svc.start()
+    await svc.add(slot_key="chat-1-78", message="first", idle_secs=60)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew"):
+        async with svc._lock:
+            caller = asyncio.ensure_future(
+                svc.add(
+                    slot_key="chat-1-78", message="second", idle_secs=60, replace_existing=False
+                )
+            )
+            while not svc._inflight_adds:
+                await asyncio.sleep(0)
+            inner = next(iter(svc._inflight_adds))
+            caller.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await caller
+        with pytest.raises(MonitorUpdateConflict):
+            await inner
+    assert [r for r in caplog.records if "detached add() failed" in r.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_monitor_add_is_not_logged_as_a_failure(svc, caplog):
+    """The structured monitor add answers an occupied slot the same way."""
+    await svc.start()
+    monitor = dict(
+        kind="github_pull_request",
+        objective="review_ready",
+        cadence_secs=60,
+        budgets=MonitorBudgets(),
+    )
+    await svc.add_monitor(slot_key="chat-1-79", target="owner/repo#1", **monitor)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew"):
+        with pytest.raises(MonitorUpdateConflict, match="session already has an automation"):
+            await svc.add_monitor(
+                slot_key="chat-1-79", target="owner/repo#2", replace_existing=False, **monitor
+            )
+    assert not [
+        r for r in caplog.records if "detached structured monitor add failed" in r.getMessage()
+    ]
