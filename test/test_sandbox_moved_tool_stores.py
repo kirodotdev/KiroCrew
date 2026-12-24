@@ -278,6 +278,69 @@ def test_a_spawn_folder_inside_a_moved_store_leaves_it_masked(
     assert str(store) in _hidden(plan)
 
 
+def _logged(caplog, words: str) -> list[str]:
+    return [r.getMessage() for r in caplog.records if words in r.getMessage()]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_a_hidden_moved_store_is_logged_once_per_tier_by_its_setting_s_name_alone(
+    backend, tmp_path, monkeypatch, caplog
+) -> None:
+    store = tmp_path.resolve() / "moved-docker"
+    store.mkdir()
+    monkeypatch.setenv("DOCKER_CONFIG", str(store))
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(tmp_path.resolve() / "not-there"))
+    # Two kubeconfigs, one of them in the project: the tool still works with that one.
+    repo = tmp_path.resolve() / "moved-repo"
+    kube = [_write(str(repo / "kubeconfig")), _write(str(tmp_path.resolve() / "moved-kube"))]
+    monkeypatch.setenv("KUBECONFIG", os.pathsep.join(kube))
+
+    def lines(tier: str) -> list[str]:
+        caplog.clear()
+        assert str(store) in _hidden(sandbox._spawn_plan(backend, tier, project_folder=str(repo)))
+        assert not _logged(caplog, "cannot see its project")
+        return _logged(caplog, "If a tool looks signed out there")
+
+    # The standard tier keeps the kubeconfig readable, so its one line names Docker's.
+    (standard,) = lines("standard")
+    assert "At the standard sandbox level" in standard and "DOCKER_CONFIG" in standard
+    strict = lines("strict")
+    assert all("At the strict sandbox level" in line for line in strict), strict
+    assert [[n for n in _MOVED if n in x] for x in strict] == [["DOCKER_CONFIG"], ["KUBECONFIG"]]
+    assert not [line for line in (standard, *strict) if str(tmp_path) in line or "moved-" in line]
+    assert lines("standard") == lines("strict") == []
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_a_project_inside_a_hidden_moved_store_is_logged_once_and_lifts_nothing(
+    backend, tmp_path, monkeypatch, caplog
+) -> None:
+    store = tmp_path.resolve() / "moved" / "docker"
+    project = store / "sub" / "app"
+    project.mkdir(parents=True)
+    beside = tmp_path.resolve() / "moved" / "docker-2" / "app"  # the store's name as a prefix
+    beside.mkdir(parents=True)
+    kube = _write(str(tmp_path.resolve() / "moved" / "kube" / "config"))
+    monkeypatch.setenv("DOCKER_CONFIG", str(store))
+    monkeypatch.setenv("KUBECONFIG", kube)
+
+    def lines(folder: str) -> list[str]:
+        caplog.clear()
+        assert str(store) in _hidden(sandbox._spawn_plan(backend, "strict", project_folder=folder))
+        return _logged(caplog, "cannot see its project")
+
+    for elsewhere in ("", str(beside), os.path.dirname(kube)):
+        assert lines(elsewhere) == [], elsewhere
+    (line,) = lines(str(project))
+    assert "DOCKER_CONFIG" in line and "strict" in line
+    assert str(tmp_path) not in line and "moved" not in line
+    assert lines(str(project)) == []
+    # Reached through a link, the project is as hidden.
+    _moved_stores()._NOTED.clear()
+    (tmp_path / "linked").symlink_to(project)
+    assert len(lines(str(tmp_path / "linked"))) == 1
+
+
 @pytest.mark.parametrize("backend", _BACKENDS)
 def test_a_store_inside_the_spawn_s_project_folder_plans_as_unset_unless_a_link_leads_there(
     backend, tmp_path, monkeypatch, _home
