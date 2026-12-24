@@ -1601,11 +1601,11 @@ class TestManagerAnnounce:
         assert m._owner_port == OWNER_PORT, "kept for the watchdog's retry"
 
     @pytest.mark.asyncio
-    async def test_adopting_an_unowned_daemon_warns_once(self, tmp_path, monkeypatch, caplog):
+    async def test_adopting_an_unowned_daemon_warns_once(self, short_sock_dir, monkeypatch, caplog):
         """Adoption is unchanged, and the operator learns once that the daemon binds
         pooled control-plane servers from its own environment, and what to do
         about it."""
-        m = _manager(tmp_path)
+        m = _manager(short_sock_dir)
         unowned = {
             "type": "pong",
             "targets": [],
@@ -1803,22 +1803,22 @@ def _flag_values(argv: list[str], flag: str) -> list[str]:
 
 class TestManagerArgv:
     @pytest.mark.asyncio
-    async def test_a_spawn_after_the_bind_passes_the_port(self, tmp_path, monkeypatch):
-        m = _manager(tmp_path)
+    async def test_a_spawn_after_the_bind_passes_the_port(self, short_sock_dir, monkeypatch):
+        m = _manager(short_sock_dir)
         m.set_owner_port(OWNER_PORT)
-        argv = await _spawn_argv(monkeypatch, tmp_path, m)
+        argv = await _spawn_argv(monkeypatch, short_sock_dir, m)
         assert _flag_values(argv, "--owner-port") == [str(OWNER_PORT)]
 
     @pytest.mark.asyncio
     async def test_the_port_never_comes_from_the_environment_read_before_the_bind(
-        self, tmp_path, monkeypatch
+        self, short_sock_dir, monkeypatch
     ):
         """The gateway's own inherited variables can be another gateway's."""
         monkeypatch.setenv("KIROCREW_PORT", str(FOREIGN_PORT))
         monkeypatch.setenv("KIROCREW_BOUND_PORT", str(FOREIGN_PORT))
-        m = _manager(tmp_path)
+        m = _manager(short_sock_dir)
         assert m._owner_port is None
-        argv = await _spawn_argv(monkeypatch, tmp_path, m)
+        argv = await _spawn_argv(monkeypatch, short_sock_dir, m)
         assert "--owner-port" not in argv
 
     def test_the_daemon_cli_takes_the_flag(self):

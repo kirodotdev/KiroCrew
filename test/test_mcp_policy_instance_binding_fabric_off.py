@@ -26,12 +26,12 @@ from kiro_crew import code_fingerprint as cf
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("adopt", [True, False], ids=["adoption", "spawn"])
-async def test_a_start_announces_the_stored_port(tmp_path, monkeypatch, adopt):
+async def test_a_start_announces_the_stored_port(short_sock_dir, monkeypatch, adopt):
     """Re-announced after the election either way: an adopted daemon holds its
     previous owner's port, and a spawn's argv cannot replace an announce the
     adopted daemon never got."""
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    m = _manager(tmp_path)
+    m = _manager(short_sock_dir)
     m.set_owner_port(OWNER_PORT)
     sent: list[dict[str, Any]] = []
     monkeypatch.setattr(m, "_control_roundtrip", _acks(sent))

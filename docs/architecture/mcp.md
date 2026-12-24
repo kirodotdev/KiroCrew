@@ -2894,8 +2894,14 @@ connection-private, mid-call respawn and prewarm -- through `_acquire_backend`:
   until a stub attaches, so a prewarmed entry never outranks one a chat
   reached) among the entries sharing its build-free key, so after an upgrade
   the older build idles out and frees its `HostBudget` charge once it is
-  reaped. A pinned (prewarmed) older build is still skipped until the prewarm
-  pass drops its key from the hot set. The pool keeps no record of which build is current:
+  reaped. The idle sweep and the LRU skip a pinned (prewarmed) entry, so prewarm
+  counts a server's builds as one hot key (`HotKeyStore.top_register_payloads`:
+  their hits add up and the payload is the build seen last; a resource holder's
+  Register, which replays the one its session's stub was accepted with, is not
+  recorded or loaded). After an upgrade,
+  the next prewarm pass (startup, a top-up every 120 s, a credential re-warm)
+  pins the new build and unpins the older one, which then idles out like any
+  idle backend. The pool keeps no record of which build is current:
   when a stub attaches to an older build while the newer one has none (a
   transparent respawn, a resource holder's replayed Register, an app callback),
   the newer idle build is the one that idles out, and the next chat cold-starts it.

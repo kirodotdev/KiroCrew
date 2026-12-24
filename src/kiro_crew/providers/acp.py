@@ -534,6 +534,20 @@ class AcpProvider(LLMProvider):
         return "" if model == DEFAULT_MODEL else model
 
     @property
+    def reported_effort(self) -> str | None:
+        """Read confirmed effort without inferring it from a pin or requested level."""
+        from kiro_crew.dashboard.chat_persistence import cap_effort_capability_levels
+
+        # The one reader of the option's advertised ``currentValue``.
+        value = _acp_model_effort._running_effort(
+            self, effort_config_option_id(self._client.backend)
+        )
+        if value in ("", "auto", "default"):
+            return None
+        accepted = cap_effort_capability_levels([value], source="reported")
+        return accepted[0] if accepted else None
+
+    @property
     def _effort_model(self) -> str:
         """The model id every effort read and write of this session keys on.
 

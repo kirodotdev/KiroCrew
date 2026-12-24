@@ -563,7 +563,7 @@ class TestControllerDispatch:
         err = capsys.readouterr().err
         assert "Cancelled: nothing was installed or changed." in err
         assert calls[-1][:2] == ["sudo", "install"], calls
-        assert not os.path.exists(calls[-1][-2])
+        assert calls[-1][-2] == "/dev/stdin", calls  # piped: no staging file to leave
 
     @pytest.mark.parametrize(
         "left",
@@ -594,8 +594,8 @@ class TestControllerDispatch:
             if argv[:2] == ["sudo", "install"]:
                 if left == "written":
                     os.makedirs(os.path.dirname(argv[-1]), exist_ok=True)
-                    with open(argv[-2], "rb") as src, open(argv[-1], "wb") as dst:
-                        dst.write(src.read())
+                    with open(argv[-1], "w", encoding="utf-8") as dst:
+                        dst.write(_k["input"])  # install reads the piped text
                 elif left == "mode":
                     os.chmod(argv[-1], 0o644)  # same inode, same bytes
                 elif left == "dangling":
@@ -641,7 +641,7 @@ class TestControllerDispatch:
         assert "nothing was installed or changed" not in err
         assert calls[-1][:2] == ["sudo", "install"], calls
         assert calls[-1][-1] == str(svc_linux.UNIT_PATH), calls
-        assert not os.path.exists(calls[-1][-2])
+        assert calls[-1][-2] == "/dev/stdin", calls  # piped: no staging file to leave
 
     def test_install_routes_to_macos(self, capsys):
         from kiro_crew.service import controller

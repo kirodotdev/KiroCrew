@@ -618,6 +618,8 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         _turn_cost_usd,
         turn_boundary=_turn_msg_boundary,
         model=_turn_model,
+        reasoning_effort=turn._turn_reasoning_effort,
+        model_source=turn.client,
         ttft_ms=_ttft_visible.ms,
         first_event_ms=turn._first_event.ms,
         first_visible_ms=_ttft_visible.visible_ms,
