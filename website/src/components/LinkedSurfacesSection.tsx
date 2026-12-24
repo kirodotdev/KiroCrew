@@ -8,7 +8,7 @@ import { dropSlotLinks, fetchSlots, patchSlotLink, updateSlot } from '../store/d
 import { addNotification } from '../store/notificationsSlice'
 import type { ChatSlot, ConfiguredChannelTarget, SessionLink } from '../types'
 import { channelBrandLabel } from '../utils/channelOrigin'
-import { parseErrorCode, parseErrorField } from '../utils/errorReport'
+import { parseErrorCode } from '../utils/errorReport'
 import { ChannelBrandIcon } from './ChannelBrandIcon'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
 import { useAskingNavigate } from './NavigationLeaveGuard'
@@ -372,6 +372,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       const label = target.label || labelFor('slack', 'Slack')
       const code = e instanceof ApiError ? parseErrorCode(e.body) : undefined
       const conductorRefused = code === 'conductor_needs_owner_dm'
+      const conductorUnattended = code === 'conductor_unattended'
       // A Conductor already on another surface cannot use the Direct Message
       // target either: the Slack thread would be a second audience. The
       // blocking link may have committed after this menu rendered, so re-read
@@ -386,7 +387,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
           const rows = await dispatch(fetchSlots()).unwrap()
           freshLinks = rows.find((row: ChatSlot) => row.key === slotKey)?.links ?? []
         } catch {
-          // The generic server reason below still explains the refusal.
+          // The localized fallback below still explains the refusal.
         }
         const origin = freshLinks.find(link => link.direction === 'origin')
         if (origin) {
@@ -408,10 +409,15 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
             // Its inline error reads only the `slack` key, so keep the refusal
             // visible there instead of leaving it on the vanished offer.
             if (existing.channel === 'slack') failureKey = 'slack'
-          } else if (e instanceof ApiError) {
-            reason = parseErrorField(e.body, 'error') ?? failure(e)
+          } else {
+            reason = i18nT('components.linkedSurfacesSection.conductor_already_mirrored', {
+              label,
+            })
           }
         }
+      }
+      if (conductorUnattended) {
+        reason = i18nT('components.linkedSurfacesSection.conductor_unattended', { label })
       }
       failRow(failureKey, conductorRefused
         ? i18nT('components.linkedSurfacesSection.conductor_needs_owner_dm', { label })

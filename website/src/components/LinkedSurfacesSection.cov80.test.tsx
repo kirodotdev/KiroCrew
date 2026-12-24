@@ -4,6 +4,9 @@
 // removed; these tests exercise the current contract only.
 import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { Route, Routes, useLocation } from 'react-router-dom'
+import { afterEach } from 'vitest'
+// `/all` for the non-English catalogs: `../i18n` registers English only.
+import { i18next } from '../i18n/all'
 import { renderWithProviders, createTestStore } from '../test/helpers'
 import LinkedSurfacesSection from './LinkedSurfacesSection'
 import { addSlotOptimistic, sseSlots } from '../store/dashboardSlice'
@@ -146,6 +149,10 @@ describe('LinkedSurfacesSection', () => {
     linkMirror.mockResolvedValue({ ok: true, conversation_id: 'conv-zzq' } as never)
     unlinkMirror.mockResolvedValue({ ok: true, was_linked: true } as never)
     unlinkSlack.mockResolvedValue({ ok: true, was_linked: true } as never)
+  })
+
+  afterEach(async () => {
+    await act(async () => { await i18next.changeLanguage('en') })
   })
 
   describe('bound-channel rows', () => {
@@ -566,7 +573,7 @@ describe('LinkedSurfacesSection', () => {
       }))
     })
 
-    it('a stale menu falls back to the server reason instead of naming a wrong unlink', async () => {
+    it('a stale menu falls back to the localized refusal instead of naming a wrong unlink', async () => {
       const message = 'This Conductor chat already lives on another surface. Unlink it there or start a new dashboard Conductor chat before linking another surface.'
       slackLink.mockRejectedValue(
         new ApiError(409, 'conflict', JSON.stringify({
@@ -583,9 +590,59 @@ describe('LinkedSurfacesSection', () => {
       })
       fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-slack-dm' })))
       await waitFor(() => expect(notifications(store)).toEqual([
-        `error:${L('connect_failed', { label: 'zzq-slack-dm', reason: message })}`,
+        `error:${L('connect_failed', {
+          label: 'zzq-slack-dm',
+          reason: L('conductor_already_mirrored', { label: 'zzq-slack-dm' }),
+        })}`,
       ]))
       expect(slotOf(store).slack_linked).toBeUndefined()
+    })
+
+    it('shows an unattended Conductor refusal in the active locale', async () => {
+      await act(async () => { await i18next.changeLanguage('de') })
+      slackLink.mockRejectedValue(
+        new ApiError(409, 'conflict', JSON.stringify({
+          code: 'conductor_unattended',
+          error: 'This Conductor runs in a scheduled or automated tab, not your own dashboard tab.',
+        })),
+      )
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'slack', target_id: 'C-eng', label: 'zzq-slack-eng' }),
+      ] as never)
+      const { store } = mount()
+      fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-slack-eng' })))
+      await waitFor(() => expect(notifications(store)).toEqual([
+        `error:${L('connect_failed', {
+          label: 'zzq-slack-eng',
+          reason: L('conductor_unattended', { label: 'zzq-slack-eng' }),
+        })}`,
+      ]))
+      expect(notifications(store)[0]).not.toContain('scheduled or automated tab')
+    })
+
+    it('keeps an already-mirrored Conductor refusal in the active locale when the refresh fails', async () => {
+      await act(async () => { await i18next.changeLanguage('de') })
+      slackLink.mockRejectedValue(
+        new ApiError(409, 'conflict', JSON.stringify({
+          code: 'conductor_already_mirrored',
+          error: 'This Conductor chat already lives on another surface.',
+        })),
+      )
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'slack', target_id: 'C-dm', label: 'zzq-slack-dm' }),
+      ] as never)
+      chatSlots.mockRejectedValue(new Error('offline'))
+      const { store } = mount({
+        links: [link({ channel: 'discord', label: 'zzq-discord-dm' })],
+      })
+      fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-slack-dm' })))
+      await waitFor(() => expect(notifications(store)).toEqual([
+        `error:${L('connect_failed', {
+          label: 'zzq-slack-dm',
+          reason: L('conductor_already_mirrored', { label: 'zzq-slack-dm' }),
+        })}`,
+      ]))
+      expect(notifications(store)[0]).not.toContain('already lives on another surface')
     })
 
     it('a channel-born Conductor is told to start a new chat instead of unlinking its origin', async () => {

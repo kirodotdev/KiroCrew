@@ -282,6 +282,12 @@ def _conductor_link_error(code: str = "conductor_needs_owner_dm") -> SlackLinkEr
 
 def _conductor_unlinked_note(code: str) -> str:
     """The courtesy note for a refused new anchor, matching the refusal."""
+    if code == "conductor_unattended":
+        return (
+            "\U0001f50c _Not linked: this Conductor runs in a scheduled or "
+            "automated tab, so it cannot use the owner-DM Slack exception. Run "
+            "the Conductor in your own dashboard tab to link Slack._"
+        )
     if code == "conductor_already_mirrored":
         return (
             "\U0001f50c _Not linked: this Conductor chat already lives on another "

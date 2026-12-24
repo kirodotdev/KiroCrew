@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { store, type AppDispatch, type AppStore } from '../store'
-import { parseErrorCode, parseErrorField, type ErrorReport } from '../utils/errorReport'
+import { parseErrorCode, type ErrorReport } from '../utils/errorReport'
 import { captureForkOrigin, forkMayOpen, forkOpenSettled, forkOpenStarted, forkSlot, switchSlot, createSlot, type FollowupItem, setPendingInput, dismissFollowupItem, deleteSlot, openActivityToTab, requestSlotFolderOpen, setAgentSwitchNotice } from '../store/chatSlice'
 import { api } from '../api/client'
 import type { LaunchOrigin } from '../api/client/chat'
@@ -239,12 +239,11 @@ export function useSignedLinkAnchor({
                 // Direct Message row lives. The unattended case uses the
                 // server's own explanation of that tab's exclusion.
                 agentMismatch = true
-                const unattended = code === 'conductor_unattended'
                 dispatch(setAgentSwitchNotice({
-                  message: unattended
-                    ? parseErrorField(err.body, 'error') ?? errMessage(err)
-                    : i18nT(code === 'conductor_already_mirrored'
-                      ? 'pages.chatPage.slack_link_conductor_already_mirrored'
+                  message: i18nT(code === 'conductor_already_mirrored'
+                    ? 'pages.chatPage.slack_link_conductor_already_mirrored'
+                    : code === 'conductor_unattended'
+                      ? 'pages.chatPage.slack_link_conductor_unattended'
                       : 'pages.chatPage.slack_link_conductor_needs_owner_dm'),
                   error: true as const,
                 }))

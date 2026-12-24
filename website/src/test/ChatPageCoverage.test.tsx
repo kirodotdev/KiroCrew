@@ -38,6 +38,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
 import { createTestStore } from './helpers'
+// `/all` for the non-English catalogs: `../i18n` registers English only.
+import { i18next } from '../i18n/all'
 import { ApiError } from '../api/client'
 import { loadDrafts } from '../utils/chatDrafts'
 import { ThemeProvider } from '../hooks/useTheme'
@@ -1234,6 +1236,33 @@ describe('ChatPage URL prompt hand-off', () => {
     ))
     expect(store.getState().chat.agentSwitchNotice).toMatchObject({ error: true })
     expect(prefillWrites().at(-1)).toMatchObject({ slotKey: 'chat-9', prompt: 'look into this' })
+  })
+
+  it('keeps an unattended Conductor refusal in the active locale', async () => {
+    await act(async () => { await i18next.changeLanguage('de') })
+    try {
+      const { ApiError: RealApiError } = await vi.importActual<typeof import('../api/apiError')>('../api/apiError')
+      const token = tokenFor({ prompt: 'look into this', channel: 'C123', thread_ts: '1700.5' })
+      markVerified()
+      apiMocks.createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-9', title: 'chat-9' })
+      apiMocks.slackLink = vi.fn().mockRejectedValue(new RealApiError(
+        409,
+        'refused',
+        JSON.stringify({
+          error: 'This Conductor runs in a scheduled or automated tab, not your own dashboard tab.',
+          code: 'conductor_unattended',
+        }),
+      ))
+      const { store } = renderChatPage([], { url: `/chat?token=${token}` })
+
+      const expected = i18next.t('pages.chatPage.slack_link_conductor_unattended')
+      await waitFor(() => expect(store.getState().chat.agentSwitchNotice?.message).toBe(expected))
+      expect(store.getState().chat.agentSwitchNotice).toMatchObject({ error: true })
+      expect(expected).not.toContain('This Conductor runs in a scheduled')
+      expect(prefillWrites().at(-1)).toMatchObject({ slotKey: 'chat-9', prompt: 'look into this' })
+    } finally {
+      await act(async () => { await i18next.changeLanguage('en') })
+    }
   })
 
   it('holds the prompt when a Conductor is already linked to another surface', async () => {

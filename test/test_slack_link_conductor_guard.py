@@ -867,3 +867,11 @@ async def test_mirror_resolution_and_claim_are_serialized_with_an_alias_switch(
         )
         assert resp.status == 200
     assert state.sessions.get_mirror_link("dashboard:s1") is not None
+
+
+def test_the_unattended_unlinked_note_names_the_tab_not_the_dm():
+    from kiro_crew.dashboard.conductor_audience import _conductor_unlinked_note
+
+    note = _conductor_unlinked_note("conductor_unattended")
+    assert "scheduled or automated tab" in note
+    assert "only in your Slack DM" not in note
