@@ -220,9 +220,12 @@ async def test_a_run_with_no_command_in_flight_still_closes_its_shared_engine(mo
 @pytest.mark.parametrize("engine_lives", [True, False])
 def test_children_nobody_could_read_are_not_no_children(monkeypatch, engine_lives) -> None:
     monkeypatch.setattr(tool_tree.os.path, "isdir", lambda _p: True)
-    monkeypatch.setattr(liveness, "strict_direct_children", lambda _proc, _pid: None)
+    # ``capture``'s own view of the module: its owners read these names themselves.
     stat = ("S", 1.0) if engine_lives else None
-    monkeypatch.setattr(liveness, "read_pid_stat", lambda _proc, _pid: stat)
+    host = SimpleNamespace(
+        strict_direct_children=lambda _proc, _pid: None, read_pid_stat=lambda _proc, _pid: stat
+    )
+    monkeypatch.setattr(tool_tree, "liveness", host)
     if engine_lives:
         with pytest.raises(OSError, match="could not be read"):
             tool_tree.capture(_calls(UNALLOCATABLE_PID, "sess-a"))
@@ -230,7 +233,7 @@ def test_children_nobody_could_read_are_not_no_children(monkeypatch, engine_live
         assert tool_tree.capture(_calls(UNALLOCATABLE_PID, "sess-a")) == []
     # One spoiled listing is asked again.
     listings = iter([None, []])
-    monkeypatch.setattr(liveness, "strict_direct_children", lambda _proc, _pid: next(listings))
+    host.strict_direct_children = lambda _proc, _pid: next(listings)
     assert tool_tree.capture(_calls(UNALLOCATABLE_PID, "sess-a")) == []
 
 
