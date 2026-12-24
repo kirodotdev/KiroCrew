@@ -846,7 +846,9 @@ mark are [security](security.md), "Grants kept across an exit the user did not
 choose"). The periodic flush, the shutdown save every restart runs
 (`save_all_slots_to_history`) and a write the gateway loop schedules right after any
 slot's mode changes write the open persistent chats holding a mode to the signed
-chats record (`kept_grants.CHATS_RECORD`). A mode pick (one chat's, Approve for me's,
+chats record (`kept_grants.CHATS_RECORD`), and each open chat only its owner and its
+verified creator wrote in (`wake_clean`, given back at the restore whether or not a mode
+comes back, for its job wakes: [acp-client](acp-client.md)). A mode pick (one chat's, Approve for me's,
 All chats') also writes it before it is answered (`record_acknowledged`, which
 samples again when another change fenced its write out), so a crash right after
 the answer keeps the mode it acknowledged. A card's Trust whose press

@@ -636,9 +636,13 @@ async def send_to_target(
                 state,
                 slot,
                 prompt,
-                # No *caller_key*: a fallback that runs after the steer failed is not
-                # the live send, so the turn it may start marks the chat.
-                _peer(steer=False, sender=caller_session_key, at_head=at_head),
+                # The same send, so the same caller: only the arm changed.
+                _peer(
+                    steer=False,
+                    sender=caller_session_key,
+                    at_head=at_head,
+                    caller_key=live_caller,
+                ),
                 queue_meta={**send_origin_meta(state, caller_key), SESSION_SEND_QUEUED_META: True},
                 relay_meta=relay_meta,
                 author=relay_author,
@@ -1006,8 +1010,6 @@ async def send_to_target(
                     state,
                     slot,
                     prompt,
-                    # *caller_key* reaches only the turn this starts now, never the
-                    # queue entry (``session_deliver.Origin.caller_key``).
                     _peer(steer=False, sender=caller_session_key, caller_key=live_caller),
                     # Only the QUEUE arm keeps it (the run arm has no entry): a
                     # delivery that waits is the one a later drain can drop, and

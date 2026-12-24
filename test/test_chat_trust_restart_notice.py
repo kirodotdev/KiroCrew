@@ -1345,8 +1345,9 @@ class TestAKeptTrustKeepsItsCleanWakeMark:
     async def test_a_forged_session_file_mark_without_a_kept_record_still_asks(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        before = await _clean_trusted(home)
-        before.get_slot(KEY)._trust = False
+        # Someone else wrote in the chat, and the record holds nothing for it.
+        before = await _boot(home)
+        assert before.get_slot(KEY)._wake_foreign_wrote is True
         await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
         assert not _record(home).exists()
         await asyncio.to_thread(
@@ -1409,6 +1410,90 @@ class TestAKeptTrustKeepsItsCleanWakeMark:
             await _settle(after)
 
 
+def _follows_its_creator(slot) -> None:
+    slot._posture_inherited = slot._trust = True
+
+
+def _seeded_by_its_profile(slot) -> None:
+    slot._member_approval_seeded = slot._trust = True
+
+
+def _holds_no_mode(slot) -> None:
+    """A chat a gateway-wide YOLO reaches holds nothing of its own."""
+
+
+class TestAChatWhoseModeIsNotItsOwnKeepsItsCleanWakeMark:
+    """Its mode comes back from elsewhere, so only the mark is its own to keep."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", [_follows_its_creator, _seeded_by_its_profile, _holds_no_mode])
+    @pytest.mark.parametrize("marked", [False, True], ids=["clean", "someone-else-wrote"])
+    async def test_a_restart_keeps_who_wrote_and_gives_no_mode_back(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, mode, marked: bool
+    ) -> None:
+        from kiro_crew.dashboard.deny_override import mark_wake_foreign
+
+        before = await _boot(home)
+        slot = before.get_slot(KEY)
+        slot._wake_foreign_wrote = False
+        mode(slot)
+        if marked:
+            mark_wake_foreign(slot)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
+
+        after = await _boot(home)
+        try:
+            slot = after.get_slot(KEY)
+            assert slot._trust is False and slot._mode_own_pick is False
+            assert slot._wake_foreign_wrote is marked
+            # Whoever hands the mode on again, the chat's job wakes take it.
+            slot._trust = True
+            assert _wake_follows(slot, monkeypatch) is (not marked)
+        finally:
+            await _settle(after)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("user_stop", [False, True], ids=["restart", "user-stop"])
+    async def test_a_chat_with_no_mode_is_never_audited_as_changing_one(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, user_stop: bool
+    ) -> None:
+        before = await _boot(home)
+        before.get_slot(KEY)._wake_foreign_wrote = False
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
+        if user_stop:
+            assert kept_grants.mark_user_stop("ctrl_c")
+        audits: list[str] = []
+        monkeypatch.setattr(chat_trust_restart, "_audit", lambda op, *_a: audits.append(op))
+
+        after = await _boot(home)
+        assert after.get_slot(KEY)._wake_foreign_wrote is user_stop
+        assert audits == []
+
+    @pytest.mark.asyncio
+    async def test_a_chat_that_now_addresses_another_session_stays_marked(self, home: Path) -> None:
+        state = await _boot(home)
+        entry = chat_trust_restart.HeldMode(KEY, "normal", "dashboard:other", wake_clean=True)
+        await _restore_and_report(state, (entry,))
+        assert state.get_slot(KEY)._wake_foreign_wrote is True
+
+    @pytest.mark.asyncio
+    async def test_a_chat_waiting_on_its_turned_off_report_is_recorded_marked(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Someone may write in it before that record lands, and it holds no mode to keep.
+        pending: list[frozenset] = []
+        monkeypatch.setattr(
+            chat_trust_restart, "_set_pending", lambda _state, entries: pending.append(entries)
+        )
+        state = await _boot(home)
+        pending.clear()
+        session = slot_history_key(state.get_slot(KEY))
+        entry = chat_trust_restart.HeldMode(KEY, "trust", session, wake_clean=True)
+        await _restore_and_report(state, (entry,))
+        [lost] = pending[0]
+        assert lost.key == KEY and lost.wake_clean is False
+
+
 def test_a_write_since_the_boot_read_keeps_the_chat_marked() -> None:
     from kiro_crew.dashboard.deny_override import mark_wake_foreign
 
@@ -1433,7 +1518,10 @@ def test_a_record_from_before_wake_marks_were_kept_restores_the_owners_chat_clea
     # A record an older release wrote has no ``wake_clean`` key at all.
     assert _entry({}).wake_clean is True
     assert _entry({"wake_clean": False}).wake_clean is False
+    # A chat whose mode is not its own was never recorded clean, so no key says nothing.
     assert _entry({"keep": False}).wake_clean is False
+    assert _entry({"keep": False, "wake_clean": True}).wake_clean is True
+    assert _entry({"keep": False, "wake_clean": True, "session": ""}).wake_clean is False
     # Others write in a Bot's chat, so its entry with no key stays marked.
     assert _entry({"session": "dashboard:member-alice"}).wake_clean is False
     restored = SimpleNamespace(key=KEY, _wake_foreign_wrote=True, _wake_mark_restored=True)

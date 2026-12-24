@@ -1330,9 +1330,10 @@ async def tell_linked_thread(state: Any, slot: Any, session_key: str) -> None:
 def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
     """Whether text *sender_key* sent into *slot* leaves its wake mark clean. Never raises.
 
-    *sender_key* is the caller slot key the gateway resolved for a live
-    ``session_send`` (``target_authorization.refuse_caller_identity``), passed in
-    memory only: never one read from the message, a queue entry or trace meta.
+    *sender_key* is the caller slot key the gateway resolved for a ``session_send``
+    (``target_authorization.refuse_caller_identity``), kept in memory only while the text
+    waits in the queue (``slot_queue_repository.LIVE_SENDER_KEY``): never one read from
+    the message, a restored entry or trace meta.
     True only when a gateway-authored record says that slot created *slot*
     (``approval_inheritance._verified_child``), and the creator is live, the owner's
     (``deny_override.slot_is_owners``), not a Bot's, holds no remote-dispatch Trust,

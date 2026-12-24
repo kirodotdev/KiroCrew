@@ -334,6 +334,27 @@ async def test_a_held_steer_the_turn_outlived_queues_ahead_of_a_later_plain_send
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("created_here", [True, False], ids=["creator", "third-chat"])
+async def test_a_held_steer_the_turn_outlived_still_names_the_creator_that_sent_it(
+    tmp_path, created_here
+):
+    from kiro_crew.dashboard import deferred_steer
+    from kiro_crew.dashboard.slot_queue_repository import batch_live_sender
+
+    state = _make_state(tmp_path)
+    caller, target, _client = _loss_recovery_target(state)
+    target._lineage_minted, target._created_by = True, caller.key if created_here else "chat-x"
+    caller._wake_foreign_wrote = False
+    assert (await _send(state, caller)).get("pending_steer") is True
+    try:
+        await deferred_steer.requeue_all(state, target)
+    finally:
+        target.task.cancel()
+
+    assert batch_live_sender(target._queue) == (caller.key if created_here else "")
+
+
+@pytest.mark.asyncio
 async def test_several_held_steers_queue_in_send_order_ahead_of_plain_sends(tmp_path):
     """Two held steers keep the order they were sent in, both ahead of queued plain text."""
     from kiro_crew.dashboard import deferred_steer
