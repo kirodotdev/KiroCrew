@@ -707,6 +707,17 @@ async def test_a_session_open_frame_checks_the_working_directory_as_it_is_writte
 APP = "worker-app"
 
 
+def _credential(kind: str) -> LocalCredential:
+    return LocalCredential(
+        client_id=APP,
+        grant_id=GRANT,
+        scopes=frozenset({"responses:write", "bots:chat", "conversations:read"}),
+        namespace="default",
+        kind=kind,
+        app=APP if kind == KIND_INSTALLED else "",
+    )
+
+
 @web.middleware
 async def _identity(request: web.Request, handler: Any) -> web.StreamResponse:
     """Stands in for token auth: an installed App's grant, a local grant, or the owner."""
@@ -718,19 +729,13 @@ async def _identity(request: web.Request, handler: Any) -> web.StreamResponse:
     request["user"] = f"app:{GRANT}"
     request["app"] = f"local-grant:{GRANT}"
     request["is_dashboard_user"] = False
-    request[CREDENTIAL_KEY] = LocalCredential(
-        client_id=APP,
-        grant_id=GRANT,
-        scopes=frozenset({"responses:write", "bots:chat", "conversations:read"}),
-        namespace="default",
-        kind=kind,
-        app=APP if kind == KIND_INSTALLED else "",
-    )
+    request[CREDENTIAL_KEY] = _credential(kind)
     return await handler(request)
 
 
-INSTALLED = {"X-Test-Kind": KIND_INSTALLED}
-LOCAL = {"X-Test-Kind": KIND_LOCAL}
+# The bearer is what the fake grant store reads the credential from again.
+INSTALLED = {"X-Test-Kind": KIND_INSTALLED, "Authorization": f"Bearer {KIND_INSTALLED}"}
+LOCAL = {"X-Test-Kind": KIND_LOCAL, "Authorization": f"Bearer {KIND_LOCAL}"}
 
 
 class _Recording(_Turn):
@@ -754,8 +759,11 @@ async def client(tmp_path, monkeypatch, root):
     monkeypatch.setattr(crew_api_conversations, "sel", lambda: audit)
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     names = ["bots_a_turn_may_run", "memory_setting", "holds_scope", "workspace_roots"]
+    names += ["verify", "_working_grant"]
     grants = Mock(spec=names)
     grants.holds_scope.return_value = True
+    grants.verify.side_effect = lambda token, **_expired_ok: _credential(token)
+    grants._working_grant.return_value = {"kind": KIND_INSTALLED}
     grants.bots_a_turn_may_run.side_effect = lambda grant_id, now_is: [BOT]
     # A local grant the owner gave no work folder.
     grants.workspace_roots.return_value = ()

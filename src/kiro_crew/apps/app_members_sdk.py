@@ -47,8 +47,10 @@ and a create or retire that broke part way a ``failed`` row. No method takes an 
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -550,14 +552,23 @@ def _turn_session_refusal(key: str, execution: Any) -> str:
 class AppMembersSDK:
     """``ctx.members`` for one app, whose name the gateway gave its context."""
 
-    __slots__ = ("_app", "_http_app", "_turns")
+    __slots__ = ("_app", "_http_app", "_on_denied", "_turns")
 
-    def __init__(self, app_name: str, http_app: Any) -> None:
-        """*http_app* is the gateway's Application, read for its managers on every call."""
+    def __init__(
+        self,
+        app_name: str,
+        http_app: Any,
+        *,
+        on_denied: Callable[[Callable[[], None]], None] = lambda write: write(),
+    ) -> None:
+        """*http_app* is the gateway's Application, read for its managers on every call.
+        *on_denied* is given the write of each ``denied`` row, which the Crew API route
+        holds until its answer stands."""
         if not isinstance(app_name, str) or not app_name:
             raise ValueError("an app members SDK needs the app's name")
         self._app = app_name
         self._http_app = http_app
+        self._on_denied = on_denied
         # The ``ctx.turns`` turn a Bot's work runs through: its ceiling, gate, approval
         # prompt and admission. Built here, so an app holding this grant alone has it.
         self._turns = AgentTurnSDK.for_http_app(app_name, http_app)
@@ -567,7 +578,11 @@ class AppMembersSDK:
         return getter("state") if callable(getter) else None
 
     def _refuse(self, operation: str, code: str, resources: str = "") -> AppMemberRefused:
-        _audit(self._app, operation, "denied", resources=resources, error=code)
+        self._on_denied(
+            functools.partial(
+                _audit, self._app, operation, "denied", resources=resources, error=code
+            )
+        )
         return AppMemberRefused(code)
 
     async def _refresh_defaults(self) -> None:
@@ -697,13 +712,8 @@ class AppMembersSDK:
                 exc.code, AGENT_UNCARRIED
             )
             detail = f"{exc.code}: {exc.detail}" if exc.detail else exc.code
-            _audit(
-                self._app,
-                operation,
-                "denied",
-                resources=f"member={member.member_id} agent={agent!r} reason={detail}",
-                error=code,
-            )
+            resources = f"member={member.member_id} agent={agent!r} reason={detail}"
+            self._refuse(operation, code, resources)
             raise AppMemberRefused(code, detail) from None
         except BaseException as exc:
             await self._undo_create(member)

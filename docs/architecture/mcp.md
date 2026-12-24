@@ -343,10 +343,12 @@ running interpreter's bin) and is not portable to another machine.
 
 **Which Node a bare `npx` reaches.** `env.augmented_path` lists every
 per-version manager dir (nvm, mise, asdf, fnm), newest first, and does not
-check that any of them loads. On Amazon Linux 2 the official Node 18+ builds
-need a newer glibc than the host has, so nvm's newest `node` fails, and an
-`npx` server, whose `#!/usr/bin/env node` resolves against the same PATH,
-never starts. Two dirs name a Node chosen for the host instead
+check that any of them loads. fnm's is looked for under `XDG_DATA_HOME` when that
+is one absolute dir, then under `~/.local/share` and fnm's other defaults. On
+Amazon Linux 2 the official Node 18+ builds need a newer glibc than the host
+has, so nvm's newest `node` fails, and an `npx` server, whose
+`#!/usr/bin/env node` resolves against the same PATH, never starts.
+Two dirs name a Node chosen for the host instead
 (`env_node_pins`). The operator's `KIROCREW_NODE_BIN_DIR` comes right after
 this install's own `kirocrew` dir, ahead of every guess and of the inherited
 PATH, even one that already lists it behind nvm's bin. The glibc-2.17 tree
@@ -8069,11 +8071,14 @@ Where either tool-result parser serialises a result object it does not otherwise
 (a kiro-cli `rawOutput.items[].Json` MCP result, the `json` item of kiro-cli's session
 JSONL that `AcpClient._jsonl_tool_results` reads back, KAS's flat
 `{response, imageBase64Urls, message}` `rawOutput`, codex's `rawOutput.result`),
-`_without_image_data` first replaces each image block's `data` and each
-`imageBase64Urls` entry with `[image data omitted]`. Everything that reads the parsed
-`tool_output` gets that text: the Output tab, the transcript row, and a PostToolUse
-hook's `tool_response.output`, so a user hook sees `[image data omitted]` where the
-base64 was. A result with no image field is serialised byte for byte as before
+`_without_image_data` first walks the whole object and replaces every binary payload
+it carries, at any depth: the `data` of an `image`, `audio` or `base64` (`source`)
+block, with `type` compared without case; an MCP resource's `blob`; each
+`imageBase64Urls` entry; and any base64 `data:` URL string. An image value becomes
+`[image data omitted]`, any other `[binary data omitted]`. Everything that reads the
+parsed `tool_output` gets that text: the Output tab, the transcript row, and a
+PostToolUse hook's `tool_response.output`, so a user hook sees the marker where the
+base64 was. A result with no such field is serialised byte for byte as before
 (`test/test_tool_result_image_data.py`). The scrub does not touch the harness's own
 session files (kiro-cli's replay transcript under `<kiro home>/sessions/cli`).
 

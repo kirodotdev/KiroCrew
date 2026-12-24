@@ -240,6 +240,11 @@ async def _gateway(
                 "Could not restore the launchd live-gateway launcher: %s", exc
             )
 
+    # Not deferrable: a save the last run left half done refuses the default save below and
+    # feeds the load its unpublished values. Bound: four small files, whatever the profile.
+    from kiro_crew.config import loosening_provenance
+
+    await asyncio.to_thread(loosening_provenance.adopt_interrupted_save)
     # A link whose target is gone reads as absent, but it is the owner's file: a
     # default saved through it would replace the owner's settings.
     cfg_file = config_path()
@@ -259,8 +264,16 @@ async def _gateway(
         # loop. run_config_write does not fit here — the dashboard's asyncio
         # config lock guards loop-side handler writers, none of which exist
         # before run_gateway starts serving.
-        await asyncio.to_thread(cfg.save)
-        print(f"👻 Created default config: {config_path()}")
+        # Imported here: this module's import list is a frozen facade inventory.
+        from kiro_crew.config.loader import ConfigWriteRefused
+
+        try:
+            await asyncio.to_thread(cfg.save)
+            print(f"👻 Created default config: {config_path()}")
+        except ConfigWriteRefused as exc:
+            # Another process wrote the file after the check above, or a deleted file
+            # still has its endorsed copy. Either way the load below reads the owner's.
+            logging.getLogger(__name__).warning("Default config not created: %s", exc)
 
     cfg = KiroCrewConfig.load()
     # Local recording is on by default; the start says so in one stderr line,
@@ -621,6 +634,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _terminal_safe_name,
         _verified_loopback_gateway_pids,
         _wait_for_pids_exit,
+        _wait_for_stopping_gateway,
         desktop_app_supervisor,
     )
     from kiro_crew.cli_server_update import (  # noqa: F401

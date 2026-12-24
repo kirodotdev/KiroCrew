@@ -181,6 +181,7 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "crew_oauth",
     "crew_reply_status",
     "explore",
+    "first_run_cards",
     "folder_conductor",
     # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an
     # installed App's Crew API grant: making it, its token exchange and every use of its
@@ -725,7 +726,9 @@ class DashboardConfig:
             "Seconds the gateway's event loop may go silent before it dumps all "
             "thread stacks and exits. Leave unset for the automatic default: "
             "25 seconds for desktop/foreground launches and 90 seconds for a "
-            "managed systemd/launchd service. An explicit value overrides both. "
+            "managed systemd/launchd service, a pod, or a gateway whose own "
+            "supervisor sets KIROCREW_SUPERVISED=1. An explicit value overrides the "
+            "automatic choice. "
             "Raise it on a host that does heavy subprocess work (long builds, "
             "test suites, many child reaps), which can wedge the loop briefly "
             "without being genuinely dead. Clamped to 10s..300s. The desktop app "

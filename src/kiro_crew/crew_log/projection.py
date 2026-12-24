@@ -832,7 +832,6 @@ if TYPE_CHECKING:  # names it serves from outside the fold family, from their ho
     )
     from kiro_crew.crew_log.errors import (  # noqa: F401
         CODE_BAD_DATA,
-        CODE_BAD_HEADER,
         CrewLogError,
     )
     from kiro_crew.crew_log.otel_session_tree_fold import (  # noqa: F401
@@ -859,6 +858,7 @@ if TYPE_CHECKING:  # names it serves from outside the fold family, from their ho
         CrewLog,
         ReadCursor,
         ResumePoint,
+        _unread_listed,
         crew_log_dir,
         listing_held,
         log_exception_text,

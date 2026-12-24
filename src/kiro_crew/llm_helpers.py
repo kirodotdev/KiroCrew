@@ -204,8 +204,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _title_denial,
     )
     from kiro_crew.llm_helpers_parts.turn_results import (  # noqa: F401
+        _CUT_UNICODE_ESCAPE,
+        _CUTTABLE_TOKENS,
         _JSON_DECODER,
         _extract_json_of_type,
+        _is_cut_off,
         _parse_llm,
         parse_llm_json,
         parse_llm_json_list,
@@ -312,6 +315,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         DENY_CAUSE_SURFACE_POLICY,
         DENY_CAUSE_UNREADABLE_IDENTITY,
     )
+    from kiro_crew.credential_cut import cut_head  # noqa: F401
     from kiro_crew.credential_errors import (  # noqa: F401
         is_credential_propagation_delay,
     )

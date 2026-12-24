@@ -1947,6 +1947,12 @@ never the gateway's port; applied to `navigate`, to `http_get`'s URL and to the
 URL a new tab opens with). It then posts `{session_key, op, args}` to `POST /api/browser/op` (strict,
 internal-secret only) and renders the gateway's answer. It holds no state.
 
+An op's arguments are read only from `args`, here and by the approval card and the
+site grants. A call that puts them beside `op` runs without them, and its result names
+the ones nothing read and shows the call's shape (`_beside_op_note`; keys only, never
+values). A `navigate` or `http_get` whose URL stood there gets that note instead of the
+URL gate's refusal, because no page was refused.
+
 #### One door: `run_browser_op`
 
 The route's body is `dashboard/handlers/browser_ops.run_browser_op(session_key, op,

@@ -1205,7 +1205,7 @@ async def _run_turn(
     )
     if getattr(self._runtime, "acp_backend", "") in ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR:
         # A failed request's text must not mark a steer read.
-        _turn_events = hold_read_receipts(_turn_events, claude_steer_runs(self))
+        _turn_events = hold_read_receipts(_turn_events, self)
     _dispatch = drop_end_token(_turn_events)
     workflow_steer.start_turn(self, prompted=not agent_started)
     try:
@@ -1424,6 +1424,10 @@ async def _run_turn(
             )
         raise
     finally:
+        # A consumer that stopped reading leaves the dispatch chain paused; close it
+        # now, as a clean end would have, so what it holds is settled before the
+        # turn's end is noted (``hold_read_receipts``).
+        await _dispatch.aclose()
         # The ask ends with its turn: a later cron or sub-agent turn never
         # matches an old message.
         self._mcp_sign_in_ask = ""

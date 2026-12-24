@@ -131,6 +131,7 @@ async def _prepare_claude_write_asks(client: ClaudeAcpClient) -> None:
             timeout=_CLAUDE_WRITE_ASK_BUILD_TIMEOUT_S,
         )
     except (OSError, RuntimeError, ValueError, asyncio.TimeoutError) as exc:
+        client._claude_file_asks_incomplete = True
         logger.warning(
             "the write-protected ask rules of a claude session could not be built "
             "(%s), so this session's file-edit tools reach those files without asking Crew",
