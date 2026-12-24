@@ -14994,8 +14994,8 @@
         "retry": "Yeniden dene"
       },
       "settings": {
-        "auto_add_desc": "Ajanın normal çalışma sırasında okuduğu belgeleri Bilgi Kitaplığı'na eklemesine izin verin.",
-        "auto_add_label": "Belgeleri otomatik ekle",
+        "auto_add_desc": "Bot, bu kapalıyken de kendi kitaplığına belge ekleyebilir.",
+        "auto_add_label": "Belgeleri Genel'e otomatik ekle",
         "auto_artifacts_desc": "Yapıt olarak kaydettiğiniz belgeleri Bilgi Kitaplığı'na yansıtın.",
         "auto_artifacts_label": "Kaydedilen yapıtları otomatik ekle",
         "backend_default": "Varsayılan",
