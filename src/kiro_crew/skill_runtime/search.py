@@ -178,24 +178,18 @@ def _rows_a_search_may_return(query: str, rows: list[dict]) -> list[dict]:
         if token:
             named = dollar_lookup(rows)(token.group(1))
             return [r for r in rows if not r.get("user_only") or r["key"] == named]
-        # The key as typed comes first: another key can differ only by case.
-        for names in (_key, _folded_key, _own_names):
-            asked = spelled if names is _key else spelled.casefold()
-            if any(asked in names(row) for row in rows):
-                return [r for r in rows if not r.get("user_only") or asked in names(r)]
+        folded = spelled.casefold()
+        # The closest reading that any skill answers to decides, so a skill of that very
+        # name is not outranked by one whose folder is called so.
+        for asked, answers in (
+            (spelled, lambda row: str(row["key"])),
+            (folded, lambda row: str(row["key"]).casefold()),
+            (folded, lambda row: str(row["name"]).casefold()),
+            (folded, lambda row: str(row["key"]).casefold().rsplit("/", 1)[-1]),
+        ):
+            if any(answers(row) == asked for row in rows):
+                return [r for r in rows if not r.get("user_only") or answers(r) == asked]
     return [row for row in rows if not row.get("user_only")]
-
-
-def _key(row: dict) -> tuple[str, ...]:
-    return (str(row["key"]),)
-
-
-def _folded_key(row: dict) -> tuple[str, ...]:
-    return (str(row["key"]).casefold(),)
-
-
-def _own_names(row: dict) -> tuple[str, ...]:
-    return (str(row["name"]).casefold(), str(row["key"]).casefold().rsplit("/", 1)[-1])
 
 
 def _exact_read_while_building(

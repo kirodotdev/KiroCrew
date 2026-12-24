@@ -780,6 +780,19 @@ def test_a_search_finds_a_user_only_skill_by_its_whole_name(query, found):
     assert rows[1] in kept
 
 
+def test_a_skill_of_that_name_is_not_outranked_by_a_folder_called_so(tmp_path):
+    root = tmp_path / "skills"
+    _create_skill(root, "skillsh/handoff-0123456789ab", HELD.format("handoff", ""))
+    _create_skill(root, "team/handoff", HELD.format("night-shift", FLAG))
+    both = _settled(SkillsLoader(root, install_builtins=False))
+
+    def names(query):
+        return [row["name"] for row in both.search_skills_report(query, limit=1).matches]
+
+    assert names("handoff") == ["handoff"]
+    assert names("night-shift") == names("team/handoff") == names("$handoff") == ["night-shift"]
+
+
 def test_an_amount_does_not_start_a_skill_named_so(tmp_path):
     _create_skill(tmp_path / "skills", "skillsh/404-0123456789ab", HELD.format("404", FLAG))
     held = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
