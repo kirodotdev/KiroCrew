@@ -1333,9 +1333,9 @@ async def test_every_skill_file_is_read_through_the_sensitive_path_fence(home, m
     seen: list[str] = []
     real = hooks.safe_read_prefix
 
-    def _spy(raw: str, n: int):
+    def _spy(raw: str, n: int, **kwargs):
         seen.append(raw)
-        return real(raw, n)
+        return real(raw, n, **kwargs)
 
     monkeypatch.setattr(hooks, "safe_read_prefix", _spy)
 

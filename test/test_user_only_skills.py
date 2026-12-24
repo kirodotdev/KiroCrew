@@ -18,6 +18,8 @@ from skills_helpers import (  # noqa: F401
 )
 
 from conftest import requires_symlinks
+from kiro_crew import skill_trust
+from kiro_crew import skills as skills_mod
 from kiro_crew.acp import kas_skill_scope
 from kiro_crew.acp.kas_user_only_skills import user_only_names
 from kiro_crew.config import paths as paths_mod
@@ -383,3 +385,79 @@ async def test_a_name_an_open_skill_shares_is_not_denied(monkeypatch, kas_skill_
     _kas_agent("kirocrew-worker", {"tools": ["*"]})
 
     assert skill_rules(await home.entry("kirocrew-worker")) == []
+
+
+@pytest.mark.asyncio
+async def test_a_skill_kas_drops_does_not_keep_the_name_offered(
+    monkeypatch, kas_skill_home  # noqa: F811
+):
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    home.skill("one", FLAG, name="same")
+    home.skill("two", name="same")
+    path = home.skills / "two" / "SKILL.md"
+    path.write_text("---\nname: same\n---\nordinary body\n", encoding="utf-8")
+    _kas_agent("kirocrew-worker", {"tools": ["*"]})
+
+    entry = await home.entry("kirocrew-worker")
+
+    assert [rule["match"] for rule in skill_rules(entry)] == [["same"]]
+    assert "same-2" in kas_offers(home, entry)  # the ordinary skill's repaired copy
+
+
+@pytest.mark.asyncio
+async def test_a_copy_keeps_the_name_it_took_from_a_held_skill_kas_drops(
+    monkeypatch, kas_skill_home  # noqa: F811
+):
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    for folder, extra in (("one", FLAG), ("two", "")):
+        home.skill(folder)
+        path = home.skills / folder / "SKILL.md"
+        path.write_text(f"---\nname: same\n{extra}---\nbody {folder}\n", encoding="utf-8")
+    _kas_agent("kirocrew-worker", {"tools": ["*"]})
+
+    entry = await home.entry("kirocrew-worker")
+
+    assert skill_rules(entry) == []
+    assert len([u for u in entry["resources"] if u.startswith("skill://")]) == 1
+
+
+@requires_symlinks
+@pytest.mark.asyncio
+async def test_a_workspace_skill_is_denied_only_where_the_project_walk_serves_it(
+    monkeypatch, kas_skill_home, tmp_path  # noqa: F811
+):
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    monkeypatch.setattr(skill_trust, "is_key_trusted", lambda _key: True)
+    tree = home.checkout / ".kiro" / "skills"
+    _create_skill(tree, "inside", HELD.format("inside", FLAG))
+    _create_skill(tmp_path / "elsewhere", "linked", HELD.format("linked", FLAG))
+    (tree / "linked").symlink_to(tmp_path / "elsewhere" / "linked")
+    _kas_agent("kirocrew-worker", {"tools": ["*"]})
+
+    [rule] = skill_rules(await home.entry("kirocrew-worker"))
+
+    assert rule["match"] == ["inside"]
+
+
+@pytest.mark.asyncio
+async def test_one_session_start_walks_the_catalog_once(monkeypatch, kas_skill_home):  # noqa: F811
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    for i in range(4):
+        home.skill(f"Held {i}", FLAG)  # KAS refuses the name, so each is asked about twice
+    _kas_agent("kirocrew-worker", {"tools": ["*"]})
+    walked: list[str] = []
+    real = skills_mod._iter_skill_files
+
+    def walk(base, **kwargs):
+        walked.append(str(base))
+        return real(base, **kwargs)
+
+    monkeypatch.setattr(skills_mod, "_iter_skill_files", walk)
+
+    await home.entry("kirocrew-worker")
+
+    assert walked.count(str(home.skills)) == 1

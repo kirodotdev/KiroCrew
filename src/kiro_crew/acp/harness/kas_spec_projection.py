@@ -422,11 +422,14 @@ def _skill_scope(
 
     try:
         globs = kas_skill_scope.scope_globs(agent, spec, agents_dir=spec_dir, work_dir=work_dir)
+        reach = kas_skill_scope.session_reach(
+            agent, spec, agents_dir=spec_dir, work_dir=work_dir, session_dir=session_dir
+        )
     except Exception:  # see the docstring: no scope, so no copies and no skill
         return _failed([]), ()
     try:
         copies = kas_skill_scope.refused_skill_copies(
-            agent, spec, globs, agents_dir=spec_dir, work_dir=work_dir
+            agent, spec, globs, agents_dir=spec_dir, work_dir=work_dir, reach=reach
         )
     except Exception:  # see the docstring: the session runs without the copies
         logger.warning("KAS skill copies for %r failed", agent, exc_info=True)
@@ -437,9 +440,7 @@ def _skill_scope(
             work_dir=work_dir,
             also_allowed=frozenset(c.name for c in copies),
             session_dir=session_dir,
-            whole_catalog=kas_skill_scope.reads_whole_catalog(
-                agent, spec, agents_dir=spec_dir, work_dir=work_dir
-            ),
+            reach=reach,
         )
     except Exception:  # see the docstring: only the copies stay usable
         return _failed([c.name for c in copies]), tuple(c.uri for c in copies)

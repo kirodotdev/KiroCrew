@@ -9179,10 +9179,11 @@ loads a listed skill with a similar name. `skill_search`
 returns it only when the query is its name or key and nothing else, and `list` shows it
 with a note that it needs the user's request, never with a project skill's body. `$name` and an exact read load it. KAS does
 not read the field, so `kas_skill_scope.skill_scope_rules` denies each such skill by
-name (`kas_user_only_skills.user_only_names`) in every scope, except a name that a
-skill the model may start also has. A whole-catalog scope denies one only where Crew's
-catalog walk finds it too (`crew_loads`): `~/.kiro/skills` is there only below an extra skill path, and a deny
-on a skill nothing else can load would take it from the user. `always: true` wins over the field.
+name (`kas_user_only_skills.user_only_names`) in every scope, except a name under
+which KAS also loads a skill the model may start (`SkillReach.kas_loads`). A whole-catalog
+scope denies one only where Crew's catalog walk finds it too (`SkillReach.crew_loads`):
+`~/.kiro/skills` is there only below an extra skill path, a workspace skill whose link
+leaves the project is not there, and a deny on a skill nothing else can load would take it from the user. `always: true` wins over the field.
 
 Ordinary mapped and project skills are activated on demand. `skill_search` always
 provides `action="list"` plus `offset` for complete discovery and `action="read"`
