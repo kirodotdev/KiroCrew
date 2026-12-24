@@ -70,7 +70,8 @@ _POLICY_REFUSALS = frozenset(
     }
 )
 _STORE_REFUSALS = frozenset({"refused_task_store"})
-_CAPACITY_OUTCOMES = frozenset({"deferred_low_memory"})
+#: ``deferred_lane_share`` is the per-lane share's hold: it takes no reading.
+_CAPACITY_OUTCOMES = frozenset({"deferred_low_memory", "deferred_lane_share"})
 _DIAGNOSTICS = frozenset({"memory_check_unavailable", "auto_approved_spawn"})
 
 #: Every wait label a queued spawn can carry, and which of them are deferrals.

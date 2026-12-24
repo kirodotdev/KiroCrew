@@ -13,8 +13,8 @@ reaches every call made through ``self`` or the class. The functions with no ``s
 module's store-side helpers, not members.
 
 The manager fields this module uses. Writes: ``_queued_listing_partial``. Reads:
-``_admitting_waiting``, ``_agents``, ``_queue``, ``_queue_wait``, ``_retained_claims``,
-``_undurable_in_dispatch``.
+``_admitting_waiting``, ``_agents``, ``_memory_waits``, ``_queue``, ``_queue_wait``,
+``_retained_claims``, ``_undurable_in_dispatch``.
 """
 
 from __future__ import annotations
@@ -22,11 +22,12 @@ from __future__ import annotations
 import dataclasses as _dataclasses
 import functools as _functools
 import logging as _logging
+import time as _time
 from typing import TYPE_CHECKING, Any, Collection, Mapping, Sequence
 
 from kiro_crew.subagent_wait_reasons import RESUMING_AFTER_RESTART, RESUMING_RETRY
 
-from .types import QueuedReadUnavailable, QueuedRun, QueuedRunListing
+from .types import MEMORY_WAIT_UNTIL_KEY, QueuedReadUnavailable, QueuedRun, QueuedRunListing
 
 if TYPE_CHECKING:
     # Typing only. ``taskq`` loads on first use, as everywhere in the bridge, and the
@@ -157,6 +158,22 @@ def _in_memory_queued_entries(manager: Any) -> list[dict[str, Any]]:
     since the loop changes both while a caller iterates.
     """
     return [*manager._queue, *manager._undurable_in_dispatch.values()]
+
+
+def _in_memory_wait_detail(manager: Any, params: Mapping[str, Any]) -> str:
+    """The gate's sentence for an in-memory entry whose memory deferral is in force, else "".
+
+    An entry with no durable row has no ``deferred`` event to read it from, so
+    it comes from the start's memory wait record (``MemoryWait.detail``), and
+    only while the entry is still parked: its ``MEMORY_WAIT_UNTIL_KEY`` stamp is
+    ahead, the in-memory twin of a row's ``next_run_at``. A wake that brought it
+    forward clears the stamp, and the start then waits only for a slot.
+    """
+    if float(params.get(MEMORY_WAIT_UNTIL_KEY) or 0.0) <= _time.monotonic():
+        return ""
+    agent_id = str(params.get("_preassigned_id") or "")
+    wait = (getattr(manager, "_memory_waits", None) or {}).get(agent_id)
+    return wait.detail if wait is not None else ""
 
 
 def _overflow_query(
@@ -526,7 +543,11 @@ async def taskq_queued_run_async(self: _TaskqBridgeMixin, agent_id: str) -> Queu
     for params in _in_memory_queued_entries(manager):
         if str(params.get("_preassigned_id") or "") == agent_id and not params.get("_resume_id"):
             return self._queued_run(
-                agent_id, params, str(params.get("parent_session_key") or ""), 0.0, ""
+                agent_id,
+                params,
+                str(params.get("parent_session_key") or ""),
+                0.0,
+                _in_memory_wait_detail(manager, params),
             )
     if outage is not None and agent_id not in manager._agents:
         raise QueuedReadUnavailable(str(outage)) from outage
@@ -599,7 +620,9 @@ async def taskq_queued_runs_async(
             continue
         if app is not None and str(params.get("app") or "") != app:
             continue
-        out.append(self._queued_run(aid, params, parent, 0.0, ""))
+        out.append(
+            self._queued_run(aid, params, parent, 0.0, _in_memory_wait_detail(manager, params))
+        )
         seen.add(aid)
     return QueuedRunListing(tuple(out), partial)
 
