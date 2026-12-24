@@ -274,11 +274,9 @@ Examples:
         epilog="""
 Examples:
   kirocrew cron add "standup" "post the standup" --cron "0 9 * * MON-FRI" --timezone Europe/Paris
-  kirocrew cron add "version-check" "" --every 3600 --script ~/.kiro/crew/crons/check.py:run \\
-      --no-persistent-session --minimal-context
-  kirocrew cron add "board" "" --every 1800 --script ~/.kiro/crew/crons/board.py:run \\
-      --agent <bot-name> --no-persistent-session --minimal-context
-  kirocrew cron add "disk" "" --every 600 --command "df -h /" --timeout 30 --timeout-secs 60
+  kirocrew cron add "version-check" "run" --every 3600 --script ~/.kiro/crew/crons/check.py:run --no-persistent-session --minimal-context
+  kirocrew cron add "board" "run" --every 1800 --script ~/.kiro/crew/crons/board.py:run --agent my-bot --no-persistent-session --minimal-context
+  kirocrew cron add "disk" "run" --every 600 --command "df -h /" --timeout 30 --timeout-secs 60
   kirocrew cron add "reminder" "call the vet" --at "tomorrow 9am"
 """,
         formatter_class=_examples_formatter,
@@ -287,7 +285,8 @@ Examples:
     cron_add.add_argument(
         "message",
         help="Message to send to the agent. For a --script job this is ctx.message; "
-        "for a --command job it is recorded but not used.",
+        "for a --command job it is recorded but not used. Pass a word such as run, "
+        'not "": Windows PowerShell 5.1 drops an empty argument.',
     )
     cron_add_schedule = cron_add.add_mutually_exclusive_group()
     cron_add_schedule.add_argument(

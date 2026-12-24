@@ -29,11 +29,9 @@ Schedule page → fill in the form:
 kirocrew cron add "pipeline-check" "check pipeline health" --every 1800
 kirocrew cron add "weekday-9am" "check tickets" --cron "0 9 * * MON-FRI" --approval-mode trust
 kirocrew cron add "reminder" "call the vet" --at "tomorrow 9am"          # one-shot, deletes itself after firing
-kirocrew cron add "version-check" "" --every 3600 \
-  --script ~/.kiro/crew/crons/check.py:run --no-persistent-session --minimal-context   # zero-token script job
-kirocrew cron add "board" "" --every 1800 --script ~/.kiro/crew/crons/board.py:run \
-  --agent <bot-name> --no-persistent-session --minimal-context   # script job bound to a Bot
-kirocrew cron add "disk" "" --every 600 --command "df -h /" --timeout 30 --timeout-secs 60  # zero-token command job
+kirocrew cron add "version-check" "run" --every 3600 --script ~/.kiro/crew/crons/check.py:run --no-persistent-session --minimal-context   # zero-token script job
+kirocrew cron add "board" "run" --every 1800 --script ~/.kiro/crew/crons/board.py:run --agent my-bot --no-persistent-session --minimal-context   # script job bound to the Bot my-bot
+kirocrew cron add "disk" "run" --every 600 --command "df -h /" --timeout 30 --timeout-secs 60  # zero-token command job
 kirocrew cron add "digest" "summarize the news" --every 86400 --folder "Veille"  # filed in a Schedule-page folder
 kirocrew cron update <job-id> --name "new name" --message "new prompt" --approval-mode trust
 kirocrew cron update <job-id> --folder "Reports"   # move to a folder; --folder= moves it out
@@ -47,6 +45,8 @@ kirocrew cron remove <id>
 `--folder` takes a Schedule-page folder name or id, as the `cron_add` and `cron_update` tools do. A missing name is created, then the job is filed in it; an unknown id and a name several folders share are refused. The folder is created through the running gateway (the dashboard owns the folder list), so with no gateway running only an existing folder can be named. `cron list` shows each job's folder, and its `--folder` filter only reads: it never creates one. A job whose run is still going shows `[running since HH:MM UTC]`, because its last run time and status are written only when the run ends; the `cron_list` tool's default listing and a channel's `cron list` show it too. The `cron_list` tool's `json` output carries the same `folder` field (`{id, name}`, or `null` when ungrouped).
 
 With `--script`, `--agent` must name a Bot. The job is then bound to that Bot, as a `cron_add` call with `member_id` binds one, so each `ctx.crew_log_append()` record lands on the Bot's Dashboard page with no model turn. A template name is refused with `--script`, and `--agent` is refused with `--command`. `cron list` shows the binding as `bot: <id>`.
+
+The message is required. A `--script` job reads it as `ctx.message` and a `--command` job records it without using it, so for those the examples pass a word such as `run`. Do not pass `""`: Windows PowerShell 5.1 drops an empty argument, and the command then exits 2 saying `message` is required. Each example is one line, because PowerShell does not continue a line that ends in `\`. Native Windows refuses a `--command` job, so there use the `--script` form.
 
 A `--script` file must already live under `~/.kiro/crew/crons/`; the CLI registers it, it does not copy it. `--script` and `--command` are mutually exclusive, as are `--every`/`--cron`/`--at`; `--agent` goes with `--script` only as a Bot name (above). Every refusal prints on stderr and exits non-zero with nothing written (2 for a flag-combination error, 1 for a validation, security or store refusal), so an installer can register a job headlessly.
 
@@ -226,7 +226,7 @@ Run the preview from your own terminal. On macOS, a preview started inside a san
 A process the agent starts from its shell, `nohup`, `&`, `setsid` and `disown` included, belongs to the agent's runtime. That runtime can be recycled between turns while nobody is watching, and the process stops with it without any notice. A job that fits in an hour can run as a one-shot command cron instead:
 
 ```bash
-kirocrew cron add "train" "" --at "in 1 minute" --command "cd ~/proj && python train.py > train.log 2>&1" --timeout 3600 --timeout-secs 3660
+kirocrew cron add "train" "run" --at "in 1 minute" --command "cd ~/proj && python train.py > train.log 2>&1" --timeout 3600 --timeout-secs 3660
 ```
 
 It runs from the gateway, not from the agent's runtime, so a recycled runtime does not stop it. Its `timeout` still does (at most 3600 seconds, and `--timeout-secs` must be at least 5 seconds more), and a gateway restart can interrupt it. Native Windows refuses a command cron, so there the job is a one-shot [script cron](#script-and-command-crons) whose function starts the process, and the agent is told so. A longer job, or one that needs more than the cron sandbox allows, belongs outside Kiro Crew, for example in a `systemd-run --user` unit you start yourself.
