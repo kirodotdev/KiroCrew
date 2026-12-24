@@ -27,7 +27,6 @@ from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.daemon.audit import (
     _audit_agent_binding,
     _audit_caller_claimed,
-    _audit_front,
     _audit_owner_port,
     _audit_spawn_capacity,
     _audit_stand_down,
