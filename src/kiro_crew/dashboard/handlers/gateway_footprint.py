@@ -29,6 +29,7 @@ from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_gateway import footprint, footprint_probe
 from kiro_crew.mcp_gateway.launch_approval import refused_servers, target_env_stem, target_stem
 from kiro_crew.mcp_utils import mcp_server_alias
+from kiro_crew.user_json import loads_user_jsonc
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.mcp")
 
@@ -48,10 +49,9 @@ def _settings_rows(path: Path) -> dict[str, dict[str, Any]]:
         mcp_entry_is_remote,
     )
     from kiro_crew.mcp_gateway.launch_approval import env_fingerprint
-    from kiro_crew.user_json import loads_user_json
 
     try:
-        loaded = loads_user_json(path.read_text(encoding="utf-8"))
+        loaded = loads_user_jsonc(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     servers = loaded.get("mcpServers") if isinstance(loaded, dict) else None

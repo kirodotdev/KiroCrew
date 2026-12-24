@@ -45,6 +45,7 @@ from kiro_crew.config.loader import config_dir
 from kiro_crew.dashboard.handlers.secrets import _owner_only
 from kiro_crew.secrets import SecretVault
 from kiro_crew.secrets.items import parse_reference
+from kiro_crew.user_json import loads_mcp_config
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +151,6 @@ def _scan_mcp_servers(usage: dict[str, list[Place]], stored: frozenset[str]) -> 
     from kiro_crew.agent_spec_format import iter_agent_spec_files_strict
     from kiro_crew.config.paths import mate_agents_dir
     from kiro_crew.mcp_gateway.mate_overlays import list_mate_sources
-    from kiro_crew.user_json import loads_user_json
 
     def read_specs(paths: Iterable[Path]) -> None:
         for path in paths:
@@ -174,9 +174,8 @@ def _scan_mcp_servers(usage: dict[str, list[Place]], stored: frozenset[str]) -> 
     read_specs(mates.files)
     settings = agents_dir.parent / "settings" / "mcp.json"
     if _present(settings, stat.S_ISREG):
-        loaded = loads_user_json(settings.read_text(encoding="utf-8"))
-        if isinstance(loaded, dict):
-            _add_server_refs(usage, stored, loaded.get("mcpServers"))
+        loaded = loads_mcp_config(settings.read_text(encoding="utf-8"), jsonc=True)
+        _add_server_refs(usage, stored, loaded.get("mcpServers"))
 
 
 def _scan_env_file(usage: dict[str, list[Place]], stored: frozenset[str]) -> None:

@@ -212,8 +212,9 @@ reads `LaunchApprovals.declared`, so a declared server whose launch was skipped
 keeps it, and every server named in the global settings counts as declared; a
 pass served from cache, or one that skipped an agent or the settings file for any
 reason but deletion, drops nothing). A declaration census is incomplete when a
-source cannot be read or parsed, its top level or `mcpServers` is not an object,
-a server entry is not an object, or a server name is not a string. The census
+source cannot be read or parsed, the global settings file holds comments or
+trailing commas, a source's top level or `mcpServers` is not an object, a server
+entry is not an object, or a server name is not a string. The census
 checks the raw global settings and agent maps before filtering or injection,
 including crewmate specs; skipped crewmate sources also preserve trust without
 changing which overlays are written or cached. A missing `mcpServers` means an

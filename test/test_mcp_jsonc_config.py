@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -66,6 +67,30 @@ class TestLoadsUserJsonc:
             loads_user_jsonc('{\n  "a": 1,\n  "b": }\n')
         assert excinfo.value.lineno == 3
 
+    @pytest.mark.parametrize("comment", ["", " /* c */ ", " // c\n"])
+    @pytest.mark.parametrize(
+        ("before", "close", "expected"),
+        [
+            ("[1,", "]", [1]),
+            ('{"a": 1,', "}", {"a": 1}),
+            ("[,", "]", None),
+            ("{,", "}", None),
+            ("[1,,", "]", None),
+        ],
+    )
+    def test_a_trailing_comma_needs_an_element_before_it(self, before, close, expected, comment):
+        text = before + comment + close
+        if expected is None:
+            with pytest.raises(json.JSONDecodeError):
+                loads_user_jsonc(text)
+        else:
+            assert loads_user_jsonc(text) == expected
+
+    @pytest.mark.parametrize("text", ['{"a": 1} /*', '{"a": 1} /* open', "[1/**/2]"])
+    def test_a_comment_never_repairs_broken_text(self, text):
+        with pytest.raises(json.JSONDecodeError):
+            loads_user_jsonc(text)
+
     def test_has_json_comments(self):
         assert has_json_comments(COMMENTED)
         assert not has_json_comments('{"a": 1}')
@@ -97,6 +122,71 @@ class TestReadersAgree:
 
         settings = session_mcp._read_mcp_settings(commented)
         assert settings["mcpServers"]["live"]["disabledTools"] == ["t"]
+
+    def test_gateway_sharing_reads_the_settings_file(self, tmp_path, monkeypatch, caplog):
+        """The rewriter, its declaration scan and the footprint all see the same server."""
+        # The rewriter reads the scopes' mutes from the Kiro home, not from ``source_dir``.
+        monkeypatch.setenv("KIRO_HOME", str(tmp_path))
+        from kiro_crew.dashboard.handlers.gateway_footprint import _settings_rows
+        from kiro_crew.mcp_gateway.folder_use import read_declarations
+        from kiro_crew.mcp_gateway.rewriter import rewrite_agents
+
+        agents = tmp_path / "agents"
+        agents.mkdir()
+        (agents / "worker.json").write_text(
+            json.dumps({"name": "worker", "tools": ["*"], "mcpServers": {}}), encoding="utf-8"
+        )
+        settings = tmp_path / "settings" / "mcp.json"
+        settings.parent.mkdir()
+        servers = json.dumps({"srv": {"command": sys.executable, "args": ["-V"]}})
+        settings.write_text(
+            f'{{\n  // my servers\n  "mcpServers": {servers},\n}}\n', encoding="utf-8"
+        )
+
+        overlay = tmp_path / "overlay" / "agents"
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.mcp_gateway.rewriter"):
+            rewrite_agents(
+                source_dir=agents,
+                overlay_dir=overlay,
+                socket_path=tmp_path / "gw.sock",
+                work_dir=tmp_path / "wd",
+                stub_servers=frozenset({"srv"}),
+            )
+
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.mcp_gateway.rewriter" and "global mcp.json" in r.getMessage()
+        ]
+        written = json.loads((overlay / "worker.json").read_text(encoding="utf-8"))
+        assert set(written["mcpServers"]) == {"srv"}
+
+        facts = read_declarations(agents)
+        assert facts.stdio == {"srv"}
+        assert _settings_rows(settings)["srv"]["launches"] == {(sys.executable, "-V")}
+
+    @pytest.mark.parametrize(
+        ("text", "unparsed"),
+        [
+            ('{"mcpServers": {}}', False),
+            ('{"mcpServers": {,}}', True),
+            ('{"mcpServers": {}} /*', True),
+            ('{"mcpServers": {} // "srv": {}\n}', True),
+            ('{"mcpServers": []}', True),
+            ("[{},]", True),
+        ],
+    )
+    def test_only_strict_json_proves_a_server_removed(self, tmp_path, text, unparsed):
+        """``auto_share.stale_on`` drops saved choices only when ``some_unparsed`` is unset."""
+        from kiro_crew.mcp_gateway.folder_use import read_declarations
+
+        agents = tmp_path / "agents"
+        agents.mkdir()
+        settings = tmp_path / "settings" / "mcp.json"
+        settings.parent.mkdir()
+        settings.write_text(text, encoding="utf-8")
+
+        assert read_declarations(agents).some_unparsed is unparsed
 
     def test_a_broken_file_is_still_skipped(self, tmp_path, monkeypatch, caplog):
         from kiro_crew import mcp_discovery

@@ -41,6 +41,13 @@ panel's writers emit plain JSON, so a save over a file that holds comments or
 trailing commas is refused with a `409 mcp_config_has_comments`
 (`_refuse_commented_config` / `McpConfigHasComments`) rather than rewriting the
 file and dropping them; edit such a file by hand, or remove the comments first.
+For `~/.kiro/settings/mcp.json` this covers the gateway's readers too: the
+overlay rewriter (`rewrite_agents`), the declaration scan that decides what can
+be shared (`folder_use.read_declarations`), the MCP page's memory figures
+(`gateway_footprint._settings_rows`) and the secrets "Used by" scan
+(`secrets_usage._scan_mcp_servers`). A pass that could not parse the file is
+cached until an input changes, so a change to what the rewriter accepts there
+bumps `_FINGERPRINT_SCHEMA`, which regenerates the overlays once.
 
 `rebuild_agent_config()` writes exactly **one** file, `~/.kiro/agents/kirocrew.json`.
 There is no second rendered agent file: Kiro Crew's provider is ACP-only, and

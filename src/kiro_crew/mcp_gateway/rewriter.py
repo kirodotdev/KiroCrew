@@ -89,7 +89,11 @@ from kiro_crew.mcp_gateway.rewriter_spec import (
     _rewrite_single_spec,
     crew_added_stubs,
 )
-from kiro_crew.user_json import loads_user_json
+from kiro_crew.user_json import (  # noqa: F401  (facade surface)
+    has_json_comments,
+    loads_user_json,
+    loads_user_jsonc,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +137,8 @@ _FINGERPRINT_NAME = ".rewrite-fingerprint"
 # ``CREW_ADDED_KEY``.
 # 22: a source file's ``CREW_ADDED_KEY`` is dropped; each pass records the maps it
 # wrote in ``_CREW_PROVENANCE_NAME``.
-_FINGERPRINT_SCHEMA = 22
+# 23: a ``settings/mcp.json`` holding comments or trailing commas injects its servers.
+_FINGERPRINT_SCHEMA = 23
 
 # The fingerprint inputs of the latest pass into each overlay directory, kept so
 # a caller can read the settings a pass was built from without a second scan.
@@ -918,7 +923,10 @@ def rewrite_agents(
     settings_read_transient = False
     if kiro_settings_json.is_file():
         try:
-            loaded = loads_user_json(kiro_settings_json.read_text(encoding="utf-8"))
+            loaded = loads_user_jsonc(text := kiro_settings_json.read_text(encoding="utf-8"))
+            # As in ``folder_use.read_declarations``: such a file proves no server removed.
+            if has_json_comments(text):
+                _mark_declared_incomplete(approvals)
             _note_declared(
                 approvals, loaded.get("mcpServers", {}) if isinstance(loaded, dict) else None
             )

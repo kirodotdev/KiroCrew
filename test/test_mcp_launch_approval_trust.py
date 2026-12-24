@@ -793,6 +793,8 @@ def test_declared_overflow_is_bounded_and_forgets_no_trust(tmp_path: Path, sourc
         pytest.param('"text"', id="top-string"),
         pytest.param("{ bad json", id="invalid-json"),
         pytest.param(b"\xff", id="invalid-utf8"),
+        pytest.param('{"mcpServers": {,}}', id="lone-comma"),
+        pytest.param('{"mcpServers": {\n// "srv": {"command": "x"}\n}}', id="commented-out"),
         pytest.param('{"mcpServers": []}', id="servers-list"),
         pytest.param('{"mcpServers": "text"}', id="servers-string"),
         pytest.param('{"mcpServers": null}', id="servers-null"),

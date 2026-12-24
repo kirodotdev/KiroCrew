@@ -234,11 +234,13 @@ async def test_an_unreadable_connections_record_marks_the_scan_incomplete(home: 
 
 
 @pytest.mark.asyncio
-async def test_a_server_in_the_global_settings_mcp_json_is_listed(home: Path) -> None:
+@pytest.mark.parametrize("comment", ["", "\n// my servers\n"])
+async def test_a_server_in_the_global_settings_mcp_json_is_listed(home: Path, comment: str) -> None:
     settings = home / "settings"
     settings.mkdir()
     doc = {"mcpServers": {"shared": {"command": "x", "env": {"TOKEN": "secret://UNUSED"}}}}
-    (settings / "mcp.json").write_text(json.dumps(doc), encoding="utf-8")
+    text = "{" + comment + json.dumps(doc)[1:]
+    (settings / "mcp.json").write_text(text, encoding="utf-8")
     status, data = await _get(_app(_FakeCrons(_JOBS)), home, _config())
     assert status == 200
     assert data["usage"]["UNUSED"] == [{"kind": "mcp_server", "name": "shared", "key": "TOKEN"}]
@@ -256,9 +258,10 @@ async def test_an_unreadable_spec_or_settings_file_marks_mcp_incomplete(home: Pa
 
     settings = home / "settings"
     settings.mkdir()
-    (settings / "mcp.json").write_text("{not json", encoding="utf-8")
-    status, data = await _get(_app(_FakeCrons(_JOBS)), home, _config())
-    assert "mcp_server" in data["incomplete"]
+    for text in ("{not json", '{"mcpServers": [],}', '{"mcpServers": {}} /*'):
+        (settings / "mcp.json").write_text(text, encoding="utf-8")
+        status, data = await _get(_app(_FakeCrons(_JOBS)), home, _config())
+        assert "mcp_server" in data["incomplete"]
 
 
 @pytest.mark.asyncio

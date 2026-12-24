@@ -98,11 +98,13 @@ def loads_user_json(text: str) -> Any:
     return json.loads(strip_utf8_bom(text))
 
 
-def strip_json_comments(text: str) -> str:
+def strip_json_comments(text: str, *, refuse_unterminated: bool = False) -> str:
     """Drop ``//`` and ``/* */`` comments outside string literals.
 
     String-aware: a ``//`` inside a quoted value (a URL, say) is kept, and so are
-    escaped quotes. An unterminated block comment runs to the end of the text.
+    escaped quotes. A block comment becomes one space, so it never joins the text
+    around it. An unterminated one runs to the end of the text, or raises
+    ``json.JSONDecodeError`` with *refuse_unterminated*.
     """
     output: list[str] = []
     index = 0
@@ -130,7 +132,12 @@ def strip_json_comments(text: str) -> str:
             continue
         if text[index : index + 2] == "/*":
             end = text.find("*/", index + 2)
-            index = len(text) if end < 0 else end + 2
+            if end < 0:
+                if refuse_unterminated:
+                    raise json.JSONDecodeError("Unterminated comment", text, index)
+                break
+            output.append(" ")
+            index = end + 2
             continue
         output.append(char)
         index += 1
@@ -138,14 +145,16 @@ def strip_json_comments(text: str) -> str:
 
 
 def _drop_trailing_commas(text: str) -> str:
-    """Drop a comma that only whitespace separates from a closing ``}`` or ``]``.
+    """Drop a comma between an element or member and a closing ``}`` or ``]``.
 
     Runs on comment-free text and skips string literals, so a comma inside a
-    value is never touched.
+    value is never touched. A comma with nothing before it (``[,]``, ``{,}``,
+    ``[1,,]``) stays, so the parse still fails.
     """
     output: list[str] = []
     index = 0
     in_string = False
+    previous = ""  # last character that is not whitespace, outside strings
     while index < len(text):
         char = text[index]
         if in_string:
@@ -163,9 +172,11 @@ def _drop_trailing_commas(text: str) -> str:
             ahead = index + 1
             while ahead < len(text) and text[ahead] in " \t\r\n":
                 ahead += 1
-            if ahead < len(text) and text[ahead] in "}]":
+            if ahead < len(text) and text[ahead] in "}]" and previous not in ("[", "{", ","):
                 index += 1
                 continue
+        if char not in " \t\r\n":
+            previous = char
         output.append(char)
         index += 1
     return "".join(output)
@@ -187,7 +198,8 @@ def loads_user_jsonc(text: str) -> Any:
         return loads_user_json(text)
     except json.JSONDecodeError as exc:
         try:
-            return json.loads(_drop_trailing_commas(strip_json_comments(strip_utf8_bom(text))))
+            plain = strip_json_comments(strip_utf8_bom(text), refuse_unterminated=True)
+            return json.loads(_drop_trailing_commas(plain))
         except json.JSONDecodeError:
             raise exc from None
 

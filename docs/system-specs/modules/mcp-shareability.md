@@ -661,8 +661,9 @@ review dialog or folder question for such a server.
   entry the pass would write again when the server comes back is dropped: a name
   on the roster (`stub_roster`), one with a folder answer (`cwd_use`) and a
   `kirocrew-*` opt-in keep theirs. Nothing is dropped while a declaration file
-  will not parse (`FolderDeclarations.some_unparsed`), since the server may come
-  back with the fix. The
+  will not parse, or while `~/.kiro/settings/mcp.json` holds comments or trailing
+  commas (`FolderDeclarations.some_unparsed`), since the server may come back with the
+  fix or be uncommented. The
   shareability ledger's own rules (a refuted server gets a private backend)
   apply as for any stub.
 

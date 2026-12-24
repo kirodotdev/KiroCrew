@@ -16,6 +16,7 @@ from typing import Any, Collection, Mapping
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS, mcp_entry_is_muted
 from kiro_crew.mcp_gateway import hazards
 from kiro_crew.mcp_utils import mcp_server_alias
+from kiro_crew.user_json import has_json_comments, loads_mcp_config
 
 logger = logging.getLogger(__name__)
 
@@ -186,7 +187,7 @@ class FolderDeclarations:
     #: changed or removed launch, or a changed grant, from an unrelated spec
     #: edit. In memory only.
     launch_digest: set[str] = field(default_factory=set)
-    #: Set when a declaration file was read but would not parse: the read stays
+    #: Set when a declaration file was read but is not strict JSON: the read stays
     #: usable, but a server missing from it is not proven removed.
     some_unparsed: bool = False
 
@@ -373,7 +374,6 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
     from kiro_crew.mcp_gateway.mate_overlays import list_mate_sources, with_conductor_source
     from kiro_crew.mcp_gateway.secret_uri import secret_reference_keys
     from kiro_crew.mcp_provenance import is_withheld_mute
-    from kiro_crew.user_json import loads_user_json
 
     facts = FolderDeclarations()
     # Each spec's ``tools``: a spec's own server is granted from its own, and a
@@ -455,11 +455,10 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
                     continue
         settings = source_dir.parent / "settings" / "mcp.json"
         try:
-            collect(
-                loads_user_json(settings.read_text(encoding="utf-8")),
-                source=str(settings),
-                injected=True,
-            )
+            text = settings.read_text(encoding="utf-8")
+            collect(loads_mcp_config(text, jsonc=True), source=str(settings), injected=True)
+            # A commented-out server may come back, so such a file proves no server removed.
+            facts.some_unparsed |= has_json_comments(text)
         except FileNotFoundError:
             pass
         except ValueError:
