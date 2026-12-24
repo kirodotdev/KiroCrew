@@ -154,8 +154,7 @@ async def test_a_front_that_stops_leaves_the_listener_to_the_next(threaded) -> N
 async def test_a_client_that_leaves_and_a_refused_accept_do_not_end_the_thread(
     threaded, monkeypatch
 ) -> None:
-    # flake-ok: the pause is what is skipped
-    monkeypatch.setattr(http_front_accept, "_RETRY_SECS", 0.01)
+    monkeypatch.setattr(http_front_accept, "_RETRY_SECS", 0.01)  # flake-ok: a skipped pause
     refusals = [OSError(24, "no more sockets"), ConnectionResetError(), BlockingIOError()]
     tried: list[int] = []
 
