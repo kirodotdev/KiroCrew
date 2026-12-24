@@ -425,7 +425,9 @@ async def _read(request: web.Request, twin: Handler, name: str, cfg: Any) -> web
     headers = CIMultiDict(
         (k, v) for k, v in request.headers.items() if k.lower() not in _CONDITIONAL_HEADERS
     )
-    response = await twin(request.clone(headers=headers))
+    from kiro_crew.dashboard.origin import trusted_front_peer
+
+    response = await twin(request.clone(headers=headers, **trusted_front_peer(request)))
     if response.status >= 400 or not isinstance(response, web.Response):
         return response
     roster = json.loads(response.body) if isinstance(response.body, (bytes, bytearray)) else {}

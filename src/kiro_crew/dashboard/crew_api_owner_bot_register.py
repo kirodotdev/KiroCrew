@@ -135,11 +135,12 @@ async def _register(request: web.Request, twin: Handler) -> web.StreamResponse:
     from kiro_crew.config.sections_agent_fields import MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE
     from kiro_crew.dashboard.handlers._shared import read_capped_body
     from kiro_crew.dashboard.handlers.change_cards import _replay_payload
+    from kiro_crew.dashboard.origin import trusted_front_peer
     from kiro_crew.members import is_crew_id
 
     value = request.match_info.get("slug", "")
     # Made before the body is read: aiohttp clones only a request whose body is unread.
-    template = request.clone()
+    template = request.clone(**trusted_front_peer(request))
     # The cap holds whether or not the body declares a Content-Length.
     raw = await read_capped_body(request, _BODY_MAX)
     if raw is None:
@@ -205,6 +206,7 @@ async def _register(request: web.Request, twin: Handler) -> web.StreamResponse:
             "Content-Type": "application/json",
             "Content-Length": str(len(raw)),
         },
+        **trusted_front_peer(template),
     )
     _replay_payload(sub, raw)
     memory_before = await _memory_before(_CREATE_ROUTE, value, sent)

@@ -390,7 +390,11 @@ def token_auth_middleware(
             from kiro_crew.dashboard import trusted_front as trusted_front_module
 
             return await trusted_front_module.admit(
-                request, handler, log_auth=_log_auth  # type: ignore[arg-type]
+                request,
+                handler,  # type: ignore[arg-type]
+                ref=trusted_front,
+                log_auth=_log_auth,
+                publish=lambda req: publish_actor(req, trust=None, serve_peer=None),
             )
         ssm = ssm_gate.gate if ssm_gate is not None else None
         if ssm is not None and ssm.owns(request):

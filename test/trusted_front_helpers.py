@@ -17,17 +17,21 @@ from yarl import URL
 from kiro_crew.dashboard import entry_gate, server, trusted_front
 from kiro_crew.dashboard.kiro_relay.ingress import relay_ingress_middleware
 from kiro_crew.dashboard.origin import (
+    check_ws_origin,
     is_direct_local_request,
+    is_https_request,
     is_proxied_request,
     is_trusted_front_request,
 )
 from kiro_crew.dashboard.relay_headers import relay_header_strip_middleware
 from kiro_crew.dashboard.token_auth import token_auth_middleware
+from kiro_crew.shared_crew.identity import actor_of
 
 OWNER = "owner"
 INTERNAL_SECRET = "internal-secret-for-tests"
 STRICT = "/api/strict"
 PROBE = "/api/probe"
+SOCKET = "/api/socket"
 #: Routes the fixture serves beside :data:`PROBE`; each answers ``reached``.
 ROUTES = (
     "/api/health",
@@ -43,19 +47,37 @@ ROUTES = (
 
 
 async def _probe(request: web.Request) -> web.Response:
+    principal = actor_of(request).principal
     return web.json_response(
         {
             "user": request.get("user", ""),
+            "app": request.get("app"),
+            "auth_token": request.get("auth_token"),
+            "internal_auth": request.get("internal_auth") is True,
             "remote": request.remote,
             "direct_local": is_direct_local_request(request),
             "forwarded": is_proxied_request(request),
+            "https": is_https_request(request),
             "headers": sorted(name.lower() for name in request.headers),
+            "state": sorted(str(key) for key in request.keys()),
+            "provenance": principal.provenance.value,
+            "principal": principal.id,
         }
     )
 
 
 async def _reached(request: web.Request) -> web.Response:
     return web.Response(text="reached")
+
+
+async def _socket(request: web.Request) -> web.StreamResponse:
+    """A WebSocket route that checks its origin the way the dashboard's own do."""
+    check_ws_origin(request)
+    ws = web.WebSocketResponse()
+    await ws.prepare(request)
+    await ws.send_str(str(request.get("user", "")))
+    await ws.close()
+    return ws
 
 
 @web.middleware
@@ -90,8 +112,10 @@ class Fronted:
         self.client = client
         self.front_port = front_port
         self.ref = ref
-        #: What the layer between the trusted-front layer and token auth saw.
+        #: What the layer between the trusted-front layer and token auth saw, and
+        #: the header names each of those requests carried.
         self.seen: list[dict] = []
+        self.headers: list[list[str]] = []
 
     def url(self, path: str, *, front: bool) -> str:
         port = self.front_port if front else self.client.port
@@ -117,13 +141,23 @@ class Fronted:
         )
 
 
-async def serve(settings: trusted_front.Settings | None, *, inner=(), policy: bool = False):
+async def serve(
+    settings: trusted_front.Settings | None,
+    *,
+    inner=(),
+    barriers: bool = False,
+    policy: bool = False,
+    routes=(),
+    owner_id: str = OWNER,
+):
     """Yield a :class:`Fronted` whose trusted-front port runs under *settings*.
 
     ``None`` opens no trusted-front port and leaves the holder empty, as a gateway
     with the feature off does; ``front_port`` is then ``0``. *inner* holds layers a
-    test puts inside token auth. *policy* adds the dashboard chain's own response
-    header policy layer where that chain has it, just outside token auth.
+    test puts inside token auth. *barriers* adds the host canonicalization, the
+    ``Host`` barrier and the CSRF barrier where the dashboard chain has them, and
+    *policy* the chain's own response header policy layer between the last two.
+    *routes* are ``(method, path, handler)`` rows served beside the fixture's own.
     """
     ref = trusted_front.GateRef()
     strict = frozenset({STRICT})
@@ -140,8 +174,21 @@ async def serve(settings: trusted_front.Settings | None, *, inner=(), policy: bo
                 "forwarded": is_proxied_request(request),
             }
         )
+        served[0].headers.append(sorted(name.lower() for name in request.headers))
         return await handler(request)
 
+    between = [
+        *(
+            [
+                server.build_host_canonical_redirect("localhost"),
+                server._make_host_validation_middleware("dashboard_user"),
+            ]
+            if barriers
+            else []
+        ),
+        *([header_policy_layer()] if policy else []),
+        *([server._make_csrf_middleware("dashboard_user")] if barriers else []),
+    ]
     app = web.Application(
         middlewares=[
             relay_ingress_middleware(strict_internal_paths=strict),
@@ -149,7 +196,7 @@ async def serve(settings: trusted_front.Settings | None, *, inner=(), policy: bo
             entry_gate.entry_gate_middleware,
             trusted_front.trusted_front_middleware(strict_internal_paths=strict),
             _record,
-            *([header_policy_layer()] if policy else []),
+            *between,
             token_auth_middleware(
                 internal_paths=strict,
                 internal_secret=INTERNAL_SECRET,
@@ -158,16 +205,24 @@ async def serve(settings: trusted_front.Settings | None, *, inner=(), policy: bo
             *inner,
         ]
     )
-    app["state"] = SimpleNamespace(owner_id=OWNER)
+    app["state"] = SimpleNamespace(owner_id=owner_id)
+    #: The gateway's own origins; filled in once its port is known.
+    app["allowed_origins"] = set()
     app[entry_gate.ENTRY_GATE_APP_KEY] = entry_gate.GateRef()
     app[trusted_front.TRUSTED_FRONT_APP_KEY] = ref
     for method in ("GET", "POST"):
         app.router.add_route(method, PROBE, _probe)
         for path in ROUTES:
             app.router.add_route(method, path, _reached)
+    for method, path, handler in routes:
+        app.router.add_route(method, path, handler)
+    app.router.add_get(SOCKET, _socket)
     client = TestClient(TestServer(app, host="127.0.0.1"))
     try:
         await client.start_server()
+        app["allowed_origins"].update(
+            {f"http://127.0.0.1:{client.port}", f"http://localhost:{client.port}"}
+        )
         front_port = 0
         if settings is not None:
             runner = client.server.runner

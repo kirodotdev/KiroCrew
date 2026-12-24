@@ -174,6 +174,7 @@ from kiro_crew.dashboard.loop_watchdog import (  # noqa: F401
 from kiro_crew.dashboard.origin import (  # noqa: F401
     AUDIT_CLAIMED_KEY,
     PROBE_PATHS,
+    TRUSTED_FRONT_AUDIT_LABEL,
     bind_address_for,
     build_allowed_origins,
     check_host,
@@ -181,6 +182,7 @@ from kiro_crew.dashboard.origin import (  # noqa: F401
     dashboard_socket_path,
     frame_ancestors_value,
     is_proxied_request,
+    is_trusted_front_request,
     mark_audit_claimed,
     resolve_dashboard_host,
     should_canonicalize_host,

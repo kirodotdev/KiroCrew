@@ -238,6 +238,20 @@ def relay_principal(
     )
 
 
+def trusted_front_principal(owner_subject: str) -> Principal:
+    """The principal of the owner the trusted front named and token auth admitted.
+
+    The owner at the machine: the same id as :func:`local_operator_principal` of
+    *owner_subject*, so the owner's tabs are one person, but with ``trusted_front``
+    provenance, so every gate that requires the local operator still refuses them
+    through the front. The relayed owner of a personal Crew has the same shape.
+    """
+    local = local_operator_principal(owner_subject)
+    if local.is_unknown:
+        return local
+    return dataclasses.replace(local, provenance=Provenance.TRUSTED_FRONT)
+
+
 def app_principal(app: str) -> Principal:
     """An installed app acting with its own token."""
     return Principal.system(f"{_APP_COMPONENT_PREFIX}{app}")
@@ -321,8 +335,10 @@ def _people_principal(principal: Principal) -> Principal:
     newest sighting's principal for that id, so the owner is recorded as the local
     operator: the stored entry then never flips with whichever tab spoke last. The
     published actor keeps ``kiro_relay``, so every request-time gate still sees it.
+    The owner the trusted front named is recorded the same way.
     """
-    if principal.provenance is Provenance.KIRO_RELAY and principal.provider == PROVIDER_LOCAL:
+    remote_owner = principal.provenance in (Provenance.KIRO_RELAY, Provenance.TRUSTED_FRONT)
+    if remote_owner and principal.provider == PROVIDER_LOCAL:
         return dataclasses.replace(principal, provenance=Provenance.LOCAL_OPERATOR)
     return principal
 
@@ -387,7 +403,7 @@ async def _derive_actor(
     internal: bool,
 ) -> ActorContext:
     from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
-    from kiro_crew.dashboard.origin import is_proxied_request
+    from kiro_crew.dashboard.origin import is_proxied_request, is_trusted_front_request
     from kiro_crew.dashboard.tailnet import resolve_direct_peer
     from kiro_crew.dashboard.tailnet_direct import DIRECT_PEER_REQUEST_KEY, DirectPeer
 
@@ -401,6 +417,18 @@ async def _derive_actor(
             principal=relay_principal(
                 relayed, str(request.get("user") or ""), _handle_email_domains(request)
             ),
+            request_id=request_id,
+            transport=Transport.REMOTE,
+            correlation_id=_correlation_of(request, request_id),
+            auth=_auth_snapshot(request, ""),
+        )
+    if is_trusted_front_request(request):
+        # Token auth admits only the owner on that port, and publishes the owner's
+        # subject. Never derived from the peer address, and no tailnet lookup runs.
+        request[DEVICE_REQUEST_KEY] = "trusted-front"
+        request_id = uuid.uuid4().hex
+        return ActorContext(
+            principal=trusted_front_principal(str(request.get("user") or "")),
             request_id=request_id,
             transport=Transport.REMOTE,
             correlation_id=_correlation_of(request, request_id),

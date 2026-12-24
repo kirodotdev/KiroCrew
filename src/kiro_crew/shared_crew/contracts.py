@@ -94,6 +94,10 @@ class Provenance(str, enum.Enum):
     #: relay client (``dashboard/kiro_relay``). Never the local operator, so a
     #: gate that requires that provenance still refuses a relayed caller.
     KIRO_RELAY = "kiro_relay"
+    #: Named by the deployment's own authenticating front on the trusted-front port
+    #: (``dashboard/trusted_front``). Never the local operator, so a gate that
+    #: requires that provenance still refuses a caller the front delivered.
+    TRUSTED_FRONT = "trusted_front"
     #: Server-internal automation with a named owner component.
     INTERNAL = "internal"
     NONE = "none"

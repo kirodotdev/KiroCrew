@@ -311,6 +311,21 @@ def test_a_relayed_owner_cannot_reach_a_local_credential_route_through_a_card(
     assert row["outcome"] == "error"
 
 
+def test_the_owner_on_the_trusted_front_port_cannot_reach_a_local_credential_route_through_a_card(
+    goal_card, audit, _floor_monkeypatch
+) -> None:
+    from kiro_crew.dashboard import origin
+
+    _floor_monkeypatch.setattr(origin, "is_trusted_front_request", lambda request: True)
+    rec = goal_card["state"]._change_card_store.get(goal_card["id"])
+    rec["plan"]["apply"][0]["path"] = "/api/secrets"
+    status, body, _ = _decide(goal_card, {"decision": "apply"})
+    assert status == 422 and body["error"]["code"] == "capability_unavailable", body
+    assert rec["status"] == "pending" and _stored_goal(goal_card) == "Ship the Crew API"
+    (row,) = [r for r in audit if r["operation"] == "cards.apply"]
+    assert row["outcome"] == "error"
+
+
 def test_a_step_cut_off_by_a_cancel_is_still_audited(goal_card, audit, _floor_monkeypatch) -> None:
     async def cut_off(request):
         raise asyncio.CancelledError

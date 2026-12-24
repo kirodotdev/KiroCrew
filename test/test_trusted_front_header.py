@@ -1,0 +1,668 @@
+"""The trusted-front port in ``header`` mode: who it admits, and as whom.
+
+``dashboard/trusted_front``. The ``fronted`` fixture is a gateway on two loopback ports
+(``trusted_front_helpers.serve``) whose trusted-front port runs ``header`` mode with a
+configured owner subject and front origin; ``barriered`` adds the host
+canonicalization, the ``Host`` barrier and the CSRF barrier.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+
+import aiohttp
+import pytest
+import pytest_asyncio
+import test_crew_api_app_credential as kit
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from token_auth_helpers import _session_token, clear_nonces  # noqa: F401 -- autouse fixture
+from trusted_front_helpers import OWNER, PROBE, SOCKET, refusal, serve
+
+from kiro_crew.dashboard import server, token_auth, trusted_front
+from kiro_crew.dashboard.handlers._shared_access import _caller_bounds
+from kiro_crew.dashboard.origin import TRUSTED_FRONT_REQUEST_KEY
+from kiro_crew.dashboard.server_runtime.security_middleware import audit_actor
+from kiro_crew.dashboard.trusted_front import (
+    DEFAULT_SUBJECT_HEADER,
+    ENV_MODE,
+    ENV_ORIGINS,
+    ENV_OWNER_SUBJECT,
+    ENV_PORT,
+    ENV_SUBJECT_HEADER,
+    Settings,
+    TrustedFrontError,
+    load_settings,
+)
+from kiro_crew.shared_crew import identity
+from kiro_crew.shared_crew.contracts import Provenance
+from kiro_crew.shared_crew.crew_mode import viewer_via
+
+#: What the front calls the owner. Any opaque string; the front's own namespace.
+SUBJECT = "front-subject-0001"
+FRONT_ORIGIN = "https://front.example.test"
+HEADER = Settings(
+    mode="header", port=8444, owner_subject=SUBJECT, origins=frozenset({FRONT_ORIGIN})
+)
+REFUSED = (403, "trusted_front_refused")
+NAMED = {DEFAULT_SUBJECT_HEADER: SUBJECT}
+
+# The fixtures of the app credential tests, registered here under their own names.
+audit, clock, store = kit.audit, kit.clock, kit.store
+
+
+class _Rows:
+    """Every security event log row written while a test runs."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict] = []
+
+    def log_api_access(self, **row) -> None:
+        self.rows.append(row)
+
+    def __getattr__(self, name):
+        return lambda *args, **kwargs: None
+
+
+@pytest.fixture
+def rows(monkeypatch) -> _Rows:
+    recorder = _Rows()
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: recorder)
+    # Through the facade, which reaches every module that holds the name.
+    monkeypatch.setattr(token_auth, "_sel_fn", lambda: recorder)
+    return recorder
+
+
+@pytest_asyncio.fixture
+async def fronted(rows):
+    async for served in serve(HEADER):
+        yield served
+
+
+@pytest_asyncio.fixture
+async def barriered(rows):
+    async for served in serve(HEADER, barriers=True):
+        yield served
+
+
+# ── the start ────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "stated"), [("header", True), ("signed", False)])
+async def test_the_start_states_the_single_tenant_rule_of_header_mode(
+    mode, stated, monkeypatch, caplog
+) -> None:
+    """``header`` mode believes whoever connects, so the start says where it is safe."""
+    runner = web.AppRunner(web.Application())
+    await runner.setup()
+    sock = server._bind_once("127.0.0.1", 0)
+    monkeypatch.setattr(server, "_bind_once", lambda host, port: sock)
+    settings = Settings(
+        mode=mode, port=sock.getsockname()[1], bind="127.0.0.1", owner_subject=SUBJECT
+    )
+    try:
+        with caplog.at_level(logging.INFO, logger="kiro_crew.dashboard.trusted_front"):
+            await trusted_front.start(trusted_front.GateRef(), runner, settings, {})
+    finally:
+        await runner.cleanup()
+    rule = [r for r in caplog.records if "only tenant" in r.getMessage()]
+    assert [r.levelno for r in rule] == ([logging.WARNING] if stated else [])
+    assert SUBJECT not in caplog.text
+
+
+# ── the settings ─────────────────────────────────────────────────────────────
+
+
+def _environ(**extra: str) -> dict[str, str]:
+    return {ENV_MODE: "header", ENV_PORT: "8444", **extra}
+
+
+def test_the_owner_subject_is_kept_exactly_as_written() -> None:
+    settings = load_settings(_environ(**{ENV_OWNER_SUBJECT: " Front-Subject "}))
+    assert settings.owner_subject == " Front-Subject "
+
+
+def test_no_owner_subject_is_named_in_the_log(caplog) -> None:
+    with caplog.at_level("WARNING", logger="kiro_crew.dashboard.trusted_front"):
+        assert load_settings(_environ()).owner_subject == ""
+    assert ENV_OWNER_SUBJECT in caplog.text
+
+
+def test_the_front_origins_are_read_and_normalized(monkeypatch) -> None:
+    monkeypatch.setattr("kiro_crew.dashboard.urls.origin_permitted", lambda *a, **k: True)
+    settings = load_settings(
+        _environ(**{ENV_ORIGINS: " https://Front.Example.test:443 , http://localhost:3000,"})
+    )
+    assert settings.origins == frozenset({"https://front.example.test", "http://localhost:3000"})
+
+
+@pytest.mark.parametrize("value", ["front.example.test", "ftp://front.example.test", "https://"])
+def test_a_front_origin_that_is_no_origin_stops_the_start(value, monkeypatch) -> None:
+    monkeypatch.setattr("kiro_crew.dashboard.urls.origin_permitted", lambda *a, **k: True)
+    with pytest.raises(TrustedFrontError, match=ENV_ORIGINS):
+        load_settings(_environ(**{ENV_ORIGINS: value}))
+
+
+def test_a_front_origin_the_policy_refuses_is_not_trusted(monkeypatch) -> None:
+    asked = []
+
+    def _permitted(origin, *, audit_tool=""):
+        asked.append((origin, audit_tool))
+        return False
+
+    monkeypatch.setattr("kiro_crew.dashboard.urls.origin_permitted", _permitted)
+    settings = load_settings(_environ(**{ENV_ORIGINS: FRONT_ORIGIN}))
+    assert settings.origins == frozenset()
+    assert asked == [(FRONT_ORIGIN, "trusted_front_origin")]
+
+
+def test_the_subject_header_defaults_and_can_be_renamed() -> None:
+    assert load_settings(_environ()).subject_header == DEFAULT_SUBJECT_HEADER
+    named = load_settings(_environ(**{ENV_SUBJECT_HEADER: "X-Front-Person"}))
+    assert named.subject_header == "X-Front-Person"
+
+
+@pytest.mark.parametrize("value", ["X Front", "X-Front:", "Ünicode", "x" * 65])
+def test_a_subject_header_that_is_no_header_name_stops_the_start(value) -> None:
+    with pytest.raises(TrustedFrontError, match=ENV_SUBJECT_HEADER):
+        load_settings(_environ(**{ENV_SUBJECT_HEADER: value}))
+
+
+# ── who is admitted ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_the_owner_the_front_names_is_the_owner_and_never_local(fronted, rows) -> None:
+    resp = await fronted.send(PROBE, front=True, headers=NAMED)
+    assert resp.status == 200
+    assert "Set-Cookie" not in resp.headers
+    body = await resp.json()
+    assert body["user"] == OWNER and body["app"] == "" and body["auth_token"] == ""
+    assert body["internal_auth"] is False
+    assert body["direct_local"] is False and body["forwarded"] is True
+    assert body["remote"] == trusted_front.TRUSTED_FRONT_REMOTE
+    assert body["provenance"] == Provenance.TRUSTED_FRONT.value
+    local = identity.local_operator_principal(OWNER)
+    assert body["principal"] == local.id
+    granted = [r for r in rows.rows if r.get("outcome") == "granted"]
+    assert [r["caller"] for r in granted] == ["trusted-front"]
+
+
+@pytest.mark.asyncio
+async def test_the_header_reaches_no_layer_handler_or_log(fronted, rows) -> None:
+    resp = await fronted.send(PROBE, front=True, headers={**NAMED, "X-Other": "kept"})
+    body = await resp.json()
+    assert DEFAULT_SUBJECT_HEADER.lower() not in body["headers"]
+    assert "x-other" in body["headers"]
+    assert all(DEFAULT_SUBJECT_HEADER.lower() not in seen for seen in fronted.headers)
+    assert not any("_trusted_front_presented" in key for key in body["state"])
+    assert SUBJECT not in json.dumps(rows.rows)
+
+
+@pytest.mark.asyncio
+async def test_a_renamed_subject_header_is_the_only_one_read(rows) -> None:
+    renamed = Settings(**{**HEADER.__dict__, "subject_header": "X-Front-Person"})
+    async for served in serve(renamed):
+        assert await refusal(await served.send(PROBE, front=True, headers=NAMED)) == REFUSED
+        resp = await served.send(PROBE, front=True, headers={"x-front-person": SUBJECT})
+        assert resp.status == 200
+        assert "x-front-person" not in (await resp.json())["headers"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value",
+    [
+        SUBJECT.upper(),
+        f"{SUBJECT}\u00a0",
+        f"\u00a0{SUBJECT}",
+        SUBJECT[:-1],
+        f"{SUBJECT}1",
+        SUBJECT.replace("0", "\u0030\u0301", 1),
+        SUBJECT.replace("s", "\u0455", 1),
+        "",
+        OWNER,
+    ],
+    ids=[
+        "case",
+        "trailing-nbsp",
+        "leading-nbsp",
+        "prefix",
+        "longer",
+        "combining",
+        "lookalike",
+        "empty",
+        "dashboard-subject",
+    ],
+)
+async def test_anything_but_the_exact_owner_subject_is_refused(fronted, rows, value) -> None:
+    resp = await fronted.send(PROBE, front=True, headers={DEFAULT_SUBJECT_HEADER: value})
+    assert await refusal(resp) == REFUSED
+    assert "Set-Cookie" not in resp.headers and "X-Auth-Required" not in resp.headers
+    if value and value != OWNER:
+        assert value.strip("\u00a0") not in json.dumps(rows.rows, ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_a_space_around_the_value_is_not_part_of_it_on_the_wire(fronted) -> None:
+    """HTTP drops spaces and tabs around a field value (RFC 9110, 5.5), so the front
+    cannot send them; the match is still exact on what arrives."""
+    for value in (f"{SUBJECT} ", f"\t{SUBJECT}"):
+        resp = await fronted.send(PROBE, front=True, headers={DEFAULT_SUBJECT_HEADER: value})
+        assert resp.status == 200
+
+
+@pytest.mark.asyncio
+async def test_an_owner_subject_configured_with_a_space_can_never_be_matched(rows) -> None:
+    spaced = Settings(**{**HEADER.__dict__, "owner_subject": f"{SUBJECT} "})
+    async for served in serve(spaced):
+        for value in (SUBJECT, f"{SUBJECT} "):
+            resp = await served.send(PROBE, front=True, headers={DEFAULT_SUBJECT_HEADER: value})
+            assert await refusal(resp) == REFUSED
+
+
+@pytest.mark.asyncio
+async def test_two_subject_values_are_refused(fronted) -> None:
+    headers = [(DEFAULT_SUBJECT_HEADER, SUBJECT), (DEFAULT_SUBJECT_HEADER, SUBJECT)]
+    assert await refusal(await fronted.send(PROBE, front=True, headers=headers)) == REFUSED
+
+
+@pytest.mark.asyncio
+async def test_no_subject_header_is_refused(fronted) -> None:
+    assert await refusal(await fronted.send(PROBE, front=True)) == REFUSED
+
+
+@pytest.mark.asyncio
+async def test_with_no_owner_subject_configured_nobody_is_admitted(rows) -> None:
+    unset = Settings(mode="header", port=8444)
+    async for served in serve(unset):
+        for headers in ({DEFAULT_SUBJECT_HEADER: ""}, {}, NAMED):
+            resp = await served.send(PROBE, front=True, headers=headers)
+            assert await refusal(resp) == REFUSED
+
+
+@pytest.mark.asyncio
+async def test_signed_mode_does_not_fall_back_to_the_header(rows) -> None:
+    signed = Settings(**{**HEADER.__dict__, "mode": "signed"})
+    async for served in serve(signed):
+        assert await refusal(await served.send(PROBE, front=True, headers=NAMED)) == REFUSED
+
+
+@pytest.mark.asyncio
+async def test_no_crew_credential_beside_the_header_changes_who_is_admitted(fronted) -> None:
+    """The owner's cookie, a query token and a bearer are not read on the port."""
+    teammate = _session_token("someone-else")
+    carried = {
+        **NAMED,
+        "Cookie": f"mc_token_{fronted.front_port}={teammate}",
+        "Authorization": f"Bearer {teammate}",
+    }
+    resp = await fronted.send(f"{PROBE}?token={teammate}", front=True, headers=carried)
+    body = await resp.json()
+    assert resp.status == 200 and body["user"] == OWNER and body["auth_token"] == ""
+    assert "Set-Cookie" not in resp.headers
+    refused = await fronted.send(PROBE, front=True, headers={"Authorization": f"Bearer {teammate}"})
+    assert await refusal(refused) == REFUSED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("carrier", ["query", "cookie"])
+async def test_a_crew_token_beside_the_header_names_no_page_that_may_frame_the_answer(
+    rows, carrier
+) -> None:
+    """Through the chain's own header policy: the admitted owner's answer stays ``'self'``."""
+    token = _session_token(OWNER, extra={"embed_parent_port": "4321"})
+    async for served in serve(HEADER, policy=True):
+        path = f"{PROBE}?token={token}" if carrier == "query" else PROBE
+        cookie = {"Cookie": f"mc_token_{served.front_port}={token}"} if carrier == "cookie" else {}
+        resp = await served.send(path, front=True, headers={**NAMED, **cookie})
+        assert resp.status == 200 and (await resp.json())["user"] == OWNER
+        policy = resp.headers["Content-Security-Policy"].split(";")
+        ancestors = next(part.strip() for part in policy if "frame-ancestors" in part)
+        assert ancestors == "frame-ancestors 'self'"
+
+
+@pytest.mark.asyncio
+async def test_the_header_on_the_gateway_port_gains_nothing(fronted) -> None:
+    resp = await fronted.send(PROBE, front=False, headers=NAMED)
+    assert resp.status == 403 and resp.headers.get("X-Auth-Required") == "true"
+    cookie = {"Cookie": f"mc_token_{fronted.client.port}={_session_token(OWNER)}"}
+    owner = await fronted.send(PROBE, front=False, headers={**NAMED, **cookie})
+    body = await owner.json()
+    assert body["provenance"] == Provenance.LOCAL_OPERATOR.value
+    assert DEFAULT_SUBJECT_HEADER.lower() in body["headers"]
+
+
+@pytest.mark.asyncio
+async def test_the_layer_still_refuses_a_local_route_for_the_owner(fronted) -> None:
+    for path, code in (
+        ("/api/token/local", "trusted_front_local_credential"),
+        ("/api/strict", "trusted_front_local_only"),
+        ("/api/instances", "instances_disabled"),
+        ("/api/shutdown", "trusted_front_shutdown_refused"),
+    ):
+        resp = await fronted.send(path, front=True, method="POST", headers=NAMED)
+        assert await refusal(resp) == (403, code)
+    resp = await fronted.send(
+        PROBE, front=True, headers={**NAMED, "X-Internal-Secret": "internal-secret-for-tests"}
+    )
+    assert await refusal(resp) == (403, "trusted_front_local_only")
+
+
+# ── origin, Host and redirect ────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_post_from_the_front_origin_passes_and_any_other_is_refused(barriered) -> None:
+    same = await barriered.send(
+        PROBE, front=True, method="POST", headers={**NAMED, "Origin": FRONT_ORIGIN}
+    )
+    assert same.status == 200
+    for origin in ("https://evil.example.test", f"http://127.0.0.1:{barriered.client.port}", ""):
+        headers = {**NAMED, **({"Origin": origin} if origin else {})}
+        resp = await barriered.send(PROBE, front=True, method="POST", headers=headers)
+        assert resp.status == 403 and "CSRF" in await resp.text(), origin
+
+
+@pytest.mark.asyncio
+async def test_a_crew_api_bearer_does_not_skip_the_csrf_check_on_the_port(barriered) -> None:
+    """The bearer exception holds only where token auth reads the bearer, not here."""
+    bearer = {"Authorization": f"Bearer {_session_token(OWNER)}"}
+    resp = await barriered.send(
+        "/v1/models", front=True, method="POST", headers={**NAMED, **bearer}
+    )
+    assert resp.status == 403 and "CSRF" in await resp.text()
+    own = await barriered.send("/v1/models", front=False, method="POST", headers=bearer)
+    assert "CSRF" not in await own.text()
+
+
+@pytest.mark.asyncio
+async def test_the_front_origin_is_not_trusted_on_the_gateway_port(barriered) -> None:
+    assert FRONT_ORIGIN not in barriered.client.app["allowed_origins"]
+    cookie = {"Cookie": f"mc_token_{barriered.client.port}={_session_token(OWNER)}"}
+    resp = await barriered.send(
+        PROBE, front=False, method="POST", headers={**cookie, "Origin": FRONT_ORIGIN}
+    )
+    assert resp.status == 403 and "CSRF" in await resp.text()
+
+
+@pytest.mark.asyncio
+async def test_a_websocket_opens_from_the_front_origin_only(barriered) -> None:
+    url = barriered.url(SOCKET, front=True)
+    async with barriered.client.session.ws_connect(
+        url, headers={**NAMED, "Origin": FRONT_ORIGIN}
+    ) as ws:
+        assert (await ws.receive()).data == OWNER
+    for origin in ("https://evil.example.test", f"http://localhost:{barriered.client.port}"):
+        with pytest.raises(aiohttp.WSServerHandshakeError) as refused:
+            await barriered.client.session.ws_connect(url, headers={**NAMED, "Origin": origin})
+        assert refused.value.status == 403
+
+
+def _loopback_pairs(served) -> list[dict[str, str]]:
+    """A loopback ``Origin`` that equals ``Host``: same-origin on the gateway's own port."""
+    port = served.front_port
+    return [
+        {"Host": f"127.0.0.1:{port}", "Origin": f"http://127.0.0.1:{port}"},
+        {"Host": "localhost:9999", "Origin": "http://localhost:9999"},
+    ]
+
+
+_ORIGIN_SETS = pytest.mark.parametrize(
+    "origins", [frozenset(), frozenset({FRONT_ORIGIN})], ids=["none", "one"]
+)
+
+
+def _with_origins(origins: frozenset[str]) -> Settings:
+    return Settings(mode="header", port=8444, owner_subject=SUBJECT, origins=origins)
+
+
+@pytest.mark.asyncio
+@_ORIGIN_SETS
+async def test_a_post_from_a_loopback_origin_equal_to_host_is_refused(rows, origins) -> None:
+    """Behind a front ``Host`` is what the front sends, so it proves no same origin."""
+    async for served in serve(_with_origins(origins), barriers=True):
+        for pair in _loopback_pairs(served):
+            resp = await served.send(PROBE, front=True, method="POST", headers={**NAMED, **pair})
+            assert resp.status == 403 and "CSRF" in await resp.text(), pair
+        port = served.client.port + 1
+        own = {"Host": f"127.0.0.1:{port}", "Origin": f"http://127.0.0.1:{port}"}
+        cookie = {"Cookie": f"mc_token_{port}={_session_token(OWNER)}"}
+        same = await served.send(PROBE, front=False, method="POST", headers={**own, **cookie})
+        assert same.status == 200
+
+
+@pytest.mark.asyncio
+async def test_a_loopback_origin_passes_only_when_it_is_a_configured_front_origin(rows) -> None:
+    async for served in serve(_with_origins(frozenset({"http://localhost:9999"})), barriers=True):
+        other, listed = _loopback_pairs(served)
+        resp = await served.send(PROBE, front=True, method="POST", headers={**NAMED, **listed})
+        assert resp.status == 200
+        resp = await served.send(PROBE, front=True, method="POST", headers={**NAMED, **other})
+        assert resp.status == 403 and "CSRF" in await resp.text()
+
+
+@pytest.mark.asyncio
+@_ORIGIN_SETS
+async def test_a_websocket_from_a_loopback_origin_equal_to_host_is_refused(rows, origins) -> None:
+    async for served in serve(_with_origins(origins), barriers=True):
+        url = served.url(SOCKET, front=True)
+        for pair in _loopback_pairs(served):
+            with pytest.raises(aiohttp.WSServerHandshakeError) as refused:
+                await served.client.session.ws_connect(url, headers={**NAMED, **pair})
+            assert refused.value.status == 403, pair
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["front.example.test", "FRONT.example.test:443", "127.0.0.1"])
+async def test_the_front_origins_host_and_the_port_address_pass_the_host_barrier(
+    barriered, host
+) -> None:
+    resp = await barriered.send(PROBE, front=True, headers={**NAMED, "Host": host})
+    assert resp.status == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "host", ["notes.apps.localhost", "kcr-abc.localhost", "other.example.test"]
+)
+async def test_another_host_is_refused_on_the_port(barriered, host) -> None:
+    resp = await barriered.send(PROBE, front=True, headers={**NAMED, "Host": host})
+    assert await refusal(resp) == (403, "trusted_front_host")
+
+
+@pytest.mark.asyncio
+async def test_a_page_load_is_not_redirected_to_the_gateways_own_name(barriered) -> None:
+    page = {"Sec-Fetch-Dest": "document", "Host": "127.0.0.1"}
+    own = await barriered.send(PROBE, front=False, headers=page)
+    assert own.status == 302
+    front = await barriered.send(PROBE, front=True, headers={**NAMED, **page})
+    assert front.status == 200
+
+
+@pytest.mark.asyncio
+async def test_a_forwarded_https_scheme_is_honoured_on_the_port(fronted) -> None:
+    resp = await fronted.send(PROBE, front=True, headers={**NAMED, "X-Forwarded-Proto": "https"})
+    assert (await resp.json())["https"] is True
+    plain = await fronted.send(PROBE, front=True, headers=NAMED)
+    assert (await plain.json())["https"] is False
+
+
+# ── what an admitted request may not do ──────────────────────────────────────
+
+
+def _marked_owner():
+    request = make_mocked_request("GET", PROBE, app=web.Application())
+    request[TRUSTED_FRONT_REQUEST_KEY] = True
+    request["user"] = OWNER
+    request["app"] = ""
+    request["auth_token"] = ""
+    return request
+
+
+def test_an_admitted_request_mints_no_bearer_link() -> None:
+    assert _caller_bounds(_marked_owner()) == ({"no_refresh": "1"}, 0)
+
+
+def test_the_audit_label_names_the_gate_and_the_forwarder() -> None:
+    assert audit_actor(_marked_owner(), "dashboard_user") == "trusted-front_via_proxy"
+
+
+def test_the_owner_through_the_front_is_one_person_with_the_owner_at_the_machine() -> None:
+    principal = identity.trusted_front_principal(OWNER)
+    local = identity.local_operator_principal(OWNER)
+    assert principal.id == local.id
+    assert principal.provenance is Provenance.TRUSTED_FRONT
+    assert identity._people_principal(principal) == local
+    assert identity.trusted_front_principal("").is_unknown
+    assert viewer_via(principal) == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_the_page_is_told_it_holds_no_token_session(fronted, monkeypatch) -> None:
+    from kiro_crew.dashboard.handlers.auth_refresh import api_auth_me
+
+    request = _marked_owner()
+    request.app["port"] = 8444
+    request.app["state"] = SimpleNamespace(owner_id=OWNER)
+    stale = _session_token(OWNER)
+    monkeypatch.setattr(type(request), "cookies", {"mc_token_8444": stale, "mc_refresh_8444": "x"})
+    body = json.loads((await api_auth_me(request)).body)
+    assert body["auth_method"] == "trusted_front"
+    assert body["session_exp"] == 0 and body["refresh_exp"] == 0
+
+
+@pytest.mark.asyncio
+async def test_remote_control_is_shown_on_the_port_and_cannot_be_turned_off_there(
+    rows, monkeypatch, tmp_path
+) -> None:
+    """Turned off through the front, it could only be turned on again at the machine."""
+    from kiro_crew.config import live
+    from kiro_crew.dashboard.handlers import remote_control as handler
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"tunnel": {"relay_enabled": True}}), encoding="utf-8")
+    monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: path)
+    monkeypatch.setattr("kiro_crew.config.loader.config_local_path", lambda: tmp_path / "l.json")
+    monkeypatch.setattr(live, "_WATCH", None)
+
+    async def _owner(_request, _op):
+        return None
+
+    monkeypatch.setattr(handler, "require_owner_dashboard_request", _owner)
+    monkeypatch.setattr(handler, "sel", lambda: rows)
+    route = "/api/remote-control"
+    served_routes = [
+        ("GET", route, handler.api_remote_control_get),
+        ("PUT", route, handler.api_remote_control_put),
+    ]
+    off = {"enabled": False}
+    async for served in serve(HEADER, routes=served_routes):
+        shown = await (await served.send(route, front=True, headers=NAMED)).json()
+        assert shown["requested"] is True and shown["relayed"] is True
+        resp = await served.send(route, front=True, method="PUT", headers=NAMED, json=off)
+        assert await refusal(resp) == (403, "relay_remote_control_refused")
+        assert json.loads(path.read_text(encoding="utf-8"))["tunnel"]["relay_enabled"] is True
+        denied = [row for row in rows.rows if row.get("operation") == handler._OPERATION]
+        assert [(row["outcome"], row["resources"]) for row in denied] == [
+            ("denied", "enabled=false reason=trusted-front")
+        ]
+        # The same owner at the machine can turn it off.
+        cookie = {"Cookie": f"mc_token_{served.client.port}={_session_token(OWNER)}"}
+        assert (await served.send(route, front=False, headers=cookie)).status == 200
+        own = await served.send(route, front=False, method="PUT", headers=cookie, json=off)
+        assert own.status == 200
+        assert json.loads(path.read_text(encoding="utf-8"))["tunnel"]["relay_enabled"] is False
+
+
+# ── no Crew credential is issued, read or revoked ────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_no_entry_grant_is_made_on_the_port(rows, store, monkeypatch) -> None:
+    """Its client secret is honoured on the entry port long after the front session."""
+    from kiro_crew.dashboard import crew_api_entry_grants
+    from kiro_crew.dashboard import local_authorization_entry as entry
+
+    monkeypatch.setattr(entry, "sel", lambda: rows)
+    monkeypatch.setattr(crew_api_entry_grants, "sel", lambda: rows)
+    grants = "/v1/crew/owner/grants"
+    wanted = {"kind": "entry", "client_name": "Ticket desk", "scopes": ["responses:write"]}
+    route = ("POST", grants, crew_api_entry_grants.create_entry_grant)
+    async for served in serve(HEADER, routes=[route]):
+        resp = await served.send(grants, front=True, method="POST", headers=NAMED, json=wanted)
+        assert "client_secret" not in await resp.text()
+        assert await refusal(resp) == (403, "trusted_front_local_credential")
+        cookie = {"Cookie": f"mc_token_{served.client.port}={_session_token(OWNER)}"}
+        own = await served.send(grants, front=False, method="POST", headers=cookie, json=wanted)
+        assert own.status == 201 and "client_secret" in await own.json()
+
+
+@pytest.mark.asyncio
+async def test_a_logout_on_the_port_reads_and_ends_no_crew_session(rows) -> None:
+    from kiro_crew.dashboard.handlers.auth_refresh import api_auth_logout
+
+    logout = "/api/auth/logout"
+    session = _session_token(OWNER)
+    async for served in serve(HEADER, routes=[("POST", logout, api_auth_logout)]):
+        carried = {**NAMED, "Cookie": f"mc_token_{served.front_port}={session}"}
+        resp = await served.send(logout, front=True, method="POST", headers=carried)
+        assert "Set-Cookie" not in resp.headers
+        assert await refusal(resp) == (403, "trusted_front_local_credential")
+        own = {"Cookie": f"mc_token_{served.client.port}={session}"}
+        assert (await served.send(PROBE, front=False, headers=own)).status == 200
+
+
+# ── a copy of the request keeps its peer ─────────────────────────────────────
+
+#: Copies made before the trusted-front layer runs, and the layer's own.
+_COPIES_OUTSIDE_THE_LAYER = {
+    "dashboard/kiro_relay/ingress.py",
+    "dashboard/relay_headers.py",
+    "dashboard/trusted_front.py",
+}
+
+
+def _keeps_the_peer(call: ast.Call) -> bool:
+    return any(
+        kw.arg == "remote" or (kw.arg is None and "trusted_front_peer(" in ast.unparse(kw.value))
+        for kw in call.keywords
+    )
+
+
+def test_every_copy_of_a_request_inside_the_layer_keeps_the_peer() -> None:
+    """aiohttp reads the socket's peer again on a copy, which is a loopback address."""
+    package = Path(trusted_front.__file__).resolve().parents[1]
+    dropped = []
+    for path in sorted(package.rglob("*.py")):
+        rel = path.relative_to(package).as_posix()
+        if rel in _COPIES_OUTSIDE_THE_LAYER:
+            continue
+        source = path.read_text(encoding="utf-8")
+        if ".clone(" not in source:
+            continue
+        for node in ast.walk(ast.parse(source)):
+            copies = isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "clone"
+            if copies and not _keeps_the_peer(node):
+                dropped.append(f"{rel}:{node.lineno}")
+    assert dropped == []
+
+
+def test_a_copy_keeps_the_peer_of_a_request_on_the_port_and_of_no_other() -> None:
+    from kiro_crew.dashboard.origin import is_loopback, trusted_front_peer
+
+    marked = _marked_owner()
+    assert trusted_front_peer(marked) == {"remote": trusted_front.TRUSTED_FRONT_REMOTE}
+    copy = marked.clone(**trusted_front_peer(marked))
+    assert copy.remote == trusted_front.TRUSTED_FRONT_REMOTE and not is_loopback(copy.remote)
+    # A copy of that copy, and a copy whose peer was read off the socket again.
+    assert copy.clone(**trusted_front_peer(copy)).remote == trusted_front.TRUSTED_FRONT_REMOTE
+    reread = marked.clone()
+    assert reread.clone(**trusted_front_peer(reread)).remote == trusted_front.TRUSTED_FRONT_REMOTE
+    plain = make_mocked_request("GET", "/api/probe")
+    assert trusted_front_peer(plain) == {}

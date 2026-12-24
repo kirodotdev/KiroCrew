@@ -1342,8 +1342,14 @@ session. `KIROCREW_TRUSTED_FRONT_MODE` (`off`, `header` or `signed`; unset is `o
 and `KIROCREW_TRUSTED_FRONT_PORT` give that front a port of its own
 (`dashboard/trusted_front.py`). A request is a trusted-front request because of the
 socket it arrived on (`TrustedFrontGate.owns`: the port and an address the listener
-bound), never because of a header. The port admits no caller: every request on it
-is refused, and no Crew token, cookie or internal secret is read for it.
+bound), never because of a header. No Crew token, cookie or internal secret is
+read for it. In `header` mode the port admits the owner the front names in a
+header; `signed` mode admits no caller.
+
+`header` mode trusts the front for who the person is and the port for who the
+front is. Any program that can connect to the port can send the header, commands an
+agent runs and app backends included, so the mode binds loopback only and suits a
+machine where the gateway and the front are the only tenants.
 
 Settings. They are environment variables, read once at gateway start
 (`trusted_front.load_settings`), because they describe the deployment; no config
@@ -1354,6 +1360,9 @@ key, Settings field or route sets them.
 | `KIROCREW_TRUSTED_FRONT_MODE` | `off`, `header` or `signed`, matched exactly as written: no trimming and no case folding. Any other value is logged and read as `off`. An LTS build ignores it (`edition_locks.UNKEYED_LOCKS["trusted_front"]`) |
 | `KIROCREW_TRUSTED_FRONT_PORT` | Required with a mode: a whole number from 1024 to 65535 that is not the gateway's own port, `dashboard.entry_port` or the SSM listener's port. Anything else stops the start (`TrustedFrontError`), before any app backend is spawned |
 | `KIROCREW_TRUSTED_FRONT_BIND` | The one address to bind. Unset binds both loopback addresses, as the entry port does. `header` mode accepts a loopback address only, and any other address stops the start. `signed` mode may name another address when the `bind_address` policy permits it (`urls.bind_permitted`); a refused address binds loopback. `KIROCREW_BIND` never widens this port |
+| `KIROCREW_TRUSTED_FRONT_OWNER_SUBJECT` | What the front calls the owner, in the front's own namespace. Kept as written and compared byte for byte. Unset or empty refuses every request, an empty presented value included, and is logged at start |
+| `KIROCREW_TRUSTED_FRONT_ORIGINS` | Comma-separated browser origins the front serves the dashboard on. Each must be an `http` or `https` origin, or the start stops; one the `dashboard_origins` policy refuses is logged and left out. Trusted only for a request on this port, never added to the shared `allowed_origins` |
+| `KIROCREW_TRUSTED_FRONT_SUBJECT_HEADER` | The header the front names the person in, an HTTP field name; default `X-Forwarded-User`. Anything else stops the start |
 
 Listener. `trusted_front.start` binds the port right after the entry port, through
 the gateway's own `_bind_once`, and sets the gate before a site accepts a
@@ -1361,30 +1370,54 @@ connection. A port that cannot be bound, or `[::1]:<port>` held by another proce
 stops the start and leaves no listener and no gate. The port opens in the regular
 and the headless `kirocrew gateway`; the API-only server (`--slack-only`) opens
 none. The listeners have no listener guard, so on Windows a failed accept closes
-the port until the gateway restarts.
+the port until the gateway restarts. In `header` mode the start also logs, as a
+warning, the rule the mode rests on: use it only on a host where the gateway is the
+only tenant and the front is the only other process that can reach loopback.
 
 The layer. `trusted_front_middleware` sits just inside the entry gate, outer to the
 deny-audit boundary, the web origin routers and every barrier and auth layer. On
 the port it:
 
-1. marks the request (`origin.TRUSTED_FRONT_REQUEST_KEY`, read through
-   `origin.is_trusted_front_request`) and replaces `request.remote` with
-   `trusted-front`, which is no address. So `origin.is_direct_local_request` and
-   `is_host_forwarded_request` are false, `is_proxied_request` is true, and every
-   test of the form `is_loopback(request.remote)` reads the request as remote. A
-   copy of the request (`request.clone`) reads the socket's peer again but keeps the
-   mark, so the three predicates and the update step-up's `_loopback_peer` read the
-   mark as well;
+1. makes the request the rest of the chain serves: a copy that carries the mark
+   (`origin.TRUSTED_FRONT_REQUEST_KEY`, read through
+   `origin.is_trusted_front_request`), whose `request.remote` is `trusted-front`,
+   which is no address, and which has no subject header. So no barrier, handler,
+   app backend or log line reads it; its values are kept under a request key that
+   token auth removes, and a request whose headers cannot be rebuilt without it is
+   answered 400.
+   With that peer, `origin.is_direct_local_request` and `is_host_forwarded_request`
+   are false, `is_proxied_request` is true, and every test of the form
+   `is_loopback(request.remote)` reads the request as remote. A later copy of the
+   request (`request.clone`) reads the socket's peer again but keeps the mark, so
+   the three predicates and the update step-up's `_loopback_peer` read the mark as
+   well, and every copy made inside the layer passes
+   `origin.trusted_front_peer(request)`, which keeps the peer
+   (`test_every_copy_of_a_request_inside_the_layer_keeps_the_peer`);
 2. refuses a relay handover, which the relay client only ever sends to the gateway's
    own port;
 3. refuses a header that authenticates a process on this machine
    (`limits.LOCAL_CREDENTIAL_HEADERS`), a path that is not in canonical form, a
    strict internal path, and the routes no remote caller reaches
    (`limits.remote_route_limit`: instances, Crew's local tokens and secrets,
-   shutdown);
+   shutdown), and two routes that table leaves open (`_CREDENTIAL_ROUTES`, answered
+   `trusted_front_local_credential`): `POST /v1/crew/owner/grants`, whose client
+   secret the entry port would honour long after the front's session, and
+   `POST /api/auth/logout`, which reads and revokes the Crew cookies it is sent and
+   answers `Set-Cookie`;
 4. requires `Host` to name the address the connection arrived on (`localhost` too
-   when that address is loopback), so no app web origin and no relay browser origin
-   is served here.
+   when that address is loopback) or the host of a configured front origin, the port
+   not compared (`origin.trusted_front_host_allowed`), so no app web origin and no
+   relay browser origin is served here.
+
+Origin, Host and redirect. For a request with the mark, `check_origin` (CSRF, the
+WebSocket upgrades, auth refresh) trusts the configured front origins and nothing
+else. Its same-origin fallback, a loopback `Origin` equal to `Host`, does not apply:
+behind a front `Host` is what the front sends, so the match proves no same-origin
+page. `check_host` applies the rule in step 4, the host canonical redirect never
+redirects, and `is_https_request` honours `X-Forwarded-Proto: https`. The CSRF
+bearer exception does not apply: no bearer is read on the port. A request with no
+`Origin` is refused by CSRF, since its peer is no loopback address. The shared
+`allowed_origins` of the gateway's own port is unchanged.
 
 Token auth. `token_auth_middleware(trusted_front=...)` decides a request that
 carries the mark, or whose socket the gate owns, before the SSM gate, the direct
@@ -1394,18 +1427,44 @@ reads none either: `_embed_parent_port` names no parent for a request with the
 mark, so a Crew token in its query or cookie adds no `frame-ancestors` origin
 (`server_runtime/security_headers.py`). The bypass paths (static
 files, the liveness probes, the SPA shell) are decided there too: a health check
-uses the gateway's own port.
+uses the gateway's own port. In `header` mode it admits the request when the
+subject header held exactly one value equal to the owner subject; a missing header,
+two values or any other value is refused. An admitted request is published the way
+the relayed owner of a personal Crew is (`kiro_relay/admission.py`): `user` is the
+owner's dashboard subject (`relay_owner_subject`: `owner_id`, else `local-app`),
+`app` is present and empty, `auth_token` is empty, `is_dashboard_user` is true and
+`auth_from_query_token` false. So every owner gate decides for it as for the owner
+at the machine, while every gate that asks for a local request refuses it. No
+cookie is set on the response.
+
+Identity. The actor is `identity.trusted_front_principal`: the local operator's id
+for that subject with provenance `trusted_front` (`Provenance.TRUSTED_FRONT`),
+device `trusted-front`, transport `remote`. People records it as the local operator
+(`_people_principal`), so the owner's entry does not flip between tabs. A gate that
+requires `LOCAL_OPERATOR` refuses it: Kiro memory (`handlers/memory_kiro.py`),
+invite management, and the personal-memory and shared-Crew checks read it as a
+network caller. `crew_mode.viewer_via` answers `unknown`. Audit rows name it
+`trusted-front` (`audit_actor`, with the `_via_proxy` suffix), and a bearer link
+minted from it gets no lifetime (`_caller_bounds`). A Crew API card plan step that
+`remote_route_limit` refuses answers 422 `capability_unavailable`, as for a relayed
+owner. `GET /api/auth/me` answers `auth_method: "trusted_front"` with
+`session_exp` and `refresh_exp` 0 and reads no cookie, so the page schedules no
+token refresh. `GET /api/remote-control` answers `relayed: true` and
+`PUT /api/remote-control` is refused with 403 `relay_remote_control_refused`, as
+for a relayed owner: turned off through the front, Remote Control could only be
+turned on again at the machine (`handlers/remote_control.py`).
 
 | Refused on the port | Status | `code` |
 |---|---|---|
-| Any request the layer passed on | 403 | `trusted_front_refused` |
+| A request token auth does not admit | 403 | `trusted_front_refused` |
 | A local credential header, a strict internal path, a relay handover | 403 | `trusted_front_local_only` |
 | `/api/instances` and under it | 403 | `instances_disabled` |
 | A local token, secret or credential route | 403 | `trusted_front_local_credential` |
 | `/api/shutdown` | 403 | `trusted_front_shutdown_refused` |
 | A path not in canonical form | 403 | `trusted_front_path_noncanonical` |
-| A `Host` that names another address | 403 | `trusted_front_host` |
+| A `Host` that names another address or host | 403 | `trusted_front_host` |
 | A socket address that cannot be read, on any port, while the gate is set | 400 | `trusted_front_socket` |
+| Headers that cannot be rebuilt without the subject header | 400 | `trusted_front_header_invalid` |
 
 Each body is `{"error", "code"}` with `Cache-Control: no-store` and no
 `X-Auth-Required`, so the dashboard page does not try a token refresh.
@@ -1414,7 +1473,7 @@ Every site that tests a peer address as "this machine" is listed with the reason
 cannot take a request on this port for a local one in
 `test/test_trusted_front_port.py` (`RAW_SITE_DECISIONS`), keyed by the same file
 list the SSM listener's test keeps, so a new site fails until it is decided for both.
-Pinned by `test/test_trusted_front_port.py`.
+Pinned by `test/test_trusted_front_port.py` and `test/test_trusted_front_header.py`.
 
 #### Direct tailnet listener: daemon identity instead of a token
 
@@ -2652,7 +2711,8 @@ already names where to sign in.
 | Internal call that names no session, from a process that cannot be identified | `internal_auth.sessionless_caller`, `source=token_auth` | `denied` (every refusal, both modes, every platform) | request path; `error` is `names no session; caller process not identified`; caller as above. Also writes a `dashboard.token_auth` `denied` row. |
 | Internal call that names no session, from an app backend this gateway spawned | `internal_auth.sessionless_caller`, `source=token_auth` | `attributed_to_app` (both modes, at most one per app and path per 600 s) | request path; `error` is `names no session; app=<app>`; caller as above. A path that is not the app's own is refused in both modes: outcome `denied` on every refusal, `error` `names no session; app=<app>; not one of its own paths`. In enforce mode a backend on a unix socket that the host check does not admit is refused instead: outcome `denied`, `error` `names no session; app backend not verified`. Each refusal also writes a `dashboard.token_auth` `denied` row. |
 | Request refused by the trusted-front layer | `trusted_front`, `source=trusted_front` | `denied` | request path; `error` is the refusal's `code`; caller is the socket's peer address; `forwarded=true` |
-| Request refused at token auth on the trusted-front port | `dashboard.token_auth` | `denied` | `trusted front: no caller is admitted`; caller is `trusted-front` |
+| Request refused at token auth on the trusted-front port | `dashboard.token_auth` | `denied` | `trusted front: <reason>`; caller is `trusted-front`; the value the front presented is never logged |
+| Request admitted on the trusted-front port | `dashboard.token_auth` | `granted` | `trusted front header`; caller `trusted-front` |
 | SPA shell served on cold-start nav | `dashboard.token_auth` | `shell_unauth` (no token) / `shell_unauth_invalid_token` (expired/forged token) | request path. **These replace `denied`/403 for non-API `GET`/`HEAD` navigations** — any volume-based scanning/brute-force alert keyed on `denied` or 403 counts for nav paths MUST also watch these two outcomes, or credential-less probing of a remote-exposed dashboard goes invisible. A forged token on a nav serves the secret-free shell but keeps the distinct `shell_unauth_invalid_token` signal (not `ok`). |
 
 ## Security Properties
