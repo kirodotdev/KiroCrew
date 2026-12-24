@@ -380,7 +380,6 @@ class TaskRunner:
         auto_approve: bool = False,
         adopting: bool = False,
         app_agent: str = "",
-        agent_checked: Callable[[], Awaitable[None]] | None = None,
     ) -> str:
         self._require_workflow_ready()
         run = self._runs.get(task_id)
@@ -434,8 +433,6 @@ class TaskRunner:
                 raise AgentTurnRefused(
                     f"run {task_id} keeps agent {run.agent!r}, not {app_agent!r}"
                 )
-            if agent_checked is not None:  # the caller's audit row, before any later refusal
-                await agent_checked()
 
             # Guard: limit concurrent running tasks — check BEFORE mutating state.
             # With the task queue attached the cap is the lane's: excess steps
