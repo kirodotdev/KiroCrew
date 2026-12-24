@@ -101,8 +101,19 @@ describe('useCanSetApprovalModes', () => {
     expect(result.current).toMatchObject({ can: false, checkFailed: true })
     void result.current.retry()
     expect(viewer.ownerRetry).toHaveBeenCalledTimes(1)
-    // Outside a session nothing is offered, so nothing is said.
-    const outside = renderHook(() => useApprovalModeGate(false))
-    expect(outside.result.current.checkFailed).toBe(false)
+    // In a chat that is no teammate's session nothing is offered, so nothing is said.
+    viewer.slots.push({ key: 'dashboard:bot', teammate_session: false })
+    const bots = renderHook(() => useApprovalModeGate(false, { sessionKey: 'dashboard:bot' }))
+    expect(bots.result.current.checkFailed).toBe(false)
+  })
+
+  it('says so when the owner check failed where no session is named, as Settings opened directly', () => {
+    viewer.known = false
+    viewer.ownerFailed = true
+    const { result } = renderHook(() => useApprovalModeGate(false))
+    expect(result.current).toMatchObject({ can: false, checkFailed: true })
+    void result.current.retry()
+    expect(viewer.ownerRetry).toHaveBeenCalledTimes(1)
+    expect(renderHook(() => useApprovalModeGate(true)).result.current.checkFailed).toBe(false)
   })
 })

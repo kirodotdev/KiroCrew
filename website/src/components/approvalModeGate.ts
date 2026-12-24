@@ -22,8 +22,9 @@ type GateOptions = {
  * server decides it; the request then names that session, and the server checks
  * it again. A remote session belongs to the other machine, so it never passes.
  *
- * `checkFailed`: a teammate's own access check failed with no answer yet, so the
- * controls stay hidden and the surface says so (`retry` reads it again).
+ * `checkFailed`: the viewer's access check failed with no answer yet, in a session
+ * or with none named, so the controls stay hidden and the surface says so (`retry`
+ * reads it again).
  * `teammate`: the gate is open for a teammate, not the owner: the new-chat default
  * then moves only with an All chats press from that session.
  */
@@ -34,9 +35,10 @@ export function useApprovalModeGate(remote = false, { fetch = true, sessionKey =
   const teammateSession = useAppSelector(s => !!sessionKey && s.dashboard.slots?.find(r => r.key === sessionKey)?.teammate_session === true)
   const needed = !remote && notOwner && teammateSession
   const gate = useViewerClearsOwnerGate(dashboardQueryClient, needed && fetch)
-  // In a session, a failed owner check is a failed access check too: the controls
+  // In a session, or where no session is named (Settings opened directly, which only
+  // the owner can use), a failed owner check is a failed access check too: the controls
   // stay closed, the surface says so, and Retry reads the check that failed.
-  const ownerCheckFailed = !remote && teammateSession && ownerCheck.failed
+  const ownerCheckFailed = !remote && (teammateSession || !sessionKey) && ownerCheck.failed
   return {
     can: !remote && (owner || (needed && gate.clears)),
     teammate: needed && gate.clears,
