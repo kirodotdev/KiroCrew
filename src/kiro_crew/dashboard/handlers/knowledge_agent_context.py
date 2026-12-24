@@ -16,6 +16,11 @@ from functools import partial
 from aiohttp import web
 
 from kiro_crew.config.loader import KiroCrewConfig, coerce_config_field, data_home, read_config_text
+from kiro_crew.context_assembly.markers import (
+    neutralize_knowledge_title,
+    neutralize_untrusted_text,
+    untrusted_knowledge_document,
+)
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.crew_api_app_turn import (
     grant_allows_knowledge_change,
@@ -37,7 +42,7 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
 )
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.knowledge import audience
-from kiro_crew.knowledge.agent_source import add_agent_document
+from kiro_crew.knowledge.agent_source import AGENT_SOURCE_TYPE, add_agent_document
 from kiro_crew.knowledge.ingestion import _redact
 from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg
 
@@ -54,6 +59,21 @@ def _estimate_tokens(text: str) -> int:
     return len(text) // 4
 
 
+def agent_card_content(title: str, body: str) -> str:
+    """The prompt entry for a knowledge hit an agent wrote: its heading and body, fenced."""
+    return untrusted_knowledge_document(f"## {title}\n{body}")
+
+
+def _agent_heading(result: dict) -> str:
+    """An agent-written hit's heading as the chat writes any hit's: title and source.
+
+    The source tells same-titled hits from different sources apart for citation.
+    """
+    title = neutralize_knowledge_title(_redact(result.get("title")) or "(untitled)")
+    source = _redact(result.get("source"))
+    return f"{title} ({neutralize_knowledge_title(source)})" if source else title
+
+
 def _build_context_card(result: dict, content: str, tokens: int) -> dict:
     """Build a chat-injection context card with citation fields.
 
@@ -65,10 +85,17 @@ def _build_context_card(result: dict, content: str, tokens: int) -> dict:
     ``section_title``/``chunk_range`` come from the item's stored location.
     Any field is absent (None) when the source type or item does not afford it.
     """
-    safe_content = _redact(content) or ""
+    plain = _redact(content) or ""
+    title = _redact(result["title"]) or "(untitled)"
+    # An agent wrote this hit, title included: ``prompt`` is its whole entry, heading
+    # inside the untrusted fence, which the chat sends instead of a heading plus
+    # ``content``. ``title`` and ``content`` stay as written, for display.
+    written = result.get("source_type") == AGENT_SOURCE_TYPE
+    prompt = agent_card_content(_agent_heading(result), plain) if written else None
+    safe_content = plain
     return {
         "id": result["id"],
-        "title": _redact(result["title"]) or "(untitled)",
+        "title": title,
         "source": _redact(result.get("source")),
         "source_type": _redact(result.get("source_type")),
         "source_name": _redact(result.get("source_name")),
@@ -80,8 +107,10 @@ def _build_context_card(result: dict, content: str, tokens: int) -> dict:
         "chunk_range": _redact(result.get("chunk_range")),
         "match_type": result.get("match_type", "keyword"),
         "tokens": tokens,
-        "summary": _redact(result.get("summary")) or safe_content[:200],
+        "summary": _redact(result.get("summary")) or plain[:200],
         "content": safe_content,
+        # What the chat sends to the model for this hit; the chip shows ``content``.
+        "prompt": prompt,
     }
 
 
@@ -192,14 +221,40 @@ async def search_for_context(request: web.Request) -> web.Response:
     for r in results:
         # _redact() calls redact_exfiltration_urls() + redact_credentials() (see ingestion.py)
         content = _redact(r.get("content", "")) or ""
-        tokens = _estimate_tokens(content)
+        # An agent-written hit is sent as its fenced entry (``agent_card_content``),
+        # so that whole entry is what the budget counts; the shown text is not changed.
+        fence = 0
+        if r.get("source_type") == AGENT_SOURCE_TYPE:
+            fence = len(agent_card_content(_agent_heading(r), ""))
+            # Neutralizing can lengthen the body: the sent length is what is measured.
+            sent = fence + len(neutralize_untrusted_text(content))
+        else:
+            sent = len(content)
+        tokens = _estimate_tokens(" " * sent)
         remaining_budget = max_tokens - total_tokens
         if remaining_budget <= 0:
             break
         if tokens > remaining_budget:
-            content = content[: remaining_budget * 4]
-            tokens = remaining_budget
-        cards.append(_build_context_card(r, content, tokens))
+            if remaining_budget * 4 <= fence:
+                # This hit's fence alone does not fit; a later hit without one may.
+                continue
+            content = content[: remaining_budget * 4 - fence]
+            tokens = _estimate_tokens(" " * (len(content) + fence))
+        card = _build_context_card(r, content, tokens)
+        if fence:
+            # Charged as sent: the fenced, neutralized entry.
+            tokens = card["tokens"] = _estimate_tokens(card["prompt"])
+            # A neutralized marker is longer than the text it replaces: cut the body
+            # by what it grew and build again, a few times at most.
+            for _ in range(4):
+                if tokens <= remaining_budget or not content:
+                    break
+                content = content[: max(0, len(content) - (tokens - remaining_budget) * 4 - 16)]
+                card = _build_context_card(r, content, tokens)
+                tokens = card["tokens"] = _estimate_tokens(card["prompt"])
+            if tokens > remaining_budget:
+                continue
+        cards.append(card)
         total_tokens += tokens
 
     _sel_log("search_for_context", query=_redact(q), results=len(cards))

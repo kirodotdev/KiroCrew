@@ -252,13 +252,16 @@ async def test_a_document_added_over_mcp_is_extracted_on_kas_and_found_with_its_
         window = _launches(launch_log)[before_ingest:]
 
         source_lines = [line for line in found.splitlines() if line.startswith("**Source:**")]
-        link_lines = [line for line in found.splitlines() if line.startswith("**Link:**")]
+        link_lines = [
+            line for line in found.splitlines() if line.startswith("**Link (writer-supplied):**")
+        ]
         print("kiro-cli launches:", [e["argv"] for e in _launches(launch_log)])
         print("search source lines:", source_lines)
         print("search link lines:", link_lines)
         assert SEARCH_WORD in found, found
         assert source_lines, found
-        assert link_lines == [f"**Link:** {DOC_SOURCE_URI}"], found
+        # An agent-added document is fenced and its link named as the writer's.
+        assert link_lines == [f"**Link (writer-supplied):** {DOC_SOURCE_URI}"], found
 
         # Nothing started kiro-cli: KAS runs Kiro Crew's own engine.
         assert window == [], window

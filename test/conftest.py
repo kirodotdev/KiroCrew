@@ -592,6 +592,7 @@ from conftest_resets_pod import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_pod_host_lend_cache,
 )
 from conftest_resets_proxy import _reset_proxy_environment  # noqa: E402,F401
+from conftest_resets_reader_warnings import _fresh_reader_warn_once_sets  # noqa: E402,F401
 from conftest_resets_reasoning_effort import _reset_reasoning_effort_globals  # noqa: E402,F401
 from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _drop_buffered_recall_uses,

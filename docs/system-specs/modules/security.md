@@ -9844,6 +9844,13 @@ All outbox downloads include:
   host provides it, so Windows cannot translate embedded LF bytes to CRLF and
   corrupt archives or media between validation and the restricted write.
 
+#### Wide text at the other credential readers
+
+UTF-16 or UTF-32 text read as UTF-8 keeps a NUL beside every character, so no credential pattern matches it. Each reader below reads it as what it is, and refuses only a key it then finds; wide text with no key, UTF-8 text and binary files are handled as before.
+
+- Decision-request scrub (`decisions/gate.py` `scrub_reason`, run on a worker thread by `decide`): `scan_text.scan_texts` adds the wide readings (`wide_text.readings`) of each field and escape level whose bytes hold printable ASCII at a wide spacing. Hex or base64 of wide text is not read here: the redaction engine's encoded-run detector (`redaction_structured/encoded.py`) is the one place that decodes runs, and it does not yet read NUL-spaced text.
+- Foreign-agent memory and instruction import (`onboarding_scan._read_text(..., wide=True)`): a file holding a NUL is also read with its NULs removed and, when `wide_text_codec` names one, decoded as wide text; a reading that holds a key or a link `_refuses_text` refuses is what the gates read, and the file is refused. Otherwise it imports as the UTF-8 read, as before.
+
 #### Dashboard File Download (`GET /api/file-download`, `file_api/transfer.py`)
 
 The file viewer's and file tree's Download serve a host file as `attachment`

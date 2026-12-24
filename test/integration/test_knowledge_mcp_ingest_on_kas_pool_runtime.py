@@ -156,10 +156,13 @@ async def test_a_document_added_over_mcp_is_extracted_on_the_pools_own_kas(
         assert not added.startswith("Could not add the document"), added
 
         source_lines = [line for line in found.splitlines() if line.startswith("**Source:**")]
-        link_lines = [line for line in found.splitlines() if line.startswith("**Link:**")]
+        link_lines = [
+            line for line in found.splitlines() if line.startswith("**Link (writer-supplied):**")
+        ]
         assert SEARCH_WORD in found, found
         assert source_lines, found
-        assert link_lines == [f"**Link:** {DOC_SOURCE_URI}"], found
+        # An agent-added document is fenced and its link named as the writer's.
+        assert link_lines == [f"**Link (writer-supplied):** {DOC_SOURCE_URI}"], found
 
         # Every chunk ran on the pool's own KAS process, not the background runtime.
         assert built and all(isinstance(w, RuntimeWorker) for _, w in built), built

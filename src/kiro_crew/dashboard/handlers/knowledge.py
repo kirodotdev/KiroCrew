@@ -72,11 +72,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_agent_context import (  # noqa: F401
         KNOWLEDGE_FETCH_MAX_TOKENS,
         KNOWLEDGE_FETCH_TOP_N,
+        _agent_heading,
         _build_context_card,
         _internal_only,
         _read_knowledge_config,
         _session_keeps_nothing,
         add_agent_document_route,
+        agent_card_content,
         agent_remove_source,
         agent_scope,
         ranked_results,
@@ -267,6 +269,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.config.loader import config_dir  # noqa: F401
     from kiro_crew.config.loader import data_home  # noqa: F401
     from kiro_crew.config.loader import read_config_text  # noqa: F401
+    from kiro_crew.context_assembly.markers import neutralize_knowledge_title  # noqa: F401
+    from kiro_crew.context_assembly.markers import neutralize_untrusted_text  # noqa: F401
+    from kiro_crew.context_assembly.markers import untrusted_knowledge_document  # noqa: F401
     from kiro_crew.dashboard import part_stream  # noqa: F401
     from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
     from kiro_crew.dashboard.chat_utils import drained_to_thread  # noqa: F401
@@ -295,6 +300,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.upload_limits import knowledge_upload_max_bytes  # noqa: F401
     from kiro_crew.executors import run_in_embed_pool  # noqa: F401
     from kiro_crew.knowledge import audience  # noqa: F401
+    from kiro_crew.knowledge.agent_source import AGENT_SOURCE_TYPE  # noqa: F401
     from kiro_crew.knowledge.agent_source import AGENT_SOURCE_URI  # noqa: F401
     from kiro_crew.knowledge.agent_source import add_agent_document  # noqa: F401
     from kiro_crew.knowledge.artifact_ingest import ARTIFACT_SOURCE_URI  # noqa: F401
