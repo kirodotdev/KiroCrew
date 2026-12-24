@@ -77,7 +77,9 @@ const { cancelPendingTrayHide } = require("./hide-to-tray");
 const { exitImmersiveModes } = require("./blocking-prompt");
 const { createMetricsRecorder } = require("./perf-metrics");
 const { initMochi, shutdownMochi, setMochiContentProtection } = require("./mochi/index");
-const { borrowSessionToken, sessionCookieHeader } = require("./mochi-session-token");
+const {
+  borrowSessionToken, sessionCookieHeader, sessionPortShared, setSharedPortCheck,
+} = require("./mochi-session-token");
 const { createAppWindowHost } = require("./app-window-host");
 const { clearCacheOnUpgrade } = require("./upgrade-cache");
 const { waitWhileGatewayStarts } = require("./gateway-wait");
@@ -674,6 +676,8 @@ const gateway = createGatewaySupervisor({
     windows?.menu.setSharingMenu(menuVisibility(state));
   },
 });
+// No borrowed session cookie goes to a `localhost` port the gateway reports as shared.
+setSharedPortCheck((url) => gateway.loopbackNameUncovered(url));
 
 // Windows shutdown, restart and sign-out emit `session-end` on the main window
 // and never `before-quit`, so the quit's stop below would never reach the
@@ -1325,6 +1329,7 @@ app.whenReady().then(async () => {
       backendUrl: BACKEND_URL,
       fetchGatewayAuth: () => fetchMochiGatewayAuth(BACKEND_URL),
       cookieHeader: sessionCookieHeader,
+      portShared: sessionPortShared,
       preloadPath: path.join(__dirname, "app-window-preload.js"),
       log: glog,
       displayMemoryPath: appWindowDisplays,
