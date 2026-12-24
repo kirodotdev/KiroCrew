@@ -401,6 +401,14 @@ run = sdk.get(run_id); time.sleep(0.02)
 run = await asyncio.to_thread(sdk.get, run_id); await asyncio.sleep(0.02)
 ```
 
+The loops tests build answer a thread call in the order the gateway's loop does:
+`test/conftest_loop_thread_answers.py` applies `loop_thread_answers.through_the_queue` to
+`asyncio.BaseEventLoop.run_in_executor`, so a call the thread queued on the loop, and a
+task created before the await, run before the test continues
+([platform-compat](platform-compat.md#a-threads-answer-waits-behind-the-calls-it-queued)).
+The apps' tests under `src/kiro_crew/apps/builtins` do not load that conftest and read
+the interpreter's own order.
+
 A test that waits for a child's signal file has the same race on the read side.
 `path.exists()` turns true the instant a child's `os.replace` lands, while the
 rename's own handle (or a scanner's) can still refuse an open with
