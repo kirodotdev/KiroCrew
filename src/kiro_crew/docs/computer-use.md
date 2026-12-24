@@ -679,8 +679,23 @@ card keeps the last picture, says **Ended**, and **View full screen** shows it f
 screen again. A past turn with no picture, such as one in a chat you reopened, shows no
 card. The chat page, a crewmate's chat and each pane of a split view or of the session
 grid show their own card, so several chats that use Computer Use at once each show
-theirs. The side chat, a chat inside an app and the crew chat window show no card. A
-sub-agent works in a session of its own, so the window it drives shows in no chat.
+theirs. The side chat, a chat inside an app and the crew chat window show no card.
+
+When a sub-agent drives a window, its card shows in the chat that started it, under the
+step that started it. The card's top row says which sub-agent it is, such as
+**Sub-agent: Budget**, before the window's app. Two sub-agents have two cards. A
+sub-agent that another sub-agent started shows in the same chat, beside it. The card runs as long as
+the sub-agent does, also after the chat's own turn ends. Only the chat that lists the
+sub-agent shows its window, and only to the people who may watch that chat's own card.
+
+When you send a message while the agent works, the card above your message stays live.
+The agent's next Computer Use step after it starts a new card below your message. A
+crewmate's chat keeps one card for the whole turn, above your message. When you edit and
+resend a message, or regenerate a reply, the cards of the sub-agents that the removed part
+started go with it.
+
+While a scheduled job runs, its chat shows no steps, so it shows no card for the window
+the job or its sub-agents drive.
 
 For a live picture, turn on **Live view of the agent's window** in
 Settings > Computer Use > **More**. It is off by default. On Linux, first check your
@@ -690,8 +705,8 @@ covers the agent's window. While the card is on screen
 (or expanded) in a tab you can see and the agent works, Kiro Crew captures that window
 itself, up to the **Max frame rate** you pick (1, 2 or 5 frames a second). Capturing
 takes at most a quarter of the time, so a large window updates more slowly. Up to three
-chats stream at once, and they share that quarter, so each one updates more slowly than
-one chat alone. Each frame passes the same checks as the agent's own screenshot, and the
+windows stream at once, sub-agents' windows included, and they share that quarter, so
+each one updates more slowly than one alone. Each frame passes the same checks as the agent's own screenshot, and the
 window is read again right after each capture, so a password field that appears during
 one holds that frame too. Frames are never saved or shown to the agent.
 
@@ -719,12 +734,12 @@ one holds that frame too. Frames are never saved or shown to the agent.
   give this line. The card says so from the agent's first Computer Use action
   on, also before any picture, for as long as the turn runs. Once it is undone, the live
   view starts with the agent's next action; until then the card says **agent idle**.
-- When three other chats are already streaming, the card says **Starts when another
-  chat's live view ends.** When another chat's window is slow to answer, the card says
-  **Paused: waiting for another chat's window**, until its own next picture, a few seconds
-  after that window answers. On Linux the agents and the live view share one connection to
-  the desktop's accessibility service, so a card also says so while another chat's agent
-  uses it, and with many chats driving at once it may say so most of the time.
+- When three other windows are already streaming, the card says **Live view starts when
+  another one ends.** When another window is slow to answer, the card says **Live view paused: another window is busy. Resumes by itself.**,
+  until its own next picture, a few seconds after that window answers. On Linux the agents
+  and the live view share one connection to the desktop's accessibility service, so a card
+  also says so while another agent uses it, and with many agents driving at once it may say
+  so most of the time.
 - The line also names a picture that is not live, with its time. **Last live
   picture** is the last one the live view showed, kept until a newer screenshot of the
   agent arrives. **Agent's screenshot** is what the agent itself last looked at. When you
@@ -739,7 +754,8 @@ one holds that frame too. Frames are never saved or shown to the agent.
   **Live view stopped: turned off in Settings** means it ran and then stopped because the
   setting was turned off, and has the same link.
 - The stream stops once no tab shows the card (you scroll it away or hide the tab), ten
-  seconds after the agent's last action, and at the end of its turn.
+  seconds after the agent's last action, and at the end of its turn, or of the sub-agent's
+  run.
 - Every dashboard signed in as this computer's owner gets the frames, including one you
   reach through an app that relays your own dashboard, such as Crew Tunnel. A Shared Crew
   teammate never does, and a request made with an app's own token is refused. An app's

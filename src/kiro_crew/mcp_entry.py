@@ -209,6 +209,8 @@ def slim_server(argv: list[str]) -> Callable[[], None] | None:
     sandbox_launch_mark.note()  # the governance tier reads it after the pop below
     os.environ.pop("KIROCREW_SANDBOX_ACTIVE", None)
     os.environ.pop("KIROCREW_SANDBOX_LEVEL", None)
+    # As cli.main: an entrypoint is never the app backend that owns the audit client.
+    os.environ.setdefault("KIROCREW_SEL_CLIENT_PID", "0")
     # A root run aimed at a person's data home is refused before anything can
     # write into it, project detection included; the full CLI prints the refusal.
     from kiro_crew.config import paths as config_paths

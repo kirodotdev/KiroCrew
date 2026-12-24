@@ -2707,8 +2707,14 @@ connection-private, mid-call respawn and prewarm -- through `_acquire_backend`:
   until a stub attaches, so a prewarmed entry never outranks one a chat
   reached) among the entries sharing its build-free key, so after an upgrade
   the older build idles out and frees its `HostBudget` charge once it is
-  reaped. A pinned (prewarmed) older build is still skipped until the prewarm
-  pass drops its key from the hot set. The pool keeps no record of which build is current:
+  reaped. The idle sweep and the LRU skip a pinned (prewarmed) entry, so prewarm
+  counts a server's builds as one hot key (`HotKeyStore.top_register_payloads`:
+  their hits add up and the payload is the build seen last; a resource holder's
+  Register, which replays the one its session's stub was accepted with, is not
+  recorded or loaded). After an upgrade,
+  the next prewarm pass (startup, a top-up every 120 s, a credential re-warm)
+  pins the new build and unpins the older one, which then idles out like any
+  idle backend. The pool keeps no record of which build is current:
   when a stub attaches to an older build while the newer one has none (a
   transparent respawn, a resource holder's replayed Register, an app callback),
   the newer idle build is the one that idles out, and the next chat cold-starts it.
@@ -8063,11 +8069,14 @@ Where either tool-result parser serialises a result object it does not otherwise
 (a kiro-cli `rawOutput.items[].Json` MCP result, the `json` item of kiro-cli's session
 JSONL that `AcpClient._jsonl_tool_results` reads back, KAS's flat
 `{response, imageBase64Urls, message}` `rawOutput`, codex's `rawOutput.result`),
-`_without_image_data` first replaces each image block's `data` and each
-`imageBase64Urls` entry with `[image data omitted]`. Everything that reads the parsed
-`tool_output` gets that text: the Output tab, the transcript row, and a PostToolUse
-hook's `tool_response.output`, so a user hook sees `[image data omitted]` where the
-base64 was. A result with no image field is serialised byte for byte as before
+`_without_image_data` first walks the whole object and replaces every binary payload
+it carries, at any depth: the `data` of an `image`, `audio` or `base64` (`source`)
+block, with `type` compared without case; an MCP resource's `blob`; each
+`imageBase64Urls` entry; and any base64 `data:` URL string. An image value becomes
+`[image data omitted]`, any other `[binary data omitted]`. Everything that reads the
+parsed `tool_output` gets that text: the Output tab, the transcript row, and a
+PostToolUse hook's `tool_response.output`, so a user hook sees the marker where the
+base64 was. A result with no such field is serialised byte for byte as before
 (`test/test_tool_result_image_data.py`). The scrub does not touch the harness's own
 session files (kiro-cli's replay transcript under `<kiro home>/sessions/cli`).
 

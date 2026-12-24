@@ -27,6 +27,7 @@ from kiro_crew.dashboard.app_credential_cutoff import (
     remember_socket_credential,
 )
 from kiro_crew.dashboard.chat_utils import effective_session_key, subagent_event_slot
+from kiro_crew.dashboard.computer_use_live_runs import driving_fields
 from kiro_crew.dashboard.origin import check_ws_origin as _check_ws_origin
 from kiro_crew.dashboard.skill_read_ahead import read_ahead as read_skills_ahead
 from kiro_crew.dashboard.slot_list_pass import shared_slot_pass
@@ -395,6 +396,8 @@ def build_subagent_snapshot(a: Any, *, now: float | None = None) -> dict:
         "last_tool_call_id": _r(getattr(a, "last_tool_call_id", "") or ""),
         "tool_count": a.tool_count,
         "stalled": a.stalled,
+        # The run drives a window: a page that joins late still shows its live view.
+        **driving_fields(a),
     }
     # The wave this agent belongs to, when it is part of one. Mirrors the live
     # ``_subagent_event`` stamp so a reconnect replay keeps the panel's batch

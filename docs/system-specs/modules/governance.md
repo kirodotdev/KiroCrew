@@ -3107,7 +3107,8 @@ real arguments** the ACP event carries:
   `raw_params["path"]` → `filesystem.read`. When every read target the
   arguments name is anchored (a local path that `tool_paths._is_anchored`
   with `require_drive` calls absolute, so with a drive or UNC share on
-  Windows, and spelled so that `~` / `$VAR` / `%VAR%` expansion leaves it
+  Windows (without it a rooted path with no drive counts too, on every Python
+  version, although `ntpath.isabs` rejects one from 3.13), and spelled so that `~` / `$VAR` / `%VAR%` expansion leaves it
   unchanged, since the matcher expands it but the reading tool may not; or a
   guest path its workdir anchors) and every batch `operations` entry names a
   path (an Image entry keeps its title), `gate_decision` judges the read on them and drops the

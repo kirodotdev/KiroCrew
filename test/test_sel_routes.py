@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import time
 import types
+from collections import OrderedDict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -151,12 +152,98 @@ async def test_an_app_cannot_write_the_gateways_security_event_kinds(rec, method
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("op", ["publish", "internal_auth", f"{_A}.publish"])
-async def test_the_operation_is_kept_under_the_apps_own_namespace(rec, op) -> None:
+@pytest.mark.parametrize(
+    ("op", "relative", "stored"),
+    [
+        ("publish", True, f"{_A}.publish"),
+        ("internal_auth", True, f"{_A}.internal_auth"),
+        # A relative operation is always prefixed: a verb that starts with the app name
+        # stays distinct from the bare one.
+        (f"{_A}.publish", True, f"{_A}.{_A}.publish"),
+        # A request without the flag keeps the rule the route always had.
+        ("publish", None, f"{_A}.publish"),
+        ("internal_auth", None, f"{_A}.internal_auth"),
+        (f"{_A}.publish", None, f"{_A}.publish"),
+        (f"{_A}.publish", False, f"{_A}.publish"),
+    ],
+)
+async def test_the_operation_is_kept_under_the_apps_own_namespace(
+    rec, op, relative, stored
+) -> None:
+    body: dict[str, Any] = {
+        "method": "log_api_access",
+        "kwargs": {"operation": op, "outcome": "ok"},
+    }
+    if relative is not None:
+        body["relative"] = relative
+    async with _client() as client:
+        assert await _post(client, _A, _tok(_A), body) == 204
+    assert rec.app_rows()[0][1]["operation"] == stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["yes", 1, None, []])
+async def test_a_relative_flag_that_is_not_a_boolean_is_a_400(rec, flag) -> None:
+    body = {**_OK, "relative": flag}
+    async with _client() as client:
+        assert await _post(client, _A, _tok(_A), body) == 400
+    assert rec.rows == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op", "stored"),
+    [
+        ("Publish Doc", "Publish_Doc"),
+        ("a\nb\x00c\x1b[31md", "a_b_c__31md"),
+        ("x" * 200, "x" * 64),
+        ("", "unnamed"),
+    ],
+)
+async def test_the_operation_is_normalized_and_the_row_is_kept(rec, op, stored) -> None:
     body = {"method": "log_api_access", "kwargs": {"operation": op, "outcome": "ok"}}
     async with _client() as client:
         assert await _post(client, _A, _tok(_A), body) == 204
-    assert rec.app_rows()[0][1]["operation"] == f"{_A}.{op.removeprefix(_A + '.')}"
+    assert [kw["operation"] for _n, kw in rec.app_rows()] == [f"{_A}.{stored}"]
+
+
+@pytest.mark.asyncio
+async def test_an_operation_over_200_characters_is_a_400_and_writes_nothing(rec) -> None:
+    """The limit counts the operation as sent, before the ``<app>.`` prefix."""
+    body = {"method": "log_api_access", "kwargs": {"operation": "x" * 201, "outcome": "ok"}}
+    async with _client() as client:
+        assert await _post(client, _A, _tok(_A), body) == 400
+    assert rec.app_rows() == []
+
+
+_TOKEN_A = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0"  # 40 characters
+_TOKEN_B = "Zy9Xw8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0FeDcBaAbCd"  # 40 characters
+_SECRET_OPERATIONS = [
+    ("https://user:pa55word@host.example/x", "pa55word"),
+    ("curl -u user:hunter2 host.example", "hunter2"),
+    (f"Authorization: Bearer {_TOKEN_A}", _TOKEN_A),
+    (f"https://h/x?access_token={_TOKEN_B}", _TOKEN_B),
+]
+
+
+def no_part_of(secret: str, stored: str) -> bool:
+    """True when no 5-character run of *secret* appears in *stored*."""
+    return not any(secret[i : i + 5] in stored for i in range(len(secret) - 4))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("op", "secret"), _SECRET_OPERATIONS)
+async def test_a_credential_in_the_operation_is_redacted_before_it_is_normalized(
+    rec, op, secret
+) -> None:
+    """Normalizing first would strip the delimiters the redactor reads."""
+    body = {"method": "log_api_access", "kwargs": {"operation": op, "outcome": "ok"}}
+    async with _client() as client:
+        assert await _post(client, _A, _tok(_A), body) == 204
+    (row,) = rec.app_rows()
+    stored = row[1]["operation"]
+    assert no_part_of(secret, stored)
+    assert stored.startswith(f"{_A}.") and "\n" not in stored
 
 
 @pytest.mark.asyncio
@@ -196,7 +283,6 @@ async def test_a_body_that_names_an_identity_field_is_a_400(rec, key) -> None:
         {"method": "log_api_access", "kwargs": {"operation": "o"}},
         {"method": "log_api_access", "kwargs": {"operation": "o", "outcome": "ok", "critical": 1}},
         ["not", "an", "object"],
-        {"method": "log_api_access", "kwargs": {"operation": "x" * 201, "outcome": "ok"}},
     ],
 )
 async def test_a_malformed_body_is_a_400_and_writes_nothing(rec, body) -> None:
@@ -364,3 +450,171 @@ async def test_a_failed_write_is_a_500_that_echoes_nothing(rec) -> None:
             )
             assert resp.status == 500
             assert "secret" not in await resp.text()
+
+
+@pytest.mark.asyncio
+async def test_a_retry_that_overlaps_the_first_write_does_not_write_again(rec, monkeypatch) -> None:
+    """The first write is still running when the client's retry (the same row id) arrives."""
+    import threading
+
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+
+    entered, release = threading.Event(), threading.Event()
+    writes: list[str] = []
+
+    def slow_write(app: str, method: str, kwargs: dict[str, Any], **_kw: Any) -> None:
+        writes.append(kwargs["operation"])
+        entered.set()
+        release.wait(FALLBACK_TIMEOUT_SECS)
+
+    checks: list[int] = []
+    real_seen = sel_routes._seen_before
+
+    def counted(app: str, row_id: str) -> bool:
+        checks.append(1)
+        return real_seen(app, row_id)
+
+    monkeypatch.setattr(sel_routes, "_write", slow_write)
+    monkeypatch.setattr(sel_routes, "_seen_before", counted)
+    body = {**_OK, "id": "0123456789abcdef0123456789abcdef"}
+    async with _client() as client:
+        token = _tok(_A)
+        first = asyncio.ensure_future(_post(client, _A, token, body))
+        await async_wait_until(entered.is_set)
+        second = asyncio.ensure_future(_post(client, _A, token, body))
+        await async_wait_until(lambda: len(checks) == 2)  # the retry is inside the handler
+        release.set()
+        assert await first == 204 and await second == 204
+    assert writes == ["a.b"]
+
+
+@pytest.mark.asyncio
+async def test_a_row_the_log_could_not_take_is_not_remembered_as_written(rec, monkeypatch) -> None:
+    """With an id the write is synchronous and raises; the retry of that row then writes it."""
+    written: list[str] = []
+    healthy = False
+
+    class _Log:
+        def log_api_access(self, **kwargs: Any) -> None:
+            if not healthy and kwargs.get("critical"):
+                raise OSError("log unavailable")
+            if not healthy:
+                return  # an unavailable log drops a row that is not critical, without an error
+            written.append(kwargs["operation"])
+
+    monkeypatch.setattr(sel_routes, "sel", lambda: _Log())
+    body = {**_OK, "id": "fedcba9876543210fedcba9876543210"}
+    async with _client() as client:
+        token = _tok(_A)
+        assert await _post(client, _A, token, body) == 500
+        healthy = True
+        assert await _post(client, _A, token, body) == 204
+        assert await _post(client, _A, token, body) == 204  # remembered now: not written again
+    assert written == [f"{_A}.a.b"]
+
+
+@pytest.mark.asyncio
+async def test_writes_still_running_are_bounded_and_the_bound_frees_when_they_end(
+    rec, monkeypatch
+) -> None:
+    """Over the cap a call is a retryable 503 and nothing more is queued; a finished write frees it."""
+    import threading
+
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+
+    started: list[str] = []
+    release = threading.Event()
+
+    def slow_write(app: str, method: str, kwargs: dict[str, Any], **_kw: Any) -> None:
+        started.append(app)
+        release.wait(FALLBACK_TIMEOUT_SECS)
+
+    monkeypatch.setattr(sel_routes, "_write", slow_write)
+    monkeypatch.setattr(sel_routes, "_BURST", 2)
+    monkeypatch.setattr(sel_routes, "_writes_in_flight", 0)
+    async with _client() as client:
+        first = asyncio.ensure_future(_post(client, _A, _tok(_A)))
+        second = asyncio.ensure_future(_post(client, _B, _tok(_B)))
+        await async_wait_until(lambda: len(started) == 2)  # two writes running: the cap
+        resp = await client.post(f"/api/apps/{_A}/_sel", params={"token": _tok(_A)}, json=_OK)
+        assert resp.status == 503
+        assert resp.headers["Retry-After"] == "1"
+        assert (await resp.json())["code"] == "sel_busy"
+        assert len(started) == 2  # nothing was submitted for the refused call
+
+        release.set()
+        assert await first == 204 and await second == 204
+        await async_wait_until(lambda: sel_routes._writes_in_flight == 0)  # freed at the end
+        assert await _post(client, _B, _tok(_B)) == 204
+
+
+def _seed_route_state(app: str) -> None:
+    sel_routes._buckets[app] = [1.0, 0.0, 0.0]
+    ids = sel_routes._written.setdefault(app, OrderedDict())
+    sel_routes._remember(ids, "0123456789abcdef0123456789abcdef")
+
+
+def test_a_disabled_app_leaves_nothing_behind_in_the_route(rec) -> None:
+    """The write that leaves an app disabled drops its limiter bucket and retry ids."""
+    _seed_route_state(_A)
+    _seed_route_state(_B)
+
+    _write_installed(_A, InstalledApp(name=_A, version="1.0.0", enabled=False))
+
+    assert _A not in sel_routes._buckets and _A not in sel_routes._written
+    assert _B in sel_routes._buckets and _B in sel_routes._written  # another app's stays
+
+
+def test_an_enabled_write_keeps_the_apps_route_state(rec) -> None:
+    _seed_route_state(_A)
+
+    _write_installed(_A, InstalledApp(name=_A, version="1.0.1", enabled=True))
+
+    assert _A in sel_routes._buckets and _A in sel_routes._written
+
+
+def test_an_uninstalled_app_leaves_nothing_behind_in_the_route(rec) -> None:
+    from kiro_crew.apps.manager_uninstall import uninstall_app
+
+    _seed_route_state(_A)
+
+    result = uninstall_app(_A, keep_data=False)
+
+    assert result.ok, result.error
+    assert _A not in sel_routes._buckets and _A not in sel_routes._written
+
+
+@pytest.mark.asyncio
+async def test_a_refused_call_does_not_reset_the_limiter_of_the_app_it_names(rec) -> None:
+    """An unauthenticated call naming an app must not clear that app's state."""
+    _seed_route_state(_A)
+    async with _client() as client:
+        assert await _post(client, _A, None) in (401, 403)  # no token
+        assert await _post(client, _A, _tok(_B)) == 403  # another app's token
+    assert _A in sel_routes._buckets and _A in sel_routes._written
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_ends_after_its_app_was_removed_leaves_no_state_behind(
+    rec, monkeypatch
+) -> None:
+    """The write remembers its row id in the state it began with, not under the app's name."""
+    import threading
+
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_write(app: str, method: str, kwargs: dict[str, Any], **_kw: Any) -> None:
+        entered.set()
+        release.wait(FALLBACK_TIMEOUT_SECS)
+
+    monkeypatch.setattr(sel_routes, "_write", slow_write)
+    body = {**_OK, "id": "0123456789abcdef0123456789abcdef"}
+    async with _client() as client:
+        post = asyncio.ensure_future(_post(client, _A, _tok(_A), body))
+        await async_wait_until(entered.is_set)
+        sel_routes.forget_app(_A)  # the app is disabled while its write runs
+        release.set()
+        assert await post == 204
+    assert _A not in sel_routes._written  # the finished write put nothing back

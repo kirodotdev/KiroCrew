@@ -513,6 +513,25 @@ def _installed_theme_dir(slug: str) -> Path:
     return _themes_dir() / slug
 
 
+#: Packs that ship with Kiro Crew, read-only, under ``kiro_crew/official_themes/<slug>/``.
+_OFFICIAL_THEMES_DIR = Path(__file__).resolve().parent.parent / "official_themes"
+_OFFICIAL_THEME_SLUGS = ("kiro-christmas", "kiro-new-year")
+
+
+def _theme_pack_dir(slug: str) -> Path:
+    """Directory to READ a pack from: the person's own copy, else the official one.
+
+    A pack installed under an official slug wins, so installing one keeps working
+    and deleting it brings the official pack back. Their copy counts when it has a
+    manifest, as in the theme list, so a half-deleted one does not. Writes use
+    :func:`_installed_theme_dir`, never this.
+    """
+    own = _installed_theme_dir(slug)
+    if slug in _OFFICIAL_THEME_SLUGS and not (own / _THEME_MANIFEST_NAME).is_file():
+        return _OFFICIAL_THEMES_DIR / slug
+    return own
+
+
 def _read_json_file(path: Path, max_bytes: int) -> tuple[Any, str | None]:
     """Read + parse a JSON file with a byte cap. Returns ``(data, error)``."""
     try:
@@ -1930,7 +1949,7 @@ def _resolve_theme_asset(slug: str, subpath: str) -> tuple[Path | None, str | No
         return None, "invalid theme slug"
     if not subpath or subpath.startswith("/") or ".." in subpath.split("/"):
         return None, "invalid path"
-    base = _installed_theme_dir(safe).resolve()
+    base = _theme_pack_dir(safe).resolve()
     if not base.is_dir():
         return None, "not found"
     target = (base / subpath).resolve()

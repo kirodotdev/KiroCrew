@@ -92,6 +92,7 @@ from kiro_crew.crew_log.store_segment_writes import (
     _truncate,
 )
 from kiro_crew.crew_log.store_tail_repair import _close_interrupted_tail
+from kiro_crew.crew_log.store_units import _note_local_unit_change
 from kiro_crew.jsonl_util import bounded_raw_records
 
 if TYPE_CHECKING:
@@ -232,8 +233,11 @@ class CrewLog:
                     field="id",
                 )
             _mkdir_private(path.parent)
-            atomic_write(path, f"{line}\n", fsync=True, newline="\n")
-            _seed_cuts(path.parent)
+            try:
+                atomic_write(path, f"{line}\n", fsync=True, newline="\n")
+                _seed_cuts(path.parent)
+            finally:
+                _note_local_unit_change()
         return cls(
             kind=kind,
             unit_id=unit_id,
