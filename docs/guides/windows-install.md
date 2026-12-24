@@ -1000,7 +1000,10 @@ logs one warning naming each one that is set. The memory limits count different 
 `MemoryMax` charges resident pages, while `JobMemoryLimit` counts committed memory,
 so on Windows an allocation is refused once the tree's commitments pass
 `max_memory_mb`, even when little of it is in RAM. Size the key from commit charge
-(Task Manager's "Commit size" column), not working set. The process limits are not one-for-one, because
+(Task Manager's "Commit size" column), not working set. Each key is accepted up
+to the width of its Job field, 4294967295 for `max_processes` and 2^44 - 1 for
+`max_memory_mb`; a larger value is refused with one warning and the default
+ceiling applies. The process limits are not one-for-one, because
 `TasksMax` counts every thread while `ActiveProcessLimit` counts processes — the
 same number is therefore a looser bound here, though it still bounds a fork
 bomb. The memory default is derived from `GlobalMemoryStatusEx` rather than the
