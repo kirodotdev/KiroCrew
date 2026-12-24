@@ -595,6 +595,29 @@ def test_a_record_the_first_scan_could_not_read_is_scanned_again(
     assert lib.create(name="seen", content="c").created_at == "2026-01-01T00:00:00.000006+00:00"
 
 
+def test_a_root_the_scan_cannot_list_still_takes_a_create(tmp_path: Path, monkeypatch) -> None:
+    """An artifact directory the scan may not enter costs the stamp its floor, never
+    the save: the create keeps the clock and the next one scans again."""
+    lib = ArtifactStore(tmp_path / "artifacts")
+    now = "2026-01-01T00:00:00.000005+00:00"
+    monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
+    lib.create(name="newest", content="a")
+    from kiro_crew import artifacts_writes
+
+    monkeypatch.setattr(artifacts_writes, "_created_high_water", {}, raising=False)
+    real_iter = lib._iter_meta_paths
+
+    def denied() -> Any:
+        raise PermissionError(13, "Permission denied", "someone-elses-artifact")
+
+    monkeypatch.setattr(lib, "_iter_meta_paths", denied)
+    now = "1999-01-01T00:00:00.000000+00:00"
+    assert lib.create(name="saved", content="b").created_at == now
+    monkeypatch.setattr(lib, "_iter_meta_paths", real_iter)
+
+    assert lib.create(name="seen", content="c").created_at == "2026-01-01T00:00:00.000006+00:00"
+
+
 def test_a_create_that_failed_to_write_moves_no_mark(tmp_path: Path, monkeypatch) -> None:
     """Only a written record moves the mark, so a failed create stamped by a clock set
     ahead does not push the next create's stamp past the corrected clock."""

@@ -95,7 +95,11 @@ def _newest_created_at(store: ArtifactStore) -> tuple[datetime, bool]:
     """The newest ``created_at`` among *store*'s records, and whether every record
     was read. Caller holds its lock."""
     newest, complete = _NO_STAMP, True
-    for meta_path in store._iter_meta_paths():
+    try:
+        meta_paths = list(store._iter_meta_paths())
+    except OSError:  # a directory it may not enter: the clock stands, as with no mark
+        return newest, False
+    for meta_path in meta_paths:
         try:
             art = store._read_meta_file(meta_path)
         except OSError:  # held open or unreadable for now: it may be the newest
