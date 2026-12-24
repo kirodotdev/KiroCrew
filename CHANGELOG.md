@@ -4,7 +4,7 @@ All notable changes to KiroCrew are documented in this file.
 
 ## [0.17.0] - 2026-12-17
 
-In Kiro Crew 0.17.0, Kiro Agent runs only on Kiro Crew's own engine, and a new approval card shows the whole command. Settings > Display > Theme adds two holiday themes, Kiro Christmas and Kiro New Year. Linux gets a built-in Computer Use driver, each chat browses in its own window, and file changes show whole at any size.
+In Kiro Crew 0.17.0, Kiro Agent runs only on Kiro Crew's own engine, and a new approval card shows the whole command. On a Mac, Ask Kiro Crew acts in your apps from a shortcut, the menu bar or your voice. Linux gets a built-in Computer Use driver, each chat browses in its own window, and file changes show whole at any size.
 
 ### Kiro Agent on its own engine
 
@@ -20,9 +20,9 @@ Kiro Crew no longer installs or uses kiro-cli, and every Kiro Agent chat runs on
 
 Built-in denied-command rules now ship off, and you turn each one on under Settings > Security > Denied Commands. Rules your organization pins and rules you added yourself still apply. A recursive force delete of the root or home directory itself is always refused.
 
-### Ask Kiro Crew on a Mac (Preview)
+### Ask Kiro Crew on a Mac
 
-Turn on Ask Kiro Crew under Settings > Developer > Feature previews, and on a Mac the shortcut on its card under Settings > Computer Use, or the menu bar, opens a panel over any app. Type a request or talk hands-free, and Kiro Crew does it in your Mac's apps, with Stop and Pause, in one desktop chat in History. It needs Computer Use on, and it sends no screenshots unless you turn on the card's screenshots switch.
+On a Mac, the shortcut on the Ask Kiro Crew card under Settings > Computer Use, or the menu bar, opens a panel over any app. Type a request or talk hands-free, and Kiro Crew does it in your Mac's apps, with Stop and Pause, in one desktop chat in History. It needs Computer Use on, and it sends no screenshots unless you turn on the card's screenshots switch.
 
 ### Computer use
 
@@ -117,7 +117,7 @@ Turn on Bot messaging under Settings > Developer > Feature previews, then restar
 ### Settings and devices
 
 - **Update overnight off**: Update overnight under Settings > About is off by default, so an update waits until you restart Kiro Crew.
-- **Holiday themes and a font**: Settings > Display > Theme has Kiro Christmas and Kiro New Year, each in dark and light, and Font Family has Atkinson Hyperlegible.
+- **Atkinson Hyperlegible**: Settings > Display > Font Family has Atkinson Hyperlegible.
 - **Ctrl on a touch screen**: the touch terminal's key bar has a ctrl key that sends the next character as a control code.
 
 ### Harnesses
