@@ -517,7 +517,6 @@ def get_context(
             "skill_search(action='read', key='full/key') for exact instructions. "
             "Search returns confined project bodies safely; never read project paths directly. "
             "Read returned instructions before use; $skillname loads an explicit skill.\n"
-            + (f"{user_only_hint}\n" if user_only_hint else "")
         )
         # Equal usage ranks fall back to key order so the eight names shown
         # do not depend on directory iteration order.
@@ -530,6 +529,9 @@ def get_context(
             if len(wrap([pointer + line])) <= optional_budget:
                 pointer += line
                 named.add(str(skill["key"]))
+        # After the names, so it never takes the room of a skill the model may start.
+        if user_only_hint and len(wrap([f"{pointer}{user_only_hint}\n"])) <= optional_budget:
+            pointer += f"{user_only_hint}\n"
         # The count, after the names: the eight-name entry otherwise reads as
         # complete, and the model has no way to know how much of the catalog it
         # hides. Charged like every other line, and ahead of the family hint:

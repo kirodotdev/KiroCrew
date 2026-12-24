@@ -76,6 +76,21 @@ def test_the_startup_index_does_not_offer_it(loader, budget, discovery_only):
     assert text.count("grill-me") == (budget is not None)
 
 
+@pytest.mark.parametrize("discovery_only", [False, True])
+def test_the_sentence_never_costs_a_listed_skill_its_row(tmp_path, discovery_only):
+    _create_skill(tmp_path / "skills", "open", HELD.format("open", ""))
+    before = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
+    budgets = range(300, 1_400, 20)
+    listed = {b: before.get_context(budget=b, discovery_only=discovery_only) for b in budgets}
+    _create_skill(tmp_path / "skills", "held", HELD.format("held", FLAG))
+    after = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
+
+    for budget, text in listed.items():
+        now = after.get_context(budget=budget, discovery_only=discovery_only)
+        assert len(now) <= budget
+        assert ("Sharpen a plan" in now) == ("Sharpen a plan" in text), budget
+
+
 def test_the_index_names_a_bounded_number_of_held_skills(tmp_path):
     _create_skill(tmp_path / "skills", "open", HELD.format("open", ""))
     for i in range(23):
