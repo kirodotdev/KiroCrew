@@ -10,6 +10,7 @@ registry, not silently fall back to DCR against a vendor that refuses it.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -439,6 +440,87 @@ def test_google_setup_script_covers_every_google_card(script):
         assert redirect_uri(provider) in text, (script, provider["slug"])
         for scope in provider["recommended_scopes"]:
             assert scope in text, (script, provider["slug"], scope)
+
+
+def _google_setup_ps1_lines():
+    text = (REPO_ROOT / "scripts" / "google-oauth-setup.ps1").read_text(encoding="utf-8")
+    return re.sub(r"`\r?\n[ \t]*", " ", text).splitlines()
+
+
+def _code_of(line):
+    return re.sub(r"'[^']*'|\"[^\"]*\"", "''", line).split("#", 1)[0]
+
+
+def _next_code_line(lines, index):
+    for later in range(index + 1, len(lines)):
+        line = lines[later].strip()
+        if line and not line.startswith("#"):
+            return later, line
+    return len(lines), ""
+
+
+def _stops_when_it_fails(lines, index, command):
+    if re.search(rf"Invoke-Gcloud\s+{command}", _code_of(lines[index])):
+        return True
+    guard = "if ($LASTEXITCODE -ne 0)"
+    later, check = _next_code_line(lines, index)
+    if not check.startswith(guard):
+        return False
+    code = _code_of(check)[len(guard) :]
+    depth = 0
+    while True:
+        for part in re.split(r"([{};])", code):
+            if part == "{":
+                depth += 1
+            elif part == "}":
+                depth -= 1
+                if depth <= 0:
+                    return False
+            elif depth == 1 and re.match(r"\s*throw(?![\w-])", part, re.IGNORECASE):
+                return True
+        later, check = _next_code_line(lines, later)
+        if not check:
+            return False
+        code = _code_of(check)
+
+
+def test_google_setup_ps1_stops_when_a_project_read_fails():
+    lines = _google_setup_ps1_lines()
+    command = r"projects\s+(?:list|describe)\b"
+    reads = [
+        i
+        for i, line in enumerate(lines)
+        if re.search(rf"(?:\bgcloud|Invoke-Gcloud)\s+{command}", _code_of(line))
+        and not re.search(r"\*>\s*\$null", _code_of(line))
+    ]
+    assert any(re.search(r"projects\s+list", _code_of(lines[i])) for i in reads)
+    assert any(re.search(r"projects\s+describe", _code_of(lines[i])) for i in reads)
+    for i in reads:
+        assert _stops_when_it_fails(lines, i, command), lines[i]
+
+
+def test_google_setup_ps1_stops_when_the_account_read_after_login_fails():
+    lines = _google_setup_ps1_lines()
+    command = r"config\s+get-value\s+account"
+    login = next(
+        i
+        for i, line in enumerate(lines)
+        if re.search(r"Invoke-Gcloud\s+auth\s+login", _code_of(line))
+    )
+    reads = [
+        i
+        for i in range(login + 1, len(lines))
+        if re.search(rf"(?:\bgcloud|Invoke-Gcloud)\s+{command}", _code_of(lines[i]))
+    ]
+    assert reads
+    for i in reads:
+        assert _stops_when_it_fails(lines, i, command), lines[i]
+
+
+def test_google_setup_ps1_single_quotes_its_project_filter():
+    text = (REPO_ROOT / "scripts" / "google-oauth-setup.ps1").read_text(encoding="utf-8")
+    assert "'--filter=name=''Kiro Crew'''" in text
+    assert '--filter=name="Kiro Crew"' not in text
 
 
 @pytest.mark.parametrize("script", ["google-oauth-setup.sh", "google-oauth-setup.ps1"])
