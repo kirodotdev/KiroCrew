@@ -18,7 +18,7 @@ Instance fields written: ``_active_run_id``, ``_active_tool_calls``,
 ``_tool_call_identity_unreadable``, ``_tool_call_input_redacted``, ``_tool_call_inputs``,
 ``_tool_call_is_shell``, ``_tool_call_mcp_server``, ``_tool_call_params``,
 ``_tool_call_tool_name``, ``_tool_call_unclassified``, ``_tool_dispatched``, ``_turn_done``,
-``last_prompt_stats``.
+``last_prompt_stats``, ``prompt_unanswered``.
 
 Instance fields read: ``_agent_accepts_image``, ``_batch_window``,
 ``_copilot_ambiguous_mcp_calls``, ``_copilot_unmatched_titles``, ``_engine_fallback``,
@@ -240,6 +240,7 @@ def _process_message(self: AcpClient, msg: JsonRpcMessage, req_id: int) -> str:
     "metadata", "server_request_unknown", "skip".
     """
     if msg.is_response_for(req_id):
+        self.prompt_unanswered = bool(msg.error)
         return "error" if msg.error else "complete"
 
     steer_turn = getattr(self, "_steer_turn", None)
@@ -1789,8 +1790,13 @@ async def _send_prompt(
     # Its gate is asked under the write lock, right before the frame goes out. A refusal
     # sent nothing: it releases a caller waiting on this turn's end.
     start = PromptStart(self, prompt_gate, refused=self._turn_done.set)
+
+    def before_write() -> None:
+        start.under_lock()
+        self.prompt_unanswered = True
+
     req_id = await self._send_request(
-        METHOD_PROMPT, params, on_id=start.reserved, before_write=start.under_lock
+        METHOD_PROMPT, params, on_id=start.reserved, before_write=before_write
     )
     self._sent_images_req = req_id
     self._sent_images_staged = staged

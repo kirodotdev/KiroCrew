@@ -121,6 +121,12 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
     ("session_parts/runtimes.py", "open_task_session", "open_task_session"): INTERNAL,
     ("providers/acp.py", "AcpProvider.new_conversation", "new_conversation"): INTERNAL,
     ("session_lifecycle_parts/teardown.py", "swap_conversation", "new_conversation"): INTERNAL,
+    # The shared background session, after a prompt it never ended.
+    (
+        "session_background.py",
+        "leave_unanswered_prompt",
+        "new_conversation",
+    ): INTERNAL,
     # A knowledge pool worker's empty session on the process it already runs.
     ("knowledge/llm_pool_reset.py", "reset_conversation", "new_conversation"): INTERNAL,
     # The background session's empty conversation, on the process it already runs.
