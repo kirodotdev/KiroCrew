@@ -114,7 +114,7 @@ async def _call(url: str) -> dict[str, Any]:
     call = asyncio.ensure_future(
         calls._session_call(url, TOKEN, "g", "atlassian", TOOL, {}, None, calls._Sent())
     )
-    result, _status = await await_until(call, what="the tool call")
+    result = await await_until(call, what="the tool call")
     return result
 
 

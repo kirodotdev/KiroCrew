@@ -309,6 +309,9 @@ class _Sent(list[str]):
 
     #: False again once the vendor refused that request (a 4xx) or it never left.
     tool_call = False
+    #: The HTTP status the vendor gave this call's latest request, ``"-"`` while that
+    #: request has no answer: what the log line names, also when the call failed after it.
+    status: int | str = "-"
 
 
 class _Session:
@@ -329,7 +332,6 @@ class _Session:
         self._sent = sent
         self._headers: dict[str, str] = {}
         self._next_id = 0
-        self.last_status: int | str = "-"
         self._answers: set[asyncio.Task[None]] = set()
 
     def __repr__(self) -> str:
@@ -381,6 +383,7 @@ class _Session:
             body["id"] = self._next_id
         if method == "tools/call":
             self._sent.tool_call = True
+        self._sent.status = "-"
         try:
             async with self._http.post(
                 self._url,
@@ -389,7 +392,7 @@ class _Session:
                 allow_redirects=False,
                 proxy=self._proxy,
             ) as resp:
-                self.last_status = resp.status
+                self._sent.status = resp.status
                 if 400 <= resp.status < 500:
                     # Refused before the tool ran.
                     self._sent.tool_call = False
@@ -598,7 +601,7 @@ async def _session_call(
     arguments: dict[str, Any],
     proxy: str | None,
     sent: _Sent,
-) -> tuple[dict[str, Any], int | str]:
+) -> dict[str, Any]:
     from kiro_crew.validation import (  # noqa: PLC0415
         SchemaUnusable,
         ValidationError,
@@ -647,7 +650,7 @@ async def _session_call(
             ) from None
         # shortcut: one MCP session per call, never closed with DELETE; keep one warm
         # per sign-in if the per-call handshake proves too slow (RFC open question 3).
-        return await session.call(tool, arguments), session.last_status
+        return await session.call(tool, arguments)
 
 
 async def _token_for_approved(
@@ -681,7 +684,7 @@ async def _token_for_approved(
 
 async def _run(
     app: str, slug: str, tool: str, arguments: dict[str, Any], seams: Seams, sent: _Sent
-) -> tuple[dict[str, Any], int | str]:
+) -> dict[str, Any]:
     """The MCP session, renewed once on a 401. Every token it uses is appended to *sent*."""
     url = seams.endpoint(slug)
     # Once per call and off the loop: reading the OS proxy settings can resolve names.
@@ -843,7 +846,6 @@ async def _call(
         )
     _in_flight[app] = _in_flight.get(app, 0) + 1
     started = time.monotonic()
-    status: int | str = "-"
     size_out = 0
     try:
         state = await asyncio.to_thread(seams.sign_in_state, slug)
@@ -860,7 +862,7 @@ async def _call(
         denial = await asyncio.to_thread(seams.governance_denial, app, slug, tool)
         if denial:
             raise ConnectionCallError(403, "connection_governance_denied", denial)
-        result, status = await _run(app, slug, tool, arguments, seams, sent)
+        result = await _run(app, slug, tool, arguments, seams, sent)
         # Before success is recorded: an answer that cannot be handed on is a bad reply.
         try:
             result = remove_sent(result, sent)
@@ -878,7 +880,7 @@ async def _call(
             app,
             slug,
             tool,
-            status,
+            sent.status,
             int((time.monotonic() - started) * 1000),
             size_in,
             size_out,
