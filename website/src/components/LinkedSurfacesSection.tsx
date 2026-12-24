@@ -326,6 +326,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
   // would send the user to unlink something that is not connected.
   const conductorElsewhere = async (
     label: string,
+    ownerDmTarget: boolean,
   ): Promise<{ reason: string; errorKey?: string }> => {
     let freshLinks: SessionLink[] = []
     try {
@@ -335,6 +336,18 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       // The localized fallback below still explains the refusal.
     }
     const origin = freshLinks.find(link => link.direction === 'origin')
+    const existing = freshLinks.find(link => link.channel === 'slack') ?? freshLinks[0]
+    if (!ownerDmTarget) {
+      // A named channel or an existing thread is not made eligible by
+      // removing another audience: only a new owner-DM anchor is. Say so
+      // instead of sending the user to sever a connection that works.
+      return {
+        reason: i18nT('components.linkedSurfacesSection.conductor_target_not_owner_dm', {
+          target: label,
+        }),
+        errorKey: origin?.channel ?? existing?.channel,
+      }
+    }
     if (origin) {
       // A channel-born Conductor's own conversation is not a binding the user
       // can sever, so no Unlink row exists for it. The only way to another
@@ -347,7 +360,6 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
         errorKey: origin.channel,
       }
     }
-    const existing = freshLinks.find(link => link.channel === 'slack') ?? freshLinks[0]
     if (existing) {
       return {
         reason: i18nT('components.linkedSurfacesSection.conductor_unlink_first', {
@@ -423,7 +435,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       let reason = failure(e)
       let failureKey = offerKey(target)
       if (code === 'conductor_already_mirrored') {
-        const elsewhere = await conductorElsewhere(label)
+        const elsewhere = await conductorElsewhere(label, target.target_id === 'dm')
         reason = elsewhere.reason
         // The refreshed row is keyed by channel. Keep the refusal on that row
         // when the refresh replaces this offer with the bound row.
@@ -460,7 +472,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       const conductorMirrored = e instanceof ApiError
         && parseErrorCode(e.body) === 'conductor_already_mirrored'
       if (conductorMirrored) {
-        void conductorElsewhere(target.label).then(({ reason, errorKey }) => failRow(
+        void conductorElsewhere(target.label, true).then(({ reason, errorKey }) => failRow(
           errorKey ?? offerKey(target),
           i18nT('components.linkedSurfacesSection.connect_failed', { label: target.label, reason }),
         ))

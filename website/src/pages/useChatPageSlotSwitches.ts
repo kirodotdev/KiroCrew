@@ -241,7 +241,7 @@ export function useSignedLinkAnchor({
                 agentMismatch = true
                 dispatch(setAgentSwitchNotice({
                   message: i18nT(code === 'conductor_already_mirrored'
-                    ? 'pages.chatPage.slack_link_conductor_already_mirrored'
+                    ? 'pages.chatPage.slack_link_conductor_target_not_owner_dm'
                     : code === 'conductor_unattended'
                       ? 'pages.chatPage.slack_link_conductor_unattended'
                       : 'pages.chatPage.slack_link_conductor_needs_owner_dm'),

@@ -5238,7 +5238,7 @@
       "slack_link_agent_mismatch": "This Slack channel uses the {{agent}} agent, so this session was not linked to its thread. Your message is in the composer and was not sent: send it here without Slack, or open a session on {{agent}} and link the thread from there.",
       "slack_link_agent_mismatch_unknown": "This Slack channel uses a different agent, so this session was not linked to its thread. Your message is in the composer and was not sent: send it here without Slack, or open a session on the channel's agent and link the thread from there.",
       "slack_link_conductor_needs_owner_dm": "Open the chat menu and connect this chat to Slack · Direct Message. A Conductor chat links to Slack only in your Slack DM, not to this Slack thread.",
-      "slack_link_conductor_already_mirrored": "This Conductor chat is already connected somewhere else. Unlink it in the chat menu, then open this Slack link again.",
+      "slack_link_conductor_target_not_owner_dm": "This Conductor chat cannot connect to that Slack thread because it is not your Slack DM. Your existing connection does not need to be removed. Open the chat menu and connect to Slack · Direct Message instead.",
       "slack_link_conductor_unattended": "This Conductor runs in a scheduled or automated tab, not your own dashboard tab. It cannot use the owner-DM Slack exception, so linking it would stop it managing workers. Run the Conductor in your own dashboard tab to link Slack.",
       "enter_split_view": "Enter split view",
       "effort_options_unavailable": "Could not verify this session's reasoning effort options. The effort control is unavailable until the connection recovers.",
