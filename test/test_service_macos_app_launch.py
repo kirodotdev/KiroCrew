@@ -32,7 +32,7 @@ def _exe(path: Path, body: str = "#!/bin/sh\nexit 0\n") -> Path:
 def _app(
     tmp_path: Path,
     *,
-    bundle_id: str = svc.APP_BUNDLE_ID,
+    bundle_id: object = f"example{svc.APP_BUNDLE_ID_SUFFIX}",
     body: str | None = None,
     electron: bool = True,
     name: str = "KiroCrew.app",
@@ -107,12 +107,23 @@ class TestRender:
 
 
 class TestAppDetection:
-    def test_finds_the_app_executable(self, monkeypatch, tmp_path):
-        exe = _with_app(monkeypatch, tmp_path)
+    @pytest.mark.parametrize("bundle_id", ["com.example.kiro.crew", "dev.kiro.crew"])
+    def test_finds_the_app_executable(self, monkeypatch, tmp_path, bundle_id):
+        exe = _with_app(monkeypatch, tmp_path, bundle_id=bundle_id)
         assert svc.service_app_executable() == exe
 
-    def test_ignores_a_bundle_with_another_identifier(self, monkeypatch, tmp_path):
-        _with_app(monkeypatch, tmp_path, bundle_id="com.example.other")
+    @pytest.mark.parametrize(
+        "bundle_id",
+        [
+            "com.example.other",
+            "com.example.notkiro.crew",
+            "kiro.crew",
+            "com.example.kiro.crew.helper",
+            7,
+        ],
+    )
+    def test_ignores_a_bundle_with_another_identifier(self, monkeypatch, tmp_path, bundle_id):
+        _with_app(monkeypatch, tmp_path, bundle_id=bundle_id)
         assert svc.service_app_executable() is None
 
     @pytest.mark.skipif(os.name == "nt", reason="Windows has no executable bit")

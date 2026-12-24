@@ -144,7 +144,10 @@ def test_launchd_launcher_starts_the_gateway_through_the_app(monkeypatch, tmp_pa
     (bundle / "Contents" / "Frameworks" / "Electron Framework.framework").mkdir(parents=True)
     (bundle / "Contents" / "Info.plist").write_bytes(
         plistlib.dumps(
-            {"CFBundleIdentifier": svc_macos.APP_BUNDLE_ID, "CFBundleExecutable": bundle.stem}
+            {
+                "CFBundleIdentifier": f"example{svc_macos.APP_BUNDLE_ID_SUFFIX}",
+                "CFBundleExecutable": bundle.stem,
+            }
         )
     )
     app = bundle / "Contents" / "MacOS" / bundle.stem
