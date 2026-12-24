@@ -42,6 +42,7 @@ import functools
 import io
 import os
 import re
+import struct
 import subprocess
 import sys
 import types
@@ -366,6 +367,67 @@ def _windows_probe_accepts(script: Path, maxsize: int, version: tuple[int, int, 
 )
 def test_the_windows_probes_accept_only_a_64_bit_interpreter(script, maxsize, version, usable):
     assert _windows_probe_accepts(script, maxsize, version) is usable
+
+
+def _little_endian_units(fmt: str, buffer: bytes):
+    assert fmt.startswith("<"), f"the probe does not ask for little-endian UTF-16: {fmt!r}"
+    return struct.iter_unpack(fmt, buffer)
+
+
+def _make_ps1_path_probe_output(expr: str, executable: str) -> str:
+    body = MAKE_PS1.read_text(encoding="utf-8")
+    fn = body.split("function Invoke-PathProbe(", 1)[1].split("\n}", 1)[0]
+    (template,) = re.findall(r'\$code = "([^"]+)"', fn)
+    code = template.replace("$expr", expr)
+    stand_in = types.SimpleNamespace(executable=executable)
+    real = {
+        "os": __import__("os"),
+        "struct": types.SimpleNamespace(iter_unpack=_little_endian_units),
+    }
+    printed = io.StringIO()
+    scope = {
+        "__builtins__": {
+            "__import__": lambda name, *_: {"sys": stand_in, **real}[name],
+            "print": functools.partial(print, file=printed),
+            "str": str,
+        }
+    }
+    exec(code, scope)  # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
+    return printed.getvalue().strip()
+
+
+@pytest.mark.parametrize(
+    "executable",
+    [
+        "C:\\kcrp\\Zo\u00eb\\Python312\\python.exe",
+        "C:\\Users\\\u5f20\\py\\python.exe",
+        "C:\\\U0001d518\\python.exe",
+        "C:\\\ud800x\\python.exe",
+    ],
+    ids=["latin", "cjk", "astral", "lone-surrogate"],
+)
+def test_make_ps1_path_probes_survive_any_console_code_page(executable):
+    out = _make_ps1_path_probe_output("sys.executable", executable)
+    assert out.isascii()
+    units = [int(unit) for unit in out.split(" ")]
+    expected = executable.encode("utf-16-le", "surrogatepass")
+    assert units == [
+        int.from_bytes(expected[i : i + 2], "little") for i in range(0, len(expected), 2)
+    ]
+
+
+def test_make_ps1_reads_every_path_probe_through_the_ascii_channel():
+    body = MAKE_PS1.read_text(encoding="utf-8")
+    assert "print(sys.executable)" not in body
+    assert "print(os.path.realpath(sys.executable))" not in body
+    exprs = re.findall(r'Invoke-PathProbe \S+ @\([^)]*\) "([^"]+)"', body)
+    assert sorted(exprs) == ["os.path.realpath(sys.executable)", "sys.executable"]
+
+
+def test_make_ps1_reads_its_utf8_markers_as_utf8():
+    body = MAKE_PS1.read_text(encoding="utf-8")
+    fn = body.split("function Read-Marker($path) {", 1)[1].split("\n}", 1)[0]
+    assert "Get-Content $path -First 1 -Encoding UTF8" in fn
 
 
 # Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page, where a
