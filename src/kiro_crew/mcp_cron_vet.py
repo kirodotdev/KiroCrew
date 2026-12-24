@@ -777,6 +777,14 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
         _audit_fire_time_decision(job.id, "capabilities.cron", "denied", reason)
         return reason
     _audit_fire_time_decision(job.id, "capabilities.cron", "allowed")
+    from kiro_crew.dashboard import page_refresh
+
+    if page_refresh.under_prefix(job) and (job.command or not job.script):
+        # A refresh job is a page's script and nothing else: a command or a message
+        # under the prefix never runs, at fire or claim (this same gate).
+        reason = page_refresh.NOT_A_SCRIPT_ERROR
+        _audit_fire_time_decision(job.id, "dashboard_refresh_script", "denied", reason)
+        return reason
     if job.command:
         reason = _vet_command_governance(job.command)
         if reason:
@@ -805,8 +813,6 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
             return reason
         _audit_fire_time_decision(job.id, "cron_command_body", "allowed")
     elif job.script:
-        from kiro_crew.dashboard import page_refresh
-
         if page_refresh.under_prefix(job):
             # A page's refresh script runs on the owner's yes to the bytes its file
             # name hashes: an edit in place after that yes is refused, and so is a

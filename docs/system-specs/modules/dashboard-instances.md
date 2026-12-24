@@ -112,9 +112,12 @@ a slug and a type in the custom-record grammar with no `__`
 redactor change never turns an installed job into an ordinary cron. A key under the
 prefix that does not parse (`dashboard-refresh:atlas:ci:nightly`) names no Bot: no
 sync, start-up sweep or Bot delete removes it, no Heartbeat starts it, and every run
-of it is refused (`MALFORMED_KEY_ERROR`). A type the current redactor would rewrite is
-refused at fire and claim (`MASKED_TYPE_ERROR`), and a refresh job with no digest to
-pin is never launched (`UNPINNED_ERROR`). Their stored `member_id` is the cron store's
+of it is refused (`MALFORMED_KEY_ERROR`), and so is a well-formed key for a Bot the
+roster, read whole, does not hold. A command or message job under the prefix is
+refused before its kind's own checks (`NOT_A_SCRIPT_ERROR`). A type the current
+redactor would rewrite is refused at fire and claim (`MASKED_TYPE_ERROR`), and a
+refresh job with no digest to pin is never launched (`UNPINNED_ERROR`, uncounted, with
+no changed-script alert, since no digest was compared). Their stored `member_id` is the cron store's
 resolved id for the Bot, a paused or auto-paused job stays paused with its history, and
 a job whose interval alone changed is rescheduled in place (`update_job_async`), keeping
 its id, history and on/off state.

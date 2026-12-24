@@ -979,7 +979,11 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                     logger.debug(
                         "SEL logging failed in cron script launcher deny path", exc_info=True
                     )
-                await self._alert_cron_failure(job, told, denied=True, changed_script=True)
+                # A changed-script alert only for a digest that was compared: an
+                # unpinned refusal compared nothing.
+                await self._alert_cron_failure(
+                    job, told, denied=True, changed_script=err != page_refresh.UNPINNED_ERROR
+                )
                 return None
             unrecorded = page_refresh.unrecorded_reason(job, err)
             if unrecorded:

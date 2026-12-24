@@ -20,6 +20,16 @@ def _recording_on(_floor_monkeypatch):
     _floor_monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
 
 
+_REAL_NO_SUCH_BOT = page_refresh._no_such_bot
+
+
+@pytest.fixture(autouse=True)
+def _bots_exist(_floor_monkeypatch):
+    """The test home's roster holds none of these tests' Bots; the test about a job
+    naming no Bot puts the real check back."""
+    _floor_monkeypatch.setattr(page_refresh, "_no_such_bot", lambda _slug: False)
+
+
 @dataclass
 class _Job:
     id: str
@@ -1301,6 +1311,49 @@ def test_a_broken_key_under_the_prefix_is_refused_never_run_as_an_ordinary_cron(
         assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.MALFORMED_KEY_ERROR
     assert page_refresh.job_owner(job) is None
     assert not page_refresh.is_refresh_job(job, "ada-bot")
+
+
+@pytest.mark.parametrize(
+    "command, script",
+    [("echo hi", ""), ("", ""), ("echo hi", "~/.kiro/crew/crons/x.py:refresh")],
+    ids=["command", "message", "command-and-script"],
+)
+def test_a_command_or_message_job_under_the_prefix_never_runs(command, script) -> None:
+    """A refresh job is a page's script and nothing else, whatever kind the job is."""
+    from kiro_crew import mcp_cron_vet
+
+    job = _foreign_job()
+    job.managed_by = page_refresh.managed_key("ada-bot", "ci")
+    job.command = command
+    job.script = script
+    with (
+        patch.object(mcp_cron_vet, "_vet_app_owner_enabled", lambda _job: None),
+        patch.object(mcp_cron_vet, "_vet_cron_capability_governance", lambda **_kw: None),
+        patch.object(mcp_cron_vet, "_audit_fire_time_decision", lambda *_a: None),
+    ):
+        assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.NOT_A_SCRIPT_ERROR
+
+
+@pytest.mark.parametrize(
+    "roster, refusal",
+    [
+        (({"zed-bot": ["zed"]}, True), page_refresh.MALFORMED_KEY_ERROR),
+        (({"ada-bot": ["ada"]}, True), page_refresh.RETIRED_ERROR),
+        (({"zed-bot": ["zed"]}, False), page_refresh.RETIRED_ERROR),
+    ],
+    ids=["unknown-bot", "known-bot-retired", "unsure-roster"],
+)
+def test_a_job_naming_no_bot_is_refused_as_naming_no_page(monkeypatch, roster, refusal) -> None:
+    """A well-formed key for a Bot the roster does not hold names no page; a known Bot
+    whose page dropped the script is retired, and so is one the roster cannot rule out."""
+    from kiro_crew import member_roster
+
+    job = _foreign_job()
+    job.managed_by = page_refresh.managed_key("ada-bot", "ci")
+    monkeypatch.setattr(member_roster, "roster_slugs", lambda: roster)
+    monkeypatch.setattr(page_refresh, "_no_such_bot", _REAL_NO_SUCH_BOT)
+    monkeypatch.setattr(page_refresh, "applied_refresh", lambda _slug: (3, []))
+    assert page_refresh.run_refusal(job) == refusal
 
 
 def test_a_type_masked_since_its_page_was_applied_is_refused_and_still_owned(

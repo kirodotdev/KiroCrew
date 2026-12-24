@@ -19,6 +19,12 @@ from kiro_crew.slack import gateway as gw
 _DIGEST = "ab" * 32
 
 
+@pytest.fixture(autouse=True)
+def _bots_exist(_floor_monkeypatch):
+    """The test home's roster holds none of these tests' Bots."""
+    _floor_monkeypatch.setattr(page_refresh, "_no_such_bot", lambda _slug: False)
+
+
 async def _launch(job: Any) -> list[dict[str, Any]]:
     seen: list[dict[str, Any]] = []
 
@@ -55,12 +61,32 @@ async def test_another_script_job_is_launched_as_before() -> None:
     ],
     ids=["broken-key", "empty-digest"],
 )
-async def test_a_refresh_job_with_no_digest_is_never_launched(managed_by, script) -> None:
+async def test_a_refresh_job_with_no_digest_is_never_launched(
+    monkeypatch, managed_by, script
+) -> None:
     """Under the refresh prefix with no digest to pin: nothing launches, never an
-    unpinned run of whatever the file holds."""
+    unpinned run of whatever the file holds, and the owner is not told the script
+    changed, since no digest was compared."""
+    seen: list[dict[str, Any]] = []
+    kinds: list[bool] = []
+
+    async def alert(_self: Any, _job: Any, *_a: Any, changed_script: bool = False, **_k: Any):
+        kinds.append(changed_script)
+        return True
+
+    def _runner(*_args: Any, **kwargs: Any) -> dict[str, str]:
+        seen.append(kwargs)
+        return {"status": "ok"}
+
     job = _job(script=script, managed_by=managed_by)
-    assert await _launch(job) == []
+    orch = _make_orchestrator()
+    monkeypatch.setattr(type(orch), "_alert_cron_failure", alert, raising=False)
+    async with _cron_cb(orch) as cb:
+        with patch.object(gw, "run_script_sandboxed", _runner):
+            await cb(job)
+    assert seen == []
     assert job.last_status == "error" and "no digest" in job.last_error
+    assert kinds == [False]
 
 
 @pytest.mark.asyncio

@@ -311,6 +311,19 @@ def _bot_paused_now(slug: str) -> bool:
     return bool(crew_pause.root_paused(slot))
 
 
+def _no_such_bot(slug: str) -> bool:
+    """Whether a roster read whole and complete claims no crew for *slug*. ``False``
+    when the roster cannot show that (unreadable or incomplete): then the page check
+    decides. Blocking IO."""
+    from kiro_crew import member_roster
+
+    read = member_roster.roster_slugs()
+    if read is None:
+        return False
+    slugs, complete = read
+    return complete and slug not in slugs
+
+
 def recording_off() -> str:
     """What stops a page refresh from recording now: ``"the Crew Dashboard"``, ``"the
     crew log"``, or ``""`` when both are on. Config and env reads: blocking."""
@@ -374,6 +387,12 @@ UNREADABLE_PAGE_ERROR: Final[str] = (
 
 
 #: The deny reason a run of a refresh job the page in force does not declare fails with.
+#: The deny reason for a command or message job under the refresh prefix.
+NOT_A_SCRIPT_ERROR: Final[str] = (
+    "Error: this job's key starts like a Dashboard refresh job's, but it is not a "
+    "refresh script, so it will not run"
+)
+
 #: The deny reason for a job under the refresh prefix whose key names no page.
 MALFORMED_KEY_ERROR: Final[str] = (
     "Error: this job's key starts like a Dashboard refresh job's but names no Bot page, "
@@ -414,6 +433,8 @@ def run_refusal(job: Any) -> str | None:
     if getattr(job, "enabled", False) is not True:
         return OFF_ERROR
     slug, type_name = owner
+    if _no_such_bot(slug):
+        return MALFORMED_KEY_ERROR
     from kiro_crew.artifact_store.dashboard_refresh import refresh_type_ok
 
     if not refresh_type_ok(type_name):
