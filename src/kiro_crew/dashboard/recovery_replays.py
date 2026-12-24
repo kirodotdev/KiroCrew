@@ -57,6 +57,8 @@ class ReplayFamily(enum.Enum):
     THINKING_BINDING = "thinking_binding"
     #: The content filter declined the turn; it is retried once on the fallback model.
     CONTENT_FILTER = "content_filter"
+    #: A turn ended with no closing reply; the runner's own prompt continues it.
+    NO_REPLY = "no_reply"
     #: The runner's own continuation prompts: a promise-only ending, a stall after
     #: a mid-turn compaction, a false tool blocker. Identified by entry shape rather
     #: than by one entry id, so every continuation-shaped entry shares the record.
@@ -154,8 +156,9 @@ class ReplayPolicy:
     #: Where the drain forgets a record whose entry left the queue: once, at its
     #: head (``"head"``, :meth:`RecoveryReplays.sweep`), or in the family's own step.
     swept_at: Literal["head", "step"] = "step"
-    #: An accepted replay keeps its record past the consume seam; the turn's
-    #: episode settlement forgets it.
+    #: An accepted replay keeps its record past the consume seam. A content-filter
+    #: retry's is forgotten by the turn's episode settlement, a no-reply
+    #: continuation's when its prompt is sent.
     consume_keeps_record: bool = False
     #: Whose Stop count the session-scoped check reads: the session the record was
     #: queued for (``"recorded"``), or the slot's live binding (``"live"``).
@@ -172,6 +175,14 @@ class ReplayPolicy:
 SESSION_NOT_FOUND_CANCELLED_TEXT = "ℹ️ Session reconnect cancelled — nothing was run."
 IMAGE_RECOVERY_CANCELLED_TEXT = "ℹ️ Image-history recovery cancelled — nothing was run."
 THINKING_BINDING_CANCELLED_TEXT = "ℹ️ Model-session recovery cancelled — nothing was run."
+
+#: What a no-reply continuation spent: the empty-response budget and what its episode
+#: recorded. One that never ran gives all of it back.
+_NO_REPLY_REFUNDS: tuple[tuple[str, Any], ...] = (
+    ("_empty_response_retries", 0),
+    ("_empty_episode_productive", False),
+    ("_empty_episode_refused", False),
+)
 
 POLICIES: dict[ReplayFamily, ReplayPolicy] = {
     ReplayFamily.MODEL_ACCESS: ReplayPolicy(
@@ -241,6 +252,22 @@ POLICIES: dict[ReplayFamily, ReplayPolicy] = {
         drain_log="Purged superseded refusal replay before dispatch for slot %s (%s)",
         consume_log="Refusal replay aborted at consume for slot %s (%s)",
     ),
+    ReplayFamily.NO_REPLY: ReplayPolicy(
+        consume_phase="before_allowances",
+        drain_refunds=_NO_REPLY_REFUNDS,
+        consume_refunds=_NO_REPLY_REFUNDS,
+        sweep_refunds=_NO_REPLY_REFUNDS,
+        # Until its prompt is sent it has spent nothing: a turn that ends while it is
+        # being prepared leaves the record, and the next sweep hands the budget back.
+        consume_keeps_record=True,
+        swept_at="head",
+        sweep_log=(
+            "Cleared no-reply continuation record for slot %s: the entry (qid=%s) "
+            "was swept from the queue before dispatch"
+        ),
+        drain_log="Dropped no-reply continuation before dispatch for slot %s (%s)",
+        consume_log="No-reply continuation aborted at consume for slot %s (%s)",
+    ),
     ReplayFamily.CONTINUATION: ReplayPolicy(
         keyed_by_entry=False,
         drain_refunds=(("_promise_only_retries", 0), ("_compaction_continue_retries", 0)),
@@ -269,7 +296,7 @@ def _cancel_reason(revocation: ReplayRevocation) -> str:
 
 def cancel_notice(family: ReplayFamily, revocation: ReplayRevocation) -> str:
     """The transcript notice for a cancelled replay of *family*."""
-    if family is ReplayFamily.CONTINUATION:
+    if family in (ReplayFamily.NO_REPLY, ReplayFamily.CONTINUATION):
         # Only a real user follow-up takes over; a Stop with nothing queued ran
         # nothing, so the notice never promises a takeover.
         if revocation.superseded:
@@ -317,7 +344,7 @@ _LABELLED_CANCEL_TOKENS: dict[ReplayFamily, dict[str, str]] = {
 
 def cancel_notice_token(family: ReplayFamily, revocation: ReplayRevocation) -> str:
     """The ``meta.notice`` token naming the wording :func:`cancel_notice` returns."""
-    if family is ReplayFamily.CONTINUATION:
+    if family in (ReplayFamily.NO_REPLY, ReplayFamily.CONTINUATION):
         if revocation.superseded:
             return gn.GATEWAY_NOTICE_AUTO_CONTINUE_CANCELLED_SUPERSEDED
         if revocation.rebound:

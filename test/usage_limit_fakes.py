@@ -31,7 +31,7 @@ from typing import Any
 
 from kiro_crew import usage_limit_contract as contract
 
-#: The ``data.errorType`` KAS sends for every HTTP 402.
+#: The ``data.errorType`` KAS sends for a quota refusal whose reason it knows.
 KAS_LIMIT_ERROR_TYPE = "UsageLimitReachedError"
 #: The service's reason for a spent window. KAS does not forward it; a frame that
 #: carries it must read like one that does not.

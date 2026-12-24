@@ -1688,3 +1688,76 @@ async def test_an_answer_the_layer_refused_is_409_and_settles_nothing(client, mo
     )
     assert not future.done()
     assert await _listed(client) == [row]
+
+
+# ── what the engine said of the request ──────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_an_approval_names_its_call_its_options_and_its_chat(client, tmp_path, monkeypatch):
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+    from kiro_crew.dashboard.crew_api_chat_rows import chat_id, id_key
+    from kiro_crew.dashboard.crew_tool_data import ApprovalAsk, hold_ask
+    from kiro_crew.dashboard.token_secret import _get_secret
+
+    state = client.state
+    future = _native(state, "rid", tool_call_id="call-9")
+    slot = state._slots[SLOT]
+    slot.append("user", "go", "msg")
+    options = [
+        {"id": "once", "kind": "allow_once", "label": "Allow"},
+        {"id": "no", "kind": None, "label": None},
+    ]
+    hold_ask(future, ApprovalAsk("call-9", options, False, False))
+    task = await _background(state, "rid-bg")
+    try:
+        waiting, background = await _listed(client)
+        if waiting["tool"] != "shell":
+            waiting, background = background, waiting
+        chat = chat_id(id_key(_get_secret()), slot_history_key(slot))
+        said = {"tool_call_id": "call-9", "options": options, "chat": chat}
+        said["options_truncated"] = said["tool_call_id_truncated"] = False
+        nothing = dict.fromkeys(said)
+        assert waiting["crew"] == said
+        assert background["crew"] == nothing
+        # The options are shown, never taken: only allow and deny answer.
+        path = _decision(waiting["id"])
+        refused = await client.post(path, json={"decision": "once"}, headers=AS_OWNER)
+        assert refused.status == 400 and not future.done()
+        answered = await client.post(path, json={"decision": "allow"}, headers=AS_OWNER)
+        assert (await answered.json())["crew"] == said
+        # A cleared chat is another chat: the approval of the old one names neither.
+        with monkeypatch.context() as cleared:
+            cleared.setattr(
+                "kiro_crew.dashboard.chat_utils_slots.slot_history_key",
+                lambda _slot: "dashboard:new",
+            )
+            read = await client.get(f"{LIST}/{waiting['id']}", headers=AS_OWNER)
+            assert (await read.json())["crew"] == {**said, "chat": None}
+        async with _serve(_state(tmp_path, monkeypatch)) as restarted:
+            read = await restarted.get(f"{LIST}/{waiting['id']}", headers=AS_OWNER)
+            body = await read.json()
+            _valid("OwnerApproval", body)
+            assert body["crew"] == nothing
+    finally:
+        await _cancel(task)
+
+
+@pytest.mark.asyncio
+async def test_a_chat_the_list_leaves_out_is_not_named(client):
+    _native(client.state, "rid", tool_call_id="call-9")
+    client.state._slots[SLOT]._app = "notely"
+    (row,) = await _listed(client)
+    assert row["crew"].pop("tool_call_id") == "call-9"
+    names = ("tool_call_id_truncated", "options", "options_truncated", "chat")
+    assert row["crew"] == dict.fromkeys(names)
+
+
+@pytest.mark.asyncio
+async def test_an_unread_chat_list_still_lists_the_approval(client, monkeypatch):
+    from kiro_crew.dashboard import crew_api_chats
+
+    monkeypatch.setattr(crew_api_chats, "_Context", Mock(side_effect=OSError("no secret")))
+    _native(client.state, "rid", tool_call_id="call-9")
+    (row,) = await _listed(client)
+    assert row["crew"]["chat"] is None and row["crew"]["tool_call_id"] == "call-9"

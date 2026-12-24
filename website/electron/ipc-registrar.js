@@ -71,6 +71,8 @@ function createIpcRegistrar({
   // only to redeem an external-terminal grant at this shell's own gateway.
   readInternalSecret = () => "",
   fetchFn = (url, init) => fetch(url, init),
+  // The same for a request that carries the internal secret (gateway-socket.js).
+  gatewayFetchFn = fetchFn,
   // The update channel this build must follow, "" when Settings decides (an oss
   // build). See runtime/update/policy-channel.js.
   getRequiredChannel = requiredUpdateChannelFor(),
@@ -388,6 +390,7 @@ function createIpcRegistrar({
       get externalTerminal() { return externalTerminal; },
       get fetchFn() { return fetchFn; },
       get gateway() { return gateway; },
+      get gatewayFetchFn() { return gatewayFetchFn; },
       get ipcMain() { return ipcMain; },
       get isEndpointId() { return isEndpointId; },
       get isLocalGatewayEnabled() { return isLocalGatewayEnabled; },

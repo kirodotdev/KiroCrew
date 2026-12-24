@@ -1161,6 +1161,32 @@
               "via": {"type": "string"}
             }
           },
+          "crew": {
+            "type": "object",
+            "description": "Fields added by Crew. Kept in memory only, so each is null on a record from before a gateway restart. Proposed, not accepted.",
+            "required": ["tool_call_id", "tool_call_id_truncated", "options", "options_truncated", "chat"],
+            "additionalProperties": false,
+            "properties": {
+              "tool_call_id": {"type": ["string", "null"], "description": "The engine's id of the tool call that waits on this approval"},
+              "tool_call_id_truncated": {"type": ["boolean", "null"], "description": "Whether the engine named the call and tool_call_id leaves it out"},
+              "options": {
+                "type": ["array", "null"],
+                "description": "The options the engine offered, for display only: the decision route takes allow or deny",
+                "items": {
+                  "type": "object",
+                  "required": ["id", "kind", "label"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {"type": ["string", "null"]},
+                    "kind": {"type": ["string", "null"]},
+                    "label": {"type": ["string", "null"]}
+                  }
+                }
+              },
+              "options_truncated": {"type": ["boolean", "null"], "description": "Whether an option, an id or a label was left out of options for its size"},
+              "chat": {"type": ["string", "null"], "description": "The id GET /v1/crew/chats lists the chat of the request under"}
+            }
+          },
           "background_request": {
             "description": "Only on a pending approval that a background job raised (a cron job, a subagent, a task run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it waits. It says which kind of job asked (source) and which job (requester), the task run a task gate belongs to, and the card marks that change what approving means; id, instance and ts name the request. The tool, its input, its reason and the session are fields of the approval itself. Null on every other approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted.",
             "properties": {

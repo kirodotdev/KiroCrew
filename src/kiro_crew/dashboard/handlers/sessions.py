@@ -326,6 +326,8 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
     from kiro_crew.dashboard.chat_utils import effective_session_key  # noqa: F401
     from kiro_crew.dashboard.chat_utils import slot_history_key  # noqa: F401
+    from kiro_crew.dashboard.crew_tool_data import line_without_tool_data  # noqa: F401
+    from kiro_crew.dashboard.crew_tool_data import rows_without_tool_data  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import SESSION_SEARCH_TEXT_FIELDS  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import internal_memory_scope  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
@@ -375,7 +377,7 @@ if TYPE_CHECKING:
     from kiro_crew.sandbox import configured_sandbox_mode  # noqa: F401
     from kiro_crew.sandbox import scrub_agent_subprocess_env  # noqa: F401
     from kiro_crew.sandbox import wrap_argv  # noqa: F401
-    from kiro_crew.search_shown_text import shown_text  # noqa: F401
+    from kiro_crew.search_shown_text import installed_text, rules_added, shown_text  # noqa: F401
     from kiro_crew.security import redact  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401

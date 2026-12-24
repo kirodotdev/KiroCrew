@@ -165,6 +165,7 @@ def _build_v2_essentials(
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
     loads_project_memory: bool = False,
+    user_memory_loaded: frozenset[str] = frozenset(),
     soul_override: tuple[str, bool] | None = None,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
@@ -195,4 +196,5 @@ def _build_v2_essentials(
         dispatch_mounted=dispatch_mounted,
         briefing_out=briefing_out,
         loads_project_memory=loads_project_memory,
+        user_memory_loaded=user_memory_loaded,
     )

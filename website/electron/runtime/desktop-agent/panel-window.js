@@ -8,17 +8,25 @@
 // - The window is frameless and transparent: the page draws what it shows in
 //   the theme's tokens (the input pill, the run's small mark, the opened
 //   island), and the window takes its size. The page measures it and reports
-//   both dimensions (`fitSize`); the window keeps its top edge and its
-//   horizontal center, and takes the width clamped to [PANEL_MIN_WIDTH,
-//   PANEL_MAX_WIDTH] and the height to [PANEL_MIN_HEIGHT, PANEL_MAX_HEIGHT]
-//   at once. The page animates its own surface inside it, and asks for room
-//   before the surface grows and for less once it has shrunk.
+//   both dimensions (`fitSize`); the window keeps its top-left corner, and
+//   takes the width clamped to [PANEL_MIN_WIDTH, PANEL_MAX_WIDTH] and the
+//   height to [PANEL_MIN_HEIGHT, PANEL_MAX_HEIGHT] at once. The page animates
+//   its own surface inside it, and asks for room before the surface grows and
+//   for less once it has shrunk.
+//   The page's sizes are CSS pixels and the window's are points. The page has
+//   the dashboard's zoom, which Chromium keeps for the whole origin, so every
+//   size is taken in CSS pixels and turned into points in one place
+//   (`inPoints`), and the page tells its size again when the zoom changes.
 //   No vibrancy: a macOS material follows the system's light or dark, not the
 //   theme the page paints its text in, so a custom palette would put its text
 //   on the wrong material. The shadow is the window's own, which macOS draws
 //   from the page's opaque shapes, and it is redrawn after each fit, a size
 //   the window already has included: the surface may have changed shape
 //   inside it.
+// - The top-left corner is the spot of the orb the panel rests as
+//   (panel-placement.js `placeOrigin`): the orb is centered on the display,
+//   under the menu bar, and every face grows right and down from it, so the
+//   orb never moves when the size changes. Its first size is the orb.
 //
 // - `type: "panel"` on macOS gives it the non-activating panel style: showing
 //   it (`showInactive()`) or making it the key window does not activate the
@@ -43,30 +51,33 @@
 // - It is created on first use and reused; a renderer that dies is replaced on
 //   the next show.
 // - Every way its window hides reaches the owner through the window's own
-//   `hide` event (`onHidden`): this file's hide() and macOS alike. `notify`
+//   `hide` event (`onHidden`): this file's hide() and macOS alike, and every
+//   way it shows through `show` (`onShown`). The document cannot see either:
+//   with `backgroundThrottling` off its `visibilityState` stays visible. `notify`
 //   tells the document the panel shows now, and never one that loads later.
 // - A display added, removed or changed while it is shown (a dock undocked, a
-//   resolution changed) places it again as a show does, at the top center of
-//   the display under the pointer, so it never stays where a display was.
+//   resolution changed, a menu bar hidden) places it again on the display it is
+//   on while that display is still there, and on the display under the pointer
+//   once it is gone, so it never stays where a display was.
 //
 // Electron, the preload path and the token mint are injected, so this file
 // loads in plain Node.
 
 const { createTokenRetryHandler, dashboardUrlFor, loadDashboardWithToken } = require("../../token-retry");
 const { EXTERNAL_URLS } = require("../../external-scheme");
+const { placeOrigin, rememberInset, PANEL_ORB_SIZE } = require("./panel-placement");
 
-/** The input pill's width, and the widest the panel gets. Also its first width. */
+/** The widest the panel gets, main's cap. The page holds its own faces to
+ *  340 pt; an older page's pill is 480 pt wide. */
 const PANEL_MAX_WIDTH = 480;
-/** The narrowest the panel gets: the run's mark is about this wide. */
-const PANEL_MIN_WIDTH = 120;
-/** The input pill's height: one row. Also the panel's first height. */
-const PANEL_MIN_HEIGHT = 56;
+/** The narrowest the panel gets: the orb. */
+const PANEL_MIN_WIDTH = PANEL_ORB_SIZE;
+/** The shortest the panel gets: the orb, as tall as every face's first row. */
+const PANEL_MIN_HEIGHT = PANEL_ORB_SIZE;
 /** The most the island grows to; past it, its step list and reply scroll. */
 const PANEL_MAX_HEIGHT = 360;
-/** The panel's first size: the input pill. */
-const PANEL_FIRST_SIZE = Object.freeze({ width: PANEL_MAX_WIDTH, height: PANEL_MIN_HEIGHT });
-/** The gap between the top of the display's work area (under the menu bar) and the panel. */
-const PANEL_TOP_MARGIN = 8;
+/** The panel's first size: the orb. */
+const PANEL_FIRST_SIZE = Object.freeze({ width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE });
 const PANEL_TITLE = "Kiro Crew";
 const PANEL_PATH = "/desktop-agent";
 /** Electron `screen` events after which a shown panel is placed again. */
@@ -75,7 +86,7 @@ const DISPLAY_EVENTS = Object.freeze(["display-added", "display-removed", "displ
 const isFiniteNumber = (value) => typeof value === "number" && Number.isFinite(value);
 
 /**
- * The window size for a size the page reported, or null for anything but an
+ * The size the page reported, in CSS pixels, or null for anything but an
  * object whose `width` and `height` are both finite numbers (ignored). Whole
  * pixels, rounded up so the page's last row and column are never cut, the
  * width within [PANEL_MIN_WIDTH, PANEL_MAX_WIDTH] and the height within
@@ -94,21 +105,29 @@ function clampPanelSize(value) {
   };
 }
 
+/** *size*, in CSS pixels, as the page draws it at *zoom*: whole points,
+ *  rounded up. */
+const inPoints = (size, zoom) => ({ width: Math.ceil(size.width * zoom), height: Math.ceil(size.height * zoom) });
+
 /**
- * Where the panel goes: centered horizontally on the work area, just under its
- * top, never wider or taller than it. The same work area and a new size keep
- * the top edge and the center. Pure.
+ * Where the panel goes: its top-left corner at `origin`, the orb's spot
+ * (`placeOrigin`), so a new size keeps the left and top edges and the face
+ * grows right and down. Never wider than the work area nor past its right
+ * edge: a face wider than the room right of the orb moves left only as far as
+ * that edge needs. Never taller than the room under the menu bar, so the orb
+ * stays under it: the page scrolls its face there (`room`). Pure.
  *
  * @param {{x: number, y: number, width: number, height: number}} workArea
- * @param {{width: number, height: number}} [size] the page's size now, PANEL_FIRST_SIZE before it reported one
+ * @param {{x: number, y: number}} origin
+ * @param {{width: number, height: number}} [size] the page's size now in points, PANEL_FIRST_SIZE before it reported one
  * @returns {{x: number, y: number, width: number, height: number}}
  */
-function panelBounds(workArea, size = PANEL_FIRST_SIZE) {
+function panelBounds(workArea, origin, size = PANEL_FIRST_SIZE) {
   const width = Math.min(size.width, Math.max(1, Math.floor(workArea.width)));
-  const height = Math.min(size.height, Math.max(1, Math.floor(workArea.height)));
-  const x = Math.round(workArea.x + (workArea.width - width) / 2);
-  const margin = Math.min(PANEL_TOP_MARGIN, Math.max(0, Math.floor(workArea.height - height)));
-  return { x, y: Math.round(workArea.y + margin), width, height };
+  const y = Math.max(workArea.y, origin.y);
+  const height = Math.min(size.height, Math.max(1, Math.floor(workArea.y + workArea.height - y)));
+  const x = Math.max(workArea.x, Math.min(origin.x, workArea.x + workArea.width - width));
+  return { x: Math.round(x), y: Math.round(y), width, height };
 }
 
 /** The scheme and host of `url`, or "" when it has none. */
@@ -124,7 +143,7 @@ function originOf(url) {
  * @param {object} deps
  * @param {Function} deps.BrowserWindow Electron's class
  * @param {{ getCursorScreenPoint: Function, getDisplayNearestPoint: Function,
- *   on?: Function, removeListener?: Function }} deps.screen
+ *   getAllDisplays?: Function, on?: Function, removeListener?: Function }} deps.screen
  * @param {string} deps.platform `process.platform`
  * @param {string} deps.backendUrl the dashboard this app runs
  * @param {string} deps.preloadPath the dashboard preload, resolved by main.js
@@ -137,6 +156,7 @@ function originOf(url) {
  * @param {() => void} [deps.onGone] the panel's document went away (closed,
  *   reloading, its renderer died)
  * @param {() => void} [deps.onHidden] the panel's window hid, whatever hid it
+ * @param {() => void} [deps.onShown] the panel's window shows, whatever showed it, or was placed again
  * @param {(line: string) => void} [deps.log]
  */
 function createPanelWindow({
@@ -151,15 +171,21 @@ function createPanelWindow({
   openExternal = () => {},
   onGone = () => {},
   onHidden = () => {},
+  onShown = () => {},
   log = () => {},
 }) {
   const dashboardOrigin = originOf(backendUrl);
   let win = null;
   let loaded = false;
-  /** The page's size, kept across a hide, a reload and a new window. */
+  /** The page's size in CSS pixels, kept across a hide, a reload and a new window. */
   let size = PANEL_FIRST_SIZE;
-  /** The work area the panel was last placed on; a fit keeps its top and center there. */
-  let area = null;
+  /** Where the panel was last placed: the display's id, its work area, the
+   *  orb's spot on it, and the page's zoom then. A fit at that zoom keeps the
+   *  spot. */
+  let spot = null;
+  /** Menu bar heights by display id, from each display placed on while its
+   *  menu bar showed (`rememberInset`). */
+  const insets = new Map();
   /** Channels a send asked for before the document could hear them. */
   const pending = new Set();
   let unadmit = () => {};
@@ -172,6 +198,9 @@ function createPanelWindow({
   let documents = 0;
 
   const alive = () => Boolean(win) && !win.isDestroyed();
+
+  /** The page's zoom: points per CSS pixel. */
+  const zoomNow = () => (alive() ? win.webContents.getZoomFactor() : 1);
 
   function flush() {
     if (!alive() || !loaded) return;
@@ -239,6 +268,9 @@ function createPanelWindow({
     panel.on("resize", () => redrawShadow());
     panel.on("hide", () => {
       if (panel === win) onHidden();
+    });
+    panel.on("show", () => {
+      if (panel === win) onShown();
     });
 
     const wc = panel.webContents;
@@ -326,17 +358,41 @@ function createPanelWindow({
   /** Whether `webContents` is the panel's own document. */
   const isPanelContents = (webContents) => alive() && Boolean(webContents) && webContents === win.webContents;
 
-  function boundsUnderPointer() {
-    const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-    area = display.workArea;
-    return panelBounds(area, size);
+  /** The bounds for the page's size with the orb's spot on `display`, which
+   *  becomes the spot a fit keeps. */
+  function placeOn(display) {
+    rememberInset(insets, display);
+    const zoom = zoomNow();
+    const origin = placeOrigin(display, insets, inPoints(PANEL_FIRST_SIZE, zoom).width);
+    spot = { id: display.id, area: display.workArea, origin, zoom };
+    return panelBounds(spot.area, spot.origin, inPoints(size, zoom));
   }
 
-  /** A display changed: a shown panel goes where a show would put it now. */
+  function boundsUnderPointer() {
+    return placeOn(screen.getDisplayNearestPoint(screen.getCursorScreenPoint()));
+  }
+
+  /** The display the panel was last placed on, as it is now: null once it is
+   *  gone, or when the displays cannot be listed. */
+  function placedDisplay() {
+    if (!spot || spot.id === undefined || spot.id === null || typeof screen.getAllDisplays !== "function") return null;
+    return screen.getAllDisplays().find((display) => Boolean(display) && display.id === spot.id) || null;
+  }
+
+  /** The panel's bounds on its display as it is now, while that display is
+   *  there, else on the display under the pointer. */
+  function boundsAgain() {
+    const display = placedDisplay();
+    return display ? placeOn(display) : boundsUnderPointer();
+  }
+
+  /** A display changed: a shown panel is placed again, and its page is told as
+   *  at a show, since a move at the same size tells it nothing. */
   function placeAgain() {
     if (!alive() || !win.isVisible()) return;
     try {
-      win.setBounds(boundsUnderPointer());
+      win.setBounds(boundsAgain());
+      onShown();
     } catch (err) {
       log(`desktop agent panel: placing again failed: ${err && err.message}`);
     }
@@ -372,11 +428,11 @@ function createPanelWindow({
 
   return {
     /**
-     * Show the panel at the top center of the display under the pointer,
-     * without activating the app. With `focus` it also becomes the key window,
-     * so the person's typing reaches it: a "panel" window takes key without
-     * activating the app (Electron skips the activation for this type), so the
-     * app in front stays in front.
+     * Show the panel with the orb at the top center of the display under the
+     * pointer, without activating the app. With `focus` it also becomes the
+     * key window, so the person's typing reaches it: a "panel" window takes
+     * key without activating the app (Electron skips the activation for this
+     * type), so the app in front stays in front.
      */
     show({ focus = false } = {}) {
       const panel = ensure();
@@ -391,9 +447,10 @@ function createPanelWindow({
       if (alive() && win.isVisible()) win.hide();
     },
     /**
-     * Take the size the page reported. Not two finite numbers: ignored.
-     * Otherwise clamped (`clampPanelSize`), on the work area the panel was
-     * placed on, so its top edge and horizontal center stay where they are.
+     * Take the size the page reported, in CSS pixels. Not two finite numbers: ignored.
+     * Otherwise clamped (`clampPanelSize`), at the orb's spot the panel was
+     * placed at, so its top-left corner stays where it is
+     * while the page's zoom does; at a new zoom the orb is centered again.
      * The shadow is drawn again even when the size is the window's already.
      * Returns whether the window changed.
      */
@@ -401,8 +458,8 @@ function createPanelWindow({
       const next = clampPanelSize(value);
       if (next === null) return false;
       size = next;
-      if (!alive() || !area) return false;
-      const target = panelBounds(area, next);
+      if (!alive() || !spot) return false;
+      const target = spot.zoom === zoomNow() ? panelBounds(spot.area, spot.origin, inPoints(next, spot.zoom)) : boundsAgain();
       const now = win.getBounds();
       if (now.x === target.x && now.y === target.y && now.width === target.width && now.height === target.height) {
         redrawShadow();
@@ -410,6 +467,18 @@ function createPanelWindow({
       }
       win.setBounds(target);
       return true;
+    },
+    /** The room the page has, in whole CSS pixels, when its display holds less
+     *  than the size it reported at its zoom; else null. */
+    room() {
+      if (!alive() || !spot) return null;
+      const asked = inPoints(size, spot.zoom);
+      const has = panelBounds(spot.area, spot.origin, asked);
+      if (has.width === asked.width && has.height === asked.height) return null;
+      return {
+        width: Math.min(size.width, Math.floor(has.width / spot.zoom)),
+        height: Math.min(size.height, Math.floor(has.height / spot.zoom)),
+      };
     },
     isVisible: () => alive() && win.isVisible(),
     /** Deliver `channel` (no payload) to the panel's document, once it has loaded. */
@@ -466,6 +535,8 @@ module.exports = {
   createPanelWindow,
   clampPanelSize,
   panelBounds,
+  PANEL_FIRST_SIZE,
+  PANEL_ORB_SIZE,
   PANEL_MAX_WIDTH,
   PANEL_MIN_WIDTH,
   PANEL_MIN_HEIGHT,

@@ -898,6 +898,14 @@ def _render_fields(payload: dict[str, Any], names: list[str] | None = None) -> s
                         )
                     elif row.get("written") is False:
                         lines.append("    current value: not written yet")
+                    limit = row.get("stale_after_s")
+                    if isinstance(limit, int) and not isinstance(limit, bool):
+                        lines.append(
+                            "    stale_after_s: 0 (never out of date)"
+                            if limit == 0
+                            else f"    stale_after_s: {limit}"
+                            + (" (out of date now)" if row.get("stale") is True else "")
+                        )
                 else:
                     summary = row.get("summary")
                     lines.append(

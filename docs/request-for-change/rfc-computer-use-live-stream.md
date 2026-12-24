@@ -3,10 +3,10 @@ title: Computer Use streams the window it drives to its owner (read-only, each f
 status: partial
 author: bolichen97
 created: 2026-12-07
-last-audited: 2026-12-20
-audited-at: 6f32a1a376
+last-audited: 2026-12-22
+audited-at: b3e283b9c8
 doc-pr: 49357
-implementation-prs: [49706, 51883]
+implementation-prs: [49706, 51883, 56767]
 tracking-issues: [49336]
 supersedes: []
 superseded-by: []
@@ -33,14 +33,19 @@ waits for the defaults pull request, which sets `implemented`.
 Amended 2026-12-20 at the maintainer's request (below, [Amendment: the live view in the
 chat, many streams, Linux X11](#amendment-the-live-view-in-the-chat-many-streams-linux-x11)):
 the live view is a card in the chat on macOS, Windows and Linux, several sessions stream
-at once, and part X adds the Linux X11 source. The in-chat pull request builds them, with
-`computer_use.live.enabled` still off. Re-audited against main `6f32a1a376`: part C
-shipped in #49706, and parts L, M and W in #51883.
+at once, and part X adds the Linux X11 source. The amendment is signed off
+([the sign-off on #56767](https://github.com/kirodotdev/KiroCrew/pull/56767#issuecomment-7929522533))
+and #56767 built it, with `computer_use.live.enabled` still off. Re-audited against main
+`b3e283b9c8`: part C shipped in #49706, parts L, M and W in #51883, and the amendment in
+#56767.
 
 ## Amendment: the live view in the chat, many streams, Linux X11
 
-- Status: asked for by the maintainer, who signs it off on the in-chat pull request. Until
-  then the accepted text above stands where this section differs.
+- Status: signed off 2026-12-21 on behalf of maintainer bolichen97 in
+  [the sign-off on #56767](https://github.com/kirodotdev/KiroCrew/pull/56767#issuecomment-7929522533),
+  and on main since #56767. Where this section differs from the accepted text, this
+  section stands. The sign-off covers the section as #56767 merged it, not the last
+  bullet, "Changed since, not signed off".
 - **What the maintainer asked for, in plain words:** show the live view of the window the
   agent drives inside the chat, in real time, on macOS, Windows and Linux, not in a small
   floating window; and let several chats show their live views at the same time.
@@ -95,6 +100,17 @@ shipped in #49706, and parts L, M and W in #51883.
 - **Unchanged:** the floor on every frame, the audience, the closed set of reasons (one
   added, `another_window`, above), the setting (off by default), part O and its defaults pull request, and every non-goal
   except Linux on X11.
+- **Changed since, not signed off.** The pull request that follows #56767 changes
+  three sentences above, on its own authority:
+  - The caption rule. "Not updating" for every still picture hid which one it was. A live
+    frame that stopped now says "Last live picture" with its time, and the agent's own
+    screenshot "Agent's screenshot" with its time.
+  - The lock sources. Each tick asks the screen savers on every session bus, not the first
+    one, and also xscreensaver's property on the display and the login manager's
+    `LockedHint`. Any one of them that says locked pauses the stream; an error or a timeout
+    still does.
+  - The closed set of reasons. It gains a second one, `not_allowed`: a policy or this
+    edition keeps Computer Use off, so the switch cannot turn it on.
 
 ## Summary
 

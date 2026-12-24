@@ -85,7 +85,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     # and ``native_skill_projection``: off for the warm mint process, whose specs sit in ``run/``,
     # ``harness_pin``: the session's own Bot pin, which KAS's route rule 2 reads,
     # and ``governance_scope``: the (session key, app) its KAS projection meets the profiles of.
-    "__init__": ("function", False, "71a20914c66a", "runtime_class"),
+    "__init__": ("function", False, "8d08157c92b8", "runtime_class"),
     "_activate_mode_bracketed": ("function", True, "3dc699e8b0af", "runtime_mode_activation"),
     "_activates_agent_by_mode": ("function", False, "a6632a57e602", "runtime_mode_activation"),
     "_adopt_skill_projection": ("function", False, "5c4748bee6c5", "runtime_mode_activation"),
@@ -108,9 +108,10 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     # and ``prereg_clients``: the confidential MCP clients' secrets a KAS engine takes
     # through ``setClientSecret`` before the session is claimed, and ``pruned`` /
     # ``spec_dropped``: the servers Crew left out, recorded when the report opens, and
-    # ``views_before_request``: the skill-view aliases adopted when it went out. This one
+    # ``views_before_request``: the skill-view aliases adopted when it went out, and
+    # ``notice_names_refusal``: whether the start notice names a refused tool. This one
     # also takes ``start_t0``, the time an adopted session's MCP start summary counts from.
-    "_collect_late_start": ("function", False, "dd5e51ab6a02", "runtime_session_create"),
+    "_collect_late_start": ("function", False, "1909cea76c0e", "runtime_session_create"),
     "_compose_death_summary": ("function", False, "d296f1f5d821", "runtime_liveness"),
     "_confirm_member_projection": ("function", True, "c694d7c95d1b", "runtime_session_setup"),
     "_copy_native_launch_sources": ("function", False, "b4bc0bbb71ed", "runtime_session_setup"),
@@ -121,7 +122,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_exit_reason": ("function", False, "5ea8f751c789", "runtime_liveness"),
     "_exit_watch_loop": ("function", True, "b60c5fea256e", "runtime_liveness"),
     "_failed_start_cleanup": ("function", True, "b60c5fea256e", "runtime_spawn_launch"),
-    "_finish_create_session": ("function", True, "adffee340303", "runtime_session_create"),
+    "_finish_create_session": ("function", True, "49d28f5609b4", "runtime_session_create"),
     "_finish_session_init": ("function", False, "eb69f6ac3aa6", "runtime_session_registry"),
     "_flush_dropped_frames": ("function", False, "bc10f150ea47", "runtime_frame_accounting"),
     "_flush_roster_overflow": ("function", False, "bc10f150ea47", "runtime_frame_accounting"),
@@ -1006,6 +1007,7 @@ _INIT_HINTS = {
     "agent": "<class 'str'>",
     "agent_env": "dict[str, str] | None",
     "background_qos": "<class 'bool'>",
+    "codex_external_sandbox": "bool | None",
     "crew_agent": "<class 'str'>",
     "expect_mcp_reports": "<class 'bool'>",
     "extra_env": "dict[str, str] | None",
