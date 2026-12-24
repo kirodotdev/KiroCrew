@@ -65,6 +65,7 @@ from contextvars import ContextVar
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew.acp import skill_glob
 from kiro_crew.acp.kas_permissions import _MAX_PATTERN_LENGTH, _MAX_PATTERNS_PER_RULE
 
 if TYPE_CHECKING:
@@ -263,8 +264,8 @@ def _skill_files(
     without being read. A match whose ``stat`` fails, such as one behind a folder
     the process may not search, counts as no file. The walk stops past
     :data:`_MAX_SKILL_FILES` files and then answers ``False``. Each pattern's
-    matches are listed whole and read in sorted order. ``glob.iglob`` lists each
-    pattern, with ``**`` read recursively. With *screen_links*, :func:`_matches`
+    matches are listed whole and read in sorted order. ``skill_glob``
+    lists each pattern, with ``**`` read recursively. With *screen_links*, :func:`_matches`
     lists it instead, so on Windows a link is checked before anything is listed or
     stat-ed through it.
     """
@@ -274,7 +275,7 @@ def _skill_files(
         if screen_links:
             matches = _matches(pattern)
         else:
-            matches = ((match, match) for match in glob.iglob(pattern, recursive=True))
+            matches = skill_glob.matches(pattern)
         for match, probe in sorted(matches):
             if match in counted or not os.path.isfile(probe):
                 continue
@@ -1334,7 +1335,7 @@ def _matched_files(globs: list[str]) -> list[Path]:
     seen: set[Path] = set()
     left_out = 0
     for pattern in globs:
-        for match in sorted(glob.glob(pattern, recursive=True)):
+        for match, _probe in sorted(skill_glob.matches(pattern)):
             path = Path(match)
             if path in seen or not path.is_file():
                 continue

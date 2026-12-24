@@ -9,13 +9,14 @@ A skill Crew cannot load gets no rule, because nothing else could load it.
 from __future__ import annotations
 
 import fnmatch
-import glob
 import json
 import os
 from collections.abc import Iterable, Iterator
 from functools import cached_property
 from pathlib import Path
 from typing import Any
+
+from kiro_crew.acp import skill_glob
 
 
 def is_user_only(text: str) -> bool:
@@ -25,29 +26,6 @@ def is_user_only(text: str) -> bool:
     from kiro_crew.skills_body_reads import _normalize_skill_text
 
     return user_only(parse_frontmatter(_normalize_skill_text(text), SKILL_LOADER))
-
-
-def _screened(pattern: Path, above: tuple[str, ...] = ()) -> Iterator[tuple[str, str]]:
-    """``kas_skill_scope._matches`` of *pattern* with ``**`` spanning any number of folders,
-    as ``glob`` reads it. That walk reads ``**`` as one folder, so each folder is asked for
-    in turn. *above* holds the real folders on the way down: a link back to one ends there.
-    """
-    from kiro_crew.acp.kas_skill_scope import _matches
-
-    if "**" not in pattern.parts:
-        yield from _matches(str(pattern))
-        return
-    at = pattern.parts.index("**")
-    head, rest = Path(*pattern.parts[:at]), pattern.parts[at:]
-    yield from _screened(head.joinpath(*rest[1:]))
-    for child, probe in _matches(str(head / "*")):
-        if not os.path.isdir(probe):
-            if len(rest) == 1:  # a last ``**`` names files too
-                yield child, probe
-            continue
-        real = os.path.realpath(probe)
-        if real not in above:
-            yield from _screened(Path(glob.escape(child)).joinpath(*rest), (*above, real))
 
 
 class SkillReach:
@@ -171,11 +149,7 @@ def user_only_names(globs: list[str], reach: SkillReach | None = None) -> set[st
     seen: set[str] = set()
     for pattern in _with_hidden(globs):
         # On Windows a link is vetted before anything is listed or stat-ed through it.
-        if scope._SCREENS_WINDOWS_LINKS:
-            matches = _screened(Path(pattern))
-        else:
-            matches = ((match, match) for match in glob.iglob(pattern, recursive=True))
-        for match, probe in sorted(matches):
+        for match, probe in sorted(skill_glob.matches(pattern, scope._matches)):
             if match in seen or not os.path.isfile(probe):
                 continue
             seen.add(match)

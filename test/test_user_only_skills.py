@@ -435,7 +435,6 @@ def test_the_scan_probes_only_what_the_windows_link_screen_admits(monkeypatch, t
         _create_skill(tmp_path, name, HELD.format(name, FLAG))
     pattern = str(tmp_path / "*" / "SKILL.md")
     vetted = str(tmp_path / "vetted" / "SKILL.md")
-    monkeypatch.setattr(kas_skill_scope, "_SCREENS_WINDOWS_LINKS", True)
     monkeypatch.setattr(kas_skill_scope, "_matches", lambda _pattern: iter([(vetted, vetted)]))
 
     assert user_only_names([pattern], ALL_LOAD) == {"vetted"}
@@ -449,7 +448,6 @@ def test_the_screened_scan_reads_a_double_star_at_every_depth(monkeypatch, tmp_p
     def screened(pattern):
         return ((m, m) for m in glob.iglob(pattern) if "share" not in m)
 
-    monkeypatch.setattr(kas_skill_scope, "_SCREENS_WINDOWS_LINKS", True)
     monkeypatch.setattr(kas_skill_scope, "_matches", screened)
 
     assert user_only_names([str(tmp_path / "tree" / "**" / "SKILL.md")], ALL_LOAD) == {
@@ -469,7 +467,6 @@ def test_the_screened_scan_goes_to_any_depth_and_ends_a_link_loop(monkeypatch, t
     deep = "/".join(["d"] * 20)
     _create_skill(tmp_path / "tree", deep, HELD.format("deep", FLAG))
     (tmp_path / "tree" / "d" / "loop").symlink_to(tmp_path / "tree", target_is_directory=True)
-    monkeypatch.setattr(kas_skill_scope, "_SCREENS_WINDOWS_LINKS", True)
     monkeypatch.setattr(
         kas_skill_scope, "_matches", lambda pattern: ((m, m) for m in glob.iglob(pattern))
     )
@@ -623,6 +620,19 @@ def test_a_skill_no_dollar_token_starts_is_not_delivered(tmp_path, folder, name,
     assert bool(readable_user_only_files(None, globs)) is startable
     typed = "$code-review $review $Code Review $r\u00e9view"
     assert bool(held.resolve_dollar_skills(typed, only=globs)) is startable
+
+
+def test_a_skill_of_another_project_does_not_take_the_token(tmp_path):
+    _create_skill(tmp_path / "own", "Code Review", HELD.format("review", FLAG))
+    _create_skill(tmp_path / "own", "review", HELD.format("lint", "repo_scope: marker\n"))
+    globs = [str(tmp_path / "own" / "*" / "SKILL.md")]
+    held = str(tmp_path / "own" / "Code Review" / "SKILL.md")
+    project = tmp_path / "project"
+    project.mkdir()
+
+    assert readable_user_only_files(str(project), globs) == {os.path.realpath(held)}
+    (project / "marker").mkdir()
+    assert readable_user_only_files(str(project), globs) == set()
 
 
 def test_a_full_key_is_not_answered_with_a_skill_that_only_ends_in_it(tmp_path):

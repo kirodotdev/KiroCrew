@@ -40,7 +40,13 @@ def readable_user_only_files(
             only = with_companion_skills(only)
         # Resolved once: an exact read by key walks the scope's mappings again.
         entries = loader._scoped_entries(project_dir, only)
-        listed = loader.list_skills(project_dir, _entries=entries)
+        # ``$`` looks a token up among the skills whose ``repo_scope`` this project meets.
+        listed = [
+            row
+            for row in loader.list_skills(project_dir, _entries=entries)
+            if not row["repo_scope"]
+            or loader._repo_scope_satisfied(str(row["repo_scope"]), project_dir)
+        ]
         startable = search.dollar_startable(listed)
         user_only = {row["key"] for row in listed if row["user_only"]} & startable
         readable: set[str] = set()
