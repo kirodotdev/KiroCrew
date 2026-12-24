@@ -166,7 +166,7 @@ for the recording side (a switch turned off during the run, no crew-log unit for
 thread yet, the Bot's identity unresolvable, a crew-log append failing). The door's code
 rides in `ctx.crew_log_append`'s error, and the run's settlement
 (`page_refresh.unrecorded_reason`) reads the run's own terminal error, so a script that
-caught the refusal and then failed some other way still counts. None of these feeds the auto-pause counter or resets it. A real script error
+caught the refusal and then failed some other way still counts. Such a run settles as skipped (`run_skipped`), as a paused Bot's does: none feeds the auto-pause counter or resets it, and none writes a failure record onto the page. A real script error
 and a record the door refuses for its content still count, and an ordinary script cron
 keeps its failures.
 
@@ -180,7 +180,7 @@ bar links an off row straight to that job in Schedule (`/schedule?job=<id>`). Ea
 has its own row below the ages and the button. Both steps are the owner's, so the bar shows a teammate (or a viewer not yet
 known to be the owner, `useViewerIsNotOwner`) the ages with no button, and an off job as
 waiting for the Crew's owner. When the page in force, its records or its jobs cannot be read, the read and the press answer 503
-`refresh_state_unreadable` and the bar shows its read-failed notice, never "no scripts" or "no data". A press that answers it after its scripts started (`started` in the body) spent its 30 s, so the bar holds the button and reads the state again rather than saying the press failed. A press on a cron store that cannot be read answers 503 `refresh_state_unreadable`; a press that starts no job (each off or already running) answers 409 `refresh_not_started` and does not
+`refresh_state_unreadable` and the bar shows its read-failed notice, never "no scripts" or "no data". A press that answers it after its scripts started (`started` in the body) spent its 30 s, so the bar holds the button and reads the state again rather than saying the press failed. A press on a paused Bot answers 409 `refresh_bot_paused` and spends nothing (its schedule skips every run, so nothing would start), and the read's `paused` holds the button with a line saying so; a press on a cron store that cannot be read answers 503 `refresh_state_unreadable`; a press that starts no job (each off or already running) answers 409 `refresh_not_started` and does not
 spend the 30 s. The bar shows a failing script, a failed read and a refused press as
 error notices. Each source has one repair line: a changed script's notice, else a failing
 one's (its raw error goes only into the agent prompt), and a source with a notice gets

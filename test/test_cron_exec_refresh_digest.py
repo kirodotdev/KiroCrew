@@ -121,7 +121,9 @@ async def test_a_refresh_that_ended_on_a_recording_refusal_is_not_counted(
             for _ in range(7):
                 await cb(job)
     assert job.enabled is True and job.consecutive_failures == 0
-    assert job.last_error.startswith("Skipped:") and code in job.last_error
+    # A skipped run: its own row says why, and the previous outcome stands.
+    assert job.run_skipped is True
+    assert job.last_result.startswith("Skipped:") and code in job.last_result
 
 
 @pytest.mark.asyncio
@@ -169,3 +171,26 @@ def test_crew_log_append_carries_the_doors_code_in_its_error(monkeypatch, reply,
     with pytest.raises(RuntimeError) as raised:
         ctx.crew_log_append("ci", {"ok": True})
     assert str(raised.value) == message
+
+
+@pytest.mark.asyncio
+async def test_a_recording_skip_writes_no_failure_record_for_the_page(monkeypatch) -> None:
+    """The page's ``failed`` notice is for the script's own failure: a run that ended
+    on a recording outage records none, and the run reads as skipped."""
+    monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
+    script = f"/crons/dashboard-refresh/ada/ci_{_DIGEST}.py:refresh"
+    job = _job(script=script, managed_by=page_refresh.managed_key("ada", "ci"), enabled=True)
+    recorded: list[str] = []
+
+    def runner(*_args: Any, **_kwargs: Any) -> dict[str, str]:
+        return {"status": "error", "error": _REFUSED.format(code="append_failed")}
+
+    async def failure(_self: Any, failed: Any) -> None:
+        recorded.append(failed.id)
+
+    orch = _make_orchestrator()
+    monkeypatch.setattr(type(orch), "_record_bound_script_failure", failure, raising=False)
+    async with _cron_cb(orch) as cb:
+        with patch.object(gw, "run_script_sandboxed", runner):
+            await cb(job)
+    assert recorded == [] and job.run_skipped is True

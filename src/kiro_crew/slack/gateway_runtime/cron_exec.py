@@ -941,11 +941,12 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             if unrecorded:
                 # A page refresh that ended on the record door's recording-side
                 # refusal (a switch off, a crew-log outage): not the script's fault.
-                # Settled like an overlap skip -- result-less, no failure counted and
-                # none reset -- so it never pauses a healthy job.
+                # A skipped run (``run_skipped``), as a paused Bot's is: the previous
+                # outcome and the failure count stand, no failure record reaches the
+                # page, and the run's own row says why.
                 job.clear_carried_result()
-                job.last_status = "error"
-                job.last_error = unrecorded
+                job.run_skipped = True
+                job.set_run_result(unrecorded)
                 return None
             if result.get("grant_stale") is True and self.cron_svc is not None:
                 # The run failed closed on a grant pinned to older code. File
