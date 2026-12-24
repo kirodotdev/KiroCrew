@@ -6,6 +6,7 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -19,6 +20,7 @@ from kiro_crew.apps.builtins.auto_improvement.backend.clone_setup import (
 )
 from kiro_crew.platform_compat import rmtree_force
 
+_TEMPLATE_ROOT: Path | None = None
 _SEEDED_TEMPLATE: Path | None = None
 
 
@@ -59,28 +61,30 @@ def _build_seeded_bare(tmp_path: Path) -> Path:
 
 
 @pytest.fixture(scope="module", autouse=True)
-def _seeded_template(tmp_path_factory: pytest.TempPathFactory, _git_global_config: Path):
-    """Build the seeded bare remote once per module and worker.
+def _seeded_template_root(tmp_path_factory: pytest.TempPathFactory):
+    """Reserve, per module and worker, where ``_seeded_bare`` builds its one template.
 
     Seeding takes six git commands, and the clone and push each start more git processes
     under them. Run per test, that is a few hundred git processes for this file, and on a
     Windows shard near its memory ceiling one of them fails to start (0xC0000142,
     0xC000012D) or hangs. A file copy starts no process.
 
-    The function-scoped ``_hermetic_git_config`` is not live yet at module scope, so the
-    build sets the same hermetic ``GIT_CONFIG_GLOBAL`` itself: a host hook that refuses a
-    commit on ``main`` must not reach the seed commit.
+    No git runs here: the first test that asks for a remote builds the template, under
+    the function-scoped ``_hermetic_git_config``, and a test that needs no remote never
+    starts git for one.
     """
-    global _SEEDED_TEMPLATE
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("GIT_CONFIG_GLOBAL", str(_git_global_config))
-        _SEEDED_TEMPLATE = _build_seeded_bare(tmp_path_factory.mktemp("seeded-template"))
+    global _TEMPLATE_ROOT, _SEEDED_TEMPLATE
+    _TEMPLATE_ROOT = tmp_path_factory.mktemp("seeded-template")
     yield
-    _SEEDED_TEMPLATE = None
+    _TEMPLATE_ROOT = _SEEDED_TEMPLATE = None
 
 
 def _seeded_bare(tmp_path: Path) -> Path:
-    assert _SEEDED_TEMPLATE is not None, "the module fixture did not build the template"
+    global _SEEDED_TEMPLATE
+    assert _TEMPLATE_ROOT is not None, "the module fixture did not reserve a template root"
+    if _SEEDED_TEMPLATE is None:
+        # A fresh directory per attempt, so a build that failed halfway is never reused.
+        _SEEDED_TEMPLATE = _build_seeded_bare(Path(tempfile.mkdtemp(dir=_TEMPLATE_ROOT)))
     bare = tmp_path / "remote.git"
     shutil.copytree(_SEEDED_TEMPLATE, bare)
     return bare
@@ -640,6 +644,7 @@ def test_a_local_branch_named_origin_main_does_not_rename_the_offered_branches(
 
 def test_seeding_a_remote_starts_no_git_process(tmp_path: Path) -> None:
     """Each test copies the module's template; it does not rebuild it with git."""
+    _seeded_bare(tmp_path / "first")  # the first call on this worker may build it
     with (
         mock.patch.object(subprocess, "run", side_effect=AssertionError("git run")),
         mock.patch.object(subprocess, "Popen", side_effect=AssertionError("git started")),
