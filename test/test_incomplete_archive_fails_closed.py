@@ -26,6 +26,7 @@ import test_recent_rows_after_rotation as recent
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew import history as history_mod
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.history_projection import TranscriptReadProjection
 
 
@@ -766,7 +767,7 @@ def test_a_long_run_of_suffixes_is_no_failure_and_a_foreign_name_is_not_followed
     _clock(monkeypatch, "01:55:00")
     first = _archived(tmp_path, "0")
     _clock(monkeypatch, "01:05:00")
-    first.rename(first.with_name("chat-1__20261101-015500-5000.jsonl"))
+    rename_with_retry(first, first.with_name("chat-1__20261101-015500-5000.jsonl"))
     (first.parent / "chat-1__saved by hand.jsonl").write_text("", encoding="utf-8")
 
     assert _archived(tmp_path, "1").name == "chat-1__20261101-015500-5001.jsonl"
