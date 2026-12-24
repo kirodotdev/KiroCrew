@@ -198,12 +198,14 @@ def test_any_registry_skill_answers_to_its_own_name(tmp_path):
     assert [row[1] for row in held.resolve_dollar_skills("$open-docs please")] == [key]
 
 
-def test_a_longer_word_does_not_start_the_skill_it_begins_with(tmp_path):
-    _create_skill(tmp_path / "skills", "skillsh/plan-0123456789ab", HELD.format("plan", FLAG))
+@pytest.mark.parametrize("key", ["skillsh/plan-0123456789ab", "team/plan", "plan"])
+def test_a_longer_word_does_not_start_the_skill_it_begins_with(tmp_path, key):
+    _create_skill(tmp_path / "skills", key, HELD.format("plan", FLAG))
     installed = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
 
     assert installed.resolve_dollar_skills("Explain $planReview and $plané") == []
-    assert len(installed.resolve_dollar_skills("Run $plan, please")) == 1
+    for typed in ("Run $plan, please", "$plan", "$plan做"):
+        assert len(installed.resolve_dollar_skills(typed)) == 1
 
 
 def test_a_name_two_installs_share_starts_neither(tmp_path):

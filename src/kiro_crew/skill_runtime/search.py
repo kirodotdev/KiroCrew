@@ -369,11 +369,13 @@ def resolve_dollar_skills(
     seen_names: set[str] = set()
     for match in sk._DOLLAR_SKILL_PATTERN.finditer(text):
         token = match.group(1)
+        # The pattern stops at a capital or an accent, so ``$planReview`` is not ``$plan``.
+        # A letter without case ends the token: Chinese puts no space after it.
+        after = text[match.end() : match.end() + 1]
+        if after.lower() != after.upper():
+            continue
         matched = exact.get(token)
-        choices = leaves.get(token.casefold(), [])
-        # The pattern stops at a capital or an accent: ``$planReview`` does not ask for ``plan``.
-        if not choices and not text[match.end() : match.end() + 1].isalnum():
-            choices = titled.get(token.casefold(), [])
+        choices = leaves.get(token.casefold()) or titled.get(token.casefold(), [])
         if matched is None and "/" not in token:
             matched = choices[0] if len(choices) == 1 else None
         if matched is None and not choices:
