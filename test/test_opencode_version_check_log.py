@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import os
+from types import SimpleNamespace
 
 import pytest
 from test_acp_opencode_backend import (
@@ -21,9 +23,9 @@ from kiro_crew.acp_backends import ACP_BACKEND_OPENCODE
 
 
 @pytest.fixture(autouse=True)
-def _no_ambient_opencode_env(monkeypatch):
-    monkeypatch.delenv(_ENV_BIN, raising=False)
-    monkeypatch.delenv(_ENV_CONFIG, raising=False)
+def _no_ambient_opencode_env(_floor_monkeypatch):
+    _floor_monkeypatch.delenv(_ENV_BIN, raising=False)
+    _floor_monkeypatch.delenv(_ENV_CONFIG, raising=False)
 
 
 def _logged_version_check(caplog, client: AcpClient) -> tuple[str, str]:
@@ -83,10 +85,10 @@ def test_a_session_that_keeps_no_record_logs_no_stderr_tail(tmp_path, monkeypatc
 def test_a_start_failure_other_than_a_missing_path_keeps_its_own_cause(
     tmp_path, monkeypatch, caplog
 ) -> None:
-    _version_gate(monkeypatch, raise_exc=PermissionError(13, "Permission denied"))
+    _version_gate(monkeypatch, raise_exc=PermissionError(errno.EACCES, "No access"))
     client = AcpClient(work_dir=tmp_path / "gone", acp_backend=ACP_BACKEND_OPENCODE)
     _issue, logged = _logged_version_check(caplog, client)
-    assert logged.endswith(": could not start: Permission denied")
+    assert logged.endswith(f": could not start: {os.strerror(errno.EACCES)}")
 
 
 def test_a_long_stderr_tail_is_bounded_in_the_log(tmp_path, monkeypatch, caplog) -> None:
@@ -123,12 +125,12 @@ def test_the_version_check_outcome_is_built_off_the_event_loop(
             seen.append((str(path), True))
         return real_isdir(path)
 
-    monkeypatch.setattr(version_check_mod.os.path, "isdir", _isdir)
-    _version_gate(monkeypatch, raise_exc=FileNotFoundError(2, "No such file or directory"))
+    probe_os = SimpleNamespace(path=SimpleNamespace(isdir=_isdir), strerror=os.strerror)
+    monkeypatch.setattr(version_check_mod, "os", probe_os)
+    _version_gate(monkeypatch, raise_exc=FileNotFoundError(errno.ENOENT, "No such file"))
     client = AcpClient(work_dir=tmp_path / "gone", acp_backend=ACP_BACKEND_OPENCODE)
     _logged_version_check(caplog, client)
-    gone = str(tmp_path / "gone")
-    assert [on_loop for path, on_loop in seen if path == gone] == [False]
+    assert seen == [(str(tmp_path / "gone"), False)]
 
 
 def test_a_recognised_stderr_logs_no_tail(tmp_path, monkeypatch, caplog) -> None:
@@ -141,8 +143,8 @@ def test_a_recognised_stderr_logs_no_tail(tmp_path, monkeypatch, caplog) -> None
 @pytest.mark.parametrize(
     ("exc", "work_dir_name", "os_text"),
     [
-        (FileNotFoundError(2, "No such file or directory"), "gone", "No such file or directory"),
-        (NotADirectoryError(20, "Not a directory"), "a-file", "Not a directory"),
+        (FileNotFoundError(errno.ENOENT, "No such file"), "gone", os.strerror(errno.ENOENT)),
+        (NotADirectoryError(errno.ENOTDIR, "Not a dir"), "a-file", os.strerror(errno.ENOTDIR)),
     ],
     ids=["missing", "not-a-directory"],
 )
@@ -163,7 +165,7 @@ def test_a_missing_working_directory_is_told_from_a_missing_binary(
 def test_a_missing_binary_in_a_present_working_directory_logs_no_directory_note(
     tmp_path, monkeypatch, caplog
 ) -> None:
-    _version_gate(monkeypatch, raise_exc=FileNotFoundError(2, "No such file or directory"))
+    _version_gate(monkeypatch, raise_exc=FileNotFoundError(errno.ENOENT, "No such file"))
     client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
     _issue, logged = _logged_version_check(caplog, client)
-    assert logged.endswith(": could not start: No such file or directory")
+    assert logged.endswith(f": could not start: {os.strerror(errno.ENOENT)}")

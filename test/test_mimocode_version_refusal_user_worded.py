@@ -19,6 +19,7 @@ import asyncio
 import errno
 import logging
 import os
+from types import SimpleNamespace
 
 import pytest
 from test_acp_mimocode_launch import _MimoCodeLaunchRig
@@ -242,12 +243,12 @@ def test_a_missing_working_directory_is_told_from_a_missing_binary(
         caplog,
         monkeypatch,
         tmp_path,
-        probe_raise=FileNotFoundError(2, "No such file or directory"),
+        probe_raise=FileNotFoundError(errno.ENOENT, "No such file"),
         spawn_work_dir=str(tmp_path / "gone"),
     )
     assert "(could not start)" in text
     assert logged.endswith(
-        ": could not start: No such file or directory; "
+        f": could not start: {os.strerror(errno.ENOENT)}; "
         "its working directory is missing or not a directory"
     )
     assert "gone" not in logged
@@ -260,10 +261,10 @@ def test_a_missing_binary_in_a_present_working_directory_logs_no_directory_note(
         caplog,
         monkeypatch,
         tmp_path,
-        probe_raise=FileNotFoundError(2, "No such file or directory"),
+        probe_raise=FileNotFoundError(errno.ENOENT, "No such file"),
         spawn_work_dir=str(tmp_path),
     )
-    assert logged.endswith(": could not start: No such file or directory")
+    assert logged.endswith(f": could not start: {os.strerror(errno.ENOENT)}")
 
 
 def test_the_routing_read_back_refusal_keeps_its_flags(monkeypatch, tmp_path) -> None:
@@ -304,13 +305,13 @@ def test_the_version_check_outcome_is_built_off_the_event_loop(
             seen.append((str(path), True))
         return real_isdir(path)
 
-    monkeypatch.setattr(version_check_mod.os.path, "isdir", _isdir)
+    probe_os = SimpleNamespace(path=SimpleNamespace(isdir=_isdir), strerror=os.strerror)
+    monkeypatch.setattr(version_check_mod, "os", probe_os)
     _logged_check(
         caplog,
         monkeypatch,
         tmp_path,
-        probe_raise=FileNotFoundError(2, "No such file or directory"),
+        probe_raise=FileNotFoundError(errno.ENOENT, "No such file"),
         spawn_work_dir=str(tmp_path / "gone"),
     )
-    gone = str(tmp_path / "gone")
-    assert [on_loop for path, on_loop in seen if path == gone] == [False]
+    assert seen == [(str(tmp_path / "gone"), False)]
