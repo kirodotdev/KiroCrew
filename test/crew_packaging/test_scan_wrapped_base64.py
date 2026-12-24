@@ -75,8 +75,14 @@ def test_the_text_around_a_block_and_a_long_block() -> None:
         _wrapped(_run(fake, pad=1)),  # a padded last line
         _wrapped(_run(fake, 60), 60),  # `base64 -w 60`
         _wrapped(long_run),  # over a thousand lines, the value near the end
+        textwrap.indent(block, "    "),  # a Markdown code block
+        textwrap.indent(block, "\t"),
+        f"- a list item\n\n{textwrap.indent(block, ' ' * 6)}\n",  # deeper, under a list item
     ):
-        assert scan(text, "t"), text[:60]
+        assert any(lk.snippet.startswith("Redacted base64-encoded") for lk in scan(text, "t"))
+    # Not joined: a blank line inside an indented block, and a `> ` quote prefix.
+    apart = textwrap.indent(block, "    ").replace("\n", "\n\n")
+    assert not scan(apart, "t") and not scan(textwrap.indent(block, "> "), "t")
     # A GitHub token is a literal pattern; wrapped in base64 it is found by decoding.
     found = scan(block, "t")
     assert found and all(lk.snippet.startswith("Redacted base64-encoded cred") for lk in found)

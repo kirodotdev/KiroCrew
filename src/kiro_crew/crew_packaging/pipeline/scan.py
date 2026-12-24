@@ -283,8 +283,11 @@ def scan_text(text: str, origin: str) -> list[Leak]:
             # The redactor decodes both base64 alphabets, so a block is read in each.
             seen: set[str] = set()
             literal = ("Redacted credential pattern (", "Redacted token parameter value (")
-            for urlsafe in (False, True):
-                for run in _wrapped_b64_runs(text, urlsafe=urlsafe):
+            # An indented block (a Markdown code block, the body of a list item) is read
+            # too, with each line's leading spaces and tabs removed. A blank line ends it.
+            views = dict.fromkeys((text, re.sub(r"(?m)^[ \t]+", "", text)))
+            for view, urlsafe in ((view, flag) for view in views for flag in (False, True)):
+                for run in _wrapped_b64_runs(view, urlsafe=urlsafe):
                     # Two words a line break apart are a run too. One under this module's
                     # own floor for a base64 run is too short to hide a credential.
                     standard = run.replace("-", "+").replace("_", "/")
