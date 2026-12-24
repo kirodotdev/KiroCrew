@@ -6,34 +6,49 @@ import math
 import os
 
 
-def readable_user_only_files(project_dirs: list[str], only: list[str] | None) -> set[str]:
+def readable_user_only_files(project_dir: str | None, only: list[str] | None) -> set[str]:
     """The real path of each user-only skill file that an exact read delivers to a session
-    scoped to *only*, in any of *project_dirs* (in no project when there is none).
+    of *project_dir* scoped to *only*.
 
     Each one is read, because a listed skill can still be refused: by its size, its key or
     its ``repo_scope``. Walks now, so a file just written counts. Blocking.
     """
+    from kiro_crew import hooks
     from kiro_crew import skills as sk  # circular import: the facade imports this package
+    from kiro_crew import skills_body_reads
     from kiro_crew.skill_runtime import catalog
 
     loader = sk.SkillsLoader(install_builtins=False)
     try:
+        scope = loader._catalog_scope_key(project_dir)
+        # A stored list can lag the tree, and a first build can answer empty.
+        rows = catalog._iter_uncached(loader, scope or None)
+        with loader._catalog_lock:
+            loader._iter_cache[scope] = (math.inf, rows)
+        # Resolved once: an exact read by key walks the scope's mappings again.
+        entries = loader._scoped_entries(project_dir, only)
+        user_only = {
+            row["key"]
+            for row in loader.list_skills(project_dir, _entries=entries)
+            if row["user_only"]
+        }
         readable: set[str] = set()
-        scopes: list[str | None] = [*project_dirs] or [None]
-        for project_dir in scopes:
-            scope = loader._catalog_scope_key(project_dir)
-            # A stored list can lag the tree, and a first build can answer empty.
-            rows = catalog._iter_uncached(loader, scope or None)
-            with loader._catalog_lock:
-                loader._iter_cache[scope] = (math.inf, rows)
-            for row in loader.scoped_skills(project_dir=project_dir, only=only):
-                if not row["user_only"]:
+        with skills_body_reads.reads_are_not_loads():
+            for entry in entries:
+                if entry.key not in user_only:
                     continue
-                page = loader.read_scoped_skill_page(
-                    row["key"], only=only, project_dir=project_dir, limit=1
+                read = skills_body_reads._read_entry(
+                    loader,
+                    entry.key,
+                    entry,
+                    only=only,
+                    project_dir=project_dir,
+                    max_bytes=(
+                        sk.PROJECT_SKILL_BODY_CAP if entry.project_root else hooks.MAX_FILE_BYTES
+                    ),
                 )
-                if isinstance(page, sk.SkillBodyPage):
-                    readable.add(os.path.realpath(row["path"]))
+                if read.content is not None:
+                    readable.add(os.path.realpath(entry.path))
         return readable
     finally:
         loader.close()

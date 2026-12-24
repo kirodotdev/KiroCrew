@@ -14,9 +14,6 @@ from collections.abc import Iterable, Iterator
 from functools import cached_property
 from pathlib import Path
 
-#: Folders below a mapping's ``**`` that :func:`_screened` goes down.
-_MAX_DEPTH = 16
-
 
 def is_user_only(text: str) -> bool:
     """:func:`kiro_crew.frontmatter.user_only` of a skill file's *text*, BOM or not."""
@@ -25,11 +22,10 @@ def is_user_only(text: str) -> bool:
     return user_only(parse_frontmatter(text.removeprefix("\ufeff"), SKILL_LOADER))
 
 
-def _screened(pattern: Path) -> Iterator[tuple[str, str]]:
-    """``kas_skill_scope._matches`` of *pattern* with ``**`` spanning any number of folders.
-
-    That walk reads ``**`` as one folder, so each depth is asked for in turn until a depth
-    holds no folder. :data:`_MAX_DEPTH` ends a link that leads back to its own parent.
+def _screened(pattern: Path, above: tuple[str, ...] = ()) -> Iterator[tuple[str, str]]:
+    """``kas_skill_scope._matches`` of *pattern* with ``**`` spanning any number of folders,
+    as ``glob`` reads it. That walk reads ``**`` as one folder, so each folder is asked for
+    in turn. *above* holds the real folders on the way down: a link back to one ends there.
     """
     from kiro_crew.acp.kas_skill_scope import _matches
 
@@ -37,12 +33,12 @@ def _screened(pattern: Path) -> Iterator[tuple[str, str]]:
         yield from _matches(str(pattern))
         return
     at = pattern.parts.index("**")
-    head, tail = Path(*pattern.parts[:at]), pattern.parts[at + 1 :]
-    for depth in range(_MAX_DEPTH):
-        level = head.joinpath(*["*"] * depth)
-        if depth and next(iter(_matches(str(level))), None) is None:
-            return
-        yield from _screened(level.joinpath(*tail))
+    head, rest = Path(*pattern.parts[:at]), pattern.parts[at:]
+    yield from _screened(head.joinpath(*rest[1:]))
+    for folder, probe in _matches(str(head / "*")):
+        real = os.path.realpath(probe)
+        if os.path.isdir(probe) and real not in above:
+            yield from _screened(Path(glob.escape(folder)).joinpath(*rest), (*above, real))
 
 
 class SkillReach:
@@ -50,7 +46,8 @@ class SkillReach:
     file's own name. Each folder is walked once, when it is first asked about. Blocking.
 
     *scope* is the session's skill scope as Crew reads it, ``None`` for the whole catalog,
-    *workspaces* the folders whose ``.kiro/skills`` the session may load, and *resources*
+    and *project* the folder Crew reads it in. *workspaces* are the folders whose
+    ``.kiro/skills`` KAS may have been matched in, and *resources*
     the paths of the spec's ``skill://`` entries.
     """
 
@@ -58,10 +55,12 @@ class SkillReach:
         self,
         *,
         scope: list[str] | None,
+        project: str | Path | None = None,
         workspaces: Iterable[str | Path | None] = (),
         resources: Iterable[str] = (),
     ) -> None:
         self._scope = scope
+        self._project = str(project) if project else None
         self._workspaces = list(dict.fromkeys(str(w) for w in workspaces if w))
         self._resource_globs = list(resources)
 
@@ -73,9 +72,9 @@ class SkillReach:
 
         scope = None if self._scope is None else tuple(self._scope)
         return reuse(
-            ("skills-served", scope, tuple(self._workspaces)),
-            lambda: readable_user_only_files(self._workspaces, self._scope),
-            weight=lambda files: sum(map(len, files)),
+            ("skills-served", scope, self._project),
+            lambda: readable_user_only_files(self._project, self._scope),
+            weight=lambda files: sum(map(len, (*files, *(scope or ()), self._project or ""))),
         )
 
     @cached_property

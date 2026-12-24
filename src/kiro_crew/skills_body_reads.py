@@ -22,7 +22,7 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Any, Iterator, NamedTuple
+from typing import TYPE_CHECKING, Any, Iterator, NamedTuple
 
 from kiro_crew import hooks as hooks_module
 from kiro_crew import skill_trust
@@ -34,6 +34,9 @@ from kiro_crew.metrics.provider import get_recorder
 from kiro_crew.sel import sel
 from kiro_crew.skills_discovery import _installed_package_bytes_match, _within_any
 from kiro_crew.user_json import strip_utf8_bom
+
+if TYPE_CHECKING:
+    from kiro_crew.skills import SkillsLoader, _ScopedSkillEntry
 
 #: The facade's logger, so a filter or a capture on ``kiro_crew.skills`` sees these records.
 logger = logging.getLogger("kiro_crew.skills")
@@ -880,21 +883,35 @@ def _read_exact_key(
     entry = next(
         (entry for entry in self._scoped_entries(project_dir, only) if entry[0] == key), None
     )
+    return _read_entry(self, key, entry, only=only, project_dir=project_dir, max_bytes=max_bytes)
+
+
+def _read_entry(
+    loader: SkillsLoader,
+    key: str,
+    entry: _ScopedSkillEntry | None,
+    *,
+    only: list[str] | None,
+    project_dir: str | Path | None,
+    max_bytes: int,
+) -> _ExactRead:
+    """:func:`_read_exact_key` once *key* is resolved to *entry*, ``None`` when the scope
+    does not hold it. A caller that reads many keys resolves the scope once."""
     confined = entry is not None and entry.project_root is not None
     reasons: list[str] = []
     if entry is None:
-        content = self._exact_read_while_building(
+        content = loader._exact_read_while_building(
             key, only, project_dir, max_bytes, refusal_reasons=reasons
         )
     elif entry.mapping_root is not None:
-        content = self._read_global_skill_text(
+        content = loader._read_global_skill_text(
             entry.path,
             max_bytes,
             canonical_root=entry.mapping_root,
             refusal_reasons=reasons,
         )
     else:
-        content = self.load_skill(key, project_dir, max_bytes=max_bytes, refusal_reasons=reasons)
+        content = loader.load_skill(key, project_dir, max_bytes=max_bytes, refusal_reasons=reasons)
     if content is None:
         if "size_cap" in reasons:
             refusal = SKILL_READ_OVER_CAPACITY
@@ -904,11 +921,11 @@ def _read_exact_key(
             # While the first walk is unfinished the building-time resolver
             # withholds the confined project tier by design, so a miss here
             # cannot tell a correct project key from an absent one.
-            building = self.catalog_status(project_dir) == "building"
+            building = loader.catalog_status(project_dir) == "building"
             return _ExactRead(None, SKILL_READ_OUTSIDE_SCOPE, confined, building)
         return _ExactRead(None, refusal, confined)
-    meta = self._parse_frontmatter_text(content)
-    if meta.get("repo_scope") and not self._repo_scope_satisfied(meta["repo_scope"], project_dir):
+    meta = loader._parse_frontmatter_text(content)
+    if meta.get("repo_scope") and not loader._repo_scope_satisfied(meta["repo_scope"], project_dir):
         return _ExactRead(None, SKILL_READ_OUTSIDE_SCOPE, confined)
     # The description a search row shows for this key: the frontmatter value,
     # else the key (``skill_runtime.listing`` builds its rows the same way).

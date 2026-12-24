@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import glob
 import json
+import os
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,12 +22,14 @@ from skills_helpers import (  # noqa: F401
 from conftest import requires_symlinks
 from kiro_crew import skill_trust
 from kiro_crew import skills as skills_mod
+from kiro_crew import skills_body_reads
 from kiro_crew.acp import kas_skill_scope
 from kiro_crew.acp.kas_user_only_skills import user_only_names
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig
 from kiro_crew.dashboard.handlers import prompts
 from kiro_crew.frontmatter import user_only
+from kiro_crew.skill_runtime.served import readable_user_only_files
 from kiro_crew.skills import SkillsLoader
 from kiro_crew.worker_trigger_skills import scope_keys
 
@@ -371,6 +374,59 @@ def test_the_screened_scan_reads_a_double_star_at_every_depth(monkeypatch, tmp_p
     assert user_only_names([str(tmp_path / "tree" / "top" / "**" / "SKILL.md")], ALL_LOAD) == {
         "top"
     }
+
+
+@requires_symlinks
+def test_the_screened_scan_goes_to_any_depth_and_ends_a_link_loop(monkeypatch, tmp_path):
+    deep = "/".join(["d"] * 20)
+    _create_skill(tmp_path / "tree", deep, HELD.format("deep", FLAG))
+    (tmp_path / "tree" / "d" / "loop").symlink_to(tmp_path / "tree", target_is_directory=True)
+    monkeypatch.setattr(kas_skill_scope, "_SCREENS_WINDOWS_LINKS", True)
+    monkeypatch.setattr(
+        kas_skill_scope, "_matches", lambda pattern: ((m, m) for m in glob.iglob(pattern))
+    )
+
+    assert user_only_names([str(tmp_path / "tree" / "**" / "SKILL.md")], ALL_LOAD) == {"deep"}
+
+
+def test_deciding_walks_a_mapping_once_and_counts_no_load(monkeypatch, tmp_path):
+    for i in range(5):
+        _create_skill(tmp_path / "own", f"held-{i}", HELD.format(f"held-{i}", FLAG))
+    walked, loads = [], []
+    real = skills_mod._iter_skill_files
+
+    def walk(base, **kwargs):
+        walked.append(str(base))
+        return real(base, **kwargs)
+
+    monkeypatch.setattr(skills_mod, "_iter_skill_files", walk)
+    monkeypatch.setattr(skills_body_reads, "get_recorder", lambda: loads.append(1))
+
+    files = readable_user_only_files(None, [str(tmp_path / "own" / "*" / "SKILL.md")])
+
+    assert len(files) == 5
+    assert walked.count(str(tmp_path / "own")) == 1
+    assert loads == []
+
+
+def test_the_session_folder_decides_what_crew_reads(monkeypatch, kas_skill_home):  # noqa: F811
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    home.skill("held", FLAG + "repo_scope: marker\n")
+    session = home.checkout.parent / "session"
+    session.mkdir()
+    (home.checkout / "marker").mkdir()  # only the runtime's folder has it
+    reach = kas_skill_scope.session_reach(
+        "kirocrew-worker",
+        {},
+        agents_dir=paths_mod.kiro_agents_dir(),
+        work_dir=home.checkout,
+        session_dir=session,
+    )
+    path = str(home.skills / "held" / "SKILL.md")
+
+    assert not reach.crew_loads(path)
+    assert readable_user_only_files(str(home.checkout), None) == {os.path.realpath(path)}
 
 
 def test_either_of_two_identical_copies_is_found_by_its_key(tmp_path):

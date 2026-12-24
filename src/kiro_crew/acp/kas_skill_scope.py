@@ -732,6 +732,7 @@ def session_reach(
         scope = [*scope, *_allowed_default_tree_skills(spec, work_dir)]
     return SkillReach(
         scope=scope,
+        project=session_dir or work_dir,
         workspaces=(session_dir or work_dir, work_dir),
         resources=_resource_globs(spec, agents_dir / f"{agent}.json", work_dir),
     )
@@ -887,7 +888,10 @@ def skill_scope_rules(
     from kiro_crew.acp.kas_user_only_skills import SkillReach, user_only_names
 
     reach = reach or SkillReach(
-        scope=globs, workspaces=(session_dir or work_dir,), resources=globs or ()
+        scope=globs,
+        project=session_dir or work_dir,
+        workspaces=(session_dir or work_dir,),
+        resources=globs or (),
     )
     if globs is None:
         trees = _default_tree_globs(session_dir or work_dir)
