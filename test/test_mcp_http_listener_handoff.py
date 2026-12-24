@@ -279,3 +279,32 @@ def test_windows_has_no_descriptor_limit_to_halve(monkeypatch, on_windows: bool,
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", on_windows)
     monkeypatch.setattr(platform_compat, "nofile_soft_limit", lambda: 0)
     assert http_front_budget._connection_cap() == cap
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token", ["own-token", None])
+async def test_the_daemon_still_gets_its_owners_pid_and_start_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, token: str | None
+) -> None:
+    """Main's arguments, in the spawn that also hands over the front's socket."""
+    from kiro_crew.mcp_gateway import manager
+
+    launched: list[tuple[str, ...]] = []
+
+    async def launch(*argv: str, **_kwargs: Any) -> SimpleNamespace:
+        launched.append(argv)
+        return SimpleNamespace(returncode=None, pid=UNALLOCATABLE_PID, stdin=None)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    monkeypatch.setattr(platform_compat, "get_process_start_id", lambda _pid: token)
+    spec = manager.GatewaySpec(socket_path=Path("gw.sock"))
+    gateway = manager.GatewayManager(spec)
+    monkeypatch.setattr(gateway, "_gatewayd_log_path", lambda: tmp_path / "logs" / "gw.stdout")
+    monkeypatch.setattr(gateway, "_host_memory_mb", lambda: 2048.0)
+    monkeypatch.setattr(gateway, "_credential_watch_paths", lambda: [])
+    await gateway._spawn_once()
+    [argv] = launched
+    assert argv[argv.index("--owner-pid") + 1] == str(os.getpid())
+    starts = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--owner-start"]
+    assert starts == ([token] if token else [])
+    assert http_listener.serving_daemon("gw.sock") == UNALLOCATABLE_PID
