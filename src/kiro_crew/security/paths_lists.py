@@ -1211,6 +1211,28 @@ _WRITE_PROTECTED_HOME_PATHS += [
 
 
 _WRITE_PROTECTED_HOME_PATHS += [
+    # Leaves the sandbox seals read-only (``sandbox_leaves._CREW_READONLY_LEAVES``)
+    # whose only writer is the gateway, through Python file APIs that do not pass
+    # this gate. Without an entry here the file-edit tool could write them on a
+    # host with no OS sandbox. Readable; there is no legitimate agent WRITE.
+    #   host-exec-grants: per-app enable markers and Dev Fleet's sealed record.
+    #   apps/.dev-grants.json: dev-mode directory grants.
+    #   memory_provider_migrations / memory_provider_bench: ledgers that drive
+    #     rollback deletes and bench store resets.
+    #   channel-host: channel state.
+    f"{prefix}/{leaf}"
+    for prefix in _CREW_HOME_PREFIXES
+    for leaf in (
+        "host-exec-grants",
+        "apps/.dev-grants.json",
+        "memory_provider_migrations",
+        "memory_provider_bench",
+        "channel-host",
+    )
+]
+
+
+_WRITE_PROTECTED_HOME_PATHS += [
     # The redaction allow-list (``redaction-allow/hosts.json``,
     # ``security.redaction_allow``): the hosts a reader allowed long-query and
     # base64 links for. An agent that could write it could allow the host it
