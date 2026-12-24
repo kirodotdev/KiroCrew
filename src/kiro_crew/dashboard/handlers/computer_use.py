@@ -53,7 +53,6 @@ import functools
 import json
 import logging
 import time
-from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +62,7 @@ from kiro_crew import platform_compat
 from kiro_crew.computer_use import enable_state
 from kiro_crew.computer_use import overlay as cursor_overlay
 from kiro_crew.computer_use.dispatch_pool import run_dispatch
+from kiro_crew.computer_use.live_source import driving
 from kiro_crew.computer_use.responsible import KEY_RESPONSIBLE, ResponsibleApp, from_wire
 from kiro_crew.computer_use.screencast import (
     COMPUTER_USE_FRAME_EVENT,
@@ -1243,6 +1243,9 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     # operator enabled ``computer_use.cursor_motion`` on macOS or Windows.
     cursor_overlay.bind_gateway_loop()
 
+    # Read here, on the loop: a stop and a new prompt may pass a call that waits for a worker.
+    turn = driving().turn_of(resolved_session)
+
     def _run() -> str:
         # ``frame_scope`` publishes the calling surface for the duration of this
         # one dispatch so the capture layer's live-view relay can be GOVERNED for
@@ -1251,17 +1254,19 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
         # next call — and a capture that happens with no scope (a CLI probe, or a
         # future caller that bypassed this handler) emits no frame at all.
         #
-        # A desktop agent caller with its screenshot switch off gets no scope, so no
+        # A desktop agent caller with its screenshot switch off gets none, so no
         # capture of the call reaches a live view either. The check runs here, on the
         # pool, because it can read the keystone.
         from kiro_crew.computer_use import desktop_agent
 
-        scope = (
-            nullcontext()
-            if desktop_agent.screenshots_withheld(resolved_session, attested=attested)
-            else frame_scope(session_key=resolved_session, agent=resolved_agent, app=resolved_app)
-        )
-        with scope:
+        with frame_scope(
+            session_key=resolved_session,
+            agent=resolved_agent,
+            app=resolved_app,
+            attested=attested,
+            withheld=desktop_agent.screenshots_withheld(resolved_session, attested=attested),
+            turn=turn,
+        ):
             return dispatch_tool(
                 tool,
                 args,
@@ -1390,6 +1395,13 @@ async def api_computer_use_frame(request: web.Request) -> web.Response:
     if payload is None:
         _audit(request, operation=OP_FRAME, outcome="invalid_input", resources="no-frame-data")
         return web.json_response({"error": "no frame data", "code": "no_frame_data"}, status=400)
+
+    # A turn that is over by now shows no picture on the next one's card, which would take
+    # it for its own by the time below. An older sender names no turn.
+    turn = body.get("turn")
+    if type(turn) is int and not driving().in_turn(payload.get("session_key", ""), turn):
+        _audit(request, operation=OP_FRAME, outcome="ok", resources="delivered=0")
+        return web.json_response({"ok": True, "subscribers": 0})
 
     # The clock that stamps the transcript rows, so the card can tell a screenshot of
     # its own turn from an earlier one without asking the browser's clock.

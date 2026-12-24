@@ -17,12 +17,13 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import EngineFallbackWalk
 from kiro_crew.dashboard.background_tasks import (
     bot_wake_session,
     creator_vouches,
+    end_outside_mark,
     is_kas_wake_slot,
-    wake_follows_chat_mode,
+    wake_withholds_grants,
 )
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
 from kiro_crew.dashboard.chat_utils import RecoveryProvenance, has_recovery_provenance
-from kiro_crew.dashboard.deny_override import note_turn_opener
+from kiro_crew.dashboard.deny_override import note_turn_opener, opener_is_outside
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
@@ -392,25 +393,31 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
             Stats().inc_message_admitted()
         # The owner mark comes from THIS turn's own call (`_directive_owner_origin`,
         # passed by a dashboard handler or the queue drain), never from the slot: a
-        # dispatch that declares nothing (`openai_compat`, the spec-builder
-        # runtime, a loop wake, a cron) starts from False, a dispatch that never
-        # started took its mark with it, and whatever the previous turn left in
-        # `_turn_owner_sent` is overwritten here. Adopted only for a turn the
-        # person sent.
+        # dispatch that declares nothing (the spec-builder runtime, a loop wake, a
+        # cron) starts from False, a dispatch that never started took its mark
+        # with it, and whatever the previous turn left in `_turn_owner_sent` is
+        # overwritten here. Adopted only for a turn the person sent.
         slot._turn_owner_sent = turn._directive_owner_origin is True and slot._turn_user_sent
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
         _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
+        slot._turn_job_wake = bool(_kas_wake_turn)
+        if turn._card_origin or _crew_log_actor == "app":
+            # A job this turn starts runs work a card, an untrusted sender or an app asked for.
+            slot._wake_card_wrote = True
+        elif not (_kas_wake_turn or _synthetic_recovery_turn):
+            # A recovery goes on with the work of the turn before it, an outside one's too.
+            end_outside_mark(state, slot, turn.message)
         note_turn_opener(
             slot,
             _crew_log_actor,
             slot._turn_owner_sent,
             background=_kas_wake_turn,
             creator_sent=creator_vouches(state, slot, turn._live_sender_key),
+            outside_text=opener_is_outside(turn),
         )
-        if _kas_wake_turn and not wake_follows_chat_mode(slot):
-            # A job's wake follows the chat's mode only where its approvals do (never
-            # in a Bot's chat), so no deny-rule override is answered by YOLO or Trust.
+        if _kas_wake_turn and wake_withholds_grants(slot):
+            # A job's wake follows the chat's mode where it takes the chat's grants.
             slot._turn_mode_opener = False
         # The assistant rows this turn writes say the agent started it
         # (`_segment_row_meta`); every outermost turn sets it, so no turn inherits it.
@@ -454,6 +461,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # it raises (``decisions.running_turn_initiator``).
         slot._turn_row = _current_replay_message
         _record_withheld_person_authority(turn, _current_replay_message)
+        from kiro_crew.dashboard import outside_text
+
+        outside_text.note_row(turn, _current_replay_message)
 
     # One recovery owner may act only on turns carrying host-minted provenance.
     # Queue drain copies the queue entry's tag onto the persisted current row.
@@ -809,6 +819,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         _is_refusal_retry_turn=_is_refusal_retry_turn,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _synthetic_payload=_synthetic_payload,
+        _replay=_replay,
     )
     # tool_call_id -> DISPLAY TITLE (LLM-authored prose for shell tools; used
     # only for PostToolUse hook name-matching — NOT trustworthy for security).
@@ -876,6 +887,14 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     turn._tcid_first_source = _tcid_first_source
     _tcid_collapsed: set[str] = set()
     turn._tcid_collapsed = _tcid_collapsed
+    # What the engine said of each call, redacted (``chat_tool_data``), and the calls whose
+    # row does not hold the latest of it yet.
+    turn._tool_data = {}
+    turn._tool_data_unsaved = set()
+    # The digest of the long parts each call's last frame sent: a repeat is not read again.
+    turn._tool_data_sent = {}
+    # By digest of the form an id is shown in, the first id shown so ("" once two are).
+    turn._tool_data_ids = {}
     # Identified failed calls only: bounded by the turn's first-source map.
     _failed_write_calls: set[str] = set()
     turn._failed_write_calls = _failed_write_calls

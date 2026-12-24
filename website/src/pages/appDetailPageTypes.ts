@@ -132,6 +132,8 @@ interface AppPermissions {
   pods?: boolean
   /** `permissions.pullRequests`: reads of a pull request and its checks under the owner's code site sign-in. */
   pullRequests?: boolean
+  /** `permissions.hosts`: its own remote hosts, launched and removed inside the owner's limits. */
+  hosts?: boolean
   /** `permissions.awsCli`: the AWS CLI operations it runs with the person's profiles. */
   awsCli?: string[]
   /** `permissions.hostData`: the gateway's own records it reads or edits (profiles, artifacts). */

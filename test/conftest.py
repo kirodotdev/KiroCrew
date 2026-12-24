@@ -395,6 +395,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _drop_abandoned_load_barriers_of_closed_loops,
     _end_skill_projections_a_test_left,
     _forget_acp_plain_caches,
+    _forget_shared_mcp_clients,
     _isolate_advertised_models_listener,
     _isolate_kas_approve_for_me,
     _isolate_kas_model_catalog_recording,
@@ -442,7 +443,9 @@ from conftest_resets_browser_windows import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_channel_host import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_channel_host_start,
 )
+from conftest_resets_channel_settings import _forget_channel_settings_build  # noqa: E402,F401
 from conftest_resets_chat_slot_crew_log import _fresh_chat_slot_crew_log_budgets  # noqa: E402,F401
+from conftest_resets_claude_program import _forget_found_claude  # noqa: E402,F401
 from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
     _fresh_command_line_unread_warnings,
 )
@@ -476,12 +479,16 @@ from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest a
     _fresh_capability_reads,
     _fresh_crew_mode_conductor,
 )
+from conftest_resets_crew_oauth_dcr import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_unanswered_crew_oauth_sign_ins,
+)
 from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_bound_harness_bell,
     _reset_crewmate_worker_slots,
     _reset_roster_goal_facts,
 )
 from conftest_resets_cron import (  # noqa: E402,F401 -- bound for pytest and importers
+    _drop_held_cron_output_pipes,
     _forget_cron_turn_agents,
 )
 from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -619,6 +626,7 @@ from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pyte
 )
 from conftest_resets_personal_app_ids import _reset_personal_app_ids  # noqa: E402,F401
 from conftest_resets_pod import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_detached_pod_children,
     _reset_pod_host_lend_cache,
 )
 from conftest_resets_proxy import _reset_proxy_environment  # noqa: E402,F401
@@ -645,6 +653,7 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
 from conftest_resets_result_tool import _forget_result_tools  # noqa: E402,F401
 from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E402,F401
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_first_policy_reads,
     _forget_hook_link_warnings,
     _forget_sandbox_exec_failure,
     _hide_host_session_bus_from_plans,
@@ -671,12 +680,14 @@ from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and 
 from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_session_control_replays,
 )
+from conftest_resets_session_health import _forget_session_health  # noqa: E402,F401
 from conftest_resets_session_mounts import _forget_session_workspaces  # noqa: E402,F401
 from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_mcp_listing_logs,
     _forget_session_listing_memo,
     _forget_session_vector_legs,
 )
+from conftest_resets_session_usage import _forget_session_usage  # noqa: E402,F401
 from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_ssm_invite_store,
 )
@@ -853,9 +864,49 @@ def _cold_sessionless_log_window(_floor_monkeypatch):
     if module is not None:
         _floor_monkeypatch.setattr(module, "_SESSIONLESS_COUNTS", Counter())
         _floor_monkeypatch.setattr(module, "_sessionless_log_last", {})
-        _floor_monkeypatch.setattr(module, "_SESSIONLESS_UNCHECKED", Counter())
-        _floor_monkeypatch.setattr(module, "_sessionless_unchecked_last", {})
-        _floor_monkeypatch.setattr(module, "_log_lookups_in_flight", 0)
+
+
+@per_test_guard
+def _connectionless_internal_calls_are_the_hosts(_floor_monkeypatch):
+    """Place an internal call built without a connection on the host, as this process is.
+
+    The gateway refuses a session-less internal call whose peer process it cannot
+    identify. A mocked request has no transport, so there is no peer to identify. A
+    request with a real transport keeps the real answer. Patched only when the module
+    is already imported.
+    """
+    import asyncio
+
+    module = sys.modules.get("kiro_crew.dashboard.token_auth_sessionless")
+    if module is None or not hasattr(module, "_caller_placement"):
+        return
+    placement = module._caller_placement
+
+    def _placement(request):
+        answer = placement(request)
+        if answer is None and not isinstance(
+            getattr(request, "transport", None), asyncio.BaseTransport
+        ):
+            return True
+        return answer
+
+    _floor_monkeypatch.setattr(module, "_caller_placement", _placement)
+
+
+@per_test_guard
+def _empty_spawned_child_attribution(_floor_monkeypatch):
+    """Give each test an empty record of spawned backend children.
+
+    A fake child one test spawned (whose ``poll()`` never reports an exit) must not
+    be attributed in a later test. Patched only when the module is already imported.
+    """
+    import weakref
+
+    module = sys.modules.get("kiro_crew.apps.backend_runtime.ports")
+    if module is not None and hasattr(module, "_spawned_children"):
+        _floor_monkeypatch.setattr(module, "_spawned_children", weakref.WeakKeyDictionary())
+        _floor_monkeypatch.setattr(module, "_spawned_sessions", {})
+        _floor_monkeypatch.setattr(module, "_spawned_job_roots", {})
 
 
 @per_test_guard

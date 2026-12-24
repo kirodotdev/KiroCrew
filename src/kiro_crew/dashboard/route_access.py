@@ -59,6 +59,7 @@ class RouteAccess:
 # Who may call a route is decided by its handler; the comment beside an entry only
 # records it.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
+    ("GET", "/api/automations"): RouteAccess("automations.read", UNSTABLE),
     # Owner dashboard only (handlers/strands_provider_check.py): one tool-call
     # request to a saved Strands provider entry's base URL, with the owner's key.
     ("POST", "/api/strands-providers/test"): RouteAccess("strands_providers.test", UNSTABLE),
@@ -92,6 +93,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # pod_host_sign_in preview is on (handlers/pod_host_sign_in.py).
     ("POST", "/api/pods/host-sign-in/token"): RouteAccess("pods.host_sign_in.token", PREVIEW),
     ("POST", "/api/pods/host-sign-in/refused"): RouteAccess("pods.host_sign_in.refused", PREVIEW),
+    # The machine owner, or an app granted the routes for the mode only
+    # (handlers/pod_sign_in.py). No response carries the key.
+    ("GET", "/api/pods/sign-in"): RouteAccess("pods.sign_in.read", UNSTABLE),
+    ("POST", "/api/pods/sign-in"): RouteAccess("pods.sign_in.save", UNSTABLE),
+    ("POST", "/api/pods/sign-in/remove"): RouteAccess("pods.sign_in.remove", UNSTABLE),
     # Owner dashboard only, refused in the LTS edition
     # (handlers/worker_guidance_chip.py). Read-only.
     ("GET", "/api/crew-board/guidance"): RouteAccess("crew_board.guidance.read", PREVIEW),
@@ -132,6 +138,19 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # internal secret for an attested session (handlers/crew_api_turn_result.py). It
     # keeps a result only for that session's own ``json_schema`` turn.
     ("POST", "/api/crew-api/turn-result"): RouteAccess("crew_api.turn_result.submit", UNSTABLE),
+    # Strict internal paths: the desktop agent's session tools, called with the internal
+    # secret for a desktop agent chat's attested session only
+    # (handlers/desktop_agent_sessions_routes.py). They read the owner's sessions, or
+    # bring the main window up on one; none sends to a session or changes a setting.
+    ("GET", "/api/desktop-agent-sessions/overview"): RouteAccess(
+        "desktop_agent.sessions.overview", UNSTABLE
+    ),
+    ("GET", "/api/desktop-agent-sessions/find"): RouteAccess(
+        "desktop_agent.sessions.find", UNSTABLE
+    ),
+    ("POST", "/api/desktop-agent-sessions/open"): RouteAccess(
+        "desktop_agent.sessions.open", UNSTABLE
+    ),
     # Owner dashboard only (require_owner_dashboard_request in
     # handlers/office_deck.py): a deck's bytes, served after its text is screened.
     ("GET", "/api/file-office-deck"): RouteAccess("files.office_deck.read", UNSTABLE),
@@ -166,6 +185,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner only, writes from the gateway's own machine only (handlers/bot_channels.py):
     # a Bot's chat app connections, behind the channel_servers preview.
     ("GET", "/api/members/{slug}/channels"): RouteAccess("members.channels.read", UNSTABLE),
+    ("POST", "/api/members/{slug}/channels/restart"): RouteAccess(
+        "members.channels.write", UNSTABLE
+    ),
     ("PUT", "/api/members/{slug}/channels/{kind}"): RouteAccess("members.channels.write", UNSTABLE),
     ("DELETE", "/api/members/{slug}/channels/{kind}"): RouteAccess(
         "members.channels.write", UNSTABLE
@@ -195,10 +217,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/memory/copy-jobs/start"): RouteAccess("memory.copy_jobs.start", UNSTABLE),
     ("POST", "/api/memory/copy-jobs/undo"): RouteAccess("memory.copy_jobs.undo", UNSTABLE),
-    # Owner gate (handlers/connections_app_manifest.py); writes nothing.
     # Owner dashboard only, lane-checked; removes only a failed launch that left
     # nothing behind (dashboard/handlers_cloud_launch_close.py).
     ("DELETE", "/api/cloud/launch/{id}"): RouteAccess("cloud.launch.delete", UNSTABLE),
+    # Owner dashboard only, lane-checked, an app token refused; forgets an app's host
+    # whose removal kept failing once its give-up time has passed
+    # (dashboard/handlers_cloud_launch_close.py).
+    ("POST", "/api/cloud/launch/{id}/forget"): RouteAccess("cloud.launch.forget", UNSTABLE),
+    # Owner gate (handlers/connections_app_manifest.py); writes nothing.
     ("GET", "/api/connections/app-manifests"): RouteAccess(
         "connections.app_manifests.read", UNSTABLE
     ),
@@ -745,7 +771,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # panel as its own, so the takeover check passes it over; settings-window reads System
     # Settings' window frame (bounds, layer and owner pid only) for the permission guide,
     # null unless the keystone is on; addressed asks whether an utterance the voice
-    # session heard was meant for the agent, and stores nothing.
+    # session heard was meant for the agent, and stores nothing; opened carries the
+    # panel's answer to an ``open_in_app`` (handlers/desktop_agent_sessions_routes.py).
     ("GET", "/api/computer-use/desktop-agent"): RouteAccess("desktop_agent.read", UNSTABLE),
     ("POST", "/api/computer-use/desktop-agent/summon"): RouteAccess(
         "desktop_agent.summon", UNSTABLE
@@ -761,6 +788,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/computer-use/desktop-agent/addressed"): RouteAccess(
         "desktop_agent.addressed", UNSTABLE
+    ),
+    ("POST", "/api/computer-use/desktop-agent/opened"): RouteAccess(
+        "desktop_agent.opened", UNSTABLE
     ),
     ("GET", "/api/computer-use/desktop-agent/settings-window"): RouteAccess(
         "desktop_agent.settings_window", UNSTABLE
@@ -786,19 +816,36 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and then the machine owner alone, who lists every Bot. Reads only.
     # Contract test: test_crew_api_bots.py.
     ("GET", "/v1/crew/bots"): RouteAccess("crew_api.bots.list", PREVIEW),
+    # An installed App's credential that holds bots:create and bots.create; the owner's
+    # session is 422 (crew_api_bot_create). Contract test: test_crew_api_bot_create.py.
+    ("POST", "/v1/crew/bots"): RouteAccess("crew_api.bots.create", PREVIEW),
     # The user's dashboard chats as metadata (crew_api_chats): a verified app credential
     # whose grant holds the chat list scope, or the owner gate and then the machine owner
     # alone. Reads only. Contract test: test_crew_api_chats.py.
     ("GET", crew_api_chat_names.PATH): RouteAccess("crew_api.chats.list", PREVIEW),
+    # Creates one through the dashboard's own create (crew_api_chat_create): the owner
+    # gate and then the machine owner alone; no app.
+    # Contract test: test_crew_api_chat_create.py.
+    ("POST", crew_api_chat_names.PATH): RouteAccess("crew_api.chats.create", PREVIEW),
     # One listed chat's finished turns as output items (crew_api_chat_items): the owner
     # gate and then the machine owner alone; no app. Reads only.
     # Contract test: test_crew_api_chat_items.py.
     ("GET", crew_api_chat_names.ITEMS_PATH): RouteAccess("crew_api.chats.items.list", PREVIEW),
+    # One change to one of those chats: its title or its language model
+    # (crew_api_chat_edit), through the dashboard's own path for each: the owner gate
+    # and then the machine owner alone; no app. Contract test: test_crew_api_chat_edit.py.
+    ("PATCH", crew_api_chat_names.CHAT_PATH): RouteAccess("crew_api.chats.update", PREVIEW),
     # The running turn of one of those chats as Responses stream events
     # (crew_api_chat_stream_route): the machine owner only, never an app credential.
     # Reads only. Contract test: test_crew_api_chat_stream.py.
     ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"): RouteAccess(
         "crew_api.chats.stream.read", PREVIEW
+    ),
+    # Sends a text message to one of those chats (crew_api_chat_send), through the
+    # dashboard's own send: the machine owner only, never an app credential.
+    # Contract test: test_crew_api_chat_send.py.
+    ("POST", crew_api_chat_names.MESSAGES_PATH): RouteAccess(
+        "crew_api.chats.messages.create", PREVIEW
     ),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the

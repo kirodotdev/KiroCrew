@@ -68,6 +68,7 @@ from kiro_crew.cron_script_procs import (
     _kill_proc_group,
     _log_run_timings,
     _once_more_after_a_config_save,
+    _output_of_an_exited_child,
     _run_sandboxed_once_more_after_a_config_save,
     _spawn_cancelled,
     _unregister_proc,
@@ -75,8 +76,8 @@ from kiro_crew.cron_script_procs import (
 from kiro_crew.cron_script_redaction import (
     _MAX_BAD_OUTPUT_HEAD,
     _MAX_SCRIPT_STDERR_TAIL,
-    _REDACT_STRADDLE_MARGIN,
     _output_tail,
+    _redacted_head,
     _safe_tail_redaction_window,
     _script_exit_error,
 )
@@ -692,22 +693,25 @@ def run_script_sandboxed(
                     input=(stdin_payload + "\n") if stdin_payload is not None else None,
                     timeout=timeout,
                 )
-                exited_at = time.monotonic()
-                stdout, stderr = _script_text(raw_stdout), _script_text(raw_stderr)
-            except subprocess.TimeoutExpired:
-                # Popen.communicate does not kill the child on timeout
-                # (unlike subprocess.run) — clean up before re-raising.
-                _kill_proc_group(proc)
-                streams = _drain_after_kill(proc, job_id)
-                if isinstance(streams, tuple):
-                    printed = _script_output(
-                        _script_text(streams[0]),
-                        _script_text(streams[1]),
-                        envelope_tag,
-                        resolved_secret_env,
-                    )
-                    timed_out_output = {"output": printed} if printed else {}
-                raise
+            except subprocess.TimeoutExpired as timed_out:
+                exited = _output_of_an_exited_child(proc, timed_out, job_id)
+                if exited is None:
+                    # Popen.communicate does not kill the child on timeout
+                    # (unlike subprocess.run) — clean up before re-raising.
+                    _kill_proc_group(proc)
+                    streams = _drain_after_kill(proc, job_id)
+                    if isinstance(streams, tuple):
+                        printed = _script_output(
+                            _script_text(streams[0]),
+                            _script_text(streams[1]),
+                            envelope_tag,
+                            resolved_secret_env,
+                        )
+                        timed_out_output = {"output": printed} if printed else {}
+                    raise
+                raw_stdout, raw_stderr = exited
+            exited_at = time.monotonic()
+            stdout, stderr = _script_text(raw_stdout), _script_text(raw_stderr)
         finally:
             cancelled = _unregister_proc(job_id, proc)
         if cancelled:
@@ -741,7 +745,9 @@ def run_script_sandboxed(
             # input is a TAIL window reaching ``_REDACT_STRADDLE_MARGIN`` back
             # past the kept region (see ``_REDACT_STRADDLE_MARGIN``).
             scrubbed = _scrub_grant_values(stderr.rstrip(), resolved_secret_env)
-            tail = redact(_safe_tail_redaction_window(scrubbed, _MAX_SCRIPT_STDERR_TAIL))
+            tail = redact(
+                _safe_tail_redaction_window(scrubbed, _MAX_SCRIPT_STDERR_TAIL), escaped_quotes=True
+            )
             failure = {
                 "status": "error",
                 "error": _script_exit_error(proc.returncode, tail),
@@ -784,10 +790,7 @@ def run_script_sandboxed(
             scrubbed_out = _scrub_grant_values(stdout, resolved_secret_env)
             return {
                 "status": "error",
-                "error": (
-                    "Bad output: "
-                    f"{redact(scrubbed_out[: _MAX_BAD_OUTPUT_HEAD + _REDACT_STRADDLE_MARGIN])[:_MAX_BAD_OUTPUT_HEAD]}"
-                ),
+                "error": f"Bad output: {_redacted_head(scrubbed_out, _MAX_BAD_OUTPUT_HEAD)}",
                 **output,
             }
     except subprocess.TimeoutExpired:
@@ -1336,14 +1339,17 @@ def run_command_sandboxed(
                 return {"status": "error", "output": _SCRATCH_OWNER_ERROR, "exit_code": -1}
             try:
                 output, stderr_out = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                _kill_proc_group(proc)
-                _drain_after_kill(proc, job_id)
-                return {
-                    "status": "error",
-                    "output": f"Error: Command timed out after {timeout}s",
-                    "exit_code": -1,
-                }
+            except subprocess.TimeoutExpired as timed_out:
+                exited = _output_of_an_exited_child(proc, timed_out, job_id)
+                if exited is None:
+                    _kill_proc_group(proc)
+                    _drain_after_kill(proc, job_id)
+                    return {
+                        "status": "error",
+                        "output": f"Error: Command timed out after {timeout}s",
+                        "exit_code": -1,
+                    }
+                output, stderr_out = exited
         finally:
             if job_id:
                 cancelled = _unregister_proc(job_id, proc)
@@ -1354,10 +1360,14 @@ def run_command_sandboxed(
                 "exit_code": proc.returncode,
             }
         if len(output) > _MAX_COMMAND_OUTPUT:
-            output = output[:_MAX_COMMAND_OUTPUT] + "\n\n[truncated — output exceeded 64KB]"
+            # Redacted over a window past the cut first, so a value the cut severs is masked whole.
+            output = (
+                _redacted_head(output, _MAX_COMMAND_OUTPUT)
+                + "\n\n[truncated — output exceeded 64KB]"
+            )
         if proc.returncode != 0:
             # Redacted before the cut below, for the reason given for stderr.
-            stdout_text = _trim_blank_edges(redact(output))
+            stdout_text = _trim_blank_edges(redact(output, escaped_quotes=True))
             if len(stdout_text) > _MAX_FAILED_COMMAND_STDOUT:
                 head = stdout_text[:_MAX_FAILED_COMMAND_STDOUT]
                 if head.rfind("\n") >= len(head) - _LINE_CUT_SLACK:
@@ -1371,7 +1381,11 @@ def run_command_sandboxed(
             # truncating: slicing first could cut off a credential's
             # detectable prefix (e.g. the scheme of a token-bearing URL),
             # letting the raw secret tail through redaction.
-            stderr_text = _command_stderr_tail(redact(stderr_out.rstrip())) if stderr_out else ""
+            stderr_text = (
+                _command_stderr_tail(redact(stderr_out.rstrip(), escaped_quotes=True))
+                if stderr_out
+                else ""
+            )
             # An empty stream is left out, so a stderr-only failure does not
             # read as a run of empty lines.
             sections = [f"Warning: Exit code {proc.returncode}", stdout_text]
@@ -1480,6 +1494,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _scan_reason,
         _scanned_tool_args,
         logger,
+        require_bool_muted,
     )
     from kiro_crew.cron_script_grants import (  # noqa: F401
         _GRANT_EPOCHS_LOCK,
@@ -1542,12 +1557,19 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     )
     from kiro_crew.cron_script_procs import (  # noqa: F401
         _CANCELLED_PROC_JOBS,
+        _HELD_PIPES,
         _KILL_ESCALATION_GRACE_SECS,
+        _MAX_TAIL_READ,
         _P,
         _PROCS_LOCK,
         _RUN_MARKS,
         _RUNNING_PROCS,
         _SPAWNING_JOBS,
+        MAX_HELD_READS,
+        _close_pipes,
+        _drop_until_closed,
+        _read_so_far,
+        _read_what_it_holds,
         _resolve_safe_pgid,
         kill_running_process,
     )
@@ -1558,6 +1580,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _PEM_SCAN_CARRY,
         _PEM_SCAN_CHUNK,
         _PEM_SEVERED_LABEL_RE,
+        _REDACT_STRADDLE_MARGIN,
         _SCRIPT_EXIT_NEXT_STEP,
         _mask_from_open_block,
         _may_end_inside_begin_marker,
@@ -1596,5 +1619,6 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _CDK_WORDS,
         redact_credentials_with_records,
     )
+    from kiro_crew.security.redaction_structured.compat import _TAG_HEAD  # noqa: F401
     from kiro_crew.sel import sel  # noqa: F401
     from kiro_crew.subprocess_utf8 import UTF8_TEXT  # noqa: F401

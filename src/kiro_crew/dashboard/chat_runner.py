@@ -123,9 +123,10 @@ from kiro_crew.context import (
 )
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.cron_turn_agents import report_turn_note
+from kiro_crew.dashboard import full_chat_waits  # noqa: F401 -- read by elicitation_prompt
+from kiro_crew.dashboard import chat_tool_data
 from kiro_crew.dashboard import chat_turn as _chat_turn
 from kiro_crew.dashboard import deferred_steer as _deferred_steer
-from kiro_crew.dashboard import full_chat_waits  # noqa: F401 -- read by elicitation_prompt
 from kiro_crew.dashboard import directive_queue
 from kiro_crew.dashboard import engine_fallback as _engine_fallback
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches
@@ -209,6 +210,7 @@ from kiro_crew.dashboard.chat_turn.file_change_shapes import (  # noqa: F401
     _snapshot_tool_writes,
 )
 from kiro_crew.dashboard.chat_turn.file_changes import _MAX_RECONSTRUCT_BYTES  # noqa: F401
+from kiro_crew.dashboard.chat_turn.host_refusals import _fold_host_refusals
 from kiro_crew.dashboard.chat_turn.kas_step_mode import (  # noqa: F401
     _kas_step_identity_reader,
     _kas_step_mode_reader,
@@ -343,7 +345,6 @@ from kiro_crew.dashboard.chat_turn.stream_chunks import (
 )
 from kiro_crew.dashboard.chat_turn.tool_approval import (  # noqa: F401
     _auto_approve_reason,
-    _fold_host_refusals,
     _on_permission_request,
     _operator_confirms_call,
     _persistable_session_policy,
@@ -374,7 +375,7 @@ from kiro_crew.dashboard.chat_turn.turn_dispatch_gates import (
     _turn_dispatch_gates,
     _turn_dispatch_prep,
 )
-from kiro_crew.dashboard.chat_turn.turn_ending import _turn_ending_chain
+from kiro_crew.dashboard.chat_turn.turn_ending import _step_limit_still_owed, _turn_ending_chain
 from kiro_crew.dashboard.chat_turn.turn_entry import (
     _stop_pressed,
     _turn_flush_file_changes,
@@ -570,6 +571,7 @@ from kiro_crew.providers.base import (
     EVENT_THINKING_CHUNK,
     EVENT_TODO_UPDATE,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_FACTS,
     EVENT_TOOL_CALL_UPDATE,
     EVENT_TOOL_RESULT,
     LLMEvent,
@@ -895,6 +897,7 @@ def _hands_off_queue_on_exit(
         # agent-started turn is left out: its cycle already runs natively, and
         # only its own stream can cancel it.
         turn_exit.runner = asyncio.current_task()
+        turn_exit.live_turn = _track_live_turn(effective_session_key(slot))
         if kwargs.get("_agent_started") is not True:
             slot._preparing_turn = turn_exit
         try:
@@ -1163,6 +1166,9 @@ async def _run_chat(
     # a queued, recovered or restored turn never carries it. Read once at the turn's
     # start (``background_tasks.creator_vouches``).
     _live_sender_key: str = "",
+    # The owner's crew did not write the text: the turn takes no chat mode
+    # (``deny_override.opener_is_outside``).
+    _outside_text: bool = False,
     # The agent started this turn itself between prompts (``agent_started``): the
     # turn sends no prompt and reads the session's pending turn instead. Set only
     # by ``agent_started._on_agent_turn``, with an empty *message*.
@@ -1226,6 +1232,7 @@ async def _run_chat(
         _turn_actor=_turn_actor or ("app" if _app_wrote and not _directive_self_wake else ""),
         _sound_automation=_sound_automation,
         _live_sender_key=_live_sender_key,
+        _outside_text=_outside_text,
         regenerate_hint=regenerate_hint,
         _on_consumed=_on_consumed,
         _on_irreversibly_consumed=_on_irreversibly_consumed,
@@ -1498,6 +1505,13 @@ async def _run_chat(
                 elif _tcid_first_source[_tcid_key] != _tcid_digest:
                     _tcid_collapsed.add(_tcid_key)
 
+            if event.kind == EVENT_TOOL_CALL_FACTS:
+                # It shows nothing, so it ends no phase: a flush here would send the
+                # start of a credential the redactors below still hold.
+                await chat_tool_data.note(turn, event)
+                chat_tool_data.stamp(turn, event)
+                continue
+
             # Leaving the thinking phase → flush any withheld thinking tail so a
             # credential split across thinking chunks can't cross the wire raw.
             if event.kind != EVENT_THINKING_CHUNK:
@@ -1516,6 +1530,9 @@ async def _run_chat(
                     event.kind,
                 )
 
+            if event.tool_call_id or event.kind == EVENT_COMPLETE:
+                await chat_tool_data.note(turn, event)
+
             if event.kind == EVENT_TEXT_CHUNK:
                 # An adapter notice rides a text chunk; it becomes a notice row.
                 if not _on_harness_notice(turn, event):
@@ -1526,10 +1543,13 @@ async def _run_chat(
                 await _settle_echo_hold(turn)
                 await _release_held_text(turn, before_tool=True)
                 await _on_tool_call(turn, event)
+                chat_tool_data.stamp(turn, event)
             elif event.kind == EVENT_TOOL_CALL_UPDATE:
                 await _on_tool_call_update(turn, event)
+                chat_tool_data.stamp(turn, event)
             elif event.kind == EVENT_TOOL_RESULT:
                 await _on_tool_result(turn, event)
+                chat_tool_data.stamp(turn, event)
                 # A tool call just finished: the next model step is the boundary a
                 # held peer steer is injected at. A task, not an await: this loop is
                 # also the reader of the steer's acknowledgement.
@@ -1690,7 +1710,7 @@ async def _run_chat(
                     # counter, so only this read sees it (see _on_process_died).
                     and not _stop_pressed(turn)
                     and not _has_user_queued_followup(slot)
-                    and not getattr(slot, "_pending_steers", None)
+                    and not _person_pending_steers(slot)
                 )
             )
         ):
@@ -1777,8 +1797,11 @@ async def _run_chat(
         # than by remembering a scattered call. The producer is best-effort (it
         # swallows its own errors), and skips app-owned chats and muted
         # sessions; a retry arm leaves `died_notice` None, so an auto-recovering
-        # turn is silent.
-        if turn.died_notice:
+        # turn is silent. The step-limit arm runs before the Stop hook, so its note
+        # rings unless the person took the chat back after it (_step_limit_still_owed).
+        if turn.died_notice and (
+            turn.died_notice != "chat_stopped_step_limit" or _step_limit_still_owed(turn)
+        ):
             _notify_turn_died(turn, turn.died_notice)
         await _turn_release_handles(turn)
         _held_flush_cancel = await _turn_flush_file_changes(turn)
@@ -1814,6 +1837,17 @@ async def _run_chat(
 # ``kiro_crew.dashboard.chat_runner.<name>`` reaches it wherever it now lives; see
 # ``kiro_crew.dashboard.chat_turn``. Run once, after this body has bound every name.
 _chat_turn.compose(globals(), _chat_turn.owner_modules())
+
+
+def _track_live_turn(session_key: str) -> Any:
+    """The record that this runner's turns write their number to, for the live view."""
+    try:
+        from kiro_crew.computer_use.live_source import track_turn
+
+        return track_turn(session_key)
+    except Exception:  # noqa: BLE001 - the live view never fails a turn
+        logger.debug("computer use live turn is not tracked", exc_info=True)
+        return None
 
 
 def _wake_turn_ended(state: Any, slot_key: str) -> None:
@@ -1857,3 +1891,10 @@ def _note_kas_wake(state: Any, slot: Any, turn: Any, client: Any) -> None:
             _bg_dash.wake_turn_started(state, slot.key, session_id)
     except Exception:  # noqa: BLE001 -- the turn still reads as an agent-started one
         logger.debug("KAS wake turn not marked", exc_info=True)
+
+
+def _person_pending_steers(slot):
+    """``steer_wire_origin.person_pending_steers``, imported where it is read."""
+    from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
+
+    return person_pending_steers(slot)

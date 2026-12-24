@@ -2,7 +2,8 @@
 
 Stop classes and the stop-reason classifier, the text, reasoning, tool-call,
 tool-call-update, tool-result and turn-complete event kinds, the stop reasons of a turn the backend did not finish, the
-structured-status frame and its wait reasons, the terminal tool-call statuses, the session-start and prompt timeouts, the
+structured-status frame and its wait reasons, the terminal tool-call statuses, what one frame says of a
+tool call and the statuses it can name, the session-start and prompt timeouts, the
 runtime error family a refused session start raises, the
 reasons the handle auto-rejected a sub-agent's permission request, the
 native-child marker and the statuses its card stays open on, the notice a harness reports for the person, the mark a dashboard
@@ -11,7 +12,8 @@ runs (and loses) are backend
 vocabulary a consumer compares against or raises on, and so is the continuation that hands a timed-out call back to the
 model, and the test of whether a launch failed on this gateway's own interpreter, which an update removed. The in-flight tool-call tracker is here too: a sub-agent's run
 record builds one as a dataclass field default, so the class has to be bound
-when that module is imported. They reach application code from here, so a
+when that module is imported. So is the bounded set of open call ids that a
+sub-agent's turn limit keeps its counted calls in. They reach application code from here, so a
 consumer never names ``kiro_crew.acp`` itself
 (``scripts/check_agent_sdk_boundary.py``).
 
@@ -25,6 +27,7 @@ the import this module replaces.
 
 from __future__ import annotations
 
+from kiro_crew.acp._dispatch_parts.tool_call_provenance import InFlightIdSet
 from kiro_crew.acp.engine_fallback import (
     EngineFallbackWalk,
     ModelFallbackNotice,
@@ -69,6 +72,7 @@ from kiro_crew.acp.session_handle_runtime_contract import (
     AcpScopeAdmissionTimeout,
 )
 from kiro_crew.acp.timed_out_continuation import continue_timed_out_calls, timed_out_continuation
+from kiro_crew.acp.tool_call_facts import ACP_TOOL_STATUSES, ToolCallFacts
 from kiro_crew.acp.transport_errors import (
     AcpError,
     AcpProcessDied,
@@ -109,11 +113,14 @@ from kiro_crew.providers.base import (
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_FACTS,
     EVENT_TOOL_CALL_UPDATE,
     EVENT_TOOL_RESULT,
 )
 
 __all__ = [
+    "ACP_TOOL_STATUSES",
+    "ToolCallFacts",
     "is_runtime_death",
     "is_sandbox_init_failure",
     "is_user_worded_failure",
@@ -127,6 +134,7 @@ __all__ = [
     "EVENT_TEXT_CHUNK",
     "EVENT_THINKING_CHUNK",
     "EVENT_TOOL_CALL",
+    "EVENT_TOOL_CALL_FACTS",
     "EVENT_TOOL_CALL_UPDATE",
     "EVENT_TOOL_RESULT",
     "LIMIT_STOP_REASONS",
@@ -161,6 +169,9 @@ __all__ = [
     "AcpScopeAdmissionTimeout",
     "AcpTimeoutError",
     "InFlightToolTracker",
+    # The bounded set of one turn's open call ids: a sub-agent's turn limit keeps
+    # the calls it counted there (``subagent_manager.limit_bail.OwnCalls``).
+    "InFlightIdSet",
     "StructuredStatus",
     "classify_stop_reason",
     # The engine's own in-prompt model fallback (``acp/engine_fallback.py``): the

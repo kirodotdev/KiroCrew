@@ -302,6 +302,7 @@
   "pages.chat.toolCallLine.edit_count",
   "components.questionCard.chars_left",
   "components.questionCard.answer_at_limit",
+  "components.questionCard.dismiss_hint_short_all",
   "apps.commandBar.attention_more",
   "components.changeCards.scope_count",
   "pages.chat.activityViewer.tool_calls_not_listed",
@@ -529,5 +530,7 @@
   "pages.chat.mcpLoadingBar.connecting_count",
   "pages.chat.mcpLoadingBar.connected_count",
   "components.notifications.systemNote.trust_turned_off_in_chats_body",
-  "components.notifications.systemNote.reads_turned_off_in_chats_body"
+  "components.notifications.systemNote.reads_turned_off_in_chats_body",
+  "settings.chat.defaultApprovalMode.applied_not_saved",
+  "pages.botMessaging.unread_count"
 ]

@@ -60,7 +60,7 @@ def _in_process_pattern_search(request, _floor_monkeypatch) -> None:
     if "_real_pattern_child" in request.fixturenames:
         return
 
-    def search(pattern: str, value: str, *, max_value_len: int = _PATTERN_VALUE_MAX_LEN):
+    def search(pattern: str, value: str, *, max_value_len: int = _PATTERN_VALUE_MAX_LEN, **_: Any):
         if len(pattern) > _PATTERN_MAX_LEN or len(value) > max_value_len:
             return None
         try:
@@ -402,7 +402,11 @@ async def test_a_turn_without_a_result_is_asked_once_more(client, monkeypatch) -
     first, nudge = turn.entered
     assert nudge["slot"] is first["slot"]
     assert segments_of(nudge["message"]) == ((SOURCE_INJECTED, structured.NUDGE),)
-    assert nudge["kwargs"] == {"_directive_user_origin": True, "_message_is_typed": False}
+    assert nudge["kwargs"] == {
+        "_directive_user_origin": True,
+        "_directive_owner_origin": True,
+        "_message_is_typed": False,
+    }
 
 
 @pytest.mark.asyncio

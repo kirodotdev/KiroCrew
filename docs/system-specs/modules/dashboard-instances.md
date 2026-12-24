@@ -638,7 +638,8 @@ home keeps the write stamp each field was woken for, so only a new write re-arms
 fields stale at the same tick share one wake; and no Bot is woken twice within 30
 minutes. A book that is there but cannot be read skips the tick rather than read as
 empty, which would wake Bots inside those 30 minutes again and save over the other rows.
-A Bot mid-turn, with a turn already queued in its thread, held by a crew pause
+A Bot mid-turn, with a turn already queued in its thread (a restored card nobody
+chose waits for a person and does not count, `slot_queue_repository.holds_sendable_entry`), held by a crew pause
 or driven by a monitor loop that will fire again (`goal_reminder._monitor_loop_drives`,
 the heartbeat's own check; a work-ledger patrol in its person-wait hold does not count,
 since a held tick fires no turn) is tried again on the next tick. The pause is read

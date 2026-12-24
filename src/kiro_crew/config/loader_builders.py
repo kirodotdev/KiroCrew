@@ -66,6 +66,7 @@ from kiro_crew.config.sections import (
     _archive_retention_days,
     _coerce_gitlab_hosts,
     _coerce_jira_hosts,
+    _compaction_method,
     _normalize_acp_backend,
     _normalize_jail,
     _normalize_yolo_duration,
@@ -1233,6 +1234,7 @@ def _build_session_config(session_data: dict) -> SessionConfig:
         compact_wait_secs=section.read(
             "compact_wait_secs", _clamp_compact_wait_secs, unclamped=_safe_float
         ),
+        compaction_method=_compaction_method(session_data),
         pool_size=_safe_int(
             session_data.get("pool_size", DEFAULT_POOL_SIZE),
             DEFAULT_POOL_SIZE,
@@ -1595,6 +1597,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         show_unread_dot=section.read("show_unread_dot", _safe_bool),
         expand_linked_items=section.read("expand_linked_items", _safe_bool),
         command_bar_enabled=section.read("command_bar_enabled", _safe_bool),
+        focus_mode_default=section.read("focus_mode_default", _safe_bool),
         channels_enabled=section.read("channels_enabled", _safe_bool),
         schedule_enabled=section.read("schedule_enabled", _safe_bool),
         bots_enabled=section.read("bots_enabled", _safe_bool),

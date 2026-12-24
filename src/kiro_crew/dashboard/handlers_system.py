@@ -42,7 +42,7 @@ from kiro_crew.embeddings import (
 )
 from kiro_crew.executors import system_metrics_executor
 from kiro_crew.loop_lock import LoopBoundLock
-from kiro_crew.owner_only_files import restrict_file_to_owner_soft
+from kiro_crew.owner_only_files import publish_staged_once, restrict_file_to_owner_soft
 from kiro_crew.platform import current_context
 from kiro_crew.safety_override import (
     cached_disabled_approval_modes,
@@ -171,9 +171,8 @@ def _get_telemetry_salt() -> bytes:
             os.close(tmp_fd)
             tmp_fd = -1
             restrict_file_to_owner_soft(tmp_path)  # the hard link shares the DACL
-            os.link(tmp_path, str(salt_file))
-            return salt
-        except FileExistsError:
+            if publish_staged_once(tmp_path, salt_file):
+                return salt
             data = salt_file.read_bytes()
             if len(data) == 32:
                 return data
@@ -1094,11 +1093,15 @@ def _collect_channel_governance() -> dict[str, object]:
     from kiro_crew.platform.governance_profiles import (
         GOVERNANCE_ERROR_REASON,
         HOST_SESSION_KEY,
-        governance_permits,
+        governance_permits_each,
     )
 
+    # One call for every channel: the profiles folder is read once per page read.
+    decisions = governance_permits_each(
+        "channels", _channel_members(), session_key=HOST_SESSION_KEY, fail_closed=True
+    )
     result: dict[str, object] = {}
-    for member in _channel_members():
+    for member, decision in decisions.items():
         # fail_closed=True so a genuine governance-evaluation ERROR denies (agrees
         # with the connect-time startup gate). But for the read-only DISPLAY we
         # must distinguish a real POLICY deny (``false`` → "Off by admin") from a
@@ -1111,9 +1114,6 @@ def _collect_channel_governance() -> dict[str, object]:
         # constant (not a hand-copied string) keeps this in lockstep with the reason
         # the evaluator emits. Byte-identical on the no-policy default build: every
         # member is a permitting Decision → ``true``.
-        decision = governance_permits(
-            "channels", member, session_key=HOST_SESSION_KEY, fail_closed=True
-        )
         permitted = bool(getattr(decision, "permitted", False))
         reason = str(getattr(decision, "reason", "") or "")
         if not permitted and GOVERNANCE_ERROR_REASON in reason:

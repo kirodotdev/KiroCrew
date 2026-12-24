@@ -838,7 +838,7 @@ quarantine exclusion, and the discover-and-sync step (`sync_discovered_servers`,
 | Owner | Owns |
 |---|---|
 | `mcp_discovery_server_info.py` | `McpServerInfo`, the scope names and config-source tables, and `redact_mcp_headers` / `redact_mcp_error` (the configured header values are masked first, then the generic credential scanners) |
-| `mcp_discovery_probe_state.py` | the protocol revision every client handshake offers and steps down to, the probe timeouts and error cap, the once-only warning ledgers, and the probe-result cache |
+| `mcp_discovery_probe_state.py` | the protocol revision every client handshake offers and steps down to, `tools/list` paging, the probe timeouts and error cap, the once-only warning ledgers, and the probe-result cache |
 | `mcp_discovery_managed.py` | the managed servers' subcommand and tool-module tables, `managed_server_is_session_bound`, the in-process tool read, and stale-command repair |
 | `mcp_discovery_config.py` | loading the agent config and the `mcp.json` sources per scope, and `list_servers` |
 | `mcp_discovery_remote.py` | `_probe_remote`: the SSRF vet and pinned connection, the HTTP handshake, header expansion, and the authorization checks |
@@ -984,6 +984,14 @@ one (`test/test_mcp_probe_stale_error.py`).
   server no session can get a tool out of — the badge certifies "tools usable",
   so that combination reports as an error naming `tools/list`, not as `ok` with
   an empty list.
+- **A tool list split into pages is read to its end.** While a `tools/list`
+  result names a `nextCursor`, the probe asks again with it, so the row counts every tool the
+  server lists, a tool on two pages once. All the pages share the one wait a single-page list
+  gets, and a later page that fails fails the probe like the first. A cursor that is not a string
+  or that the server already named, a list longer than `_MAX_TOOL_PAGES` pages, or pages holding
+  more than `_MAX_TOOL_PAGES_CHARS` characters of JSON together, is the error `tools/list:
+  incomplete list (...)`, never a partial `ok`, with `probeMode` `refused`, so it does not count
+  toward quarantine. Both probes and the connection L1 smoke test use `mcp_discovery_probe_state.list_every_page` (`test/test_mcp_probe_tool_pages.py`).
 - Every result carries **`probedAt`** (wall-clock seconds of the probe that
   produced the status) and **`probeMode`** (`handshake` for a real round trip,
   `declared` for the managed in-process fallback below). Both ride the cache
@@ -1522,9 +1530,9 @@ An MCP server the agent calls may gate a tool on a human answer -- a confirmatio
 a short form, a link to visit -- by sending its agent an `elicitation/create`. Kiro
 Crew is the ACP CLIENT of that agent, so the ask reaches it as a server->client
 request (`elicitation/create` on a standard harness, `_kiro/mcp/elicitation` on
-KAS) and is put to the person as a card. A live YOLO or the chat's "Trust all
-tools" accepts a confirm-only ask (a form with no fields) with no card, for a call
-of the agent's own it approved on a turn the owner sent;
+KAS) and is put to the person as a card. A live YOLO or the chat's Trust
+accepts a confirm-only ask (a form with no fields) with no card, for a call it
+approved on a turn that follows the chat's mode;
 every other ask waits for a person, and a session with no person reachable
 declines. The wire shapes, the fail-closed parse, the
 consumer opt-in and the dashboard route are in
@@ -2680,6 +2688,30 @@ connection-private, mid-call respawn and prewarm -- through `_acquire_backend`:
   `admission.derive_resident_ceiling`: `max_backends`, raised to the number of
   stubbed servers when that is higher, because every stubbed server needs one
   pooled backend and the ones past the cap lost their tools in every chat.
+  The cap counts pool keys without their `binary_version`
+  (`PoolKey.without_build`, also the key a `ResidentSlot` carries), so each
+  server takes one slot whatever its build. A binary upgrade re-keys a server
+  while long-lived stubs stay attached to the old backend, and counting every
+  build let those older builds refuse the new one, so new chats lost the
+  server's tools. At the cap, `_make_room_locked` admits a new build of a server
+  already counted, or another server while fewer than `max_backends` are
+  counted, with nothing evicted. Only for a server with no slot at a full count
+  does the LRU evict other backends, and only those of the least recently used
+  server whose every entry is idle, unreserved and unpinned, with no pending
+  slot (`_freeable_server_locked`), since evicting part of a server still in use
+  frees nothing. The pool can therefore hold more entries than `max_backends`
+  while older builds still serve open chats; `HostBudget` still charges every
+  spawn. An older build is reclaimed only as any idle backend is (the idle sweep,
+  or the credential drain). For a kept-alive server, `evict_idle` exempts only
+  the entry a stub attached to most recently (`Backend.last_attached_at`, 0
+  until a stub attaches, so a prewarmed entry never outranks one a chat
+  reached) among the entries sharing its build-free key, so after an upgrade
+  the older build idles out and frees its `HostBudget` charge once it is
+  reaped. A pinned (prewarmed) older build is still skipped until the prewarm
+  pass drops its key from the hot set. The pool keeps no record of which build is current:
+  when a stub attaches to an older build while the newer one has none (a
+  transparent respawn, a resource holder's replayed Register, an app callback),
+  the newer idle build is the one that idles out, and the next chat cold-starts it.
 
 Acquisition order inside `_acquire_backend`'s spawn closure -- after the per-key
 `_spawn_locks` dedup and after `CircuitBreaker.allow`, so a permit is never held
@@ -3359,7 +3391,7 @@ Containment for app agents has three layers:
 |-------|-----------|----------------|
 | Agent config | `managedToolPolicy` renders as `disabledTools`; a `neutralize` entry re-declares a server with every tool disabled and does not add it to `tools`; `neutralizeAmbient` adds one for every global `mcp.json` server the entry does not grant and the agent does not declare | Written at registration, no network |
 | kiro-cli | Reads `disabledTools` and filters before the model sees the list | In-process, no network |
-| MCP server | `GET /api/session-tool-policy` returns the calling session's `managedToolPolicy.exclude`, plus each `excludedTools` entry that starts with `@`, `*` or `?` (an entry starting so is matched against `@<server>/<tool>` with `*` and `?`, as KAS matches it; any other is a bare tool name), and the server filters `tools/list` and `tools/call`. A spec that sets `managedToolPolicy.honourToolRefs: true` also gets an `include` entry for each Kiro Crew managed server it grants only through `@<server>/<tool>` refs (`include: {"kirocrew-dashboard": [...]}`): that server lists only those tools and refuses any other call (`rejected_not_included`). Each server named in `managedToolPolicy.excludeServers` is answered as an empty include entry (`include: {"<server>": []}`), overriding any per-tool entry: that server lists nothing and refuses every call; a present `excludeServers` that is not a list of server names makes the policy unreadable. A malformed `include` is `unresolved` like a malformed `exclude`. When that read fails the policy is `unresolved`: `tools/call` refuses with an audited error, `tools/list` still lists everything. A server that names itself in the read's `listing` parameter is answered its `initialize` result and filtered tool list beside the policy, or the reason it must build them itself ("The gateway builds, the server relays") | Gateway round-trip |
+| MCP server | `GET /api/session-tool-policy` returns the calling session's `managedToolPolicy.exclude`, plus each `excludedTools` entry that starts with `@`, `*` or `?` (an entry starting so is matched against `@<server>/<tool>` with `*` and `?`, as KAS matches it; any other is a bare tool name), and the server filters `tools/list` and `tools/call`. A spec that sets `managedToolPolicy.honourToolRefs: true` also gets an `include` entry for each Kiro Crew managed server it grants only through `@<server>/<tool>` refs (`include: {"kirocrew-dashboard": [...]}`): that server lists only those tools and refuses any other call (`rejected_not_included`). Each server named in `managedToolPolicy.excludeServers` is answered as an empty include entry (`include: {"<server>": []}`), overriding any per-tool entry: that server lists nothing and refuses every call; a present `excludeServers` that is not a list of server names makes the policy unreadable. A malformed `include` is `unresolved` like a malformed `exclude`. A desktop agent chat is also answered `desktop_tools: true` (`dashboard/desktop_agent_sessions.py` `with_desktop_tools`, `ToolPolicy.desktop_tools`; any other value gives nothing): `within_policy` adds the `desktop_sessions` tools to `kirocrew-core`'s list from its own catalog, narrowed as any tool is: an explicit exclude withholds one, and so does an include list that does not name it (`ToolPolicy.gives_desktop_tool`). The chat keeps its other tools; each tool's route checks the caller again and refuses any other session with 403 `not_desktop_agent` (computer-use.md, "Sessions and places in Kiro Crew"). When that read fails the policy is `unresolved`: `tools/call` refuses with an audited error, `tools/list` still lists everything. A server that names itself in the read's `listing` parameter is answered its `initialize` result and filtered tool list beside the policy, or the reason it must build them itself ("The gateway builds, the server relays") | Gateway round-trip |
 
 Which session that third layer asks for is resolved by `mcp_shared._policy_session_key`
 in the same order the strict resolver uses — the gateway's per-call caller, then the
@@ -4851,10 +4883,15 @@ nothing at runtime notices when only one half lands:
   descriptor, never add or reshape one
   (`test_a_domain_advertises_only_what_it_declares`). The names-only build
   (`build_tool_names`, the in-process discovery read) takes `schemas()` and never
-  consults `advertised()`. Two domains define one: `code_channels`, which lists
-  its tools only while `slack.code_channels` is on, and `app_tools` (below), whose
-  `schemas()` names every tool a shipped first-party manifest declares so an app
-  agent's deny universe holds it before the app is installed.
+  consults `advertised()`. Four domains define one: `code_channels`, which lists
+  its tools only while `slack.code_channels` is on; `permissions`, which lists its tool
+  only while somebody is on the Slack shared list; `result`, whose tool only a session's
+  policy adds; and `app_tools` (below), whose `schemas()` names every tool a shipped first-party manifest declares
+  so an app agent's deny universe holds it before the app is installed. A domain in
+  `mcp_tools.GIVEN_DOMAINS` needs none: `desktop_sessions`, whose three tools
+  (`sessions_overview`, `sessions_find`, `open_in_app`) only the policy read of a desktop
+  agent chat gives (`desktop_tools`, below), is skipped on the full build, so no other
+  chat's helper loads it. The names-only build loads it and names all three.
 - Its **handler** is an entry in that module's `HANDLERS` map, called as
   `handler(name, args)`. `dispatch()` finds it by name and
   `mcp_core._call_tool_inner` delegates to that.
@@ -5114,6 +5151,9 @@ There is one listing path, for every launch mode:
   which is that same unfiltered list; no policy is answered, and one that
   withholds a tool is answered as "build locally". A plain policy read keeps
   its `404` in that window, so nothing a `tools/call` is judged by moves. A
+  desktop agent chat alone is answered in full there, both reads: its policy adds
+  tools (`desktop_tools`), its slot names no agent, and the agent the start recorded
+  is the one it registers as. A
   relayed list at session start writes neither `tool_policy.agent_not_resolved`
   nor `tool_policy.unfiltered_listing`: the gateway read the policy and nothing
   went out unfiltered by default. A server that builds its own list writes both
@@ -6983,7 +7023,9 @@ in-flight calls on every internal route at once.
 vocabulary (`GET /api/chat/tags`), `chat_tag_create` adds to it
 (`POST /api/chat/tags`, which dedups on the lowered name so a repeat call is a
 no-op), `chat_tag_update` renames, recolors or flips the status flag of one
-(`PATCH /api/chat/tags/<id>`, metadata only — every session keeps the tag), and
+(`PATCH /api/chat/tags/<id>`, metadata only — every session keeps the tag; a
+rename onto another tag's name, compared lowered as create does, is refused
+`409 name_taken`), and
 `chat_tag_assign` labels a live session (`PUT /api/chat/slots/<slot>/tags`). No
 delete: removing a tag from the vocabulary strips it from every session and
 column at once, which is the one operation in the set with real blast radius.
@@ -7855,7 +7897,9 @@ interpreted must not be a casualty of a length cut applied to the frame's prose.
 A marker is honoured at that gate ONLY if the emitter vouched for it on the same
 dispatch: `_emit_directive` is the one producer of a real marker, so it records a
 digest of what it built, `_call_tool` clears that record before every dispatch, and
-`refuse_if_markerless` defangs any marker nobody vouched for. "Does this look like a
+`refuse_if_markerless` defangs any marker nobody vouched for, including one split by a
+control or format character, which `build_tool_response`'s sanitizer would delete and
+so make whole again; `neutralize_markers` reads the text on that same view. "Does this look like a
 directive?" is not a safe question — a rejection echoing a model-chosen argument
 name can imitate one, and a rejected call would then apply the very arguments
 validation had refused. Every place `mcp_shared` builds an `"Error: …"` result also
@@ -8064,7 +8108,15 @@ submission finishes; each step is one bounded POST, `_SubAgentsStep` drops its
 member list once every member is submitted, and a `spawn_run` that is cancelled
 or abandoned mid-submission reports each unsubmitted task lost to its wave
 (`_close_unsubmitted`, one bounded attempt from the loop's thread) so the wave
-digest closes without the stuck-wave sweep.
+digest closes without the stuck-wave sweep. `workflow_run` and
+`workflow_rerun_subtree` park the same way while a start waits on its approval
+card (`mcp_tools/workflows._StartStep`, one collect slice per step, each step's
+collect sent before its keepalive). Its `cancel` and its `abandon` withdraw the
+card, at most once per call and from a short-lived thread, so the loop's thread
+waits on it only when no thread can start; `abandon` returns `None` (nothing has started) unless a
+collect's reply was lost with no pending answer since, when it answers that the
+outcome is unknown, since the lost reply may have started the run. A lost reply to
+the first post answers the same.
 The loop registers it
 and runs the deferred's short `step()` whenever its `due_at()` has passed. On
 POSIX the loop sleeps until the soonest `due_at()`, at most 1 s and at least
@@ -8408,6 +8460,10 @@ with its size and read in whole-line pages through the same `offset`/`limit`
 parameters, each page stateless and sized by the gateway to the capacity the
 tool derives from its own response framing, and a refused read names which of
 three reasons stopped it (outside the scope, unreadable, over the capacity).
+In a goal conductor's chat, or a Bot's own chat that holds session control, whose
+worker loads a different set, a search with no match, a read outside the scope and
+the end of a list also say so and name `worker_capabilities` (the route's `worker_scope`,
+`worker_capabilities.loads_through_a_worker`; `test/test_skill_search_worker_scope.py`).
 See [memory, skills and hooks](../system-specs/modules/memory-skills-hooks.md).
 
 ### Codex session-control delivery

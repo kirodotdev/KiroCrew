@@ -164,6 +164,11 @@ class SelfServedLaunch:
     (``acp.launch.self_served_command``), so the shim's ``cmd.exe`` does not run between
     Crew and the harness.
 
+    ``ships_native`` says the harness's own release is a native executable that runs
+    without Node, so ``kirocrew doctor`` need not ask for one. Left ``False`` for a
+    harness that runs on Node, or one never measured: a launcher's file format cannot
+    tell, as a version manager's native shim (Volta's, mise's) can start a Node script.
+
     Frozen because the table is module state every spawn reads: a mutation from one
     session would follow every session after it.
     """
@@ -177,6 +182,7 @@ class SelfServedLaunch:
     missing_hint: str
     install_dirs: tuple[str, ...] = ()
     npm_bin_entries: tuple[str, ...] = ()
+    ships_native: bool = False
 
     @property
     def spawn_label(self) -> str:
@@ -291,6 +297,7 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         install_dirs=("{home}/.opencode/bin",),
         # 1.16 on ships the native binary as its bin; earlier 1.x a Node script.
         npm_bin_entries=("opencode-ai/bin/opencode.exe", "opencode-ai/bin/opencode"),
+        ships_native=True,
     ),
     ACP_BACKEND_GOOSE: SelfServedLaunch(
         label="goose",
@@ -305,6 +312,7 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         ),
         protocol_version=1,
         missing_hint="No adapter package is needed: this harness serves ACP itself.",
+        ships_native=True,
     ),
     ACP_BACKEND_DEEPSEEK: SelfServedLaunch(
         label="DeepSeek Harness",

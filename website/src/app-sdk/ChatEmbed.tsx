@@ -95,6 +95,7 @@ import { Composer, type ComposerCapabilities } from '../chat-core/composer/Compo
 import { ComposerEditor, ComposerSend } from '../chat-core/composer/atoms'
 import { useBusySendMode } from '../components/BusySendButton'
 import { useTextareaListContinuation } from '../components/chat-input/listContinuation'
+import { handleTextareaLineEdgeKey } from '../components/lineEdgeKey'
 import { ComposerPickerMenus } from '../chat-core/composer/PickerMenus'
 import { EMBED_HIDDEN_COMMANDS, useEmbedPickers } from './useEmbedPickers'
 import { useEmbedSendRefocus } from './useEmbedSendRefocus'
@@ -153,8 +154,9 @@ export interface ChatEmbedProps {
    * Jump the scroll to the bottom instantly on the first render (instead of the
    * default smooth scroll), then stay pinned to the bottom as content grows —
    * unless the user scrolls up more than 40px, which releases the pin until they
-   * return to the bottom. Defaults to false — existing embeds keep the smooth
-   * scroll-into-view behavior.
+   * return to the bottom or send a message (a send pins again, unless
+   * Settings > Chat turns "Jump to the bottom when you send" off). Defaults to
+   * false — existing embeds keep the smooth scroll-into-view behavior.
    */
   startAtBottom?: boolean
   /**
@@ -375,6 +377,8 @@ export const EMBED_PAGE_LIMIT = 200
 export const EMBED_PAGE_LIMIT_MAX = 500
 /** Poll cadence while the slot runs (see the query's `refetchInterval`). */
 const RUNNING_POLL_MS = 1000
+/** The send-time pin waits for the optimistic row to render, as ChatPane's does. */
+const SCROLL_AFTER_SEND_MS = 100
 /** How long a streaming reply must stay unchanged before the working indicator
  *  takes over from the reply's own caret. The tail only grows once per poll,
  *  so the window spans two polls: one slow read must not flash the indicator
@@ -1459,11 +1463,18 @@ function ChatEmbed({
       text: msg,
       before,
     }])
+    // A bottom-anchored embed pins to its end on a send, as ChatPane does: a
+    // reader who scrolled up sees the message they sent, and the follow is
+    // re-armed for the reply. The force-pin goes through the
+    // transcript's own handle, the one the jump-to-bottom button uses, and
+    // Settings -> Chat can turn it off. A top-anchored embed already scrolls
+    // to each new message (the effect above).
+    if (startAtBottom && loadChatConfig().scrollOnSend) setTimeout(scrollToBottom, SCROLL_AFTER_SEND_MS)
     // Spoken at the send, as on ChatPage: a user row at the tail is also what a
     // still-running session looks like on first load.
     announceSent(msg)
     sendMutation.mutate({ msg, meta, files, resized, sentPastes, draftText, override: override != null, sendId, slot: slotKey, steer: steerWhileBusy, ...(hostBaseline ? { hostProof: { text: msg, slot: slotKey, ...hostBaseline } } : {}) })
-  }, [draft, setDraft, sendMutation, slotKey, onSend, serverMessages, shown, running, steerWhileBusy, attachments, closePickers, pastes, armRefocus, announceSent])
+  }, [draft, setDraft, sendMutation, slotKey, onSend, serverMessages, shown, running, steerWhileBusy, attachments, closePickers, pastes, armRefocus, announceSent, startAtBottom, scrollToBottom])
 
   const pickerLabel = attachments.uploading
     ? i18nT('appSdk.chatEmbed.uploading_files')
@@ -1919,8 +1930,8 @@ function ChatEmbed({
                 pasteEditor.rawPasteRef.current = isRawPasteChord(e)
                 // Undo/redo first, so a restored chip gets its block back.
                 if (undo.handleUndoKey(e)) return
-                // A paste chip deletes and steps as one unit, before Enter.
-                if (pasteEditor.handleTokenKey(e)) return
+                // A paste chip deletes and steps as one unit, before Enter; then macOS Home / End.
+                if (pasteEditor.handleTokenKey(e) || handleTextareaLineEdgeKey(e, pastes.blocks)) return
                 submitOnEnter(e, () => send())
               }}
               // Files go to the attach path first; text it leaves alone may collapse.

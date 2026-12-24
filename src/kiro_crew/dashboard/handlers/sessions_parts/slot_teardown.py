@@ -304,6 +304,16 @@ async def _remove_slot_for_history_key(
         logger.warning(
             "History delete: resource subscription removal failed for %s", key, exc_info=True
         )
+    # Deleted messages stop counting against their senders' storage limit. A failure
+    # leaves them counted until their work records are purged.
+    from kiro_crew.shared_crew.admission_gate import installed_service
+
+    service = installed_service()
+    if service is not None:
+        try:
+            await service.release_session_storage(stems)
+        except Exception:
+            logger.warning("History delete: storage release failed for %s", key, exc_info=True)
 
 
 #: The bound on EACH of the delete funnel's two waits before it takes the lease: the

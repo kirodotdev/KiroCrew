@@ -724,8 +724,11 @@ _resolve_python() {
 # `uv` on PATH is never consulted (see the note inside).
 # Sets PY on success. Network/platform failures return 1 so the caller can
 # print guidance; a digest mismatch is a security stop and errs immediately.
+# When a download failed, _uv_why says which one and what to do about it, for
+# the caller's last line; it is empty for every other failure.
 _provision_python_via_uv() {
   _uv_bin=""
+  _uv_why=""
   # An installed `uv` on PATH is deliberately NOT consulted. With managed as
   # the default, every install and update run reaches this function, and PATH
   # commonly leads with user-writable directories (~/.local/bin) that an agent
@@ -759,9 +762,15 @@ _provision_python_via_uv() {
   # download honors UV_PYTHON_INSTALL_MIRROR, which inherits through env.)
   _uv_base="${KIROCREW_UV_URL:-https://github.com/astral-sh/uv/releases/download}"
   # shellcheck disable=SC2086
-  curl -f $CURL_PROGRESS -S -L --proto '=https' --proto-redir '=https' \
+  if ! curl -f $CURL_PROGRESS -S -L --proto '=https' --proto-redir '=https' \
     "${_uv_base%/}/$UV_VERSION/uv-$_uv_target.tar.gz" \
-    -o "$TMP/uv.tar.gz" || return 1
+    -o "$TMP/uv.tar.gz"; then
+    # A mirror is named by its variable: its URL can carry a password.
+    _uv_from="github.com"
+    [ -z "${KIROCREW_UV_URL:-}" ] || _uv_from="the KIROCREW_UV_URL mirror"
+    _uv_why="the download of uv, the tool that installs Python, from $_uv_from failed. Check the network or proxy, or set KIROCREW_UV_URL (for uv) and UV_PYTHON_INSTALL_MIRROR (for Python) to mirrors this computer can reach."
+    return 1
+  fi
   _uv_got="$($SHA_CMD "$TMP/uv.tar.gz" | awk '{print $1}')"
   [ "$_uv_got" = "$_uv_sha" ] \
     || err "uv download SHA-256 mismatch (expected $_uv_sha, got $_uv_got) — refusing to continue"
@@ -778,6 +787,7 @@ _provision_python_via_uv() {
   # --no-bin: the interpreter is found below with `python find`, so uv must not
   # also link a python3.12 into ~/.local/bin and warn that it is off PATH.
   echo "Installing Python ($UV_PYTHON_SERIES) into $_uv_py_dir via uv ..."
+  _uv_why="uv could not download and install Python (its error is above). Check the network or proxy, or set UV_PYTHON_INSTALL_MIRROR to a mirror this computer can reach."
   if ! UV_PYTHON_INSTALL_DIR="$_uv_py_dir" "$_uv_bin" python install --no-bin "$UV_PYTHON_SERIES"; then
     # uv trusts its own bundled CA roots, not the system store curl uses, so
     # behind a TLS-intercepting proxy it fails (UnknownIssuer) where curl got
@@ -788,6 +798,7 @@ _provision_python_via_uv() {
     UV_NATIVE_TLS=1 UV_PYTHON_INSTALL_DIR="$_uv_py_dir" "$_uv_bin" python install --no-bin "$UV_PYTHON_SERIES" \
       || return 1
   fi
+  _uv_why=""
   # only-managed: resolve the interpreter just installed, never a system one
   # that happens to satisfy the series (matters under --managed-python, where
   # a usable system 3.12 may exist but was explicitly opted out of).
@@ -891,6 +902,8 @@ if [ "$MANAGED_PYTHON" = "1" ]; then
   # unattended update.
   if ! _provision_python_via_uv; then
     if [ "$PY_MODE_EXPLICIT" = "1" ]; then
+      [ -z "$_uv_why" ] \
+        || err "could not provision a managed Python via uv: $_uv_why Or re-run with --system-python to use a system interpreter instead."
       err "could not provision a managed Python via uv. Check the network connection, or re-run with --system-python to use a system interpreter instead."
     fi
     _resolve_python || true
@@ -907,6 +920,8 @@ else
     _provision_python_via_uv || true
   fi
 fi
+[ -n "$PY" ] || [ -z "$_uv_why" ] \
+  || err "Python >=3.12 is required, none was found, and $_uv_why Or install Python 3.12+ yourself (your distro's packages, or https://www.python.org/downloads/), then re-run."
 [ -n "$PY" ] || err "Python >=3.12 is required and could not be found or provisioned. Install Python 3.12+ yourself (your distro's packages, or https://www.python.org/downloads/), then re-run."
 
 # The trust root was materialized and self-checked BEFORE the interpreter
@@ -1363,7 +1378,7 @@ print(",".join(named))
   if ! "$PY" -c 'import ensurepip, venv' >/dev/null 2>&1; then
     echo "$PY cannot create a virtual environment (venv/ensurepip missing); provisioning a managed Python via uv instead ..."
     _provision_python_via_uv \
-      || err "$PY cannot create a virtual environment (the venv/ensurepip module is missing) and a managed Python could not be provisioned. On Debian/Ubuntu install the module with 'sudo apt-get install python3-venv', then re-run."
+      || err "$PY cannot create a virtual environment (the venv/ensurepip module is missing) and a managed Python could not be provisioned${_uv_why:+: ${_uv_why%.}}. On Debian/Ubuntu install the module with 'sudo apt-get install python3-venv', then re-run."
   fi
   # Rebuilding over an EXISTING venv must not keep the old interpreter: the
   # venv module rewrites pyvenv.cfg but leaves an existing bin/python* symlink

@@ -61,6 +61,7 @@ __all__ = [
     "kas_session_spec",
     "spec_with_default_crew_servers",
     "spec_withholds_server_whole",
+    "spec_narrows_server_tools",
     "default_crew_servers_pass",
     "agent_spec_mcp_refs",
     "claude_adapter_cached_negative",
@@ -257,6 +258,7 @@ def build_acp_provider(
     extra_env: dict[str, str] | None = None,
     acp_backend: str = "",
     harness_pin: str = "",
+    model_pin_scoped_out: str = "",
     effort_per_model: dict[str, str] | None = None,
     unbound_effort: str = "",
     inherited_effort: str = "",
@@ -316,6 +318,7 @@ def build_acp_provider(
         extra_env=extra_env,
         acp_backend=acp_backend,
         harness_pin=harness_pin,
+        model_pin_scoped_out=model_pin_scoped_out,
         effort_per_model=effort_per_model,
         unbound_effort=unbound_effort,
         inherited_effort=inherited_effort,
@@ -902,6 +905,14 @@ def spec_withholds_server_whole(spec: Any, server: str) -> bool:
     return bool(withheld_whole(spec, [server]))
 
 
+def spec_narrows_server_tools(spec: Any, server: str) -> bool:
+    """Whether an exclusion or deny rule of *spec* may reach a tool of *server*; see
+    :func:`kiro_crew.acp.default_crew_servers.narrowed_per_tool`."""
+    from kiro_crew.acp.default_crew_servers import narrowed_per_tool
+
+    return isinstance(spec, dict) and narrowed_per_tool(spec, server)
+
+
 def kiro_cli_resolves() -> bool:
     """Does kiro-cli resolve, through the resolver ``_resolve_spawn_plan`` calls?
 
@@ -1420,10 +1431,15 @@ def self_served_resolves(backend: str) -> bool:
     second executable whose absence would be a different verdict -- which is what
     makes one function correct for all of them rather than three that read alike.
     """
+    return bool(self_served_binary(backend))
+
+
+def self_served_binary(backend: str) -> str | None:
+    """The path *backend*'s own binary resolves to on this host right now, or None."""
     from kiro_crew.acp.client import _resolve_self_served_bin
 
     binary, _searched_path = _resolve_self_served_bin(backend)
-    return bool(binary)
+    return binary
 
 
 def antigravity_components_resolve() -> tuple[bool, bool]:

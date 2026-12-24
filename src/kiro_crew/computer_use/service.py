@@ -48,6 +48,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 from typing import Callable, Iterator
 
 from kiro_crew import platform_compat
@@ -61,6 +62,7 @@ from kiro_crew.computer_use.backend import (
     get_shared_backend,
 )
 from kiro_crew.computer_use.point_click import PointHit
+from kiro_crew.computer_use.screencast import active_turn
 from kiro_crew.computer_use.types import (
     DEFAULT_ATTACH_SCREENSHOT,
     DEFAULT_MAX_TREE_DEPTH,
@@ -254,11 +256,12 @@ class ComputerUseService:
     def session_refusal(self, state: "dict | None" = None) -> "str | None":
         """Why no call can run in this desktop session, or ``None`` when nothing refuses.
 
-        A read that never starts or changes anything, so :meth:`live_frame` asks it. On
-        a Linux gateway with no desktop session the native driver can use, while the
-        keystone *state* (read here when omitted) leaves the private desktop off, that is
-        the offer to start one (``private_desktop.offer_refusal``). Otherwise, and always
-        under the open-source driver, it is the backend's own read
+        A read that starts no desktop and takes no notice a call is owed; the live view
+        asks :meth:`live_block`, which makes no owner either. On a Linux gateway with no
+        desktop session the native driver can use, while the keystone *state* (read here
+        when omitted) leaves the private desktop off, that is the offer to start one
+        (``private_desktop.offer_refusal``). Otherwise, and always under the open-source
+        driver, it is the backend's own read
         (``backend.session_refusal``).
         """
         from kiro_crew.computer_use import private_desktop
@@ -473,7 +476,13 @@ class ComputerUseService:
         # re-walk can reproduce the SAME tree rather than the config default. See
         # ``Snapshot.walk_budget`` and :meth:`verify_fingerprint`.
         snap = replace(snap, walk_budget=req)
-        self.index.put(snap, session_key=session_key)
+        turn = active_turn()
+        put = partial(self.index.put, snap, session_key=session_key, turn=turn)
+        if turn:
+            # The model never saw a walk its turn did not live to get: no later index names it.
+            live_source.driving().keep_in_turn(session_key, turn, put)
+        else:
+            put()
         return snap
 
     def cached(self, app: AppRef, *, session_key: str) -> Snapshot:
@@ -484,7 +493,10 @@ class ComputerUseService:
         element indices exist to make impossible.
         """
         return self.index.require(
-            app.window_key, app.bundle_id or app.name, session_key=session_key
+            app.window_key,
+            app.bundle_id or app.name,
+            session_key=session_key,
+            turn=active_turn(),
         )
 
     def element(self, snap: Snapshot, element_index: int) -> ElementRec:
@@ -579,8 +591,9 @@ class ComputerUseService:
         The refusal carries the dropped snapshot's walk budget, so the read of the
         window that follows it (``tools._refusal_with_state``) reproduces that walk.
         """
-        held = self.index.held(app.window_key, session_key=session_key)
-        self.index.invalidate(app.window_key, session_key=session_key)
+        turn = active_turn()
+        held = self.index.held(app.window_key, session_key=session_key, turn=turn)
+        self.index.invalidate(app.window_key, session_key=session_key, turn=turn)
         return snapshot_index.ReadAgain(
             snapshot_index.drift_message(
                 app.bundle_id or app.name,
@@ -741,11 +754,36 @@ class ComputerUseService:
         return self._act(self.backend.perform_action(app, rec, action, budget=budget))
 
     def end_turn(self, *, session_key: str) -> None:
-        """Drop THIS session's cached snapshots (the explicit early release)."""
-        self.index.end_turn(session_key=session_key)
-        live_source.driving().turn_ended(session_key)
+        """Drop THIS session's cached snapshots (the explicit early release).
+
+        Those of the calling turn: each owner compares its number under its own lock, so a
+        call that the next turn overtook takes nothing of that turn.
+        """
+        turn = active_turn()
+        # The turn first: a walk that is still running then stores nothing after the drop.
+        live_source.driving().turn_ended(session_key, turn=turn)
+        self.index.end_turn(session_key=session_key, turn=turn)
 
     # ── the owner's live stream ──
+
+    def live_block(self, *, session_key: str, agent: str = "", scope_app: str = "") -> str:
+        """What keeps every frame of this session back, whatever window it drives, or ``""``.
+
+        One of ``live_source.BLOCK_REASONS``: no desktop session here until the person
+        acts, or a caller whose screenshots are withheld. Two reads that start and capture
+        nothing, which the live source also asks with no stream.
+        """
+        from kiro_crew.computer_use import gate, private_desktop
+
+        none_here = private_desktop.no_desktop_here(self.backend)
+        if none_here is None:
+            none_here = self.backend.session_refusal() is not None
+        if none_here:
+            return live_source.REASON_NO_DESKTOP_SESSION
+        channels = gate.permitted_observation_channels(
+            session_key=session_key, agent=agent, app=scope_app
+        )
+        return "" if OBS_SCREENSHOT in channels else live_source.REASON_OBSERVATION_WITHHELD
 
     def live_frame(
         self,
@@ -758,28 +796,29 @@ class ComputerUseService:
     ) -> live_source.LiveFrame:
         """One live-stream frame of *app*, under the model's own screenshot floors.
 
-        The keystone is read first, on every frame: Computer Use off, or kept off by a
-        policy, holds it ``disabled``. Then the screenshot channel and the desktop
-        session are asked, then the backend walks and captures once, and the result is
-        hardened and checked as the model's capture is: :func:`floors.harden_snapshot`,
-        then :func:`floors.live_hold_reason`, then the target policy on the title that
-        walk read. Nothing here writes the index, spools a file or relays a frame: the
-        JPEG goes back to the hub in memory and nowhere else. Never raises; a failure
+        The keystone is read first, on every frame: Computer Use off holds it
+        ``disabled``, or ``not_allowed`` when a policy keeps it off. Then the desktop
+        session and the screenshot channel are asked (:meth:`live_block`), then the
+        backend walks and captures once, and the result is hardened and checked as the
+        model's capture is: :func:`floors.harden_snapshot`, then
+        :func:`floors.live_hold_reason`, then the target policy on the title that walk
+        read. Nothing here writes the index, spools a file or relays a frame: the JPEG
+        goes back to the hub in memory and nowhere else. Never raises; a failure
         holds the frame.
         """
-        from kiro_crew.computer_use import enable_state, gate, policy
+        from kiro_crew.computer_use import enable_state, policy
 
         try:
             state = enable_state.load_state()
             if not enable_state.is_enabled(state):
-                return live_source.held(live_source.REASON_DISABLED)
-            channels = gate.permitted_observation_channels(
-                session_key=session_key, agent=agent, app=scope_app
-            )
-            if OBS_SCREENSHOT not in channels:
-                return live_source.held(live_source.REASON_OBSERVATION_WITHHELD)
-            if self.session_refusal() is not None:
-                return live_source.held(live_source.REASON_NO_DESKTOP_SESSION)
+                return live_source.held(
+                    live_source.REASON_NOT_ALLOWED
+                    if enable_state.locked_by_policy()
+                    else live_source.REASON_DISABLED
+                )
+            block = self.live_block(session_key=session_key, agent=agent, scope_app=scope_app)
+            if block:
+                return live_source.held(block)
             cfg = enable_state.load_policy_config(state)
             verify_anchor = self.anchor_verifier()
             if policy.check_app(app, cfg, verify_anchor=verify_anchor) is not None:

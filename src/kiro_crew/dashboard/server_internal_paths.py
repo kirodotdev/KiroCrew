@@ -99,6 +99,10 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # caller's own ``json_schema`` turn (``handlers/crew_api_turn_result.py``).
         # MCP-only, for the attested session. No browser caller.
         "/api/crew-api/turn-result",
+        # The desktop agent's session tools (``sessions_overview``, ``sessions_find``,
+        # ``open_in_app``; ``handlers/desktop_agent_sessions_routes.py``). MCP-only, for
+        # a desktop agent chat's attested session. No browser caller.
+        "/api/desktop-agent-sessions",
         # Computer use: the live-view frame ingress. STRICT for the same
         # reason as ``invoke`` — its body is a frame of the operator's own desktop
         # and its only caller is this gateway's own capture thread, so no browser

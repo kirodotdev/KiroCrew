@@ -73,6 +73,7 @@ from kiro_crew.dashboard.handlers.hooks_webhook_intake import (
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.execution_context import ExecutionContext, clear_session_execution
 from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
+from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.memory_startup import MemoryStartupUnavailable, wait_for_memory_preparation
 from kiro_crew.metrics.usage_attrs import ORIGIN_WEBHOOK, TRIGGER_WEBHOOK
 from kiro_crew.permission_floor import (
@@ -94,6 +95,15 @@ _HOOK_ANSWER_WAIT_MAX = 300
 
 #: The most answer characters a ``wait`` response carries.
 _HOOK_ANSWER_MAX_CHARS = 20_000
+
+
+def _clip_clusters(text: str, limit: int) -> str:
+    """*text* cut to at most *limit* characters, never inside an emoji or combining cluster.
+
+    A first cluster longer than *limit* gives ``"..."``, so a notification is never empty.
+    """
+    return text[: _grapheme_boundary(text, limit)] or "..."
+
 
 #: Run outcomes whose text is the agent's answer; any other carries none.
 _HOOK_ANSWER_OUTCOMES = frozenset({webhooks.OUTCOME_COMPLETED, webhooks.OUTCOME_DEGRADED})
@@ -964,10 +974,10 @@ async def _run_hook_inner(
             interactive=False,
             agent=agent,
             resumed=resumed,
-            # Fallback label only: with the session's provider passed below,
-            # build_message builds on the SERVED harness label (`kas` on KAS),
-            # the same rule chat, cron, task and subagent turns follow, so the
-            # skill directory matches what skill_search can load.
+            # Fallback label only. With the session's provider passed below,
+            # build_message builds on the SERVED harness label (`kas` on KAS), as
+            # chat, cron, task and subagent turns do. The skill directory and the
+            # skill_search scope are then the ones a chat on that harness gets.
             provider_type=KiroCrewConfig.load().agent.provider,
             memory_store=memory_store,
             execution_context=execution,
@@ -1438,7 +1448,12 @@ async def _run_hook_agent(
             # with no handler, so a raising notifier lost the result AND skipped
             # the Slack attempt that might still have succeeded.
             try:
-                state.notify("hook", title, result_text[:2000], meta={"session_key": session_key})
+                state.notify(
+                    "hook",
+                    title,
+                    _clip_clusters(result_text, 2000),
+                    meta={"session_key": session_key},
+                )
                 destinations.append("notifications")
             except Exception:
                 logger.exception("Hook agent: notification delivery failed")
@@ -1447,7 +1462,7 @@ async def _run_hook_agent(
                     channel = await state.slack_client.open_dm(state.owner_id)
                     if channel:
                         await state.slack_client.post_message(
-                            channel, f"*{title}*\n{result_text[:3000]}"
+                            channel, f"*{title}*\n{_clip_clusters(result_text, 3000)}"
                         )
                         destinations.append("Slack DM")
                     else:

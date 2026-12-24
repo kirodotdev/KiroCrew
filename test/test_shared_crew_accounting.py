@@ -15,7 +15,8 @@ from kiro_crew.shared_crew.internal_caller import (
     CALLER_TOKEN_HEADER,
     attest_internal_session,
 )
-from kiro_crew.taskq.store import TaskStore
+from kiro_crew.shared_crew.work_store import WorkStore
+from kiro_crew.taskq.store import TaskStore, WorkRow
 from kiro_crew.testing.clock import ManualClock
 
 # -- StorageAccount -----------------------------------------------------------
@@ -30,23 +31,23 @@ def store(tmp_path):
         s.close()
 
 
-def test_storage_charge_credit_and_limit(store):
-    account = StorageAccount(store, clock=lambda: 1_000.0)
+def test_storage_used_and_limit(store):
+    account = StorageAccount(WorkStore(store, clock=lambda: 1_000.0))
+    store.work_insert_or_get(
+        WorkRow("w1", "s1", "p_alice", "chat-1", "queued", 1, 1.0, 1.0, "{}", None, 400)
+    )
 
-    async def scenario() -> tuple[int, int, int, int, bool, bool, bool]:
-        first = await account.charge("p_alice", 300)
-        second = await account.charge("p_alice", 200)
-        credited = await account.charge("p_alice", -100)
+    async def scenario() -> tuple[int, int, bool, bool, bool]:
+        used = await account.used("p_alice")
         other = await account.used("p_bob")
         over = await account.would_exceed("p_alice", 1, 400)
         exact = await account.would_exceed("p_alice", 0, 400)
         # A negative request size never lowers the check below what is used.
         negative = await account.would_exceed("p_alice", -1_000, 399)
-        return first, second, credited, other, over, exact, negative
+        return used, other, over, exact, negative
 
-    first, second, credited, other, over, exact, negative = asyncio.run(scenario())
-    assert (first, second, credited) == (300, 500, 400)
-    assert other == 0
+    used, other, over, exact, negative = asyncio.run(scenario())
+    assert (used, other) == (400, 0)
     assert over is True
     assert exact is False
     assert negative is True

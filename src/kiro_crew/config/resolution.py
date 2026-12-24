@@ -75,6 +75,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "stt",
         "computer_use",
         "aws",
+        "pods",
         "instances",
         "mcp_gateway",
         "mcp",
@@ -89,6 +90,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "decisions",
         "browser",
         "files",
+        "app_hosts",
         "knowledge",
         "heartbeat",
         "monitoring",
@@ -569,11 +571,12 @@ def drop_extra_section_keys(document: dict, extra_keys: dict) -> None:
 #: Unmodelled keys whose readers merge config.local.json over config.json, so the
 #: overlay's value is the one in effect and ``to_dict(live=True)`` reports it. Every
 #: other unmodelled key's reader takes config.json alone (``connections``,
-#: ``channel_presets``, ``dashboard.export_include_layer_b``), so it is reported as
-#: config.json's copy. ``None`` is a whole section; a set, keys of a modelled one.
+#: ``dashboard.export_include_layer_b``), so it is reported as config.json's copy.
+#: ``None`` is a whole section (or a top-level list); a set, keys of a modelled one.
 OVERLAY_READ_UNMODELLED_KEYS: dict[str, frozenset[str] | None] = {
     "voice_reply": None,  # slack/handler_runtime/voice.py::load_voice_reply_config
     "sel": None,  # sel_rotation.py::_read_operator_keep
+    "channel_presets": None,  # dashboard/handlers_channel.py::_load_presets
     # dashboard/state_parts/dashboard_services.py::effective_max_background_turns
     "dashboard": frozenset({"max_background_turns"}),
 }

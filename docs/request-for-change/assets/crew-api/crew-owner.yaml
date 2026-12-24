@@ -3247,6 +3247,37 @@ components:
       - allowed
       - denied
       - expired
+    OwnerApprovalCrew:
+      type: object
+      description: 'Amendment, 2026-12-23, proposed: fields added by Crew. Kept in memory only, so each is null on
+        a record from before a gateway restart.'
+      required:
+      - tool_call_id
+      - tool_call_id_truncated
+      - options
+      - options_truncated
+      - chat
+      properties:
+        tool_call_id:
+          type:
+          - string
+          - 'null'
+          description: The engine's id of the tool call that waits on this approval, the `crew.tool_call_id` of
+            its mcp_call item. Null when the engine named none, for a request no chat turn raised, and when
+            another call of the turn was already seen whose id redacts to the same text. Null too past the first 512
+            calls of the turn, and for an id over 1,024 bytes.
+        tool_call_id_truncated:
+          $ref: ./components.yaml#/components/schemas/ApprovalCallTruncated
+        options:
+          $ref: ./components.yaml#/components/schemas/ApprovalOptions
+        options_truncated:
+          $ref: ./components.yaml#/components/schemas/ApprovalOptionsTruncated
+        chat:
+          type:
+          - string
+          - 'null'
+          description: The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it,
+            and when the list leaves the chat out or the chat was cleared or closed since.
     OwnerApproval:
       type: object
       required:
@@ -3345,6 +3376,8 @@ components:
             via:
               type: string
               description: api. Open set.
+        crew:
+          $ref: '#/components/schemas/OwnerApprovalCrew'
         background_request:
           type:
           - object
@@ -3385,6 +3418,11 @@ components:
             soft_confirm_why:
               type: string
               description: That row's reason.
+            session_allow:
+              type: string
+              description: Set when an allow covers this kind of call for the rest of the chat's session. Names each
+                scope it covers, one a line, a cloud service as it is and a Bot limit after "limit:". Opens with 1 when
+                none is a cloud service.
             deny_override_rule:
               type: string
               description: Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
@@ -3400,6 +3438,16 @@ components:
             deny_override_command:
               type: string
               description: The refused command, redacted.
+            deny_override_irreversible:
+              type: string
+              description: Set when the refused command cannot be undone. The high-risk row's reason.
+            deny_override_session_only:
+              type: string
+              description: Set when an allow covers the rule's kind for the rest of the chat's session. 1 for the
+                rule's family or rule for this one rule, then each other scope it covers, as in session_allow.
+            deny_override_once_only:
+              type: string
+              description: Set when an allow covers this one call only.
             run_task_id:
               type: string
               description: The task run a task gate belongs to.
@@ -4208,6 +4256,12 @@ components:
             type: string
           description: With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the
             other modes, the Bots currently in the range (read only).
+        app_created_ids:
+          type: array
+          items:
+            type: string
+          description: With mode selected, the Bots this app created that it may use as well, none of them ticked
+            by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed).
     WakeLimits:
       type: object
       description: Limits for bots:wake. The defaults are proposals.

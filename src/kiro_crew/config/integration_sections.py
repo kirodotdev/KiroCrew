@@ -601,7 +601,9 @@ class McpGatewayConfig:
             "Max concurrent pooled MCP backends before the pool refuses a new one. "
             "The broker raises it to the number of stub_servers when that is higher, "
             "so every stubbed server can hold one backend; a lower value does not cap "
-            "the pool below that. Must be >= the number of distinct (agent x server) backends that can be "
+            "the pool below that. When nothing is idle, only each server's newest "
+            "build counts: older builds still serving chats do not take its slot. "
+            "Must be >= the number of distinct (agent x server) backends that can be "
             "live at once: each agent keeps its own backend per server, so N concurrent "
             "agents with ~S servers each need N*S slots. Bounded by design: idle "
             "backends drain after idle_timeout_secs, so steady-state RAM tracks real "
@@ -864,7 +866,9 @@ class McpGatewayConfig:
             "run instead of again after each idle drain. Applies only to a server "
             "that is stubbed (stub_servers) and shared (enabled); a server not "
             "named here keeps the idle drain, except an enabled app's server, which "
-            "every chat mounts and is kept without being named. The max_backends cap and a "
+            "every chat mounts and is kept without being named. After the server is "
+            "upgraded, only the build a chat reached last is kept; its older builds "
+            "drain after idle_timeout_secs. The max_backends cap and a "
             "credential-file change can still restart it. Empty by default.",
             restart=True,
         ),

@@ -24,7 +24,7 @@ import threading
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Executor
 from dataclasses import dataclass, field
-from typing import Literal, TypeVar
+from typing import Any, Literal, TypeVar
 
 # The helpers read the modules they probe with (``platform_compat``, ``sys``, ``Path``,
 # ``subprocess``, ``os``, ``time``) through the facade their code came from, imported
@@ -111,8 +111,38 @@ def _get_child_pids(parent_pid: int | None, _visited: set[int] | None = None) ->
     return all_pids
 
 
+#: Bytes asked of each ``os.read`` of a ``/proc`` file. The kernel hands back a
+#: ``seq_file`` a page or so at a time, so the read loops to end of file either way.
+_PROC_READ_CHUNK = 65536
+
+
+def _read_whole_file(os_mod: Any, path: str) -> bytes:
+    """*path*'s bytes through ``os.open`` / ``os.read`` / ``os.close``; ``OSError`` as ``open`` raises it.
+
+    Not ``Path.read_text``: its file object makes more system calls per file, and
+    each call releases the GIL and waits to take it back. A walk reads one such
+    file per thread of every process in the tree (about 400 for a sub-agent
+    runtime), so on a gateway whose GIL is busy those waits, not the reads, are
+    most of the walk's time. *os_mod* is the facade's ``os``, which a test
+    replaces to fake the files.
+
+    Reads until ``os.read`` returns nothing, unlike ``platform_compat``'s
+    ``_read_proc_file``, which stops at the first short read and suits a one-line
+    ``stat``. The kernel serves a ``children`` list a page at a time: for a thread
+    with 800 children, one 64 KiB read returned 4,092 bytes and 682 of the pids.
+    """
+    fd = os_mod.open(path, os_mod.O_RDONLY)
+    try:
+        chunks = []
+        while chunk := os_mod.read(fd, _PROC_READ_CHUNK):
+            chunks.append(chunk)
+    finally:
+        os_mod.close(fd)
+    return b"".join(chunks)
+
+
 def _read_task_children(
-    list_tasks: Callable[[], Iterable[_T]], read_children: Callable[[_T], str]
+    list_tasks: Callable[[], Iterable[_T]], read_children: Callable[[_T], str | bytes]
 ) -> list[int]:
     """Direct children from the per-task ``children`` files, the one reader both walks use.
 
@@ -157,7 +187,7 @@ def _children_interface() -> bool:
     """Whether the running kernel has the per-task ``children`` files.
 
     Asked once of the real ``/proc/self`` through the stdlib ``os`` (``_kernel_os``), never through
-    the facade ``Path`` the walk reads: a test that routes the walk's ``/proc`` to a
+    the facade ``os`` the walk reads: a test that routes the walk's ``/proc`` to a
     fake tree must not decide the cached answer for every later walk.
     """
     global _CHILDREN_INTERFACE
@@ -181,7 +211,7 @@ def _direct_children(pid: int) -> list[int]:
     Returns ``[]`` where the walk cannot see a descendant
     (``walk_observes_descendants``).
     """
-    from kiro_crew.acp.client import Path, platform_compat, subprocess_mod, sys  # noqa: F811
+    from kiro_crew.acp.client import os, platform_compat, subprocess_mod, sys  # noqa: F811
 
     if not walk_observes_descendants():
         return []
@@ -189,8 +219,14 @@ def _direct_children(pid: int) -> list[int]:
         # pgrep -P scans every /proc entry: 275 to 428 ms a call at about 3,000
         # processes, against about 0.2 ms for these files. Asked once per leaf, it
         # pushed a 6-leaf tree walked twice past the 3 s TREE_REFRESH_TIMEOUT.
-        tasks_dir = Path(f"/proc/{pid}/task")
-        return _read_task_children(tasks_dir.iterdir, lambda tid: (tid / "children").read_text())
+        # Plain strings, not Path joins: on a busy GIL the walk pays for its own
+        # Python work too, and two joins per task were about 30% of its time.
+        tasks_dir = f"/proc/{pid}/task"
+        listdir = os.listdir
+        return _read_task_children(
+            lambda: listdir(tasks_dir),
+            lambda tid: _read_whole_file(os, f"{tasks_dir}/{tid}/children"),
+        )
     # From the system directories, never PATH, like the ps spawns below: a PATH
     # entry the agent can write would otherwise choose what runs here.
     pgrep_bin = platform_compat.trusted_system_bin("pgrep")
@@ -298,6 +334,16 @@ def _capture_child_records(pids: list[int]) -> dict[int, ChildRecord]:
     from kiro_crew.acp.client import platform_compat
 
     return {p: (platform_compat.get_process_start_id(p), _read_basename(p)) for p in pids}
+
+
+def _identified_children(records: Mapping[int, ChildRecord]) -> dict[int, ChildRecord]:
+    """The captured children whose start id was read, the only ones worth recording.
+
+    A child with none exited before the capture, so its number is free. Tracked,
+    it is a row with no start id, which the orphan sweep cannot tell from an
+    unrelated process that takes the number later.
+    """
+    return {p: rec for p, rec in records.items() if rec[0] is not None}
 
 
 @dataclass(frozen=True)

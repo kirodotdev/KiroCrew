@@ -183,8 +183,8 @@ Current status:
   stub start on a per-machine install the user cannot write to compiles nothing.
   Windows consumes those caches directly,
   avoiding the thousand-file cache-population burst that otherwise overlaps
-  Defender's post-install scanning. Linux redirects bytecode out of its
-  read-only app tree, and macOS forbids writing any into its signed one. The Windows caches are **unchecked**-hash,
+  Defender's post-install scanning. Linux consumes the checked-hash caches it
+  ships for its whole tree, and macOS forbids writing any into its signed one. The Windows caches are **unchecked**-hash,
   not checked. Both modes ignore mtime, which is the property that survives
   extraction restamping the sources, but a checked-hash pyc makes the loader read
   and hash each `.py` in *addition* to reading the `.pyc`, which costs many
@@ -509,6 +509,10 @@ What to know before you rely on it:
   is installed from, or a folder with Kiro Crew's Python environment inside it.
   The harness could rewrite Kiro Crew there. Use another folder; a git worktree
   of the checkout works.
+- So is Kiro's own folder (`%USERPROFILE%\.kiro`, or `KIRO_HOME` when it is set),
+  and a project folder that is, or sits in, its `agents`, `hooks` or `settings`
+  folder. Kiro runs what it loads from there outside the mask. Use another folder;
+  its `skills` folder opened on its own works.
 - Kiro Crew's own tools that call the gateway (schedules, messages to other
   sessions) are refused inside these sessions: the channel that carries their
   credential into a masked child exists on Linux and macOS only. The harness's own
@@ -538,6 +542,12 @@ What to know before you rely on it:
   servers and those whose headers or environment carry values, which can include Kiro Crew's own; its MCP
   report names each one. A private handoff for both is tracked in
   [#56055](https://github.com/kirodotdev/KiroCrew/issues/56055).
+- OpenCode's own mask exposes no file in `%USERPROFILE%\.aws`, so do not rely on an
+  AWS profile there for its Amazon Bedrock provider. Use a Bedrock API key: run
+  `opencode auth login`, choose Amazon Bedrock and save the key, then start a new
+  chat. OpenCode's own sign-in file stays readable to it. While a Codex session is
+  running, `.aws\config` is readable to OpenCode too, because these sessions share
+  one set of labels.
 - The sign-in of GitHub Copilot CLI lives in Windows Credential Manager, which a
   Low-integrity process of your account can read. The mask does not cover it.
 - A program that reads the Windows certificate store, such as a credential
@@ -592,7 +602,7 @@ on native Windows.
 | Project skills (`<project>/.kiro/skills`) | not yet — Python on Windows does not expose handle-relative directory traversal that can reject every reparse point before resolving it. Catalog, consent and loading fail closed before canonicalizing the project path, preventing a raced junction to a UNC share from initiating SMB authentication. Global and installed skills continue to work. |
 | Theme-pack install, detail, assets, overlays, topbars, and removal | works — opened pack files are contained with `GetFinalPathNameByHandleW`; descriptor resolution fails closed instead of trusting a pathname-only check |
 | LLM cron jobs (the `message` kind) | works |
-| Reading a network share (`\\host\share`) | asks first in Normal and Reads, because opening a share signs in to its host; reads under your project folder, your home folder, a mapped drive's share, a WSL distro or the gateway's own folders run as before, and a cron job that reads another share waits on its approval. A command an agent's `allowedCommands` grants asks the same way when its `<` or `>` redirect names such a share. An approved read still opens the share. To keep every program from signing in to an unknown host, block outbound TCP 445 or set the *Network security: Restrict NTLM: Outgoing NTLM traffic to remote servers* policy with an exception list |
+| Reading a network share (`\\host\share`) | asks first in Normal and Reads where someone can answer the card, because opening a share signs in to its host; a turn with nobody to answer a card, such as a channel turn with no approval buttons, runs the read with no card. Reads under your project folder, your home folder, a mapped drive's share, a WSL distro or the gateway's own folders run as before, and a cron job that reads another share waits on its approval. A command an agent's `allowedCommands` grants asks the same way when its `<` or `>` redirect names such a share. An approved read still opens the share. Outside Kiro Crew, the *Network security: Restrict NTLM: Outgoing NTLM traffic to remote servers* policy with an exception list limits which servers get your NTLM sign-in, and blocking outbound TCP 445 and 139 with the WebClient service off blocks SMB over TCP and WebDAV, not SMB over QUIC (UDP 443) |
 | Script cron jobs | run unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse them) — they run through `wrap_argv`, which permits them on Windows because no backend is installable. With that opt-out declared the job fails with a message naming the setting |
 | Command cron jobs (`sh -c "…"`) | not supported on Windows — the stored command is vetted under POSIX-sh semantics, and Windows ships no shell whose language matches: cmd.exe is not POSIX at all, and Git-for-Windows's `sh.exe` is bash. Routing a string vetted for one language through a shell that widens it is the hazard, so the resolver refuses rather than picking a shell. (Brace expansion is refused separately, at storage time and on every fire; the refusal here rests on the shell language being wider than the one the vet was written against.) Creating one (`cron_add`, `kirocrew cron add --command`, an app's manifest or cron SDK) is refused up front with that explanation and stores nothing; a command cron that arrives by import is kept paused, `kirocrew restore` lists it apart from the jobs you can resume, and it fails closed with the same explanation if it is resumed and fires. Use a **script cron** or an LLM `message` cron on this platform |
 | Script hooks (Customize → Hooks) | run unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse them) (like script crons — the hook command routes through `wrap_argv`, which permits them on Windows because no backend is installable; with that opt-out declared the hook returns that message as its `error`). They run in **cmd.exe** language: a hook `command` runs as `%ComSpec% /c "<command>"`, so write an env var as `%KIROCREW_HOOK_EVENT%` (not `$VAR`), and group arguments with double quotes only (cmd.exe gives `'…'` no meaning). The line reaches cmd.exe verbatim, so a quoted interpreter path with a space works. Read the event's text (a prompt, a reply, a tool call) from the hook-event JSON on stdin, in a Python or PowerShell script the command starts, and keep `%KIROCREW_HOOK_CONTEXT%` out of the command and out of any `.bat` or `.cmd` file: cmd.exe puts a variable's value into the line before it parses the line, so a `&` or a `"` in that text would be read as part of the command. A hook authored on macOS/Linux is not portable and must be rewritten |
@@ -764,6 +774,39 @@ and `kirocrew doctor` name it and say to move your data to a new folder your own
 account created, copying only files you trust. An entry owned by SYSTEM, the
 local Administrators group (an elevated run) or TrustedInstaller is left as it
 is, without a warning. Create a relocated home empty, or let Kiro Crew create it.
+
+### A workspace folder outside your profile
+
+On a local NTFS drive, a workspace folder outside your profile is open only to SYSTEM,
+Administrators, the folder's owner and your account. The files and folders in it take that
+access, except one that does not take its access from the folder above it or whose access
+your account may not change (often one another account made there): that one keeps what it
+had. An entry set by hand on one of them stays. The gateway gives a folder that
+already exists this list at its next start, in the background. When the workspace folder
+is set to a link, the gateway gives the list to the folder the link points to.
+After that, another account that could open the folder only because a folder above it
+gives access cannot open it.
+
+To give one account access again, give it access on the workspace folder itself:
+
+```text
+icacls <folder> /grant "<account>:(OI)(CI)M"
+```
+
+Kiro Crew keeps this grant, and the gateway logs one warning about it at each start. A
+folder whose own list already gives another account access (a folder shared on purpose)
+is left as it is in the same way.
+
+To give the folder its parent's access again, run `icacls <folder> /reset /t`. Kiro Crew
+keeps this change too, and logs one warning about it at each start, while its data folder
+keeps the record of the first pass. A gateway with another data folder (`KIROCREW_HOME`)
+closes the folder again: use the grant above for an account that must keep access.
+
+The gateway also logs one warning and uses the folder as it is when another account owns
+the folder, when the folder's list denies an account some access, when the folder is a
+reparse point that is not a link (such as a cloud-files folder), when the folder is on a
+network drive, and when it cannot change the folder's list. The full list is in the
+[config module spec](../system-specs/modules/config.md).
 
 ### The memory store: why a per-file pass, not just the directory
 

@@ -103,6 +103,11 @@ The repository owner decided the following points. This RFC designs within them.
    - pressing the desktop-agent shortcut again stops a run, and no bare Escape is registered (`docs/decisions/2026-12-08-a-person-may-bind-a-stop-key-in-settings-shortcuts.md`);
    - the person's input to the driven app is detected;
    - a listen-only tap comes later, only behind a permission step the person clicks, and it never records key contents.
+8. **The resting panel is no bigger than one icon.** The repository owner decided this ([comment on #56567](https://github.com/kirodotdev/KiroCrew/pull/56567#issuecomment-7921453215)); #56207 records the proposal. This RFC meets it with a pinned orb:
+   - At rest the panel is a 36 pt orb with the ghost, under the top center of the display.
+   - During a run it is the orb with a ring that shows the run's state, and Stop beside it for the whole run. The newest step shows to the right of Stop as it lands, and on a hover or a Tab into the face. A press on the face opens the run, whose head row holds Pause; a paused run's face holds Resume.
+   - The panel window is pinned at its left edge, so every face grows right and down from the orb, and the orb and Stop never move.
+   - The menu bar item shows a badge for an ending the person has not seen. A live run, or a card waiting on the person, has no badge there: the panel stays on screen with its ring or its card.
 
 ## Goals
 
@@ -246,7 +251,7 @@ The check is lock-free, never raises, and answers "desktop" whenever it cannot t
 ### 7. Plan mode
 
 1. The ask route places a pending-context entry on the desktop slot through `append_pending_context`. The entry is headed `[Desktop agent request]` and holds:
-   - the name of the front app at summon;
+   - the name of the target app: the app in front at the newest summon while the person stayed in the panel and no turn ran since, else the app in front as the request is asked;
    - its front window title;
    - what is shared ("on-screen text only" or "screenshots on").
 2. The panel sends the person's words through the chat send route that the composer already uses.
@@ -281,7 +286,7 @@ The planner is one tool-less background turn through `run_bg_oneliner` with `sta
 The planner's input:
 
 - the request;
-- the name of the front app;
+- the name of the target app (section 7);
 - a bounded text outline of the target's front window, read through `dispatch_structured`, so every refusal applies;
 - the closed vocabulary below.
 
@@ -296,7 +301,7 @@ It returns one JSON object:
 Code then validates the object:
 
 - **Shape.** Exactly one object. Any unknown field rejects the plan.
-- **`app`** is either the front app at summon, or an app named verbatim in the request that is running or can be launched.
+- **`app`** is either the target app (section 7), or an app named verbatim in the request that is running or can be launched.
 - **`ops`** is a subset of the move set in 8.3.
 - **Each `text` item** is a verbatim substring of the request. Never window text, so text on screen can never decide what gets typed.
 - **`keys`** is a subset of a closed list of named keys: Return, Tab, Space, Delete, Forward Delete, the arrow keys, Home, End, Page Up and Page Down. There are no modifier chords, and Escape is not on the list.

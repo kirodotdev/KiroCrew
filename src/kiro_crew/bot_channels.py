@@ -39,8 +39,10 @@ adds them. Pure functions: the route
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -48,6 +50,8 @@ from typing import Any
 from kiro_crew.channel_host.settings import (
     MAX_ALLOW_CONVERSATIONS,
     MAX_ALLOW_SENDERS,
+    BotSpec,
+    claim_conflict,
     entry_fingerprint,
     parse_server,
     valid_name,
@@ -59,17 +63,22 @@ from kiro_crew.channel_host.slack_relay import lacks_own_app, relay_carries
 MANAGED_BY = "bots_page"
 _TOKEN_MAX = 500
 SECRET_PREFIX = "secret://"
-#: Among a Bot's senders: every person in the conversations the Bot lists, never a
-#: bot. Saved only beside at least one such conversation (:func:`build_entry`).
+#: Among a Bot's senders: everyone in the conversations the Bot lists, a person or
+#: another bot. Saved only beside at least one such conversation (:func:`build_entry`).
 EVERYONE = "*"
 
 
 class ChannelRequestError(ValueError):
-    """A request the route refuses with 400; ``code`` is the stable reason."""
+    """A request the route refuses with 400; ``code`` is the stable reason.
 
-    def __init__(self, code: str, message: str) -> None:
+    *detail* holds extra fields for the refusal body, such as the Bot and channel
+    a shared-connection clash names.
+    """
+
+    def __init__(self, code: str, message: str, detail: dict[str, str] | None = None) -> None:
         super().__init__(message)
         self.code = code
+        self.detail = detail or {}
 
 
 @dataclass(frozen=True)
@@ -369,12 +378,71 @@ def build_entry(
     return entry
 
 
-def _running(state_dir: Path, server: str, bot: str) -> bool:
-    """Whether the host runs *server* for *bot*: its key file exists."""
+def refuse_shared_claims(
+    servers: dict[str, Any],
+    server: str,
+    group: dict[str, Any] | None,
+    applied: dict[str, str],
+    cfg: Any,
+) -> None:
+    """Refuse *server*'s new entry when it would take a conversation twice on its
+    shared connection: the same one as another Bot there, or no list beside another
+    Bot with none.
+
+    *group* is what the running host holds for the entry (``boot.config_shared``),
+    *applied* its start-time entries. Asked only while every entry of the group
+    still holds the command, channel type and environment the host grouped it by;
+    otherwise the host judges the new groups at its next start. No token is read.
+    """
+    from kiro_crew.channel_host.bot_grant import resolve_grants
+
+    if not group:
+        return
+    bots: dict[str, tuple[BotSpec, ...]] = {}
+    for name in (server, *group["entries"]):
+        raw = servers.get(name)
+        try:
+            started = json.loads(applied.get(name, "null"))
+        except ValueError:
+            return
+        if (
+            not isinstance(raw, dict)
+            or not isinstance(started, dict)
+            or any(raw.get(k) != started.get(k) for k in ("env", "command", "channel_type"))
+        ):
+            return
+        spec = parse_server(name, raw)
+        bots[name] = resolve_grants([spec], cfg)[0].bots if spec is not None else ()
+    # Only a clash of this entry's own: two other Bots' clash is theirs to fix, and
+    # must not hold this save.
+    for mine in bots.pop(server):
+        for other in (b for theirs in bots.values() for b in theirs):
+            conflict = claim_conflict((other, mine))
+            if conflict is not None:
+                # The same name the refused row shows (``grouping``'s ``other``).
+                detail = {"refused_bot": other.crew_bot or other.name}
+                if conflict.conversation:
+                    detail["refused_conversation"] = conflict.conversation
+                raise ChannelRequestError(
+                    conflict.code,
+                    (
+                        "another Bot on this chat app already listens in one of these "
+                        "conversations"
+                        if conflict.conversation
+                        else "another Bot on this chat app also listens in every conversation"
+                    ),
+                    detail,
+                )
+
+
+def _running(state_dir: Path, server: str, bot: str, listening: Callable[[str], bool]) -> bool:
+    """Whether the host runs *server* for *bot*: it listens and the bot's key file exists."""
     from kiro_crew.channel_host.host import runtime_file
 
-    # One key file per bot, written once the server listens and removed at stop.
-    return runtime_file(state_dir, server, bot).is_file()
+    # One key file per bot, written once the server listens and removed at stop. A
+    # file alone says nothing: one left by an earlier start (a child that exited
+    # since, a folder the host cannot write) has no server behind it.
+    return listening(server) and runtime_file(state_dir, server, bot).is_file()
 
 
 def connections_for(
@@ -384,19 +452,32 @@ def connections_for(
     state_dir: Path,
     applied: dict[str, str],
     denied: frozenset[str] = frozenset(),
+    shared: dict[str, dict[str, Any]] | None = None,
+    listening: Callable[[str], bool] = lambda server: True,
 ) -> list[dict[str, Any]]:
     """What the Bots page shows for Bot *bot*: every entry given to it. Blocking.
 
     Never a token: each secret field reads as ``has_<id>``, true when the entry
     references one. ``restart_needed`` is true until the host runs the entry as it
-    is now: no key file for the Bot, or an entry that differs from the one the
-    running host started with (*applied*, ``boot.config_applied``). A respawn of a
-    server rewrites its key file but still runs the start-time entry, and a save
-    made while the gateway was starting is not in that entry, so neither the key
-    file's age nor a clock says anything here. ``valid`` is whether the host takes
-    this bot of the entry. ``denied`` is true for an entry the ``channels`` policy
-    denied when the gateway started (*denied*, ``boot.config_denied``): a restart
-    does not start it, so it never reads as needing one.
+    is now: no key file for the Bot, a server the host says does not listen
+    (*listening*, ``boot.server_listening``; left out, the key file alone is read),
+    or an entry that differs from the one the
+    running host last read (*applied*, ``boot.config_applied``: at its start, and at
+    each ``boot.apply_config`` since). A respawn of a server rewrites its key file
+    but still runs the entry the host read, and an entry written by hand since is
+    not that one, so neither the key file's age nor a clock says anything here.
+    ``valid`` is whether the host takes this bot of the entry. ``denied`` is true
+    for an entry the ``channels`` policy denied at that read (*denied*,
+    ``boot.config_denied``): a restart does not start it, so it never reads as
+    needing one.
+
+    An entry the host runs with others as one server (*shared*,
+    ``boot.config_shared``) reads that server's name as ``server``, while ``entry``
+    stays its own configured name across a join or split, with ``shared_with``
+    (the other Bots on it) and ``direct_messages`` (the Bot that takes them, "" for
+    none). One the host did not start reads ``refused`` (why), ``refused_bot`` and
+    ``refused_conversation``; ``refused_second`` also names the second participant
+    when this entry holds neither. It needs no restart until it is saved again.
     """
     out: list[dict[str, Any]] = []
     for name, raw in sorted(servers.items()):
@@ -417,8 +498,16 @@ def connections_for(
             raw_senders = b.get("allow_senders")
             senders: list[Any] = raw_senders if isinstance(raw_senders, list) else []
             valid = spec is not None and any(sb.name == key for sb in spec.bots)
+            group = (shared or {}).get(name)
+            refused = str(group["refused"]) if group else ""
+            current = applied.get(name) == entry_fingerprint(raw)
+            if not current:
+                # Written since the host read it: what the host said is the old entry's.
+                group, refused = None, ""
             row: dict[str, Any] = {
-                "server": name,
+                "entry": name,
+                # The server that runs the entry: its own, or the one it shares.
+                "server": str(group["server"]) if group and not refused else name,
                 "channel_type": kind,
                 "managed": managed,
                 "valid": valid,
@@ -430,12 +519,26 @@ def connections_for(
                 # The owner's own id on the app, "" when unset or not a string.
                 "owner_id": b.get("owner_id") if isinstance(b.get("owner_id"), str) else "",
                 "denied": name in denied,
+                # A refused entry waits for a save, not a restart: the same entries
+                # are refused again.
                 "restart_needed": name not in denied
                 and (
-                    not _running(state_dir, name, str(key))
-                    or applied.get(name) != entry_fingerprint(raw)
+                    not current
+                    or not (
+                        refused
+                        or _running(
+                            state_dir, str(group["server"]) if group else name, str(key), listening
+                        )
+                    )
                 ),
             }
+            if group:
+                row["shared_with"] = list(group["with"])
+                row["direct_messages"] = str(group["direct"])
+                row["refused"] = refused
+                row["refused_bot"] = str(group["other"])
+                row["refused_second"] = str(group.get("second", ""))
+                row["refused_conversation"] = str(group["conversation"])
             for field in ct.secrets if ct else ():
                 row[f"has_{field.id}"] = str(env.get(field.env, "")).startswith("secret://")
             # The host's own test for an entry it skips on Socket Mode (boot.py): a

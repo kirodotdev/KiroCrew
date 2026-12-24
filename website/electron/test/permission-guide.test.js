@@ -187,6 +187,7 @@ function harness({
   const released = [];
   const iconReads = [];
   const screenCalls = [];
+  const display = { workArea: WORK_AREA };
   // The main window's dashboard, which the guide's hand-off reaches; `h.main` may be replaced.
   const mainWindow = { contents: fakeWebContents(), shown: 0 };
   const app = {
@@ -218,11 +219,11 @@ function harness({
     getCursorScreenPoint: () => ({ x: 700, y: 400 }),
     getDisplayNearestPoint(point) {
       screenCalls.push(["nearest", point]);
-      return { workArea: WORK_AREA };
+      return { workArea: display.workArea };
     },
     getDisplayMatching(rect) {
       screenCalls.push(["matching", rect]);
-      return { workArea: WORK_AREA };
+      return { workArea: display.workArea };
     },
   };
   const guide = init({
@@ -261,6 +262,7 @@ function harness({
     released,
     iconReads,
     screenCalls,
+    display,
     current,
     fromGuide,
     drag: (event, ...args) => ipcMain.listeners.get(DRAG_CHANNEL)(event, ...args),
@@ -627,6 +629,35 @@ test("the guide is a floating panel shown without activating the app", async () 
   assert.deepEqual(shows, [["showInactive"]]);
   assert.deepEqual(win.getBounds(), guideBounds(SETTINGS, WORK_AREA));
   assert.deepEqual(h.screenCalls[0], ["matching", SETTINGS]);
+});
+
+test("the guide holds its page at the zoom the page has, and follows it", async () => {
+  const h = harness();
+  h.route.frame = SETTINGS;
+  h.guide.show("accessibility");
+  h.current().webContents.zoom = 1.5;
+  await flush();
+  assert.deepEqual(h.current().getBounds(), guideBounds(SETTINGS, WORK_AREA, { width: 450, height: 222 }));
+});
+
+test("the guide at its fallback takes the page's new size on the display it is on, and stays put otherwise", async () => {
+  const h = harness();
+  h.guide.show("accessibility");
+  await h.clock.advance(FALLBACK_MS);
+  assert.deepEqual(h.current().getBounds(), fallbackBounds(WORK_AREA));
+  const asked = () => h.screenCalls.filter(([how]) => how === "nearest").length;
+  const before = asked();
+  // The display took another resolution meanwhile.
+  h.display.workArea = { x: 0, y: 25, width: 2560, height: 1390 };
+  const at = h.current().getBounds();
+  h.current().webContents.zoom = 1.5;
+  await h.clock.advance(FRAME_POLL_MS);
+  assert.deepEqual(h.current().getBounds(), fallbackBounds(h.display.workArea, { width: 450, height: 222 }));
+  assert.deepEqual(h.screenCalls.at(-1), ["matching", at]);
+  const moves = h.current().calls.length;
+  await h.clock.advance(FRAME_POLL_MS * 4);
+  assert.equal(h.current().calls.length, moves);
+  assert.equal(asked(), before, "not the display the pointer is on now");
 });
 
 test("the guide's title stays its own whatever the page sets", () => {

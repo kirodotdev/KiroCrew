@@ -24,7 +24,7 @@ a child pod.
 ## Interface
 
 ```bash
-kirocrew pod install              # lay down the systemd --user template unit (Linux only; a no-op elsewhere)
+kirocrew pod install              # lay down the systemd --user template unit (systemd hosts only; a no-op elsewhere)
 kirocrew pod provision <wt> [--venv-only]  # build the venv and, unless opted out, the SPA dist
 kirocrew pod up   <wt> [--json]   # bring up an isolated pod → {base_url, token, port}
 kirocrew pod up   <wt> --provision# provision (if needed) then bring it up
@@ -32,6 +32,7 @@ kirocrew pod up   <wt> --checkout PATH  # boot PATH's real path instead of the r
 kirocrew pod up   <wt> --approval reads  # boot its gateway in an approval mode
 kirocrew pod up   <wt> --crons          # boot its gateway with the cron scheduler on
 kirocrew pod up   <wt> --no-embeddings  # boot without the embedding model (keyword-search fallback)
+kirocrew pod up   <wt> --sign-in api-key # sign in with the saved pod key (host | api-key | host-login | none)
 kirocrew pod up   <wt> --wait-secs N    # override the 90s readiness budget
 kirocrew pod up   <wt> --seed minimal  # pre-populate its HOME from a named scenario
 kirocrew pod scenarios [--json]        # list named scenarios and their descriptions
@@ -39,16 +40,17 @@ kirocrew pod api  <wt> GET sessions    # authenticated request → fixed-key JSO
 kirocrew pod exec <wt> -- status        # run a kirocrew command in the pod environment
 kirocrew pod ls [--json [--orphans] [--usage]]  # what's running (≈ kubectl get pods) + orphaned HOMEs (with age)
 kirocrew pod prune [--older-than 3d] [--all] [--dry-run] [--json]  # bulk-reclaim orphaned HOMEs
-kirocrew pod status <wt> [--json] # up/down + health; --json also names its unit, home, pin, build state and backend_present
+kirocrew pod status <wt> [--json] # up/down + health; --json also names its unit, home, pin, build state, backend_present and sign_in
 kirocrew pod token  <wt> [--ttl]  # (re)mint a dashboard token for a running pod
 kirocrew pod url    <wt> [--json] # print its base_url (--json: {name, port, base_url})
-kirocrew pod logs   <wt> [-n N] [--json]  # tail its log (the user journal on Linux, log files on macOS and Windows); the text form exits 1 when journalctl fails
+kirocrew pod logs   <wt> [-n N] [--json]  # tail its log (the user journal under systemd, log files on macOS, Windows and detached pods); the text form exits 1 when journalctl fails
 kirocrew pod down   <wt> [--expect-checkout PATH [--expect-missing]] [--json]  # evict → delete its HOME, verified (zero residue); refuse unless pinned to PATH (and PATH is gone)
 ```
 
 `<wt>` is a friendly worktree name. It is resolved to a checkout **git-natively**:
-`kirocrew pod up <name>` matches a linked worktree by its directory basename, its
-branch (`<name>` or `feat/<name>`), or an exact path — run it from inside any
+`kirocrew pod up <name>` matches a linked worktree by its directory basename, then its
+branch (`<name>` or `feat/<name>`), then an exact path, so a folder named `<name>` wins
+over another worktree whose branch is `<name>` — run it from inside any
 Kiro Crew checkout (or set `KIROCREW_POD_REPO`). The resolved path is pinned so the
 pod's gateway boots without re-consulting git. `pod up <wt> --checkout PATH` names the
 checkout instead: PATH is resolved once to its real path, every link followed, and that
@@ -304,6 +306,116 @@ it spends the downloader's whole attempt budget on requests chosen to fail, and 
 value that is not `https://` is ignored in favour of the real CDN — so a typo
 downloads the model you were avoiding.
 
+## Sign in with a Kiro API key or this computer's sign-in
+
+```bash
+kirocrew pod up my-wt                    # uses the saved pods.sign_in
+kirocrew pod up my-wt --sign-in api-key  # this pod: the Kiro API key saved for pods
+kirocrew pod up my-wt --sign-in host-login  # this pod: this computer's Kiro Crew sign-in
+kirocrew pod up my-wt --sign-in none     # this pod: no sign-in from this computer
+```
+
+The machine owner saves a Kiro API key for pods once, through
+`POST /api/pods/sign-in` `{"mode": "api_key", "key": "..."}`, and every pod booted
+after that is signed in with it. Nobody sets up a pod or runs a sign-in. The key is
+`POD_KIRO_API_KEY` in the host data home's `.env` (0600). That file is masked from every
+sandbox, and no agent child and no pod inherits `POD_KIRO_API_KEY` itself (it is in the
+loader's credential roster and in `sandbox._AGENT_DENIED_ENV_KEYS`). An `api_key` pod's
+gateway does receive its value, as `KIRO_API_KEY`, and passes it to the Kiro engine it
+signs in with, as it would a key it was started with. Unlike every other `.env` credential it is never put
+into the host gateway's own environment (`loader_credentials.UNEXPORTED_CREDENTIAL_KEYS`),
+so no helper the gateway starts (a browser, a worker, the MCP daemon) holds a copy. Only
+the `.env` line counts: a `POD_KIRO_API_KEY` in the gateway's launch environment is
+dropped at boot and signs no pod in, except under Docker, whose entrypoint moves it into
+`.env`. No route returns the key. The saved mode is
+`pods.sign_in` in the host's `config.json`: `host` (the default), `api_key` or
+`host_login`.
+
+**This computer's sign-in (`host_login`).** The owner signs this computer in once
+(`kirocrew kas login`) and chooses `{"mode": "host_login"}` from their own dashboard.
+That choice records `pods.host_login_allowed` (the owner's consent), and from then on
+a pod in `host_login` mode borrows this computer's sign-in without the
+`pod_host_sign_in` Feature Preview. The lend works as it always has
+(`pod_host_sign_in.py`): the pod's gateway asks this computer's gateway over its own
+dashboard unix socket, and is answered with an access token only, never a refresh
+token, and only while it is the named pod's running gateway process, in this gateway's
+namespaces, with an app holding the `/api/pods/host-sign-in/*` grant. An app token may
+switch a pod to `host_login` only after the owner chose it once
+(`403 host_login_needs_owner` before), and only the owner withdraws it
+(`{"mode": "host", "host_login_allowed": false}`). An LTS build never lends
+(`409 locked`). The Feature Preview still lends to every pod, in every mode, for whoever
+has it on.
+
+| Mode | What the pod's boot does |
+|---|---|
+| `host` | Nothing new. The pod signs in as it did before: the host's sign-in when the `pod_host_sign_in` preview lends it, else its own. |
+| `api_key` | Reads the saved key from the host's `.env` and hands it to the pod's gateway as `KIRO_API_KEY` in the environment it `exec`s. Turns on `agent.kas_api_key_sign_in` and `agent.kas_api_key_first` in the pod's `config.json`. Drops the host's sign-in socket and any `KIRO_API_KEY` the boot inherited. With no key saved, the pod signs in as with `host` and the journal says so, naming whether `.env` holds none, holds one that resolves to no usable key, or could not be read; so it does when the pod's own `config.local.json` turns `agent.kas_api_key_sign_in` off, or when its `config.json` has a change waiting for review (the boot changes neither). |
+| `host_login` | Drops any inherited `KIRO_API_KEY` and gives the pod's gateway this computer's dashboard socket, so it borrows this computer's Kiro Crew sign-in. It never falls back to another sign-in: when the lend cannot work this computer hands the pod no sign-in, the journal says why, and `pod status --json` names it in `sign_in_problem` (`locked`, `not_allowed`, `no_lend_grant`, `no_host_gateway` or `host_not_signed_in`). With `host_not_signed_in` the socket is still given, so the pod's chat names the fix and a later `kirocrew kas login` here works without restarting the pod. |
+| `none` | Drops the host's sign-in socket and any inherited `KIRO_API_KEY`, so this computer hands the pod no sign-in. The pod's home, and a sign-in made in it, are not changed. |
+
+`pod up --sign-in` records `SIGN_IN=` in the pod's env file. It wins over the saved
+mode and is kept until a later `pod up --sign-in` changes it, as `--approval` is. A
+pod with no `SIGN_IN=` follows the saved mode at each boot.
+
+The boot applies the mode, not `pod up`. The boot is what the service manager runs,
+outside every sandbox, so it can read the host's `.env`; `pod up` may run inside an app
+backend's sandbox, where `.env` is masked, so it reads no key. The boot reads the key
+again each time, so `pod restart` (Linux and macOS) keeps the pod signed in and a
+replaced key reaches a pod at its next boot.
+
+The key is never written into the pod's home. The pod root (`~/.kirocrew-pods`) is
+outside the data home, so no sandbox mask covers a file there, and a key on disk would
+survive a crash. `pod down` therefore has nothing extra to remove. Inside the pod, the
+key sits in the gateway's environment as a launch-provided `KIRO_API_KEY`, and the
+pod's Settings shows it that way. `pod exec` children do not get it.
+
+A boot in another mode takes those two settings out of the pod's `config.json` again,
+the ones the `api_key` boot turned on and only those, each back to the value it held
+before (kept in the pod home's `pod-sign-in-settings`), so `pod restart` (Linux and macOS)
+after switching an existing pod back to `host` boots it as before.
+
+Each mode decides what this computer hands the pod at boot. A sign-in made inside the
+pod itself (its own `kirocrew kas login`, or a key saved in its own `.env`) belongs to
+that pod and still answers in every mode, as it does today.
+
+**Which mode a pod booted with.** Each boot writes the mode it applied (`host`,
+`api_key`, `host_login` or `none`, never a credential) and, for `host_login`, a problem
+code, to `<pod home>/pod-sign-in`, owner-only. `pod status --json` and every
+`pod ls --json` row report them as `sign_in` and `sign_in_problem` (`null` when none). An `api_key` boot with no key
+saved records `host`, because that is what it applied. A pod booted before this record
+existed, or never booted, reports `null`. The file goes with the home at `pod down`. It is
+the boot's own account of what it handed the pod: with the preview off, the lend answers
+only a pod whose record says `host_login`, so a pod whose record is missing or could not
+be written does not borrow by the owner's consent alone. The boot writes the record and
+the two settings only after its last refusal: a boot that refuses (an engine root that
+does not resolve, or a check of it that times out) leaves both as the last boot that went
+on wrote them.
+
+**What the pod itself says.** `GET /api/kas-login` and `GET /api/kas-login/sources`
+report a stored Kiro Crew sign-in only, so on a pod signed in with the key they answer
+`authenticated: false` and `active: "none"` while its chats work. The pod's
+`GET /api/kas-bundle` answers the owner `api_key_in_use: true` and `api_key_source:
+"launch"` (`agent_sdk/engine_sign_in.engine_sign_in`), which is how to see it from the pod:
+`kirocrew pod api <wt> GET kas-bundle`. For `host_login`, `pod status --json`'s
+`sign_in_problem` is the boot's answer, and this computer's `GET /api/pods/sign-in` says
+whether the lend can answer now (`lend_usable`, `usable.host_login`).
+
+**What the page can tell before a pod starts.** `GET /api/pods/sign-in` answers, with no
+credential: `mode`, `has_key` (`null` when `.env` could not be read), `host_login_allowed`, `host_signed_in` (this computer
+holds a Kiro Crew sign-in the lend may hand a pod: signed in as `kirocrew kas login`
+reads it, able to renew when it is due, and not on a start URL an edition registers), `lend_preview`, `lend_grant` (an app
+holds the lend grant), `host_login_locked` (an LTS build), `lend_usable` and
+`usable: {"host", "api_key", "host_login"}`, whether this computer hands a pod booted in
+each mode now a sign-in (for `host`, the preview's lend; a `host` pod still signs in by
+itself as before). The route reads that from
+the boot's own decision (`pod/sign_in.py` `offers`, the same lend check the boot runs), so
+it cannot say a mode works while the boot would hand the pod no sign-in; no other module
+calls the lend's checks (`test_pod_sign_in_one_decision.py`).
+
+**A pod on another host** borrows from that host's own gateway, never across machines:
+that host is signed in with its own `kirocrew kas login`, and its owner chooses
+`host_login` in that gateway's dashboard.
+
 ## Call the pod API without handling its token
 
 ```bash
@@ -391,9 +503,10 @@ The pod CLI and the pod test suite reach the pod runtime as one namespace,
 `kiro_crew.pod.runtime`. An app reaches pods through the CLI and the App Kit
 context's `ctx.pods`. The runtime module holds the core: pod names and the
 pod exception types, the per-pod env file, git worktree resolution, a pod's
-identity paths, the `systemd --user` adapter with the launchd / Task Scheduler
-dispatch (`require_backend`, `is_active`, `main_pid`, `unit_state`,
-`active_names`, `recent_journal`), the lifecycle locks (`pod_name_mutex`,
+identity paths, the `systemd --user` adapter with the launchd / Task Scheduler /
+detached dispatch (`require_backend`, `is_active`, `main_pid`, `unit_state`,
+`active_names`, `recent_journal`, and `uses_systemd` for the sites that only ask
+whether pods here are user units), the lifecycle locks (`pod_name_mutex`,
 `pod_plane_mutex`), seed sanitization, `build_pod_env` and `_ensure_pod_dir`. Six
 owners build on that core. The core imports them at the end of its own body, once
 its own names are bound and before it installs its forwarding, so each owner's
@@ -502,7 +615,10 @@ the one value written back from them is a port number the allocator validated.
 `kiro_crew.pod.runtime_boot.boot`, reached as `kiro_crew.pod.runtime.boot`). Before each start, `pod up` writes a per-instance
 drop-in that replaces the template's `ExecStart` with the resolved checkout's
 own `.venv/bin/kirocrew`; it refuses to fall back to a global install that may
-not understand the requested seed. `pod down` removes that drop-in and reloads
+not understand the requested seed. A venv whose `kirocrew` the OS cannot exec (its
+interpreter gone, no shebang, an interpreter without its execute bit) is the same
+recorded provisioning refusal as a missing venv, so the unit is not restarted into it.
+`pod down` removes that drop-in and reloads
 systemd as part of its zero-residue guarantee. `MemoryMax`/`CPUQuota` cap a
 runaway pod at 4G and 200% by default; `pod up <wt> --memory 16G --cpu 800%`
 records `MEMORY=` / `CPU=` in the pod's env file and the drop-in carries them for
@@ -558,7 +674,7 @@ names `provisioned`, `{venv, dist}` for the checkout the pod's env file pins (th
 `has_venv` / `has_dist` checks `pod up` makes) or `null` when no readable pin names a
 directory, and `--usage` adds `usage` to each row: on Linux the unit's
 `memory_current`, `memory_max`, `cpu_usage_nsec`, `tasks_current` and `invocation_id`
-from one `systemctl --user show`, and `null` on macOS and Windows, for a pod the query
+from one `systemctl --user show`, and `null` on macOS, Windows and for a detached pod, for a pod the query
 printed nothing for, or when the query fails. Without `--usage` nothing is asked.
 An app backend asks the same two checks of any checkout it names, a worktree no pod pins
 included, through the backend SDK's `checkout_has_venv` and `checkout_has_dist`
@@ -594,8 +710,10 @@ build will not boot:
      `ExecStopPost=`, see the teardown paragraph above)
    - the unit lacks a directive this build requires (`unit._REQUIRED_DIRECTIVES`:
      `RestartPreventExitStatus=`, which makes a boot refusal terminal, `LimitCORE=`,
-     which keeps a crashed pod from waiting minutes on its core file, and
-     `TimeoutStopSec=`, which bounds a stop; see [Stop timeout](#stop-timeout))
+     which keeps a crashed pod from waiting minutes on its core file,
+     `TimeoutStopSec=`, which bounds a stop; see [Stop timeout](#stop-timeout), and
+     `SyslogLevelPrefix=`, which stops a logged line that starts with `<N>` from
+     setting its own journal priority)
 2. Re-renders the unit with a currently-valid binary (`unit.install_unit(cfg)`)
 3. Runs `daemon-reload`
 4. Audits the self-heal event
@@ -701,6 +819,7 @@ worktree build, and pinning a colliding pod's own `PORT=` remains the manual way
 | `KIROCREW_POD_BASE_PORT` | `7810` | port derivation base; a value outside 1–65336 (so the band BASE+1..BASE+199 stays bindable) logs a warning and uses the default |
 | `KIROCREW_POD_LIVE_PORT` | `5476` | the port a pod must never bind; a value that is not a port in 1–65535 logs a warning and uses the default |
 | `KIROCREW_POD_UNIT_PREFIX` | `kirocrew-pod` | service-manager unit/task prefix |
+| `KIROCREW_POD_BACKEND` | `auto` | Linux only: `auto` runs pods as detached processes when the host was not booted with systemd and as `systemd --user` units otherwise; `systemd` keeps the systemd backend on any host (see [Linux without systemd](#linux-without-systemd-detached)); any other value logs a warning and reads as `auto` |
 | `KIROCREW_POD_PATH` | `~/.local/bin`, the user tool-manager bins the host gateway also searches (`env._EXTRA_PATH_DIRS`: mise shims, `~/.volta/bin`, `/opt/homebrew/bin`, ...), then `/usr/local/bin:/usr/bin:/bin` | `PATH` handed to the booted gateway; pinned into the template at `pod install`, so re-run it after an upgrade to pick up a new default |
 | `KIROCREW_POD_HEALTH_SECS` | `90` | `pod up` readiness budget: the pod must be serving AND have published a fresh internal-API credential within it. Once ready, a pod `up` or `restart` started also waits, in the same budget, for the mint's ownership proof, which reads the gateway's pid record (under `--no-token` too: the agent pod surface runs both and mints right after); when the budget is spent first, the pod still comes up and the mint says why ownership is unproven. A pod still serving with no credential when it runs out fails with the same advice to raise the budget as a slow boot. `--wait-secs` wins and the result is clamped to 5–3600 seconds |
 | `KIROCREW_POD_BIN` | (auto) | binary baked into the Linux template unit; `pod up` replaces it with the worktree binary through a per-instance drop-in |
@@ -783,20 +902,20 @@ applied after the env scrub at boot. Each `pod up` replaces the overrides, so an
 
 ## Platform
 
-Three backends, one platform-neutral core. Name validation, port derivation and
+Four backends, one platform-neutral core. Name validation, port derivation and
 allocation, checkout resolution and pinning, env scrubbing, seeding, token
 minting, `boot` and the `cleanup_home` teardown check are shared; only the
 service-manager mechanics differ.
 
-| | Linux | macOS | Windows |
-|---|---|---|---|
-| Manager | `systemd --user` | `launchd` | Task Scheduler (`schtasks.exe`) |
-| Definition | one template unit + per-pod drop-in | one plist per pod | one task per pod + a generated `.cmd` wrapper |
-| Elevation | none | none | none |
-| Logs | `journalctl --user` | files | files |
-| Restart on crash | `Restart=on-failure` | `KeepAlive` | **none** |
-| Memory / CPU ceiling | `MemoryMax` + `CPUQuota` (cgroup), per pod via `--memory` / `--cpu` | **not enforced** (recorded) | memory + process cap (Job object, from `resource_limits`; `--memory` recorded, not enforced); **no CPU cap** |
-| `pod api` / `pod token` | yes | yes | `token` yes, `api` **no** (needs an AF_UNIX dashboard socket) |
+| | Linux | macOS | Windows | Linux, no systemd (detached) |
+|---|---|---|---|---|
+| Manager | `systemd --user` | `launchd` | Task Scheduler (`schtasks.exe`) | none: a detached process and its run record |
+| Definition | one template unit + per-pod drop-in | one plist per pod | one task per pod + a generated `.cmd` wrapper | one run record per pod |
+| Elevation | none | none | none | none |
+| Logs | `journalctl --user` | files | files | boot files + the gateway's own rotated `gateway.log` |
+| Restart on crash | `Restart=on-failure` | `KeepAlive` | **none** | **none** |
+| Memory / CPU ceiling | `MemoryMax` + `CPUQuota` (cgroup), per pod via `--memory` / `--cpu` | **not enforced** (recorded) | memory + process cap (Job object, from `resource_limits`; `--memory` recorded, not enforced); **no CPU cap** | **not enforced** (recorded): no memory, CPU or task cap |
+| `pod api` / `pod token` | yes | yes | `token` yes, `api` **no** (needs an AF_UNIX dashboard socket) | yes |
 
 Every backend keeps earlier starts' output: launchd and the Windows wrapper
 append each boot to the same `pod.out.log` / `pod.err.log`, and the user journal
@@ -807,16 +926,147 @@ the time for `journalctl --since`) before it starts the pod, and shows only what
 this start wrote. An earlier start's `FATAL` stays in `pod logs`, not in this
 start's failure report.
 
-On a host with none of the three — a Linux box with no systemd on PATH, or any
-other platform — the verbs that touch a service manager **refuse with a single
+On a host with none of the four — any platform other than Linux, macOS and
+Windows — the verbs that touch a service manager **refuse with a single
 actionable line** and exit 1. They never raise a traceback, and `pod install`
 writes **no** definition when the host cannot load it.
 
 The gate is `runtime.require_backend()`, which dispatches to
-`launchd.require_backend()` on darwin, `windows.require_backend()` on win32, and
+`launchd.require_backend()` on darwin, `windows.require_backend()` on win32,
+`detached.require_backend()` where `detached.selected()` says so, and
 `require_systemd()` everywhere else. `pod url` is pure port arithmetic and works
 anywhere; `pod up` / `provision` fail earlier on their own preconditions
 (worktree resolution, venv/dist) before reaching the service manager.
+
+### Linux without systemd (detached)
+
+A container whose PID 1 is not systemd (a plain Docker container, a hosted development
+container) has no user manager and no way to start one, so a pod there cannot be a unit.
+`kiro_crew.pod.detached` runs it as a detached process instead.
+
+**Selection.** A Linux host takes `detached` exactly when it was not booted with
+systemd (`/run/systemd/system` is not a directory, the `sd_booted(3)` test). That is a
+fact of the boot, so a host whose user manager is merely down (linger off, a session
+that ended) keeps the systemd backend and its refusal, and never loses its ceilings
+silently; a host booted with systemd but with no per-user manager (Amazon Linux 2)
+keeps today's refusal too. Nothing selects detached pods on a host booted with
+systemd, so no host carries pods of both kinds. `KIROCREW_POD_BACKEND=systemd` keeps
+even a host not booted with systemd on the systemd backend and its refusal; the test
+suite's floor pins it. `kirocrew doctor` reports the detached backend's own gate where
+it is selected, before any systemd probe. A `pod up` of a checkout older than detached
+pods is refused before anything is pinned, claimed or built.
+
+**Start.** A checkout without `src/kiro_crew/pod/detached.py` predates this backend and
+is refused before anything is stopped or started (`detached.DETACHED_BOOT_FILE`): its
+boot would not wait for the start gate below, and its gateway would keep an unreaped
+predecessor's pid record, so the host could neither stop nor attest it. `pod up` runs the
+checkout's own `.venv/bin/kirocrew pod _run <name>`, the
+command the systemd drop-in runs, in a session of its own (no controlling terminal, so
+no SIGHUP), stdin on `/dev/null`, with the login variables a user manager gives a
+service (`HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`,
+`XDG_RUNTIME_DIR`), the pod plane (`config.environment_vars`), `PATH` from
+`KIROCREW_POD_PATH` and `KIROCREW_POD_RUN_ID`, the pod's name and a random part
+(`<name>:<hex>`), so a record filed under one name never names another pod's run. Nothing else of the caller's
+shell reaches the pod, as under systemd. `boot` copies the run id into the gateway's
+exec environment and `exec`s it, so the started pid is the gateway's pid. While the
+child is still `pod up`'s unreaped child, `pod up` writes
+`<pods dir>/<prefix>.<name>.run` (owner-only, no-follow): the pod's name, pid, start
+id, incarnation (start ticks plus the kernel boot id) and run id. A record that cannot
+be written stops the child again. The child waits on a pipe (`KIROCREW_POD_START_GATE`)
+for one byte `pod up` writes once the record is on disk, so a `pod up` that ends before
+then (killed, timed out) leaves no pod running without a record. Both boot logs are
+opened without waiting for a reader, relative to the pinned artifact directory (a link
+there refuses), and one that is not a regular file refuses the start. The pods directory is `KIROCREW_POD_ENV_DIR`, by default
+`~/.kiro/crew/pods` under the account's home whatever `KIROCREW_HOME` names, so a host
+gateway with its own data home still keeps its pods' run records, env files and locks
+there.
+
+**Locks.** Every verb that changes a pod, on every backend, holds the name's lock file
+`<pods dir>/<prefix>@<name>.lock` (`runtime.pod_name_mutex`), and `pod down` takes it for a
+name that never had a pod too. The lock file is never deleted, on purpose: unlinking a
+lock another process is opening lets two transactions hold two different files under
+one name. So the pods directory keeps one empty lock per name ever used, plus
+`<prefix>@@plane.lock` and `<name>.provision.lock`. A read-only verb (`pod status`,
+`pod ls`, `pod logs`) takes none.
+
+**Identity.** `is_active`, `main_pid` and `unit_state` believe the record only while
+the incarnation matches, the process is no zombie, and `/proc/<pid>/environ` carries
+the run id. A recycled pid fails the first check and a record edited to name another
+process the last; a record that names another pod, or cannot be read, raises
+`PodError`, never "down". A record whose
+process is gone reads `failed` (restarts 0): the pod went away without a `down`.
+`pod host sign-in`'s check that the peer is the pod's main process reads this verified
+pid, so it holds as written.
+
+**Stop.** SIGTERM to the verified gateway through a pidfd
+(`platform_compat.signal_pid_pinned`), `POD_STOP_TIMEOUT_SECS` (the unit's
+`TimeoutStopSec`) for it to end, then SIGKILL. Then every live process whose exec
+environment carries the run id gets SIGTERM and, after 3 s, SIGKILL: that set stands
+in for the unit's cgroup, and holds a descendant that started a session of its own.
+A process whose environment this user cannot read (one that made itself non-dumpable,
+such as the browser daemon) and whose command line names a path in the pod's HOME is
+not signalled: it is reported, and `pod down` keeps the record until it is gone.
+A process that exec'd with a clean environment is not in it, so `pod down` deletes
+the HOME only once `home_liveness` sees nothing using it (the gateway lock, or a
+process with its cwd or an open file there), waited for over `DRAIN_TIMEOUT_SECS`;
+then it verifies the HOME is gone and removes the record. `pod restart` stops, keeps
+the HOME and starts again. A stale record (the container restarted, the pod crashed)
+is swept the same way at the next `up` or `down`.
+
+**Lifetimes.** The CLI that started a pod exiting leaves it running, reparented. The
+gateway that ran `kirocrew pod up` being killed leaves it running too, unless that
+gateway runs in a systemd system unit whose stop kills its whole cgroup. A container
+restart ends it with everything else; `pod ls` then lists its HOME as an orphan. A
+crash or a kill leaves it down, as a systemd unit whose `Restart=` gives up reads
+`failed`: `pod status` says `down`, `pod status --json` adds `"process": "died"`
+(`"none"` for a pod that never started or was stopped by `pod down` or `pod restart`),
+and the text form says the process died. `pod up` or `pod restart` starts it again with
+its HOME kept, as `systemctl start` starts a failed unit; the stale record's sweep first
+stops whatever of the crashed run is left. Only a boot that dies during `pod up`'s own
+health wait makes `up` fail fast with the log, because that is the record `up` itself
+wrote.
+
+**Reaping.** A pod's processes are reparented to the container's PID 1, so only PID 1
+can reap them. A container started on a plain command (`sleep infinity`, a shell) never
+reaps, and each pod process that ends stays a zombie that holds its pid until the
+container stops. Pods still work there: a zombie reads as exited everywhere a pod's
+identity is checked, including the gateway pid record that proves which process holds
+the pod's port. Start such a container with an init (`docker run --init`) so the
+zombies are collected.
+
+**Logs.** The boot writes `pod.out.log` / `pod.err.log` under the pod's artifacts
+directory, each moved to `.1` at the next start once over 1 MiB. Before the exec,
+`boot` points the gateway's stdout and stderr at `<pod home>/gateway.log`, which the
+gateway rotates itself (`cli_logging`): at each boot it moves the previous boot's
+`gateway.log` to `gateway.log.prev` (older boots go to `logs/gateway-boots/`), so after a
+`pod restart` the earlier gateway output is `gateway.log.prev`, and while it runs it rolls
+the live file over at 2 MiB, three backups.
+`pod logs` and a failed `pod up` read the boot files and `gateway.log`, each opened
+without following a link and read from at most its last 256 KiB. `gateway.log` goes
+with the HOME at `pod down`; the boot files stay.
+
+**Not enforced.** There is no cgroup scope, so nothing bounds the pod tree's memory,
+CPU or task count, and nothing restarts it (the launchd section says why an rlimit is
+not that ceiling). `MEMORY=` / `CPU=` are still validated and recorded. Every
+`pod up` and `pod restart` prints `pod: note: pods here run as detached processes, not
+systemd units: memory, CPU and task limits are not enforced, and a pod that crashes
+stays down until `kirocrew pod up` or `kirocrew pod restart`.` on stderr, and
+`pod status --json` and each `pod ls --json` row add `"backend": "detached"` and
+`"not_enforced": ["memory", "cpu", "tasks", "restart"]`, beside `sign_in`; the other
+backends' documents carry neither key.
+
+**Refused.** A kernel without pidfd (before 5.3) refuses with `PodBackendAbsent`: a pod
+that cannot be stopped by identity is not started. Inside Kiro Crew's sandbox, `pod up`
+and `pod restart` refuse, because the pod would inherit the sandbox and no service
+manager can start it outside. Every identity read refuses there too (`is_active`,
+`main_pid`, `active_names`, and so `pod status`, `pod ls` and `pod down`): the sandbox is
+a user namespace of its own, and the kernel lets a process read another's
+`/proc/<pid>/environ` only from the same user namespace or an ancestor, so the run id
+cannot be read and "not running" would be a guess that lets `pod down` drop a live pod's
+record. `unit_state` reads `unknown`; `pod logs` reads files and works. Run those verbs
+from a host shell. An app's pod calls go through `ctx.pods.cli` (App Kit level 107,
+`apps/pods_cli.py`), which runs them in the gateway, outside the sandbox, for a fixed
+grammar. `pod install` writes nothing.
 
 ### Windows (Task Scheduler)
 

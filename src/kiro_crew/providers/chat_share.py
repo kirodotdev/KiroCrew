@@ -67,6 +67,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KAS,
+    codex_external_sandbox_enabled,
 )
 from kiro_crew.agent_sdk.codex_transcripts import codex_home
 from kiro_crew.metrics.chat_runtime_share import record_placed, record_refused
@@ -575,6 +576,7 @@ class ChatSharePlacement:
         forward_ssh: bool,
         agent_env: dict[str, str] | None = None,
         kas_telemetry: bool = True,
+        codex_external_sandbox: bool = False,
         tree_root: str = "",
         member_scope: tuple[str, str] = ("", ""),
         tool_surface_pinned: bool = False,
@@ -608,6 +610,9 @@ class ChatSharePlacement:
         # takes it once at ``initialize``, so a founding spawn sends this same value
         # (``spawn_kas_telemetry``) and a process always carries what its key says.
         self._kas_telemetry = kas_telemetry
+        # The codex sandbox setting. Codex takes it once at spawn, so a founding spawn uses
+        # this same value (``spawn_codex_external_sandbox``).
+        self._codex_external_sandbox = codex_external_sandbox
         self._work_dir = work_dir
         self._agent = agent
         self._sandbox_mode = sandbox_mode
@@ -665,6 +670,7 @@ class ChatSharePlacement:
             harness_pin=getattr(p, "_harness_pin", "") or "",
             agent_env=self._agent_env,
             kas_telemetry=self._kas_telemetry,
+            codex_external_sandbox=self._codex_external_sandbox,
             tree_root=self._tree_root,
             member_id=self._member_scope[0],
             memory_store=self._member_scope[1],
@@ -684,12 +690,16 @@ class ChatSharePlacement:
         """The telemetry opt-out a founding KAS spawn sends: the one keyed on."""
         return self._kas_telemetry
 
+    def spawn_codex_external_sandbox(self) -> bool | None:
+        """The codex sandbox setting a founding spawn uses: the one keyed on, else fresh."""
+        return self._codex_external_sandbox if self.joinable else None
+
     def spawn_forward_ssh(self) -> bool | None:
         """The forwarding request a founding spawn uses: frozen on a joinable key, else fresh."""
         return self._forward_ssh if self.joinable else None
 
-    async def _read_confirmation(self) -> tuple[str, str, str, bool, bool]:
-        """Re-read the five unsheddable inputs after the acquisition."""
+    async def _read_confirmation(self) -> tuple[str, str, str, bool, bool, bool]:
+        """Re-read the six unsheddable inputs after the acquisition."""
         from kiro_crew.kiro_prerequisite import pre_spawn_identity
         from kiro_crew.sandbox import _forward_ssh_auth_sock, effective_sandbox_mode
 
@@ -711,14 +721,16 @@ class ChatSharePlacement:
             era = self._raw_era
         forward = await asyncio.to_thread(_forward_ssh_auth_sock, self._sandbox_mode, ())
         tier = await asyncio.to_thread(effective_sandbox_mode, self._sandbox_mode)
-        telemetry = await asyncio.to_thread(
-            _kas_telemetry_for,
-            self._provider._client.backend,
-            self._work_dir,
-            self._agent_env,
-            self._extra_env,
+        telemetry, codex_sandbox = await asyncio.to_thread(self._read_backend_settings)
+        return generation, era, tier, forward, telemetry, codex_sandbox
+
+    def _read_backend_settings(self) -> tuple[bool, bool]:
+        """KAS's telemetry and codex's sandbox setting, in one worker call. Blocking."""
+        backend = self._provider._client.backend
+        return (
+            _kas_telemetry_for(backend, self._work_dir, self._agent_env, self._extra_env),
+            _codex_external_sandbox_for(backend),
         )
-        return generation, era, tier, forward, telemetry
 
     async def _admit_joiner(self, placed: Acquisition) -> None:
         """Run the fork-governance admission a founder ran inside ``spawn()``.
@@ -789,7 +801,14 @@ class ChatSharePlacement:
                 self.key, self.session_key, spawn, cap=self.cap
             )
             try:
-                generation, era, tier, forward, telemetry = await self._read_confirmation()
+                (
+                    generation,
+                    era,
+                    tier,
+                    forward,
+                    telemetry,
+                    codex_sandbox,
+                ) = await self._read_confirmation()
                 # A KAS key carries no spec, so the spec-decided admission (native
                 # subagents, tool surface) is read again here, inside the same
                 # release guard.
@@ -815,6 +834,7 @@ class ChatSharePlacement:
                 and tier == self._sandbox_tier
                 and forward == self._forward_ssh
                 and telemetry == self._kas_telemetry
+                and codex_sandbox == self._codex_external_sandbox
             ):
                 if native:
                     # The spec changed after the admission read in a way that
@@ -830,12 +850,14 @@ class ChatSharePlacement:
                 return self._accept(placed)
             logger.info(
                 "chat runtime sharing: a keyed input moved during placement "
-                "(spec=%s era=%s tier=%s forward=%s telemetry=%s); retrying on the fresh key",
+                "(spec=%s era=%s tier=%s forward=%s telemetry=%s "
+                "codex_sandbox=%s); retrying on the fresh key",
                 not generation_holds,
                 not era_holds,
                 tier != self._sandbox_tier,
                 forward != self._forward_ssh,
                 telemetry != self._kas_telemetry,
+                codex_sandbox != self._codex_external_sandbox,
             )
             await _kill_stranded(
                 await _settle_release(placed.lease),
@@ -847,6 +869,7 @@ class ChatSharePlacement:
             self._sandbox_tier = tier
             self._forward_ssh = forward
             self._kas_telemetry = telemetry
+            self._codex_external_sandbox = codex_sandbox
             self.key = self._build_key()
         return await self._place_alone(
             spawn, f"keyed inputs kept moving across {_PLACEMENT_ATTEMPTS} placements"
@@ -1075,6 +1098,11 @@ def _kas_telemetry_for(
     return True
 
 
+def _codex_external_sandbox_for(backend: str) -> bool:
+    """``agent.codex_external_sandbox`` for a codex chat; False for other backends. Blocking."""
+    return backend == ACP_BACKEND_CODEX and codex_external_sandbox_enabled()
+
+
 def _seeds_auto_permission_mode(provider: Any, backend: str) -> bool:
     """Whether this chat's session would start in Claude Code's ``auto`` mode.
 
@@ -1215,7 +1243,9 @@ async def resolve_chat_share(
 
     per_session = per_session_fields(backend)
 
-    def _read_placement_inputs() -> tuple[str, str, bool, dict[str, str], bool, bool, str | None]:
+    def _read_placement_inputs() -> (
+        tuple[str, str, bool, dict[str, str], bool, bool, str | None, bool]
+    ):
         configured_env = agent_env_overlay()
         telemetry = _kas_telemetry_for(backend, work_dir, configured_env, extra_env)
         pinned = keys_tool_surface(backend) and agent_pins_tool_surface(
@@ -1233,6 +1263,7 @@ async def resolve_chat_share(
             telemetry,
             pinned,
             _self_signed_era(backend, extra_env),
+            _codex_external_sandbox_for(backend),
         )
 
     (
@@ -1243,6 +1274,7 @@ async def resolve_chat_share(
         telemetry,
         pinned,
         harness_era,
+        codex_external_sandbox,
     ) = await asyncio.to_thread(_read_placement_inputs)
     return ChatSharePlacement(
         provider,
@@ -1261,6 +1293,7 @@ async def resolve_chat_share(
         forward_ssh=forward,
         agent_env=configured_env,
         kas_telemetry=telemetry,
+        codex_external_sandbox=codex_external_sandbox,
         tree_root=tree_root,
         member_scope=member_scope,
         tool_surface_pinned=pinned,

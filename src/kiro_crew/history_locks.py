@@ -119,14 +119,33 @@ def lock_no_wait() -> Iterator[None]:
         _NO_WAIT.reset(token)
 
 
+#: Files whose frames never name a hold's caller: the lock and the context
+#: managers around it.
+_PLUMBING_FILES = frozenset({"history_locks.py", "contextlib.py"})
+
+#: The derivation seam, whose helpers nest around the lock: of a run of its
+#: frames, the label keeps only the outermost, the entry point the reader called.
+_SEAM_FILE = "history_derivation.py"
+
+
 def _caller_label() -> str:
-    """The two nearest frames outside the lock plumbing, as ``file:line func``."""
+    """The two nearest frames outside the lock plumbing, as ``file:line func``.
+
+    A run of derivation-seam frames counts as one frame, its outermost, so a
+    deriving reader is named beside the seam entry it called.
+    """
     frame: FrameType | None = sys._getframe(1)
     picked: list[str] = []
+    in_seam = False
     while frame is not None and len(picked) < 2:
         name = os.path.basename(frame.f_code.co_filename)
-        if name not in ("history_locks.py", "contextlib.py"):
-            picked.append(f"{name}:{frame.f_lineno} {frame.f_code.co_name}")
+        if name not in _PLUMBING_FILES:
+            label = f"{name}:{frame.f_lineno} {frame.f_code.co_name}"
+            if in_seam and name == _SEAM_FILE:
+                picked[-1] = label
+            else:
+                picked.append(label)
+            in_seam = name == _SEAM_FILE
         frame = frame.f_back
     return " < ".join(picked) or "unknown"
 

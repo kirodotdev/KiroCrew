@@ -106,6 +106,33 @@ async def test_the_existing_checks_refuse_before_forwarding(monkeypatch, sent, s
     assert await _proxy(monkeypatch, sent) == (status, [])
 
 
+@pytest.mark.parametrize(
+    "sent",
+    [
+        "MEMORY-PROVIDER/v1/search",
+        "Memory-Provider/v1/search",
+        "memory-provideR",
+        "%4DEMORY-PROVIDER/v1/put",
+        "./Memory-PROVIDER//v1/put",
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_provider_route_in_another_letter_case_is_refused(monkeypatch, sent) -> None:
+    # A backend whose router ignores case serves these as its provider route.
+    assert await _proxy(monkeypatch, sent) == (403, [])
+
+
+@pytest.mark.parametrize(
+    "sent",
+    ["MEMORY-PROVIDER-UI/state", "Notes/Memory-Provider/v1/put", "MEMORY_PROVIDER/v1/put"],
+)
+@pytest.mark.asyncio
+async def test_another_route_in_capitals_is_forwarded_as_sent(monkeypatch, sent) -> None:
+    status, seen = await _proxy(monkeypatch, sent)
+    assert status == 200
+    assert [(row["target"], row["signed"]) for row in seen] == [(f"/api/{sent}", True)]
+
+
 @pytest.mark.asyncio
 async def test_an_ordinary_path_and_query_are_forwarded_byte_identical(monkeypatch) -> None:
     sent = "notes/a-b_c.d~e/f:g@h!$&'()*+,=?q=a%20b&page=2"

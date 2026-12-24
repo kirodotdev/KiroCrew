@@ -143,9 +143,10 @@ def fold_session(
 
     *since* is a bundle from an earlier call and turns this into an incremental
     read: only the entries after its seq are consumed. It is discarded and the
-    fold starts over in the two cases where continuing would be wrong -- the log
+    fold starts over in the cases where continuing would be wrong -- the log
     is now SHORTER than the bundle (the unit was removed and recreated, so its
-    seqs start again and the bundle describes different bytes), or the bundle is
+    seqs start again and the bundle describes different bytes), the log was CUT
+    since the bundle was folded (the slot memo's cut-count rule), or the bundle is
     missing a name this call asks for.
 
     *log* is an already-open handle, so a caller that has just read
@@ -292,6 +293,22 @@ def _fold_attempt(
     # read to seek to instead of decoding every record below the savepoint.
     points: "dict[int, ResumePoint]" = {}
     owes_point = False
+    # The settled cut count before this pass, and the custody it gives the state (see
+    # ``SessionProjections.cuts``). A cached bundle keeps custody only when it was
+    # folded under this same count, which is what lets a warm pass write a savepoint
+    # from the state it already holds instead of re-folding the prefix to earn one.
+    cuts_before = handle.cuts()
+
+    def cached_prefix_holds(bundle: SessionProjections) -> bool:
+        """Whether the records the cached *bundle* was folded from are still on disk.
+
+        The slot memo's rule (``projection_slot_memo._folded_prefix_holds``): two settled
+        cut counts decide it, by whether they are equal. Either one ``None`` proves nothing,
+        and a bundle has no digest, so it is continued only over untouched files.
+        """
+        if cuts_before is not None and bundle.cuts is not None:
+            return bundle.cuts == cuts_before
+        return extent_holds(handle, bundle.extent)
 
     def held_still() -> bool:
         """Whether the file still matches everything this pass trusted about it.
@@ -306,10 +323,17 @@ def _fold_attempt(
         The third is what lets the savepoint be written from a digest read before the
         pass instead of after it: proving that prefix held still is what makes the
         digest describe the bytes this fold actually consumed.
+
+        Every pass asks a fourth: the cut count reads as it did and a continued bundle's
+        prefix holds. A cut during the pass reuses seqs it read, and moves no identity.
         """
         from kiro_crew.crew_log import checkpoint as savepoints
 
         if log_origin(handle) != origin:
+            return False
+        if handle.cuts() != cuts_before or (
+            reused_cached_state and since is not None and not cached_prefix_holds(since)
+        ):
             return False
         if prefix_seen is not None and not savepoints.witness_unchanged(handle, prefix_seen):
             return False
@@ -330,12 +354,10 @@ def _fold_attempt(
         and since.last_seq <= last_seq
         and all(name in since.checkpoints for name in wanted)
     )
-    # The settled cut count before this pass, and the custody it gives the state (see
-    # ``SessionProjections.cuts``). A cached bundle keeps custody only when it was
-    # folded under this same count, which is what lets a warm pass write a savepoint
-    # from the state it already holds instead of re-folding the prefix to earn one.
-    cuts_before = handle.cuts()
     custody: int | None = cuts_before
+    # Same RECORDS, too: a cut reuses the seqs it frees, which every test above misses.
+    if reusable and since is not None and not cached_prefix_holds(since):
+        reusable = False
     if reusable and since is not None:
         base: dict[str, Checkpoint] = {name: since.checkpoints[name] for name in wanted}
         saved_seq = since.saved_seq

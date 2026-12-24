@@ -497,13 +497,13 @@ def _blocks(payload: str) -> dict[str, str]:
 #: then edit different lines (testing-conventions.md § Merge-safe ratchets and
 #: counts), and each block's extent stays exact.
 EXPECTED_EXTENTS = {
-    "[CRITICAL RULES": 5303,
+    "[CRITICAL RULES": 5369,
     "[CURRENT DATE]": 48,
     "[CURRENT AGENT]": 196,
     "[WORKSPACE IDENTITY]": 376,
     "[DOCUMENTATION]": 235,
     "[Memory —": 2077,
-    "[Skills:]": 413,
+    "[Skills:]": 456,
     "[Learned corrections": 374,
 }
 

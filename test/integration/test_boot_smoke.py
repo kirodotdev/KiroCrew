@@ -540,6 +540,7 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.channel_host.boot", "host_entries"): "rebuilt by each boot",
     ("kiro_crew.channel_host.boot", "host_denied"): "rebuilt by each boot",
     ("kiro_crew.channel_host.boot", "host_grants"): "rebuilt by each boot",
+    ("kiro_crew.channel_host.boot", "host_shared"): "rebuilt by each boot",
     # Which apps have a public id, mapped to their version: each boot's
     # refresh_public_app_ids swaps in a new dict read from that boot's install
     # records, so no earlier boot's map carries over.
@@ -660,6 +661,7 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.executors", "_temp_copy_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_stt_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_governance_pool"): "lazy thread pool",
+    ("kiro_crew.executors", "_channel_settings_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_cron_gate_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_tool_gate_pool"): "lazy thread pool",
     ("kiro_crew.hook_fire_timing", "_pool"): "lazy thread pool",

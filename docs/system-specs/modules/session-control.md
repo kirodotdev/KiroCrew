@@ -106,7 +106,13 @@ the way the Stop button does, creating opens an empty session, and sending
 delivers a message that the target runs as its next turn. `session_queue` adds
 no new content to the target: its `move` arm reorders an entry already in the
 target's queue, and the queued transcript row that mirrors it, and only for
-entries the caller itself queued. It has no `cancel`, because a queued send to a
+entries the caller itself queued, keeping a put-back group whole as the card's
+reorder does (`session_control_queue._keep_put_back_runs`: an entry lands after a
+group it would split, one of a group moved earlier takes the group along and one
+moved later stays with it, and the reply's `position` is where the entry landed).
+A group a Run now split stays as its parts, because joining them could carry an
+entry past one the `move_blocked` gate never checked.
+It has no `cancel`, because a queued send to a
 ledger-bound worker can already be the recorded hand-back. `move` takes the queue
 card's own path (`PUT .../queue/order`): the change
 lands in memory, the same tab frame is broadcast, and the periodic flush saves
@@ -133,6 +139,21 @@ sharpest verb and is bounded accordingly: the body is redacted through
 session <caller> via <verb>]` envelope so the target's transcript can never
 render it as something the person typed, and channel agents are blocked from it
 outright.
+
+**What a turn sends takes no more of the target's Trust or YOLO than the turn itself
+does.** A turn that follows no chat mode (a Dashboard card's, an app's, a messaging
+channel's, another dashboard user's, or one such text was steered into) hands that on,
+and so does a Slack reply's turn on a scheduled job's session; the owner's own turn in a
+Discord or Telegram direct message does not:
+the turn its message starts, or steers, in the target follows none either
+(`dashboard/outside_text.sender_is_outside`, carried as `session_deliver.Origin.outside_text`).
+`send_to_target` reads it once, before its first await, and `broadcast_to_targets` once for
+the whole audience, so the sender's next turn cannot answer for this one; every arm then
+says it: the started turn, the queue entry (`OUTSIDE_TEXT_META_KEY`), the steer, a steer held
+for a tool boundary, and the queued copy of a steer that could not be delivered. An idle
+chat, a scheduled job and the owner's own turn send as the crew. Only text the calling
+session's turn wrote is read this way (`_TURN_WRITTEN_VIAS`): a workflow script's send
+belongs to its run, whose caller passes `outside_text` itself.
 
 A send from a work-ledger conductor to the worker it bound also hands that
 worker's waiting item back (`work_ledger.read_send_handback` before delivery,
@@ -1323,18 +1344,13 @@ load (`_SECURITY_BOUNDED_FIELDS`) with a SEL `config_bounds_clamped` event.
 else 1-32, `BOT_MAX_WORKERS_MAX` in `config/sections_session.py`) bounds how many
 sessions that run as one Bot, and that a session-control verb opened, are live at
 once.
-While the Bot's `worker_conducts` switch is on, 0 reads as
-`BOT_MAX_WORKERS_CONDUCTING` (4), so a tree of conducting workers is bounded when
-the owner chose no number; a limit the owner set is used as is.
+The Bot's `worker_conducts` switch does not change it: 0 sets no limit while
+the switch is on too
+([decision](../../decisions/2026-12-22-conducting-bot-no-fixed-worker-cap.md)).
 `session_create` (from the Bot's chat, a worker, or any session those opened),
-`session_revive` and `session_fork` ask
-`mate_worker_conducts.effective_worker_cap_refusal` with the execution record the
-new slot will run under, for any record that carries a member id. It is `worker_cap_refusal`
-(`dashboard/state_parts/bot_worker_cap.py`) except for a Bot with no limit whose
-switch is on, or whose caller holds the conducting kit
-(`mate_worker_conducts.holds_conducting_kit`: a conducting worker keeps the bound
-it started under until its next start), which it asks `bot_worker_cap_refusal`
-under the bound. A create past it is
+`session_revive` and `session_fork` ask `worker_cap_refusal`
+(`dashboard/state_parts/bot_worker_cap.py`) with the execution record the
+new slot will run under, for any record that carries a member id. A create past it is
 refused `bot_worker_cap_reached` (409) with nothing minted; a handoff opens nothing
 and is not asked. A slot counts while it is live in `state._slots` and its key is
 one of the Bot's own workers (`members.crewmate_worker_member_id`, unchanged: that
@@ -1426,7 +1442,7 @@ the sid is written to the transcript, which an agent's file tools can edit, so a
 metadata edit cannot forge the gateway-authored lineage the fenced crew log
 records (see `crew-log-emitter.md`).
 
-**Approval posture** — the caller's `_trust` and `_trust_reads` transfer, so a
+**Approval posture** — the caller's `_trust` (a Crew Mode card trust included) and `_trust_reads` transfer, so a
 trusted operator's dispatched worker does not stall on a prompt nobody is
 watching. This is the posture `parent_trusted` already gives a `spawn_run`
 subagent, which reads the parent's stored `"auto"` policy, so the same delegation
@@ -3487,6 +3503,24 @@ Only the current binding is read. Ingest pulls only the pair the item holds, so 
 Closing a remote item (RFC §5c): after a write that closes a crew-bound item, the record route (`work_ledger_conductor._close_remote_item`, then `remote_ingest.close_remote_item`) records a `retire` on the CLOSED item with reason `owner_closed` or `item_closed` (operation `work_ledger_record.close`; the store admits these two reasons only on a closed item and every other reason only on an open one; the schema never offers them to a conductor), then sends `PATCH trust: false` to the pair the item held, then starts the close (`_schedule_closes`). When the retire did not record and the peer did not take that PATCH, `_resend_revoke` resends it in memory with the failed-close backoff until the peer takes it or `REVOKE_RESEND_SECS` (24 h, the ceiling on a grant's lifetime) passes; a hub restart drops the resend. `owner_closed` means the close ran in a turn that passes the `session_close(crew=)` gate (`agent.session_control` and `authorize_remote_dispatch`, verb `item_close`; any refusal or error reads as not the owner): the slot is deleted as soon as its crew reads connected. Any other reason (`item_closed`, and any reason not in `_CLOSE_AT_ONCE_REASONS`) is closed only when a full slot-list read shows the slot neither running nor waiting on an approval and the peer's `GET .../work-item` says `status: done`, or the list does not hold the slot (`_slot_idle_and_done`); a check that does not pass counts as a failed close and backs off. The entry is the same `retired` history entry a retire leaves, so `close_pending`, the boot and patrol sweep, `holds_retired_slot` and `destroy` all apply, across a hub restart. A closed item still bound to its crew with no such entry (the hub stopped between the close and its retire, or that retire did not land) is found by the same sweep, which records the retire itself with reason `item_closed` (`remote_puller._retire_left_bound`) once the item closed before this hub process started (`state.start_time`) or at least `LEFT_BOUND_GRACE_SECS` (600 s) ago, so a close this process made recently is left to its own step; the slot then closes as any `item_closed` entry does, its `trust: false` PATCH first, started as soon as that retire lands. This also reaches an item closed while the switch was off, or before closes recorded a retire. It records that retire only while the item's crew reads connected (`remote_ingest._crew_state`, checked just before the retire is written), so the close can follow at once: an item of a crew that is down stays as it was until the crew is back, and one whose crew was removed from this hub (no tunnel, so no status) stays as it was for good, with no retired entry and no `close_pending` on its row, as before. One try per slot an hour, kept apart from the close's own retries: a retire the store refuses (`retired_history_full`, for one) or that the sweep's time limit cuts off is tried again an hour later, not on each sweep, and a second sweep meanwhile leaves it to the first. That hour is in memory (`_LEFT_BOUND_DUE`): each sweep drops the entries whose hour has passed. Known limit: the grace is an age, not a handshake, so a close step stalled past it, or one whose own retire did not land, loses its `owner_closed` reason to the sweep's `item_closed`. A wake-turn close writes a `denied` audit row for `item_close` (the gate's own refusal); the close itself is `ok`.
 
 The read row of an item with retired bindings adds `redispatch_due` (open and unbound), `retired_crews` and `close_pending` (its retired slots not yet closed), compact rows included. The redispatch is the conductor's own `session_create(work_item=)`, so it needs a turn the owner sent, as every crew create does: a patrol wake shows `redispatch_due` and cannot place. Placement skips every crew in `retired_crews`, and its reply carries `previous_branch`, the retired worker's last pushed branch, for the seed; the conductor names a new branch, so two workers never push to one. The peer half (replacing a closed worker on the same crew, removing an empty `hub:` mailbox list) is wave 8b.
+
+## The desktop agent's session tools
+
+The desktop agent's chat has three tools of its own that read the owner's sessions
+and bring one up: `sessions_overview`, `sessions_find` and `open_in_app`, on
+`kirocrew-core`, not `kirocrew-dashboard` (computer-use.md, "Sessions and places in
+Kiro Crew"). They are not session-control verbs. `agent.session_control` does not gate
+them and `authorize_target` does not judge them, because nothing they do reaches into a
+session: they read the owner's sidebar list (less app-scoped, incognito and temporary
+sessions, sessions bound to a crew member's private store, and the desktop agent's own
+chats), its cached summaries and the dashboard's content search over those sessions,
+and `open_in_app` brings the main window forward on one of them as a click in the
+sidebar does. They never send to, steer, stop, close, rename or change a session. Only
+a desktop agent chat lists them (`desktop_tools` in the session tool policy), and each
+route refuses any other caller with 403 `not_desktop_agent`. That chat keeps the session
+tools every chat has, which find a closed chat. The desktop agent acts on
+no session; the verbs above, under their own gates, stay the only way one session acts
+on another.
 
 ## Configuration
 

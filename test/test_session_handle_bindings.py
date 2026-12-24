@@ -123,6 +123,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_agent_turn_hold_end": ("data", False, "", ""),
     "_agent_turn_reading": ("data", False, "", ""),
     "_agent_turn_start": ("data", False, "", ""),
+    "_live_wire": ("data", False, "", ""),
     "_job_wake_open": ("data", False, "", ""),
     "wake_request_ids": ("data", False, "", ""),
     "job_wake_seq": ("data", False, "", ""),
@@ -422,6 +423,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "cd7af0b62a79",
         "session_handle_native_children",
     ),
+    "forget_refused_steer": ("function", False, "9e96a1c9a874", "session_handle_steering"),
     "get_valid_effort_levels": (
         "function",
         False,

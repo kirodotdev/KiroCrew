@@ -177,10 +177,13 @@ and the legacy importer drops a persisted `auto_approve` for the same reason
 
 `taskq.store_work` adds two tables to the same file: `accepted_work` (one admission
 record per accepted unit of work, unique on its idempotency `scope`, written through
-the writer thread with compare-and-set on `revision`) and `principal_storage` (the
-per-principal byte ledger). Both are created by `apply_schema` with `IF NOT EXISTS`;
-the schema version is unchanged because an older build that does not know the tables
-leaves them in place. `shared_crew.work_store` is their only writer.
+the writer thread with compare-and-set on `revision`) and `principal_storage` (a
+per-principal byte ledger admission no longer reads or writes). A work row's
+`request_bytes` column is what it counts against its person's storage limit;
+`release_work_bytes` zeroes it for a deleted session. `apply_schema` creates both tables
+with `IF NOT EXISTS` and adds the column to a table made before it; the schema version
+is unchanged because an older build that does not know the tables or the column leaves
+them in place. `shared_crew` (`work_store`, `accounting`) is the only writer.
 
 ## State machine
 
@@ -1189,7 +1192,11 @@ backslash in it and writes every other byte as it is), `statfs`
 (`f_fstypename`, `MNT_LOCAL`; macOS) or — Windows having no mount table — the
 volume ROOT's drive type (`platform_compat.path_volume_is_remote`, which reports
 a UNC path and a mapped network drive alike as remote and asks about the root
-alone, so a disconnected drive costs no SMB round trip). A network mount gets
+alone, so a disconnected drive costs no SMB round trip). On Linux only a type in
+`_LINUX_LOCAL_FS_TYPES` is local (`overlay`, a container's own root, included), a type
+in `NETWORK_FS_TYPES` is a network one, and every other type, an unlisted
+`fuse.<subtype>` included, is unknown. Unknown takes
+`DELETE` and a warning here too. A network mount gets
 `journal_mode=DELETE` and a warning in `TaskStore.warnings`. `sqlite_wal.enable_wal`
 asks the same detector for the other WAL stores, which move a file out of WAL on a
 positive network answer only (memory-skills-hooks, "No WAL on a network
@@ -1680,7 +1687,7 @@ DependencySignal {kind, dependency_scope, source, retry_at: float?, retryable: b
 | `dependency_unavailable` | down or unreachable | yes | HTTP 5xx, `ECONNREFUSED`, `could not resolve host`, model capacity rollout, IAM propagation delay |
 | `rate_limited` | up, asked us to slow down | yes; `retry_at` honoured exactly | GitHub 403/429 with `X-RateLimit-Reset` / `Retry-After`, GraphQL `RATE_LIMITED`, Bedrock `ThrottlingException`, any HTTP 429 |
 | `concurrency_exceeded` | too many in flight from us | yes | Bedrock `ServiceQuotaExceededException` |
-| `quota_exhausted` | an allowance is spent until it resets | only with a known `retry_at` | `monthly usage limit`, `MonthlyLimitError`; with the `usage_limit_pause` preview on, an `AcpError` tagged `usage_limit` whose reset is known is retryable on the one scope `provider:usage_limit` with `retry_at` at that reset, and the scope's wall-clock deadline counts from the reset (`error-handling.md`, "Usage limit mid-turn") |
+| `quota_exhausted` | an allowance is spent until it resets | only with a known `retry_at` | `monthly usage limit`, `MonthlyLimitError`; an `AcpError` tagged `usage_limit` whose reset is known (its own clause, or for a Kiro 402 the newest usage reading's spent windows) is retryable on the one scope `provider:usage_limit` with `retry_at` at that reset, and the scope's wall-clock deadline counts from the reset (`error-handling.md`, "Usage limit mid-turn") |
 | `auth_failed` | credentials rejected or expired | **never** | 401, 403 (non-rate-limit), `bad credentials`, `AccessDeniedException`, session expired |
 | `permanent_param_error` | the request itself is wrong | **never** | 404, 422, `could not resolve to a repository`, `Improperly formed request` |
 

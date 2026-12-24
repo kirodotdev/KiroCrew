@@ -68,10 +68,11 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from kiro_crew import decisions as core
+from kiro_crew.credential_cut import cut_head, without_unread_keys
 from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.local_models import is_loopback_endpoint
-from kiro_crew.decisions.points import MAX_KEY_CHARS, build_history
+from kiro_crew.decisions.points import MAX_KEY_CHARS, build_history, clip_message
 from kiro_crew.decisions.points import history_budget as _history_budget
 from kiro_crew.decisions.points import prior_turns as _prior_turns
 from kiro_crew.decisions.types import Answer, Choice, Question
@@ -126,6 +127,9 @@ CHARS_PER_TOKEN = 4
 #: ``none`` or ``(no skill applies)``; picking it must stay distinguishable from
 #: declining to pick one.
 NONE_OPTION = "/no skill applies"
+
+#: The rubric sent for :data:`NONE_OPTION`, beside each skill's own description.
+NONE_CRITERION = "None of the listed skills fits this message."
 
 #: Scheduling slack added to the provider budget. The coroutine is submitted to a
 #: loop that may be mid-task, so a wait of exactly ``timeout_ms`` would expire on
@@ -361,19 +365,33 @@ async def _ask_one(
         return None, None
     keys = [row["key"] for row in batch]
     state = build_state_rows(text, batch, history_rows)
-    questions: list[Question] = [
-        Choice(
-            "pick",
-            "Which skill should be loaded for this message? "
-            f"Answer {NONE_OPTION} if none of them apply.",
-            options=keys + [NONE_OPTION],
-        )
-    ]
+    questions = build_questions(batch)
     answers = await core.decide(
         POINT, state, questions, session_key=session_key, extra=extra, unclipped=text
     )
     picked = read_answer(answers, keys)
     return picked, (_probability_of(answers) if picked is not None else None)
+
+
+def build_questions(rows: Sequence[Mapping[str, str]]) -> list[Question]:
+    """The one question over screened *rows*, each description as its option's rubric.
+
+    A model reads an option's ``criteria`` beside its name, and a local server that
+    clips its state would cut a menu carried there. A skill with no description has
+    no rubric, which the wire sends as ``None``.
+    """
+    keys = [row["key"] for row in rows]
+    criteria = {row["key"]: row["description"] for row in rows if row["description"].strip()}
+    criteria[NONE_OPTION] = NONE_CRITERION
+    return [
+        Choice(
+            "pick",
+            "Which skill should be loaded for this message? "
+            f"Answer {NONE_OPTION} if none of them apply.",
+            options=keys + [NONE_OPTION],
+            criteria=criteria,
+        )
+    ]
 
 
 def _probability_of(answers: Any) -> float | None:
@@ -446,6 +464,11 @@ def screen_candidates(candidates: Sequence[dict[str, str]]) -> list[dict[str, st
     are truncated because they are prose. Keys are not, for the reason
     :data:`~kiro_crew.decisions.points.MAX_KEY_CHARS` exists: an over-long key is
     dropped by the enumerator instead.
+
+    A description is a skill file's own text, not redacted, so it is cut with
+    ``credential_cut.cut_head``: a key in it is sent whole, and the gate refuses
+    the request, or not at all. One it would not read behind the quotes of a JSON field
+    is replaced (``without_unread_keys``).
     """
     local = is_loopback_endpoint(_gate.configured_endpoint())
     cap = LOCAL_MAX_CANDIDATES if local else MAX_CANDIDATES
@@ -454,12 +477,8 @@ def screen_candidates(candidates: Sequence[dict[str, str]]) -> list[dict[str, st
         key = str(candidate.get("key", ""))
         if not key or len(key) > MAX_KEY_CHARS:
             continue
-        rows.append(
-            {
-                "key": key,
-                "description": str(candidate.get("description", ""))[:MAX_DESCRIPTION_CHARS],
-            }
-        )
+        description = cut_head(str(candidate.get("description", "")), MAX_DESCRIPTION_CHARS)
+        rows.append({"key": key, "description": without_unread_keys(description)})
     return rows
 
 
@@ -471,7 +490,7 @@ def build_state(
     history_budget_chars: int | None = None,
     trace: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The state sent to the oracle: this message, the prior turns, and the menu.
+    """The state sent to the oracle: this message, the prior turns, and the menu's keys.
 
     Nothing else, and ``history`` only when there are prior turns to send -- see
     :func:`build_state_rows` for why absence is the right default shape.
@@ -490,7 +509,7 @@ def message_excerpt(text: str) -> str:
     cannot disagree: :func:`build_state_rows` sends this, and
     :func:`message_chars` measures the same call.
     """
-    return (text or "")[:MAX_MESSAGE_CHARS]
+    return clip_message(text, MAX_MESSAGE_CHARS)
 
 
 def message_chars(text: str) -> int:
@@ -510,6 +529,8 @@ def build_state_rows(
 ) -> dict[str, Any]:
     """The state sent to the oracle, over already-screened rows and history.
 
+    Each candidate carries its key alone: :func:`build_questions` sends its description.
+
     ``history`` is OMITTED when there is none, so the request at the shipped
     default carries exactly the shape that shipped before prior turns existed.
     An always-present empty list would change the wire for every consented owner
@@ -519,7 +540,7 @@ def build_state_rows(
     """
     state: dict[str, Any] = {
         "message": message_excerpt(text),
-        "candidates": [dict(row) for row in rows],
+        "candidates": [{"key": row["key"]} for row in rows],
     }
     if history_rows:
         state["history"] = [dict(entry) for entry in history_rows]
@@ -628,8 +649,9 @@ def candidates_from_loader(
     # Score descending, then key, so the cap keeps the same menu on every run for
     # the same tree and message.
     scored.sort(key=lambda row: (-row[0], row[1]))
+    # Descriptions go whole: screen_candidates cuts each one where no key is halved.
     return [
-        {"key": key, "description": description[:MAX_DESCRIPTION_CHARS]}
+        {"key": key, "description": description}
         for _score, key, description in scored[:MAX_CANDIDATES]
     ]
 

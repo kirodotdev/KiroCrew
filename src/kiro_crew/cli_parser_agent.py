@@ -18,6 +18,7 @@ import argparse
 from typing import TYPE_CHECKING
 
 from kiro_crew import cli_help
+from kiro_crew.artifact_store.images import IMAGE_NEEDS_PICTURE
 from kiro_crew.cli_arg_types import interval_secs, non_negative_int, positive_int
 from kiro_crew.cron_service import approval_modes as job_modes
 from kiro_crew.cron_service.model import (
@@ -655,9 +656,10 @@ Examples:
     )
     cron_history.add_argument(
         "--status",
-        choices=("success", "failure", "timeout", "cancelled", "error"),
+        choices=("success", "failure", "timeout", "cancelled", "held", "error"),
         default=None,
-        help="Keep only runs with this status; 'error' keeps every run that did not succeed",
+        help="Keep only runs with this status; 'held' is a run that waits for your usage "
+        "limit, and 'error' keeps every run that did not succeed",
     )
     cron_history.add_argument(
         "--run",
@@ -939,6 +941,13 @@ Examples:
     skills_show.add_argument("slug", help="Pending candidate slug")
 
 
+def _save_kind(value: str) -> str:
+    """``artifact save --kind``: refuse ``image`` with the way to keep a picture."""
+    if value == "image":
+        raise argparse.ArgumentTypeError(IMAGE_NEEDS_PICTURE)
+    return value
+
+
 def register_artifact_parser(sub: _Commands) -> None:
     art_parser = cli_help.add_command(
         sub,
@@ -1012,7 +1021,8 @@ Examples:
     )
     art_save.add_argument(
         "--kind",
-        choices=["widget", "html", "markdown", "svg", "json", "text", "image"],
+        type=_save_kind,
+        choices=["widget", "html", "markdown", "svg", "json", "text"],
         default=None,
         help="Artifact kind (default: inferred from content / file extension)",
     )

@@ -155,13 +155,15 @@ def test_snapshot_shape_and_defaults(home: Path):
         # Discriminates a shipped rule from one contributed through the
         # ``denied_rules`` seam; see test_denied_rule_seam.py.
         "source",
-        # The rule's scope stop, whether it has one and the policy's minimum for
-        # it, and the stop it shows after Set all rules to each stop and whether
-        # a policy minimum sets it; see
+        # The rule's scope stop, whether it has one, whether the rule is held for a
+        # person, the lowest and highest stop it can sit at, and the stop it shows
+        # after Set all rules to each stop and whether a policy minimum sets it; see
         # test_deny_scope.py and test_deny_rule_min_stop.py.
         "scope",
         "scope_fixed",
+        "scope_held",
         "scope_min",
+        "scope_max",
         "scope_after",
         "scope_after_held",
     }
@@ -485,7 +487,9 @@ async def test_user_add_with_note_persists_and_surfaces_in_snapshot(config_file:
         "capped",
         "scope",
         "scope_fixed",
+        "scope_held",
         "scope_min",
+        "scope_max",
         "scope_after",
         "scope_after_held",
     }
@@ -845,7 +849,9 @@ async def test_user_edit_replaces_pattern_and_note_in_place(config_file: Path, m
             "capped": False,
             "scope": "off",
             "scope_fixed": False,
+            "scope_held": False,
             "scope_min": "normal",
+            "scope_max": "trust",
             # Off stays off for every pick but Off itself, which turns it off too.
             "scope_after": {stop: "off" for stop in deny_scope.STOPS},
             "scope_after_held": {stop: False for stop in deny_scope.STOPS},

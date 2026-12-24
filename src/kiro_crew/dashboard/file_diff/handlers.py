@@ -125,9 +125,13 @@ def _sensitive_verdict(files: Any, path: str) -> str:
     """
     if not files.is_sensitive_path(path):
         return ""
-    from kiro_crew.security.paths import is_unverifiable_path_refusal, sensitive_path_refusal
+    from kiro_crew.security.paths import (
+        as_written_refusal,
+        is_unverifiable_path_refusal,
+        sensitive_path_refusal,
+    )
 
-    reason = sensitive_path_refusal(path)
+    reason = sensitive_path_refusal(path) or as_written_refusal(path)
     return "busy" if reason and is_unverifiable_path_refusal(reason) else "sensitive"
 
 

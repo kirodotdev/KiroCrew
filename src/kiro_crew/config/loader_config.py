@@ -42,8 +42,10 @@ from kiro_crew.config.loader_credentials import (
     _shadow_checked_env_keys,
     _warned_env_keys,
     adopt_env_owned_keys_from_reexec,
+    drop_unexported_credentials,
     enforce_env_permissions,
     env_path,
+    is_unexported_credential,
     note_env_owned_key,
     parse_env_lines,
     read_env_text,
@@ -88,6 +90,7 @@ from kiro_crew.config.sections import (
     BACKGROUND_WORKER_AGENTS,
     DEFAULT_MODEL,
     AgentConfig,
+    AppHostsConfig,
     BrowserConfig,
     ChannelConfig,
     ChannelServersConfig,
@@ -111,6 +114,7 @@ from kiro_crew.config.sections import (
     MemoryStoreConfig,
     MessagingConfig,
     MonitoringConfig,
+    PodsConfig,
     PowerConfig,
     PublishConfig,
     ResourceLimitsConfig,
@@ -245,6 +249,10 @@ class KiroCrewConfig:
             "sessions start with.",
         ),
     )
+    pods: PodsConfig = field(
+        default_factory=PodsConfig,
+        metadata=_meta("Pods", "How the pods 'kirocrew pod up' starts sign in to Kiro."),
+    )
     mcp_gateway: McpGatewayConfig = field(
         default_factory=McpGatewayConfig,
         metadata=_meta("MCP Gateway", "Sidecar MCP broker that shares backends across sessions."),
@@ -281,6 +289,14 @@ class KiroCrewConfig:
             "Browser",
             "Which browser the agent drives and how its live view streams into the "
             "chat. Settings -> Browser edits every key; nothing here is gated by it.",
+        ),
+    )
+    app_hosts: AppHostsConfig = field(
+        default_factory=AppHostsConfig,
+        metadata=_meta(
+            "App hosts",
+            "Limits on the remote hosts an app launches through its hosts grant: how "
+            "many at once, how long each stands, and which sizes.",
         ),
     )
     files: FilesConfig = field(
@@ -881,6 +897,7 @@ class KiroCrewConfig:
             "stt": asdict(self.stt),
             "computer_use": asdict(self.computer_use),
             "aws": asdict(self.aws),
+            "pods": asdict(self.pods),
             "instances": asdict(self.instances),
             "mcp_gateway": asdict(self.mcp_gateway),
             "mcp": asdict(self.mcp),
@@ -897,6 +914,7 @@ class KiroCrewConfig:
             "monitoring": asdict(self.monitoring),
             "decisions": asdict(self.decisions),
             "browser": asdict(self.browser),
+            "app_hosts": asdict(self.app_hosts),
             "files": asdict(self.files),
             "skills": asdict(self.skills),
             "session_summary": asdict(self.session_summary),
@@ -1218,6 +1236,22 @@ class KiroCrewConfig:
         docstring. ``""`` means nothing is pinned anywhere: the backend resolves
         the model itself and the effort overlay cannot be keyed.
         """
+        return self.acp_model_selection(agent, model_override, global_model, namespace)[0]
+
+    def acp_model_selection(
+        self,
+        agent: str | None,
+        model_override: str | None,
+        global_model: str | None = None,
+        namespace: str | None = None,
+    ) -> tuple[str, str]:
+        """:meth:`acp_effective_model`'s answer, with the override it scoped out.
+
+        ``(model, scoped_out)``: *scoped_out* is *model_override* when the selection
+        judged it another harness's model and fell to a lower tier, else ``""``. A
+        start that hands *model* on records *scoped_out*, so a caller that pinned
+        the override can tell it was never sent.
+        """
         if global_model is None:
             global_model = self.agent.model
             if global_model == DEFAULT_MODEL:
@@ -1237,15 +1271,18 @@ class KiroCrewConfig:
         # precedence tier to the namespace that will run it and let an out-of-scope
         # tier defer to the next candidate. The surviving pin is scoped BEFORE
         # translation because translating a foreign id can make it look native.
+        scoped_out = ""
         for candidate, pin_source in candidates:
             m = model_scope.scoped_pin(candidate, namespace, source=pin_source)
             if m:
                 break
+            if pin_source == "model_override":
+                scoped_out = candidate
         else:
-            return ""
+            return "", scoped_out
         if m == DEFAULT_MODEL:
             # The empty string is the nothing-pinned spelling every tier below reads.
-            return ""
+            return "", scoped_out
         # ``to_acp_id``, not ``to_provider_id``, is the kiro-family choice because
         # kiro serves the registry aliases as distinct real models.
         translated = (
@@ -1259,8 +1296,8 @@ class KiroCrewConfig:
         # outranks a substitution they cannot see. A namespace the registry does
         # not model answers identically, so it re-points nothing.
         if translated != m and not model_registry.namespace_vocabulary(m, namespace):
-            return m
-        return translated
+            return m, scoped_out
+        return translated, scoped_out
 
     def crew_pinned_effort(self, agent: str | None, crew_agent: str | None = None) -> str:
         """The reasoning effort THIS CREW pins, or ``""`` when it pins none.
@@ -1430,6 +1467,7 @@ class KiroCrewConfig:
                 k
                 for k in set(creds) - set(CREDENTIAL_KEYS) - _warned_env_keys
                 if not platform_compat.env_key_allowed(k, ("PATH",))
+                and not is_unexported_credential(k)
             }
             if unknown:
                 _warned_env_keys.update(unknown)
@@ -1454,13 +1492,17 @@ class KiroCrewConfig:
             # until the gateway is stopped and started. Exempt:
             # - a PATH line, which extends the PATH instead;
             # - a ``secret://`` reference, because comparing it would take a
-            #   vault read on this path and its secret may equal the variable.
+            #   vault read on this path and its secret may equal the variable;
+            # - an unexported credential: its own reader opens .env, and the
+            #   process environment's copy is dropped below, so no child
+            #   inherits either value.
             unchecked = {
                 k: v
                 for k, v in creds.items()
                 if v
                 and k not in _shadow_checked_env_keys
                 and not platform_compat.env_key_allowed(k, ("PATH",))
+                and not is_unexported_credential(k)
             }
             _shadow_checked_env_keys.update(unchecked)
             shadowed = {
@@ -1499,7 +1541,7 @@ class KiroCrewConfig:
 
         for key in CREDENTIAL_KEYS:
             val = os.environ.get(key)
-            if val:
+            if val and not is_unexported_credential(key):
                 creds[key] = val
 
         # Propagate credentials into the process environment so spawned children
@@ -1528,8 +1570,11 @@ class KiroCrewConfig:
             # fresh boot (no marker).
             adopt_env_owned_keys_from_reexec()
             scrubbed = bool(os.environ.get("_KIROCREW_CREDS_SCRUBBED"))
+            # Read from .env by their own readers only, and never inherited from
+            # the launch: no helper this process starts gets a copy.
+            drop_unexported_credentials()
             for k, v in creds.items():
-                if not v:
+                if not v or is_unexported_credential(k):
                     continue
                 if scrubbed and (k in CREDENTIAL_KEYS or _JIRA_TOKEN_RE.match(k)):
                     continue
@@ -1557,7 +1602,10 @@ class KiroCrewConfig:
         # Resolve AFTER propagating: a child inherits the ``.env`` line as
         # written, so a ``secret://`` reference reaches os.environ as the
         # reference and the vault secret stays in this process.
-        return resolve_env_credentials(creds, home=ep.parent)
+        # An unexported credential's own reader opens .env; nobody receives it here.
+        return resolve_env_credentials(
+            {k: v for k, v in creds.items() if not is_unexported_credential(k)}, home=ep.parent
+        )
 
     def create_provider_factory(self) -> Callable:
         """Return a factory that creates LLMProvider instances from config.
@@ -1723,7 +1771,7 @@ class KiroCrewConfig:
             # harness runs a backend the config does not name, so keying either
             # on the configured field judges the pin for a namespace that
             # session never reaches.
-            m = self.acp_effective_model(
+            m, scoped_out_pin = self.acp_model_selection(
                 agent,
                 model_override,
                 global_model=model,
@@ -1833,6 +1881,7 @@ class KiroCrewConfig:
                 acp_backend=_backend,
                 # The pin the selection above used, for KAS's route rule 2.
                 harness_pin=route_pin(self, session_key, backend_override),
+                model_pin_scoped_out=scoped_out_pin,
                 effort_per_model=_eff_per_model,
                 unbound_effort=_unbound_effort,
                 inherited_effort=_inherited_effort,

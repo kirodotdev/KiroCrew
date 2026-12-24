@@ -289,25 +289,6 @@ export const PREVIEW_POD_HOST_SIGN_IN = `${PREVIEW_FLAG_PREFIX}pod-host-sign-in`
 export const PREVIEW_INSTALLED_APP_CREW_API = `${PREVIEW_FLAG_PREFIX}installed-app-crew-api`
 
 /**
- * Usage limit windows: a Kiro usage limit that names its window (5-hour, weekly or
- * monthly) shows which one ran out and when it resets, on the limit's error card
- * and in the usage readout (`kiro_crew/usage_limit_contract.py`). Server-only: the
- * gateway reads `dashboard.feature_previews.usage_limit_windows` through
- * `usage_limit_windows_on`, and the dashboard renders what the gateway sends.
- * Default OFF, and OFF is every limit and usage reading as before.
- */
-export const PREVIEW_USAGE_LIMIT_WINDOWS = `${PREVIEW_FLAG_PREFIX}usage-limit-windows`
-
-/**
- * Pause agent work until your usage limit resets: a usage limit that runs out mid-turn and names its
- * reset holds Kiro Crew's own sub-agents, scheduled jobs and background passes until
- * then instead of failing them (`kiro_crew/usage_limit_pause.py`). Server-only: the
- * gateway reads `dashboard.feature_previews.usage_limit_pause` through
- * `usage_limit_pause_on`. Default OFF, and OFF is every limit handled as before.
- */
-export const PREVIEW_USAGE_LIMIT_PAUSE = `${PREVIEW_FLAG_PREFIX}usage-limit-pause`
-
-/**
  * Background compaction (KAS): on KAS dashboard chats (not cron chats) the
  * conversation summary is written in the background before the context fills up,
  * and the chat moves to a fresh session between two turns; Crew's own threshold
@@ -375,6 +356,24 @@ export const PREVIEW_CREW_REPLY_STATUS = `${PREVIEW_FLAG_PREFIX}crew-reply-statu
 export const PREVIEW_CREW_API_DATA = `${PREVIEW_FLAG_PREFIX}crew-api-data`
 
 /**
+ * The Automations tab of Customize (`/capabilities?tab=automations`): one
+ * read-only list of everything that starts work on its own, grouped by trigger
+ * (Time, Watches, Events), read from `GET /api/automations`. Each row links to the
+ * page that already controls it. Has SERVER behavior: off, the route answers 404.
+ * Default OFF, and OFF is no tab and nothing calling the route.
+ */
+export const PREVIEW_AUTOMATIONS = `${PREVIEW_FLAG_PREFIX}automations`
+
+/**
+ * Ask Kiro Crew, the desktop agent on macOS: its panel, shortcut, menu bar item
+ * and setup. Has SERVER behavior: off, the gateway refuses a new ask
+ * (`dashboard/handlers/computer_use_desktop_agent.py`), and the desktop app, which
+ * reads the switch from the gateway, offers none of it. The page's one reader is
+ * `useDesktopAgentOffered`. Default OFF, and OFF keeps what the person stored.
+ */
+export const PREVIEW_ASK_KIRO_CREW = `${PREVIEW_FLAG_PREFIX}ask-kiro-crew`
+
+/**
  * Every live preview-flag key, the ones the gateway keeps. Each one's name (see
  * {@link previewFlagName}) is a writable `dashboard.feature_previews.<name>` path
  * in the gateway config; `test_feature_previews_config.py` pins this list equal
@@ -406,10 +405,10 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_WIDGETS,
   PREVIEW_CREW_CLIENT,
   PREVIEW_CREW_REPLY_STATUS,
-  PREVIEW_USAGE_LIMIT_WINDOWS,
   PREVIEW_CREW_API_DATA,
-  PREVIEW_USAGE_LIMIT_PAUSE,
   PREVIEW_BACKGROUND_COMPACTION,
+  PREVIEW_AUTOMATIONS,
+  PREVIEW_ASK_KIRO_CREW,
 ]
 
 /**

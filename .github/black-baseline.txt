@@ -203,7 +203,6 @@ test/test_chat_slot_end_wait.py
 test/test_chat_title.py
 test/test_cli_desktop.py
 test/test_cli_lazy_imports.py
-test/test_cloud_ec2.py
 test/test_config_meta_stamp.py
 test/test_connections_kiro_spec_fields.py
 test/test_connections_l0_probe.py
@@ -213,7 +212,6 @@ test/test_continuable_followups.py
 test/test_crash_dump_store.py
 test/test_cron.py
 test/test_cron_acp_retry.py
-test/test_cron_approval_mode.py
 test/test_cron_arbiter_items.py
 test/test_cron_count_from_disk.py
 test/test_cron_dedup.py

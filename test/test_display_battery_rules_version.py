@@ -40,6 +40,10 @@ NOT_RULES: dict[str, str] = {
     "kiro_crew.atomic_write": "the owner-view switch writer; never reached from the battery",
     "kiro_crew._facade_mirror": "mirror facade glue: runs at import and on attribute access only",
     "kiro_crew.metrics.provider": "the fail-closed counter; it records a count, never a verdict",
+    "kiro_crew.security.shell_normalizer_walk": (
+        "the deny gate's shell lexer; known_key calls _iter_shell_chars from it only under "
+        "ESCAPED_QUOTES (a cron's run text), never on the battery's reading"
+    ),
 }
 
 # Inputs that make every display redactor take its matching path.
@@ -74,6 +78,10 @@ texts = [
     "https://x.example/%41%42%43%44%45%46%47%48%49%4a%4b%4c%4d%4e%4f%50%51%52",
     slack_manifest.deep_link("alias_1"),
     "中文 текст " + "z" * 300,
+    # A labelled value holding a quote its quoting escapes, on a shell line and in a JSON
+    # member: the battery's reading ends it at that quote and never walks the shell text.
+    "DB_PASSWORD='ab'\\''" + "x1Y2z3" * 4 + "'",
+    '{"password": "ab\\"' + "x1Y2z3" * 4 + '"}',
 ]
 seen = set()
 def prof(frame, event, arg):

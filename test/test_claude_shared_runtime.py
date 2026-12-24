@@ -12,13 +12,16 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from claude_settings_tier_helpers import empty_claude_settings_tiers
 
 from kiro_crew.acp.claude_shared_session import ClaudeSharedSession
 from kiro_crew.acp.harness import claude as claude_mod
 from kiro_crew.acp.harness import harness_for
+from kiro_crew.acp.no_model_provider import AcpModelListRefused
 from kiro_crew.acp.runtime_session_registry import terminate_session
 from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.acp.transport_errors import AcpError
@@ -34,6 +37,11 @@ from kiro_crew.security.redaction_structured.checks import base62_crc32
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 _ARGV = ["/opt/bin/claude-agent-acp"]
+
+
+@pytest.fixture(autouse=True)
+def _claude_settings_tiers(tmp_path, _floor_monkeypatch):
+    empty_claude_settings_tiers(tmp_path, _floor_monkeypatch)
 
 
 @pytest.fixture
@@ -636,6 +644,7 @@ class _SubstitutingPlane(_Plane):
         super().__init__(new_response)
         self.refusals = 0
         self.max_refusals = max_refusals
+        self.offered = "sonnet-y"
 
     async def send_and_await(self, method: str, params: dict, timeout: Any = None) -> dict:
         if method == "session/new" and self.refusals < self.max_refusals:
@@ -649,7 +658,7 @@ class _SubstitutingPlane(_Plane):
                     "message": "Internal error",
                     "data": {
                         "details": 'Model "opus-x" is restricted by your organization\'s '
-                        "settings. Using sonnet-y instead."
+                        f"settings. Using {self.offered.format(n=self.refusals)} instead."
                     },
                 }
             )
@@ -961,6 +970,50 @@ def test_a_refused_pin_falls_back_once_to_the_offered_model(
         with pytest.raises(AcpRuntimeError):
             asyncio.run(rt.create_session(cwd=str(tmp_path), agent="kirocrew"))
     assert [m for m, _ in plane.sent].count("session/new") == starts
+
+
+@pytest.mark.parametrize("refusals", [2, 10, 99], ids=["first", "last", "all_refused"])
+def test_a_refused_substitute_falls_to_the_users_own_list(harness, tmp_path, monkeypatch, refusals):
+    """The per-chat client's rule on the shared host, notice and error included."""
+    import json
+
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.providers.acp import AcpProvider
+
+    listed = ["sonnet", *(f"claude-sonnet-4-{n}" for n in range(9))]
+    started = f"claude-sonnet-4-{refusals - 2}"
+    user = tmp_path / "claude-empty-tiers" / "settings.json"
+    user.write_text(json.dumps({"availableModels": listed}))
+    plane = _SubstitutingPlane(
+        {"sessionId": "s-30", "models": {"currentModelId": started, "availableModels": []}},
+        max_refusals=refusals,
+    )
+    rt = _claude_runtime(plane)
+    if refusals < 99:
+        handle = asyncio.run(rt.create_session(cwd=str(tmp_path), agent="kirocrew"))
+        assert rt._session_harness_states["s-30"]._model == started
+        shared = SimpleNamespace(_handle=handle, _runtime=rt)
+        shared._harness_state_text = AcpSessionProvider._harness_state_text.__get__(shared)
+        read = AcpProvider.listed_model_notice.fget
+        assert started in read(SimpleNamespace(_client=shared, served_model=handle.served_model))
+        handle._model = "claude-opus-4-8"  # The configured pin, applied after the start.
+        assert read(SimpleNamespace(_client=shared, served_model=handle.served_model)) == ""
+        asyncio.run(rt.terminate_session("s-30"))
+    else:
+        with pytest.raises(
+            AcpModelListRefused, match="the model list in your Claude Code settings"
+        ):
+            asyncio.run(rt.create_session(cwd=str(tmp_path), agent="kirocrew"))
+    # The first request, the offered model, then the nine listed names in turn.
+    assert [m for m, _ in plane.sent].count("session/new") == min(refusals + 1, 11)
+
+
+def test_a_new_offer_on_each_refusal_ends_the_start(harness, tmp_path):
+    plane = _SubstitutingPlane({"sessionId": "s-31"}, max_refusals=50)
+    plane.offered = "sonnet-{n}"
+    with pytest.raises(AcpRuntimeError):
+        asyncio.run(_claude_runtime(plane).create_session(cwd=str(tmp_path), agent="kirocrew"))
+    assert [m for m, _ in plane.sent].count("session/new") == 3
 
 
 def test_a_substitution_retry_is_refused_once_the_settings_file_was_replaced(

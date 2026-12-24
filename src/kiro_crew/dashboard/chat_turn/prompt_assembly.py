@@ -104,6 +104,7 @@ if TYPE_CHECKING:
         _take_context_cap_seed,
     )
     from kiro_crew.dashboard.chat_turn.decisions_hooks import _session_auto_approves
+    from kiro_crew.dashboard.chat_turn.prompt_assembly_frontmatter import _strip_yaml_frontmatter
     from kiro_crew.dashboard.chat_turn.queue_drain import settle_drained_subagent_notices
     from kiro_crew.dashboard.chat_turn.regenerate_swap import (
         regenerate_replaced_rows,
@@ -173,7 +174,8 @@ async def _session_replay_history(
     the provider resumed its own native session or an explicit conversation reset
     asked for a cold start without history. *reset_out*, when given, gets ``True``
     appended when it was the reset, so the caller can keep the rest of the session
-    context from quoting the forgotten turns too.
+    context from quoting the forgotten turns too. A rotation successor's first
+    replay uses the window its rotation projected and clips its newest row.
     """
     compressed: str | None = ""
     # Provider-agnostic session replay: Kiro Crew's conversation_log
@@ -290,6 +292,9 @@ async def _session_replay_history(
                     len(compressed),
                 )
                 return compressed
+            _rotation_replay_window = state.sessions.rotation_replay_owed(session_key)
+            if type(_rotation_replay_window) is not int or _rotation_replay_window <= 0:
+                _rotation_replay_window = 0
             # The cold start a context-cap trim began (context_cap) replays a longer
             # tail, behind the trim note, the ledger snapshot and the tool pointers.
             _trim_seed = _take_context_cap_seed(session_key)
@@ -307,8 +312,10 @@ async def _session_replay_history(
                     current_message=_current_replay_message,
                     exclude_messages=regenerate_replaced_rows(slot)
                     + [q["_responsive_row"] for q in slot._queue if _held_row(slot, q)],
-                    model_window=window_for_provider_client(client),
+                    model_window=_rotation_replay_window or window_for_provider_client(client),
                     **_budget,
+                    clip_newest=bool(_rotation_replay_window),
+                    legacy_prefix=False,
                 )
                 or ""
             )
@@ -419,47 +426,6 @@ async def _checklist_resync(
     if _todo_resync:
         full_message = f"{_todo_resync}\n\n{full_message}"
     return full_message, _todo_sync_rendered, _todo_recovery_carried
-
-
-def _strip_yaml_frontmatter(content: str) -> str:
-    """Strip a leading YAML frontmatter block from prompt/SOP *content*.
-
-    Frontmatter carries display metadata (title, description) for the prompt
-    library UI; only the body is meant to reach the model, so injecting the
-    block would leak that metadata into the agent turn. Recognized only when
-    the first line is exactly ``---`` (an optional UTF-8 BOM is tolerated) and
-    removed through the next line that starts with ``---`` or is exactly
-    ``...``, plus any blank lines that follow the terminator. Deliberately
-    line-based — no YAML parser — so untrusted prompt files are never parsed,
-    and fail-open: with no terminator the whole file is treated as body and
-    returned unchanged rather than silently dropping content on malformed
-    frontmatter.
-
-    A fence LOCATOR, not a field parser — deliberately outside
-    ``kiro_crew.frontmatter`` (same stance as ``SkillsLoader.strip_frontmatter``).
-    The grammar that DECIDES what the prompt library shows as frontmatter is
-    ``frontmatter._COLUMN0_BLOCK_RE`` (the ``column0_fence`` extraction, reached
-    via ``_extract_sop_description`` → ``SkillsLoader._parse_frontmatter``),
-    whose closer only has to start with ``---`` — so this closer test mirrors
-    that, or a ``--- `` / ``---junk`` closer would display as metadata yet be
-    injected verbatim, reintroducing the leak. Editing either grammar means
-    revisiting the other. This locator strips a superset on purpose (BOM/CRLF
-    openers, a ``...`` closer): where the two disagree, erring toward stripping
-    withholds display metadata from the model, never body the UI treats as
-    content.
-    """
-    text = content.removeprefix("\ufeff")
-    lines = text.split("\n")
-    if not lines or lines[0].rstrip("\r") != "---":
-        return content
-    for idx in range(1, len(lines)):
-        probe = lines[idx].rstrip("\r").rstrip()
-        if probe.startswith("---") or probe == "...":
-            body_start = idx + 1
-            while body_start < len(lines) and not lines[body_start].strip():
-                body_start += 1
-            return "\n".join(lines[body_start:])
-    return content
 
 
 def _resolve_prompt_mention(
@@ -764,6 +730,7 @@ def _expand_dollar_skills(
             slot.agent or "kirocrew",
             project_dir=project_dir,
             provider_type=served_provider_label(served),
+            skills=skills,
         )
         resolved = skills.resolve_dollar_skills(message, project_dir, only=only)
     except Exception:
@@ -1607,11 +1574,16 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
 
                 _replay_background_boundary(state, session_key)
 
+                _rotation_replay_window = state.sessions.rotation_replay_owed(session_key)
+                if type(_rotation_replay_window) is not int or _rotation_replay_window <= 0:
+                    _rotation_replay_window = 0
                 history = await asyncio.to_thread(
                     _build_history_prefix,
                     slot,
                     conversation_log=state.conversation_log,
                     current_message=_current_replay_message,
+                    model_window=_rotation_replay_window or None,
+                    clip_newest=bool(_rotation_replay_window),
                 )
                 full_message = history + full_message
                 turn.full_message = full_message

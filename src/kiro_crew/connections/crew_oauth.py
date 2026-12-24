@@ -1009,6 +1009,12 @@ class SignIn:
             # RFC 9207 mix-up defence: the answer came from another server.
             self._done.set_exception(CrewOAuthError("issuer_mismatch"))
             return web.Response(status=400, text="This sign-in answer is not trusted.")
+        if self._dcr is not None and self._dcr.registered and not self._dcr.staged:
+            from kiro_crew.connections.crew_oauth_dcr import sign_in_answered
+
+            # Any trusted answer for this sign-in's state: the server took the redirect.
+            # A staged or owner-supplied client says nothing of the stored one, even under its id.
+            sign_in_answered(self.slug, self._dcr.client.client_id)
         if not code or "error" in request.query:
             # An error response is a refusal even beside a code. access_denied
             # is either the user declining or an organization policy blocking the
@@ -1065,7 +1071,7 @@ class SignIn:
                 tokens = dataclasses.replace(
                     tokens_from_response(doc, time.time()), client=issued_to
                 )
-                if self._custom is not None:
+                if self._custom is not None or self._dcr is not None and self._dcr.staged:
                     from kiro_crew.connections.crew_oauth_dcr import keep_client
 
                     # The client and the pair it issued land in one vault write.
@@ -1097,10 +1103,11 @@ class SignIn:
         except CrewOAuthError as exc:
             if exc.code in ("invalid_client", "unauthorized_client"):
                 # The next Connect registers again instead of reusing the dead one.
-                # Only the stored client is forgotten: an owner's replacement that
-                # was never stored must not take the working one with it.
+                # Only the stored client is forgotten: a replacement that was
+                # never stored must not take the working one with it.
                 stored = (await asyncio.to_thread(ClientStore().read, self.slug))[0]
-                if self._custom is None or stored == self._dcr.client:
+                unstored = self._custom is not None or self._dcr.staged
+                if not unstored or stored == self._dcr.client:
                     await forget_client(self.slug)
             raise
 
@@ -1289,6 +1296,16 @@ async def _revoke(slug: str, tokens: Tokens) -> bool:
             if not form_fields or set(form_fields) - {"token"}
             else None
         )
+        # A revoke is sent as the client that issued the pair. After an OAuth Apps
+        # change today's client is another app, and its secret proves nothing about
+        # the old token: nothing is sent and the revoke reads as not done. A pair
+        # stored without its client keeps today's.
+        if (
+            client is not None
+            and tokens.client
+            and _issuer(slug, tokens.client) != _issuer(slug, client.client_id)
+        ):
+            return False
         if form_fields:
             endpoint = _ENDPOINTS[slug]
             token = tokens.access if endpoint.get("revoke_token") == "access" else None
@@ -1553,6 +1570,11 @@ async def _start_mint_row(
     ):
         watcher.cancel()
         await sign_in.shutdown()
+    elif sign_in._dcr is not None and sign_in._dcr.registered and not sign_in._dcr.staged:
+        from kiro_crew.connections.crew_oauth_dcr import sign_in_opened
+
+        # The stored client, once its link is on the row: a failed start says nothing.
+        sign_in_opened(slug, sign_in._dcr.client.client_id)
     _audit("connections_crew_oauth_sign_in", "started", slug)
     return token
 

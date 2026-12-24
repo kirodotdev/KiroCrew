@@ -8,6 +8,7 @@ import { ArrowRight } from 'lucide-react'
 
 import { SettingsSection, SettingsCard, SettingsToggle } from '../../components/settings'
 import { FeaturePreviewIntroButton, type FeaturePreviewIntro } from '../../components/FeaturePreviewIntroDialog'
+import { useDesktopAgentOffered, useDesktopAgentWorksHere } from '../../hooks/useDesktopAgent'
 import { usePreviewFlag, useRemoteCrewChat } from '../../hooks/usePreviewFlag'
 import { clearPreviewFlagWriteError, usePreviewFlagWriteError, whenPreviewFlagSaved } from '../../hooks/usePreviewFlagServerSync'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -16,7 +17,7 @@ import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BACKGROUND_COMPACTION, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_USAGE_LIMIT_PAUSE, PREVIEW_USAGE_LIMIT_WINDOWS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BACKGROUND_COMPACTION, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -142,11 +143,11 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_CHAT_RUNTIME_SHARING: return i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing')
     case PREVIEW_KAS_SUBAGENTS: return i18nT('pages.developer.featurePreviewsTab.kas_subagents')
     case PREVIEW_POD_HOST_SIGN_IN: return i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in')
-    case PREVIEW_USAGE_LIMIT_WINDOWS: return i18nT('pages.developer.featurePreviewsTab.usage_limit_windows')
-    case PREVIEW_USAGE_LIMIT_PAUSE: return i18nT('pages.developer.featurePreviewsTab.usage_limit_pause')
     case PREVIEW_BACKGROUND_COMPACTION: return i18nT('pages.developer.featurePreviewsTab.background_compaction')
     case PREVIEW_CREW_REPLY_STATUS: return i18nT('pages.developer.featurePreviewsTab.crew_reply_status')
     case PREVIEW_CREW_API_DATA: return i18nT('pages.developer.featurePreviewsTab.crew_api_data')
+    case PREVIEW_ASK_KIRO_CREW: return i18nT('desktopAgent.ask')
+    case PREVIEW_AUTOMATIONS: return i18nT('pages.developer.featurePreviewsTab.automations')
     case PREVIEW_CREW_CLIENT: return i18nT('pages.developer.featurePreviewsTab.crew_client')
     case PREVIEW_APP_BROWSER_SDK: return i18nT('pages.developer.featurePreviewsTab.app_browser_sdk')
     case PREVIEW_INSTALLED_APP_CREW_API: return i18nT('pages.developer.featurePreviewsTab.installed_app_crew_api')
@@ -293,11 +294,13 @@ export function FeaturePreviewsSection() {
   const chatRuntimeSharing = usePreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING)
   const kasSubagents = usePreviewFlag(PREVIEW_KAS_SUBAGENTS)
   const podHostSignIn = usePreviewFlag(PREVIEW_POD_HOST_SIGN_IN)
-  const usageLimitWindows = usePreviewFlag(PREVIEW_USAGE_LIMIT_WINDOWS)
-  const usageLimitPause = usePreviewFlag(PREVIEW_USAGE_LIMIT_PAUSE)
   const backgroundCompaction = usePreviewFlag(PREVIEW_BACKGROUND_COMPACTION)
   const crewReplyStatus = usePreviewFlag(PREVIEW_CREW_REPLY_STATUS)
   const crewApiData = usePreviewFlag(PREVIEW_CREW_API_DATA)
+  const automationsPage = usePreviewFlag(PREVIEW_AUTOMATIONS)
+  const askKiroCrew = usePreviewFlag(PREVIEW_ASK_KIRO_CREW)
+  const askKiroCrewOffered = useDesktopAgentOffered()
+  const askKiroCrewWorksHere = useDesktopAgentWorksHere()
   const crewClient = usePreviewFlag(PREVIEW_CREW_CLIENT)
   // Kiro Managed Environments needs sign-in values a plain install does not hold, so
   // its row shows where the gateway says they are set (`managed_env_available`) OR
@@ -572,6 +575,17 @@ export function FeaturePreviewsSection() {
             onChange={v => setPreviewFlag(PREVIEW_CREW_API_DATA, v)}
           />
         )}
+        {/* Automations (`automations`): a read-only Customize tab of every
+            automation, grouped by trigger. NO ingress button: the tab appears in Customize. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
+            label={i18nT('pages.developer.featurePreviewsTab.automations')}
+            hint={i18nT('pages.developer.featurePreviewsTab.automations_desc')}
+            checked={automationsPage}
+            onChange={v => setPreviewFlag(PREVIEW_AUTOMATIONS, v)}
+          />
+        )}
         {/* Kiro Managed Environments (`crew_client`): a gateway switch read by the
             launch lane and at each sign-in (`managed_env/`, `auth/login/endpoints.py`).
             NO ingress button: the lane appears in the existing launch form. */}
@@ -669,6 +683,46 @@ export function FeaturePreviewsSection() {
             checked={explore}
             onChange={v => setPreviewFlag(PREVIEW_EXPLORE, v)}
           />
+        )}
+        {/* Ask Kiro Crew (`ask_kiro_crew`): the desktop agent on macOS. A gateway switch
+            the desktop app reads too (`runtime/desktop-agent/`): off, there is no panel,
+            shortcut, menu bar item or setup, and `kirocrew://ask` opens this row by its
+            settingId (`deep-link.js`). Its setup is in Computer Use, so the ingress link
+            shows once this window may draw that setup. It works only in the Mac
+            desktop app on the gateway that app spawned: anywhere else the switch says so
+            and cannot be turned on, only off. Until the app has answered it cannot be
+            turned on either, and says nothing yet. */}
+        {!previewsOff && (
+          <div>
+            <SettingsToggle
+              /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
+              label={i18nT('desktopAgent.ask')}
+              describedBy={askKiroCrewWorksHere === false ? 'ask-kiro-crew-where' : undefined}
+              hint={i18nT('pages.developer.featurePreviewsTab.ask_kiro_crew_desc')}
+              settingId="developer.ask-kiro-crew"
+              checked={askKiroCrew}
+              disabled={!askKiroCrewWorksHere && !askKiroCrew}
+              onChange={v => setPreviewFlag(PREVIEW_ASK_KIRO_CREW, v)}
+            />
+            {/* Under the row, not in it, so a switch that is disabled does not dim why. */}
+            {askKiroCrewWorksHere === false && (
+              <div id="ask-kiro-crew-where">
+                <Badge variant="muted">
+                  {askKiroCrew
+                    ? i18nT('pages.developer.featurePreviewsTab.ask_kiro_crew_mac_app_on')
+                    : i18nT('pages.developer.featurePreviewsTab.ask_kiro_crew_mac_app')}
+                </Badge>
+              </div>
+            )}
+            {askKiroCrewOffered && (
+              <div className="flex flex-wrap items-center gap-x-4 pt-1">
+                <Link to={settingsPath({ tab: 'computer-use' })} className={INGRESS_BUTTON_CLASS} data-testid="ask-kiro-crew-setup-link">
+                  {i18nT('pages.developer.featurePreviewsTab.ask_kiro_crew_setup')}
+                  <ArrowRight size={13} aria-hidden="true" />
+                </Link>
+              </div>
+            )}
+          </div>
         )}
         {/* Pending tool approvals to the notification bridge (`bridge_approvals`):
             a gateway switch read per approval (`notifications/bridge_approval_note.py`). */}
@@ -807,30 +861,6 @@ export function FeaturePreviewsSection() {
             hint={i18nT('pages.developer.featurePreviewsTab.kas_subagents_desc')}
             checked={kasSubagents}
             onChange={v => setPreviewFlag(PREVIEW_KAS_SUBAGENTS, v)}
-          />
-        )}
-        {/* Usage limit windows (`usage_limit_windows`): a gateway switch
-            (`usage_limit_contract.usage_limit_windows_on`). NO ingress button: the
-            windows show on a limit's error card and in the usage readout. */}
-        {!previewsOff && (
-          <SettingsToggle
-            /* no-config-key: a preview flag, synced to the gateway by previewFlags.ts */
-            label={i18nT('pages.developer.featurePreviewsTab.usage_limit_windows')}
-            hint={i18nT('pages.developer.featurePreviewsTab.usage_limit_windows_desc')}
-            checked={usageLimitWindows}
-            onChange={v => setPreviewFlag(PREVIEW_USAGE_LIMIT_WINDOWS, v)}
-          />
-        )}
-        {/* Pause agent work until your usage limit resets (`usage_limit_pause`): a gateway switch
-            (`usage_limit_pause.usage_limit_pause_on`). NO ingress button: the wait shows
-            on the sub-agent's row, the job's tab and one notice. */}
-        {!previewsOff && (
-          <SettingsToggle
-            /* no-config-key: a preview flag, synced to the gateway by previewFlags.ts */
-            label={i18nT('pages.developer.featurePreviewsTab.usage_limit_pause')}
-            hint={i18nT('pages.developer.featurePreviewsTab.usage_limit_pause_desc')}
-            checked={usageLimitPause}
-            onChange={v => setPreviewFlag(PREVIEW_USAGE_LIMIT_PAUSE, v)}
           />
         )}
         {/* Background compaction (`background_compaction`): a gateway switch

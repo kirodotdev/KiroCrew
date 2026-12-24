@@ -1006,7 +1006,7 @@ async def _consolidate(
         # absent from this consolidation prompt's keys.
 
         from kiro_crew.consolidation_person_facts import PERSON_FACTS_RULE, drop_unwritten_names
-        from kiro_crew.consolidation_semantic_shape import value_from_value_json
+        from kiro_crew.consolidation_semantic_shape import read_delete_flags, value_from_value_json
         from kiro_crew.memory_extraction_guidance import configured_guidance_block
 
         numbered = "\n\n".join(f"{i + 1}. {k}" for i, k in enumerate(keys))
@@ -1097,10 +1097,10 @@ async def _consolidate(
             return None
 
         # Once on the shared result, before it branches to the V1 and V2 (apply_consolidation)
-        # write paths: a fact sent as ``value_json`` is read as its ``value``; a misfiled
-        # ``lesson.*`` item moves to ``lessons`` for that path's dedup instead of a duplicate
-        # semantic row; a new name fact no user turn of the span holds is dropped.
-        result = value_from_value_json(result, self._logger)
+        # write paths: ``delete`` is read as the boolean it names, ``value_json`` as ``value``;
+        # a misfiled ``lesson.*`` item moves to ``lessons`` for that path's dedup, and a new
+        # name fact no user turn of the span holds is dropped.
+        result = value_from_value_json(read_delete_flags(result, self._logger), self._logger)
         result = _reroute_lesson_semantic_keys(result, self._logger)
         held = frozenset(semantic_snapshot) if has_vector else frozenset()
         result = drop_unwritten_names(result, _prompt_rows(chunk), self._logger, held)
@@ -1922,7 +1922,7 @@ async def _call_llm(
                 getattr(exc, "usage_limit", None) is True or getattr(exc, "throttle", None) is True
             )
             if refused_for_quota and not reply:
-                _ulp.record_hold(exc)
+                await _ulp.record_hold(exc)
                 self._logger.warning(
                     "LLM consolidation turn refused by the provider's quota or rate "
                     "limit after %.1fs",

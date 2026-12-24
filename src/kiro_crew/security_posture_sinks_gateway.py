@@ -191,9 +191,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "quoted an env file' into 'the seam stopped deciding'. Both scanners run, "
         "in the order credential-then-URL, over each half in FULL, and the clip to "
         "the consented budget is taken AFTER them -- a cut placed first can halve a "
-        "secret, and a half is a fragment neither pattern matches; a scanner that "
+        "secret, and a half is a fragment neither pattern matches. A key they missed "
+        "that crosses the clip is left out, or kept whole for the gate's scan "
+        "(`credential_cut`); a scanner that "
         "fails yields the empty string rather than the input, and the gate's own "
         "scan still refuses the whole request for a spelling this pass missed. "
+        "Text that quotes JSON is scanned again at every level of escaping, and a run "
+        "escaped deeper than the bound is left out. "
         "Nothing else about the "
         "turn is sent -- private reasoning is excluded at the read.",
     ),
@@ -211,9 +215,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "and refusing would mean the measurement never runs on the transcripts most "
         "worth measuring. Both scanners run, credential-then-URL, over each field in "
         "FULL, and the stage's clip is taken AFTER them -- a cut placed first can "
-        "halve a secret into a fragment neither pattern matches; a scanner that "
+        "halve a secret into a fragment neither pattern matches. A key they missed "
+        "that crosses the clip is left out, or kept whole for the gate's scan "
+        "(`credential_cut`); a scanner that "
         "fails yields the empty string rather than the input, and the gate's own "
         "scan still refuses the whole request for a spelling this pass missed. "
+        "A tool input is JSON text, so each field is scanned again at every level of escaping, and "
+        "a run escaped deeper than the bound is left out. "
         "Routed through `platform.context.redact_via_context` rather than the bare "
         "baseline pass, so a loaded companion's own credential and cookie spellings "
         "apply: this state is a whole transcript, and a baseline-only scrub would "
@@ -237,9 +245,12 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "run over each snippet in FULL, credential then URL, and the clip to 200 "
         "characters is taken AFTER them -- a cut placed first can halve a secret into "
         "a fragment neither pattern matches, the same order the mid-turn row above "
-        "states; a scanner that fails yields the empty string rather than the input, "
+        "states. A key they missed that crosses the clip is left out, or kept whole "
+        "for the gate's scan (`credential_cut`); "
+        "a scanner that fails yields the empty string rather than the input, "
         "and the gate's own scan still refuses the whole request for a spelling this "
-        "pass missed.",
+        "pass missed. Text that quotes JSON is scanned again at every level of escaping, "
+        "and a run escaped deeper than the bound is left out.",
     ),
     (
         "Member capability editor responses",
@@ -1096,6 +1107,20 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "before it is cut. The dashboard's own view is unchanged.",
     ),
     (
+        "Crew API tool call details",
+        "dashboard/crew_tool_data.py",
+        "What the engine said of a tool call and of an approval's options, served to the "
+        "machine owner in GET /v1/crew/chats/{chat_id}/stream and .../items and in the owner's "
+        "approvals: the input object, the edits, the paths, the kind, the call's id and the stop "
+        "reason. All of it is redacted in full (`always_scan`), whatever the owner's switch says. "
+        "The whole value is redacted as one text, before any part is left out for its size, "
+        "and each string of it alone, names too, and a "
+        "string is served only when both leave it standing, so a private key sent line by line "
+        "is not. A token cut in two over two values is known by neither reading, here as in the "
+        "text form. What cannot be settled is dropped and marked. A chat's saved row keeps the "
+        "kind and the status alone; the rest is only in the running turn's memory.",
+    ),
+    (
         "Crew API chat list",
         "dashboard/crew_api_chat_rows.py",
         "The title of each chat served by GET /v1/crew/chats, to the owner and to an app "
@@ -1103,6 +1128,16 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "credential scanner, and is then cut to its length cap; a grant with titles off "
         "gets null. Every other field of a row is an id, a time, a model name or a fixed "
         "value, never text written in the chat.",
+    ),
+    (
+        "Crew API chat change",
+        "dashboard/crew_api_chat_edit.py",
+        "The answer of PATCH /v1/crew/chats/{chat_id}, to the machine owner alone: the "
+        "chat list's row, redacted there, and the name of the chat's language model, which "
+        "passes the exfiltration-URL scanner, then the platform's active credential policy. "
+        "A refusal gives "
+        "the dashboard switch's own message. The audit row and the log hold the changed "
+        "field's name, never its value.",
     ),
     (
         "Crew API chat items",
@@ -1347,6 +1382,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "provider sign-in never leaves core.",
     ),
     (
+        "An app's remote hosts",
+        "apps/hosts_sdk.py",
+        "A host an app launched through `ctx.hosts`, as ids, states and times, and a failed "
+        "call's reason, on their way to the app (App Kit seam level 105). The launch job's "
+        "error line and a failure's text pass `redacted_for_app`, with a name from the "
+        "owner's profile registry replaced; the device-code sign-in prompt, AWS's unredacted "
+        "text and the failure log never cross.",
+    ),
+    (
         "An app's workflow runs",
         "apps/workflows_sdk.py",
         "The status, events and result of a Dynamic Workflow run an app started through "
@@ -1447,5 +1491,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "policy (`redact_via_context`) as one text, read with lines above the asked "
         "window so a key is seen whole; a key the read cut is withheld, and a "
         "redaction that fails shows nothing.",
+    ),
+    (
+        "The desktop agent's session reads",
+        "dashboard/desktop_agent_sessions.py",
+        "The person's session titles, cached summaries, folders and tags, and the "
+        "session search snippets, served by the `/api/desktop-agent-sessions` routes "
+        "to the desktop agent's own chat. Session text a model reads, so it can carry "
+        "a credential a tool printed: every string passes the credential and "
+        "exfiltration-URL redactors (`search_shown_text.installed_text`) "
+        "before it is put on one line, and again before it is cut.",
     ),
 )

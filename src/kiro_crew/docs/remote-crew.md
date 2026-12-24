@@ -259,6 +259,12 @@ not this one — owns the session:
 Only **live** sessions appear here. The other machine's closed ones are reachable
 through search.
 
+The same switch adds a connected machine's **Channels rooms** to the Channels
+page: one section per crew, under its name, below your own rooms. Open one to
+read it and post in it; it refreshes every few seconds while open. Everything
+else a room offers (closing it, adding or changing members, answering an
+approval, WhatsApp and Weixin setup) stays on that machine's own tab.
+
 ## Searching every machine's history
 
 With at least one machine connected, both search surfaces — the ⌘K palette's
@@ -568,6 +574,12 @@ fault on the way, such as a lease service that times out or refuses the
 connection, still shows on the Tunnel tile, and so does a failure it can't recover from by itself, such as a relay that refuses this version. A Crew
 you turned on with `remote-control on` shows every reason on the Tunnel tile in
 Settings → About.
+
+While Remote Control is connected, the Remote Control card shows this Crew's relay
+**Endpoint ID** with a copy button. A relay admin maps a Slack channel to that id.
+The row is hidden while Remote Control is stopped or locked, and after any failed
+read of the card's status, since the id it last read may be stale.
+`/api/remote-control` carries it as `endpoint_id` only while connected.
 
 A Shared Crew on the Kiro relay leases with its crew API key. Store the key under
 **Settings → Secrets**, then name it:

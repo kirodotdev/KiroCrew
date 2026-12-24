@@ -154,6 +154,8 @@ const NOTICE_FAMILIES = {
   credentials_refused: { role: 'error', card: 'error' },
   credentials_reload_failed: { role: 'error', card: 'error' },
   resource_wake_budget_paused: { role: 'notice', card: 'notice', tone: 'info' },
+  terminal_output_not_queued_full: { role: 'notice', card: 'notice', tone: 'warn' },
+  terminal_output_not_queued_secret: { role: 'notice', card: 'notice', tone: 'warn' },
 } as const satisfies Record<string, Family>
 
 export type GatewayNoticeToken = keyof typeof NOTICE_FAMILIES
@@ -270,6 +272,8 @@ const COPY_KEY = {
   credentials_refused: 'pages.chat.gatewayNotice.credentials_refused',
   credentials_reload_failed: 'pages.chat.gatewayNotice.credentials_reload_failed',
   resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
+  terminal_output_not_queued_full: 'pages.chat.gatewayNotice.terminal_output_not_queued_full',
+  terminal_output_not_queued_secret: 'pages.chat.gatewayNotice.terminal_output_not_queued_secret',
 } as const satisfies Record<GatewayNoticeToken, string>
 
 /** Copy for a row whose args carry a recovery ordinal (`n` of `max`). */
@@ -690,6 +694,14 @@ const LEGACY: readonly Legacy[] = [
   {
     re: /^Resource subscription (?<subscription>\S+) on (?<server>.+?) reached its (?<limit>\d+) wakes for (?<day>\S+) \(UTC\) and is paused until the next UTC day\. Updates meanwhile are folded into one wake after the pause\.$/u,
     token: 'resource_wake_budget_paused',
+  },
+  {
+    re: /^Paste the command's output into your message if the agent needs it\.$/u,
+    token: 'terminal_output_not_queued_full',
+  },
+  {
+    re: /^Paste the output yourself if the agent needs it\. It looked like a password or key\.$/u,
+    token: 'terminal_output_not_queued_secret',
   },
 ]
 

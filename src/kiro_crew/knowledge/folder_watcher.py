@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import os
+import traceback
 from datetime import datetime
 from fnmatch import fnmatch, fnmatchcase
 from pathlib import Path
@@ -18,7 +19,7 @@ from kiro_crew import _sqlite_compat
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.embeddings import PRIORITY_NORMAL
 from kiro_crew.platform_compat_links import strip_extended_length_prefix
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import as_written_refusal, is_sensitive_path
 from kiro_crew.sel import sel
 
 from .chunker import CHUNK_TOKEN_SIZE, MAX_CHUNKS_PER_FILE
@@ -31,6 +32,8 @@ from .kiroignore import load as load_kiroignore
 from .readers import FileReader, open_shared
 from .store import is_auto_registered
 
+# Paths are logged with %r: a name read from disk may hold a line break, and %s
+# would write the text after it as a log record of its own.
 logger = logging.getLogger(__name__)
 
 # Build-output dirs are excluded because a rebuild deletes/recreates hundreds of
@@ -182,6 +185,18 @@ def _within(candidate: str, base: str) -> bool:
     except ValueError:
         # Different drives on Windows -- definitionally not contained.
         return False
+
+
+def _is_restricted(resolved: str, walked: str) -> bool:
+    """Whether the file the walk found at *walked*, which resolves to *resolved*, is protected.
+
+    The walk goes into a Windows folder junction, so a store in a moved application data
+    folder can resolve to a path no rule names: it is judged by *walked* too.
+    """
+    if is_sensitive_path(resolved):
+        return True
+    walked = os.path.abspath(walked)
+    return as_written_refusal(resolved, pre_resolved=True, handed=walked) is not None
 
 
 def _resolve_at_ingest(file_path: str, root: str, confined: bool) -> tuple[str, str]:
@@ -469,7 +484,7 @@ class FolderWatcher:
         # A knowledge folder can sit on a slow or network mount, so even this
         # existence check runs in a worker thread.
         if not await asyncio.to_thread(Path(uri).is_dir):
-            logger.warning("Folder source %s path missing: %s", source_id, uri)
+            logger.warning("Folder source %s path missing: %r", source_id, uri)
             return {"error": f"Directory not found: {uri}"}
 
         # An int cap is used as stored, 0 included. Any other shape (a string, a
@@ -853,7 +868,7 @@ class FolderWatcher:
             try:
                 dedup_document(self.store, source_id, file_path=fpath, apply=True)
             except Exception:
-                logger.debug("Per-file dedup skipped for %s", fpath, exc_info=True)
+                logger.debug("Per-file dedup skipped for %r", fpath, exc_info=True)
 
     def _walk(self, root: str, ignore_patterns: list[str], extra_skip_dirs: set[str],
               include_extensions: set[str] | None = None,
@@ -977,10 +992,10 @@ class FolderWatcher:
                 if include_extensions is not None and ext not in include_extensions:
                     continue
                 resolved = str(Path(full_path).resolve())
-                if is_sensitive_path(resolved):
+                if _is_restricted(resolved, full_path):
                     continue
                 if confine_to_root and not _within(resolved, root_real):
-                    logger.debug("Skipping %s: resolves outside %s", full_path, root_real)
+                    logger.debug("Skipping %r: resolves outside %r", full_path, root_real)
                     continue
                 try:
                     st = os.stat(full_path)
@@ -1366,7 +1381,7 @@ class FolderWatcher:
             self.store.db.commit()
 
         await run_to_completion(_archive_and_forget)
-        logger.info("Deleted file removed: %s (%d items)", file_path, len(item_ids))
+        logger.info("Deleted file removed: %r (%d items)", file_path, len(item_ids))
 
     async def _ingest_file(self, file_path: str, source_id: str, namespace: str, props: dict,
                            old_item_ids: list[str],
@@ -1408,7 +1423,7 @@ class FolderWatcher:
         if confined:
             if not root_real or not _within(resolved, root_real):
                 logger.warning(
-                    "TOCTOU: path escaped the source root at ingest time: %s -> %s",
+                    "TOCTOU: path escaped the source root at ingest time: %r -> %r",
                     file_path, resolved)
                 sel().log_tool_invocation(
                     session_key="watcher", agent="folder-watcher",
@@ -1422,8 +1437,8 @@ class FolderWatcher:
                                           json.dumps(old_item_ids), now, "failed",
                                           "path resolved outside the source root")
                 return None, "failed"
-        if is_sensitive_path(resolved):
-            logger.warning("TOCTOU: sensitive path blocked at ingest time: %s -> %s", file_path, resolved)
+        if _is_restricted(resolved, file_path):
+            logger.warning("TOCTOU: sensitive path blocked at ingest time: %r -> %r", file_path, resolved)
             sel().log_tool_invocation(
                 session_key="watcher", agent="folder-watcher",
                 tool_name="knowledge.source.file.ingest_denied",
@@ -1507,7 +1522,7 @@ class FolderWatcher:
                 return
             except Exception:
                 logger.warning(
-                    "could not persist committed group for %s inside the "
+                    "could not persist committed group for %r inside the "
                     "commit callback; retrying under the writer lock",
                     file_path, exc_info=True)
             try:
@@ -1520,7 +1535,7 @@ class FolderWatcher:
                     raise
             except Exception:
                 logger.warning(
-                    "could not persist committed group for %s inside the "
+                    "could not persist committed group for %r inside the "
                     "commit callback; deferring to the caller's state write",
                     file_path, exc_info=True)
 
@@ -1581,7 +1596,17 @@ class FolderWatcher:
                 return None, refusal
             # An oversized file and a refusal are logged already. The row reads 'failed', not 'skipped', so the Knowledge page shows why.
             if refusal is None and not isinstance(e, FileTooLargeError):
-                logger.exception("Failed to ingest %s", file_path)
+                # The frames, not exc_info: a stock traceback ends with the error's
+                # own text, and a read error quotes the file's name. Each frame is
+                # named from memory; a stock one reads its source line from disk.
+                # shortcut: a chained cause's frames are not listed; use
+                # logger.exception once the log formatter escapes line breaks.
+                frames = "\n".join(
+                    f'  File "{frame.f_code.co_filename}", line {lineno}, in {frame.f_code.co_name}'
+                    for frame, lineno in traceback.walk_tb(e.__traceback__))
+                logger.error(
+                    "Failed to ingest %r: %s: %r\nTraceback (most recent call last):\n%s",
+                    file_path, type(e).__name__, str(e), frames)
             now = datetime.now().isoformat()
             await self._persist_state(source_id, file_path, "", 0, json.dumps(old_item_ids), now, "failed", str(e)[:500])
             return None, refusal or "failed"
