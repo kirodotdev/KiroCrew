@@ -206,14 +206,13 @@ def shell_in_front(sess: _TerminalSession) -> bool | None:
     return sess.proc is not None and fg == sess.proc.pid
 
 
-def readline_reading(sess: _TerminalSession) -> bool:
-    """Whether bash itself is reading a line at its prompt, by the terminal's mode.
+def line_editor_reading(sess: _TerminalSession) -> bool:
+    """Whether the tab's own shell reads a line in its editor, by the terminal's mode.
 
-    For a bash that writes no bracketed-paste marks (macOS's 3.2). Readline reads
-    with line mode, echo and CR-to-NL all off. A running command, ``read`` and
-    ``read -n`` keep at least one of them on, whatever they print.
-
-    A ``read -e`` opens readline too; the caller tells it apart by its question.
+    The mode is the live terminal's, so nothing a command prints can fake it. A line
+    editor turns line mode and echo off, and bash's readline CR-to-NL too. A running
+    command, ``read`` and ``read -n`` keep at least one of them on, whatever they print.
+    A ``read -e`` opens readline too; the caller tells it apart.
     """
     if termios is None or shell_in_front(sess) is not True:
         return False
@@ -221,18 +220,19 @@ def readline_reading(sess: _TerminalSession) -> bool:
         mode = termios.tcgetattr(sess.master_fd)  # wokeignore:rule=master
     except (termios.error, OSError, ValueError):
         return False
-    return not (mode[3] & (termios.ICANON | termios.ECHO) or mode[0] & termios.ICRNL)
+    if mode[3] & (termios.ICANON | termios.ECHO):
+        return False
+    return os.path.basename(sess.shell) == "zsh" or not mode[0] & termios.ICRNL
 
 
 def run_editor_open(sess: _TerminalSession) -> bool:
-    """Whether the tab's own shell took the command and reads a line again now.
+    """Whether the tab's shell took the command and reads a line again now.
 
-    A child with a line editor of its own (`bash -i`, a REPL) marks its reads too:
-    only the tab's shell in front counts.
+    A shell that writes bracketed-paste marks says so with them, too: a command it has
+    not taken yet waits at a prompt that is reading.
     """
-    if sess.run_output_accepted:
-        return sess.run_editor_reading and shell_in_front(sess) is not False
-    return sess.run_line_ended and readline_reading(sess)
+    said = sess.run_editor_reading if sess.run_output_accepted else sess.run_line_ended
+    return said and line_editor_reading(sess)
 
 
 #: The line editor's bracketed-paste "off" mark (bash 5.1+, zsh 5.1+): written once

@@ -6891,14 +6891,15 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   run has ended when the shell holds the terminal's foreground again and the
   output is quiet, and for a shell that writes bracketed-paste marks only once
   its line editor reads a new line at a prompt (`run_editor_reading`, so a
-  builtin waiting for input such as `read` is not done; a shell that writes no
-  marks has ended it once the terminal is in the mode readline reads with
-  (`readline_reading`), or, for another shell, once the same prompt is drawn
-  again); a question looks the same as a prompt there, so without the
+  builtin waiting for input such as `read` is not done). Outside a Bot's own thread
+  the live terminal must be in the mode a line editor reads with, too
+  (`line_editor_reading`), which nothing a command prints can fake; that mode alone
+  tells it for a shell that writes no marks, and for one with no line editor the same
+  prompt drawn again. A question looks the same as a prompt there, so without the
   shell's own end mark (OSC 133) only a plain command ends (`_is_plain`: lines of
   words and closed quotes joined by `&&`, `||`, `;` or `|`, no reserved word, `read`,
-  `$(...)`, here-document, `exec`, `source` or `eval`), and only at a line with the
-  first or last sign of the prompt it was typed at (a Bot's own thread, which gets one
+  `$(...)`, here-document, `exec`, `source` or `eval`), and with or without that
+  mark only at a line with the first or last sign of the prompt it was typed at (a Bot's own thread, which gets one
   line and no later one, takes any such line, and a child's return in an unmarked shell); what is queued for the next
   message is brought up to date each time the shell reads a line again, and when the
   watch ends; a command that exits its shell has ended; after 120 s it is queued as still running, as

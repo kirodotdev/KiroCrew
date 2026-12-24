@@ -53,7 +53,7 @@ from kiro_crew.dashboard.handlers.terminal_session import (
     PASTE_OFF,
     PASTE_ON,
 )
-from kiro_crew.dashboard.handlers.terminal_session import readline_reading as _readline_reading
+from kiro_crew.dashboard.handlers.terminal_session import run_editor_open as _run_editor_open
 from kiro_crew.dashboard.handlers.terminal_session import shell_in_front as _shell_in_front
 
 logger = logging.getLogger(__name__)
@@ -85,7 +85,7 @@ _ESCAPES = re.compile(
     r"|\x1b"
 )
 _CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
-_EXIT_MARK = re.compile(rb"\x1b\]133;D;(-?\d{1,3})(?:;[^\x07\x1b]*)?(?:\x07|\x1b\\)")
+_EXIT_MARK = re.compile(rb"\x1b\]133;D(?:;(-?\d{1,3}))?(?:;[^\x07\x1b]*)?(?:\x07|\x1b\\)")
 
 
 @dataclass(frozen=True)
@@ -366,8 +366,8 @@ def _drop_prompt_frame(lines: list[str], prompt: list[str]) -> list[str]:
     return out
 
 
-def exit_code(raw: bytes, prompt: list[str] | None = None) -> int | None:
-    """The exit code of the run in *raw*, when its shell wrote one.
+def _end_mark(raw: bytes, prompt: list[str] | None = None) -> re.Match[bytes] | None:
+    """The mark the shell wrote as the run in *raw* ended, with or without its status.
 
     Shell integration writes an OSC 133 ``D`` mark as the command ends, right
     before the next prompt. Only the last mark counts, and only when nothing but
@@ -385,9 +385,13 @@ def exit_code(raw: bytes, prompt: list[str] | None = None) -> int | None:
     # One prompt and nothing else, up to where its line editor starts reading:
     # what a shell writes after its own mark. Its text may differ from the last
     # prompt's (a `cd` changes the path it shows), so only its height is checked.
-    if len(after) > max(len(frame), 1):
-        return None
-    return int(mark.group(1))
+    return None if len(after) > max(len(frame), 1) else mark
+
+
+def exit_code(raw: bytes, prompt: list[str] | None = None) -> int | None:
+    """The exit code of the run in *raw*, when its shell wrote one (:func:`_end_mark`)."""
+    mark = _end_mark(raw, prompt)
+    return None if mark is None or mark.group(1) is None else int(mark.group(1))
 
 
 def _watchable(sess: Any, slot_key: str) -> bool:
@@ -463,44 +467,38 @@ def _is_plain(command: str) -> bool:
     return bool(lines)
 
 
-def _first_prompt(raw: bytes, prompt: list[str], command: str) -> list[str]:
-    """The prompt the command was typed at: *prompt*, or the one a fresh tab drew after
-    the command was sent, before its echo."""
-    found = run_prompt(raw, prompt)
-    if found:
-        return found
+def _drawn_prompt(raw: bytes, command: str) -> list[str]:
+    """The prompt a fresh tab drew after *command* was sent, just before its echo."""
     first = command.strip().partition("\n")[0]
+    lines = _plain_lines(raw.decode("utf-8", errors="replace"))
     # The terminal can echo the command by itself first, with no prompt before it.
-    for line in _plain_lines(raw.decode("utf-8", errors="replace"))[:_PROMPT_LINES]:
+    for i, line in enumerate(lines[: 2 * _PROMPT_LINES]):
         if line.endswith(first) and line[: -len(first)].strip():
-            return [line[: -len(first)].rstrip()]
+            above = [ln for ln in lines[:i] if ln != first]
+            return prompt_block("\n".join([*above, line[: -len(first)]]).encode())
     return []
 
 
 def _back_at_prompt(raw: bytes, prompt: list[str], command: str) -> bool:
-    """Whether the line the shell's editor reads is its prompt again after *command*.
+    """Whether the line the shell's editor reads is *prompt* again, where *command* was
+    typed.
 
-    Yes at the shell's own end mark (OSC 133), which a question cannot write. Without
-    it, only for a plain command (:func:`_is_plain`), and only at a line that starts or
-    ends with the sign the prompt it was typed at does.
+    Only at a line that starts or ends with the sign the prompt it was typed at does,
+    and only after the shell's own end mark (OSC 133) or for a plain command
+    (:func:`_is_plain`). The mark alone is no proof: a recording the command prints can
+    hold one, with a question after it.
 
     shortcut: a question a function or an alias asks in a line that ends in the prompt's
     own sign counts as the prompt; have the shell mark its prompt if that is reported.
     """
-    typed = command.strip()
-    lines = _plain_lines(raw.decode("utf-8", errors="replace"))
-    # A block's earlier lines write a mark each, and a fresh tab's first prompt can
-    # write one before the command's echo: neither is this command's.
-    since = _plain_lines(raw[raw.rfind(b"\x1b]133;D") :].decode("utf-8", errors="replace"))
-    if "\n" not in typed and not any(typed in line for line in since):
-        if exit_code(raw, run_prompt(raw, prompt)) is not None:
-            return True
-    if not _is_plain(command):
+    last = _plain_lines(raw.decode("utf-8", errors="replace"))[-1]
+    if not prompt or not last:
         return False
-    typed_at = _first_prompt(raw, prompt, command)
-    if not typed_at or not lines[-1]:
+    # A block's earlier lines write a mark each, so there it says nothing of the last.
+    marked = "\n" not in command.strip() and _end_mark(raw, prompt) is not None
+    if not (marked or _is_plain(command)):
         return False
-    before, now = _shape(typed_at[-1]), _shape(lines[-1])
+    before, now = _shape(prompt[-1]), _shape(last)
     return (
         now == before
         or (now[-1] == before[-1] and not now[-1].isalnum())
@@ -523,7 +521,7 @@ async def collect(
     bracketed-paste "off" mark, which says the line was accepted. A shell that
     writes those marks has ended the run once its line editor reads a new line at
     a prompt; one that writes none, once the terminal is in the mode readline reads
-    with (:func:`_readline_reading`), or the same prompt is drawn again (a shell with
+    with (:func:`_run_editor_open`), or the same prompt is drawn again (a shell with
     no line editor). The first key typed after the command (an answer or another
     command) ends the read. With
     *still_running* the run's end is waited for all the same, and a run that
@@ -542,7 +540,10 @@ async def collect(
         await asyncio.sleep(_POLL_SECONDS)
     start = sess.run_output_from
     before = bytes(sess.scrollback[: max(len(sess.scrollback) - (sess.output_bytes - start), 0)])
-    prompt = prompt_block(before)
+    # Saved once, from before the command's output, and never looked for again: a later
+    # line is the command's to print. A tab whose shell has drawn no prompt yet ends on
+    # a fresh line, and its first one is read with the command's echo below.
+    prompt = prompt_block(before) if _plain_lines(before.decode("utf-8", "replace"))[-1] else []
     shell = os.path.basename(getattr(sess, "shell", "") or "")
     marked, bash = shell == "zsh", shell == "bash"
     began = loop.time()
@@ -599,8 +600,9 @@ async def collect(
         if sess.output_bytes != last_bytes:
             last_bytes, last_change = sess.output_bytes, now
         if not prompt and sess.run_output_next is None:
-            # Kept from here: long output pushes it out of the scrollback.
-            prompt = _first_prompt(_taken(sess, start), prompt, command)
+            raw = _taken(sess, start)
+            if len(raw) == sess.output_bytes - start:  # nothing fell out of it yet
+                prompt = _drawn_prompt(raw, command)
         if accepted_at is None and getattr(sess, "run_output_accepted", False):
             accepted_at = now
         front = _shell_in_front(sess) if sess.master_fd >= 0 else None  # wokeignore:rule=master
@@ -631,10 +633,8 @@ async def collect(
             if not front:
                 seen_child = True
             elif now - last_change >= _QUIET_SECONDS:
-                if getattr(sess, "run_output_accepted", False):
-                    reading = sess.run_editor_reading
-                else:
-                    reading = sess.run_line_ended and _readline_reading(sess)
+                # A Bot's own thread keeps the shell's own word, as before.
+                reading = _run_editor_open(sess) if to_end else sess.run_editor_reading
                 raw = _taken(sess, start)
                 # A shell with no line editor (`dash`) shows only its prompt again.
                 plain = to_end and not (bash or marked or sess.run_output_accepted)
