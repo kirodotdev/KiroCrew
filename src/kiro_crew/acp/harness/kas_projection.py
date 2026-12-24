@@ -263,6 +263,13 @@ def project(req: ProjectionRequest) -> ProjectionResult:
             from kiro_crew.channel_host.bot_grant import bot_chat_spec
 
             spec = bot_chat_spec(spec, session_key)
+        else:
+            # A Bot's own chat on another agent (the reserved default member,
+            # a Bot bound to an agent of the owner's own) still answers the
+            # channels given to it; any other session's spec is unchanged.
+            from kiro_crew.channel_host.bot_grant import granted_chat_spec
+
+            spec = granted_chat_spec(spec, session_key)
         # A child a Bot started runs under the Bot's identity: its held
         # limits ask here too (the worker's are applied in its own merge).
         from kiro_crew.mate_held_rules import HeldLimitsNotApplied, held_child_spec

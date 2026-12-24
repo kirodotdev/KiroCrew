@@ -73,6 +73,9 @@ class CallerScopeState:
     scope_tasks: set["asyncio.Task[None]"] = field(default_factory=set)
     call_gate: "Optional[call_gate.CallGate]" = None
     tab_tools: Optional[tuple[str, str]] = None
+    #: A copy per chat could not start: they would share one browser profile
+    #: (``tab_tenancy.saved_profile_launch``).
+    saved_profile: bool = False
     tab_active: dict[str, int] = field(default_factory=dict)
     #: The session whose tabs live in the browser's default context, the one
     #: holding the user's persistent profile: the first caller (``_tab_context``).
@@ -132,6 +135,11 @@ def _adjustable(self: Backend) -> bool:
     return not self.supports_caller_identity
 
 
+def note_saved_profile(self: Backend, argv: list[str]) -> None:
+    """Keep what the start command says about the server's browser profile."""
+    state(self).saved_profile = tab_tenancy.saved_profile_launch(argv)
+
+
 def note_tools_list(self: Backend, pending: "_PendingRequest", msg: dict[str, Any]) -> None:
     """Learn each tool's scope from a complete ``tools/list`` answer on this backend.
 
@@ -162,7 +170,7 @@ def note_tools_list(self: Backend, pending: "_PendingRequest", msg: dict[str, An
             )
             if st.call_gate is None and st.gated_tools:
                 st.call_gate = call_gate.CallGate(lambda fid, frame: _gated_write(self, fid, frame))
-            if tab_tenancy.single_page_browser(tools):
+            if tab_tenancy.single_page_browser(tools) and not state(self).saved_profile:
                 # No tab to give each chat: every chat gets its own copy. One
                 # already shared is recycled, and its stubs respawn privately.
                 self._record_hazard(hazards.HAZARD_SINGLE_PAGE_BROWSER, any_client=True)

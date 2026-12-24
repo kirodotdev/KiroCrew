@@ -958,6 +958,10 @@ async def spawn_backend(
     backend._stderr_tail = stderr_tail
     backend.start_id = start_id
     backend.temp_dir = backend_tmp
+    # Imported here so the facade's star-import surface stays as it was.
+    from kiro_crew.mcp_gateway.backend_caller_scope import note_saved_profile
+
+    note_saved_profile(backend, [command, *args])
     if backend_tmp is not None:
         # Liveness anchor for the daemon-boot sweep: a SIGKILL'd daemon can
         # leave this backend running (start_new_session), and the next boot

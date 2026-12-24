@@ -586,7 +586,7 @@ export function MembersPageProfileCard({
 }: MembersPageProfileCardProps) {
   const { t } = useTranslation()
   const { profileRegistryQuery } = crewEditing
-  const { cardFaceRef, schedGuardRef, schedAtStakeRef, requestCloseProfile, clearProfileSetting } = profileCard
+  const { cardFaceRef, schedGuardRef, schedAtStakeRef, requestCloseProfile, clearProfileSetting, openProfile } = profileCard
   const { isRunning, activeView } = rosterView
   const { activeSlot, freshStart, askFreshStart, confirmedSlot, activeCollision } = thread
   const {
@@ -816,7 +816,7 @@ export function MembersPageProfileCard({
       settingsBody={<Suspense fallback={null}><CrewProfileSettings member={activeView} slotKey={confirmedSlot || null} waiting={!confirmedSlot} onStartersDraftChange={onStartersDraftChange} openSetting={profile.setting} onSettingOpened={clearProfileSetting} /></Suspense>}
       // The owner's only, as Pause is; a Bot this gateway does not hold has no entry here.
       channelsBody={pauseOpen && activeSlug && activeMemberName && !activeCollision
-        ? <BotChannelsSection slug={activeSlug} member={activeMemberName} name={crewDisplayName(activeView ?? active)} />
+        ? <BotChannelsSection slug={activeSlug} member={activeMemberName} name={crewDisplayName(activeView ?? active)} onChooseHarness={() => openProfile('profile', 'acp_backend')} />
         : null}
       onClose={requestCloseProfile}
       onRequestBack={requestProfileBack}

@@ -443,6 +443,55 @@ describe('BotChannelsSection', () => {
     expect(screen.getByText(i18nT('pages.membersPage.bot_channels_restart_caption'))).toBeTruthy()
   })
 
+  it('offers no Connect and says why when the Bot runs on a harness without the tools', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({ ...EMPTY, no_tools_harness: 'OpenCode' })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    const notice = await screen.findByTestId('bot-channels-no-tools')
+    expect(notice.textContent).toBe(i18nT('pages.membersPage.bot_channels_no_tools', { name: 'Momo', harness: 'OpenCode' }))
+    expect(screen.queryByTestId('bot-channel-connect-slack')).toBeNull()
+  })
+
+  it('still says the Bot cannot reply when Slack is already connected', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({ ...SAVED, no_tools_harness: 'OpenCode' })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    expect(await screen.findByTestId('bot-channels-no-tools')).toBeTruthy()
+    // The connection itself stays editable.
+    expect(screen.getByTestId('bot-channel-slack')).toBeTruthy()
+  })
+
+  it('opens the harness picker from the no-tools row', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({ ...EMPTY, no_tools_harness: 'OpenCode', reply_harnesses: ['Claude Code', 'Kiro Agent'] })
+    const choose = vi.fn()
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" onChooseHarness={choose} />)
+    const row = await screen.findByTestId('bot-channels-no-tools')
+    // The second line names the harnesses that bring replies back.
+    expect(row.textContent).toContain('Claude Code')
+    expect(row.textContent).toContain('Kiro Agent')
+    fireEvent.click(row)
+    expect(choose).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a connection refused for the harness with the same reason', async () => {
+    // The harness changed after the page read it: the server refuses the create.
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue(EMPTY)
+    vi.mocked(api.saveBotChannel).mockRejectedValue(
+      new ApiError(409, 'refused', JSON.stringify({ error: 'refused', code: 'harness_without_channel_tools', harness: 'Goose' })),
+    )
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-connect-slack'))
+    fireEvent.change(screen.getByTestId('bot-channel-bot_token'), { target: { value: 'xoxb-1' } })
+    fireEvent.change(screen.getByTestId('bot-channel-app_token'), { target: { value: 'xapp-1' } })
+    fireEvent.change(screen.getByTestId('bot-channel-allow_senders'), { target: { value: 'W0177LYHHB9' } })
+    fireEvent.click(screen.getByTestId('bot-channel-save'))
+    expect((await screen.findByTestId('bot-channel-save-error')).textContent).toContain(
+      i18nT('pages.membersPage.bot_channels_no_tools', { name: 'Momo', harness: 'Goose' }),
+    )
+  })
+
   it('creates a connection with both tokens and the owner as the only sender', async () => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)
     vi.mocked(api.botChannels).mockResolvedValue(EMPTY)

@@ -20314,6 +20314,8 @@
       "bot_channels_remove_body": "{{productName}} 重启后，{{name}} 不再接收 {{channel}} 的消息。保存的令牌会留在 {{settings}} > {{secrets}} 里，你可以在那里删除。",
       "bot_channels_save_error": "无法保存连接",
       "bot_channels_err_local": "请在运行 {{productName}} 的电脑上设置。",
+      "bot_channels_no_tools": "{{name}} 运行在 {{harness}} 上，它无法在聊天应用中回复。",
+      "bot_channels_no_tools_fix": "切换到 {{harnesses}} 即可回复",
       "bot_channels_err_bot_token": "Bot 令牌以 xoxb- 开头。",
       "bot_channels_err_app_token": "应用级令牌以 xapp- 开头。",
       "bot_channels_err_senders": "至少添加一个 Slack 成员 ID，例如 U0123ABC。",

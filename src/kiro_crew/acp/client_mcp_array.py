@@ -73,6 +73,7 @@ from kiro_crew.acp.types import (
     ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
+    ACP_BACKENDS_MATE_WORKER_KIT,
     ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS,
     ACP_BACKENDS_MEMBER_DISPATCH,
     ACP_BACKENDS_MEMBER_PANEL,
@@ -735,7 +736,6 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
     mounted = _predicted_dispatch_mount(self)
     try:
         from kiro_crew.acp.session_mcp import session_mcp_projection
-        from kiro_crew.bot_chat_app_tools import carries_app_tools
         from kiro_crew.mate_spec_policy import applies_spec_policy
 
         def project(session_control_mounted: bool | None) -> SessionMcpProjection:
@@ -748,9 +748,9 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
                 spec_policy_honoured=applies_spec_policy(self.backend),
                 # What this start mounts for a crewmate's worker, so its kit follows it.
                 session_control_mounted=session_control_mounted,
-                bot_app_tools_carried=carries_app_tools(
-                    self._agent, self._session_key or "", self.backend
-                ),
+                # A Bot's own chat gets its extra servers on a host that carries a
+                # per-session spec, whatever its agent (``_crewmate_conductor_spec``).
+                bot_app_tools_carried=self.backend in ACP_BACKENDS_MATE_WORKER_KIT,
             )
 
         projection = project(mounted)

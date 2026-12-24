@@ -20314,6 +20314,8 @@
       "bot_channels_remove_body": "{{productName}} の再起動後、{{name}} は {{channel}} を聞かなくなります。保存したトークンは {{settings}} > {{secrets}} に残り、そこで削除できます。",
       "bot_channels_save_error": "接続を保存できませんでした",
       "bot_channels_err_local": "{{productName}} が動いているコンピューターで設定してください。",
+      "bot_channels_no_tools": "{{name}} は {{harness}} で動いていますが、これはチャットアプリで返信できません。",
+      "bot_channels_no_tools_fix": "返信するには {{harnesses}} に切り替えてください",
       "bot_channels_err_bot_token": "Bot トークンは xoxb- で始まります。",
       "bot_channels_err_app_token": "アプリレベルトークンは xapp- で始まります。",
       "bot_channels_err_senders": "Slack メンバー ID を 1 つ以上追加してください（例: U0123ABC）。",
