@@ -1908,6 +1908,10 @@ Bot is imported and each is `config_rejected`. What the code does
   other Bot none of its files is opened, and each store it holds is `not_restored` /
   `carried_for_other_bot` unless this install already has that store, so a Bot here
   never receives the dashboard or briefing of an archive Bot that shares its slug.
+  The import also installs nothing of the folder at the slug of a Bot whose name the
+  manifest lists in `bot_declarations_not_carried`. Whoever made the archive wrote that
+  list, so the import reads it as names. It keeps the strings among the first 500
+  entries and writes them to the summary clipped and capped.
 
 Each store installs add-only: built in the Bot's stage, a random owner-only
 `.bot-stage-<32 hex>` directory made by exclusive mkdir in the import's private

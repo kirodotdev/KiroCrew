@@ -44,7 +44,7 @@ from portability_bot_helpers import (
     tree_bytes,
 )
 
-from conftest import make_dir_link
+from conftest import make_dir_link, requires_symlinks
 from kiro_crew import (
     crew_teams,
     mate_config,
@@ -190,8 +190,11 @@ def test_an_export_behind_a_linked_members_root_never_reports_its_bots_whole(
     assert [line for line in summary["items"] if "bot Atlas (not whole:" in line], summary["items"]
 
 
-def _overlay_only_atlas(homes: Homes, tmp_path: Path) -> Path:
-    """Home ``a`` exported, its Bot Atlas named by the overlay alone."""
+def _overlay_only_atlas(homes: Homes, tmp_path: Path, *, linked: bool = False) -> Path:
+    """Home ``a`` exported, its Bot Atlas named by the overlay alone.
+
+    With *linked* the overlay is first moved outside the home and linked back.
+    """
     from kiro_crew.config.loader import update_config_locked
     from kiro_crew.members import member_dir
 
@@ -204,6 +207,11 @@ def _overlay_only_atlas(homes: Homes, tmp_path: Path) -> Path:
         mc / "config.json", mutate=lambda doc: (moved.update(doc["agents"].pop("Atlas")), doc)[1]
     )
     (mc / "config.local.json").write_text(json.dumps({"agents": {"Atlas": moved}}), "utf-8")
+    if linked:
+        outside = tmp_path / "outside" / "config.local.json"
+        outside.parent.mkdir()
+        shutil.move(str(mc / "config.local.json"), str(outside))
+        (mc / "config.local.json").symlink_to(outside)
     _invalidate_config_cache()
     return export_archive(tmp_path / "a.zip")
 
@@ -236,6 +244,79 @@ async def test_s1_merge_restores_a_bot_only_the_overlay_names(
     assert "Atlas" in [r["bot"] for r in summary["bots"]]
     row = _row(summary, "Atlas")
     assert (row["roster"], row["dashboard"], row["briefing"]) == (roster, "restored", "restored")
+
+
+@requires_symlinks
+def test_a_replace_reports_a_bot_only_a_linked_overlay_names(homes, tmp_path) -> None:
+    # The archive never carries a settings file that is a link, so its settings declare
+    # no Atlas. The export names the Bot, and the import says that it did not arrive.
+    archive = _overlay_only_atlas(homes, tmp_path, linked=True)
+    assert "config.local.json" not in archive_members(archive)
+    homes.use("b")
+
+    summary = apply_import_zip(archive, mode="replace")
+
+    row = _row(summary, "Atlas")
+    assert (row["roster"], row["part_reasons"]["roster"]) == ("skipped", "not_carried"), row
+    assert row["in_roster"] is False, row
+    assert "bots" in summary["refused_merges"], summary
+
+
+def _behind_a_linked_config_json(homes: Homes, tmp_path: Path) -> tuple[MadeBot, Path]:
+    """Home ``a`` exported with its ``config.json`` behind a link; Nova and the archive.
+
+    Atlas and Nova are made by the create path, each with a dashboard. A regular overlay
+    then holds Nova's ``agents`` entry and the record of Nova's store, both copied from
+    the home's own config document, so the archive's settings declare Nova and a home
+    that installs them can resolve Nova's store.
+    """
+    mc = homes.use("a")
+    apply_dashboard(create_bot("Atlas"), ATLAS_PAGE)
+    nova = create_bot("Nova")
+    apply_dashboard(nova, '<p data-dashboard-field="goal">nova</p>')
+    doc = json.loads((mc / "config.json").read_text(encoding="utf-8"))
+    overlay = {
+        "agents": {"Nova": doc["agents"]["Nova"]},
+        "memory_stores": {nova.store: doc["memory_stores"][nova.store]},
+    }
+    outside = tmp_path / "outside" / "config.json"
+    outside.parent.mkdir()
+    shutil.move(str(mc / "config.json"), str(outside))
+    (mc / "config.json").symlink_to(outside)
+    (mc / "config.local.json").write_text(json.dumps(overlay), "utf-8")
+    _invalidate_config_cache()
+    return nova, export_archive(tmp_path / "a.zip")
+
+
+@requires_symlinks
+def test_a_replace_reports_both_bots_of_a_linked_config_json(homes, tmp_path) -> None:
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.memory_stores import MEMORY_DB_FILE, MEMORY_STORES_DIR_NAME
+
+    nova, archive = _behind_a_linked_config_json(homes, tmp_path)
+    assert "config.json" not in archive_members(archive)
+    mc = homes.use("b")
+
+    summary = apply_import_zip(archive, mode="replace")
+
+    # Preconditions, before anything else: the fixture must reach the path it pins.
+    # (a) This home's config holds Nova and the record of its store.
+    cfg = KiroCrewConfig.load()
+    assert "Nova" in cfg.agents and nova.store in cfg.memory_stores, "precondition (a)"
+    # (b) Nova's own database stands here, so the roster's check on disk passes.
+    assert (mc / MEMORY_STORES_DIR_NAME / nova.store / MEMORY_DB_FILE).is_file(), "precondition (b)"
+
+    # Atlas is declared only behind the link: the export names it and the import says so.
+    atlas_row = _row(summary, "Atlas")
+    assert (atlas_row["roster"], atlas_row["part_reasons"]["roster"]) == ("skipped", "not_carried")
+    # The export walked no Bot, so Nova's absent stores are not read as stores it never had.
+    nova_row = _row(summary, "Nova")
+    assert nova_row["roster"] == "imported", nova_row
+    assert (nova_row["dashboard"], nova_row["briefing"]) == ("not_restored", "not_restored")
+    assert nova_row["part_reasons"]["dashboard"] == "not_carried", nova_row
+    assert nova_row["part_reasons"]["briefing"] == "not_carried", nova_row
+    assert summary["bot_declarations_not_carried"] == ["Atlas"]
+    assert "bots" in summary["refused_merges"], summary
 
 
 def _destination_with_own_data(homes: Homes) -> tuple[Path, dict[str, dict[str, bytes | None]]]:

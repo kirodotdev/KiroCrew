@@ -451,6 +451,10 @@ keeps it whole. The archive names the directory by slug alone, so it is installe
 for the Bot it was carried for (`carried_slugs`: the archive's own config names this
 same Bot). For any other Bot it is not opened, and the part is `not_restored` with
 `carried_for_other_bot` unless a dashboard is already here (see [config](config.md)).
+The import judges a Bot whose name the manifest lists in `bot_declarations_not_carried`
+the same way. The `carried_slugs` check reads the archive's own settings. A Bot here
+whose identity differs from the one those settings give counts as another Bot, even
+when a linked settings file that the archive did not carry gave it that identity.
 An existing dashboard counts as the Bot's own only when the Bot was
 already on this install as the same Bot (`owned_slugs`); one that belonged to a
 different Bot of that slug is left alone and reported `not_restored` with

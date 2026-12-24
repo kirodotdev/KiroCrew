@@ -91,7 +91,7 @@ import re
 import secrets
 import shutil
 import stat
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -1719,6 +1719,8 @@ def install_bot_stores(
     notices: dict[str, list[str]] | None = None,
     not_carried: bool = False,
     carried_slugs: frozenset[str] | None = None,
+    withheld_for: Collection[str] = (),
+    not_carried_for: Collection[str] = (),
 ) -> list[PartOutcome]:
     """Install every imported Bot's dashboard and briefing stores; one row per part.
 
@@ -1740,6 +1742,13 @@ def install_bot_stores(
     it holds is ``not_restored`` / ``carried_for_other_bot`` unless this install
     already has that store, which is then reported as one already here
     (:func:`_here_or`).
+
+    *withheld_for* names Bots that are given nothing of the archive's folder at their
+    slug, as a Bot whose slug is not carried (``portability_bots`` passes the names
+    the archive lists in ``bot_declarations_not_carried``: that folder was carried
+    for the Bot the source ran, and the archive's settings declare another).
+    *not_carried_for* names Bots for which a store the archive does not hold is
+    judged as under *not_carried*.
 
     A store the archive does not hold for a Bot is ``none``: the Bot had none. With
     *not_carried* (the archive's manifest says its export carried no Bot's member
@@ -1764,6 +1773,7 @@ def install_bot_stores(
     for bot in bots:
         try:
             owned = owned_slugs is None or bot.slug in owned_slugs
+            carried = carried_slugs is None or bot.slug in carried_slugs
             out.extend(
                 _install_one(
                     snap,
@@ -1772,8 +1782,8 @@ def install_bot_stores(
                     index,
                     refused=refused,
                     owned=owned,
-                    for_this_bot=carried_slugs is None or bot.slug in carried_slugs,
-                    not_carried=not_carried,
+                    for_this_bot=carried and bot.name not in withheld_for,
+                    not_carried=not_carried or bot.name in not_carried_for,
                     notices=notices,
                 )
             )

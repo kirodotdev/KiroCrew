@@ -825,6 +825,207 @@ class TestRoster:
         assert (mc / "config.json").read_bytes() == before
 
 
+_SETTINGS = ("config.json", "config.local.json")
+#: The manifest key that names the Bots whose declaration the archived settings do not carry.
+_LEFT_OUT = "bot_declarations_not_carried"
+_STORES_LEFT_OUT = "bot_member_stores_not_carried"
+
+
+def _link_out(path: Path, outside: Path) -> None:
+    """Move settings file *path* to *outside* and leave a link to it at *path*."""
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(path), str(outside))
+    path.symlink_to(outside)
+
+
+def _settings(
+    mc: Path, base: dict, overlay: dict | None = None, linked: tuple[str, ...] = ()
+) -> None:
+    """Home *mc* with the agents *base* in ``config.json`` and *overlay* in ``config.local.json``.
+
+    Each leaf of *linked* is then moved outside the home and linked back.
+    """
+    path = mc / "config.json"
+    doc = json.loads(path.read_text()) if path.is_file() else {}
+    _write(path, json.dumps({**doc, "agents": base}))
+    if overlay is not None:
+        _write(mc / "config.local.json", json.dumps({"agents": overlay}))
+    for leaf in linked:
+        _link_out(mc / leaf, mc.parent / f"{mc.name}-linked" / leaf)
+
+
+def _archived_settings(zip_bytes: bytes) -> dict[str, dict]:
+    """The settings documents the archive really holds, by leaf name."""
+    held: dict[str, dict] = {}
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        for name in zf.namelist():
+            leaf = name.split("/", 1)[1]
+            if leaf in _SETTINGS:
+                held[leaf] = json.loads(zf.read(name))
+    return held
+
+
+def _declared_by(*docs: dict) -> dict[str, tuple[str, str]]:
+    """The Bots the merge of *docs* declares, by the one rule the export and the import share."""
+    from kiro_crew import portability_bot_types
+    from kiro_crew.config.resolution import _deep_merge
+
+    merged: dict = {}
+    for doc in docs:
+        merged = _deep_merge(merged, doc)
+    return portability_bot_types.declared_identities(merged)
+
+
+class TestDeclarationsNotCarried:
+    """The export names each Bot the source ran that the archived settings do not declare."""
+
+    ATLAS = {"member_id": "atlas", "kiro_agent": "Atlas"}
+    NOVA = {"member_id": "nova", "kiro_agent": "Nova"}
+
+    @pytest.fixture
+    def home(self, patched_config_dir, mates_dir) -> Path:
+        return patched_config_dir
+
+    @requires_symlinks
+    def test_a_bot_only_a_linked_overlay_names_is_listed(self, home):
+        _settings(home, {"Atlas": self.ATLAS}, {"Nova": self.NOVA}, ("config.local.json",))
+
+        fields = portability_bot_export.export_bots(str(home)).fields
+
+        assert fields[_LEFT_OUT] == ["Nova"]
+        assert f"{_LEFT_OUT}_more" not in fields
+
+    @requires_symlinks
+    def test_a_linked_overlay_that_changes_a_bots_identity_lists_it(self, home):
+        base = {"Atlas": {"member_id": "atlas"}}
+        overlay = {"Atlas": {"member_id": "atlas-7"}}
+        _settings(home, base, overlay, ("config.local.json",))
+
+        assert portability_bot_export.export_bots(str(home)).fields[_LEFT_OUT] == ["Atlas"]
+
+    @requires_symlinks
+    def test_a_linked_overlay_that_changes_only_a_bots_store_lists_it(self, home):
+        # A version-1 Bot keeps its name-derived slug on either store, so the folder the
+        # export walks at that slug is the followed Bot's, and the archived settings
+        # declare the other one.
+        base = {"Atlas": {"memory_store": "work"}}
+        overlay = {"Atlas": {"memory_store": "personal"}}
+        _settings(home, base, overlay, ("config.local.json",))
+
+        bots = portability_bot_export.export_bots(str(home))
+
+        assert bots.fields[_LEFT_OUT] == ["Atlas"]
+        assert bots.roster == (("Atlas", "atlas"),)
+
+    def test_a_regular_overlay_lists_nothing(self, home):
+        # Control: the documents of the first test, with the overlay a regular file.
+        _settings(home, {"Atlas": self.ATLAS}, {"Nova": self.NOVA})
+
+        bots = portability_bot_export.export_bots(str(home))
+
+        assert sorted(bots.roster) == [("Atlas", "atlas"), ("Nova", "nova")]
+        assert _LEFT_OUT not in bots.fields
+        assert bots.fields == {
+            **portability_bot_export.bot_manifest_fields(list(bots.roster)),
+            "bots_on_user_agents": [],
+        }
+
+    @requires_symlinks
+    def test_the_list_is_capped_and_the_rest_is_counted(self, home, monkeypatch):
+        monkeypatch.setattr(portability_bot_export, "MAX_LISTED_BOTS", 2)
+        overlay = {name: {"member_id": name.lower()} for name in ("Nova", "Ova", "Pova")}
+        _settings(home, {"Atlas": self.ATLAS}, overlay, ("config.local.json",))
+
+        fields = portability_bot_export.export_bots(str(home)).fields
+
+        assert fields[_LEFT_OUT] == ["Nova", "Ova"]
+        assert fields[f"{_LEFT_OUT}_more"] == 1
+
+    @requires_symlinks
+    def test_a_linked_config_json_lists_every_bot_it_declares(self, home):
+        _settings(home, {"Atlas": self.ATLAS, "Nova": self.NOVA}, linked=("config.json",))
+
+        bots = portability_bot_export.export_bots(str(home))
+
+        assert bots.fields[_LEFT_OUT] == ["Atlas", "Nova"]
+        # As today: a linked config.json is not read for the roster, so no Bot is walked.
+        assert bots.roster == ()
+
+    @requires_symlinks
+    def test_a_regular_overlay_still_declares_its_bot_beside_a_linked_config_json(self, home):
+        base = {"Atlas": self.ATLAS, "Nova": self.NOVA}
+        _settings(home, base, {"Nova": self.NOVA}, ("config.json",))
+
+        assert portability_bot_export.export_bots(str(home)).fields[_LEFT_OUT] == ["Atlas"]
+
+    @requires_symlinks
+    def test_two_linked_settings_files_list_every_bot_they_declare(self, home):
+        _settings(home, {"Atlas": self.ATLAS}, {"Nova": self.NOVA}, _SETTINGS)
+
+        assert portability_bot_export.export_bots(str(home)).fields[_LEFT_OUT] == ["Atlas", "Nova"]
+
+    @requires_symlinks
+    def test_a_linked_file_whose_target_is_gone_lists_nothing(self, home, tmp_path):
+        # Control: the loader reads nothing through a dangling link, and neither does the list.
+        _settings(home, {"Atlas": self.ATLAS})
+        (home / "config.local.json").symlink_to(tmp_path / "gone.json")
+
+        bots = portability_bot_export.export_bots(str(home))
+
+        assert bots.roster == (("Atlas", "atlas"),)
+        assert _LEFT_OUT not in bots.fields
+
+    @requires_symlinks
+    @pytest.mark.parametrize(
+        ("base", "overlay", "linked"),
+        [
+            ({"Atlas": ATLAS}, {"Nova": NOVA}, ("config.local.json",)),
+            ({"Atlas": ATLAS, "Nova": NOVA}, {"Nova": NOVA}, ("config.json",)),
+            ({"Atlas": ATLAS}, {"Nova": NOVA}, _SETTINGS),
+            (
+                {"Atlas": {"memory_store": "work"}},
+                {"Atlas": {"memory_store": "personal"}},
+                ("config.local.json",),
+            ),
+        ],
+        ids=["linked-overlay", "linked-config", "both-linked", "store-only"],
+    )
+    def test_the_list_agrees_with_the_settings_the_archive_holds(self, home, base, overlay, linked):
+        # What the archive carries is read from the archive itself, not from a second
+        # read of the home: a name is listed when the settings members it holds do not
+        # declare that Bot with the identity the source ran.
+        _settings(home, base, overlay, linked)
+
+        zip_bytes, manifest = create_export_zip()
+
+        listed = manifest[_LEFT_OUT]
+        held = _archived_settings(zip_bytes)
+        assert sorted(held) == sorted(set(_SETTINGS) - set(linked))
+        carried = _declared_by(*(held[leaf] for leaf in _SETTINGS if leaf in held))
+        ran = _declared_by({"agents": base}, {"agents": overlay})
+        assert ran, "the fixture declares no Bot"
+        assert listed == sorted(name for name in ran if carried.get(name) != ran[name])
+        assert listed, "the fixture leaves no Bot out"
+
+    @requires_symlinks
+    def test_a_linked_config_json_says_no_bots_stores_were_carried(self, home, tmp_path):
+        base = {"Atlas": self.ATLAS, "Nova": self.NOVA}
+        _settings(home, base, {"Nova": self.NOVA}, ("config.json",))
+
+        bots = portability_bot_export.export_bots(str(home))
+
+        assert bots.fields[_STORES_LEFT_OUT] == "linked_config"
+        assert bots.roster == ()
+        # Control: with a regular config.json the stores are walked, whatever the overlay is.
+        walked = tmp_path / "walked"
+        _settings(walked, {"Atlas": self.ATLAS}, {"Nova": self.NOVA}, ("config.local.json",))
+        assert _STORES_LEFT_OUT not in portability_bot_export.export_bots(str(walked)).fields
+        # Control: a linked config.json whose documents declare no Bot left no store out.
+        empty = tmp_path / "empty"
+        _settings(empty, {}, linked=("config.json",))
+        assert _STORES_LEFT_OUT not in portability_bot_export.export_bots(str(empty)).fields
+
+
 def _user_agent(name: str) -> None:
     """A user-level agent file declaring *name*, under another stem."""
     _write(paths_mod.kiro_agents_dir() / f"user-{name.lower()}.json", json.dumps({"name": name}))

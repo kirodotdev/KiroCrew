@@ -49,6 +49,7 @@ from kiro_crew import (
 )
 from kiro_crew.portability_bot_bindings import REBUILD
 from kiro_crew.portability_bot_types import (
+    DECLARATIONS_NOT_CARRIED,
     LOAD_CONFIG,
     MEMBER_STORES_NOT_CARRIED,
     NOT_WHOLE_STATUSES,
@@ -58,6 +59,7 @@ from kiro_crew.portability_bot_types import (
     ImportedBot,
     PartOutcome,
     crewmate_file_state,
+    declared_identities,
     is_reserved_bot_name,
     raw_entry_identity,
     raw_entry_slug,
@@ -277,19 +279,13 @@ def destination_bots(mc: Path, doc: Any = LOAD_CONFIG) -> dict[str, tuple[str, s
     identity is ``portability_bot_types.raw_entry_identity``, so a version-1 Bot is
     listed with an empty ``member_id``; an entry with no identity (not an object, or a
     value that is not a string) is not listed: it can be the same Bot as no archive
-    Bot. Empty when there is no readable config.
+    Bot. Empty when there is no readable config. The rule is
+    ``portability_bot_types.declared_identities``, the one an export lists the Bots of
+    its settings by.
     """
     if doc is LOAD_CONFIG:
         doc = _destination_document(mc)
-    agents = doc.get("agents") if isinstance(doc, Mapping) else None
-    found: dict[str, tuple[str, str]] = {}
-    for name, entry in agents.items() if isinstance(agents, Mapping) else ():
-        if not isinstance(name, str) or is_reserved_bot_name(name):
-            continue
-        identity = raw_entry_identity(entry)
-        if identity is not None:
-            found[name] = identity
-    return found
+    return declared_identities(doc)
 
 
 def _sessions_listing(snap: Path) -> dict[str, os.DirEntry] | None:
@@ -1111,6 +1107,9 @@ def _restore_bots(
 ) -> None:
     customised = _manifest_names(manifest, "crewmate_files_customised")
     records = _manifest_records(manifest)
+    # The Bots the source ran whose declaration its archived settings do not carry: a
+    # settings file behind a link declared them (``portability_bot_export``).
+    left_out = _manifest_names(manifest, DECLARATIONS_NOT_CARRIED)
     imported = list(bots.bots)
     outcomes = list(bots.outcomes)
     owned = bots.owned_slugs
@@ -1130,10 +1129,17 @@ def _restore_bots(
             owned_slugs=owned,
             notices=store_notices,
             # The export left every Bot's member stores out (a linked ``members``
-            # root): a Bot with no carried store is then not one that had none.
+            # root, or a linked ``config.json``): a Bot with no carried store is then
+            # not one that had none.
             not_carried=MEMBER_STORES_NOT_CARRIED in manifest,
             # The archive's folder at a slug goes only to the Bot it was carried for.
             carried_slugs=bots.carried_slugs,
+            # A listed name's folder was carried for the Bot the source ran, and the
+            # archive's settings declare another: nothing of it is installed here. A
+            # store the archive lacks is not one such a Bot never had, unless this
+            # install had the Bot itself before the import.
+            withheld_for=left_out,
+            not_carried_for=left_out - bots.owned_names,
         ),
     )
     minimal_kept: set[str] = set()
@@ -1187,6 +1193,7 @@ def _restore_bots(
     except Exception:  # noqa: BLE001 - the orphan list is a report; lose it, not the import
         logger.warning("Could not list the orphaned member threads", exc_info=True)
         orphans = []
+    outcomes += _left_out_rows(left_out, bots, outcomes)
     written = _minimal_file_bots(crewmates, minimal_kept)
     _write_summary(
         summary,
@@ -1200,6 +1207,30 @@ def _restore_bots(
         manifest,
         archive_bots=bots.archive_bots,
     )
+
+
+def _left_out_rows(
+    left_out: Iterable[str], bots: PreparedBots, outcomes: Iterable[PartOutcome]
+) -> list[PartOutcome]:
+    """A roster row for each listed Bot that this install does not hold after the import.
+
+    *left_out* are the names of the manifest's ``bot_declarations_not_carried``: the
+    Bots the source ran whose declaration its archived settings do not carry. A name
+    gets ``skipped`` / ``not_carried`` unless it is reserved, is an imported Bot,
+    already has an outcome, or is an agent of the installed config (unread: it holds
+    none). A name the install holds and did not import keeps what it has: whether it
+    is the listed Bot cannot be told by a name.
+    """
+    seen = {bot.name for bot in bots.bots} | {outcome.bot for outcome in outcomes}
+    try:
+        held = set(bots.config.agents) if bots.config is not None else set()
+    except Exception:  # noqa: BLE001 - an unread roster holds no name
+        held = set()
+    return [
+        PartOutcome(name, "roster", "skipped", "not_carried")
+        for name in sorted(left_out)
+        if not is_reserved_bot_name(name) and name not in seen and name not in held
+    ]
 
 
 def _merged_notices(*maps: Mapping[str, Iterable[str]]) -> dict[str, list[str]]:
@@ -1374,6 +1405,24 @@ def _write_summary(
     if customised_more:
         summary["crewmate_files_customised_more"] = customised_more
         lines.append(f"bots ({customised_more} more had added abilities that were not carried)")
+    declared_more = _more_count(manifest, f"{DECLARATIONS_NOT_CARRIED}_more")
+    if declared_more:
+        summary[f"{DECLARATIONS_NOT_CARRIED}_more"] = declared_more
+        lines.append(
+            f"bots ({declared_more} more were declared in a linked settings file and not carried)"
+        )
+    # Every import of an archive that lists such a Bot says so, whatever each row says.
+    declared = sorted(
+        name
+        for name in _manifest_names(manifest, DECLARATIONS_NOT_CARRIED)
+        if not is_reserved_bot_name(name)
+    )
+    if declared:
+        summary[DECLARATIONS_NOT_CARRIED] = [_clip(name) for name in declared[:MAX_BOT_ROWS]]
+        lines.append(
+            f"bots ({len(declared)} declared in a linked settings file at the source "
+            "were not carried)"
+        )
     report_lines(summary, lines)
     if any_refused:
         _flag_refused(summary)

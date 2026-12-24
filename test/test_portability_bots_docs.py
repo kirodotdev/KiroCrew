@@ -35,6 +35,8 @@ REQUIRED_IDENTIFIERS: dict[str, tuple[str, ...]] = {
         "held_by_other_bot",
         "owned_slugs",
         "owned_names",
+        "bot_declarations_not_carried",
+        "declared_identities",
         "before_import",
         "merged_store_entry",
         "export_bots",

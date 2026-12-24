@@ -130,6 +130,16 @@ BOT_MEMBERS_DIR = "bot-members"
 #: archive that holds none as a Bot that had none.
 MEMBER_STORES_NOT_CARRIED = "bot_member_stores_not_carried"
 
+#: The reason word :data:`MEMBER_STORES_NOT_CARRIED` carries when the export walked no
+#: Bot because ``config.json`` is a link: its roster read never goes through one.
+LINKED_CONFIG = "linked_config"
+
+#: The manifest key that names the Bots the source ran whose declaration the archived
+#: settings do not carry: a settings file behind a link declared them, or gave them
+#: another identity. An export never follows a settings link into the archive, so the
+#: import learns of those Bots from this list alone. Names only, sorted and capped.
+DECLARATIONS_NOT_CARRIED = "bot_declarations_not_carried"
+
 #: Largest dashboard ``instance.json`` read to learn which package it pins: the
 #: export reading the source's and the import reading the staged one share it, so
 #: a record the import accepts is never one the export dropped its package for.
@@ -403,6 +413,26 @@ def raw_entry_identity(entry: Any) -> tuple[str, str] | None:
     if not isinstance(member_id, str) or not isinstance(store, str):
         return None
     return member_id, store
+
+
+def declared_identities(doc: Any) -> dict[str, tuple[str, str]]:
+    """The Bots config document *doc* declares: name -> ``(member_id, memory_store)``.
+
+    Each string name of its ``agents`` table that is not reserved
+    (:func:`is_reserved_bot_name`) and whose entry has an identity
+    (:func:`raw_entry_identity`). Empty when *doc* is not an object or holds no
+    ``agents`` object. An export and an import decide which Bots a settings document
+    declares by this one function.
+    """
+    agents = doc.get("agents") if isinstance(doc, Mapping) else None
+    found: dict[str, tuple[str, str]] = {}
+    for name, entry in agents.items() if isinstance(agents, Mapping) else ():
+        if not isinstance(name, str) or is_reserved_bot_name(name):
+            continue
+        identity = raw_entry_identity(entry)
+        if identity is not None:
+            found[name] = identity
+    return found
 
 
 class BoundedReadError(ValueError):

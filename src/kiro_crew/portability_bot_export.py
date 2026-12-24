@@ -46,6 +46,8 @@ from kiro_crew.portability_bot_types import (
     BOT_ARTIFACTS_DIR,
     BOT_MEMBERS_DIR,
     CARRIED_MEMBER_SINGLE_FILES,
+    DECLARATIONS_NOT_CARRIED,
+    LINKED_CONFIG,
     MAX_CREWMATE_FILE_BYTES,
     MAX_RECORD_BYTES,
     MEMBER_STORES_NOT_CARRIED,
@@ -54,6 +56,7 @@ from kiro_crew.portability_bot_types import (
     carried_member_file,
     carried_pin,
     crewmate_file_state,
+    declared_identities,
     is_reserved_bot_name,
     raw_entry_slug,
     read_fd_at_most,
@@ -627,6 +630,49 @@ def user_agent_fields(doc: Mapping[str, Any] | None) -> dict[str, Any]:
     return fields
 
 
+#: The two settings files that declare Bots, in the order the loader merges them.
+_SETTINGS_FILES: tuple[str, ...] = ("config.json", "config.local.json")
+
+
+def _declared(mc_real: str, *, follow: bool) -> dict[str, tuple[str, str]]:
+    """The Bots the two settings files of *mc_real* declare, by identity.
+
+    ``declared_identities`` of ``config.json`` with ``config.local.json`` merged over
+    it, as the loader merges them. A file that is a link is read through its resolved
+    target when *follow*, as :func:`read_effective_document` reads a linked overlay,
+    and is left out when not. So ``follow=False`` gives the settings as the archive
+    carries them, and ``follow=True`` the ones the loader runs. Each file is read by
+    :func:`read_config_document`; one it does not give as an object adds nothing.
+    """
+    from kiro_crew.config.resolution import _deep_merge
+
+    merged: dict[str, Any] = {}
+    for leaf in _SETTINGS_FILES:
+        path = os.path.join(mc_real, leaf)
+        if os.path.islink(path):
+            if not follow:
+                continue
+            path = os.path.realpath(path)
+        doc = read_config_document(os.path.dirname(path), os.path.basename(path))
+        if doc is not None:
+            merged = _deep_merge(merged, dict(doc))
+    return declared_identities(merged)
+
+
+def declarations_not_carried(mc_real: str) -> list[str]:
+    """The Bots the source runs whose declaration the archived settings do not carry.
+
+    ``[]`` unless a settings file is a link, so no other install pays a second read.
+    Else the sorted names that the followed settings declare (:func:`_declared`) and
+    that the settings as archived do not declare with the same identity.
+    """
+    if not any(os.path.islink(os.path.join(mc_real, leaf)) for leaf in _SETTINGS_FILES):
+        return []
+    ran = _declared(mc_real, follow=True)
+    carried = _declared(mc_real, follow=False)
+    return sorted(name for name, identity in ran.items() if carried.get(name) != identity)
+
+
 def linked_members_fields(mc_real: str) -> dict[str, Any]:
     """The manifest key of an export that carries no Bot's member stores, with the reason.
 
@@ -654,6 +700,8 @@ class ExportBots:
     ``roster`` is what :func:`iter_bot_store_files` walks; ``fields`` is
     :func:`bot_manifest_fields` of that same roster with :func:`user_agent_fields` of
     the document it came from, and :func:`linked_members_fields` when it has a Bot.
+    When a settings file is a link, ``fields`` also names what the archived settings
+    leave out (:func:`export_bots`).
     """
 
     roster: tuple[tuple[str, str], ...] = ()
@@ -665,10 +713,32 @@ def export_bots(mc_real: str) -> ExportBots:
 
     The export writes and measures the archive from this one value, so the Bot stores
     it carries and the manifest that describes them come from the same read.
+
+    An export never follows a settings file that is a link into the archive, and the
+    loader does read through one. So with a linked ``config.json`` or
+    ``config.local.json`` the fields gain ``bot_declarations_not_carried``
+    (:func:`declarations_not_carried`, capped as every list here, with its ``_more``
+    count). When ``config.json`` itself is the link, the roster read gives no Bot and
+    no Bot's stores are walked: if the settings the loader runs declare a Bot, the
+    fields then say so with ``bot_member_stores_not_carried`` and the reason word
+    ``linked_config``, as a linked ``members`` root does.
     """
     doc = read_effective_document(mc_real)
     bots = roster(doc) if doc is not None else []
     fields = {**bot_manifest_fields(bots), **user_agent_fields(doc)}
     if bots:
         fields.update(linked_members_fields(mc_real))
+    left_out, more = _capped(declarations_not_carried(mc_real))
+    if left_out:
+        fields[DECLARATIONS_NOT_CARRIED] = left_out
+        if more:
+            fields[f"{DECLARATIONS_NOT_CARRIED}_more"] = more
+    if (
+        doc is None
+        and os.path.islink(os.path.join(mc_real, "config.json"))
+        and _declared(mc_real, follow=True)
+    ):
+        # Without the key the import would read an archive that holds no store of a
+        # Bot as a Bot that had none.
+        fields[MEMBER_STORES_NOT_CARRIED] = LINKED_CONFIG
     return ExportBots(roster=tuple(bots), fields=fields)

@@ -2164,7 +2164,22 @@ writes `bot_member_stores_not_carried: "linked_tree_root"`
 `SKIP_LINKED_TREE_ROOT` word): the export never follows that root, since the archive
 would ship whatever the link names, so no Bot's record, briefing or pinned package is
 found below it and none rides, and without the key the import would read such an
-archive as one whose Bots had no dashboard.
+archive as one whose Bots had no dashboard. The archive holds no settings file that is
+a link, and the loader does read through one. So when `config.json` or
+`config.local.json` is a link, the export reads the Bots the two files declare
+(`portability_bot_types.declared_identities`) twice. The first reading follows each
+link (`portability_bot_export._declared`, the bounded read of the resolved target) and
+is what the install runs. The second leaves each linked file out and is what the
+archive carries. `bot_declarations_not_carried`
+(`portability_bot_export.declarations_not_carried`) lists the sorted names of the
+first reading that the second does not hold with the same `member_id` and
+`memory_store`, at most 500, the rest counted in `bot_declarations_not_carried_more`.
+The export writes the key when the list is not empty, and an install with no linked
+settings file makes no second read. When `config.json` itself is the link, the roster
+read gives no Bot and the export walks no Bot's stores. If the followed settings
+declare a Bot, the export then also writes
+`bot_member_stores_not_carried: "linked_config"`, so the import does not read a store
+the archive lacks as one the Bot never had.
 
 The import's Bot work lives in `portability_bots.py`, which `apply_import_zip` calls
 at fixed points. A memory-only import makes none of these calls, so its archive and
@@ -2284,7 +2299,9 @@ summary are byte-identical to one built without the Bot work.
   a name it may hold cannot be ruled out. An absent overlay, and an absent
   or null section, read as empty, and the Bots are judged as usual. A skipped Bot
   carries its reason: `name_taken`,
-  `slug_taken`, `member_id_taken`, `store_taken`, `store_not_carried`,
+  `slug_taken`, `member_id_taken`, `store_taken`, `store_not_carried`, `not_carried`
+  (a name the manifest lists in `bot_declarations_not_carried`, a row `restore_bots`
+  adds, below),
   `workspace_taken`, `config_rejected`, `write_failed`, `no_member_id` (a V1 Bot),
   `held_by_other_bot` (a crewmate file at the name that is not the Bot's own by the
   rule below, or any file there when the owner record cannot be read,
@@ -2370,11 +2387,15 @@ summary are byte-identical to one built without the Bot work.
   guard, with no per-Bot retry: when that call raises, every part that unit owns
   (for `install_bot_stores`, the dashboard and the briefing) is reported not whole
   with `write_failed` for every Bot. A dashboard or briefing the archive does not hold
-  for a Bot is `none`, which leaves the Bot whole: it had none to carry. When the
-  manifest has `bot_member_stores_not_carried` (the exporting install kept `members`
-  behind a link or a junction, so its export carried no Bot's member stores), what the
-  Bot had is not known: such a store is then reported as one already here when this
-  install has it (`kept` when it is the Bot's own, `held_by_other_bot` otherwise) and
+  for a Bot is `none`, which leaves the Bot whole, since it had none to carry. In two
+  cases the archive does not say what the Bot had, and such a store is not `none`. The
+  first is a manifest with `bot_member_stores_not_carried`. The exporting install kept
+  `members` behind a link or a junction (`linked_tree_root`), or its `config.json` was
+  a link (`linked_config`), so its export carried no Bot's member stores. The second
+  is a Bot whose name the manifest lists in `bot_declarations_not_carried` and that
+  this install did not have as the same Bot before the import (`not_carried_for`). In
+  both cases the import reports such a store as one already here when this install
+  has it (`kept` when it is the Bot's own, `held_by_other_bot` otherwise) and as
   `not_restored` with `not_carried` when it does not
   (`portability_bot_stores._absent`), so the Bot is not whole and `bots` is in
   `refused_merges`. The archive names a Bot's stores by slug alone
@@ -2383,7 +2404,11 @@ summary are byte-identical to one built without the Bot work.
   because the archive's `config.json` was refused, say, no file of that folder is
   opened: each store it holds is `not_restored` with `carried_for_other_bot`, unless
   this install already has that store, which is then reported as one already here
-  (`portability_bot_stores._here_or`). The parts are the Bot stores (`portability_bot_stores.install_bot_stores`, see
+  (`portability_bot_stores._here_or`). A Bot whose name the manifest lists in
+  `bot_declarations_not_carried` gets nothing of the archive's folder at its slug
+  either, whether or not it was here as the same Bot (`withheld_for`), and the import
+  reports each store that folder holds the same way. The parts are the Bot stores
+  (`portability_bot_stores.install_bot_stores`, see
   [artifacts](artifacts.md) and [dashboard instances](dashboard-instances.md)), the
   minimal crewmate files (`portability_bot_crewmates.restore_crewmate_files`, with
   the notices from `crewmate_file_notices`; see [crew-mode](crew-mode.md)), the bindings
@@ -2413,9 +2438,16 @@ summary are byte-identical to one built without the Bot work.
   `another_package_of_this_bot`, never `held_by_other_bot`; the dashboard part then
   reads `page_not_rebuilt` (see [dashboard instances](dashboard-instances.md)). The binding verdicts the ladder reached before the chat
   merge (`portability_bot_bindings.binding_ladder`) are passed to
-  `rebuild_bindings(verdicts=...)` rather than judged again. It never raises past
-  `apply_import_zip`: a failure of the whole step sets `bots_failed` to the
-  exception class name, and appends `bots` to `refused_merges`.
+  `rebuild_bindings(verdicts=...)` rather than judged again. The manifest's list also
+  gives rows and a notice. For each name in it that is not reserved, is not an imported
+  Bot, has no row yet and is not an agent of the installed config, `restore_bots` adds
+  a roster row `skipped` with `not_carried`. Every import of an archive whose list
+  holds a name that is not reserved writes `bot_declarations_not_carried` to the
+  summary (those names sorted, the first 200) and one line that counts them all, and
+  it copies a `bot_declarations_not_carried_more` count with a line of its own. The
+  line does not make the import partial. A row that is not whole does. `restore_bots`
+  never raises past `apply_import_zip`: a failure of the whole step sets `bots_failed`
+  to the exception class name, and appends `bots` to `refused_merges`.
 
 The summary gains `summary.bots`: at most `MAX_BOT_ROWS` (200) rows; Bots past that,
 by name, are only counted, in `bots_more` and one `items` line with that count, and
