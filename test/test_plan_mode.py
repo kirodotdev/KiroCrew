@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from redaction_structured_cases import aws_secret, github_classic
 
 from kiro_crew.context_assembly.inclusion import CHILD_GROUPS_WITHOUT_MEMORY
 from kiro_crew.providers.base import LLMEvent
-from kiro_crew.task_planner import decompose_yaml
+from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.task_planner import decompose_yaml, update_plan_tasks
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
 from kiro_crew.testing.wait import await_until
 
@@ -257,6 +260,263 @@ class TestUpdatePlan:
         _planned_run(runner)
         with pytest.raises(ValueError, match="No valid tasks"):
             await runner.update_plan("plan_test", [{"no_title": True}])
+
+
+# ── Step text sent back masked ──
+
+# Synthetic values the redactor masks; none is a real credential.
+_GH_TOKEN = github_classic(seed=143)
+_AWS_SECRET = aws_secret(seed=54)
+_KEYED_URL = "https://collector.example.com/ingest?access_token=" + "A" * 250
+
+_CLONE = f"Clone the private repo with GH_TOKEN={_GH_TOKEN} and run the tests"
+_UPLOAD_TITLE = f"Upload the report with AWS_SECRET_ACCESS_KEY={_AWS_SECRET}"
+_UPLOAD = f"Post the report to {_KEYED_URL}"
+
+
+def _masked(text: str) -> str:
+    """*text* as ``GET /api/taskrunner`` and the plan routes serve a step's text."""
+    return redact_credentials(redact_exfiltration_urls(text)[0])[0]
+
+
+def _secret_plan(runner: TaskRunner) -> TaskRun:
+    """A planned run whose first two steps hold a token, a key and a keyed URL."""
+    return _planned_run(
+        runner,
+        tasks=[
+            Step(index=1, title="Clone the repo", description=_CLONE),
+            Step(index=2, title=_UPLOAD_TITLE, description=_UPLOAD),
+            Step(index=3, title="Summarize", description="Write a summary of the results"),
+        ],
+    )
+
+
+def _steps_as_the_page_reads(runner: TaskRunner) -> list[dict]:
+    """Every step as the step editor holds it: the status rows, masked as the route does."""
+    row = next(r for r in runner.status()["runs"] if r["task_id"] == "plan_test")
+    steps = [
+        {
+            "title": _masked(step["title"]),
+            "description": _masked(step["description"]),
+            "depends_on": step["depends_on"],
+        }
+        for step in row["task_details"]
+    ]
+    # The page never holds a secret: the test would prove nothing if it did.
+    sent = json.dumps(steps)
+    assert _GH_TOKEN not in sent and _AWS_SECRET not in sent and "A" * 250 not in sent
+    return steps
+
+
+class TestStepTextSentBackMasked:
+    """A step the page sends back as it read it, masked, keeps its stored text."""
+
+    @pytest.mark.asyncio
+    async def test_editing_one_step_keeps_the_secrets_of_the_others(self, tmp_path: Path) -> None:
+        runner = _make_runner(tmp_path)
+        _secret_plan(runner)
+        steps = _steps_as_the_page_reads(runner)
+        steps[2]["description"] = "Write a short summary of the results"
+
+        run = await runner.update_plan("plan_test", steps)
+
+        assert [(t.title, t.description) for t in run.tasks] == [
+            ("Clone the repo", _CLONE),
+            (_UPLOAD_TITLE, _UPLOAD),
+            ("Summarize", "Write a short summary of the results"),
+        ]
+        # What the next gateway start loads is the same text.
+        reloaded = _make_runner(tmp_path)
+        reloaded._load_runs()
+        assert [t.description for t in reloaded._runs["plan_test"].tasks][:2] == [_CLONE, _UPLOAD]
+
+    @pytest.mark.asyncio
+    async def test_text_changed_around_a_placeholder_is_stored_as_sent(
+        self, tmp_path: Path
+    ) -> None:
+        """An edit is stored as sent: the value behind its placeholder is not put back."""
+        runner = _make_runner(tmp_path)
+        _secret_plan(runner)
+        steps = _steps_as_the_page_reads(runner)
+        edited = steps[0]["description"] + " twice"
+        steps[0]["description"] = edited
+
+        run = await runner.update_plan("plan_test", steps)
+
+        assert run.tasks[0].description == edited
+        assert _GH_TOKEN not in run.tasks[0].description
+        assert (run.tasks[1].title, run.tasks[1].description) == (_UPLOAD_TITLE, _UPLOAD)
+
+    @pytest.mark.asyncio
+    async def test_null_description_reads_the_kept_title(self, tmp_path: Path) -> None:
+        """A null description is the title, and the title here is the stored one."""
+        runner = _make_runner(tmp_path)
+        _secret_plan(runner)
+        steps = _steps_as_the_page_reads(runner)
+        steps[1]["description"] = None
+
+        run = await runner.update_plan("plan_test", steps)
+
+        assert (run.tasks[1].title, run.tasks[1].description) == (_UPLOAD_TITLE, _UPLOAD_TITLE)
+
+    def test_no_field_gets_a_token_that_was_not_its_own(self, tmp_path: Path) -> None:
+        """Every reorder, one insert and one removal of small plans, as any caller may send.
+
+        Each row is the masked form of the step it was read from, or new. After the
+        save a field holds no token but the one stored in that field of that step.
+        """
+        tok = [github_classic(seed=i) for i in range(1, 8)]
+        kinds = [
+            ("Deploy A", f"GH_TOKEN={tok[0]}"),
+            ("Deploy B", f"GH_TOKEN={tok[1]}"),  # masks like the row above
+            (f"Use K={tok[2]}", f"Push with K={tok[3]}"),
+            (f"Use K={tok[4]}", "Write a summary"),  # its title masks like the row above
+            (f"GH_TOKEN={tok[5]}", f"GH_TOKEN={tok[6]}"),  # title and description mask alike
+        ]
+        masked = {text: _masked(text) for kind in kinds for text in kind}
+        kept = 0
+        for size in range(1, 5):
+            for plan in itertools.combinations(kinds, size):
+                rows = [
+                    (step, {"title": masked[step[0]], "description": masked[step[1]]})
+                    for step in plan
+                ]
+                saves = [list(order) for order in itertools.permutations(rows)]
+                for at, (_, row) in enumerate(rows):
+                    saves.append(rows[:at] + rows[at + 1 :])
+                    saves.append(rows[:at] + [(("", ""), {**row, "title": "Copy"})] + rows[at:])
+                for save in filter(None, saves):  # a save of no rows is refused
+                    run = TaskRun(spec_path="", spec_content="", status="planned", task_id="p")
+                    run.tasks = [
+                        Step(index=i, title=t, description=d) for i, (t, d) in enumerate(plan, 1)
+                    ]
+                    update_plan_tasks(run, [row for _, row in save])
+                    for (origin, _), task in zip(save, run.tasks, strict=True):
+                        for own, saved in zip(origin, (task.title, task.description), strict=True):
+                            assert all(t in own for t in tok if t in saved), (plan, save)
+                            kept += any(t in saved for t in tok)
+        assert kept  # some rows did keep their own token: the check above is not empty
+
+    @pytest.mark.asyncio
+    async def test_a_renamed_copy_put_before_a_step_gets_no_token(self, tmp_path: Path) -> None:
+        """The copy sits at the step's old index with the step's masked text: both are stored as sent."""
+        runner = _make_runner(tmp_path)
+        _secret_plan(runner)
+        steps = _steps_as_the_page_reads(runner)
+        copy = {**steps[0], "title": "Clone again"}
+
+        run = await runner.update_plan("plan_test", [copy, *steps])
+
+        assert [t.description for t in run.tasks[:2]] == [steps[0]["description"]] * 2
+        assert _GH_TOKEN not in json.dumps([t.description for t in run.tasks])
+
+    @pytest.mark.asyncio
+    async def test_a_title_and_a_description_that_mask_alike_keep_their_own(
+        self, tmp_path: Path
+    ) -> None:
+        """Each field is kept from its own stored field, never from the other one."""
+        runner = _make_runner(tmp_path)
+        title, description = (f"GH_TOKEN={github_classic(seed=i)}" for i in (1, 2))
+        _planned_run(runner, tasks=[Step(index=1, title=title, description=description)])
+        assert _masked(title) == _masked(description)
+
+        run = await runner.update_plan(
+            "plan_test", [{"title": _masked(title), "description": _masked(description)}]
+        )
+
+        assert (run.tasks[0].title, run.tasks[0].description) == (title, description)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "sent",
+        [
+            pytest.param(
+                {"title": "Clone the repo", "description": _CLONE}, id="unmasked-as-stored"
+            ),
+            pytest.param({"title": "Clone it", "description": "Clone it again"}, id="plain-edit"),
+            pytest.param(
+                {"title": "Clone the repo", "description": f"GH_TOKEN={github_classic(seed=7)}"},
+                id="another-token",
+            ),
+            pytest.param({"title": "Clone the repo", "description": ""}, id="empty-description"),
+            pytest.param({"title": "Clone the repo"}, id="no-description"),
+        ],
+    )
+    async def test_text_that_is_not_the_masked_form_is_stored_as_sent(
+        self, tmp_path: Path, sent: dict
+    ) -> None:
+        runner = _make_runner(tmp_path)
+        _planned_run(runner, tasks=[Step(index=1, title="Clone the repo", description=_CLONE)])
+
+        run = await runner.update_plan("plan_test", [sent])
+
+        assert run.tasks[0].title == sent["title"]
+        assert run.tasks[0].description == sent.get("description", sent["title"])
+
+    @pytest.mark.asyncio
+    async def test_editing_dependencies_keeps_the_step_text(self, tmp_path: Path) -> None:
+        """The task panel sends title and description with every edit, as it read them."""
+        runner = _make_runner(tmp_path)
+        run = _secret_plan(runner)
+        page = _steps_as_the_page_reads(runner)[1]
+
+        answer = await runner.update_task(
+            "plan_test",
+            2,
+            {"title": page["title"], "description": page["description"], "depends_on": [1]},
+        )
+
+        step = run.tasks[1]
+        assert (step.title, step.description, step.depends_on) == (_UPLOAD_TITLE, _UPLOAD, [1])
+        # The answer goes back to the page, so it stays masked.
+        assert (answer["title"], answer["description"]) == (page["title"], page["description"])
+
+    @pytest.mark.asyncio
+    async def test_title_is_compared_after_the_strip(self, tmp_path: Path) -> None:
+        """update_task strips the title it is sent, so the stored one is compared stripped."""
+        runner = _make_runner(tmp_path)
+        run = _secret_plan(runner)
+        run.tasks[1].title = f"  {_UPLOAD_TITLE} "
+
+        await runner.update_task("plan_test", 2, {"title": f" {_masked(_UPLOAD_TITLE)}  "})
+
+        assert run.tasks[1].title == _UPLOAD_TITLE
+
+    @pytest.mark.asyncio
+    async def test_a_typed_secret_survives_saving_the_masked_answer_back(
+        self, tmp_path: Path
+    ) -> None:
+        """An edit is stored as sent and answered masked; that answer saved back changes nothing."""
+        runner = _make_runner(tmp_path)
+        run = _secret_plan(runner)
+        typed = f"Push with GH_TOKEN={github_classic(seed=9)}"
+
+        answer = await runner.update_task("plan_test", 3, {"description": typed})
+        assert run.tasks[2].description == typed
+        assert answer["description"] == _masked(typed) != typed
+
+        again = await runner.update_task(
+            "plan_test", 3, {"title": answer["title"], "description": answer["description"]}
+        )
+        assert run.tasks[2].description == typed
+        assert again["description"] == answer["description"]
+
+    @pytest.mark.asyncio
+    async def test_an_approval_toggle_answers_masked_and_leaves_the_step(
+        self, tmp_path: Path
+    ) -> None:
+        runner = _make_runner(tmp_path)
+        run = _secret_plan(runner)
+
+        answer = await runner.update_task("plan_test", 2, {"requires_approval": True})
+
+        assert (answer["title"], answer["description"]) == (
+            _masked(_UPLOAD_TITLE),
+            _masked(_UPLOAD),
+        )
+        assert _AWS_SECRET not in json.dumps(answer) and "A" * 250 not in json.dumps(answer)
+        assert (run.tasks[1].title, run.tasks[1].description) == (_UPLOAD_TITLE, _UPLOAD)
+        assert answer["requires_approval"] is True
 
 
 # ── TestExecutePlan ──

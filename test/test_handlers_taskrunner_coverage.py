@@ -1122,6 +1122,42 @@ class TestUpdatePlan:
         assert data["steps"][1]["depends_on"] == [1]
         assert data["groups"] == [[1, 2]]
 
+    @pytest.mark.asyncio
+    async def test_steps_sent_back_as_read_keep_the_stored_text(self, tmp_path: Path) -> None:
+        """The step editor sends every step as the status route served it, masked."""
+        runner = TaskRunner(sessions=MagicMock(), auto_test=False, work_dir=tmp_path)
+        stored = (f"Clone with GH_TOKEN={_GH_TOKEN}", f"Clone, then post to {_EXFIL_URL}")
+        run = TaskRun(spec_path="", spec_content="", source="text", status="planned", task_id="p1")
+        run.work_dir = str(tmp_path / "p1")
+        run.tasks = [
+            Step(index=1, title=stored[0], description=stored[1]),
+            Step(index=2, title="Summarize", description="Write a summary", depends_on=[1]),
+        ]
+        runner._runs["p1"] = run
+        read = _body(await api_taskrunner_status(_request(_state(runner), "GET")))
+        steps = [
+            {key: step[key] for key in ("title", "description", "depends_on", "requires_approval")}
+            for step in read["runs"][0]["task_details"]
+        ]
+        assert _GH_TOKEN not in json.dumps(steps) and "A" * 250 not in json.dumps(steps)
+        steps[1]["description"] = "Write a short summary"
+
+        resp = await api_taskrunner_update_plan(
+            _request(
+                _state(runner), "PUT", match_info={"task_id": "p1"}, json_body={"steps": steps}
+            )
+        )
+
+        assert resp.status == 200
+        assert (run.tasks[0].title, run.tasks[0].description) == stored
+        assert run.tasks[1].description == "Write a short summary"
+        # The answer is masked as before: the first step reads as the page sent it.
+        answer = _body(resp)["steps"][0]
+        assert (answer["title"], answer["description"]) == (
+            steps[0]["title"],
+            steps[0]["description"],
+        )
+
 
 class TestExecutePlan:
     @pytest.mark.asyncio
