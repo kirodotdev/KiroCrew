@@ -85,6 +85,8 @@ def test_the_text_around_a_block_and_a_long_block() -> None:
     assert len(short) == 36 and scan(short, "t")
     for width in (20, 16, 12):
         assert scan(_wrapped(short, width), "t"), width
+    # Hex is read as on main: one run by the redactor, a wrapped block of it not at all.
+    assert scan(fake.encode().hex(), "t") and not scan(_wrapped(fake.encode().hex(), 32), "t")
     # What ends a single run ends a block: a blank line, or other text between the lines.
     for line_break in ("\n\n", " \n"):
         assert not scan(_wrapped(_run(fake), 76, line_break), "t")
@@ -139,6 +141,11 @@ def test_words_a_line_break_apart_cost_no_redactor_call(monkeypatch: pytest.Monk
     # Longer names join into runs over the floor. They are read, and they are clean.
     long_names = "\n".join(f"configuration_setting_{n:02d}" for n in range(40))
     long_slugs = "\n".join(f"release-notes-for-version-{n:02d}" for n in range(40))
+    # A joined run is left as hex only when ALL of it is hex: pair one is not read, pair two is.
+    read.clear()
+    assert scan("deadbeef" * 3 + "\n" + "cafebabe" * 3, "t") == []
+    assert scan("deadbeef" * 3 + "\n" + "plainwordsplainwords1234", "t") == []
+    assert read == [49, 49, 48]
     # Two labels that join into the spelling of a token are still two labels.
     glued = ("pypi-package\nmetadata-configuration\n", "npm_\nconfigurationsettingsvalue01\n")
     glued += ("AKIA" + "\n" + "QWERTYUIOPASDFGH\n",)  # the same in the standard alphabet

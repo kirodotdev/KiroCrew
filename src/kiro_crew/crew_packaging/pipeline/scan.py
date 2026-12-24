@@ -288,7 +288,10 @@ def scan_text(text: str, origin: str) -> list[Leak]:
                     # Two words a line break apart are a run too. One under this module's
                     # own floor for a base64 run is too short to hide a credential.
                     standard = run.replace("-", "+").replace("_", "/")
-                    if run not in seen and _B64_RUN_RE.fullmatch(standard):
+                    # A run that is hex digits from end to end is wrapped hex, which the
+                    # redactor would read as hex. That is left as on main: not read here.
+                    hex_only = _BARE_SECRET_HEX_ONLY_RE.match(run)
+                    if run not in seen and _B64_RUN_RE.fullmatch(standard) and not hex_only:
                         seen.add(run)
                         # Lines that wrap no encoding join into words, so a literal
                         # match on the join is no finding (`pypi-package` over
