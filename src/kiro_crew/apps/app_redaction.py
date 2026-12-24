@@ -14,13 +14,16 @@ import asyncio
 import contextvars
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import suppress
+from dataclasses import dataclass
 from enum import Enum
 from functools import wraps
 from pathlib import PurePath
 from types import GetSetDescriptorType, MemberDescriptorType
 from typing import Any, ParamSpec, TypeVar
+from urllib.parse import urlsplit, urlunsplit
 
 logger = logging.getLogger(__name__)
 
@@ -108,23 +111,142 @@ def error_text_for_app(text: str) -> str:
         return ""
 
 
-def redacted_answer_for_app(value: Any) -> Any:
-    """A vendor's JSON *value* through the pass by each string and as JSON text. Blocking.
+class CredentialInAnswer(Exception):
+    """The credential pass would change a vendor's answer, so none of it is handed over."""
 
-    A rule that needs a field's name beside its value (``"SessionToken": "..."``) sees
-    the two together only in the JSON text, so the walked value is written out, scanned
-    and read back. Raises as :func:`redacted_for_app` does, and ``ValueError`` when the
-    masked text does not parse as JSON: the caller then hands nothing over.
+
+#: A URL-encoded base64 value, and a lowercase hex one.
+_B64 = r"[A-Za-z0-9%]+"
+_HEX = r"[0-9a-f]+"
+_AWS_SCOPE = r"(?:AKIA|ASIA)[A-Z0-9]{16}%2F\d{8}%2F[a-z0-9-]+%2F[a-z0-9-]+%2Faws4_request"
+_GOOG_SCOPE = r"[A-Za-z0-9._%-]+%2F\d{8}%2F[a-z0-9-]+%2F[a-z0-9-]+%2Fgoog4_request"
+_EMAIL = r"[A-Za-z0-9._-]+%40[A-Za-z0-9.-]+"
+
+
+@dataclass(frozen=True)
+class _SignedLink:
+    """One way a storage service signs a download link: its hosts and its parameters."""
+
+    host: re.Pattern[str]
+    #: Parameters every such link carries; a link without all of them is not one.
+    required: frozenset[str]
+    #: The parameters left out of the check, each with the shape its value must have.
+    own: dict[str, re.Pattern[str]]
+
+
+def _shapes(**own: str) -> dict[str, re.Pattern[str]]:
+    return {name.replace("_", "-"): re.compile(shape) for name, shape in own.items()}
+
+
+_S3_HOST = re.compile(r"(?:[a-z0-9.-]+\.)?s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com(?:\.cn)?")
+_GCS_HOST = re.compile(r"(?:[a-z0-9.-]+\.)?storage\.googleapis\.com")
+#: The signed download links whose signature is left out of the check. Only a link on
+#: the service's own host, with all its required parameters, and only values of the
+#: shape the service writes: anything else in the link is checked as written.
+_SIGNED_LINKS = (
+    _SignedLink(
+        _S3_HOST,
+        frozenset({"x-amz-algorithm", "x-amz-date", "x-amz-signature"}),
+        _shapes(
+            x_amz_signature=_HEX,
+            x_amz_credential=_AWS_SCOPE,
+            x_amz_security_token=r"[A-Za-z0-9%]{100,}",
+        ),
+    ),
+    _SignedLink(
+        _S3_HOST,
+        frozenset({"awsaccesskeyid", "expires", "signature"}),
+        _shapes(
+            signature=_B64,
+            awsaccesskeyid=r"(?:AKIA|ASIA)[A-Z0-9]{16}",
+            x_amz_security_token=r"[A-Za-z0-9%]{100,}",
+        ),
+    ),
+    _SignedLink(
+        _GCS_HOST,
+        frozenset({"x-goog-algorithm", "x-goog-date", "x-goog-signature"}),
+        _shapes(x_goog_signature=_HEX, x_goog_credential=_GOOG_SCOPE),
+    ),
+    _SignedLink(
+        _GCS_HOST,
+        frozenset({"googleaccessid", "expires", "signature"}),
+        _shapes(signature=_B64, googleaccessid=_EMAIL),
+    ),
+    _SignedLink(
+        re.compile(r"[a-z0-9]+\.(?:blob|file|dfs)\.core\.windows\.net"),
+        frozenset({"sv", "se", "sig"}),
+        _shapes(sig=_B64),
+    ),
+)
+_URL = re.compile(r"https://[^\s\"'<>\\]+")
+
+
+def _without_link_signature(url: str) -> str:
+    """*url* with its signature parameters emptied when it is a signed download link.
+
+    Each parameter is emptied once, and only as far as its value has the shape the
+    service writes, so text glued to the link and a second copy of a parameter are kept
+    for the check.
     """
-    walked = redacted_value_for_app(value)
-    text = json.dumps(walked, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    masked = redacted_for_app(text)
-    return walked if masked == text else json.loads(masked)
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return url
+    pairs = [pair.partition("=") for pair in parts.query.split("&")]
+    names = {name.lower() for name, _eq, _value in pairs}
+    for link in _SIGNED_LINKS:
+        if not (link.host.fullmatch(host) and link.required <= names):
+            continue
+        done: set[str] = set()
+        kept = []
+        for name, eq, value in pairs:
+            shape = link.own.get(name.lower())
+            found = shape.match(value) if shape and name.lower() not in done else None
+            if found:
+                done.add(name.lower())
+                # What follows the value is not part of it: the check reads it alone.
+                rest = value[found.end() :]
+                value = " " + rest if rest else ""
+            kept.append(name + eq + value)
+        return urlunsplit(parts._replace(query="&".join(kept)))
+    return url
 
 
-async def redacted_answer_for_app_off_loop(value: Any) -> Any:
-    """:func:`redacted_answer_for_app` in a worker thread."""
-    return await asyncio.to_thread(redacted_answer_for_app, value)
+def _check_copy(value: Any) -> Any:
+    """*value* with each signed download link's signature emptied, for the check only."""
+    if isinstance(value, str):
+        return _URL.sub(lambda m: _without_link_signature(m.group(0)), value)
+    if isinstance(value, dict):
+        return {key: _check_copy(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_check_copy(item) for item in value)
+    return value
+
+
+def checked_answer_for_app(value: Any) -> Any:
+    """A vendor's JSON *value*, unchanged, once the credential pass finds nothing. Blocking.
+
+    The pass runs over each string and over the answer as JSON text, where a rule that
+    needs a field's name beside its value (``"SessionToken": "..."``) sees both. It only
+    looks: masking in place would break the answer (a base64 file, a link), so an answer
+    the pass would change raises :class:`CredentialInAnswer` and the caller hands over
+    nothing. A signed download link's signature (S3, GCS, Azure) is left out of the
+    look; anything else in or beside the link still counts. Raises as
+    :func:`redacted_for_app` does when the pass cannot run.
+    """
+    copy = _check_copy(value)
+    if redacted_value_for_app(copy) != copy:
+        raise CredentialInAnswer
+    text = json.dumps(copy, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    if redacted_for_app(text) != text:
+        raise CredentialInAnswer
+    return value
+
+
+async def checked_answer_for_app_off_loop(value: Any) -> Any:
+    """:func:`checked_answer_for_app` in a worker thread."""
+    return await asyncio.to_thread(checked_answer_for_app, value)
 
 
 def masks_errors(turn: Callable[_P, Awaitable[_T]]) -> Callable[_P, Coroutine[Any, Any, _T]]:

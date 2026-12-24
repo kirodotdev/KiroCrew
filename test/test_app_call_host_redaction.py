@@ -1,9 +1,10 @@
 """What a Connection call or a Kiro call hands an app passes the app credential pass.
 
 The pass is ``app_redaction.redacted_for_app``, the one every app seam uses. Pinned
-here: a Connection tool's answer, a Connection's error text and code, and a Kiro
-error's message and type all go through it; an answer the pass cannot mask is not
-handed over, and error text it cannot mask is withheld.
+here: a Connection tool's answer is checked with it and refused whole when it would
+change; a Connection's error text and code, and a Kiro error's message and type, are
+masked with it; an answer the pass cannot check is not handed over, and error text it
+cannot mask is withheld. ``test_app_call_answer_check.py`` runs the real pass.
 """
 
 from __future__ import annotations
@@ -31,13 +32,14 @@ def host_pass(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.usefixtures("approved", "host_pass")
 @pytest.mark.asyncio
-async def test_a_tool_answer_passes_the_app_credential_pass(
+async def test_a_tool_answer_the_pass_would_change_is_refused(
     mcp: tuple[FakeMcp, FakeSeams],  # noqa: F811
 ) -> None:
     fake, _seams = mcp
     fake.result = {"content": [{"type": "text", "text": f"issue body: {HELD}"}], "isError": False}
-    result = await _call()
-    assert result["content"][0]["text"] == "issue body: [MASKED]"
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call()
+    assert err.value.code == "credential_in_answer" and HELD not in str(err.value.body())
 
 
 @pytest.mark.usefixtures("approved", "host_pass")
@@ -74,7 +76,7 @@ async def test_an_answer_the_pass_cannot_mask_is_not_handed_over(
 
 @pytest.mark.usefixtures("approved")
 @pytest.mark.asyncio
-async def test_a_credential_known_by_its_field_name_is_masked(
+async def test_a_credential_known_by_its_field_name_is_refused(
     mcp: tuple[FakeMcp, FakeSeams], monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     # The rule sees the name and the value together, as in JSON text.
@@ -85,23 +87,9 @@ async def test_a_credential_known_by_its_field_name_is_masked(
     )
     fake, _seams = mcp
     fake.result = {"content": [], "structuredContent": {"SessionToken": "opaque-123"}}
-    result = await _call()
-    assert result["structuredContent"] == {"SessionToken": "[MASKED]"}
-
-
-@pytest.mark.usefixtures("approved")
-@pytest.mark.asyncio
-async def test_an_answer_the_mask_leaves_unreadable_is_not_handed_over(
-    mcp: tuple[FakeMcp, FakeSeams], monkeypatch: pytest.MonkeyPatch  # noqa: F811
-) -> None:
-    monkeypatch.setattr(
-        app_redaction, "redacted_for_app", lambda text: text.replace('"opaque-123"', "[MASKED]")
-    )
-    fake, _seams = mcp
-    fake.result = {"content": [], "structuredContent": {"SessionToken": "opaque-123"}}
     with pytest.raises(calls.ConnectionCallError) as err:
         await _call()
-    assert err.value.code == "redaction_unavailable" and "opaque-123" not in str(err.value.body())
+    assert err.value.code == "credential_in_answer" and "opaque-123" not in str(err.value.body())
 
 
 @pytest.mark.usefixtures("host_pass")

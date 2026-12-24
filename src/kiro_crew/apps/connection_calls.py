@@ -49,7 +49,11 @@ from typing import Any
 
 import aiohttp
 
-from kiro_crew.apps.app_redaction import error_text_for_app, redacted_answer_for_app_off_loop
+from kiro_crew.apps.app_redaction import (
+    CredentialInAnswer,
+    checked_answer_for_app_off_loop,
+    error_text_for_app,
+)
 from kiro_crew.apps.call_json import answer_size, compact_json
 from kiro_crew.apps.connection_call_grants import (
     CONNECT_BLOCKED,
@@ -888,8 +892,14 @@ async def _call(
         except (ValueError, RecursionError):
             raise _bad_reply("cannot be written as JSON") from None
         try:
-            result = await redacted_answer_for_app_off_loop(result)
-        except Exception:  # noqa: BLE001 - an answer that cannot be masked is not handed over
+            result = await checked_answer_for_app_off_loop(result)
+        except CredentialInAnswer:
+            raise ConnectionCallError(
+                502,
+                "credential_in_answer",
+                "The answer holds a credential and is not handed over.",
+            ) from None
+        except Exception:  # noqa: BLE001 - an answer that cannot be checked is not handed over
             raise ConnectionCallError(
                 502,
                 "redaction_unavailable",

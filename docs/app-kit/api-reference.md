@@ -393,6 +393,7 @@ agent.
 | `connection_grant_changed` | 409 | The person signed in again since approving the tool; nothing was sent, and the tool waits for their approval on the app's page |
 | `connection_governance_denied` | 403 | The governance policy forbids the tool |
 | `connection_tool_missing` | 404 | The Connection's server does not offer the tool |
+| `credential_in_answer` | 502 | The answer holds a credential and none of it is handed over; the tool may have run. A signed download link (S3, GCS, Azure) a tool returns is not counted: it reaches your app, which can use it until it expires |
 | `redaction_unavailable` | 502 | The answer could not be checked for credentials, so it is not handed over; the tool may have run |
 | `connection_tool_list_truncated` | 502 | The tool is not on the 10 pages of tools the gateway reads, and the server lists more |
 | `connection_permission_denied` | 403 | The vendor answered HTTP 403: the account that signed in lacks access to the tool, so signing in again does not help |
