@@ -2966,10 +2966,20 @@ gateway behaves as it does without it.
 - **Slack refusals.** Channel-specific answers (`not_agent_channel`,
   `not_authorized`, `channel_not_found` and the rest of
   `service._CHANNEL_DISABLING_ERRORS`) switch publishing off for that channel (SEL
-  `code_channel_publish` denied) instead of retrying every turn. The install-wide
-  answers are not persisted per channel: they go to the feature's process latch
-  (see Gate), which a reconnect lifts. Any other error is logged and retried on
-  the next turn.
+  `code_channel_publish` denied) instead of retrying every turn. The bind that
+  adopts an unbound channel again (`routing._bind_channel` ->
+  `commands.forget_refusals`) clears that code, the commands' own (`commands_off`),
+  the refusal notices told and the digests of the bar and commands last sent, so
+  both are sent once more, and the holds kept in memory on its PR and Workers tabs
+  (`tabs.forget`); a channel still refused stores its code again. When the
+  clear fails (a store it cannot read included), that bind is refused before its
+  worktree is cut or its kickoff posted, and the next message tries again (a channel
+  Kiro Crew just opened, never unbound, opens anyway). A refresh or Code tab takedown
+  that began before the clear landed (`surface.adopted_since_pass`) merges no refusal
+  back and tells none; one that ran while only the session was replaced keeps its
+  refusal. The install-wide answers are not persisted per channel: they go to the
+  feature's process latch (see Gate), which a reconnect lifts. Any other error is
+  logged and retried on the next turn.
 - **Archive.** The wrap-up's Archive (`wrapup.py`) hands the worktree to
   `cleanup.release_channel_workspace`, which runs under the channel lock with no
   bind in flight (`WorkspaceService.channel_quiet`) and removes it only when
@@ -3671,7 +3681,7 @@ the hooks never fire, and `kirocrew-core` lists none of the tools.
   wrap-up is the summary.
 - **Refusal notices (`notices.py`).** `not_agent_channel` / `not_authorized`, which
   switch a channel's publishing or commands off, raise one dashboard notification per
-  channel; `feature_disabled` keeps its install-wide capability notification. The
+  channel and adoption; `feature_disabled` keeps its install-wide capability notification. The
   agent's tools answer each of the three with a plain sentence.
 - **Status.** `code_channel_set_status("suspended")` holds through the turn end
   (`status.hold_after_turn`); the next turn start clears it. A tool approval raised on

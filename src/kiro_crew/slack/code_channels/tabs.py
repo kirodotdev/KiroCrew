@@ -170,8 +170,9 @@ def settled_prs(own: PrRef | None, rows: Any) -> set[int]:
 
 
 def _note(channel: str, key: str, code: str, *, until: float | None = None) -> None:
-    """Hold *key* until *until* (when given) and log the refusal once."""
-    if until is not None:
+    """Hold *key* until *until* (when given) and log the refusal once. A pass begun
+    before the channel was adopted again holds nothing: :func:`forget` ran since."""
+    if until is not None and not surface.adopted_since_pass(channel):
         if len(_held_until) > _MAX_TRACKED:
             _held_until.clear()
         _held_until[(channel, key)] = (code, until)
@@ -202,11 +203,13 @@ def _held(channel: str, key: str) -> float:
 
 
 def _backoff(channel: str, key: str, code: str, retry_after: float = 0.0) -> float:
-    """Count a failure of *key* and hold it for the backoff; returns the delay."""
+    """Count a failure of *key* and hold it for the backoff; returns the delay. A pass
+    begun before the channel was adopted again counts none against the new binding."""
     if len(_failures) > _MAX_TRACKED:
         _failures.clear()
     count = _failures.get((channel, key), 0) + 1
-    _failures[(channel, key)] = min(count, _RETRY_MAX_EXPONENT + 1)  # never grows unbounded
+    if not surface.adopted_since_pass(channel):
+        _failures[(channel, key)] = min(count, _RETRY_MAX_EXPONENT + 1)  # never grows unbounded
     # The exponent is clamped BEFORE the power is taken: the cap is reached long
     # before it, and an unbounded power overflows a float after ~650 failures.
     backoff = _RETRY_FIRST_SECS * 3 ** min(count - 1, _RETRY_MAX_EXPONENT)
@@ -622,11 +625,13 @@ async def publish_workers(
         )
         if done == _LINKS_REFUSED:
             # Slack refused the tab links: the tab goes out without them at once,
-            # and stays without them once that lands (the board's own rule).
+            # and stays without them once that lands (the board's own rule), unless
+            # the channel was adopted again meanwhile: the new binding asks once more.
             done = await _publish_workers(
                 binding, channel, snapshot, link_for=link_for, code=code, urgent=True
             )
-            if done != "written" and surface.commit_if_not_stopped(channel):
+            kept = done == "written" and not surface.adopted_since_pass(channel)
+            if not kept and surface.commit_if_not_stopped(channel):
                 _links_refused.discard(channel)
         return done
     except Exception:
@@ -752,7 +757,7 @@ def take_retry(channel: str) -> float:
 
 
 def forget(channel: str) -> None:
-    """Drop the per-channel state (the channel was archived or wrapped up)."""
+    """Drop the per-channel state (the channel was archived, wrapped up or adopted again)."""
     for table in (_sent, _last_write, _retry_at, _listed_at):
         table.pop(channel, None)
     for mark in [k for k in _held_until if k[0] == channel]:

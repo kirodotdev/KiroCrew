@@ -36,7 +36,7 @@ from typing import Any
 from kiro_crew.messaging.link import canonical_key
 from kiro_crew.sel import sel
 from kiro_crew.slack.channel_policy import channel_refusal, new_channel_refusal
-from kiro_crew.slack.code_channels import hooks, joined, recognition, thread_stop_gate
+from kiro_crew.slack.code_channels import commands, hooks, joined, recognition, thread_stop_gate
 from kiro_crew.slack.code_channels.binding import (
     BindingUnavailable,
     bound_slot,
@@ -845,6 +845,11 @@ async def _bind_channel(
     cfg = live_config(orch)
     await _hydrate_origin_thread(orch, origin_thread_ts)
     spec = await resolve_session_spec(state, cfg, origin_thread_ts=origin_thread_ts)
+    if await asyncio.to_thread(store().get_binding, channel) is None:
+        # Before the worktree, folder and kickoff: a failure here leaves none behind.
+        # The bounded revocations may have dropped this channel's: any adoption requires it.
+        required = not created_by_us or await asyncio.to_thread(store().was_revoked, channel)
+        await commands.forget_refusals(team_id, channel, required=required)
     # The channel's own worktree and folder, before its session exists: the
     # session (and every worker a conductor files under it) starts in the
     # worktree. The spec comes back unchanged off git or with the feature off.

@@ -44,7 +44,7 @@ from kiro_crew.slack.code_channels.models import (  # noqa: F401 - publishing.ca
 )
 from kiro_crew.slack.code_channels.workspace import checkout_reads, folders, git_ops, publishing
 from kiro_crew.slack.code_channels.workspace.board_cache import BoardCache
-from kiro_crew.slack.code_channels.workspace.code_tab import CodeTab
+from kiro_crew.slack.code_channels.workspace.code_tab import CodeTab, merged_refusal
 from kiro_crew.slack.code_channels.workspace.context_bar import PR_CI_UNREAD, BarState
 from kiro_crew.slack.code_channels.workspace.diff import (
     CLEAN,
@@ -1796,7 +1796,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                 if raced:
                     current.bar_hash = ""
                     self._sent_bar.pop(key, None)
-            current.slack_off = current.slack_off or record.slack_off
+            current.slack_off = merged_refusal(current, record)
             try:
                 await asyncio.to_thread(self._store.put, current)
             except OSError:
