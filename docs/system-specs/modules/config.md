@@ -120,6 +120,7 @@ module imports the ACP layer. The rest lives in one owner per responsibility, lo
 |---|---|
 | `config/loader_credentials.py` | Credential keys (`CRED_*`, `CREDENTIAL_KEYS`, named by [code-style](../common/code-style.md)), the `.env` reader and its decoder, `secret://` env resolution, the `kiro-cli` API-key injection, the dashboard port. |
 | `config/loader_locations.py` | The data-home and workspace path helpers (`config_path`, `config_local_path`, the per-feature state paths, `workspace_root`, `pending_saved_workspace_root` (the gateway boot's "saved root not there yet" check, see [Workspace Root](#workspace-root)), `workspace_dir_from_entry`, `usable_workspace_dir_from_entry` (the base workspace folder instead of one that is missing, sensitive, or exactly the filesystem root, the owner's home folder or the data home (`_is_broad_root`), for a cron fire and a Slack channel turn; a folder it keeps comes back as the realpath it judged, and one with a link that appeared on it since is refused), `materialize_workspace_dir`), `read_local_secret`, and `read_merged_config_files`, the raw read for a reader that stays off the dataclass graph: it merges `config.local.json` over `config.json` as whole documents, as the loader does, before any section is read. |
+| `config/bot_loss.py` | `holdings`: the Bots and named memory stores of a document, names only; `bot_loss` / `bot_loss_refusal`: whether a `config.json` write would drop every Bot or every named memory store |
 | `config/loader_document.py` | Document I/O: `_raw_config`, `read_config_for_update`, the publish floor, `write_config_atomically`, `update_config_locked` and its lock, the meta stamp, the unsandboxed-exec policy and `acp_backend_declared` read from the raw document, and the validated-document cache fingerprint. The config-writer scans exempt it with `loader_config.py` (`save`). |
 | `config/write_provenance.py` | The record of the latest `config.json` / `config.local.json` / `refresh_chains.json` inode this gateway process published (read from the staged descriptor, held open), vouched for from each file of the bounded run of its own saves that led to it, with its per-process nonce, read by the Linux launcher's pin (security.md). Written by `write_config_atomically` and the refresh-token store; logs under `kiro_crew.config.loader`. |
 | `config/loader_builders.py` | The load-time field readers, the security clamp and its SEL event, the agent, session, telemetry and dashboard `_build_*` helpers, the harness-choice mapping (`_read_backend_choice`, `_stored_agent_dict`, `_restore_stored_harness_fields`), and the loop-stall and managed-launch readers. |
@@ -1555,9 +1556,25 @@ or restart regenerates or resets it. The routine writers (dashboard PUTs, keyed
 `kirocrew config set`, setup, boot migrations) are locked delta
 read-modify-writes of the keys they own (`update_config_locked`), and the
 whole-document `KiroCrewConfig.save()` refuses to publish a snapshot of a file
-it could not read (see its API entry). Two explicit, user-invoked paths replace
+it could not read (see its API entry), and refuses to replace an existing
+`config.json` from an instance that was not read from one (`_base_read`; which file is not
+recorded, so a link pointed at another file since the load is not detected); it still
+creates a missing one. No write through `write_config_atomically` may drop every Bot at once: it
+compares the new `config.json` with the Bots and named stores of the prior document (`holdings`,
+names only, taken from the caller's read under the lock before the change; a direct write reads the
+file there, and one that cannot be read refuses the write) and refuses it when the file has two or more Bots and none is left (a Bot is matched by `member_id`, or by
+name while its row has none; the built-in `default`, `kirocrew` and `mate` rows count only with one,
+and only the rows the load keeps count, by the load's own rule in `path_component.py`),
+or has a named memory store and none of those names is left (`config/bot_loss.py`). It
+refuses before the endorsed copy or the file changes, and names a pending outside edit first,
+since `config edit` refuses while one is held. `config set --file` runs the same check before it
+records any acknowledged choice. Deleting the last Bot is one row,
+and its store record stays, so it is written. The writes that may drop them all are
+`kirocrew config edit` and the prune of uninstalled package Bots, which pass
+`allow_bot_loss=True`, and Apply or Discard of a pending change. A **Replace** import and a
+snapshot restore install the file directly, so this check does not run on them. Two explicit, user-invoked paths replace
 the document instead: `kirocrew config set --file` installs the given file
-whole (under the same lock, with `on_corrupt="reset"`, so it also overwrites a
+whole (under the same lock and the same Bot check, with `on_corrupt="reset"`, so it also overwrites a
 file that does not parse; one the read cannot open at all, an `OSError`, refuses
 instead and is left as it is; the reset keeps the unreadable bytes in `<file>.unreadable`,
 owner-only because the file can hold inline credentials and replaced by each later
@@ -3226,6 +3243,10 @@ It **fails closed** and writes nothing (raises `ConfigReadError`) in two cases:
   the user's settings, and that holds even if the file has been repaired since.
 - `config.json` exists now and does not parse (read through
   `read_config_for_update()` under the same lock).
+
+It also writes nothing and raises `ConfigWriteRefused` when `config.json` exists and
+this object was not read from one, and when the write would remove every Bot or every
+named memory store (`config/bot_loss.py`).
 
 A missing file is still created, which is what the create-default callers rely
 on.

@@ -101,7 +101,7 @@ def _write(agents_dir, filename: str, **spec) -> None:
 
 
 def _seed_config(agents: dict[str, str] | None = None, default: str = "") -> None:
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     cfg.agents = {crew: KiroCrewAgentConfig(kiro_agent=t) for crew, t in (agents or {}).items()}
     if default:
         cfg.default_agent = default
