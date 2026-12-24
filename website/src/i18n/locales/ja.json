@@ -8658,6 +8658,10 @@
       "recent_filter_day": "最近フィルター: 過去 1 日",
       "recent_filter_week": "最近フィルター: 過去 7 日",
       "recent_filter_off": "最近フィルター: オフ",
+      "quote_last_reply": "最新の返信を引用",
+      "copy_last_reply_markdown": "最新の返信を Markdown としてコピー",
+      "copy_last_reply_rich": "最新の返信をリッチテキストとしてコピー",
+      "copy_last_reply_command": "最新の返信のコマンドをコピー（1 回押すごとに 1 つ）",
       "clear_terminal": "ターミナルをクリア",
       "toggle_dictation_mute": "音声入力のミュートを切り替え"
     },

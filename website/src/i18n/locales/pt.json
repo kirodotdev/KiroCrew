@@ -8986,6 +8986,10 @@
       "recent_filter_day": "Filtro Recentes: último dia",
       "recent_filter_week": "Filtro Recentes: últimos 7 dias",
       "recent_filter_off": "Filtro Recentes: desativado",
+      "quote_last_reply": "Citar a resposta mais recente",
+      "copy_last_reply_markdown": "Copiar a resposta mais recente como Markdown",
+      "copy_last_reply_rich": "Copiar a resposta mais recente como texto formatado",
+      "copy_last_reply_command": "Copiar os comandos da resposta mais recente, um por toque",
       "clear_terminal": "Limpar o terminal",
       "toggle_dictation_mute": "Silenciar ou ativar o ditado"
     },

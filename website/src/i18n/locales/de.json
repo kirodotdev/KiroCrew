@@ -8822,6 +8822,10 @@
       "recent_filter_day": "Filter „Kürzlich“: letzter Tag",
       "recent_filter_week": "Filter „Kürzlich“: letzte 7 Tage",
       "recent_filter_off": "Filter „Kürzlich“: aus",
+      "quote_last_reply": "Letzte Antwort zitieren",
+      "copy_last_reply_markdown": "Letzte Antwort als Markdown kopieren",
+      "copy_last_reply_rich": "Letzte Antwort als formatierten Text kopieren",
+      "copy_last_reply_command": "Befehle der letzten Antwort kopieren, einer pro Tastendruck",
       "clear_terminal": "Terminal leeren",
       "toggle_dictation_mute": "Diktat stummschalten oder fortsetzen"
     },

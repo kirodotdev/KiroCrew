@@ -8658,6 +8658,10 @@
       "recent_filter_day": "最近筛选：最近 1 天",
       "recent_filter_week": "最近筛选：最近 7 天",
       "recent_filter_off": "最近筛选：关闭",
+      "quote_last_reply": "引用最新回复",
+      "copy_last_reply_markdown": "将最新回复复制为 Markdown",
+      "copy_last_reply_rich": "将最新回复复制为富文本",
+      "copy_last_reply_command": "复制最新回复中的命令，每按一次复制一条",
       "clear_terminal": "清空终端",
       "toggle_dictation_mute": "切换听写静音"
     },
