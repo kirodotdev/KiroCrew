@@ -647,11 +647,15 @@ setting does not change that. If compaction fires often:
 - Lower `session.timeout_secs` to recycle sessions more often
 - If one compaction takes minutes on a large window, set
   `session.compaction_method` to `soft` (Settings → Chat → Advanced →
-  **Compaction Method**): a dashboard chat then first tries a fresh session
-  that carries only its recent turns, with no summary call. Older turns leave
-  the agent's memory; the transcript on screen stays whole. When that fresh
-  session would not free enough context, or cannot start (another chat type,
-  held background work), the slow native compaction runs instead
+  **Compaction Method**): when a dashboard chat crosses the auto-compact
+  threshold, it then first tries a fresh session that carries only its recent
+  turns, with no summary call. Older turns leave the agent's memory; the
+  transcript on screen stays whole. It does not change a Claude Code chat,
+  which always compacts in place, or an idle compaction, which always runs
+  native. When the fresh session would not free enough context, or is not
+  allowed (another chat type, held background work), native compaction runs
+  instead; if the fresh session fails to start, the chat keeps its old session
+  and context and tries again later
 
 ### Build failures
 
