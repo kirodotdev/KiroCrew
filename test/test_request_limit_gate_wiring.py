@@ -465,6 +465,61 @@ def test_a_hold_row_stays_for_an_unstopped_or_settled_turn(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_stop_before_the_hold_row_settles_the_ladder_s_row(gate, monkeypatch):
+    """A re-send that a Stop ends before 3 s at the gate still settles the ladder's row."""
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat_utils import (
+        TRANSIENT_NOTICE_META_KEY,
+        TRANSIENT_NOTICE_THROTTLE_GIVE_UP,
+        TRANSIENT_NOTICE_THROTTLE_RETRYING,
+        TRANSIENT_RETRY_KIND,
+        TRANSIENT_THROTTLE_RETRYING_TEXT,
+    )
+
+    monkeypatch.setattr(chat_runner, "_stop_pressed", lambda turn: True)
+    monkeypatch.setattr(chat_runner, "_should_suppress_requeue", lambda slot: False)
+    slot = _Slot()
+    # The retry ladder's own pending row for the throttle that it backed off from.
+    slot.append(
+        "error",
+        TRANSIENT_THROTTLE_RETRYING_TEXT,
+        meta={
+            "kind": TRANSIENT_RETRY_KIND,
+            TRANSIENT_NOTICE_META_KEY: TRANSIENT_NOTICE_THROTTLE_RETRYING,
+        },
+    )
+    turn: Any = SimpleNamespace(
+        slot=slot,
+        _prompt_depth=0,
+        _directive_user_origin=False,
+        _turn_emitted=False,
+        _first_event_wait=None,
+    )
+    gate.note_throttle()
+    owner = object()
+
+    async def resend() -> Any:
+        binding = chat_runner._bind_request_limit(turn)
+        try:
+            return await rlg.admit(owner, "kas")
+        finally:
+            chat_runner._unbind_request_limit(binding)
+
+    task = asyncio.create_task(resend())
+    await async_wait_until(
+        lambda: gate.is_waiting(owner), describe=lambda: "the re-send waits at the gate"
+    )
+    # The test clock does not move, so the hold never reaches its own 3 s row.
+    assert rlg.abort_waiting(owner)
+    ticket = await await_until(task, what="the Stop ends the wait")
+    assert ticket.aborted
+    assert _notices(slot) == [
+        TRANSIENT_NOTICE_THROTTLE_RETRYING,
+        TRANSIENT_NOTICE_THROTTLE_GIVE_UP,
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_gate_hold_holds_back_the_first_event_notice(gate):
     from kiro_crew.dashboard import chat_runner
     from kiro_crew.dashboard.chat_turn.turn_stats import _FirstVisibleClock

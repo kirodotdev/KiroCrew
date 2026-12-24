@@ -5892,8 +5892,10 @@ The rules below apply while it is on.
   the ladder's first retry (`_keeps_pending_row`, `_pending_notice_tail`), so a held
   turn that Kiro then throttles shows one pending row. A Stop during the hold ends the turn
   with nothing sent, and the turn's `finally` appends the ladder's throttle give-up row,
-  as the ladder's own Stop arm does. For a turn Kiro throttled before its first token,
-  `agent.request_limit_wait_secs` (900 s) from the ladder's first retry is the whole
+  as the ladder's own Stop arm does. A held re-send takes the ladder's pending row when its
+  wait starts (`_wait_started`), so a Stop before 3 s settles that row too. For a turn
+  Kiro throttled before its first token, `agent.request_limit_wait_secs` (900 s) from
+  the ladder's first retry is the whole
   budget, and `TRANSIENT_RETRIES` does not apply (`request_limit_gate.paces`). The
   ladder re-sends only when the rest of the cool-down ends inside that wait, and waits
   only that rest. When the cool-down ends past the wait, the turn ends on the throttle

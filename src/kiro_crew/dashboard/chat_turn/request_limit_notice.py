@@ -8,7 +8,9 @@ throttle shows one row for the whole wait, not one from each side.
 
 A Stop during the hold ends the prompt with nothing sent, so no answer and no error
 row follows the pending row. The turn's ``finally`` then appends the ladder's throttle
-give-up row, as the ladder's own Stop arm does, and the pending row settles.
+give-up row, as the ladder's own Stop arm does, and the pending row settles. A re-send
+takes the ladder's pending row when its wait starts, so a Stop before the gate shows
+its own row settles that row too.
 
 The re-send of a ladder that the gate paced (a Kiro per-user throttle) binds the rest
 of ``agent.request_limit_wait_secs`` as its wait expiry. When the hold reaches it, the
@@ -47,11 +49,12 @@ if TYPE_CHECKING:
 
 @dataclass
 class _RequestLimitBinding:
-    """One chat turn's binding to the gate, and the pending row its hold showed.
+    """One chat turn's binding to the gate, and the pending row its hold settles.
 
-    ``notice_paused`` is True while a gate wait holds back the turn's first-event
-    notice, ``waited_ms`` adds up the turn's waits at the gate, and ``expired`` is
-    True when a wait reached its expiry.
+    ``row`` is the row the hold showed, or the ladder's pending row that a re-send
+    took when its wait started. ``notice_paused`` is True while a gate wait holds
+    back the turn's first-event notice, ``waited_ms`` adds up the turn's waits at
+    the gate, and ``expired`` is True when a wait reached its expiry.
     """
 
     turn: Any
@@ -159,7 +162,7 @@ def _bind_request_limit(turn: _ChatTurn) -> _RequestLimitBinding:
     binding.tokens = request_limit_gate.bind(
         level,
         _held,
-        (lambda: _pause_first_event(binding), lambda ms: _admitted(binding, ms)),
+        (lambda: _wait_started(binding), lambda ms: _admitted(binding, ms)),
         _wait_expiry(binding),
     )
     return binding
@@ -202,6 +205,20 @@ def _pause_first_event(binding: _RequestLimitBinding) -> None:
     if turn._first_event_wait is not None:
         _disarm_first_event_notice(turn)
         binding.notice_paused = True
+
+
+def _wait_started(binding: _RequestLimitBinding) -> None:
+    """Pause the first-event notice, then take the ladder's pending row as the hold row.
+
+    A re-send can wait less than ``NOTICE_AFTER_SECS``, so its hold shows no row of
+    its own. The ladder's pending throttle row is then the row a Stop settles. The
+    call appends nothing, and it runs only when a prompt waits, so a gate that is
+    off never reaches it.
+    """
+    _pause_first_event(binding)
+    turn = binding.turn
+    if binding.row is None and not turn._prompt_depth:
+        binding.row = _pending_notice_tail(turn.slot, TRANSIENT_NOTICE_THROTTLE_RETRYING)
 
 
 def _admitted(binding: _RequestLimitBinding, waited_ms: float) -> None:

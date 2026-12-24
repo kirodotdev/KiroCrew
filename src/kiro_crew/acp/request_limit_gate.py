@@ -753,8 +753,9 @@ def recovery_open(
     (*ladder_started_at*, ``time.monotonic()``; ``0.0`` is a ladder this throttle
     starts). Every re-send waits at the gate, so this sets how long the turn keeps
     its place, never how fast it sends. The chat binds the rest of the same budget
-    as the re-send's wait expiry (:func:`bind`), so the re-send is never sent after
-    the budget ends.
+    as the re-send's wait expiry (:func:`bind`), so the gate never holds the re-send
+    past the budget's end. A re-send that the gate does not hold goes when the ladder
+    chose to send it.
     """
     if not paces(exc):
         return False
