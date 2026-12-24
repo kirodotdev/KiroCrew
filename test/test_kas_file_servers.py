@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import test_kas_reopen_parking as parking_tests
 import test_kas_settings_mcp_env as shadow_tests
 from test_kas_settings_mcp_env import SESSION, URL, _snapshot, _stdio, _write
 
@@ -33,9 +34,12 @@ from kiro_crew.acp.kas_settings_mcp import (
     finish_settings_mcp,
 )
 from kiro_crew.acp.kas_settings_mcp_env import stamp_with_env_shadows
+from kiro_crew.acp.types import METHOD_SESSION_LOAD
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings, _kas_pattern_matches
 from kiro_crew.config import paths as paths_mod
+from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 from kiro_crew.fabric_session_verdict import Tri
+from kiro_crew.start_priority import StartPriority
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -43,6 +47,7 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 crew_home = shadow_tests.crew_home
 settings = shadow_tests.settings
 work = shadow_tests.work
+_no_pooled_stub_read = parking_tests._no_pooled_stub_read
 
 
 _TOOLS = ("read", "write", "drop")
@@ -293,3 +298,54 @@ def test_no_env_or_header_value_reaches_a_log_the_wire_or_an_engines_key(
     assert key.startswith(sharing.SURFACE_PREFIX)
     seen = "\n".join([caplog.text, json.dumps(after), json.dumps(wire), key])
     assert not [value for value in (env, header, dropped) if value in seen]
+
+
+def _excluded(params: dict[str, Any]) -> list[str]:
+    return params["_meta"]["kiro"]["customAgents"][0].get("excludedTools", [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("focus", [False, True], ids=["typed", "opened"])
+@pytest.mark.parametrize("fabric", ["1", "0"])
+async def test_a_reopen_parks_the_chat_with_the_servers_it_takes_out_excluded(
+    tmp_path, monkeypatch, _no_pooled_stub_read, focus, fabric
+):
+    """Every reopen a person waits on goes this way: a resumed chat, one in a new gateway,
+    one whose servers move to the front. The parking load drops the agent's declarations,
+    and an ``mcp.json`` server of the name would then be the engine's to start."""
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, fabric)
+    stub = {"name": "pooled", "command": "stub", "args": [], "env": []}
+    monkeypatch.setattr(
+        "kiro_crew.acp.runtime._pooled_session_servers_and_ref_spec",
+        lambda *_a, **_k: ([stub], None, (), ()),
+    )
+    rt, wire = parking_tests._runtime(tmp_path), parking_tests._Wire()
+    parking_tests._resumable(rt, monkeypatch, wire, tools=("fs_read", "@github", "@jira"))
+    await rt.load_session(
+        "",
+        "sess-reopen",
+        cwd=str(tmp_path),
+        agent="kirocrew",
+        start_priority=StartPriority.BACKGROUND if focus else StartPriority.FOREGROUND,
+        focus_resume=focus,
+    )
+    parked, real = (p for m, p in wire.sent if m == METHOD_SESSION_LOAD)
+    assert "mcpServers" not in parked["_meta"]["kiro"]["customAgents"][0]
+    taken = {"@github", "@jira", "@pooled"}
+    assert (taken <= set(_excluded(parked))) is (fabric == "1")
+    # The load that follows sends the agent whole again.
+    assert not taken & set(_excluded(real))
+    assert real["_meta"]["kiro"]["customAgents"][0]["mcpServers"].keys() == {"github", "jira"}
+
+
+def test_the_parked_agent_keeps_its_own_exclusions_and_the_callers_load_is_not_changed():
+    own = {"id": "a", "excludedTools": ["@x/y"], "mcpServers": {"mcp": {}, "files": {}}}
+    load = {"mcpServers": [], "_meta": {"kiro": {"customAgents": [own], "settings": {"s": 1}}}}
+    before = json.dumps(load)
+    bare = {"id": "a", "excludedTools": ["@x/y"], "includeMcpJson": False}
+    parking = {"mcpServers": [], "_meta": {"kiro": {"customAgents": [bare], "settings": {"s": 1}}}}
+    out = ours.parked_without_files(parking, load)
+    # ``@mcp`` would be every MCP tool to the engine.
+    assert _excluded(out) == ["@x/y", "@files", "@mcp/*"]
+    assert out["_meta"]["kiro"]["settings"] == {"s": 1}
+    assert json.dumps(load) == before and bare["excludedTools"] == ["@x/y"]

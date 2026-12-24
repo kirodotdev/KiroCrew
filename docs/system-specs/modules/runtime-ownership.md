@@ -532,6 +532,9 @@ same way, one that signs in among them; a registry entry; one of Crew's app serv
 chat's own folder states, which is held until the person approves it there; and any server
 when a settings file cannot be read or declares `powers`. The verdict and the projection ask
 one rule. An edit of the file reaches the chat at its next session or MCP re-injection.
+The declaration is also what keeps the engine from starting the server, so the one load that
+drops an agent's declarations, the one that parks a re-opened session in the start agent
+(`kas_start_agent.parking_load`), excludes each name it drops (`parked_without_files`).
 Pinned by `test_kas_file_servers.py`.
 
 A sub-agent and a workflow step take their parent chat's engine without a placement of

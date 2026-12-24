@@ -30,6 +30,7 @@ from typing import Any
 from kiro_crew import mcp_cleanup
 from kiro_crew.acp import kas_settings_mcp as files_mod
 from kiro_crew.acp import kas_settings_mcp_env as shadows_mod
+from kiro_crew.acp.default_crew_servers import kas_server_exclusion
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,40 @@ def declared_by_crew(
         }
 
     return [one(entry) for entry in batch]
+
+
+def parked_without_files(parking: dict[str, Any], load: dict[str, Any]) -> dict[str, Any]:
+    """*parking*, the load that parks a session in the start agent
+    (``kas_start_agent.parking_load``), with the servers it takes out of *load* excluded.
+
+    A declaration also keeps the engine from starting an ``mcp.json`` server of that name.
+    Without it KAS starts each one the agent's ``tools`` reach, opt-in or not, with no
+    session scope, and one whose session is freed while it connects outlives it (0.66.179).
+    An exclusion keeps it from starting. Only this load carries it: the one that follows
+    sends the agent whole again.
+    """
+    own = load["_meta"]["kiro"]["customAgents"][0]
+    block = own.get("mcpServers")
+    taken = {n for n in (block if isinstance(block, dict) else ()) if isinstance(n, str)}
+    for element in load.get("mcpServers") or ():
+        if isinstance(element, dict) and isinstance(element.get("name"), str):
+            taken.add(element["name"])
+    kiro = parking["_meta"]["kiro"]
+    parked, *others = kiro["customAgents"]
+    excluded = parked.get("excludedTools")
+    parked = {
+        **parked,
+        "excludedTools": list(
+            dict.fromkeys(
+                [
+                    *(excluded if isinstance(excluded, list) else []),
+                    *(kas_server_exclusion(name) for name in sorted(taken)),
+                ]
+            )
+        ),
+    }
+    batch = {**kiro, "customAgents": [parked, *others]}
+    return {**parking, "_meta": {**parking["_meta"], "kiro": batch}}
 
 
 def connected_from_files(handle: Any) -> tuple[str, ...]:
@@ -229,4 +264,10 @@ def _adds_powers(work_dir: str | Path | None) -> bool:
         return True
 
 
-__all__ = ["connected_from_files", "count_reached", "crew_can_declare", "declared_by_crew"]
+__all__ = [
+    "connected_from_files",
+    "count_reached",
+    "crew_can_declare",
+    "declared_by_crew",
+    "parked_without_files",
+]
