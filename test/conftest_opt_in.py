@@ -1,6 +1,6 @@
 """Helpers and opt-in fixtures a test imports or requests by name: reparse
 links, host-absolute paths, environment and walk ceilings, store and loader closers,
-short socket dirs, interpreter roots a ``#!`` line can name, and pinned host readings.
+short socket dirs, a POSIX shell, interpreter roots and kinds, and pinned host readings.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own and ``from conftest import ...`` keeps working;
@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import pathlib
 import shutil
+import site
 import threading
 
 import pytest
@@ -590,3 +591,115 @@ def in_process_path_resolution(request: pytest.FixtureRequest, monkeypatch: pyte
         return outcome["value"]
 
     monkeypatch.setattr(paths_resolver, "_resolve_on_calling_thread", _resolve_in_process)
+
+
+def _find_posix_test_shell() -> str | None:
+    """Return a real POSIX shell without mistaking Windows' WSL launcher for one."""
+    if os.name != "nt":
+        return shutil.which("sh")
+
+    git = shutil.which("git")
+    candidates: list[pathlib.Path] = []
+    if git:
+        candidates.append(pathlib.Path(git).resolve().parents[1] / "bin" / "bash.exe")
+    for variable in ("ProgramFiles", "ProgramFiles(x86)"):
+        root = os.environ.get(variable)
+        if root:
+            candidates.append(pathlib.Path(root) / "Git" / "bin" / "bash.exe")
+    return next((str(path) for path in candidates if path.is_file()), None)
+
+
+@pytest.fixture
+def posix_test_shell() -> str:
+    """Provide a shell for POSIX command-plumbing tests on every supported host."""
+    shell = _find_posix_test_shell()
+    if shell is None:
+        pytest.skip("a POSIX test shell is not available")
+    return shell
+
+
+@pytest.fixture
+def nonbundled_python_without_user_site(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Model a non-bundled venv whose user site is already unavailable."""
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", False)
+    monkeypatch.setattr(platform_compat, "is_bundled_interpreter", lambda: False)
+
+
+@pytest.fixture
+def nonbundled_python_with_user_site(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Model a hosted interpreter whose user site is enabled."""
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", True)
+    monkeypatch.setattr(platform_compat, "is_bundled_interpreter", lambda: False)
+
+
+@pytest.fixture
+def bundled_python_with_user_site(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Model the bundled interpreter with an otherwise enabled user site."""
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", True)
+    monkeypatch.setattr(platform_compat, "is_bundled_interpreter", lambda: True)
+
+
+@pytest.fixture
+def fresh_darwin_libc_handles(_floor_monkeypatch):
+    """Start the test with both macOS libc handle caches unbuilt, and put them back after.
+
+    ``platform_compat`` builds its ``libc`` (``sysctl``) and ``libproc`` handles
+    once per process, from whatever ``ctypes.CDLL`` and
+    ``ctypes.util.find_library`` are at the first call, and keeps the result,
+    ``None`` included. A first build that lands while a test has either one
+    replaced caches ``None`` or a fake for the rest of the worker, so a later
+    real-kernel read reports "unreadable" and a refusal assertion passes because
+    ``None`` collapses to ``False``.
+
+    Two kinds of test request it:
+
+    * every test in a file that replaces ``ctypes.CDLL``, ``find_library`` or one
+      of the cached handle names below, through the file's module
+      ``pytestmark``, so whatever a test builds in that window is
+      dropped at its teardown instead of leaking into the next test. Requested
+      per file, not autouse, because only those files can damage the cache;
+      ``test_darwin_libc_handle_ratchet.py`` fails a file that patches without
+      requesting it.
+    * every test that reads or builds either handle, so it starts unbuilt
+      whatever ran before it in the worker.
+
+    The tree-walk and fd prototype flags belong to the ``libproc`` handle they
+    were declared on, so they are reset with it. Patched through
+    ``_floor_monkeypatch`` so a test's ``monkeypatch.undo()`` cannot lift it, and
+    every value is put back at teardown.
+    """
+    from kiro_crew import platform_compat
+
+    for name, unbuilt in (
+        ("_darwin_libc_sysctl", None),
+        ("_darwin_libc_sysctl_loaded", False),
+        ("_darwin_libproc", None),
+        ("_darwin_libproc_loaded", False),
+        ("_darwin_libproc_tree_bound", False),
+        ("_darwin_libproc_fd_bound", False),
+    ):
+        _floor_monkeypatch.setattr(platform_compat, name, unbuilt)
+
+
+@pytest.fixture
+def held_flag(monkeypatch):
+    """Restore the rebuild's held-spec memo after the test changes it."""
+    import kiro_crew.agent as agent_mod
+
+    monkeypatch.setattr(agent_mod, "_conductor_spec_held", False)
+    monkeypatch.setattr(agent_mod, "_main_spec_unreadable", False)
+    monkeypatch.setattr(agent_mod, "_main_spec_episode_revision", 0)
+    monkeypatch.setattr(agent_mod, "_main_spec_skip_generation", None)
+    monkeypatch.setattr(agent_mod, "_main_spec_held_pass_at", None)
+    return agent_mod
+
+
+@pytest.fixture
+def no_ambient_kiro_api_key(monkeypatch):
+    """Run the credit-pill refresh as an install with no ``KIRO_API_KEY``.
+
+    With the key set the refresh publishes the ``api_key`` marker and reads no balance
+    (sessions bill the key, not kiro-cli's login), so a test of the reading itself must
+    not inherit an operator's key from the shell that launched pytest.
+    """
+    monkeypatch.delenv("KIRO_API_KEY", raising=False)

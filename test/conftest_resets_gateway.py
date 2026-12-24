@@ -33,6 +33,7 @@ def _forget_stub_agent_bindings():
         gatewayd = sys.modules.get("kiro_crew.mcp_gateway.gatewayd")
         if gatewayd is not None:
             gatewayd._OWNER_PID = 0
+            gatewayd._OWNER_START_TIME = None
         for name, table in (
             ("kiro_crew.mcp_gateway.claim", "_BOUND_AGENTS"),
             ("kiro_crew.mcp_gateway.claim", "_CONFINED_BINDINGS"),
