@@ -695,6 +695,27 @@ def test_a_full_key_is_not_answered_with_one_that_differs_by_case():
     assert "Team/handoff" in found("Team/handoff")
 
 
+def test_a_dollar_search_names_the_skill_chat_would_start(tmp_path):
+    root = tmp_path / "skills"
+    _create_skill(root, "team/handoff", HELD.format("night-shift", ""))
+    _create_skill(root, "skillsh/handoff-0123456789ab", HELD.format("handoff", FLAG))
+    both = _settled(SkillsLoader(root, install_builtins=False))
+
+    [report] = both.search_skills_report("$handoff", limit=1).matches
+
+    assert report["key"] == both.resolve_dollar_skills("$handoff")[0][1] == "team/handoff"
+    # Asked for in plain words, the skill of that very name is still found.
+    assert both.search_skills_report("handoff").matches[0]["name"] == "handoff"
+
+
+def test_an_amount_does_not_start_a_skill_named_so(tmp_path):
+    _create_skill(tmp_path / "skills", "skillsh/404-0123456789ab", HELD.format("404", FLAG))
+    held = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
+
+    assert held.resolve_dollar_skills("The invoice totals $404.") == []
+    assert len(held.resolve_dollar_skills("$skillsh/404-0123456789ab")) == 1
+
+
 def test_a_full_key_is_not_answered_with_a_skill_that_only_ends_in_it(tmp_path):
     _create_skill(tmp_path / "skills", "team/handoff", HELD.format("night-shift", FLAG))
     _create_skill(tmp_path / "skills", "handoff", HELD.format("handoff", ""))

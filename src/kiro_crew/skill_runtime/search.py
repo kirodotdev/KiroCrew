@@ -164,9 +164,12 @@ def _rows_a_search_may_return(query: str, rows: list[dict]) -> list[dict]:
     *query* names a skill when it is its name or key and nothing else (``$`` and the word
     "skill" aside). A full key names that one skill, as in :func:`resolve_dollar_skills`.
     """
-    typed = query.strip().lstrip("$")
-    if any(row["key"] == typed for row in rows):  # another key can differ only by case
-        return [r for r in rows if not r.get("user_only") or r["key"] == typed]
+    typed = query.strip()
+    named = dollar_lookup(rows)(typed.lstrip("$"))
+    # ``$name`` means the skill it starts in chat, and so does a key typed in full: another
+    # key can differ only by case.
+    if named is not None and (typed.startswith("$") or typed == named):
+        return [r for r in rows if not r.get("user_only") or r["key"] == named]
     asked = [word.lstrip("$").casefold() for word in query.split()]
     # As typed first: a skill's own name may hold the word.
     for spelled in (" ".join(asked), " ".join(word for word in asked if word != "skill")):
@@ -387,11 +390,12 @@ def dollar_lookup(rows: Iterable[Mapping[str, Any]]) -> Callable[[str], str | No
         name = str(row["key"])
         leaves.setdefault(name.rsplit("/", 1)[-1].casefold(), []).append(name)
     # A registry install's key ends in a digest, so nobody types its leaf: such a
-    # skill also answers to its own name, where no key's leaf is that name.
+    # skill also answers to its own name, where no key's leaf is that name. A name with
+    # no letter does not count: ``$404`` is an amount.
     titled: dict[str, list[str]] = {}
     for row in rows:
         title = str(row["name"]).casefold()
-        if title not in leaves:
+        if title not in leaves and any(c.isalpha() for c in title):
             titled.setdefault(title, []).append(str(row["key"]))
 
     def key_of(token: str) -> str | None:
