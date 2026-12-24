@@ -394,9 +394,9 @@ class TestSourceRecord:
         self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         d = themes_dir / ".sources"
-        assert theme_sources.clear_record_before_swap("lcars") is True  # no .sources/
+        assert theme_sources.take_record_before_swap("lcars") is not None  # no .sources/
         d.write_text("not a directory", encoding="utf-8")
-        assert theme_sources.clear_record_before_swap("lcars") is True  # a file
+        assert theme_sources.take_record_before_swap("lcars") is not None  # a file
         d.unlink()
         d.mkdir()
         (d / "lcars.json").write_text("{}", encoding="utf-8")
@@ -404,9 +404,9 @@ class TestSourceRecord:
             m.setattr(theme_sources, "_pin_sources_dir", lambda *, create: None)
             # A real directory that would not open may open later with the record
             # still in it, and nothing inside it is probed except through the pin.
-            assert theme_sources.clear_record_before_swap("lcars") is False
+            assert theme_sources.take_record_before_swap("lcars") is None
         assert (d / "lcars.json").is_file()
-        assert theme_sources.clear_record_before_swap("lcars") is True
+        assert theme_sources.take_record_before_swap("lcars") is not None
         assert not (d / "lcars.json").exists()
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir()
@@ -416,7 +416,7 @@ class TestSourceRecord:
             os.symlink(elsewhere, d, target_is_directory=True)
         except (OSError, NotImplementedError):
             return  # the link case needs symlinks; the rest ran
-        assert theme_sources.clear_record_before_swap("lcars") is True
+        assert theme_sources.take_record_before_swap("lcars") is not None
         assert (elsewhere / "lcars.json").is_file()  # nothing removed through the link
 
     def test_a_link_in_place_of_the_records_directory_is_never_followed(
@@ -723,6 +723,138 @@ class TestOfficialPacks:
         status, out = await _refresh(slug)
         assert status == 200 and out["refresh"]["changed"] is True
         assert _accent(themes_dir, slug) == "#654321"
+
+
+# JSON nested past the decoder's limit, inside the 16 KiB record and manifest caps.
+_TOO_DEEP = "[" * 16384
+
+
+class TestFailedSwapsDeepJsonAndRecordFiles:
+    """A swap that fails keeps the old record; a read never adds an owner bit to
+    ``.sources/``; a Windows record is written owner-only; JSON nested too deep reads
+    as malformed; and two same-second installs of the same bytes are told apart."""
+
+    @pytest.mark.parametrize("failure", ["rename-raises", "swap-refused"])
+    def test_a_swap_that_fails_leaves_the_old_pack_with_its_record(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+    ) -> None:
+        a = _pack(tmp_path / "a", accent="#aaaaaa")
+        assert th._do_install("local", {"path": str(a)})[2] == 200
+        before = _record_file(themes_dir).read_bytes()
+        dest = themes_dir / "lcars"
+        if failure == "rename-raises":
+            real_replace = Path.replace
+
+            def _replace(self: Path, target: Any) -> Path:
+                if self == dest:  # a Windows sharing violation on the old pack
+                    raise PermissionError(13, "The process cannot access the file")
+                return real_replace(self, target)
+
+            monkeypatch.setattr(Path, "replace", _replace)
+            with pytest.raises(PermissionError):
+                th._do_install("local", {"path": str(_pack(tmp_path / "b", accent="#bbbbbb"))})
+        else:
+            monkeypatch.setattr(th, "_tree_contains_directory", lambda root, st: True)
+            _, err, status = th._do_install(
+                "local", {"path": str(_pack(tmp_path / "b", accent="#bbbbbb"))}
+            )
+            assert status == 400 and "moved into the install destination" in (err or "")
+        assert _accent(themes_dir) == "#aaaaaa"
+        assert _record_file(themes_dir).read_bytes() == before
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("start", "after"), [(0o500, 0o500), (0o755, 0o700), (0o700, 0o700)])
+    async def test_reading_records_takes_group_and_other_bits_and_adds_none(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path, start: int, after: int
+    ) -> None:
+        await _install({"type": "local", "path": str(_pack(tmp_path / "pack"))})
+        d = themes_dir / ".sources"
+        os.chmod(d, start)
+        try:
+            assert theme_sources.read_record("lcars") is not None
+            status, body = await _call("GET", "/api/themes", user=_OWNER)
+            assert status == 200 and _installed_row(body["themes"])["refreshable"] is True
+            assert stat.S_IMODE(os.stat(d).st_mode) == after
+        finally:
+            os.chmod(d, stat.S_IRWXU)  # back to owner-only so tmp_path cleans up
+
+    def test_a_windows_record_is_written_owner_only(
+        self, themes_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[dict[str, Any]] = []
+
+        def _atomic_write(path: Path, text: str, **kw: Any) -> None:
+            calls.append(kw)
+            Path(path).write_text(text, encoding="utf-8")
+
+        monkeypatch.setattr(theme_sources, "IS_POSIX", False)
+        monkeypatch.setattr(theme_sources, "atomic_write", _atomic_write)
+        record = theme_sources.build_record(
+            "lcars", "local", path="/x", commit=None, content_sha256="0" * 64, installed_at="t"
+        )
+        assert theme_sources.write_record("lcars", record) is True
+        assert calls and all(kw.get("restrict_to_owner") is True for kw in calls), calls
+        saved = theme_sources.take_record_before_swap("lcars")
+        assert saved is not None and saved.raw is not None
+        assert theme_sources.restore_record(saved) is True
+        assert len(calls) == 2 and calls[1].get("restrict_to_owner") is True
+
+    @pytest.mark.asyncio
+    async def test_a_record_nested_too_deep_reads_as_none_and_the_list_still_loads(
+        self, themes_dir: Path, tmp_path: Path
+    ) -> None:
+        shutil.copytree(_pack(tmp_path / "pack"), themes_dir / "lcars")
+        _record_file(themes_dir).parent.mkdir()
+        _record_file(themes_dir).write_text(_TOO_DEEP, encoding="utf-8")
+        assert theme_sources.read_record("lcars") is None
+        status, body = await _call("GET", "/api/themes", user=_OWNER)
+        assert status == 200, body
+        assert _installed_row(body["themes"])["refreshable"] is False
+
+    @pytest.mark.asyncio
+    async def test_theme_files_nested_too_deep_do_not_fail_their_routes(
+        self, themes_dir: Path, tmp_path: Path
+    ) -> None:
+        """The same class of input in the theme files beside the records: an editor
+        theme's ``.json`` and an installed pack's ``theme.json``."""
+        (themes_dir / "deep.json").write_text(_TOO_DEEP, encoding="utf-8")
+        shutil.copytree(_pack(tmp_path / "pack"), themes_dir / "lcars")
+        (themes_dir / "odd").mkdir()
+        (themes_dir / "odd" / "theme.json").write_text(_TOO_DEEP, encoding="utf-8")
+        status, body = await _call("GET", "/api/themes", user=_OWNER)
+        assert status == 200, body
+        slugs = {r["slug"] for r in body["themes"]}
+        assert "lcars" in slugs and "deep" not in slugs and "odd" not in slugs
+        status, body = await _call("GET", "/api/themes/deep")
+        assert (status, body) == (500, {"error": "failed to read theme"})
+        assert th._installed_theme_identity("odd") is None
+
+    def test_two_same_second_installs_of_the_same_bytes_are_told_apart(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A refresh that read the record before another install of the same source
+        and bytes, within one second, must still see that install and refuse."""
+        from datetime import datetime as real_datetime
+
+        class _Frozen(real_datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> "_Frozen":
+                return cls(2026, 12, 24, 12, 0, 0, tzinfo=tz)
+
+        monkeypatch.setattr(th, "datetime", _Frozen)
+        src = _pack(tmp_path / "pack")
+        assert th._do_install("local", {"path": str(src)})[2] == 200
+        previous = theme_sources.read_record("lcars")
+        assert th._do_install("local", {"path": str(src)})[2] == 200
+        current = theme_sources.read_record("lcars")
+        assert previous is not None and current is not None
+        same_but_generation = {k: v for k, v in previous.items() if k != "generation"}
+        assert same_but_generation == {k: v for k, v in current.items() if k != "generation"}
+        _, err, status = th._do_install(
+            "local", {"path": previous["path"]}, expected_slug="lcars", expected_record=previous
+        )
+        assert (err, status) == (th._THEME_REFRESH_CONFLICT, 409)
 
 
 # ── Refresh: happy paths ───────────────────────────────────────────────────

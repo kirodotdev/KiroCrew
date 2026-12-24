@@ -342,11 +342,17 @@ unchanged. The option is set at construction and a theme change only swaps
    missing `.sources/`, or a link or file in its place, counts as no record.
    Right after the swap it
    writes where the pack came from to `~/.kiro/crew/themes/.sources/<slug>.json`
-   (`dashboard/theme_sources.py`; file `0600`, directory owner-only): schema `1`, the `type` (`github`, `local` or `zip`),
+   (`dashboard/theme_sources.py`; file `0600`, and on Windows an owner-only
+   DACL set on the staged file before it is written; a read or write takes
+   group and other access off the directory but never adds an owner bit, so a
+   `.sources/` the operator made read-only stays read-only): schema `1`, the `type` (`github`, `local` or `zip`),
    the `url` exactly as accepted or the resolved local `path`, the commit the
    clone checked out (`git rev-parse HEAD` through the same sandbox chokepoint;
    `null` when it cannot be read, which never fails the install), a SHA-256 of
-   the validated snapshot, and the install time. A zip upload records no
+   the validated snapshot, the install time, and a random `generation` per
+   promotion (added within schema 1: older records lack it), which is what lets
+   refresh's under-lock re-read tell two same-second installs of the same bytes
+   apart. A zip upload records no
    locator: its unpacked folder is temporary. The record sits beside the pack,
    not in it, because the swap replaces `<slug>/` whole and an in-pack file
    would be served by the asset route; the list skips dot-prefixed entries and a
@@ -357,11 +363,13 @@ unchanged. The option is set at construction and a theme change only swaps
    record that cannot be written leaves the install in place with no record
    for the slug (the older one was removed before the swap), and adds
    `"source_recorded": false` to the response; the pack then reads as not
-   recorded until it is installed again. A swap that fails after the removal
-   leaves the old pack without a record too: it can lose Refresh, but no record
-   ever names a source other than the installed pack's. A record whose fields
-   have the wrong JSON type (a list as `type`, `true` as `schema`) reads as no
-   record. **Who sees the recorded source.** The recorded `url` or `path`
+   recorded until it is installed again. The removal keeps the old record's
+   bytes: a swap that fails and leaves the old pack in place (a refused swap,
+   or an `OSError` such as a Windows sharing violation on the rename) puts the
+   record back under the same lock, so a failed install leaves the old pack
+   with its record. A record whose fields have the wrong JSON type (a list as
+   `type`, `true` as `schema`), or JSON nested past the decoder's limit, reads
+   as no record. **Who sees the recorded source.** The recorded `url` or `path`
    reaches a caller only when it is the owner or a teammate
    (`is_owner_dashboard_request`, the predicate the theme write gate asks) and
    the request did not come through the pane relay (`_may_see_install_locator`).

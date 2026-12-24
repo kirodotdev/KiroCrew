@@ -140,6 +140,10 @@ def _read_listed_theme(path: Path, slug: str) -> Any:
     """
     try:
         return loads_user_json(read_bytes_with_retry(path).decode("utf-8"))
+    except RecursionError:
+        # Nesting past the decoder's limit: unreadable like any malformed file,
+        # never a failure of the whole list.
+        return None
     except PermissionError:
         logger.warning("theme %r left out of the list: %s could not be read", slug, path.name)
         return None
@@ -694,7 +698,7 @@ def _installed_theme_identity(slug: str) -> str | None:
         return None
     try:
         data = loads_user_json(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(data, dict):
         return None
@@ -871,6 +875,37 @@ def _do_install(
             "source directory moved into the install destination during the install"
         )
 
+        def _promote(target_slug: str) -> tuple[str | None, int]:
+            """Swap the stage onto *target_slug*, keeping the record true to the pack.
+
+            The caller MUST hold ``_theme_install_lock(target_slug)``. The old
+            record names the old source, so it is taken away before the swap (or
+            the install is refused, 503): a record write that fails after the swap
+            then leaves no record rather than one naming a source this pack did not
+            come from. When the swap fails and the old pack stays (a refused swap,
+            or an ``OSError`` such as a Windows sharing violation on the rename,
+            which is re-raised), the record is put back, so a failed install
+            leaves the old pack with its record. ``(None, 200)`` once swapped.
+            """
+            saved = theme_sources.take_record_before_swap(target_slug)
+            if saved is None:
+                shutil.rmtree(stage, ignore_errors=True)
+                return _THEME_SOURCE_RECORD_STUCK, 503
+
+            def _put_back() -> None:
+                if _installed_theme_dir(target_slug).is_dir():
+                    theme_sources.restore_record(saved)
+
+            try:
+                swapped = _swap_onto(target_slug)
+            except BaseException:
+                _put_back()
+                raise
+            if not swapped:
+                _put_back()
+                return _source_displaced, 400
+            return None, 200
+
         def _refresh_refusal(target_slug: str) -> str | None:
             """Why a refresh must not promote onto *target_slug*, or ``None``.
 
@@ -950,11 +985,9 @@ def _do_install(
                     if refusal is not None:
                         shutil.rmtree(stage, ignore_errors=True)
                         return None, refusal, 409
-                    if not theme_sources.clear_record_before_swap(_THEME_LEGACY_SLUG):
-                        shutil.rmtree(stage, ignore_errors=True)
-                        return None, _THEME_SOURCE_RECORD_STUCK, 503
-                    if not _swap_onto(_THEME_LEGACY_SLUG):
-                        return None, _source_displaced, 400
+                    err_promote, status_promote = _promote(_THEME_LEGACY_SLUG)
+                    if err_promote is not None:
+                        return None, err_promote, status_promote
                     slug = _THEME_LEGACY_SLUG
                     promoted = True
                     recorded = _record_source(slug)
@@ -999,14 +1032,9 @@ def _do_install(
                 if refusal is not None:
                     shutil.rmtree(stage, ignore_errors=True)
                     return None, refusal, 409
-                # The old record names the old source: drop it while the old pack
-                # is still in place, or refuse. Otherwise a failed record write
-                # below would leave it naming a source this pack did not come from.
-                if not theme_sources.clear_record_before_swap(slug):
-                    shutil.rmtree(stage, ignore_errors=True)
-                    return None, _THEME_SOURCE_RECORD_STUCK, 503
-                if not _swap_onto(slug):
-                    return None, _source_displaced, 400
+                err_promote, status_promote = _promote(slug)
+                if err_promote is not None:
+                    return None, err_promote, status_promote
                 recorded = _record_source(slug)
         return (
             {
@@ -1437,7 +1465,7 @@ async def api_theme_detail(request: web.Request) -> web.Response:
             with _theme_install_lock(safe_slug):
                 try:
                     existing = loads_user_json(target.read_text("utf-8"))
-                except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+                except (json.JSONDecodeError, UnicodeDecodeError, OSError, RecursionError):
                     existing = {}
                 if not isinstance(existing, dict):
                     existing = {}
@@ -1466,7 +1494,7 @@ async def api_theme_detail(request: web.Request) -> web.Response:
                 discovery_executor(), target.read_text, "utf-8"
             )
             data = loads_user_json(raw)
-        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError, RecursionError):
             return web.json_response({"error": "failed to read theme"}, status=500)
         return web.json_response(data)
     if dir_is_dir:
