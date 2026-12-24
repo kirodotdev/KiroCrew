@@ -59,6 +59,17 @@ def test_an_unreadable_config_names_the_setting_and_no_roots(monkeypatch):
             assert root not in desc, (tool, root, desc)
 
 
+@pytest.mark.parametrize("flag", ["_base_unreadable", "_overlay_unreadable"])
+def test_a_config_that_does_not_parse_reads_as_cwd_disabled(monkeypatch, flag):
+    # Such a load holds the shipped roots as defaults; the gate refuses every cwd then.
+    _config_with_roots(monkeypatch, list(DEFAULT_CWD_ALLOWED_ROOTS))
+    setattr(schemas_mod.KiroCrewConfig.load(), flag, True)
+    for tool, desc in _cwd_descriptions().items():
+        assert "Disabled" in desc, (tool, desc)
+        for root in DEFAULT_CWD_ALLOWED_ROOTS:
+            assert root not in desc, (tool, root, desc)
+
+
 @pytest.mark.parametrize(
     "tool", ["session_send", "session_read_message", "session_stop", "session_close"]
 )

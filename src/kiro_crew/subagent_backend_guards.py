@@ -264,6 +264,22 @@ def run_origin(session_key: str, state: Any = None) -> str:
     return str(getattr(handle, "session_key", "") or "")
 
 
+def allowed_cwd_roots(config: Any) -> list[str]:
+    """The ``allowed_roots`` ``validate_cwd`` takes, from a *config* the caller loaded.
+
+    A config file that does not parse loads as the declared defaults
+    (``config.unparsed.read_as_defaults``), and the default here is the shipped
+    roots, so an owner's ``[]`` (overrides off) would read as on for the length of
+    the tear. Such a load answers ``[]``, as every caller already does when the
+    load raises: no ``cwd`` override is admitted until the file parses again.
+    """
+    from kiro_crew.config.unparsed import read_as_defaults
+
+    if read_as_defaults(config):
+        return []
+    return list(config.agent.subagent_cwd_allowed_roots or [])
+
+
 def _config_or_none() -> Any:
     """The configuration, or ``None`` when it cannot be read.
 
@@ -680,9 +696,7 @@ def spawn_holds(
     if cwd:
         from kiro_crew.subagent import validate_cwd
 
-        resolved, error = validate_cwd(
-            cwd, config.agent.subagent_cwd_allowed_roots if config else []
-        )
+        resolved, error = validate_cwd(cwd, allowed_cwd_roots(config) if config else [])
         if error and params.get("conversation_key"):
             from kiro_crew.session_work_dir import conversation_run_dir
 

@@ -297,11 +297,13 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
     _cwd_hint = ""
     if not names_only:
         # Both spawn ``cwd`` descriptions end with the roots the admission gate hands
-        # ``validate_cwd``, so the model sees the rule before a refusal teaches it. An
-        # unreadable config names the setting and no roots: the gate then refuses
-        # every cwd too.
+        # ``validate_cwd`` (the same helper), so the model sees the rule before a refusal
+        # teaches it. An unreadable config names the setting and no roots: the gate
+        # then refuses every cwd too.
         try:
-            _roots = list(KiroCrewConfig.load().agent.subagent_cwd_allowed_roots)
+            from kiro_crew.subagent_backend_guards import allowed_cwd_roots
+
+            _roots = allowed_cwd_roots(KiroCrewConfig.load())
         except Exception:
             _cwd_hint = " Must be under an agent.subagent_cwd_allowed_roots entry."
         else:

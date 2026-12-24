@@ -599,12 +599,13 @@ class _GateMixin(ManagerComponent):
         if cwd and _gate:
             try:
                 from kiro_crew.config import load_memo
+                from kiro_crew.subagent_backend_guards import allowed_cwd_roots
 
                 allowed_roots = list(
                     load_memo.memoized(
                         "agent.subagent_cwd_allowed_roots",
                         KiroCrewConfig.load,
-                        lambda c: tuple(c.agent.subagent_cwd_allowed_roots),
+                        lambda c: tuple(allowed_cwd_roots(c)),
                     )
                 )
             except Exception:

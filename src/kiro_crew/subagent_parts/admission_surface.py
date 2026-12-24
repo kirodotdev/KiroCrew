@@ -493,8 +493,10 @@ async def _check_agent_off_loop(
     def _check() -> "AgentCheck | None":
         effective = pool_cwd
         if cwd:
+            from kiro_crew.subagent_backend_guards import allowed_cwd_roots
+
             try:
-                roots = KiroCrewConfig.load().agent.subagent_cwd_allowed_roots
+                roots = allowed_cwd_roots(KiroCrewConfig.load())
             except Exception:
                 roots = []  # the gate fails closed the same way
             resolved, err = validate_cwd(cwd, roots)

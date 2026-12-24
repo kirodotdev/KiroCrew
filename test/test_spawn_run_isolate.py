@@ -165,6 +165,8 @@ def _spawn_refused(isolate: str, cwd: str = ""):
     cfg = MagicMock()
     cfg.agent.spawn_min_memory_gb = 0
     cfg.agent.subagent_cwd_allowed_roots = [os.path.dirname(cwd) or "/"]
+    # A bare mock answers every flag as set, which reads as a config that did not parse.
+    cfg._base_unreadable = cfg._overlay_unreadable = cfg._config_layer_unread = False
     with (
         patch("kiro_crew.subagent.Stats"),
         patch("kiro_crew.subagent.sel", return_value=sel_mock),

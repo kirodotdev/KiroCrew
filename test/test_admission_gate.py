@@ -1343,6 +1343,9 @@ def test_the_off_loop_agent_check_keys_on_the_canonical_cwd(
             mock_cfg.load.return_value.agent.spawn_min_memory_gb = 4.0
             mock_cfg.load.return_value.agent.subagent_cost_gb = 0.5
             mock_cfg.load.return_value.agent.subagent_cwd_allowed_roots = [str(tmp_path)]
+            loaded = mock_cfg.load.return_value  # a bare mock answers every flag as set
+            loaded._base_unreadable = loaded._overlay_unreadable = False
+            loaded._config_layer_unread = False
             check = await mgr._check_agent_off_loop("reviewer", str(link), prevalidated=False)
             info = await mgr.spawn_async(
                 "one", parent_session_key="sess-1", agent="reviewer", cwd=str(link)
@@ -1390,6 +1393,9 @@ def test_the_off_loop_agent_check_resolves_a_continuations_own_run_dir(
         )
         with patch("kiro_crew.subagent.KiroCrewConfig") as mock_cfg:
             mock_cfg.load.return_value.agent.subagent_cwd_allowed_roots = [str(allowed)]
+            loaded = mock_cfg.load.return_value  # a bare mock answers every flag as set
+            loaded._base_unreadable = loaded._overlay_unreadable = False
+            loaded._config_layer_unread = False
             answers = [
                 await mgr._check_agent_off_loop("reviewer", str(own), conversation_key=key)
                 for key in ("subagent:abc123", "", "subagent:other9")
