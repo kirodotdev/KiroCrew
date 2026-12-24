@@ -20,13 +20,17 @@ Two layers decide a request on the port:
   (``kiro_relay.limits.remote_route_limit``, and :data:`_CREDENTIAL_ROUTES`, which
   issue, end or disclose a credential) and a ``Host`` that names neither the
   address the connection arrived on nor a configured front origin's host. It takes
-  the header that names the person off the request, so no barrier, handler, app
-  backend or log line ever reads it, and keeps what it carried for :func:`admit`.
+  the header that names the person, and in ``signed`` mode the headers the front
+  verifier declares, off the request, so no barrier, handler, app backend or log
+  line ever reads them, and keeps what they carried for :func:`admit`.
 * :func:`admit` runs in token auth before any branch that reads a Crew credential,
   so no Crew token, cookie or internal secret is read, honored or issued on the
   port. In ``header`` mode it admits the request when the front named exactly the
   configured owner subject, as the owner's own dashboard subject, the way token
-  auth admits the relayed owner of a personal Crew. Every other request is refused.
+  auth admits the relayed owner of a personal Crew. In ``signed`` mode the edition's
+  front verifier (``PlatformContext.front_verifier``) says whom the front's
+  credential names, and the same subject rule applies; the response is closed when
+  the credential expires. Every other request is refused.
 
 ``header`` mode trusts the front for who the person is, and the port for who the
 front is. Any program that can connect to the port can send the header, so the mode
@@ -49,10 +53,13 @@ import asyncio
 import hmac
 import ipaddress
 import logging
+import math
 import re
 import socket
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 
 from aiohttp import web
@@ -94,7 +101,8 @@ _HEADER_NAME_RE = re.compile(r"\A[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}\Z")
 
 MODE_OFF = "off"
 MODE_HEADER = "header"
-_MODES = frozenset({MODE_HEADER})
+MODE_SIGNED = "signed"
+_MODES = frozenset({MODE_HEADER, MODE_SIGNED})
 
 PORT_MIN, PORT_MAX = 1024, 65535
 
@@ -147,6 +155,30 @@ NOT_ADMITTED = RemoteLimit("trusted_front_refused", "The trusted front can't ope
 #: Request key under which the layer keeps the values of the header it took off the
 #: request, for :func:`admit`, which removes it.
 _PRESENTED_KEY = "_trusted_front_presented"
+#: The same for the headers the front verifier declares, in ``signed`` mode.
+_CREDENTIAL_KEY = "_trusted_front_credentials"
+
+#: Seconds :func:`admit` waits for the front verifier before it refuses.
+VERIFY_TIMEOUT_SECS = 5.0
+#: Seconds an admitted ``signed`` response may stay open when the verifier gave no
+#: expiry. A WebSocket or event stream is closed then, and the page reconnects.
+STREAM_CAP_SECS = 900.0
+#: Headers a front verifier may not declare: the core reads them itself.
+_RESERVED_HEADERS = frozenset(
+    {
+        "host",
+        "origin",
+        "referer",
+        "cookie",
+        "content-length",
+        "content-type",
+        "content-encoding",
+        "transfer-encoding",
+        "connection",
+        "upgrade",
+        *(name.lower() for name in LOCAL_CREDENTIAL_HEADERS),
+    }
+)
 
 _Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -213,10 +245,11 @@ def _port(value: str) -> int:
     )
 
 
-def _bind(value: str) -> str:
-    """The loopback address *value* asks for, ``""`` for both loopback addresses.
+def _bind(mode: str, value: str) -> str:
+    """The address *value* asks for, ``""`` for both loopback addresses.
 
-    The port binds loopback only: any other address stops the start.
+    Only ``signed`` mode may bind an address that is not loopback, and only one the
+    ``bind_address`` policy permits; a refused address binds loopback.
     """
     text = value.strip()
     if not text:
@@ -225,15 +258,29 @@ def _bind(value: str) -> str:
         address = ipaddress.ip_address(text)
     except ValueError:
         raise TrustedFrontError(f"{ENV_BIND} must be an IP address") from None
-    if not address.is_loopback:
-        raise TrustedFrontError(f"the trusted front binds loopback only; {ENV_BIND} names {text}")
+    if address.is_loopback:
+        return str(address)
+    if mode != MODE_SIGNED:
+        raise TrustedFrontError(
+            f"{ENV_MODE}={mode} binds loopback only; {ENV_BIND} may name another address "
+            f"only with {ENV_MODE}={MODE_SIGNED}"
+        )
+    from kiro_crew.dashboard.urls import bind_permitted
+
+    if not bind_permitted(str(address), audit_tool="trusted_front_bind"):
+        logger.warning(
+            "%s=%s is not permitted by governance (bind_address); binding loopback",
+            ENV_BIND,
+            address,
+        )
+        return ""
     return str(address)
 
 
 def load_settings(environ: Mapping[str, str]) -> Settings:
     """The settings *environ* asks for; off when no mode is named.
 
-    A wrong value narrows: the mode is ``off`` or ``header`` exactly as written,
+    A wrong value narrows: the mode is one of the three values exactly as written,
     any other value leaves the port off, and an LTS build ignores the mode. Raises
     :class:`TrustedFrontError` when a mode is named and the port or the bind address
     cannot be served.
@@ -242,7 +289,9 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
     if mode in ("", MODE_OFF):
         return Settings()
     if mode not in _MODES:
-        logger.warning("Ignoring %s: not one of off, header; the trusted front stays off", ENV_MODE)
+        logger.warning(
+            "Ignoring %s: not one of off, header, signed; the trusted front stays off", ENV_MODE
+        )
         return Settings()
     from kiro_crew.edition_locks import local_enable_locked
 
@@ -251,7 +300,7 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
     settings = Settings(
         mode=mode,
         port=_port(environ.get(ENV_PORT, "")),
-        bind=_bind(environ.get(ENV_BIND, "")),
+        bind=_bind(mode, environ.get(ENV_BIND, "")),
         owner_subject=environ.get(ENV_OWNER_SUBJECT, ""),
         origins=_origins(environ.get(ENV_ORIGINS, "")),
         subject_header=_subject_header(environ.get(ENV_SUBJECT_HEADER, "")),
@@ -387,7 +436,7 @@ async def start(
             "trusted front header mode: any process that can connect to port %d is "
             "believed about who the person is. Use it only on a host where the gateway "
             "is the only tenant and the front is the only other process that can reach "
-            "loopback",
+            "loopback; on any other host use signed mode",
             settings.port,
         )
     return sites
@@ -442,19 +491,62 @@ def _route_refusal(
     return None if limit is None else _ROUTE_LIMITS.get(limit.code, LOCAL_ONLY)
 
 
-def _fronted(request: web.Request, settings: Settings) -> web.Request | None:
-    """The request the rest of the chain serves: marked, with a peer that is no
-    address, and without the header that names the person.
+def _current_verifier() -> Any:
+    """The edition's :class:`~kiro_crew.platform.interfaces.FrontVerifier`, or ``None``.
 
-    What that header carried is kept under a request key for :func:`admit`. ``None``
-    when the headers cannot be rebuilt without it; such a request is refused rather
-    than served with it.
+    Fail-closed through ``safe_context_call``: a host that could not compose its
+    companion raises, any other failure reads as no verifier.
     """
-    name = settings.subject_header.lower()
-    presented = tuple(request.headers.getall(settings.subject_header, ()))
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    return safe_context_call(
+        lambda: current_context().front_verifier,
+        fallback=None,
+        log_message="front_verifier unreadable; signed mode admits no caller",
+    )
+
+
+def _declared_headers(verifier: Any) -> tuple[str, ...] | None:
+    """The header names *verifier* declares, ``None`` when it declares no usable set.
+
+    A name that is not a header name, or one the core itself must read (``Host``,
+    ``Origin``, ``Cookie``, a body or upgrade header, a local credential header),
+    makes the whole set unusable, so ``signed`` mode refuses rather than strip a
+    header a barrier needs.
+    """
     try:
-        if presented:
-            kept = CIMultiDict((k, v) for k, v in request.headers.items() if k.lower() != name)
+        names = tuple(verifier.credential_headers())
+    except Exception:  # noqa: BLE001 - a failing declaration declares nothing
+        logger.warning("front verifier credential_headers failed", exc_info=True)
+        return None
+    if not names:
+        return None
+    for name in names:
+        if not isinstance(name, str) or not _HEADER_NAME_RE.match(name):
+            return None
+        lowered = name.lower()
+        if lowered in _RESERVED_HEADERS or lowered.startswith("sec-websocket-"):
+            return None
+    return names
+
+
+def _fronted(
+    request: web.Request, settings: Settings, credential_names: tuple[str, ...]
+) -> web.Request | None:
+    """The request the rest of the chain serves: marked, with a peer that is no
+    address, and without the header that names the person or the headers that carry
+    the front's credential.
+
+    What those headers carried is kept under request keys for :func:`admit`. ``None``
+    when the headers cannot be rebuilt without them; such a request is refused
+    rather than served with them.
+    """
+    taken = {settings.subject_header.lower(), *(name.lower() for name in credential_names)}
+    presented = tuple(request.headers.getall(settings.subject_header, ()))
+    credentials = {name: tuple(request.headers.getall(name, ())) for name in credential_names}
+    try:
+        if any(name.lower() in taken for name in request.headers):
+            kept = CIMultiDict((k, v) for k, v in request.headers.items() if k.lower() not in taken)
             fronted = request.clone(headers=kept, remote=TRUSTED_FRONT_REMOTE)
         else:
             fronted = request.clone(remote=TRUSTED_FRONT_REMOTE)
@@ -462,6 +554,7 @@ def _fronted(request: web.Request, settings: Settings) -> web.Request | None:
         return None
     fronted[TRUSTED_FRONT_REQUEST_KEY] = True
     fronted[_PRESENTED_KEY] = presented
+    fronted[_CREDENTIAL_KEY] = credentials
     return fronted
 
 
@@ -488,8 +581,12 @@ def trusted_front_middleware(*, strict_internal_paths: frozenset[str]) -> Any:
         if local is None or not gate.owns(request):
             return await handler(request)
         settings = ref.settings
+        names: tuple[str, ...] = ()
+        if settings.mode == MODE_SIGNED:
+            verifier = _current_verifier()
+            names = (_declared_headers(verifier) if verifier is not None else None) or ()
         # First, so every later layer and each refusal below reads it as forwarded.
-        fronted = _fronted(request, settings)
+        fronted = _fronted(request, settings, names)
         if fronted is None:
             return _refuse(request, HEADER_INVALID, status=400)
         if published_relay_caller(request) is not None:
@@ -560,9 +657,13 @@ async def admit(
     front presented is logged.
     """
     presented = request.pop(_PRESENTED_KEY, None)
+    credentials = request.pop(_CREDENTIAL_KEY, None)
     settings = ref.settings if ref is not None else Settings()
+    deadline: float | None = None
     if settings.mode == MODE_HEADER:
         refused = _header_refusal(settings, presented)
+    elif settings.mode == MODE_SIGNED:
+        refused, deadline = await _signed_refusal(settings, credentials)
     else:
         refused = "this mode admits no caller"
     if refused:
@@ -580,6 +681,89 @@ async def admit(
     request["auth_token"] = ""
     request["is_dashboard_user"] = True
     request["auth_from_query_token"] = False
-    log_auth(request, TRUSTED_FRONT_AUDIT_LABEL, "granted", "trusted front header")
+    log_auth(request, TRUSTED_FRONT_AUDIT_LABEL, "granted", f"trusted front {settings.mode}")
     await publish(request)
-    return await handler(request)
+    if deadline is None:
+        return await handler(request)
+    return await _close_at(request, handler, deadline)
+
+
+async def _signed_refusal(settings: Settings, credentials: object) -> tuple[str, float | None]:
+    """Why ``signed`` mode refuses this request, and when its response must end.
+
+    ``("", deadline)`` admits it. Every failure refuses, and none falls back to the
+    subject header: no verifier, a declaration the core cannot use (the public
+    default declares no header), a credential header sent twice or not at all, an
+    exception, a timeout, an answer without a ``subject`` and an ``expires_at``, a
+    subject that is not exactly the owner subject, and an expiry that has passed or
+    is not a number.
+    """
+    if not settings.owner_subject:
+        return "no owner subject is configured", None
+    if not isinstance(credentials, dict):
+        return "the request did not pass the trusted-front layer", None
+    verifier = _current_verifier()
+    if verifier is None:
+        return "no front verifier is installed", None
+    names = _declared_headers(verifier)
+    if names is None:
+        return "the front verifier declares no usable header", None
+    if any(len(values) > 1 for values in credentials.values()):
+        return "a credential header was sent more than once", None
+    given = {name: values[0] for name, values in credentials.items() if values}
+    if not given or set(given) - set(names):
+        return "no credential was sent", None
+    try:
+        verified = await asyncio.wait_for(
+            verifier.verify(MappingProxyType(given)), VERIFY_TIMEOUT_SECS
+        )
+    except asyncio.TimeoutError:
+        return "the front verifier did not answer in time", None
+    except Exception:  # noqa: BLE001 - any verifier failure is a refusal
+        logger.warning("front verifier failed; request refused", exc_info=False)
+        return "the front verifier failed", None
+    try:
+        # The two fields of ``VerifiedFront``, read off whatever class carries them.
+        subject, expires = verified.subject, verified.expires_at
+    except Exception:  # noqa: BLE001 - an answer that cannot be read names nobody
+        return "the credential verifies nobody", None
+    if not isinstance(subject, str):
+        return "the credential verifies nobody", None
+    if not _same(subject, settings.owner_subject):
+        return "the subject is not the owner", None
+    now = time.time()
+    if expires is None:
+        return "", now + STREAM_CAP_SECS
+    if isinstance(expires, bool) or not isinstance(expires, (int, float)):
+        return "the credential's expiry is not a time", None
+    if not math.isfinite(expires) or expires <= now:
+        return "the credential has expired", None
+    return "", float(expires)
+
+
+async def _close_at(request: web.Request, handler: _Handler, deadline: float) -> Any:
+    """Run *handler*, closing the connection at *deadline* if the response is still open.
+
+    A WebSocket, an event stream or a file being sent ends when its credential does.
+    The watcher lives as long as the task aiohttp serves this one request in: that
+    task sends the response body after *handler* returns (a ``web.FileResponse``
+    streams its file then), and it ends before the connection serves another
+    request, which is verified again.
+    """
+
+    async def _close() -> None:
+        await asyncio.sleep(max(0.0, deadline - time.time()))
+        logger.info("trusted front credential expired; closing its connection")
+        transport = getattr(request, "transport", None)
+        if transport is not None:
+            transport.close()
+
+    watcher = asyncio.create_task(_close())
+    serving = asyncio.current_task()
+    if serving is not None:
+        serving.add_done_callback(lambda _served: watcher.cancel())
+        return await handler(request)
+    try:
+        return await handler(request)
+    finally:
+        watcher.cancel()

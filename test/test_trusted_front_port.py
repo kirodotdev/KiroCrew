@@ -106,20 +106,20 @@ def test_no_mode_is_off_whatever_else_is_set(environ, caplog) -> None:
 
 @pytest.mark.parametrize(
     "mode",
-    ["headers", "on", "1", "true", "header,signed", "sign ed", "signed"]
+    ["headers", "on", "1", "true", "header,signed", "sign ed"]
     + ["Header", "SIGNED", " header", "signed ", "header\t", " off "],
 )
 def test_an_unknown_mode_is_off_and_never_another_mode(mode, caplog) -> None:
-    """``off`` and ``header`` are matched exactly as written: no trimming, no case folding."""
+    """The three values are matched exactly as written: no trimming, no case folding."""
     with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.trusted_front"):
         settings = load_settings({ENV_MODE: mode, ENV_PORT: "not-a-port", ENV_BIND: "0.0.0.0"})
     assert settings == Settings()
     assert ENV_MODE in caplog.text
 
 
-def test_a_named_mode_takes_the_port() -> None:
-    asked = load_settings({ENV_MODE: "header", ENV_PORT: " 8444 "})
-    assert asked == Settings(mode="header", port=8444)
+@pytest.mark.parametrize("mode", ["header", "signed"])
+def test_a_named_mode_takes_the_port(mode) -> None:
+    assert load_settings({ENV_MODE: mode, ENV_PORT: " 8444 "}) == Settings(mode=mode, port=8444)
 
 
 @pytest.mark.parametrize("port", ["", "0", "80", "1023", "65536", "8444.0", "-1", "abc", "٨٤٤٤"])
@@ -145,22 +145,32 @@ def test_a_bind_address_that_is_no_address_stops_the_start() -> None:
         load_settings({ENV_MODE: "header", ENV_PORT: "8444", ENV_BIND: "front.internal"})
 
 
-def test_the_bind_policy_is_never_asked_to_widen_the_port(monkeypatch) -> None:
+def test_signed_mode_binds_the_address_the_policy_permits(monkeypatch) -> None:
     asked = []
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.urls.bind_permitted", lambda *a, **k: asked.append(a) or True
-    )
-    with pytest.raises(TrustedFrontError, match="loopback only"):
-        load_settings({ENV_MODE: "header", ENV_PORT: "8444", ENV_BIND: "10.1.2.3"})
-    assert asked == []
+
+    def _permitted(address, *, audit_tool=""):
+        asked.append((address, audit_tool))
+        return True
+
+    monkeypatch.setattr("kiro_crew.dashboard.urls.bind_permitted", _permitted)
+    settings = load_settings({ENV_MODE: "signed", ENV_PORT: "8444", ENV_BIND: "10.1.2.3"})
+    assert settings == Settings(mode="signed", port=8444, bind="10.1.2.3")
+    assert asked == [("10.1.2.3", "trusted_front_bind")]
 
 
-def test_the_gateway_bind_address_does_not_widen_the_port() -> None:
-    environ = {ENV_MODE: "header", ENV_PORT: "8444", "KIROCREW_BIND": "0.0.0.0"}
+def test_signed_mode_binds_loopback_when_the_policy_refuses_the_address(monkeypatch) -> None:
+    monkeypatch.setattr("kiro_crew.dashboard.urls.bind_permitted", lambda *a, **k: False)
+    settings = load_settings({ENV_MODE: "signed", ENV_PORT: "8444", ENV_BIND: "0.0.0.0"})
+    assert settings == Settings(mode="signed", port=8444)
+
+
+@pytest.mark.parametrize("mode", ["header", "signed"])
+def test_the_gateway_bind_address_does_not_widen_the_port(mode) -> None:
+    environ = {ENV_MODE: mode, ENV_PORT: "8444", "KIROCREW_BIND": "0.0.0.0"}
     assert load_settings(environ).bind == ""
 
 
-@pytest.mark.parametrize("mode", ["header"])
+@pytest.mark.parametrize("mode", ["header", "signed"])
 def test_an_lts_build_ignores_the_mode(mode, monkeypatch, caplog) -> None:
     monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
     edition_locks.reset_logged()

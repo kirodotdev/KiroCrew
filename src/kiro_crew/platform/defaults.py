@@ -16,7 +16,18 @@ import os
 import shutil
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.publish_provider import PublishProvider
@@ -735,6 +746,20 @@ class DefaultDashboardContributor:
         # The public edition sends replies unchanged (no expiry footer / window
         # refresh — there is no challenge window in OSS).
         return text
+
+
+class DefaultFrontVerifier:
+    """Verifies nothing: ``signed`` mode on the trusted-front port admits no caller.
+
+    No header is declared and ``verify`` names nobody, so a ``safe_context_call``
+    fallback that degrades to the same answers cannot open the port.
+    """
+
+    def credential_headers(self) -> Tuple[str, ...]:
+        return ()
+
+    async def verify(self, headers: Mapping[str, str]) -> None:
+        return None
 
 
 class DefaultJailProvider:

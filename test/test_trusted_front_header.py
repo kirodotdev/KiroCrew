@@ -93,7 +93,7 @@ async def barriered(rows):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("mode", "stated"), [("header", True)])
+@pytest.mark.parametrize(("mode", "stated"), [("header", True), ("signed", False)])
 async def test_the_start_states_the_single_tenant_rule_of_header_mode(
     mode, stated, monkeypatch, caplog
 ) -> None:

@@ -51,6 +51,7 @@ if TYPE_CHECKING:  # avoid import cycles — config.loader imports heavy modules
         ExternalAccessPolicy,
         FeatureApp,
         FeedbackTrackerProvider,
+        FrontVerifier,
         GatewayLifecycleProvider,
         IdentityProvider,
         ImportSourceProvider,
@@ -344,6 +345,10 @@ class PlatformContext:
     tunnel: "TunnelProvider"
     telemetry: "TelemetryProvider"
     dashboard: "DashboardContributor"
+    # Verifies a trusted front's credential in ``signed`` mode on the trusted-front
+    # port (dashboard/trusted_front.py). The Default verifies nothing. v1 addition
+    # (no CONTRACT_VERSION bump).
+    front_verifier: "FrontVerifier"
     jail: "JailProvider"
     mobile_connect: "MobileConnectProvider"
     # Remote-instance provisioners the Set-up tab offers (the built-in EC2 lane
