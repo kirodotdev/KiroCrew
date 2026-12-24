@@ -13,10 +13,10 @@ from kiro_crew.dashboard import page_refresh
 
 
 @pytest.fixture(autouse=True)
-def _recording_on(monkeypatch):
+def _recording_on(_floor_monkeypatch):
     """The suite runs with the crew log off; these tests are about a page that can
     record, and the ones about a switch that is off set it themselves."""
-    monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
+    _floor_monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
 
 
 @dataclass

@@ -593,8 +593,26 @@ _SYNC_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asy
 )
 
 
+def _names_a_bot(slug: str, member: str) -> bool:
+    """Whether *slug* (bound to *member*) is a Bot's page, which alone can carry refresh
+    scripts: a chat bound to no Bot has no member and a ``session:<digest>`` page key."""
+    from kiro_crew.dashboard_templates import instance as instance_store
+    from kiro_crew.members import validate_slug
+
+    if not member or instance_store.is_session_key(slug):
+        return False
+    try:
+        validate_slug(slug)
+    except ValueError:
+        return False
+    return True
+
+
 async def sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str, int]:
-    """:func:`_sync` under Bot *slug*'s lock."""
+    """:func:`_sync` under Bot *slug*'s lock. A page that names no Bot (a root session's
+    own page) has no refresh scripts, so there is nothing to reconcile."""
+    if not _names_a_bot(slug, member):
+        return {"kept": 0, "added": 0, "removed": 0}
     locks = _SYNC_LOCKS.setdefault(asyncio.get_running_loop(), {})
     async with locks.setdefault(slug, asyncio.Lock()):
         return await _sync(crons, slug, member, label)
