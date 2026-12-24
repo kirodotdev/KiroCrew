@@ -320,7 +320,11 @@ def test_only_the_publish_job_can_sign_or_upload() -> None:
     publish = lane["jobs"]["publish"]
     assert publish["environment"] == "prod"
     assert publish["runs-on"] == "ubuntu-latest", "release publishers wait on the runner group"
-    assert publish["permissions"] == {"contents": "read", "id-token": "write"}
+    assert publish["permissions"] == {
+        "contents": "read",
+        "id-token": "write",
+        "attestations": "write",
+    }
     assert set(publish["needs"]) == {"resolve", "build"}
     names = [step.get("name") for step in publish["steps"]]
     check = names.index("Check every bundle and write the payloads to sign")

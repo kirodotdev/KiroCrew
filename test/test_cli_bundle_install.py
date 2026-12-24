@@ -132,6 +132,33 @@ def test_a_bundle_run_that_cannot_finish_asks_no_other_host(
     assert not (tmp_path / "run" / "data-home-python").exists()
 
 
+@linux_glibc
+@pytest.mark.parametrize("how", ["flag", "marker"])
+@pytest.mark.parametrize(
+    ("saved", "named", "asked"),
+    [("nightly", "", "nightly"), ("nightly", "insider", "insider"), ("../x", "", "stable")],
+)
+def test_a_bundle_run_that_names_no_channel_stays_on_the_saved_one(
+    tmp_path: Path, test_key, how: str, saved: str, named: str, asked: str  # noqa: F811
+) -> None:
+    tag = wheel_engine_platform.host_wheel_tag()
+    if tag is None:
+        pytest.skip("this host has no platform wheel")
+    data_home = tmp_path / "run" / "data-home"
+    data_home.mkdir(parents=True)
+    (data_home / "channel").write_text(f"{saved}\n", encoding="utf-8")
+    if how == "marker":
+        (data_home / "python-mode").write_text("bundle\n", encoding="utf-8")
+    args = [*(["--bundle"] if how == "flag" else []), *(["--channel", named] if named else [])]
+    cdn = "https://user:hunter2@fixtures.invalid"
+    result, urls, _installed = _run(tmp_path, test_key, *args, "--cdn", cdn)
+    assert urls == [f"{cdn}/feed/{asked}/latest-cli-bundle-{tag}.json"]
+    assert "no signed bundle found" in result.stderr
+    # The fake curl prints a URL it does not serve; the installer's own lines never do.
+    ours = [li for li in result.stderr.splitlines() if li.startswith("kirocrew-install:")]
+    assert ours and "hunter2" not in "".join([*ours, result.stdout])
+
+
 @posix
 def test_an_explicit_python_choice_overrides_a_saved_bundle_choice(
     tmp_path: Path, test_key  # noqa: F811
@@ -345,6 +372,7 @@ def test_an_extra_the_bundle_does_not_hold_is_named(tmp_path: Path, monkeypatch)
 @posix
 def test_an_offline_build_runs_one_pip_command_and_no_other(tmp_path: Path, monkeypatch) -> None:
     seen = _stub_children(monkeypatch)
+    monkeypatch.setattr(wheel_engine, "_require_free_space", lambda _parent: None)
     offline = ["--isolated", "install", "--no-index", "-r", "lock"]
     wheel_engine.build_shadow_venv(
         tmp_path / "k.whl", tmp_path / "crew-venv-9.9.9", offline=offline
@@ -362,6 +390,7 @@ def test_bundle_requires_a_trusted_env_binary(monkeypatch) -> None:
 @posix
 def test_only_the_bundle_pip_child_disables_config_files(tmp_path: Path, monkeypatch) -> None:
     seen = _stub_children(monkeypatch)
+    monkeypatch.setattr(wheel_engine, "_require_free_space", lambda _parent: None)
     shadow = tmp_path / "crew-venv-9.9.9"
     offline = _pip_arguments(tmp_path, monkeypatch)
     wheel_engine.build_shadow_venv(tmp_path / "k.whl", shadow, offline=offline)

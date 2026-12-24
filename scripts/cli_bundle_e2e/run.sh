@@ -89,7 +89,7 @@ check_sources 9.0.0.dev2
 echo "-- downloads"; cat /tmp/requests
 
 serve $V1
-if install && $KC --version | grep -qx 'kirocrew 9.0.0.dev1' && grep -q 'recorded bundle choice' /tmp/log; then ok "re-run without the flag stays on the bundle"; else no "re-run without the flag"; fi
+if sh /cdn/cli.sh > /tmp/log 2>&1 && $KC --version | grep -qx 'kirocrew 9.0.0.dev1' && grep -q 'recorded bundle choice' /tmp/log; then ok "re-run with no option stays on the bundle and its channel"; else no "re-run with no option"; fi
 [ -x "$PY1/python/bin/python3.12" ] && ok "earlier Python kept" || no "earlier Python kept"
 BEFORE=$(ls ~/.kiro/crew-python | wc -l)
 tamper "$B"

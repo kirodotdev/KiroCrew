@@ -50,7 +50,7 @@ case "${KIROCREW_HOME:-}" in "~" | "~/"*) KIROCREW_HOME="$HOME${KIROCREW_HOME#?}
 # overrides BOTH (test / alternate-CDN escape hatch).
 FEED_BASE="${KIROCREW_CDN_BASE:-https://updates.crew.kiro.dev}"
 ARTIFACT_BASE="${KIROCREW_CDN_BASE:-https://download.crew.kiro.dev}"
-CHANNEL="${KIROCREW_CHANNEL:-stable}"
+CHANNEL="${KIROCREW_CHANNEL:-stable}"; _CHANNEL_NAMED="${KIROCREW_CHANNEL:-}"
 PIN_VERSION=""
 # Three states: "" = undecided (fall back to the persisted python-mode marker,
 # then to the managed default), "1" = managed, "0" = system. An explicit env
@@ -63,8 +63,7 @@ INSTALL_KAS="${KIROCREW_INSTALL_KAS:-1}"
 # 1 = install from the signed bundle (--bundle), 0 = never, "" = undecided (the
 # persisted python-mode marker decides).
 BUNDLE="${KIROCREW_INSTALL_BUNDLE:-}"
-# The Python this run unpacked from a bundle, until the install is committed.
-_BUNDLE_PY=""
+_BUNDLE_PY=""  # the Python this run unpacked from a bundle, until the install is committed
 
 # Pinned uv release used to provision a managed Python interpreter when the
 # system has none (or when --managed-python asks for one). uv is only ever
@@ -95,8 +94,8 @@ CLI_MANIFEST_PUBLIC_KEY_B64="LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQm9qQU5CZ2t
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --channel) CHANNEL="${2:?--channel needs a value}"; shift 2 ;;
-    --channel=*) CHANNEL="${1#*=}"; shift ;;
+    --channel) CHANNEL="${2:?--channel needs a value}"; _CHANNEL_NAMED=1; shift 2 ;;
+    --channel=*) CHANNEL="${1#*=}"; _CHANNEL_NAMED=1; shift ;;
     --version) PIN_VERSION="${2:?--version needs a value}"; shift 2 ;;
     --version=*) PIN_VERSION="${1#*=}"; shift ;;
     --cdn) FEED_BASE="${2:?--cdn needs a value}"; ARTIFACT_BASE="$2"; shift 2 ;;
@@ -776,9 +775,7 @@ _provision_bundle() {
   esac
   [ "${_b_glibc:-0}" -ge 28 ] \
     || err "--bundle needs Linux on x86_64 or aarch64 with glibc 2.28 or newer (this is $(_platform_description)). Nothing was changed."
-  for _b_tool in tar gzip; do
-    command -v "$_b_tool" >/dev/null 2>&1 || _err_missing "$_b_tool is required to unpack the bundle" "$_b_tool"
-  done
+  for _b_tool in tar gzip; do command -v "$_b_tool" >/dev/null 2>&1 || _err_missing "$_b_tool is required to unpack the bundle" "$_b_tool"; done
   _b_venvs="$(pipx environment --value PIPX_LOCAL_VENVS 2>/dev/null || true)"
   if [ -n "$_b_venvs" ]; then
     for _b_name in kirocrew kirocrew-lts; do
@@ -786,14 +783,13 @@ _provision_bundle() {
         || err "this account has a pipx install of Kiro Crew, and --bundle would add a second one. Run 'pipx uninstall $_b_name' first. Nothing was changed."
     done
   fi
-  # The venv carries the engine and the memory index: about 1,100 MiB, and Python 90.
-  _require_free_mb "$_SPACE_DIR" 1300 ""
+  _require_free_mb "$_SPACE_DIR" 1300 ""  # the venv with the engine takes about 1,100, Python 90
   _require_free_mb "${TMP%/*}" 600 " (or point TMPDIR at a disk with room)"
   _b_url="$ARTIFACT_BASE/feed/$CHANNEL_PATH/latest-cli-bundle-$WHEEL_TAG.json"
   [ -z "$PIN_VERSION" ] || _b_url="$ARTIFACT_BASE/cli/$CHANNEL_PATH/$PIN_VERSION/cli-bundle-manifest-$WHEEL_TAG.json"
   echo "Resolving the Kiro Crew bundle ($CHANNEL channel) ..."
   curl -fsS --proto '=https' --max-filesize 65536 "$_b_url" -o "$TMP/bundle-manifest.json" \
-    || err "no signed bundle found at $_b_url. This release may have none; --bundle never falls back to other hosts. Nothing was changed."
+    || err "no signed bundle found on the $CHANNEL channel (${_b_url##*/}). This release may have none; --bundle never falls back to other hosts. Nothing was changed."
   sed -n 's/^  "signature": "\([A-Za-z0-9+/=]*\)",\{0,1\}$/\1/p' "$TMP/bundle-manifest.json" \
     | openssl base64 -d -A > "$TMP/bundle-signature.bin" 2>/dev/null || true
   printf '{%s}\n' "$(sed -n 's/^  \("[a-z0-9_]*"\): \("[^"\\]*"\),\{0,1\}$/\1:\2/p' "$TMP/bundle-manifest.json" \
@@ -813,7 +809,7 @@ _provision_bundle() {
   echo "Downloading the bundle for kirocrew $_b_ver ($(( _b_size / 1048576 )) MB) ..."
   # shellcheck disable=SC2086
   curl -f $CURL_PROGRESS -S --proto '=https' --max-filesize "$_b_size" "$_b_url" -o "$TMP/bundle.tar.gz" \
-    || err "failed to download the bundle from $_b_url. Nothing was changed."
+    || err "failed to download the bundle ${_b_url##*/}. Nothing was changed."
   { [ "$(( $(wc -c < "$TMP/bundle.tar.gz") ))" = "$_b_size" ] \
     && [ "$($SHA_CMD "$TMP/bundle.tar.gz" | awk '{print $1}')" = "$_b_sha" ]; } \
     || err "bundle size or SHA-256 mismatch — refusing to install"
@@ -929,6 +925,11 @@ fi
 [ -n "$MANAGED_PYTHON" ] || MANAGED_PYTHON=1
 
 if [ "$BUNDLE" = 1 ]; then
+  # Few channels have bundles, so a run that names none stays on the saved one.
+  if [ -z "$_CHANNEL_NAMED" ] && [ -f "$_DATA_HOME/channel" ] && [ ! -L "$_DATA_HOME/channel" ]; then
+    case "$(head -c 16 "$_DATA_HOME/channel" 2>/dev/null || true)" in nightly) CHANNEL=nightly ;; insider) CHANNEL=insider ;; lts) CHANNEL=lts ;; esac
+    CHANNEL_PATH="$CHANNEL"
+  fi
   _provision_bundle
 elif [ "$MANAGED_PYTHON" = "1" ]; then
   echo "Using a managed Python (the default; opt out with --system-python)."
@@ -1195,7 +1196,7 @@ echo "Downloaded $WHEEL_NAME (${_whl_kb} KB); verifying SHA-256 ..."
 GOT="$($SHA_CMD "$WHL" | awk '{print $1}')"
 [ "$GOT" = "$SHA" ] || err "SHA-256 mismatch (expected $SHA, got $GOT) — refusing to install"
 echo "Verified SHA-256."
-[ "$BUNDLE" != 1 ] || "$PY" -m zipfile -l "$WHL" | grep '^kiro_crew/platform/wheel_engine_bundle\.py ' >/dev/null \
+[ "$BUNDLE" != 1 ] || "$PY" -I -m zipfile -l "$WHL" | grep '^kiro_crew/platform/wheel_engine_bundle\.py ' >/dev/null \
   || err "kirocrew $VER is older than --bundle: it could be installed but never updated. Use a newer release. Nothing was changed."
 
 # The umask was tightened before the interpreter block (see there); each
@@ -1400,7 +1401,6 @@ print(",".join(named))
     esac
   fi
   if [ "$BUNDLE" = 1 ]; then
-    # An extra is named here only when the bundle lacks one of its packages.
     [ -z "$_CARRIED_NAMED" ] || err "the existing install has the optional extras $_CARRIED_NAMED, which the bundle does not hold. Uninstall their packages from $_LIVE_TREE to install without them. Nothing was changed."
     _CARRIED_EXTRAS=memory-index
     mv "$WHL" "$TMP/bundle/wheels/"
