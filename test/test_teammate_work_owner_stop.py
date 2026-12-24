@@ -16,6 +16,7 @@ from teammate_caller import TEAMMATE_SUBJECT, enable_teammates
 
 from kiro_crew.dashboard import answering_mode, deny_override
 from kiro_crew.shared_crew import ssm_invites
+from kiro_crew.testing.wait import async_wait_until
 
 WHO = (TEAMMATE_SUBJECT,)
 _INVITE = TEAMMATE_SUBJECT.partition(":")[2]
@@ -55,9 +56,9 @@ async def _manager() -> Any:
 async def test_stop_all_ends_a_sub_agent_a_teammates_turn_started(tmp_path, revoked) -> None:
     if _TEST_DIR not in sys.path:
         sys.path.insert(0, _TEST_DIR)
-    import kiro_crew.dashboard.handlers.messaging as messaging
     from chat_test_helpers import _make_state
 
+    import kiro_crew.dashboard.handlers.messaging as messaging
     from kiro_crew.subagent import SubagentManager
 
     state = _make_state(tmp_path)
@@ -67,22 +68,25 @@ async def test_stop_all_ends_a_sub_agent_a_teammates_turn_started(tmp_path, revo
     mgr = await _manager()
     state.subagents = mgr
 
+    parked = asyncio.Event()
+
     async def _park_forever(self: Any, info: Any) -> None:
-        await asyncio.sleep(3600)
+        parked.set()
+        await asyncio.Event().wait()  # until the stop cancels it
 
     try:
         with patch.object(SubagentManager, "_run", new=_park_forever):
             # The spawn the teammate's turn asked for: it follows the chat's mode for them.
             with deny_override.spawn_mode(state, True, WHO):
                 run = mgr.spawn("the teammate's work", parent_session_key=parent)
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(parked.wait(), timeout=30)
             assert run.id in mgr._tasks and run._spawn_senders == WHO
             assert answering_mode.run_follows(run) is True
             if revoked:
                 ssm_invites._cache.pop(_INVITE)  # type: ignore[union-attr]
                 assert answering_mode.run_follows(run) is False
             resp = await messaging.api_spawn_stop_all(_Req(state, {"slot": slot.key}))
-            await asyncio.sleep(0.05)
+            await async_wait_until(lambda: run.id not in mgr._tasks)
         assert resp.status == 200, _payload(resp)
         assert run.done is True and run.user_stopped is True
         assert run.id not in mgr._tasks, "the run's coroutine is gone"
