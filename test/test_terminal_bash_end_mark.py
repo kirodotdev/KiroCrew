@@ -22,6 +22,7 @@ from kiro_crew.dashboard import mate_user_actions
 from kiro_crew.dashboard import terminal_run_output as tro
 from kiro_crew.dashboard.handlers import terminal
 from kiro_crew.dashboard.handlers.terminal_session import PASTE_OFF, PASTE_ON, _TerminalSession
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, finished
 
 ID = "c0ffee"
@@ -58,7 +59,7 @@ def instant(monkeypatch):
 
 
 async def _tab(sent: str = "") -> _TerminalSession:
-    sess = _TerminalSession("t", 7, proc=SimpleNamespace(pid=1, returncode=None))
+    sess = _TerminalSession("t", 7, proc=SimpleNamespace(pid=UNALLOCATABLE_PID, returncode=None))
     sess.shell, sess.end_mark_id, sess.shell_ready = "/bin/bash", ID, True
     await terminal._record_and_forward_terminal_output(sess, b"me@host:~$ ")
     if sent:
