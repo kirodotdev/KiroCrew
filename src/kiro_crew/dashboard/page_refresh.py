@@ -261,7 +261,7 @@ class RefreshSkip(str):
     Typed so the gates tell it from a refusal by its class, never by its text: a
     skipped run keeps its previous outcome, writes no failure row, alerts no one and
     audits no denial (``cron_exec``). A refusal (a changed script, a job that is off,
-    a page that no longer runs it, a policy) stays a plain ``str`` and a denial."""
+    a page that does not run it, a policy) stays a plain ``str`` and a denial."""
 
 
 def settle_skip(job: Any, reason: object) -> bool:

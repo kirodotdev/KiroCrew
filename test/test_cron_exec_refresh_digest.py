@@ -280,7 +280,7 @@ async def test_a_recording_outage_mid_run_skips_with_no_alert(monkeypatch) -> No
 
 @pytest.mark.asyncio
 async def test_a_real_refusal_stays_a_denial(monkeypatch) -> None:
-    """A changed script (or a job that is off, a page that no longer runs it, a
+    """A changed script (or a job that is off, a page that does not run it, a
     policy) is a refusal: a denied run, alerted, and still never counted."""
     from unittest.mock import MagicMock
 

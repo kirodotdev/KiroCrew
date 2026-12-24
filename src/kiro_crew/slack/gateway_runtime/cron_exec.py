@@ -943,7 +943,7 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
         else:
             err = result.get("error", "unknown error")
             if result.get("integrity_refused") is True:
-                # The launcher refused bytes that no longer hash to the approved
+                # The launcher refused bytes that do not hash to the approved
                 # name: nothing ran. The gates' own disposition -- result-less, a
                 # denial the owner is told of, and never record_failure().
                 job.clear_carried_result()
