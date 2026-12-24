@@ -622,8 +622,7 @@ def rotation_plan(
 
     rows = _segment_message_rows(dropped)
     staying = [row for row in map(message_row, kept) if row is not None]
-    counts = segment_counts(rows) if rows and staying else None
-    if counts is None:
+    if not rows or not staying or (counts := segment_counts(rows)) is None:
         return None
     if rotated_row_count(base_dir, live.stem, live) is None:
         return None
