@@ -13819,7 +13819,11 @@
         "bot_messaging": "Mensagens Bot",
         "bot_messaging_desc": "Canais e mensagens diretas onde seus Bots e pessoas conversam. Reinicie o {{productName}} depois de ligar ou desligar.",
         "automations": "Aba Automações",
-        "automations_desc": "Adiciona uma aba Automações em Personalizar: tudo o que começa a trabalhar sozinho, somente leitura, cada um com um link para onde é controlado."
+        "automations_desc": "Adiciona uma aba Automações em Personalizar: tudo o que começa a trabalhar sozinho, somente leitura, cada um com um link para onde é controlado.",
+        "ask_kiro_crew_desc": "Abre um pequeno painel sobre o app que você está usando, onde você diz ao {{productName}} o que fazer nele.",
+        "ask_kiro_crew_mac_app": "Somente no app de desktop para Mac",
+        "ask_kiro_crew_mac_app_on": "Ativado no app de desktop para Mac",
+        "ask_kiro_crew_setup": "Abrir Computer Use"
       },
       "kasBundleCard": {
         "installed": "Motor integrado {{version}}",

@@ -12674,6 +12674,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.ask_kiro_crew",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: ask_kiro_crew",
+      "help": "Turn on the 'ask_kiro_crew' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.automations",
       "kind": "core",
       "type": "boolean",
