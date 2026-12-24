@@ -699,11 +699,13 @@ class TestSubstitutionFollow:
         assert "availableModels" not in seed
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("variable", ["CLAUDE_CONFIG_DIR", "HOME"])
+    @pytest.mark.parametrize("variable", ["CLAUDE_CONFIG_DIR", "HOME", "relative"])
     @pytest.mark.parametrize("shared", [False, True], ids=["per-chat", "shared"])
     async def test_a_launch_records_the_directory_its_process_reads(
         self, tmp_path, monkeypatch, shared, variable
     ):
+        """A relative directory is the chat folder's, not the gateway's."""
+
         async def argv():
             return ["node", "adapter.js"]
 
@@ -715,6 +717,8 @@ class TestSubstitutionFollow:
             claude_harness, "_claude_adapter_installed_version", lambda argv: "0.94.0"
         )
         env = {variable: str(tmp_path / "own")}
+        if variable == "relative":
+            env = {"CLAUDE_CONFIG_DIR": "own"}
         if shared:
             harness = harness_for(ACP_BACKEND_CLAUDE)
             harness.apply_spawn_env(dict(env))

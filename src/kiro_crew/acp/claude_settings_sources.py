@@ -36,16 +36,19 @@ from kiro_crew.user_json import loads_user_json, loads_user_jsonc
 CLAUDE_SETTINGS_MAX_BYTES = 1 << 20
 
 
-def claude_config_dir(env: Mapping[str, str] | None = None) -> Path | None:
+def claude_config_dir(
+    env: Mapping[str, str] | None = None, *, work_dir: str | Path | None = None
+) -> Path | None:
     """The user's Claude config directory, or None when no home directory resolves.
 
     The resolution the ``claude`` CLI itself makes (``CLAUDE_CONFIG_DIR``, else
     ``~/.claude``), read in the gateway because the child inherits its environment.
-    A launch with variables of its own passes the child's whole *env*.
+    A launch with variables of its own passes the child's whole *env*, and the folder
+    the child runs in as *work_dir*: Claude Code reads a relative directory from there.
     """
     override = (os.environ if env is None else env).get("CLAUDE_CONFIG_DIR")
     if override:
-        return Path(override)
+        return Path(work_dir or "") / override
     home = env.get("USERPROFILE" if platform_compat.IS_WINDOWS else "HOME") if env else None
     if home:
         return Path(home) / ".claude"
