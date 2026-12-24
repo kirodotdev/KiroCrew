@@ -738,7 +738,7 @@ class TestFireSlackNudgeGuards:
         assert await service.mark_monitor_action_in_flight(loop.id, "failure-a", now=now)
 
         class _DirectiveProvider:
-            async def stream(self, _message):
+            async def stream(self, _message, **_gate):
                 yield AcpEvent(
                     kind=EVENT_TOOL_CALL,
                     tool_call_id="stop-1",
@@ -904,7 +904,7 @@ class TestFireSlackNudgeGuards:
         completed = asyncio.Event()
 
         class _CompletedThenBlockedProvider:
-            async def stream(self, _message):
+            async def stream(self, _message, **_gate):
                 yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="max_tokens")
                 completed.set()
                 await asyncio.Event().wait()

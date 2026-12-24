@@ -206,6 +206,7 @@ async def stream_and_collect(
     on_compaction: Callable[[LLMEvent], None] | None = None,
     on_tool_gate: Callable[..., None] | None = None,
     retry_transient: bool = True,
+    prompt_gate: Callable[[], None] | None = None,
     max_turns: int | None = None,
     session_key: str = "",
     agent: str = "",
@@ -301,6 +302,9 @@ async def stream_and_collect(
             retried in-place with bounded backoff. Set False from callers that
             already own an outer transient-retry loop, so the inner arm doesn't
             compound their attempts (retry-layer amplification).
+        prompt_gate: Optional synchronous check passed to ``provider.stream``.
+            The provider calls it under its write lock immediately before the
+            prompt frame is written. Whatever it raises propagates unchanged.
         max_turns: Optional cap on tool-call iterations per prompt. When reached,
             the event loop breaks and returns whatever text has been collected.
             None (default) means no limit.
@@ -501,14 +505,15 @@ async def stream_and_collect(
         attempt_stats_before = _billing_stats(provider)
         try:
             message = continuation or _active_line.current()
+            gated: dict[str, Any] = {} if prompt_gate is None else {"prompt_gate": prompt_gate}
             if agent_started and not continuation:
                 # The turn the engine started on its own: read, nothing sent.
                 started: Any = provider
                 events = started.stream_unsolicited()
             elif allow_image:
-                events = provider.stream(message)
+                events = provider.stream(message, **gated)
             else:
-                events = provider.stream(message, allow_image=False)
+                events = provider.stream(message, allow_image=False, **gated)
             async for event in events:
                 if continuing:
                     # Past a completion the continuation follows: the rest of

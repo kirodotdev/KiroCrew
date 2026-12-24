@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
@@ -12,7 +12,15 @@ from aiohttp.test_utils import make_mocked_request
 from slack_gateway_coverage_helpers import _loop, _slack_nudge_orchestrator
 
 import kiro_crew.slack.gateway as gw
-from kiro_crew import autonudge, autonudge_authz, conductor_patrol, mcp_core, session_directive
+from kiro_crew import (
+    autonudge,
+    autonudge_authz,
+    conductor_patrol,
+    llm_helpers,
+    mcp_core,
+    session_directive,
+)
+from kiro_crew.acp.client import AcpError
 from kiro_crew.autonudge import AutoNudgeService
 from kiro_crew.autonudge_authz import LOOP_HOSTING_REFUSED_ERROR as REFUSED
 from kiro_crew.dashboard.handlers import autonudge as handlers
@@ -20,6 +28,7 @@ from kiro_crew.mcp_tools import control
 from kiro_crew.messaging import privacy_mode
 from kiro_crew.monitoring.completion import MonitorCompletionHook
 from kiro_crew.monitoring.models import MonitorDispatchResult, MonitorState
+from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.session_map import SessionMap
 
 THREAD = "slack:111.222"
@@ -275,9 +284,67 @@ async def test_a_mode_landing_mid_wake_drops_the_prompt(monkeypatch, lands, bloc
     orch.sessions.release.assert_called_once_with(THREAD)
 
 
+@pytest.mark.parametrize("lands", [False, True])
 @pytest.mark.asyncio
-async def test_a_mode_landing_inside_the_driver_is_refused_at_the_handoff(monkeypatch):
-    """The driver asks the wake's authorization last: the claim first, then the mode."""
+async def test_a_mode_landing_during_the_fallback_restore_sends_and_posts_nothing(
+    monkeypatch, lands
+):
+    """The real collector: the provider asks the plain wake's gate right before it writes."""
+    orch, _calls = _wake(monkeypatch)
+    monkeypatch.setattr(gw, "stream_and_collect", llm_helpers.stream_and_collect)
+    sent = []
+
+    async def _stream(message, *, prompt_gate, **_kw):
+        prompt_gate()
+        sent.append(message)
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="ok")
+        yield LLMEvent(kind=EVENT_COMPLETE)
+
+    async def _restore(_model):
+        if lands:
+            privacy_mode.mark_temporary(THREAD)
+
+    client = AsyncMock(stream=_stream, set_model=AsyncMock(side_effect=_restore), served_model="fb")
+    client.available_models = MagicMock(return_value=[{"modelId": "p"}, {"modelId": "fb"}])
+    client._model = "fb"
+    setattr(client, llm_helpers.TURN_FALLBACK_ATTR, ("p", "fb"))
+    orch.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+    assert await orch._fire_slack_nudge(_loop(THREAD)) is not lands
+    client.set_model.assert_awaited_once_with("p")
+    assert len(sent) == orch.slack.post_message.await_count == (0 if lands else 1)
+
+
+@pytest.mark.parametrize("wake", [None, "[Monitor wake]"])
+@pytest.mark.asyncio
+async def test_a_wake_waits_out_a_mode_whose_write_fails(monkeypatch, wake):
+    """A failed ``!temporary`` write holds the mode only while its notice goes out."""
+    orch, calls = _wake(monkeypatch)
+    monkeypatch.setattr(privacy_mode, "sel", MagicMock())
+    answers = []
+
+    async def _wake_during_the_notice(_text):
+        answers.append(await orch._fire_slack_nudge(_loop(THREAD), wake))
+
+    row = MagicMock(spec=SessionMap, **{"get_flag.return_value": False})
+    row.set_flag.side_effect = OSError("read-only")
+    with pytest.raises(privacy_mode.PrivacyModeRefused):
+        await privacy_mode.apply_mode(
+            "temporary",
+            THREAD,
+            source="slack",
+            sessions=SimpleNamespace(_session_map=row),
+            notify=_wake_during_the_notice,
+        )
+    assert answers == [MonitorDispatchResult.BUSY if wake else False] and calls == []
+    assert not privacy_mode.is_restricted(THREAD)
+    assert await orch._fire_slack_nudge(_loop(THREAD)) is True
+
+
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("at", ["authorize", "gate"])
+@pytest.mark.asyncio
+async def test_a_mode_landing_inside_the_driver_is_refused_at_the_handoff(monkeypatch, at, held):
+    """The driver asks the wake's authorization last; the provider asks its gate at the write."""
     orch, _calls = _wake(monkeypatch)
     claim = AsyncMock(return_value=True)
     hook = MonitorCompletionHook("loop-1", "fp", AsyncMock(), authorization_callback=claim)
@@ -287,15 +354,23 @@ async def test_a_mode_landing_inside_the_driver_is_refused_at_the_handoff(monkey
     class _Driver(SimpleNamespace):
         async def run(self, _message):
             answers.append(await self.monitor_completion.authorize())
+            self.prompt_gate()
             privacy_mode.mark_temporary(THREAD)
-            answers.append(await self.monitor_completion.authorize())
-            return ""
+            monkeypatch.setattr(privacy_mode, "is_held", lambda key: held)
+            if at == "authorize":
+                answers.append(await self.monitor_completion.authorize())
+                return ""
+            self.monitor_completion.mark_accepted()
+            with pytest.raises(Exception) as refused:
+                self.prompt_gate()
+            assert not isinstance(refused.value, AcpError)
+            raise refused.value
 
     monkeypatch.setattr(gw, "TurnDriver", lambda *_a, **kw: _Driver(**kw))
     monkeypatch.setattr(gw, "build_tool_gate", lambda *_a, **_kw: None)
     result = await orch._fire_slack_nudge(_loop(THREAD), "[Monitor wake]")
-    assert result is MonitorDispatchResult.UNAVAILABLE
-    assert answers == [True, False] and claim.await_count == 2
+    assert result is (MonitorDispatchResult.BUSY if held else MonitorDispatchResult.UNAVAILABLE)
+    assert answers == ([True, False] if at == "authorize" else [True])
 
 
 @BOTH_MODES

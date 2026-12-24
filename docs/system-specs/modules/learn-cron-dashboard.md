@@ -8924,13 +8924,13 @@ slot identity and these mode boundaries immediately before arming.
 the privacy tracker, so `slack_thread_hosting_refusal` restores the thread's
 durable privacy record and asks `privacy_mode.is_restricted`. The arm and the
 structured-monitor update deny with the same text and 403, and each hands the
-store an admission check that reads the mode again under the store lock (a switch
-in between answers 409). The session-monitor reading carries the text as
-`hosting_refusal`. The Slack wake asks before it takes the session and again once
-the prompt is built; a structured wake is asked once more as the driver hands the
-prompt over. A refused wake runs no turn and records `monitor_fire` / `denied`: a
-plain loop is skipped and kept, a structured monitor ends as `UNAVAILABLE`. Only
-`slack:` keys are read; a plain timer loop's update keeps no mode rule.
+store an admission check that reads the mode again under the store lock (409 on a
+switch in between). The session-monitor reading carries the text as
+`hosting_refusal`. The Slack wake asks before it takes the session, once the
+prompt is built, at the driver's last authorization, and through a `prompt_gate`
+the provider calls before each prompt it writes. A refused wake runs no turn and
+records `monitor_fire` / `denied`: a plain loop is kept; a monitor is `BUSY` while
+the mode is held (`privacy_mode.is_held`), then `UNAVAILABLE`. `slack:` keys only.
 
 **Refusal visibility.** The MCP tool answers "requested" over its own pipe
 before the directive consumer runs, and gateway-off the consumer's outcome can
