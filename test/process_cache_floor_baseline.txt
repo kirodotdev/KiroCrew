@@ -667,7 +667,6 @@ shared_crew/people.py::_usage_source
 shared_crew/preview.py::_boot_stored
 shared_crew/tailscale_sharees.py::_cache
 shared_crew/trigger.py::_namer
-shared_crew/turn_gate.py::_UNADMITTED_RUNNING
 shared_crew/work_store.py::_CHANGE_LISTENER
 shell_audit_log.py::_warned_at
 skill_scope_pin.py::_PINNED

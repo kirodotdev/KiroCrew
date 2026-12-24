@@ -707,6 +707,9 @@ _BOOT_WIRED_GLOBALS: tuple[tuple[str, str], ...] = (
     # dict ``set_parent_project_resolver`` writes. The part module's copy stays ``None``.
     ("kiro_crew.subagent", "_parent_project_resolver"),
     ("kiro_crew.decisions.impl_llm", "_runner_factory"),
+    # ``register_coordinator``: a ``SubagentManager`` publishes its dependency
+    # coordinator, whose stall monitor holds the manager and every mock it was built on.
+    ("kiro_crew.taskq.dependency", "_current"),
 )
 
 
