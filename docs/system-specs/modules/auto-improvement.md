@@ -396,7 +396,7 @@ Two asymmetries worth keeping straight:
 **Pinned invariants.**
 
 - The `gh` denylist refuses every publishing verb (`pr comment`/`review`/`edit`/`create`, `issue comment`/`create`/`edit`/`close`) through every evasion form; the app's own draft PR builds its argv directly and never passes the denylist. (D-73)
-- A watcher pass whose work was not exported durably keeps its isolated clone (`_export_is_durable`), and the orphan sweep still reclaims a genuine orphan. (D-83)
+- A watcher pass whose work was not exported durably keeps its isolated clone (`_export_is_durable`), and the orphan sweep still reclaims a genuine orphan. (D-83) Right after that pass an empty `<clone>.keep` file is left beside the clone (`_mark_kept`), so the sweep skips it after a gateway restart too. The clone keeps its path while its watcher runs. When the watcher ends, or a new watcher for the same PR finds it, it is renamed to `<clone>.<unix time>.kept` and the marker goes (`_rename_aside`). If that rename is refused, the marker stays, and a new watcher stops with an error and deletes nothing. The gateway log names the path. Nothing removes a kept clone automatically: recover the work, then delete it by hand, with its `.keep` file if there is one.
 - The watcher keeps `Bash`; its credentials are confined by `strip_credential_env` (GH tokens) plus `sandboxed_spawn_argv(mode="strict")` hiding `~/.config/gh`. (D-84)
 - `_export_is_durable` treats a FAILING diff as "cannot tell" and retains the clone; only an artifact or a succeeding empty diff counts as durable. (D-100)
 - The watcher's network-egress limit is disclosed at the `security_posture` sink, and four tests pin the half that is enforced. (D-105)

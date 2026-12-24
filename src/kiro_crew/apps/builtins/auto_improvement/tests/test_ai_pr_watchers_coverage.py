@@ -1568,7 +1568,7 @@ class TestRunWatcher:
 
         reg._nudge_loop = _loop_body  # type: ignore[assignment,method-assign]
         reg._run_watcher(st, threading.Event(), loop)
-        assert mine.is_dir()
+        assert Path(st.clone).is_dir()
         assert any("only copy" in line["text"] for line in reg.get_log("fp1")["lines"])
 
     def test_start_drives_a_watcher_end_to_end_on_its_own_thread(

@@ -16,7 +16,11 @@ network is involved.
 from __future__ import annotations
 
 import hashlib
+import os
+import subprocess
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -312,6 +316,171 @@ class TestOrphanCloneSweep:
                 reg._watchers.pop(fp, None)
                 reg._threads.pop(fp, None)
             live.join(timeout=3.0)
+
+
+class TestUnexportedWorkSurvivesARestart:
+    """A kept clone is the only copy of a pass's commits, and a gateway restart empties the
+    registry that said so. ``git`` is a stub; clone setup, teardown and the sweep are real.
+    """
+
+    FP = "abc123"
+    cwds: list[str]
+
+    @pytest.fixture()
+    def root(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        def _git(*args: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            if args[0] == "clone":
+                Path(args[-1]).mkdir()
+            return subprocess.CompletedProcess(["git", *args], 0, "", "")
+
+        (tmp_path / "shared").mkdir()
+        monkeypatch.setattr(W, "_git", _git)
+        monkeypatch.setattr(W.PRWatcherRegistry, "_fetch_status", lambda *_a: _red())
+        monkeypatch.setattr(W.PRWatcherRegistry, "_export_is_durable", lambda *_a: False)
+        return tmp_path / "clones"
+
+    def _watch(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch, work: str, max_nudges: int = 1
+    ) -> W.WatcherState:
+        """Run one watcher to its end in a registry as empty as a new process's."""
+        cwds = self.cwds = []
+
+        class Runner:
+            def run(self, _prompt: str, *, cwd: str, **_kwargs: object) -> SimpleNamespace:
+                cwds.append(cwd)
+                (Path(cwd) / work).write_text("the only copy\n", encoding="utf-8")
+                return SimpleNamespace(ok=True, text="done")
+
+        reg = W.PRWatcherRegistry(
+            runner_factory=Runner, clones_root=str(root), clock=lambda: 1_700_000_000.0
+        )
+        monkeypatch.setattr(W, "_REGISTRY", reg)
+        st = W.WatcherState(
+            fp=self.FP,
+            pr="https://github.com/o/r/pull/1",
+            clone=str(root.parent / "shared"),
+            interval_s=0.0,
+            max_nudges=max_nudges,
+        )
+        reg._watchers[self.FP] = st
+        reg._run_watcher(st, threading.Event(), None)  # type: ignore[arg-type]
+        return st
+
+    @staticmethod
+    def _restart(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(W, "_REGISTRY", W.PRWatcherRegistry(clones_root=str(root)))
+
+    def test_the_sweep_after_a_restart_spares_it(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        st = self._watch(root, monkeypatch, "fix.py")
+        self._restart(root, monkeypatch)
+        assert W.sweep_orphan_clones() == 0
+        assert [p.parent for p in root.rglob("fix.py")] == [Path(st.clone)]
+
+    def test_a_restart_between_two_passes_spares_it(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The restart ends the thread in its wait, so teardown never runs."""
+        found: list[int] = []
+
+        def _killed_in_wait(*_args: object) -> bool:
+            self._restart(root, monkeypatch)
+            W.sweep_orphan_clones()
+            found.append(len(list(root.rglob("fix.py"))))
+            return True
+
+        monkeypatch.setattr(W.PRWatcherRegistry, "_wait", _killed_in_wait)
+        self._watch(root, monkeypatch, "fix.py", max_nudges=2)
+        assert found == [1]
+
+    def test_a_new_watcher_for_the_same_pr_spares_it(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A new watcher starts from a fresh clone and clears that clone's path first."""
+        self._watch(root, monkeypatch, "fix.py")
+        monkeypatch.setattr(W.PRWatcherRegistry, "_export_is_durable", lambda *_a: True)
+        self._watch(root, monkeypatch, "second.py")
+        assert len(list(root.rglob("fix.py"))) == 1
+        assert list(root.rglob("second.py")) == []
+
+    def test_every_pass_of_a_watcher_works_at_the_same_path(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A virtualenv the agent built in the clone names that path."""
+        st = self._watch(root, monkeypatch, "fix.py", max_nudges=2)
+        assert st.nudges == 2
+        assert len(set(self.cwds)) == 1
+        assert list(root.iterdir()) == [Path(st.clone)]  # renamed at the end, no marker left
+
+    @pytest.fixture()
+    def held(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        """A kept clone whose every rename was refused, left behind by an ended process."""
+
+        def _refuse(*_args: object, **_kwargs: object) -> None:
+            raise PermissionError("in use")
+
+        monkeypatch.setattr(W, "rename_with_retry", _refuse)
+        clone = Path(self._watch(root, monkeypatch, "fix.py").clone)
+        self._restart(root, monkeypatch)
+        return clone
+
+    def test_the_sweep_spares_a_clone_that_could_not_be_renamed(
+        self, root: Path, held: Path
+    ) -> None:
+        assert W.sweep_orphan_clones() == 0
+        assert (held / "fix.py").is_file()
+
+    def test_a_new_watcher_refuses_to_clear_a_clone_that_still_cannot_be_renamed(
+        self, root: Path, held: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        st = self._watch(root, monkeypatch, "second.py")
+        assert (held / "fix.py").is_file()
+        assert st.status == W.STATUS_ERROR
+        assert "holds unexported work" in st.last_note
+        assert list(root.rglob("second.py")) == []
+
+    def test_a_new_watcher_renames_it_once_the_file_is_closed(
+        self, root: Path, held: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(W, "rename_with_retry", os.rename)
+        monkeypatch.setattr(W.PRWatcherRegistry, "_export_is_durable", lambda *_a: True)
+        self._watch(root, monkeypatch, "second.py")
+        (kept,) = root.iterdir()  # the new clone and the marker are gone
+        assert kept.name.startswith(f"{held.name}.") and kept.name.endswith(".kept")
+        assert (kept / "fix.py").is_file()
+
+    def test_a_pass_that_raises_leaves_the_marker_when_the_rename_is_refused(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _pass(_reg: object, st: W.WatcherState, *_args: object) -> bool:
+            st.unexported_work = True
+            raise RuntimeError("late failure")
+
+        def _refuse(*_args: object) -> None:
+            raise PermissionError("in use")
+
+        monkeypatch.setattr(W.PRWatcherRegistry, "_run_agent_pass", _pass)
+        monkeypatch.setattr(W, "rename_with_retry", _refuse)
+        st = self._watch(root, monkeypatch, "fix.py")
+        self._restart(root, monkeypatch)
+        assert W.sweep_orphan_clones() == 0
+        assert Path(st.clone).is_dir()
+
+    def test_a_marker_that_cannot_be_written_is_logged(
+        self,
+        root: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        def _refuse(*_args: object, **_kwargs: object) -> None:
+            raise PermissionError("in use")
+
+        monkeypatch.setattr(W, "rename_with_retry", _refuse)
+        monkeypatch.setattr(W.Path, "touch", _refuse)
+        st = self._watch(root, monkeypatch, "fix.py")
+        assert (Path(st.clone) / "fix.py").is_file()
+        assert "no keep marker for" in caplog.text
 
 
 class TestAutoPublishGate:
