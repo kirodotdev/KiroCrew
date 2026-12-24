@@ -7,37 +7,7 @@ import {
   KEY_DOWN_COMMAND,
 } from 'lexical'
 import { isMacOSPlatform } from '../utils/platform'
-
-/** Which end of the caret's visual line a key press targets. */
-export type LineEdge = 'start' | 'end'
-
-/** A claimed Home / End press: the target edge, and whether Shift extends the selection to it. */
-export interface LineEdgeIntent {
-  edge: LineEdge
-  extend: boolean
-}
-
-type LineEdgeKeyEvent = Pick<
-  KeyboardEvent,
-  'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'isComposing' | 'keyCode'
->
-
-/**
- * Map a keydown to a visual-line edge, or null when the key keeps its native
- * behaviour. On macOS a bare Home / End in a contenteditable scrolls the page
- * (or does nothing) instead of moving the caret; every other platform already
- * moves the caret, so only macOS is claimed. Shift extends the selection to
- * the edge instead of moving the caret. Any Alt / Cmd / Ctrl chord keeps its
- * own meaning, and a key that belongs to an IME composition (`isComposing` or
- * the 229 placeholder keyCode) is left to the IME.
- */
-export function lineEdgeForKey(event: LineEdgeKeyEvent, mac: boolean): LineEdgeIntent | null {
-  if (!mac) return null
-  if (event.key !== 'Home' && event.key !== 'End') return null
-  if (event.altKey || event.ctrlKey || event.metaKey) return null
-  if (event.isComposing || event.keyCode === 229) return null
-  return { edge: event.key === 'Home' ? 'start' : 'end', extend: event.shiftKey }
-}
+import { lineEdgeForKey, type LineEdge } from './lineEdgeKey'
 
 /**
  * Move the DOM caret to the start or end of the visual (wrapped) line it sits

@@ -161,6 +161,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.compact-empty-folders': ['collapse empty folders', 'shrink empty folders', 'empty folder rows'],
   // The idle compaction labels name the mechanism; these find them by what it does for the user.
   'chat.compact-idle-chats-before-cache-expiry': ['idle compaction', 'summarize', 'save credits'],
+  'chat.compaction-method': ['soft compaction', 'faster compaction', 'compaction mode', 'compact without summarizing', 'rotate the session'],
   'chat.compaction-time-limit-seconds': ['compaction timeout', 'compact timeout', 'how long compaction may take'],
   'chat.completion-event-characters': ['subagent result length', 'completion message length', 'worker report length'],
   'chat.completion-event-truncation': ['cut off subagent results', 'truncate completion events', 'worker report truncation'],
@@ -298,6 +299,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.artifacts-via-crew-api': ['crew api data', 'read pages through the crew api', 'artifact versions via api', 'artifact comments via api', 'owner api reads'],
   'developer.let-installed-apps-chat-with-your-bots': ['installed app crew api', 'apps call the crew api', 'app grant', 'app crew api token', 'apps use v1 api'],
   'developer.app-tools-in-bot-chats': ['app tools for bots', 'apps in bot chats', 'bot app tools'],
+  'developer.ask-kiro-crew': ['desktop agent', 'ask app', 'panel over my apps', 'voice control my mac', 'menu bar ask'],
   'developer.automations-tab': ['all triggers', 'automations', 'what runs on its own', 'loops and monitors', 'heartbeat tasks', 'webhook callbacks'],
   'developer.artifact-deploy': ['deploy an artifact', 'publish artifact', 'host artifact on aws', 'share artifact publicly'],
   'developer.mcp-events': ['mcp events', 'events shim', 'wake bots', 'events poll'],

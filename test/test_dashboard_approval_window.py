@@ -991,7 +991,8 @@ class TestTheRunnersApprovalWindow:
         # tool_a is hook-blocked (a refusal: notice steered, reason recorded) and
         # its notice is echoed back as consumed; tool_b then expires. Its notice
         # pairs with no refusal reason, so it must not count against the ledger
-        # that decides whether a recovery continuation is still owed.
+        # that decides whether a recovery continuation is still owed. The model
+        # answers at the end: a silent end is continued whatever the ledger says.
         def _blocking_hooks(ctx: TurnContext) -> None:
             ctx.state._hook_store = _BlocksToolA()
 
@@ -1003,7 +1004,7 @@ class TestTheRunnersApprovalWindow:
         )
         explained = await run_turn(
             TurnScript(
-                events=[tool_a, Emit(_echo_last_steer), tool_b, _DONE],
+                events=[tool_a, Emit(_echo_last_steer), tool_b, _AFTER, _DONE],
                 answers={"req-a": APPROVED},
                 setup=_blocking_hooks,
             )
@@ -1014,7 +1015,9 @@ class TestTheRunnersApprovalWindow:
         # so the empty successor list above is the ledger's answer, not silence.
         unexplained = await run_turn(
             TurnScript(
-                events=[tool_a, tool_b, _DONE], answers={"req-a": APPROVED}, setup=_blocking_hooks
+                events=[tool_a, tool_b, _AFTER, _DONE],
+                answers={"req-a": APPROVED},
+                setup=_blocking_hooks,
             )
         )
         [recovery] = unexplained.successors

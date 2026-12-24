@@ -980,7 +980,11 @@ def ensure_data_home() -> Path:
 
     Best-effort: ``restrict_dir_to_owner`` is fail-loud by contract, and a home
     that could not be tightened must still be usable — a permission warning is
-    the right outcome, an unbootable gateway is not.
+    the right outcome, an unbootable gateway is not. On POSIX the mode is read
+    back afterwards, because a filesystem that takes its modes from its mount
+    options (FAT, exFAT) accepts the ``chmod`` and keeps the mode it had: a home
+    that still has a group or other bit gets the same warning. The crew log root
+    below is not read back: it sits inside the home, on the same mount.
 
     On Windows the folder's lock reaches only what is created inside it from then
     on, so once it holds, the trust-root files already there get their own pass
@@ -988,17 +992,26 @@ def ensure_data_home() -> Path:
     A home that could not be locked skips it: its one warning already says so.
     """
     home = config_dir()
-    from kiro_crew.platform_compat import restrict_dir_to_owner
+    from kiro_crew.platform_compat import IS_POSIX, restrict_dir_to_owner
 
+    cannot_restrict = (
+        "Cannot restrict the data home %s to owner-only; it may be readable by other users"
+    )
     try:
         restrict_dir_to_owner(home)
+        # Windows mode bits say nothing about who can read, so only POSIX reads back.
+        mode = stat.S_IMODE(os.stat(home).st_mode) if IS_POSIX else 0
     except OSError as exc:
-        _warn_cannot_restrict(
-            exc,
-            "Cannot restrict the data home %s to owner-only; it may be readable by other users",
-            home,
-        )
+        _warn_cannot_restrict(exc, cannot_restrict, home)
     else:
+        if mode & 0o077:
+            logger.warning(
+                cannot_restrict + ": its mode is still %04o after chmod, which a filesystem "
+                "that takes its modes from its mount options (FAT, exFAT) does. Move the data "
+                "home to a filesystem that keeps modes. The gateway continues",
+                home,
+                mode,
+            )
         if sys.platform == "win32":
             from kiro_crew.data_home_owner import repair_trust_root_acls
 

@@ -380,14 +380,16 @@ elsewhere. The native Windows driver answers it (see
 [The macOS desktop session](#the-macos-desktop-session)). The native Linux driver
 answers it only while the keystone asks for the private desktop, and only its answer
 for a call starts that desktop
-([What the drivers ask of it](#what-the-drivers-ask-of-it)). Otherwise the native
+([What the drivers ask of it](#what-the-drivers-ask-of-it)). The upstream driver answers
+it with the session check its calls make, for the live view: its
+`session_refusal_for_call()` stays `None`, so what a call is told does not change. Otherwise the native
 Linux driver and the upstream driver refuse a session they cannot drive inside each of
 their own calls, before they list a window (see
 [The native Linux driver](#the-native-linux-driver)). The chokepoint asks
-`service.session_refusal_for_call(state)` and the live view
-`service.session_refusal(state)`; under the native Linux driver, on a gateway with
-no desktop session it can use, both answer the private desktop's offer before the
-backend. Under the upstream driver neither offers anything: its own calls answer, as
+`service.session_refusal_for_call(state)`; under the native Linux driver, on a gateway
+with no desktop session it can use, it answers the private desktop's offer before the
+backend, as `service.session_refusal(state)` does. The live view asks
+`service.live_block`. Under the upstream driver neither offers anything: its own calls answer, as
 they did before the private desktop.
 
 **The seam carries data only.** Every argument and every result of a
@@ -4129,7 +4131,8 @@ import, and no public method raises.
   digest, walk fingerprint, pause, audit records and state events, so a pause, a
   stall, a late ack or a closed card changes that stream only; a stop of the gateway
   (`close`) ends them all. A stream ENDS on a condition that needs no capture:
-  `disabled` (Computer Use off), `live_off`, `unsupported` (the backend has no
+  `disabled` (Computer Use off), `not_allowed` (a policy or this edition keeps it off
+  whatever its switch says), `live_off`, `unsupported` (the backend has no
   `live_frame` of its own, or its `live_streams_here` answers False: no stream starts,
   no start or stop record is written, and each watching card is told so once),
   `not_watched` (every card that watched the session posted `visible: false`, or 25 s
@@ -4142,7 +4145,8 @@ import, and no public method raises.
   changed (the unchanged-frame skip below starts over for it). `stalled` holds
   until a model capture of that window returns an image, also when the stream ended
   while the tick was held. A tick that answers `disabled` (Computer Use turned off
-  under it) or `unsupported` ends the stream until the session's next dispatch. A frame held by the floor or
+  under it) or `unsupported` ends the stream until the session's next dispatch, or, for
+  `disabled`, until a card's post passes with Computer Use on again. A frame held by the floor or
   the desktop PAUSES the stream instead (`secure_field`, `walk_incomplete`,
   `window_unavailable`, `minimized`, `blank`, `denied_app`, `observation_withheld`,
   `no_desktop_session`, `screen_locked`, `not_responding`): no frame leaves, ticks drop
@@ -4187,8 +4191,7 @@ import, and no public method raises.
   JPEG digest equals the last one sent is not sent. A tick held longer than
   `LIVE_SLOW_CALL_SECS` (1.5 s), counted from the step that handed it out, ends the
   stream `stalled`. While a tick is held that long, the session whose tick it is is told
-  `stalled`, and every other running stream is told `paused` with `another_window`
-  (`WAIT_REASONS`): its window is not the slow one, but its picture does not change
+  `stalled`, and every other running stream is told `paused` with `another_window`: its window is not the slow one, but its picture does not change
   until its own next tick, which waits for the held tick and then for the shared duty gap.
   The source says so on any card's beat and on `held_check`, which the hub schedules on
   the event loop `HELD_CHECK_SECS` (1.6 s) after it hands each tick out, so a card hears
@@ -4237,9 +4240,9 @@ by inheritance. `ComputerUseBackend.live_streams_here` is read with the start fa
 (`LiveFacts.backend_streams`, once a recheck): it opens and sends nothing, never raises
 (the hub reads a raise as False), and answers True by default; the native Linux driver
 answers False on routes other than `x` (see the Linux source below); `select_default_backend` stays the only platform branch. `ComputerUseService.live_frame` asks, in order, the keystone
-(`enable_state.is_enabled`, read on every frame: Computer Use off, or kept off by a
-policy, holds it `disabled`), the screenshot channel
-(`gate.permitted_observation_channels`), `service.session_refusal` (a read, so a
+(`enable_state.is_enabled`, read on every frame: Computer Use off
+holds it `disabled`, kept off by a policy `not_allowed`), `service.live_block` (the
+desktop session, then the screenshot channel; a read, so a
 frame never starts the private desktop nor takes the stop notice the next call is
 owed), and the target policy on the published target; then calls the backend once, applies
 `floors.harden_snapshot`, maps the screenshot floor and the omitted-image code through
@@ -4331,26 +4334,83 @@ gateway's environment names no display server, reading it runs the search for th
 desktop's display (`x11_discovery.session_env`), bounded here by one tick's deadline
 (`LIVE_TICK_DEADLINE_SECS`) instead of `CLASSIFY_DEADLINE_SECS`. Each tick opens its own X session and, before any read of
 the window, asks whether the screen is locked (`computer_use/linux_screen_lock.py`,
-`screen_locked`). The probe connects through `dbus_client` to the first session bus the
-environment names (`dbus_client.session_bus_addresses`) and asks each of
-`org.freedesktop.ScreenSaver`, `org.gnome.ScreenSaver`, `org.mate.ScreenSaver`,
-`org.cinnamon.ScreenSaver` and `org.xfce.ScreenSaver` in turn: `NameHasOwner`, then
-`GetActive` on an owned name (xfce4-screensaver 4.18 owns only its own name, and
-answers on `/org/xfce/ScreenSaver`). On the private desktop, whose environment names its
-own bus, only that bus is asked (`own_bus_only`): never the per-user
-`/run/user/<uid>/bus`, which is the real desktop's, so a private bus that does not
-connect reads as locked.
-A real `false` streams and a real `true` holds the frame `screen_locked`. A name with
-no owner, and an owner whose `GetActive` is not there (`NO_ANSWER_ERRORS`: an unknown
-method, interface or object, or not supported, as GNOME's idle-inhibit owner of the
-freedesktop name answers), give way to the next name. It fails closed: a bus that does
-not connect, any other error, a reply that is not one bool, a call past the probe's
-bound, and an owner seen with no name answering are all `screen_locked`. Only a bus on
-which none of the names has an owner streams, as the private desktop's does (its session
-bus has no service directories). So does a desktop whose locker owns none of these names,
-such as xscreensaver, which has no name on the bus: the probe reads it as not locked,
-and only the capture's obscured check below holds the frame while its lock window covers
-the app's. Every call carries `NO_AUTO_START`, the connection is
+`screen_locked`). The probe asks everyone who may know, and one of them saying locked is
+enough:
+
+- **xscreensaver**, through its `_SCREENSAVER_STATUS` property on the root window of the
+  display the tick opened, always that of screen 0. Its first word is the atom `LOCK` or `BLANK`, or 0 while the
+  screen is open (read from 6.08 and 6.09 on a real X server); a blanked screen counts as
+  locked, as it does in `GetActive`. A property left behind by one that was killed keeps
+  reading locked.
+- **Each screen saver on each session bus** the environment names
+  (`dbus_client.session_bus_addresses`): `org.freedesktop.ScreenSaver`,
+  `org.gnome.ScreenSaver`, `org.mate.ScreenSaver`, `org.cinnamon.ScreenSaver` and
+  `org.xfce.ScreenSaver`, `NameHasOwner` and then `GetActive` on every owned name
+  (xfce4-screensaver 4.18 owns only its own name, and answers on `/org/xfce/ScreenSaver`).
+  An address that lists several sockets (`;`) is asked at each of them, once (`_endpoints`):
+  `connect` would take the first that answers, and a lock another one reports is a lock too.
+  The system bus address is read the same way.
+  A session bus that is another user's is passed over, such as one from a
+  `DBUS_SESSION_BUS_ADDRESS` taken from their environment: it says nothing about this
+  user's screen. One session bus of this user's own (`DBusConnection.owner`)
+  must still have answered, else the screen reads as locked: the system bus, which lets
+  everybody in, does not count where a session address names it, by that path or a link. An owner whose `GetActive` is not
+  there (`SAVER_HAS_NO_QUESTION`, as GNOME's and xscreensaver's idle-inhibit owners of the
+  freedesktop name answer) says nothing, as long as another owner on that bus does, or
+  xscreensaver's own name (`org.jwz.XScreenSaver`) is owned there and its property says
+  the screen is open.
+- **The login manager** on the system bus: `LockedHint` of each of this user's sessions.
+  GNOME sets it, and xss-lock does around the lockers it starts (i3lock, slock). Only a
+  true hint counts, since a locker that never sets it leaves it false; no login manager,
+  and a session with no such property, say nothing. Nor does a session whose `State` is
+  `closing`: one that ended stays listed, with the hint it had, while a program it left
+  behind runs (seen with systemd 255). A state that cannot be read keeps the lock.
+  An xss-lock killed while the screen is locked leaves the hint set, and neither starting it
+  again nor `loginctl unlock-session` clears it; one more lock and unlock under it does (seen
+  with xss-lock 0.3.0).
+  `DBUS_SYSTEM_BUS_ADDRESS` in the gateway's environment names the system bus to ask;
+  without it that is `/run/dbus/system_bus_socket`. Whose the system bus is excuses
+  nothing: the login manager on it speaks for every user.
+
+A source is passed over only where it is proven to say nothing about this screen. This is
+the whole list, and every other outcome is `screen_locked`:
+
+| Source | Passed over when |
+|---|---|
+| any bus | nothing listens there: `ENOENT`, `ENOTDIR` or `ECONNREFUSED` for every candidate (`dbus_client.DBusNoListener`) |
+| a session bus | it is another user's (`_is_anothers`): the kernel names a mapped uid other than this one behind the socket (`DBusForeignBus.owner`), or the socket cannot be reached and lies in `/run/user/<another uid>`, outside a user namespace that renumbers uids |
+| a screen saver, the login manager | the bus says that nobody owns the name |
+| a screen saver that owns its name | it has no `GetActive` (`SAVER_HAS_NO_QUESTION`), and another on that bus answers |
+| a login session | another user's, gone or with no hint (`LOGIN_HAS_NO_HINT`), or `closing` |
+| xscreensaver | screen 0 of the display, where it keeps its property, has none |
+
+`dbus_client.connect` raises `DBusNoListener`, a `DBusConnectError`, only for a proven
+absence, so its other callers see what they saw; any other errno, such as `EACCES` or
+`EMFILE`, stays a plain `DBusConnectError`, also in a list whose other entries are absent.
+An address this client cannot use (`tcp:`, `unixexec:`, `autolaunch:`, a malformed entry)
+names a bus nobody asked, so it is a lock too. The system bus counts as root's
+whatever account its daemon runs as: the kernel names the uid that began to listen.
+
+A confined gateway therefore stays paused, and the card says "screen locked" whatever the
+screen does: one that AppArmor, SELinux or a file mode keeps from the system bus socket
+(`EACCES`), and one in a user namespace that does not map root, such as a rootless
+container with the host's socket mounted, where the socket's owner reads as the overflow
+uid and the client refuses it before it sends anything. The login manager there may hold a
+lock that nobody else reports, and the gateway cannot rule it out. Two views cannot be told
+from the real thing: a mount that hides the socket altogether reads as a host with no
+system bus, and a filtering bus proxy that hides a name reads as a name nobody owns.
+
+On the private desktop only the bus its environment names is asked (`own_bus_only`), and
+its own display: never the per-user `/run/user/<uid>/bus` nor the login manager, which
+speak for the real desktop, so a private bus that does not connect reads as locked. The
+probe fails closed: no session bus of this user's at all, one that is busy or refuses us,
+any other error, a reply of another shape, a call past the probe's bound, and a bus with
+an owner and no answer are all `screen_locked`. A desktop where nobody has anything to
+say streams, as the private desktop does. So does one whose locker tells no one, such as
+i3lock or slock started without xss-lock: only the capture's obscured check below holds
+the frame while its lock window covers the app's. A user with two desktops on one
+computer is paused on both while either is locked, unless only xscreensaver's property says
+so, which each display has of its own. Every call carries `NO_AUTO_START`, the connection is
 closed before the probe returns, and the probe is bounded by `LIVE_LOCK_PROBE_SECS`
 (0.5 s) inside the tick's deadline, so a screen saver that does not answer pauses the
 stream instead of stalling it. `LiveLockReads` keeps one answer for
@@ -4432,7 +4492,8 @@ internal secret, 403 `internal_secret_required`; `require_owner_dashboard_reques
 ([shared-crew spec](shared-crew.md#what-a-teammate-may-do)); a 4 KiB body cap; a slot
 this dashboard owns, else 404 `unknown_session`; well-formed fields, else 400
 `invalid_visible`, `invalid_client`, `invalid_seq` or `invalid_stream`; Computer Use
-on, else 403 `computer_use_disabled`; the setting on, else 403 `live_off`. A
+on, else 403 `computer_use_disabled`, or `computer_use_not_allowed` when a policy or this
+edition keeps it off; the setting on, else 403 `live_off`. A
 `visible: false` post skips the last two: it only drops that tab's watch, which starts
 nothing, and a watch the gateway kept because the view was off would start a capture
 for a card that is gone if the view were turned on again inside
@@ -4495,31 +4556,116 @@ is live it stays over any relayed one; when the stream pauses or ends, or the so
 closes, that frame stays with the time it was painted, also while the tab is hidden.
 While the canvas shows it, the card names its `app`, so a stream that follows another
 app the agent read without a screenshot never sits under the app of the last
-screenshot; the line says "Live · read-only" with no time while its stream is live,
-else the reason from the catalog (`components.computerUseLive.*`, text nodes only),
-else "Stopped: live view off" once the gateway turned the watch away as `live_off` (a
-frame painted, so a stream ran), else "Not updating"
-(`components.computerUseLive.not_updating`: the card stopped watching, the socket
-closed, or a new stream has painted nothing yet), beside the frame's time. The line
-never names where a picture came from: the relayed screenshot that is not updating
-reads the same. The live badge shows only while the stream is live, so a relayed
-screenshot is never called live. Otherwise the app and the time are the relayed
-frame's. When the gateway refused the watch as `live_off` and no stream exists, the line
+screenshot. The live badge says "Live" and shows only while the stream is live, so a
+relayed screenshot is never called live, and the line beside it then says "Read-only"
+alone. A live frame that no longer updates reads "Last live picture
+<time>" (`components.computerUseLive.last_live_picture`), after the reason from the catalog
+(`components.computerUseLive.*`, text nodes only) when there is one, or after "Live view
+stopped: turned off in Settings" once the gateway turned the watch away as `live_off` (a
+frame painted, so a stream ran). It stands alone when the card stopped watching, the
+socket closed, or a new stream has painted nothing yet. A relayed screenshot is no live
+frame that stopped: it reads "Agent's screenshot <time>"
+(`components.computerUseLive.agent_screenshot`) in the same place, and the app is its
+own. A reason names the live view, not the work, and its verb says what comes next:
+"paused", "waits" and "starts" end by themselves, "stopped" and "off" need the
+person. What ends each reason, read from the code that raises it:
+
+| Reason | Words | Said by | Stream needed | In the first seconds | What ends it |
+|---|---|---|---|---|---|
+| `secure_field` | Live view paused: password field | a tick | yes | from the first tick | a walk of the window finds no password field |
+| `walk_incomplete` | Live view paused: window too large | a tick | yes | from the first tick | a walk that fits the budget, of this window or the next one the agent drives |
+| `window_unavailable` | Live view paused: window unavailable | a tick | yes | from the first tick | the window can be found, uncovered and captured again |
+| `minimized` | Live view paused: window minimized | a tick | yes | from the first tick | the window is shown again, by the agent or the person |
+| `blank` | Live view paused: window looks blank | a tick | yes | from the first tick | the window draws something |
+| `denied_app` | Live view paused: app not allowed | a tick | yes | from the first tick | the agent drives an app the policy allows |
+| `screen_locked` | Live view paused: screen locked | a tick | yes | from the first tick | the screen is unlocked, and on Linux every lock source can be asked |
+| `not_responding` | Live view paused: window not responding | a tick | yes | from the first tick | the window answers its check again |
+| `not_driving` | Live view paused: agent idle | the source, 10 s after the last call | it ended one, or a block that is over | no | the agent's next Computer Use call |
+| `stalled` | Live view paused: capture too slow | the source, from a slow tick | it ended one | no | the agent's next screenshot of that window |
+| `consent_pending` | Live view waits for the agent's first screenshot | the source | no | yes, once a call reached a window | that screenshot (macOS) |
+| `busy` | Starts when another chat's live view ends. | the source | no | yes, once a call reached a window | one of the three other streams ends |
+| `another_window` | Paused: waiting for another chat's window | the source | yes | from the first wait | this stream's own next tick |
+| `observation_withheld` | Live view stopped: screenshots denied | the source, between calls (`LiveSource._read_blocks`); a tick at most once | no | yes | the owner lets the desktop agent see screenshots (`desktop_agent_screenshots`) |
+| `no_desktop_session` | Live view stopped: can't reach a desktop | the same | no | yes, also when every call is refused | the person runs Kiro Crew inside a signed-in desktop, or starts the private desktop (one that stopped three times or left a program behind, or that this computer cannot run). The words do not say that nobody is signed in: a gateway started over SSH or as a service gives this code while somebody is |
+| `disabled` | Live view stopped: Computer Use off | the source or a tick, then each refused post (`computer_use_disabled`) | no | yes | the owner turns Computer Use on |
+| `not_allowed` | Live view stopped: Computer Use not allowed here | the same, as `computer_use_not_allowed` | no | yes | the policy or the edition allows it; no link, since the switch is locked |
+| `live_off` | Live view stopped: turned off in Settings | the source, then each refused post (`live_off`) | no | yes, as "Live view is off" | the owner turns the live view on |
+| `unsupported` | Live view not available here | the source or a tick | no | yes, once a call reached a window | another desktop session or driver |
+| `not_watched` | none, the picture alone | the source | it ended one | no | the card watches again |
+
+The first two reasons that need the person are not left to a tick. `LiveSource` asks
+`service.live_block` (is there a desktop session, may this caller see screenshots) for each
+watched session that acts in its turn, as each call starts and returns and again each
+`LIVE_RECHECK_SECS`. "No desktop session" counts only once no call runs, since that call may
+be what starts the private desktop. Under the native Linux driver
+`private_desktop.no_desktop_here` answers it, a read that makes no owner, thread or file.
+With the private desktop on, only the states no call ends count (`latched`, `stuck`,
+`unavailable`), and a program it needs that is missing (`Snapshot.missing`); one that is
+idle, starting or failed for another cause starts with a call, so nothing is said
+and a tick meanwhile is held `window_unavailable` by the driver. With it off, a look for a
+desktop session (reused for 30 s, or until the driver reads a window, `window_seen`) answers, also where no private desktop can be offered, and
+a display forwarded over the network counts as none, since the driver keeps to it and cannot
+use it. Under every other driver it is `backend.session_refusal`. While Computer Use or the
+live view is off, neither question is asked: the switch is the reason. A call whose
+screenshots are withheld gets no `FrameScope`, but its session is recorded as acting, with no
+window to stream (`frame_scope(withheld=True)`). It starts no stream, so nothing is captured and no audit record is
+written, and a running stream ends with that reason. The reason holds for as long as the
+turn is open and it is true, however long the agent does other work. When it is over, a
+driving session gets its stream and any other card hears `not_driving`; a card that leaves
+before that hears `not_watched`, since its page keeps what it was told.
+
+The stream resumes by itself in every case once that has happened. When the gateway refused the watch as `live_off` and no stream exists, the line
 says "Live view is off" (`components.computerUseLive.live_view_off`: no stream ever
 ran), with or without a relayed frame, and a link, "Turn on in Settings"
 (`components.computerUseLive.turn_on_in_settings`), opens Settings > Computer Use at the
 live view switch, flashed as a Settings search hit is
-(`highlight=computer-use.live-view-of-the-agent-s-window`). The chat never turns the
-setting on itself. "Stopped: live view off", the `live_off` stream reason, is kept for a
-stream that ran and then ended because the setting went off. Otherwise the line says the
-stream's reason, else "Not updating" over a relayed frame, beside its time, or
-"Read-only" while there is no picture at all, so a face with no picture never names a
-picture. That face says "No picture yet."
+(`highlight=computer-use.live-view-of-the-agent-s-window`). The same link stands beside
+"Live view stopped: turned off in Settings", and beside "Live view stopped: Computer Use
+off", where it reads "Turn on Computer Use in Settings"
+(`components.computerUseLive.turn_on_computer_use_in_settings`, since that switch allows more
+than a live view) and opens the Computer Use switch (`highlight=computer-use.enable-computer-use`):
+`cardCaption` names the switch (`link`). "Live view stopped: screenshots denied" links, as
+"Allow screenshots in Settings" (`components.computerUseLive.allow_screenshots_in_settings`),
+to the row "Screenshots from Ask Kiro Crew requests" of the desktop agent's setup, not to the
+page's "Attach screenshots", and only in the Mac app that shows that setup
+(`useDesktopAgentOffered`). Settings search does not index that card, so the link names the
+row by its `data-setting-key` (`highlight=key:desktop-agent-screenshots`), which
+`useSettingHighlight` waits for (`LATE_MOUNT_ANCHORS`).
+The chat never turns a setting on itself.
+
+The two switches outlive the stream: once Computer Use or the live view is off, every
+visibility post is refused (`computer_use_disabled`, `computer_use_not_allowed`, `live_off`), the stream's own state is
+gone, and the card reads the refusal as the reason it stands for. So the line and its link
+stay after the next heartbeat, and a card that mounts later shows them from its first post,
+over every picture and with none.
+
+What undoes such a line is an answered visible post, which the gateway gives only while both
+switches are on. It is all the page hears while the agent is idle: the source has news
+only for a session that drives. So on that answer the hook drops the refusal and a stored end
+whose reason is `live_off`, `disabled` or `not_allowed` (`ComputerUseLiveStore.switchesOn`), unless that end
+came after the post was sent, and the picture
+speaks alone, "Last live picture <time>" or "Agent's screenshot <time>", until the agent acts.
+The source does the same with what it would tell a card that joins, and with a tick's own
+`disabled` (`LiveSource._forget_switch_off`). A card that does not watch reports no refusal: a
+turn that ended asks no more, so its full-screen view never asks for a switch. The gateway
+keeps the answer true: a tick that finds Computer Use off drops the cached facts
+(`ComputerUseLiveHub._facts_are_older`), so a post after it is judged on a new read, and two
+reads never overlap, so an older one never replaces a newer one.
+
+Every other reason comes with posts that are answered, and
+the gateway tells it again to a card that joins. Every other refusal (`owner_only`,
+`internal_secret_required`, `unknown_session`, and the malformed-request codes) says nothing
+about the live view, so the picture speaks alone. `computerUseLive.test.tsx` reads the codes
+from the handlers and holds a row for each. "Live view stopped: turned off in Settings", the `live_off` stream
+reason, is kept for a stream that ran and then ended because the setting went off. With
+no reason and no picture at all the line says "Read-only", so a face with no picture
+never names one. The table of states and words is in `computerUseLiveCaption.ts` and is
+held by `computerUseLive.test.tsx`. That face says "No picture yet."
 (`components.computerUseLiveView.no_picture_yet`) in the picture's place, with the
 shared `InfoTip` beside it that says "Windows with a password field are never shown."
 (`components.computerUseLiveView.password_windows_never_shown`), so the line reads as
 waiting, not as a block; the `busy` line in that place has no tip. A
-reason outside the closed set reads as a generic "Paused", and a raw code never renders.
+reason outside the closed set reads as a plain "Live view paused", and a raw code never renders.
 A live frame's `app` counts only as a string, whose charset and length the gateway
 bounds (`screencast.app_label`); any other names no app, and the frame still paints and
 is acked, since an unacked frame would lower the picture.
@@ -6805,7 +6951,10 @@ uses is Pillow, for the JPEG).
   stays Shift and the `i` key.
 - **Capture** (`x11_capture`, route `x` alone). In order: a hidden or unmapped window is
   `minimized`, a window any other toplevel overlaps is `obscured` (GetImage would
-  return that window's pixels). That includes the app's own dialogs and menus: a
+  return that window's pixels). So is a window that another one stacked above it
+  inside its own child of the root overlaps, which is where a window manager with
+  a virtual root keeps every app; an X error on that walk counts as overlapped
+  (`x11_windows.is_obscured`). That includes the app's own dialogs and menus: a
   dialog can show what the main window must not, so the screenshot waits until
   it closes. A window holding a viewable window another client embedded in it
   is `obscured` too, because GetImage returns that client's pixels; the walk
@@ -7189,8 +7338,8 @@ thread posts a request or waits for an answer, and a read never raises.
   answers `None`, as before. Only `tools._dispatch` asks it. The read,
   `LinuxBackend.session_refusal()`, answers from `Owner.status()` (`None` while the
   desktop runs, else its state's text or the not-started one, and the not-running text
-  when the owner cannot be read), so the live view polling it never starts the desktop,
-  never counts toward the three starts that latch it, and never takes the stop notice
+  when the owner cannot be read), as the live view's own read does
+  (`private_desktop.no_desktop_here`), so a poll never starts the desktop, never counts toward the three starts that latch it, and never takes the stop notice
   from the agent's next call. Only a gateway's owner starts its thread
   (`Ports.gateway`, `lifecycle_hooks.in_gateway`), so in
   any other process, such as `kirocrew computer call` and `apps`, the call is
@@ -8667,6 +8816,55 @@ session, and nine owner-only routes. There is no Realtime path and no structured
 dispatch. Its one decision point is `voice.addressed`, on the strict `desktop_text`
 scope ([The hands-free voice session](#the-hands-free-voice-session)).
 
+**A feature preview, off by default.** The switch is
+`dashboard.feature_previews.ask_kiro_crew` (Settings > Developer > Feature Previews >
+Ask Kiro Crew). The gateway answers for it
+(`computer_use_desktop_agent.preview_on`, over `edition_locks.preview_on`): a value that
+is not `true` is off, and an LTS build reads it off. While `config.json`,
+`config.local.json` or its dashboard section cannot be read it is off too, whatever was
+read before, since what cannot be read may hold the owner's `false`
+(`FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG`, `edition_locks.effective_previews`), and it returns
+when the file is repaired. Settings draws the same answer from its next read of the config.
+Neither moves the stored switch, so nothing that follows the previews in the config runs
+(`dashboard/server_runtime/config_watch.py` stops the turns of installed Apps on such a change), and the
+desktop app hears it at its own next read. Its one check is in `_gate`: while it is off, summon, ask and addressed answer 409 `desktop_agent_off`, so
+no run starts. The other routes still answer, so a run that was going when the switch
+went off keeps Pause, Resume and Stop until it ends. The `State` carries the switch as
+`preview`, and the shell's `readOffered` (`runtime/desktop-agent/index.js`) counts the
+agent as offered only while this app runs the gateway and that read says `preview` is
+`true`; a read that fails is off. Not offered, the shell registers no chord,
+shows no Ask in the tray and never shows the panel, whatever `desktopAgent.*` the
+electron-store holds; those stored settings are kept, a stored chord stays reserved
+from apps as on any gateway this app does not offer the agent on, and all of it applies
+again with the switch. The tray's Stop asks only that this app runs the gateway, so a live run keeps
+it. The page's one test is `useDesktopAgentOffered`: the shell's `offered` and the
+page's copy of the switch. It hides the setup section in Settings > Computer Use and
+the row in Settings > Shortcuts, and it draws the link to Settings > Computer Use under
+the switch, where setup is. The switch itself works only in the Mac desktop app on its own
+gateway (the config's `owned`, not an adopted one) and, until the app has answered, cannot
+be turned on; anywhere else it says **Mac desktop app only**, or **On in the Mac desktop
+app** while it is on, and can be turned off, not on. The panel's page goes by the `State`'s `preview`, as the shell does, so the
+two never leave an empty window: with it off and no run going it mounts nothing
+(`DesktopAgentRoute.tsx`), and only the first read of a `State` and one that failed leave it
+to the page's copy. A panel that goes so parks its words, with New when they were for a new chat
+(`UNSENT_NEW_CHAT_STORAGE_KEY`), stops a reply being read, and no microphone answer that
+comes later starts a recording. `usePreviewFlagServerSync` has the shell read the
+switch again whenever the value the gateway answers is first seen or changes, and each config
+`refresh` frame, sent once the gateway acts on a new value, has the page read the `State` and the
+shell's config, so a flip applies with no restart. The page reads the `State` each time the shell shows or
+hides the panel too (`onPanelShown`, `onPanelHidden`), and has a panel shown with nothing to
+draw hidden again, so no empty window keeps the keys. The shell also reads the switch by itself,
+every `PREVIEW_READ_MS` (30 s) after an answer and from `PREVIEW_RETRY_MS` (2 s) on, doubled
+each time, after a read that got none, while this app runs the gateway and the agent is turned
+on or a run is live, whose lost panel's stop is tried again then: what nobody told it of (a config file the dashboard saw before the gateway did, a reload
+that failed, a slow answer) is heard then, and nothing is touched while the answer
+stays, but for a stored chord another program held, which is asked for again. That read signs
+in once and keeps the session cookie in memory, until the gateway refuses it, this app no
+longer runs the gateway or its gateway no longer holds every listener the address can reach
+(the check a mint makes), since each token exchange writes to the gateway's files.
+Without the app's bridge, as in a browser, the page never mounts the panel. Computer Use
+itself, its live view and its defaults do not read the switch.
+
 **The chat.** `POST /api/computer-use/desktop-agent/ask` makes or reuses a slot of
 origin `SlotOrigin.DESKTOP_AGENT` (`"desktop_agent"`), the newest one unless the body
 says `{"new": true}`. The generic slot create cannot set that origin: it derives the
@@ -8875,7 +9073,7 @@ so no capture reaches a live view. A failed read withholds.
 
 **The state and its frame.** Every route answers the `State`
 (`available`, `reason` of `""`, `not_macos` or `computer_use_off`, `screenshots`,
-`speak_replies`, `slot`, `session_key`, `run`), with its disk reads off the
+`speak_replies`, `preview`, `slot`, `session_key`, `run`), with its disk reads off the
 loop. Each change of the run or its session pushes
 `{"type": "desktop_agent_state", "data": State}` to the host owner's sockets only
 (`deliver_ws_host_owners`, the envelope every owner frame uses); a teammate's socket
@@ -9814,7 +10012,10 @@ summon and focusing its field, in voice and typing mode alike: it never opens th
 microphone, sends or stops. While the panel listens or a run is live a click only
 shows it. The shortcut and the tray's Ask still listen in voice mode; main sends them
 on `desktop-agent:shortcut`, a channel the link never reaches. Otherwise the link
-opens Settings > Computer Use in the dashboard window. A launch the link started
+has the gateway asked again and opens Settings > Computer Use in the dashboard window, or,
+while this app runs the gateway and the feature preview is off, the Ask Kiro Crew switch under Settings >
+Developer > Feature Previews (`DESKTOP_AGENT_PREVIEW_ROUTE`; an LTS build has no such
+switch and keeps Settings > Computer Use). A launch the link started
 (macOS hands it to `open-url` before `ready`; on Windows and Linux it is in the launch
 arguments) builds the dashboard window hidden (`createWindow({ show: false })`; a
 saved maximized or fullscreen frame waits for its first show), connects without
@@ -9831,7 +10032,7 @@ A bare `kirocrew://` asks for that window too: after one the launch is no longer
 Ask launch (`askLaunch()` is false), so a window not built yet is built shown, and a
 later ask does not hide it again. A link after `ready` never hides a window. The link is held until
 the gateway serves and the owner has read whether it is offered (`desktopAgentReady`),
-so the panel shows rather than the setup page. A later ordinary link drops a held
+so the panel shows rather than the setup page or the preview's switch. A later ordinary link drops a held
 one.
 
 Settings > Computer Use shows **Open** at the right end of the Ask Kiro Crew
@@ -9862,7 +10063,9 @@ each `unstable`. Every refusal body is `{"error": code, "code": code}` with a
 lower_snake `code`. The order: 403
 `internal_secret_required` for the internal secret, 403 `dashboard_user_required`
 for an app token, then `require_owner_for_dashboard_caller` (a Shared Crew teammate
-is refused by path, `COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`), then 404 off macOS.
+is refused by path, `COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`), then 404 off macOS,
+then, for summon, ask and addressed, 409 `desktop_agent_off` while the feature preview
+is off.
 Summon reads, off the loop, the frontmost app in window order that is not Kiro Crew,
 else the first other app, and answers `{"front_app": {"name", "bundle_id"}}` or
 `null` while Computer Use is off, the session cannot be driven, or the target policy
@@ -10360,7 +10563,7 @@ and the button can try again. Every notice on the card and the guide gives its
 only), so the link does not read as part of the error.
 The card renders only where the bridge has both `ask` and `state` and its host shows
 it: the setup card and the panel exist only while the desktop agent is offered, which
-is only while this app runs the gateway it spawned. A plain browser tab, a remote
+is only while its feature preview is on and this app runs the gateway it spawned. A plain browser tab, a remote
 window and a gateway this app did not start keep the Settings card's own step that
 names the holder, with **Open System Settings**. Where the bridge is there, a read
 that fails (a refused call, an answer with no readings: `readGrantState` rejects)
@@ -10545,7 +10748,7 @@ never reopens by itself. Pinned by `website/electron/test/permission-guide.test.
 | `computer_use/linux_driver_keys.py` | Typing and key presses, the verified X and AT-SPI focus they take first, and what one call moved of focus and the real pointer (`_Moves`) |
 | `computer_use/linux_driver_pointer.py` | Element presses, posted and `global` clicks and drags, and the X coordinate range check |
 | `computer_use/linux_driver_elements.py` | `set_value`, `scroll` and `perform_action` over AT-SPI |
-| `computer_use/linux_screen_lock.py` | Whether a Linux desktop's screen is locked, for the owner's live stream: one bounded probe on the session bus through `dbus_client` (`NameHasOwner`, then `GetActive` on the freedesktop, GNOME, MATE, Cinnamon and Xfce screen savers in turn; on the private desktop its own bus only), failing closed, and `LiveLockReads`, one answer a tick |
+| `computer_use/linux_screen_lock.py` | Whether a Linux desktop's screen is locked, for the owner's live stream: one bounded probe of every session bus through `dbus_client` (`NameHasOwner`, then `GetActive` on the freedesktop, GNOME, MATE, Cinnamon and Xfce screen savers), xscreensaver's property on the display and the login manager's `LockedHint` (on the private desktop its own bus and display only), locked if any says so, failing closed, and `LiveLockReads`, one answer a tick |
 | `computer_use/linux_session.py` | Which Linux sessions the native driver works on: the Xwayland signals over `desktop_session`'s environment facts, the bounded /proc scan for this user's X server processes (`server_argvs`), the session's route, the route each X connection proved (`X11Session.route`), the capabilities each route claims, the typed refusal for each other session, and the setup session info with the identity a desktop check is kept for (`_check_identity`) |
 | `computer_use/linux_wayland.py` | Routes `wa` and `wx`: native Wayland windows as AT-SPI frames, the one bounded window-id table for frames and `wx`'s X windows (`WindowIds`), the frame listing, `wx`'s listing of X windows and frames together (`list_observed`), and the window-relative snapshot with no capture |
 | `computer_use/private_desktop_host.py` | What a Linux gateway with no desktop session needs before the private desktop starts (`availability`), the refusal codes and texts, the package table, the `/etc/os-release` install hint, and the lock on each start's folder (`lock_folder`) |
@@ -10625,6 +10828,7 @@ never reopens by itself. Pinned by `website/electron/test/permission-guide.test.
 | `dashboard/handlers/computer_use.py` | `/api/computer-use/{config,invoke,frame}` |
 | `dashboard/handlers/computer_use_setup.py` | `/api/computer-use/setup` (GET, POST): gate, deadline (`verify` on the dispatch pool), document shaping |
 | `website/src/pages/settings/ComputerUsePanel.tsx` | Settings → Computer Use |
+| `website/src/pages/desktop-agent/DesktopAgentRoute.tsx` | `/desktop-agent`: mounts the panel once the feature preview is on or a run is going |
 | `website/src/pages/desktop-agent/DesktopAgentAskAppOpen.tsx` | Open in the Ask Kiro Crew section's heading, and its failure line |
 | `website/electron/native/ask-app/` | the Ask app: `main.m`, its decisions in plain C (`handoff.h`), its `Info.plist` and the symbols it may import (`allowed-symbols.txt`) |
 | `website/electron/scripts/ask-app-stage.js` | the `beforePack` hook that stages the Ask app for every macOS pack with the id, name, icon and version the build uses |

@@ -925,7 +925,7 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
   // pixels.
 
   const TARGET = {
-    id: 1, n: 1, ref: 'e12', tag: 'button', role: 'button', name: 'Save', text: 'Save',
+    id: 1, n: 1, ref: 'e12', tag: 'button', role: 'button', name: 'Save',
     selector: 'form > footer > button.primary', detached: false,
   }
   function installAnnotateBridge(items: typeof TARGET[] = [], picked?: number) {
@@ -1117,7 +1117,7 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
     fireEvent.keyDown(input, { key: 'Escape' })
     await waitFor(() => expect(annotate).toHaveBeenCalledWith('sess-1', 'remove', { id: 1 }))
     // Now a noted pick; the page reports a marker click.
-    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search', text: '' }
+    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search' }
     await pickAndNote(state, 'change placeholder', t2)
     state.edit = 2
     const again = await screen.findByTestId('browser-annotation-note-input')
@@ -1273,7 +1273,7 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
     state.items = [TARGET]
     state.picked = 1
     await screen.findByTestId('browser-annotation-note-input')
-    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search', text: '' }
+    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search' }
     state.items = [TARGET, t2]
     state.picked = 2
     await waitFor(() => expect(annotate).toHaveBeenCalledWith('sess-1', 'remove', { id: 1 }))
@@ -1318,7 +1318,7 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
     state.picked = 1
     const input = await screen.findByTestId('browser-annotation-note-input')
     fireEvent.change(input, { target: { value: 'half a thought' } })
-    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search', text: '' }
+    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search' }
     state.items = [TARGET, t2]
     state.picked = 2
     await waitFor(() => expect(screen.getByTestId('browser-annotation-editing')).toHaveTextContent('dropdown "Search"'))

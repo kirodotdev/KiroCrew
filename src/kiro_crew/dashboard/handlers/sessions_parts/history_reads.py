@@ -602,11 +602,13 @@ async def api_sessions_search(request: web.Request) -> web.Response:
         # The dashboard's own search ranks open tabs first. Only this arm marks
         # them: an app caller and a remote crew read get the rows unchanged.
         _mark_open_sessions(sessions, state)
+    from kiro_crew.search_shown_text import installed_text, rules_added
+
     for s in sessions:
         for field in SESSION_SEARCH_TEXT_FIELDS:
             value = s.get(field)
             if value:
-                s[field] = redact(value)
+                s[field] = installed_text(value) if rules_added() else redact(value)
     if not request_app:
         # The spans of each excerpt the query matched, found by the gate's own needles, so
         # the page marks what matched and not the typed words. Imported here: a module-level
@@ -684,9 +686,13 @@ def _search_excluding_incognito(
     guard, and the keyword extractor would centre it on a word the chunk need not
     hold. The row is still re-judged here like any other.
     """
-    from kiro_crew.history_search import split_title_scope
+    from kiro_crew.history_search import EXCERPT_LATER, same_chat, split_title_scope
+    from kiro_crew.search_shown_text import WITHHELD, rules_added
 
-    candidates = log.search_sessions(q, search_candidate_cap(q), folders=folders)
+    added = rules_added()  # an excerpt then costs a read of the chat: only for rows kept
+    candidates = log.search_sessions(
+        q, search_candidate_cap(q), snippets=EXCERPT_LATER if added else True, folders=folders
+    )
     # The snippet looks for what the ranking searched: a leading ``title:`` term
     # only narrows the window (``search_sessions``), so it is not a content needle.
     scope = split_title_scope(q)
@@ -711,6 +717,8 @@ def _search_excluding_incognito(
                     snippet = row.get("snippet") or ""
                 else:
                     snippet = log._content_snippet(key, snippet_q) if row.get("snippet") else ""
+                if snippet and added and not same_chat(log, row):
+                    snippet = WITHHELD
         except HistoryLockTimeout:
             continue
         if snippet:
