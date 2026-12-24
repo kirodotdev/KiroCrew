@@ -5,9 +5,9 @@ author: dwu96
 created: 2026-12-23
 last-audited: 2026-12-23
 audited-at: 60aa471934
-doc-pr:
+doc-pr: 58093
 implementation-prs: []
-tracking-issues: []
+tracking-issues: [58092]
 supersedes: []
 superseded-by: []
 ---
