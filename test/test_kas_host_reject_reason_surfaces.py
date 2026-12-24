@@ -950,9 +950,9 @@ async def test_a_client_transport_refusal_sends_the_host_reason(takes, refusal):
 #: Every reject in ``src`` that sends no reason, by enclosing function: how many, and why
 #: the bare reject is right there. A new host refusal passes ``**host_reject_kwargs``.
 _BARE_REJECTS = {
-    "acp/client_permissions.py:approve_tool": (1, "a Mimo Code session"),
+    "acp/client_permissions.py:approve_tool": (1, "a Mimo Code or opencode session"),
     "acp/client_permissions.py:_refuse_identity_drift": (3, "Copilot and goose only"),
-    "acp/client_permissions.py:_tripwire_mimocode_governed_mcp": (1, "a Mimo Code session"),
+    "acp/client_permissions.py:_tripwire_governed_mcp": (1, "a Mimo Code or opencode session"),
     "acp/session_handle_permissions.py:approve_tool": (1, "no recorded request to read"),
     "acp/session_provider_permissions.py:reject_tool": (1, "forwards what it was given"),
     "providers/acp.py:reject_tool": (1, "forwards what it was given"),
