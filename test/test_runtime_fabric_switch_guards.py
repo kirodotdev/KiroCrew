@@ -890,6 +890,7 @@ def test_main_tests_cli_exits_one_on_a_reviewed_id_that_passes_now(
 ) -> None:
     known = (("test/t.py::gone", "MOVED-SEAM", "L1", "patch target moved"),)
     ran = g.JunitReport({}, {"test/t.py": 1}, {})
+    monkeypatch.setattr(g, "modified_test_files", lambda held: [])  # a depth-1 clone has no main
     monkeypatch.setattr(g, "runnable_main_tests", lambda files, held: (list(files), []))
     monkeypatch.setattr(g, "run_main_tests", lambda files, rev, workers, extra, out: (ran, 0))
     monkeypatch.setattr(g._g3, "artifact_dir", lambda root, main: tmp_path / "evidence")
