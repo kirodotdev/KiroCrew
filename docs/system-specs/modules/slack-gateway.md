@@ -2851,7 +2851,15 @@ gateway behaves as it does without it.
   repository), `broken_gitfile`, `git_dubious_ownership`,
   `git_permission_denied` or `git_probe_failed`. Each is a settled skip,
   audited `denied` with git's line redacted, and `/create-pr` answers with that
-  reason's sentence. A record lost
+  reason's sentence. These five are re-checked (`workspace/skips.py`): `ensure`
+  asks git again at the first turn or sweep after a gateway start, then at most
+  once per `RECHECK_SECS` (60 s) per channel, and binds again when git opens the
+  folder and it has a commit to branch from, or when git's reason changed. So a
+  folder its owner fixed gets the channel's worktree on a later turn, and the
+  bound session is pointed there. A turn that starts while that bind runs waits
+  for it, whatever the interval. A session whose current project is not the
+  refused folder is left where it is. The other settled skips are not
+  re-checked. A record lost
   across a restart is recovered by adopting the worktree the derived branch holds.
   A tree git still locks `initializing` (a `worktree add` a SIGKILL stopped, half
   checked out) is never adopted, by derived branch or remembered checkout: the bind
