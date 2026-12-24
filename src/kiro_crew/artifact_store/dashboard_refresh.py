@@ -134,17 +134,24 @@ def _takes_ctx_alone(args: ast.arguments) -> bool:
     return all(default is not None for default in args.kw_defaults)
 
 
+def refresh_type_syntax_ok(name: Any) -> bool:
+    """Whether *name* has a refresh type's shape: a custom record type with no ``__``
+    (an app's key). Policy-free, so the job key parser reads it the same under any
+    edition; :func:`refresh_type_ok` adds the redactor test."""
+    from kiro_crew.crew_log.projection_dashboard import custom_type_name_ok
+
+    return custom_type_name_ok(name) and "__" not in name
+
+
 def refresh_type_ok(name: Any) -> bool:
     """Whether *name* is a type a package's ``refresh`` entry may declare: a custom
     record type, with no ``__`` (an app's key) and nothing the credential redactor would
-    rewrite. The one grammar both :func:`validate_refresh` and the job ownership parser
-    (``dashboard.page_refresh.parse_managed_key``) read, so a key no package can declare
-    is never taken for a page's job."""
-    from kiro_crew.crew_log.projection_dashboard import custom_type_name_ok
+    rewrite. :func:`validate_refresh` reads it at save, and the run gate reads it again
+    (``dashboard.page_refresh.run_refusal``), so a type masked since is refused."""
     from kiro_crew.platform.context import redact_via_context
     from kiro_crew.security import refuses
 
-    return custom_type_name_ok(name) and "__" not in name and not refuses(name, redact_via_context)
+    return refresh_type_syntax_ok(name) and not refuses(name, redact_via_context)
 
 
 def validate_refresh(raw: Any) -> list[dict[str, Any]]:

@@ -353,7 +353,7 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
                 job.last_status == "error"
                 and not getattr(job, "run_never_started", False)
                 and not getattr(job, "run_skipped", False)
-                and not (getattr(job, "fire_time_denied", False) and _refresh.job_owner(job))
+                and not (getattr(job, "fire_time_denied", False) and _refresh.under_prefix(job))
             ):
                 # A failed run writes no record, so the crewmate's page would keep the
                 # last good one as current: the gateway records the failure there. A

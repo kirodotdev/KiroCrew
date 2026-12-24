@@ -67,24 +67,34 @@ def parse_managed_key(managed: Any) -> tuple[str, str] | None:
     """``(slug, type)`` of a page refresh job's installer key, or ``None``.
 
     The cron store is agent-writable, so a key is checked whole before a job counts as
-    a page's: the prefix, then exactly one ``:``, a slug ``members.validate_slug``
-    accepts and a type a package can declare (``refresh_type_ok``). Anything else is
-    not a page job and is left alone, so no part of a malformed key ever names a
-    folder.
+    a page's own: the prefix, then exactly one ``:``, a slug ``members.validate_slug``
+    accepts and a type in the custom-record grammar with no ``__``
+    (``refresh_type_syntax_ok``). Syntax only, never today's redactor: a policy change
+    must not turn an installed job into an ordinary cron (it is refused instead, see
+    :func:`run_refusal`). Anything else under the prefix names no Bot and no folder, so
+    no sync or delete touches it, and every run of it is refused.
     """
-    from kiro_crew.artifact_store.dashboard_refresh import refresh_type_ok
+    from kiro_crew.artifact_store.dashboard_refresh import refresh_type_syntax_ok
     from kiro_crew.members import validate_slug
 
     if not isinstance(managed, str) or not managed.startswith(MANAGED_PREFIX):
         return None
     slug, sep, type_name = managed[len(MANAGED_PREFIX) :].partition(":")
-    if not sep or not refresh_type_ok(type_name):
+    if not sep or not refresh_type_syntax_ok(type_name):
         return None
     try:
         validate_slug(slug)
     except ValueError:
         return None
     return slug, type_name
+
+
+def under_prefix(job: Any) -> bool:
+    """Whether *job* carries the page refresh prefix: then it is a refresh job, run
+    only through :func:`run_refusal`'s checks and the launcher's digest pin, whether
+    or not its key parses."""
+    managed = getattr(job, "managed_by", "")
+    return isinstance(managed, str) and managed.startswith(MANAGED_PREFIX)
 
 
 def job_owner(job: Any) -> tuple[str, str] | None:
@@ -364,6 +374,24 @@ UNREADABLE_PAGE_ERROR: Final[str] = (
 
 
 #: The deny reason a run of a refresh job the page in force does not declare fails with.
+#: The deny reason for a job under the refresh prefix whose key names no page.
+MALFORMED_KEY_ERROR: Final[str] = (
+    "Error: this job's key starts like a Dashboard refresh job's but names no Bot page, "
+    "so it will not run"
+)
+
+#: The deny reason for a refresh job whose type the current redactor would rewrite.
+MASKED_TYPE_ERROR: Final[str] = (
+    "Error: this Dashboard refresh script's type is refused by the current redaction "
+    "policy, so it will not run; ask the Bot to rename it and apply the page again"
+)
+
+#: The launcher's refusal of a refresh job with no digest to verify its bytes against.
+UNPINNED_ERROR: Final[str] = (
+    "Error: this Dashboard refresh job has no digest to check its script against, so it "
+    "will not run"
+)
+
 RETIRED_ERROR: Final[str] = (
     "Error: the Dashboard page in force does not run this refresh script; the next "
     "sync removes the job"
@@ -376,13 +404,21 @@ def run_refusal(job: Any) -> str | None:
     "Run now" on a job still waiting for the owner, or one paused meanwhile, runs
     nothing, and neither does a job of a page not in force (one a failed sync
     left behind): the job runs only while the applied page declares its type with its
-    script. Blocking IO."""
+    script. Every job under the prefix is a refresh job: one whose key does not parse
+    names no page, so it never runs. Blocking IO."""
+    if not under_prefix(job):
+        return None
     owner = job_owner(job)
     if owner is None:
-        return None
+        return MALFORMED_KEY_ERROR
     if getattr(job, "enabled", False) is not True:
         return OFF_ERROR
     slug, type_name = owner
+    from kiro_crew.artifact_store.dashboard_refresh import refresh_type_ok
+
+    if not refresh_type_ok(type_name):
+        # Declarable when the page was applied; masked by today's redactor.
+        return MASKED_TYPE_ERROR
     try:
         _version, entries = applied_refresh(slug)
     except PageUnreadable:

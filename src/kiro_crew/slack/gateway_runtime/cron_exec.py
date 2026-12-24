@@ -15,7 +15,7 @@ see :mod:`kiro_crew.slack.gateway_runtime`.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import asyncio
@@ -789,33 +789,42 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
         from kiro_crew.dashboard import page_refresh
 
         expected = page_refresh.expected_digest(job)
-        # What the script starts (a sub-agent, a message) is the job's own.
-        with cron_turn_agent(f"cron:{job.id}", ""):
-            result = await run_in_cron_pool(
-                _vet_at_claim_then,
-                handoff,
-                job,
-                (
-                    functools.partial(run_script_sandboxed, expected_sha256=expected)
-                    if expected
-                    else run_script_sandboxed
-                ),
-                job.script,
-                job.id,
-                job.message,
-                script_timeout,
-                job.secret_env,
-                run_pin,
-                delivery_fingerprint(
-                    job.session_key,
-                    job.silent,
-                    *run_channel,
-                    *run_dest,
-                ),
-                self._live_internal_secret,
-                job.env,
-                timeout=_claim_backstop(job, script_timeout),
-            )
+        if page_refresh.under_prefix(job) and not expected:
+            # A refresh job runs only pinned: with no digest to verify its bytes
+            # against, nothing launches, and it settles as the integrity refusal.
+            result: dict[str, Any] = {
+                "status": "error",
+                "error": page_refresh.UNPINNED_ERROR,
+                "integrity_refused": True,
+            }
+        else:
+            # What the script starts (a sub-agent, a message) is the job's own.
+            with cron_turn_agent(f"cron:{job.id}", ""):
+                result = await run_in_cron_pool(
+                    _vet_at_claim_then,
+                    handoff,
+                    job,
+                    (
+                        functools.partial(run_script_sandboxed, expected_sha256=expected)
+                        if expected
+                        else run_script_sandboxed
+                    ),
+                    job.script,
+                    job.id,
+                    job.message,
+                    script_timeout,
+                    job.secret_env,
+                    run_pin,
+                    delivery_fingerprint(
+                        job.session_key,
+                        job.silent,
+                        *run_channel,
+                        *run_dest,
+                    ),
+                    self._live_internal_secret,
+                    job.env,
+                    timeout=_claim_backstop(job, script_timeout),
+                )
         status = result.get("status", "error")
         if status == "cancelled":
             # User-initiated cancel: CronService.cancel() owns the
@@ -950,7 +959,11 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                 # denial the owner is told of, and never record_failure(). Said in the
                 # gates' own words (Schedule's row and the alert), so the reminder
                 # window holds one alert for one change whichever stage caught it.
-                told = page_refresh.TAMPERED_ERROR if page_refresh.job_owner(job) else err
+                told = (
+                    page_refresh.TAMPERED_ERROR
+                    if page_refresh.job_owner(job) and err != page_refresh.UNPINNED_ERROR
+                    else err
+                )
                 job.clear_carried_result()
                 job.last_status = "error"
                 job.last_error = redact(told)

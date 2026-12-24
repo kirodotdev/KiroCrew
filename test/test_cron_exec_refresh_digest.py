@@ -47,6 +47,23 @@ async def test_another_script_job_is_launched_as_before() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "managed_by, script",
+    [
+        ("dashboard-refresh:ada:ci:nightly", "/crons/nightly.py:main"),
+        (page_refresh.managed_key("ada", "ci"), "/crons/dashboard-refresh/ada/ci_.py:refresh"),
+    ],
+    ids=["broken-key", "empty-digest"],
+)
+async def test_a_refresh_job_with_no_digest_is_never_launched(managed_by, script) -> None:
+    """Under the refresh prefix with no digest to pin: nothing launches, never an
+    unpinned run of whatever the file holds."""
+    job = _job(script=script, managed_by=managed_by)
+    assert await _launch(job) == []
+    assert job.last_status == "error" and "no digest" in job.last_error
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("switch", ["crew_dashboard", "crew_log"])
 async def test_a_refresh_skipped_while_a_switch_is_off_never_pauses_the_job(
     monkeypatch, switch: str

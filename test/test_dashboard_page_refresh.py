@@ -6,6 +6,7 @@ import asyncio
 import os
 from dataclasses import dataclass
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -1273,12 +1274,73 @@ def test_a_foreign_key_under_the_prefix_is_not_listed_as_the_bots(monkeypatch) -
     assert [j.id for j in asyncio.run(page_refresh.refresh_jobs(store, "ada-bot"))] == ["ours"]
 
 
-def test_a_foreign_key_under_the_prefix_gets_no_refresh_job_treatment_at_fire() -> None:
+@pytest.mark.parametrize(
+    "key",
+    [
+        _FOREIGN,
+        "dashboard-refresh:",
+        "dashboard-refresh:Not A Slug:ci",
+        "dashboard-refresh:ada-bot:github__ci",
+    ],
+    ids=["extra-colon", "empty", "bad-slug", "app-separator"],
+)
+def test_a_broken_key_under_the_prefix_is_refused_never_run_as_an_ordinary_cron(key) -> None:
+    """Everything under the prefix is a refresh job: one whose key names no page is
+    refused at fire and claim, and no sync or delete takes it as a Bot's."""
+    from kiro_crew import mcp_cron_vet
+
     job = _foreign_job()
-    assert page_refresh.run_refusal(job) is None  # an ordinary script cron, vetted as one
-    assert page_refresh.expected_digest(job) == ""
-    assert page_refresh.tamper_reason(job) is None
+    job.managed_by = key
+    job.command = ""
+    assert page_refresh.run_refusal(job) == page_refresh.MALFORMED_KEY_ERROR
+    with (
+        patch.object(mcp_cron_vet, "_vet_app_owner_enabled", lambda _job: None),
+        patch.object(mcp_cron_vet, "_vet_cron_capability_governance", lambda **_kw: None),
+        patch.object(mcp_cron_vet, "_audit_fire_time_decision", lambda *_a: None),
+    ):
+        assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.MALFORMED_KEY_ERROR
+    assert page_refresh.job_owner(job) is None
     assert not page_refresh.is_refresh_job(job, "ada-bot")
+
+
+def test_a_type_masked_since_its_page_was_applied_is_refused_and_still_owned(
+    monkeypatch, tmp_path
+) -> None:
+    """An edition change makes the redactor rewrite a type it accepted: the job stays
+    the Bot's (pinned, removed on delete) and every run of it is refused."""
+    from kiro_crew.artifact_store import dashboard_refresh
+
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.enabled = True
+    monkeypatch.setattr(dashboard_refresh, "refresh_type_ok", lambda _name: False)
+    assert page_refresh.job_owner(job) == ("ada-bot", "ci")
+    assert page_refresh.expected_digest(job) != ""
+    assert page_refresh.run_refusal(job) == page_refresh.MASKED_TYPE_ERROR
+
+
+def test_a_plain_user_cron_is_still_vetted_and_run_as_before(monkeypatch, tmp_path) -> None:
+    from kiro_crew import mcp_cron_vet
+
+    script = tmp_path / "crons" / "probe.py"
+    script.parent.mkdir(parents=True)
+    script.write_text("def run(ctx):\n    pass\n")
+    job = _foreign_job()
+    job.managed_by = ""
+    job.script = f"{script}:run"
+    job.command = ""
+    assert page_refresh.run_refusal(job) is None
+    assert page_refresh.expected_digest(job) == ""
+    monkeypatch.setattr(mcp_cron_vet, "_vet_app_owner_enabled", lambda _job: None)
+    monkeypatch.setattr(mcp_cron_vet, "_vet_cron_capability_governance", lambda **_kw: None)
+    monkeypatch.setattr(mcp_cron_vet, "_audit_fire_time_decision", lambda *_a: None)
+    monkeypatch.setattr(
+        mcp_cron_vet, "resolve_script_path", lambda spec, **_kw: (str(script), "run")
+    )
+    monkeypatch.setattr(mcp_cron_vet, "_vet_script_file", lambda _path: None)
+    assert mcp_cron_vet.vet_job_at_fire_time(job) is None
 
 
 def test_a_heartbeat_does_not_start_a_foreign_key_under_the_prefix(monkeypatch) -> None:
@@ -1302,7 +1364,7 @@ def test_ownership_takes_only_types_a_package_can_declare(key) -> None:
     from kiro_crew.artifact_store import dashboard_refresh
 
     owned = page_refresh.parse_managed_key(key) is not None
-    declarable = dashboard_refresh.refresh_type_ok(key.rsplit(":", 1)[1])
+    declarable = dashboard_refresh.refresh_type_syntax_ok(key.rsplit(":", 1)[1])
     assert owned == declarable
     if "__" in key:
         assert not owned  # another installer's key: never deleted, never trusted

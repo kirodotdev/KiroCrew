@@ -807,7 +807,7 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
     elif job.script:
         from kiro_crew.dashboard import page_refresh
 
-        if page_refresh.job_owner(job) is not None:
+        if page_refresh.under_prefix(job):
             # A page's refresh script runs on the owner's yes to the bytes its file
             # name hashes: an edit in place after that yes is refused, and so is a
             # run of a job that is off ("Run now" included). A key that only starts

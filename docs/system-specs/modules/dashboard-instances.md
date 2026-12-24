@@ -103,12 +103,18 @@ running every `every_min` minutes, and removes every other job and file of that 
 job's `script` spec spells the data home `~/.kiro/crew/crons/...`, so it stays under
 the cron store's 200-character cap however long the data home's path is.
 A template page or a released package has no list, so it leaves no job. Jobs are
-matched by their key and script. A job is a page's only when its whole key parses
-(`page_refresh.job_owner`, over `parse_managed_key`, whose type grammar is the package's
-own, `dashboard_refresh.refresh_type_ok`, so `__` and credential-shaped types are not a page's): a key that merely starts with
-`dashboard-refresh:` (`dashboard-refresh:atlas:ci:nightly`) is another installer's
-job, which no sync, start-up sweep or Bot delete removes and which gets no page job's
-fire-time check, digest pin or Heartbeat start. Their stored `member_id` is the cron store's
+matched by their key and script. Every job whose key starts with `dashboard-refresh:`
+is a refresh job (`page_refresh.under_prefix`): it runs only through the refresh gate
+and the launcher's digest pin, never as an ordinary script cron. It belongs to a page
+only when its whole key parses (`page_refresh.job_owner`, over `parse_managed_key`):
+a slug and a type in the custom-record grammar with no `__`
+(`dashboard_refresh.refresh_type_syntax_ok`), by syntax alone, so an edition's
+redactor change never turns an installed job into an ordinary cron. A key under the
+prefix that does not parse (`dashboard-refresh:atlas:ci:nightly`) names no Bot: no
+sync, start-up sweep or Bot delete removes it, no Heartbeat starts it, and every run
+of it is refused (`MALFORMED_KEY_ERROR`). A type the current redactor would rewrite is
+refused at fire and claim (`MASKED_TYPE_ERROR`), and a refresh job with no digest to
+pin is never launched (`UNPINNED_ERROR`). Their stored `member_id` is the cron store's
 resolved id for the Bot, a paused or auto-paused job stays paused with its history, and
 a job whose interval alone changed is rescheduled in place (`update_job_async`), keeping
 its id, history and on/off state.
