@@ -254,11 +254,10 @@ def search_skills_report(
         )
     # A skill only the user may start answers a search that names it, and no other. It
     # then comes first, whatever its words score: a name can be one letter or a stop word.
-    rows = [
-        row
-        for row in _listing._dedupe_identical_skills(rows)
-        if not row.get("user_only") or _names_skill(query or "", row)
-    ]
+    # Filtered before the copies collapse, so either copy's key finds it.
+    rows = _listing._dedupe_identical_skills(
+        [row for row in rows if not row.get("user_only") or _names_skill(query or "", row)]
+    )
     terms = sorted(sk.recall_terms((query or "").strip().lower()))
     if not terms:
         named = [row for row in rows if row.get("user_only")]

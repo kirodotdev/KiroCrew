@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import json
 from types import SimpleNamespace
 
@@ -47,6 +48,9 @@ KEY = "skillsh/grill-me-0123456789ab"
     [
         ({"disable-model-invocation": "true"}, True),
         ({"disable-model-invocation": " True "}, True),
+        ({"disable-model-invocation": "true # start it yourself"}, True),
+        ({"disable-model-invocation": "'true' # quoted"}, True),
+        ({"disable-model-invocation": "true#no"}, False),
         ({"disable-model-invocation": "false"}, False),
         ({}, False),
         ({"disable-model-invocation": "true", "always": "true"}, False),
@@ -303,8 +307,30 @@ def test_the_scan_probes_only_what_the_windows_link_screen_admits(monkeypatch, t
     monkeypatch.setattr(kas_skill_scope, "_matches", lambda _pattern: iter([(vetted, vetted)]))
 
     assert user_only_names([pattern]) == {"vetted"}
-    # That walk reads ``**`` as one folder; the names a mapping allows span any number.
-    assert user_only_names([str(tmp_path / "share" / "**" / "SKILL.md")]) == {"share"}
+
+
+def test_the_screened_scan_reads_a_double_star_at_every_depth(monkeypatch, tmp_path):
+    for key in ("top", "a/one", "a/b/two"):
+        _create_skill(tmp_path / "tree", key, HELD.format(key.rsplit("/", 1)[-1], FLAG))
+    _create_skill(tmp_path / "tree", "share/three", HELD.format("three", FLAG))
+
+    def screened(pattern):
+        return ((m, m) for m in glob.iglob(pattern) if "share" not in m)
+
+    monkeypatch.setattr(kas_skill_scope, "_SCREENS_WINDOWS_LINKS", True)
+    monkeypatch.setattr(kas_skill_scope, "_matches", screened)
+
+    assert user_only_names([str(tmp_path / "tree" / "**" / "SKILL.md")]) == {"top", "one", "two"}
+    assert user_only_names([str(tmp_path / "tree" / "top" / "**" / "SKILL.md")]) == {"top"}
+
+
+def test_either_of_two_identical_copies_is_found_by_its_key(tmp_path):
+    for key in ("a/held", "b/held"):
+        _create_skill(tmp_path / "skills", key, HELD.format("held", FLAG))
+    both = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
+
+    for key in ("a/held", "b/held"):
+        assert [r["key"] for r in both.search_skills_report(key).matches] == [key]
 
 
 @pytest.mark.asyncio

@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import glob
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
+
+#: Folders below a mapping's ``**`` that :func:`_screened` goes down.
+_MAX_DEPTH = 16
 
 
 def is_user_only(text: str) -> bool:
@@ -19,6 +22,26 @@ def is_user_only(text: str) -> bool:
     from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter, user_only
 
     return user_only(parse_frontmatter(text.removeprefix("\ufeff"), SKILL_LOADER))
+
+
+def _screened(pattern: Path) -> Iterator[tuple[str, str]]:
+    """``kas_skill_scope._matches`` of *pattern* with ``**`` spanning any number of folders.
+
+    That walk reads ``**`` as one folder, so each depth is asked for in turn until a depth
+    holds no folder. :data:`_MAX_DEPTH` ends a link that leads back to its own parent.
+    """
+    from kiro_crew.acp.kas_skill_scope import _matches
+
+    if "**" not in pattern.parts:
+        yield from _matches(str(pattern))
+        return
+    at = pattern.parts.index("**")
+    head, tail = Path(*pattern.parts[:at]), pattern.parts[at + 1 :]
+    for depth in range(_MAX_DEPTH):
+        level = head.joinpath(*["*"] * depth)
+        if depth and next(iter(_matches(str(level))), None) is None:
+            return
+        yield from _screened(level.joinpath(*tail))
 
 
 def user_only_names(globs: list[str], *, whole_catalog: bool = False) -> set[str]:
@@ -38,11 +61,9 @@ def user_only_names(globs: list[str], *, whole_catalog: bool = False) -> set[str
     seen: set[str] = set()
     loads: Callable[[str], bool] | None = None
     for pattern in globs:
-        # On Windows a link is vetted before anything is listed or stat-ed through it. That
-        # walk reads ``**`` as one folder, so such a pattern, which only a mapping holds, is
-        # read as :func:`kas_skill_scope.skill_names` reads it to allow the names.
-        if scope._SCREENS_WINDOWS_LINKS and "**" not in Path(pattern).parts:
-            matches = scope._matches(pattern)
+        # On Windows a link is vetted before anything is listed or stat-ed through it.
+        if scope._SCREENS_WINDOWS_LINKS:
+            matches = _screened(Path(pattern))
         else:
             matches = ((match, match) for match in glob.iglob(pattern, recursive=True))
         for match, probe in sorted(matches):
@@ -67,7 +88,7 @@ def crew_loads(*, whole_catalog: bool) -> Callable[[str], bool]:
     Never one of Kiro cloud's replica. An agent with a skill scope of its own reaches
     every other file through that scope. A *whole_catalog* agent reads Crew's catalog,
     which holds a ``~/.kiro/skills`` file only where the catalog's own walk of an extra
-    skill path (the user's, or the edition's) finds it. A workspace file is matched only
+    skill path (the user's, or the edition's) finds it and no earlier root has its key. A workspace file is matched only
     for a trusted project, which both serve.
     """
     from kiro_crew.config import paths
@@ -78,13 +99,13 @@ def crew_loads(*, whole_catalog: bool) -> Callable[[str], bool]:
 
     replica = Path(os.path.realpath(replica_dir()))
     folder = paths.kiro_home() / "skills"
-    served: set[str] = set()
+    first: dict[str, str] = {}
     if whole_catalog:
-        real = Path(os.path.realpath(folder))
         extra = _screen_extra_paths(KiroCrewConfig.load())
         for root in (skills_dir().resolve(), *extra, *(_read_edition_paths(extra) or [])):
-            if real.is_relative_to(root) or root.is_relative_to(real):
-                served |= {os.path.realpath(path) for _key, path in _iter_skill_files(root)}
+            for key, path in _iter_skill_files(root):
+                first.setdefault(key, os.path.realpath(path))
+    served = set(first.values())
 
     def loads(match: str) -> bool:
         target = os.path.realpath(match)
