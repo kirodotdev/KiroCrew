@@ -20,12 +20,10 @@ startup) and written atomically. A person may re-save it from an editor that
 leaves a UTF-8 byte-order mark, so one leading mark is dropped on read
 (``user_json``); the writer emits plain JSON.
 
-A delete rebuilds the record from that read, so a record that reads as empty
-because it could not be parsed would be replaced by the one name just deleted.
-Before that write the unreadable file is renamed to
-``.uninstalled-builtins.json.corrupt-<utc>`` beside it, so the names it held can
-still be recovered by hand. The skills it named are reinstalled by the next
-start either way.
+A delete rebuilds the record from that read, so an unreadable record would be
+replaced by the one name just deleted. Before that write the file is renamed to
+``.uninstalled-builtins.json.corrupt-<utc>`` beside it, so its names can still
+be recovered by hand. The skills it named are reinstalled by the next start.
 """
 
 from __future__ import annotations
@@ -97,13 +95,11 @@ def _set_aside_unreadable(path: Path) -> None:
     """Rename an unreadable record to a new ``.corrupt-<utc>`` name beside it.
 
     A rename, not a copy: the bytes are never read, no link is followed, and the
-    file keeps its mode. The name is reserved first, so nothing already in the
-    folder is replaced. Only a regular file that holds bytes is moved; a link, a
-    directory or an empty file at the record's name is left for the write, as
-    before. An ``OSError`` reaches the caller: the record is then not rewritten.
+    file keeps its mode. The name is reserved first, so nothing in the folder is
+    replaced. Only a regular file that holds bytes is moved; a link, a directory
+    or an empty file is left for the write. An ``OSError`` reaches the caller.
     """
-    # Imported here: only this rare path needs it, and the module loads at start.
-    from kiro_crew.sqlite_quarantine import reserve_quarantine_name
+    from kiro_crew.sqlite_quarantine import reserve_quarantine_name  # rare path only
 
     try:
         info = path.lstat()
