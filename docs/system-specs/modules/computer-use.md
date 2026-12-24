@@ -128,7 +128,8 @@ sealing it after the gateway's next rename-save, so a prompt-injected agent coul
 write `enabled: true` directly past the seal; where the namespace sandbox seals it,
 `enable_state.load_state` parses the gateway-endorsed copy whenever the on-disk bytes
 differ (whole-file, so every key including `enabled` is covered). `save_state`
-endorses its own serialized bytes before the rename publishes them, and the dashboard
+endorses its own serialized bytes before the rename publishes them (both under
+`computer_use.json.lock`; a save stopped between them is undone at the next start), and the dashboard
 saver's strict read (`_read_state_strict`) reconciles the same way before it mutates,
 so nothing re-endorses a tampered `enabled: true`; while the keystone is pending, an
 ordinary save of it is refused (`file_pending_review`) until the owner applies or discards. Where the
