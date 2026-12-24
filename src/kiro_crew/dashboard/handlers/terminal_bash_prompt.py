@@ -71,7 +71,7 @@ if [[ -z "${PROMPT_COMMAND[1]+x}" ]]; then
 if [[ "${PROMPT_COMMAND-}" == '%(line)s' ]]; then builtin export -n PROMPT_COMMAND; fi
 elif (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 501 )); then
 if [[ "${PROMPT_COMMAND-}" == '%(line)s' ]]; then PROMPT_COMMAND=("${PROMPT_COMMAND[@]:1}")
-else PROMPT_COMMAND=${PROMPT_COMMAND#'%(line)s'?}; fi
+else PROMPT_COMMAND=${PROMPT_COMMAND#'%(line)s'$'\n'}; fi
 fi
 builtin printf '\033]697;KiroCrewReady;%(token)s\007'"""
 

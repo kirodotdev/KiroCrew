@@ -729,12 +729,23 @@ async def test_a_profiles_array_hook_still_runs(real_tab):
 
 @real_bash
 @pytest.mark.asyncio
-async def test_an_array_hook_leaves_the_inherited_command_running(real_tab, monkeypatch):
-    monkeypatch.setenv("PROMPT_COMMAND", "echo INHER''ITED")
-    async with real_tab("PROMPT_COMMAND+=(:)") as tab:
+@pytest.mark.parametrize(
+    "inherited,profile",
+    [
+        ("echo INHER''ITED", "PROMPT_COMMAND+=(:)"),
+        ("", "PROMPT_COMMAND+=\" && echo INHER''ITED\"; PROMPT_COMMAND+=(:)"),
+    ],
+    ids=["inherited", "appended text"],
+)
+async def test_an_array_hook_leaves_the_text_behind_our_line_running(
+    real_tab, monkeypatch, inherited, profile
+):
+    monkeypatch.setenv("PROMPT_COMMAND", inherited)
+    async with real_tab(profile) as tab:
         for n in range(1, 4):
             await async_wait_until(lambda n=n: tab.seen.count(b"INHERITED") >= n)
             await tab.ws.send_bytes(b":\n")
+        assert b"syntax error" not in tab.seen
 
 
 @real_bash
