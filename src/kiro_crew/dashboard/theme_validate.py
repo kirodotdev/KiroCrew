@@ -1950,8 +1950,9 @@ def _resolve_theme_asset(slug: str, subpath: str) -> tuple[Path | None, str | No
     safe = _safe_theme_slug(slug)
     if not safe:
         return None, "invalid theme slug"
-    anchored = subpath.startswith(("/", "\\")) or bool(PureWindowsPath(subpath).anchor)
-    if not subpath or anchored or ".." in subpath.split("/"):
+    if subpath.startswith(("/", "\\")) or PureWindowsPath(subpath).anchor:
+        return None, "invalid path"
+    if not subpath or subpath.startswith("/") or ".." in subpath.split("/"):
         return None, "invalid path"
     base = _theme_pack_dir(safe).resolve()
     if not base.is_dir():
