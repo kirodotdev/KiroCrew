@@ -59,6 +59,15 @@ describe('themeEntryFromRow', () => {
     expect(entry.sourceLabel).toBeUndefined()
   })
 
+  it('carries the official flag of a pack that ships with Kiro Crew', () => {
+    // DisplayPanel leaves `official` entries out of the list with Edit and Delete.
+    const entry = themeEntryFromRow({
+      slug: 'kiro-christmas', name: 'Kiro Christmas', emoji: '🎄', source: 'installed',
+      official: true, refreshable: false, install_source: null,
+    })
+    expect(entry).toMatchObject({ installed: true, official: true, refreshable: false })
+  })
+
   it('marks a pack installed before sources were recorded', () => {
     const entry = themeEntryFromRow({
       slug: 'old', name: 'Old', emoji: '🎨', source: 'installed', refreshable: false, install_source: null,
