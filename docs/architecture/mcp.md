@@ -3145,7 +3145,8 @@ only from the peer the kernel names as its owner (`facade._OWNER_PID`), and
 answers `401` with no body for a missing, unknown or revoked token, a `Host` that
 is not its own loopback address, or any `Origin`. A grant ends with
 `http_revoke`, or when its runtime pid is gone or carries another start token;
-gatewayd sweeps for such grants every 30 s (`http_front_stop.sweep_gone`), since a
+gatewayd sweeps for such grants every 30 s (`http_front_stop.sweep_gone_off_loop`, one
+probe per engine process, on a worker thread), since a
 virtual session's in-process socket never fails a write, and closes their sessions.
 One grant keeps at most the larger of 32 and twice its servers open MCP sessions,
 closing the oldest past that.

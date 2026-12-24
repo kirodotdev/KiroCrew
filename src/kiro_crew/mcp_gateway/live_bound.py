@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections import OrderedDict
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from kiro_crew import platform_compat
 
@@ -33,6 +33,13 @@ def runtime_gone(pid: int, start_id: Optional[str]) -> bool:
         return True
     current = platform_compat.get_process_start_id(pid)
     return start_id is not None and current is not None and current != start_id
+
+
+def gone_among(
+    runtimes: Iterable[tuple[int, Optional[str]]],
+) -> set[tuple[int, Optional[str]]]:
+    """The (pid, start id) pairs of *runtimes* that are gone, each probed once."""
+    return {ident for ident in set(runtimes) if runtime_gone(*ident)}
 
 
 def drop_gone_over(

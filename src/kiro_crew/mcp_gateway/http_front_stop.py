@@ -82,6 +82,31 @@ def _make_room() -> bool:
     return len(front._GRANTS) < front._MAX_GRANTS
 
 
+def _runtimes() -> dict[str, tuple[int, Optional[str]]]:
+    """Each grant's KAS process, as (pid, start id), by the grant's digest."""
+    from kiro_crew.mcp_gateway import http_front as front
+
+    return {digest: (g.pid, g.pid_start_id) for digest, g in front._GRANTS.items()}
+
+
+def _drop_gone(
+    seen: dict[str, tuple[int, Optional[str]]], gone: set[tuple[int, Optional[str]]]
+) -> int:
+    """Drop the grants of *seen* whose process is in *gone*. Returns how many.
+
+    A grant given again since *seen* was taken, to another process, is kept.
+    """
+    from kiro_crew.mcp_gateway import http_front as front
+
+    dropped = 0
+    for digest, runtime in seen.items():
+        grant = front._GRANTS.get(digest)
+        if runtime in gone and grant and (grant.pid, grant.pid_start_id) == runtime:
+            front._drop(digest, "runtime gone")
+            dropped += 1
+    return dropped
+
+
 def sweep_gone() -> int:
     """Drop every grant whose KAS process is gone, closing its sessions. Returns how many.
 
@@ -89,12 +114,16 @@ def sweep_gone() -> int:
     so nothing else notices a KAS that died without closing its sessions: each one
     would keep its pooled backend attached for the daemon's life.
     """
-    from kiro_crew.mcp_gateway import http_front as front
+    seen = _runtimes()
+    return _drop_gone(seen, live_bound.gone_among(seen.values()))
 
-    gone = [d for d, g in front._GRANTS.items() if front._runtime_gone(g)]
-    for digest in gone:
-        front._drop(digest, "runtime gone")
-    return len(gone)
+
+async def sweep_gone_off_loop() -> int:
+    """:func:`sweep_gone` with the process probes on a worker thread."""
+    seen = _runtimes()
+    if not seen:
+        return 0
+    return _drop_gone(seen, await asyncio.to_thread(live_bound.gone_among, set(seen.values())))
 
 
 async def _sweep_loop() -> None:
@@ -106,7 +135,7 @@ async def _sweep_loop() -> None:
             from kiro_crew.mcp_gateway import gatewayd as facade
 
             facade.flush_front_refusals()
-            dropped = front.sweep_gone()
+            dropped = await sweep_gone_off_loop()
         except Exception:  # noqa: BLE001 - one failed pass leaves the next to run
             logger.debug("http MCP grant sweep failed", exc_info=True)
             continue

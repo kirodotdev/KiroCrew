@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import os
 import secrets
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -162,6 +163,56 @@ def test_the_sweep_ends_the_sessions_of_a_kas_that_exited(monkeypatch):
     hf._GRANTS[dead].sessions["s"] = session  # type: ignore[assignment]
     assert hf.sweep_gone() == 1
     assert session.closed and dead not in hf._GRANTS and live in hf._GRANTS
+
+
+@pytest.mark.asyncio
+async def test_the_periodic_sweep_probes_each_engine_once_and_off_the_loop(monkeypatch):
+    """One shared engine holds many chats' grants; the daemon serves calls on this loop."""
+    gone = 2**22 + 999
+    probed: list[tuple[int, bool]] = []
+
+    def exists(pid: int) -> bool:
+        probed.append((pid, threading.current_thread() is threading.main_thread()))
+        return pid != gone
+
+    dead = [_grant(f"dashboard:a{i}", f"stub-a{i}", pid=gone) for i in range(5)]
+    live = [_grant(f"dashboard:b{i}", f"stub-b{i}") for i in range(5)]
+    monkeypatch.setattr("kiro_crew.platform_compat.pid_exists", exists)
+    monkeypatch.setattr(hf, "_SWEEP_SECS", 0)
+    swept = asyncio.Event()
+    drop = hf._drop
+
+    def dropped(digest: str, why: str = "") -> None:
+        drop(digest, why)
+        if not any(d in hf._GRANTS for d in dead):
+            swept.set()
+
+    monkeypatch.setattr(hf, "_drop", dropped)
+    task = asyncio.ensure_future(hf._sweep_loop())
+    try:
+        await finished(swept.wait(), "the sweep")
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert all(d in hf._GRANTS for d in live)
+    assert not [pid for pid, on_loop in probed if on_loop]
+    assert [pid for pid, _ in probed].count(gone) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_grant_given_to_a_new_engine_during_the_probe_is_kept(monkeypatch):
+    from kiro_crew.mcp_gateway import http_front_stop, live_bound
+
+    gone = 2**22 + 999
+    digest = _grant("dashboard:a", "stub-a", pid=gone)
+
+    def probe(runtimes):
+        hf._GRANTS[digest].pid = ME  # the grant moved while the thread probed
+        return set(runtimes)
+
+    monkeypatch.setattr(live_bound, "gone_among", probe)
+    assert await http_front_stop.sweep_gone_off_loop() == 0
+    assert digest in hf._GRANTS
 
 
 @pytest.mark.asyncio

@@ -355,7 +355,7 @@ def test_the_copy_ends_when_the_sweep_finds_its_engine_gone(
 ) -> None:
     http_front.apply_grant(_frame({"browser": ["--poolable"]}), ME, ME, _prepared())
     copy, virtual = _started_copy(next(iter(http_front._GRANTS.values())))
-    monkeypatch.setattr(http_front, "_runtime_gone", lambda grant: True)
+    monkeypatch.setattr("kiro_crew.mcp_gateway.live_bound.runtime_gone", lambda pid, start: True)
     assert http_front.sweep_gone() == 1
     assert virtual.closed and copy.closed
 
