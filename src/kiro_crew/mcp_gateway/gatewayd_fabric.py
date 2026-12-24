@@ -97,7 +97,7 @@ async def start_front(
     backend_record.set_target(backend_record.record_path(socket_path), pool)
     try:
         platform_compat.raise_nofile_soft_limit(65536)  # gatewayd's own: the front's cap
-        handed = http_listener.adopt_handed(http_listen_fd)
+        handed = await asyncio.to_thread(http_listener.adopt_handed, http_listen_fd)
         if handed is None:
             log.info("no http MCP listener handed in; sessions keep their stubs")
         else:

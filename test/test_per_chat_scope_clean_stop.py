@@ -8,7 +8,6 @@ record the next gatewayd reaps. These tests run the real ``run_gatewayd`` ending
 from __future__ import annotations
 
 import asyncio
-import sys
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -20,7 +19,6 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 pytestmark = [
     pytest.mark.xdist_group("mcp_gateway"),
-    pytest.mark.skipif(sys.platform == "win32", reason="gatewayd's socket is unix-only here"),
     pytest.mark.usefixtures("runtime_fabric_on"),  # per-chat copies run only with the fabric on
 ]
 

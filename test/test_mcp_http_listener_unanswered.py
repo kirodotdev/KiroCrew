@@ -3,15 +3,15 @@
 macOS defines ``SO_ACCEPTCONN`` but refuses it with ENOPROTOOPT, so
 ``http_listener.adopt_handed`` cannot read the listen state there. It keeps its other
 checks (an IPv4 TCP socket bound to ``127.0.0.1``) and leaves the rest to the front's
-own start. These run on any POSIX host with that refusal planted in the module.
+own start. These run on any host with that refusal planted in the module.
 """
 
 from __future__ import annotations
 
 import asyncio
 import errno
-import os
 import socket
+import sys
 import types
 
 import pytest
@@ -57,7 +57,7 @@ def test_another_refusal_still_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(http_listener, "socket", module)
     good = http_listener.bind_listener()
     try:
-        assert http_listener.adopt_handed(os.dup(good.fileno())) is None
+        assert http_listener.adopt_handed(good.dup().detach()) is None
     finally:
         good.close()
 
@@ -70,7 +70,7 @@ async def test_a_listening_loopback_socket_is_adopted_and_serves_a_connection_qu
     port = good.getsockname()[1]
     # Connected before the daemon adopts the socket: it waits in the kernel's backlog.
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
-    taken = http_listener.adopt_handed(os.dup(good.fileno()))
+    taken = http_listener.adopt_handed(good.dup().detach())
     try:
         assert taken is not None and taken.getsockname() == good.getsockname()
         assert not taken.get_inheritable()
@@ -100,7 +100,7 @@ async def test_a_bound_socket_that_is_not_listening_is_adopted_and_the_front_lis
     unlistened = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     unlistened.bind(("127.0.0.1", 0))
     port = unlistened.getsockname()[1]
-    taken = http_listener.adopt_handed(os.dup(unlistened.fileno()))
+    taken = http_listener.adopt_handed(unlistened.dup().detach())
     try:
         assert taken is not None
         assert await http_front.start(_serve, taken) == port
@@ -111,6 +111,9 @@ async def test_a_bound_socket_that_is_not_listening_is_adopted_and_the_front_lis
         unlistened.close()
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the kernel answers there, and the front does not listen again"
+)
 @pytest.mark.asyncio
 async def test_a_connected_socket_is_adopted_but_no_front_serves_on_it() -> None:
     server = socket.create_server(("127.0.0.1", 0))
@@ -120,7 +123,7 @@ async def test_a_connected_socket_is_adopted_but_no_front_serves_on_it() -> None
         asyncio.get_running_loop().sock_connect(client, server.getsockname()), "the connect"
     )
     peer, _ = server.accept()
-    taken = http_listener.adopt_handed(os.dup(client.fileno()))
+    taken = http_listener.adopt_handed(client.dup().detach())
     try:
         assert taken is not None
         # The front's start cannot listen on a connected socket, so it raises, which
@@ -140,7 +143,7 @@ def test_a_udp_socket_is_not_adopted() -> None:
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     udp.bind(("127.0.0.1", 0))
     try:
-        assert http_listener.adopt_handed(os.dup(udp.fileno())) is None
+        assert http_listener.adopt_handed(udp.dup().detach()) is None
     finally:
         udp.close()
 
@@ -151,16 +154,18 @@ def test_a_tcp_socket_not_bound_to_loopback_is_not_adopted() -> None:
     # to every interface has, so the test needs no such bind of its own.
     wide = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        assert wide.getsockname()[0] == "0.0.0.0"  # the address the check refuses
-        assert http_listener.adopt_handed(os.dup(wide.fileno())) is None
+        if sys.platform != "win32":  # there an unbound socket names no address at all
+            assert wide.getsockname()[0] == "0.0.0.0"  # the address the check refuses
+        assert http_listener.adopt_handed(wide.dup().detach()) is None
     finally:
         wide.close()
 
 
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Python has no AF_UNIX on Windows")
 def test_a_unix_socket_is_not_adopted() -> None:
     left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        assert http_listener.adopt_handed(os.dup(left.fileno())) is None
+        assert http_listener.adopt_handed(left.dup().detach()) is None
     finally:
         left.close()
         right.close()

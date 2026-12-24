@@ -95,7 +95,7 @@ async def _daemon(tmp_path: Path, monkeypatch, sock: Path) -> tuple[asyncio.Task
             spawn_concurrency=1,
             spawn_concurrency_min=1,
             spawn_concurrency_max=1,
-            http_listen_fd=os.dup(held.fileno()),
+            http_listen_fd=held.dup().detach(),
         )
     )
     await async_wait_until(

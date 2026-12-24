@@ -404,11 +404,11 @@ async def test_a_daemon_handed_nothing_or_not_a_loopback_listener_runs_no_front(
     assert http_listener.adopt_handed(-1) is None
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     udp.bind(("127.0.0.1", 0))
-    assert http_listener.adopt_handed(os.dup(udp.fileno())) is None
+    assert http_listener.adopt_handed(udp.dup().detach()) is None
     udp.close()
     unlistened = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     unlistened.bind(("127.0.0.1", 0))
-    taken = http_listener.adopt_handed(os.dup(unlistened.fileno()))
+    taken = http_listener.adopt_handed(unlistened.dup().detach())
     try:
         if _kernel_answers_listen_state():
             assert taken is None
@@ -419,17 +419,15 @@ async def test_a_daemon_handed_nothing_or_not_a_loopback_listener_runs_no_front(
     finally:
         unlistened.close()
     good = http_listener.bind_listener()
-    taken = http_listener.adopt_handed(os.dup(good.fileno()))
+    taken = http_listener.adopt_handed(good.dup().detach())
     assert taken is not None and taken.getsockname() == good.getsockname()
     taken.close()
     good.close()
 
 
 @pytest.mark.asyncio
-async def test_the_front_is_chosen_on_linux_and_macos_only(monkeypatch):
-    import sys
-
-    assert http_listener.SUPPORTED is (sys.platform in ("linux", "darwin"))
+async def test_the_front_is_chosen_on_linux_macos_and_windows(monkeypatch):
+    assert http_listener.SUPPORTED is (sys.platform in ("linux", "darwin", "win32"))
     # Where it is not, a KAS session keeps every stub, as on main.
     monkeypatch.setattr(http_listener, "SUPPORTED", False)
     assert await _own(ACP_BACKEND_KAS, "/sock", monkeypatch) == ["stdio"]

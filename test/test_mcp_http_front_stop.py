@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -156,7 +155,6 @@ async def test_a_per_chat_session_close_wakes_its_stream_wait(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(sys.platform == "win32", reason="gatewayd's socket is unix-only here")
 async def test_once_the_stop_begins_the_stub_socket_refuses_a_new_connection(
     tmp_path: Path, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

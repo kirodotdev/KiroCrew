@@ -11,7 +11,6 @@ import asyncio
 import json
 import os
 import socket
-import sys
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -30,7 +29,6 @@ _PROMPT = 10.0
 pytestmark = [
     pytest.mark.usefixtures("runtime_fabric_on"),
     pytest.mark.xdist_group("mcp_gateway"),
-    pytest.mark.skipif(sys.platform == "win32", reason="gatewayd's socket is unix-only here"),
 ]
 
 
@@ -108,7 +106,7 @@ async def daemon(
             max_backends=1,
             idle_timeout_secs=60,  # flake-ok: the idle sweep never fires
             stop_event=d.stop_event,
-            http_listen_fd=os.dup(d.listener.fileno()),
+            http_listen_fd=d.listener.dup().detach(),
         )
     )
 

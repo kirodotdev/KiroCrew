@@ -43,6 +43,9 @@ logger = logging.getLogger("kiro_crew.mcp_gateway.http_front")
 
 #: The connections the listener holds at once where no descriptor limit can be read.
 _MIN_CONNECTIONS = 1024
+#: The same on Windows, which has no such limit: half of its 16384 dynamic ports, one of
+#: which each client's end of a loopback connection holds.
+_WINDOWS_CONNECTIONS = 8192
 #: Descriptors one session's pair holds.
 _PAIR = 2
 #: How long a session waits for a pair while none fits: under the 30 s an engine gives a
@@ -93,8 +96,12 @@ def _connection_cap() -> int:
     The floor applies only where no limit reads; a small limit gives half of it, never
     below 1.
     """
+    from kiro_crew import platform_compat
+
     soft = _soft_limit()
-    return max(1, soft // 2) if soft > 0 else _MIN_CONNECTIONS
+    if soft > 0:
+        return max(1, soft // 2)
+    return _WINDOWS_CONNECTIONS if platform_compat.IS_WINDOWS else _MIN_CONNECTIONS
 
 
 def _connections() -> int:

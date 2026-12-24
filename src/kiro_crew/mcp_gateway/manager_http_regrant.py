@@ -167,11 +167,21 @@ def spawn_args(socket_path: str) -> "tuple[list[str], tuple[int, ...]]":
     return http_listener.spawn_args(socket_path)
 
 
+def launch(argv: list[str], http_argv: list[str], env: dict[str, str]) -> "tuple[list[str], int]":
+    """The daemon's command line and stdin with *http_argv*'s socket; main's without one."""
+    if not runtime_fabric_on() or not http_argv:
+        return argv, asyncio.subprocess.DEVNULL
+    from kiro_crew.mcp_gateway import http_listener  # noqa: PLC0415 -- on only
+
+    return http_listener.launch(argv, http_argv, env)
+
+
 def note_spawned(socket_path: str, process: Any) -> None:
-    """Record which daemon (*process*'s pid) holds the front's socket; nothing off."""
+    """Hand the front's socket to *process* and record that it holds it; nothing off."""
     if runtime_fabric_on():
         from kiro_crew.mcp_gateway import http_listener  # noqa: PLC0415 -- on only
 
+        http_listener.hand_over(socket_path, process)
         http_listener.note_spawned(socket_path, process.pid)
 
 

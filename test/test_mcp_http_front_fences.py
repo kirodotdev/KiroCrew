@@ -126,7 +126,7 @@ async def test_a_connection_past_the_cap_is_closed_at_once(front, monkeypatch):
         (1024, 512),  # the floor's own size: half, not the whole table
         (256, 128),
         (1, 1),  # never 0: a 0 cap would close every connection
-        (0, http_front._MIN_CONNECTIONS),  # unlimited (RLIM_INFINITY), Windows, a failed read
+        (0, http_front._MIN_CONNECTIONS),  # unlimited (RLIM_INFINITY), a failed read
         (-5, http_front._MIN_CONNECTIONS),
     ],
 )
@@ -135,6 +135,7 @@ def test_the_cap_is_half_the_descriptor_limit_and_the_floor_only_without_one(
 ):
     from kiro_crew import platform_compat
 
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(platform_compat, "nofile_soft_limit", lambda: limit)
     assert http_front._connection_cap() == cap
 
@@ -145,6 +146,7 @@ def test_the_cap_with_an_unreadable_limit_is_the_floor(monkeypatch):
     def _raises() -> int:
         raise OSError("no limit")
 
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(platform_compat, "nofile_soft_limit", _raises)
     assert http_front._connection_cap() == http_front._MIN_CONNECTIONS
 
@@ -337,11 +339,14 @@ def test_the_handed_listener_is_not_inherited_by_a_child_of_gatewayd():
 
     held = http_listener.bind_listener()
     try:
-        fd = os.dup(held.fileno())
-        os.set_inheritable(fd, True)  # as ``pass_fds`` leaves it in gatewayd
+        fd = held.dup().detach()
+        windows = sys.platform == "win32"  # there a socket's number is a handle
+        # As ``pass_fds`` leaves it in gatewayd.
+        (os.set_handle_inheritable if windows else os.set_inheritable)(fd, True)
         sock = http_listener.adopt_handed(fd)
         assert sock is not None
-        probe = f"import os,sys\ntry:\n os.fstat({fd})\n sys.exit(3)\nexcept OSError:\n sys.exit(0)"
+        held_there = f"os.get_handle_inheritable({fd})" if windows else f"os.fstat({fd})"
+        probe = f"import os,sys\ntry:\n {held_there}\n sys.exit(3)\nexcept OSError:\n sys.exit(0)"
         child = subprocess.run(
             [sys.executable, "-c", probe],
             close_fds=False,

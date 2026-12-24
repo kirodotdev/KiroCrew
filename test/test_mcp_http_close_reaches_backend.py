@@ -95,7 +95,7 @@ async def _gateway(tmp_path: Path, sock: Path) -> tuple[asyncio.Task[Any], async
         gw.run_gatewayd(  # flake-ok: the idle bound is far past the test, it never runs out
             socket_path=sock, max_backends=8, idle_timeout_secs=300, stop_event=stop,
             target_resolver=resolver, owner_pid=os.getpid(), owner_port=held.getsockname()[1],
-            http_listen_fd=os.dup(held.fileno()),
+            http_listen_fd=held.dup().detach(),
         )
     )  # fmt: skip
     await async_wait_until(

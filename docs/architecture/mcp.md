@@ -3133,8 +3133,9 @@ frames the engine sends before it answers `session/new` (`http_rule`); the full 
 in [mcp-gateway-daemon-lifecycle](../system-specs/modules/mcp-gateway-daemon-lifecycle.md#the-organizations-sandbox-rule-on-the-http-front).
 The front's listening socket is the gateway's (`mcp_gateway.http_listener`): bound on
 `127.0.0.1:0` with neither `SO_REUSEADDR` nor `SO_REUSEPORT`, held open for the
-gateway's whole life, and handed to each gatewayd it spawns (`pass_fds`,
-`--http-listen-fd`). So the port is never free while the gateway lives, even with no
+gateway's whole life, and handed to each gatewayd it spawns (`--http-listen-fd`: a
+descriptor from `pass_fds`, or on Windows `0`, the socket's duplicate written to the new
+process's stdin). So the port is never free while the gateway lives, even with no
 gatewayd running (the kernel holds up to the backlog of handshakes until the next one
 accepts), and a token is only ever honoured on a listener that has been ours since it
 was minted. gatewayd adopts the handed socket only as an IPv4 TCP socket bound to
@@ -3145,9 +3146,32 @@ with ENOPROTOOPT), so there a bound socket is taken whether or not it listens an
 front's own start puts it in the listening state, accepting nothing before. The one
 hand-over (`http_listener.spawn_args`, from `bind_listener`) always listens first. A gatewayd handed no socket runs no front, and the gateway grants nothing
 on a daemon that is not the one it spawned with its socket, or that answers on another
-port: those sessions keep their stubs. Linux and macOS only (`http_listener.SUPPORTED`,
-read where `_own_stub_session` chooses http or stub); on Windows every server keeps
-its stub, as with no front, so the front saves no memory there.
+port: those sessions keep their stubs. Linux, macOS and Windows
+(`http_listener.SUPPORTED`, read where `_own_stub_session` chooses http or stub).
+
+Three things differ on Windows, and none of them shows to an engine:
+
+- **The hand-over.** `socket.share(pid)` makes a duplicate that one process can open, so
+  the gateway writes it to the stdin of the gatewayd it just started and closes the pipe
+  (`http_listener.hand_over`); gatewayd reads it to its end. No data, or data that is no
+  socket, is a gatewayd handed none. The pid must be the daemon's own, and a virtual
+  environment's `python.exe` is a launcher with the interpreter as its child, so the
+  gateway starts that interpreter itself (`http_listener.launch`).
+- **The bind.** The socket carries `SO_EXCLUSIVEADDRUSE`: without it Windows lets a socket
+  with `SO_REUSEADDR` take a port that is held. Its queue of clients that wait for the next
+  gatewayd is 4096 long, as elsewhere, only when asked for with `SOMAXCONN_HINT`; a plain
+  `listen()` number gives 200 and the next client is refused.
+- **Who accepts.** Every duplicate is the same kernel object, and Windows ties a socket for
+  good to the first completion port that uses it. asyncio's loop accepts through one, so
+  the second gatewayd could never accept. A thread waits on the listener with `select`,
+  accepts, and gives each connection, a socket of its own, to the loop
+  (`http_front_accept`). `http_front_stop` starts and stops that site as it does the
+  loop's.
+
+A Windows server that is not on the front (a kept stub) still runs a relay process. With
+the fabric on, a relay that has started to bridge gives up the console Windows made for
+it alone, and with it its `conhost.exe` (`platform_compat.leave_own_console`); before that
+it may still have to run the server itself, which shares that console.
 gatewayd (`mcp_gateway.http_front`) serves that socket only, accepts a grant
 only from the peer the kernel names as its owner (`facade._OWNER_PID`), and
 answers `401` with no body for a missing, unknown or revoked token, a `Host` that
@@ -3158,7 +3182,7 @@ probe per engine process, on a worker thread), since a
 virtual session's in-process socket never fails a write, and closes their sessions.
 One grant keeps at most the larger of 32 and twice its servers open MCP sessions,
 closing the oldest past that.
-The front is five modules. `http_front.py` is the import path and owns the grants, the
+The front is seven modules. `http_front.py` is the import path and owns the grants, the
 state, the virtual session and the request handlers. `http_front_handshakes.py` holds which sessions a grant keeps. `http_front_probes.py` holds what a
 grant asks and opens before any request (is a server's backend up, is it kept one copy
 per chat, the sessions opened ahead). `http_front_budget.py` holds the descriptors its
@@ -3169,6 +3193,7 @@ every name they share with the front, their own functions included, as
 `http_front.<name>` at call time (only `_handle_get` calls its own `_next_event`
 directly, and the budget its own counts), so a patch on `http_front` reaches them; new front code goes to the module
 whose job it is.
+`http_front_accept.py` holds who accepts its connections (above).
 The gateway sends `http_revoke` with the session's stub token when the session
 unregisters (`runtime_session_registry.unregister_session`), and gatewayd drops
 every grant carrying that token, and with them the token's claim and agent bindings

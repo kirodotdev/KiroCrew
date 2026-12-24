@@ -13,7 +13,6 @@ import contextlib
 import json
 import os
 import socket
-import sys
 import uuid
 from pathlib import Path
 from typing import Any
@@ -39,7 +38,6 @@ from kiro_crew.testing.wait import finished
 
 pytestmark = [
     pytest.mark.xdist_group("mcp_gateway"),
-    pytest.mark.skipif(sys.platform == "win32", reason="gatewayd is unix-only"),
 ]
 
 #: The approval gate is stubbed below, on purpose and visibly.

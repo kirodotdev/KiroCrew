@@ -989,7 +989,7 @@ class GatewayManager:
         for cred_path in self._credential_watch_paths():
             argv += ["--credential-watch-path", str(cred_path)]
         http_argv, http_fds = _regrant.spawn_args(str(self._spec.socket_path))
-        argv += http_argv  # the loopback MCP front's socket, held for this gateway's life
+        argv, stdin = _regrant.launch(argv, http_argv, env)  # the MCP front's held socket
         # Capture gatewayd stdout/stderr to the canonical KiroCrew log path.
         # This file persists across restarts so operators can diagnose
         # startup failures and stub rejections without attaching a debugger.
@@ -1025,7 +1025,7 @@ class GatewayManager:
                 logger.warning("could not restrict gatewayd log %s: %s", log_path, exc)
             self._process = await asyncio.create_subprocess_exec(
                 *argv,
-                stdin=asyncio.subprocess.DEVNULL,
+                stdin=stdin,
                 stdout=log_fh,
                 stderr=log_fh,
                 env=env,

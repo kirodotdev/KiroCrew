@@ -12,7 +12,13 @@ from types import SimpleNamespace
 import pytest
 
 from kiro_crew import platform_compat, platform_compat_runtime
-from kiro_crew.mcp_gateway import gatewayd_fabric, http_front, http_listener, manager_http_regrant
+from kiro_crew.mcp_gateway import (
+    gatewayd_fabric,
+    http_front,
+    http_front_budget,
+    http_listener,
+    manager_http_regrant,
+)
 
 
 def _asked(monkeypatch) -> list[int]:
@@ -61,9 +67,10 @@ def test_the_raise_stops_at_the_hard_limit(monkeypatch, hard, want):
 
 def test_windows_has_no_limit_to_raise(monkeypatch):
     monkeypatch.setattr(platform_compat, "IS_POSIX", False)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
     platform_compat_runtime.raise_nofile_soft_limit(65536)  # returns before any rlimit call
     monkeypatch.setattr(platform_compat, "nofile_soft_limit", lambda: 0)
-    assert http_front._connection_cap() == http_front._MIN_CONNECTIONS
+    assert http_front._connection_cap() == http_front_budget._WINDOWS_CONNECTIONS
 
 
 def test_the_cap_log_names_what_to_raise_once_a_minute(monkeypatch, caplog):

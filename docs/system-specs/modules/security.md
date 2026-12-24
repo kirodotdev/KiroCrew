@@ -55,11 +55,12 @@ own servers and the person's servers main's sharing rule stubbed for that sessio
 (`mcp_gateway/http_front.py`; design in
 [mcp](../../architecture/mcp.md#shared-servers-over-loopback-http)). The listening
 socket is the gateway's (`mcp_gateway/http_listener.py`): no `SO_REUSEADDR` or
-`SO_REUSEPORT`, held open for the gateway's life and handed to each gatewayd it
+`SO_REUSEPORT` (on Windows `SO_EXCLUSIVEADDRUSE`), held open for the gateway's life and handed to each gatewayd it
 spawns (which clears its inheritable flag), so no other OS user can bind the port while
 the gateway lives, gatewayd restarts included, and a token is only honoured on a
 listener that has been ours since it was minted; a gatewayd handed none runs no front.
-Linux and macOS only. The bearer token is minted per session by the gateway and is not
+On Windows the hand-over is a duplicate that opens in the new gatewayd only, written to
+its stdin. The bearer token is minted per session by the gateway and is not
 the stub token; it is in no env, argv or file, and reaches gatewayd only in an
 `http_grant` frame whose peer must be the daemon's owning gateway, a narrower gate than
 the same-uid socket admits for other control frames. With the runtime fabric off,
@@ -71,7 +72,7 @@ a name and a value of at most 2 KiB, and a 2 KiB request line: about 98 KiB of i
 (measured by the second security review: at most about 87 KiB of memory per such
 connection, about 2.8 GiB at a connection cap of 32768). A POST body that is not one JSON-RPC 2.0 message, or that names a
 `type`, is `400`. Any OS user can connect, so the listener caps its connections (half
-the descriptor limit; 1024 where none reads) and bounds header reads (30 s) and idle keep-alive
+the descriptor limit; 1024 where none reads, 8192 on Windows, which has none) and bounds header reads (30 s) and idle keep-alive
 (75 s) on the dashboard's hardened runner. A grant ends on revoke or when its runtime
 pid is gone or recycled.
 

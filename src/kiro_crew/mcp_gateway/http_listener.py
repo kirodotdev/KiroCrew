@@ -5,7 +5,8 @@ Were the port ever free (gatewayd exiting, or restarting), another OS user of th
 machine could bind it, read the token from the engine's next request and answer the
 engine's MCP calls itself. So the token is only ever honoured on a listener that has
 been ours without a gap since it was minted: the gateway binds the socket here, hands
-it to every gatewayd it spawns (``pass_fds``, its number on ``--http-listen-fd``),
+it to every gatewayd it spawns (its number on ``--http-listen-fd``: a descriptor from
+``pass_fds``, or on Windows ``0``, the duplicate :func:`hand_over` writes to its stdin),
 and keeps its own copy open, so the port stays bound while no daemon runs. A gatewayd
 handed no socket runs no front at all, and its sessions keep their stubs.
 
@@ -13,31 +14,41 @@ The socket carries neither ``SO_REUSEADDR`` nor ``SO_REUSEPORT``, so while it is
 no other socket can bind ``127.0.0.1:<port>``: on Linux a bind to an address and port
 a listening socket holds fails with ``EADDRINUSE`` whatever the newcomer sets, and
 ``SO_REUSEPORT`` sharing needs both sockets to set it under the same user; on macOS
-binding the same address and port needs ``SO_REUSEPORT`` on both. While no daemon
+binding the same address and port needs ``SO_REUSEPORT`` on both. Windows would let a
+socket with ``SO_REUSEADDR`` take the port, so there the socket carries
+``SO_EXCLUSIVEADDRUSE``, which refuses every other bind. While no daemon
 accepts, the kernel completes up to ``listen()``'s backlog of handshakes on it and
 holds them; past that, new connection attempts wait in the client's SYN retries. The
 new daemon accepts what was held.
 
-Linux and macOS only (:data:`SUPPORTED`): Windows has no descriptor passing to a child
-here, so there the front is not used and every server keeps its stub, as on main.
+A gatewayd whose hand-over failed (Windows: no data on its stdin) is one handed no socket.
 """
 
 from __future__ import annotations
 
+import ctypes
 import errno
+import logging
 import socket
-from typing import Optional
+import subprocess
+import sys
+from typing import Any, Optional
 
-from kiro_crew.platform_compat_native import IS_LINUX, IS_MACOS
+from kiro_crew import platform_compat
+from kiro_crew.platform_compat_native import IS_LINUX, IS_MACOS, IS_WINDOWS
+
+logger = logging.getLogger(__name__)
 
 #: The platforms whose sessions may be served over the front. Positive: a platform
 #: not named here keeps its stubs.
-SUPPORTED: bool = IS_LINUX or IS_MACOS
+SUPPORTED: bool = IS_LINUX or IS_MACOS or IS_WINDOWS
 #: The argv flag that names the handed socket's descriptor in gatewayd.
 FD_FLAG = "--http-listen-fd"
 LOOPBACK = "127.0.0.1"
 #: Handshakes the kernel holds while no daemon accepts (capped by somaxconn).
 BACKLOG = 4096
+#: The number that names the data on gatewayd's stdin (Windows only).
+_STDIN = 0
 
 
 class _Held:
@@ -56,12 +67,29 @@ def bind_listener() -> socket.socket:
     """A fresh ``127.0.0.1`` listening socket on a kernel-chosen port, no reuse options."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
+        if IS_WINDOWS:
+            exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE")
+            sock.setsockopt(socket.SOL_SOCKET, exclusive, 1)
         sock.bind((LOOPBACK, 0))
-        sock.listen(BACKLOG)
+        _listen(sock)
     except OSError:
         sock.close()
         raise
     return sock
+
+
+def _listen(sock: socket.socket) -> None:
+    """Listen with room for :data:`BACKLOG` handshakes.
+
+    Windows holds 200 for any plain number and refuses the next client; more is asked for
+    with the number negated (``SOMAXCONN_HINT``), which ``socket.listen`` turns into 0. The
+    first listen on a socket sets the length there, so the second only matters where the
+    first failed.
+    """
+    if IS_WINDOWS:
+        winsock = ctypes.WinDLL("ws2_32")  # type: ignore[attr-defined,unused-ignore]
+        winsock.listen(ctypes.c_size_t(sock.fileno()), -BACKLOG)
+    sock.listen(BACKLOG)
 
 
 def spawn_args(socket_path: str) -> tuple[list[str], tuple[int, ...]]:
@@ -81,8 +109,44 @@ def spawn_args(socket_path: str) -> tuple[list[str], tuple[int, ...]]:
             held = _HELD[socket_path] = _Held(bind_listener())
         except OSError:
             return [], ()
+    if IS_WINDOWS:
+        return [FD_FLAG, str(_STDIN)], ()
     fd = held.sock.fileno()
     return [FD_FLAG, str(fd)], (fd,)
+
+
+def launch(argv: list[str], http_argv: list[str], env: dict[str, str]) -> tuple[list[str], int]:
+    """``(argv, stdin)`` of the gatewayd that is handed the socket *http_argv* names.
+
+    On Windows a duplicate is made for one process, by pid. A virtual environment's
+    ``python.exe`` is a launcher that runs the real interpreter as its child, so the spawn
+    would answer the launcher's pid. The real one is started instead, told in *env* which
+    environment it belongs to, as ``multiprocessing`` does for the same reason.
+    """
+    if not IS_WINDOWS:
+        return argv + http_argv, subprocess.DEVNULL
+    if platform_compat.python_launcher_hops():
+        env["__PYVENV_LAUNCHER__"] = argv[0]
+        argv = [getattr(sys, "_base_executable"), *argv[1:]]
+    return argv + http_argv, subprocess.PIPE
+
+
+def hand_over(socket_path: str, process: Any) -> None:
+    """Windows: write *process* its duplicate of the held socket, and close its stdin.
+
+    Elsewhere the spawn itself passed the socket, and *process* has no stdin pipe. The
+    data opens the socket in that one process only.
+    """
+    pipe, held = getattr(process, "stdin", None), _HELD.get(socket_path)
+    if pipe is None:
+        return
+    try:
+        if held is not None:
+            pipe.write(held.sock.share(process.pid))  # type: ignore[attr-defined,unused-ignore]
+    except OSError:
+        logger.warning("gatewayd gets no HTTP listener; new sessions keep stubs", exc_info=True)
+    finally:
+        pipe.close()
 
 
 def note_spawned(socket_path: str, daemon_pid: int) -> None:
@@ -114,8 +178,12 @@ def adopt_handed(fd: int) -> Optional[socket.socket]:
     if fd < 0:
         return None
     try:
-        sock = socket.socket(fileno=fd)
-    except OSError:
+        if IS_WINDOWS and fd == _STDIN:
+            # To its end: the gateway closes the pipe behind the data, or by exiting.
+            sock = socket.fromshare(sys.stdin.buffer.read())  # type: ignore[attr-defined,unused-ignore]
+        else:
+            sock = socket.socket(fileno=fd)
+    except (OSError, ValueError):
         return None
     try:
         try:

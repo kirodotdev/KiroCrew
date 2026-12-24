@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
-import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -33,7 +32,7 @@ from test_mcp_http_grant_lifecycle import (  # noqa: F401 -- fixtures register b
 )
 
 from kiro_crew.mcp_gateway import http_front as hf
-from kiro_crew.mcp_gateway import http_session
+from kiro_crew.mcp_gateway import http_session, transport
 from kiro_crew.testing.wait import finished
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -318,7 +317,6 @@ async def test_a_retry_keeps_its_grant_when_the_failed_attempts_grant_lands_late
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(sys.platform == "win32", reason="gatewayd's socket is unix-only here")
 async def test_a_daemon_that_stops_reading_holds_no_caller_past_its_bound(short_sock_dir):
     # The frame is larger than the socket's buffer: closing would wait for a flush that
     # never comes, inside the wait the bound had already ended.
@@ -331,7 +329,7 @@ async def test_a_daemon_that_stops_reading_holds_no_caller_past_its_bound(short_
         accepted.set()
 
     path = str(short_sock_dir / "wedged.sock")
-    server = await asyncio.start_unix_server(never_reads, path)
+    server = await transport.serve(path, never_reads, limit=1 << 20)
     try:
         frame = {"type": "http_grant", "pad": "x" * (8 * 1024 * 1024)}
         asked = asyncio.ensure_future(http_session._ask(path, frame))
@@ -346,7 +344,6 @@ async def test_a_daemon_that_stops_reading_holds_no_caller_past_its_bound(short_
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(sys.platform == "win32", reason="gatewayd's socket is unix-only here")
 async def test_an_answer_longer_than_a_control_frame_is_read_whole(short_sock_dir):
     # Every engine's handshake comes back in one line at a planned restart.
     params = {"capabilities": {"x": "y" * (200 * 1024)}}
@@ -358,7 +355,7 @@ async def test_an_answer_longer_than_a_control_frame_is_read_whole(short_sock_di
         writer.close()
 
     path = str(short_sock_dir / "long.sock")
-    server = await asyncio.start_unix_server(answers, path)
+    server = await transport.serve(path, answers, limit=1 << 20)
     try:
         asked = http_session._ask(path, {"type": "http_grant", "handshakes": True})
         answer = await finished(asked, "the long answer")

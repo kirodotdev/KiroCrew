@@ -260,11 +260,9 @@ def follow_questions() -> None:
 
 
 async def _follow() -> None:
-    from aiohttp import web
-
     from kiro_crew.mcp_gateway import http_front as front
+    from kiro_crew.mcp_gateway import http_front_accept
     from kiro_crew.mcp_gateway.http_front_events import questions_open
-    from kiro_crew.mcp_gateway.http_listener import BACKLOG
 
     again = True
     while again:
@@ -278,7 +276,7 @@ async def _follow() -> None:
                     await site.stop()
         elif not runner.sites and sock is not None:
             try:
-                await web.SockSite(runner, sock.dup(), backlog=BACKLOG).start()
+                await http_front_accept.site(runner, sock.dup()).start()
             except (OSError, RuntimeError):
                 logger.warning("http MCP front: an open question's answer has no way in")
         again = front._STATE.get("follow_again", False)

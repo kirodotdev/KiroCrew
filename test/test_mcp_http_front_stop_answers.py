@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 from typing import Any
 
 import aiohttp
@@ -217,6 +218,9 @@ async def test_no_new_work_is_taken_while_the_front_listens_for_an_answer(engine
     assert len(engine.server.seen) == before
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="a thread accepts there, and no site calls listen() again"
+)
 async def test_the_front_listens_at_the_depth_the_gateway_reserved(engine, monkeypatch):
     # Starting a site calls listen() again, on the socket the gateway holds too.
     depths: list[int] = []

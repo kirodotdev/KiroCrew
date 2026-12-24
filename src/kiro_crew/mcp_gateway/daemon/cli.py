@@ -111,7 +111,8 @@ def _build_argparser() -> argparse.ArgumentParser:
         type=int,
         default=-1,
         help="Descriptor of the 127.0.0.1 listening socket the owning gateway "
-        "handed in for the loopback MCP front. Absent, no front runs.",
+        "handed in for the loopback MCP front. On Windows 0: the socket's duplicate is "
+        "read from stdin. Absent, no front runs.",
     )
     p.add_argument(
         "--prewarm-count",

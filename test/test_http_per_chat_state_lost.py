@@ -12,7 +12,6 @@ import asyncio
 import contextlib
 import json
 import socket
-import sys
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,7 +38,6 @@ ENFORCE_LAUNCH_APPROVAL = True
 pytestmark = [
     pytest.mark.usefixtures("runtime_fabric_on"),
     pytest.mark.xdist_group("mcp_gateway"),
-    pytest.mark.skipif(sys.platform == "win32", reason="gatewayd is unix-only"),
 ]
 
 
