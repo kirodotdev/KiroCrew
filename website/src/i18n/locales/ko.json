@@ -13141,7 +13141,11 @@
         "bot_messaging": "Bot 메시지",
         "bot_messaging_desc": "Bot과 사람이 대화하는 채널과 다이렉트 메시지. 켜거나 끈 뒤 {{productName}}을(를) 다시 시작하세요.",
         "automations": "자동화 탭",
-        "automations_desc": "맞춤 설정에 자동화 탭을 추가합니다: 스스로 작업을 시작하는 모든 것을 읽기 전용으로 보여 주며, 각 항목에 이를 제어하는 곳으로 가는 링크가 있습니다."
+        "automations_desc": "맞춤 설정에 자동화 탭을 추가합니다: 스스로 작업을 시작하는 모든 것을 읽기 전용으로 보여 주며, 각 항목에 이를 제어하는 곳으로 가는 링크가 있습니다.",
+        "ask_kiro_crew_desc": "사용 중인 앱 위에 작은 패널을 열고, 그 앱에서 할 일을 {{productName}}에게 알려 줍니다.",
+        "ask_kiro_crew_mac_app": "Mac 데스크톱 앱 전용",
+        "ask_kiro_crew_mac_app_on": "Mac 데스크톱 앱에서 켜짐",
+        "ask_kiro_crew_setup": "컴퓨터 사용 열기"
       },
       "kasBundleCard": {
         "installed": "내장 엔진 {{version}}",

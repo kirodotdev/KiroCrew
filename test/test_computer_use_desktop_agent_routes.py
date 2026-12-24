@@ -55,13 +55,14 @@ ROUTES = (
     ("POST", f"{BASE}/addressed"),
     ("GET", f"{BASE}/settings-window"),
 )
-ON = mod.Facts(computer_use_on=True, screenshots=False, speak_replies=True)
+ON = mod.Facts(computer_use_on=True, screenshots=False, speak_replies=True, preview=True)
 OFF = mod.Facts(computer_use_on=False)
 STATE_KEYS = {
     "available",
     "reason",
     "screenshots",
     "speak_replies",
+    "preview",
     "slot",
     "session_key",
     "run",
@@ -120,6 +121,12 @@ def _quiet_audit(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     _floor_monkeypatch.setattr(
         "kiro_crew.sel.sel", lambda: SimpleNamespace(log_api_access=lambda **_: None)
     )
+
+
+@pytest.fixture(autouse=True)
+def _preview(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """The feature preview on, as every test but its own needs it."""
+    _floor_monkeypatch.setattr(mod, "preview_on", lambda: True)
 
 
 class _Facts:

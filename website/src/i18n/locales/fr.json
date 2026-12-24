@@ -13819,7 +13819,11 @@
         "bot_messaging": "Messagerie Bot",
         "bot_messaging_desc": "Des canaux et messages directs où tes Bots et des personnes discutent. Redémarre {{productName}} après l’avoir activé ou désactivé.",
         "automations": "Onglet Automatisations",
-        "automations_desc": "Ajoute un onglet Automatisations à Personnaliser : tout ce qui démarre du travail tout seul, en lecture seule, chacun avec un lien vers l’endroit où il se contrôle."
+        "automations_desc": "Ajoute un onglet Automatisations à Personnaliser : tout ce qui démarre du travail tout seul, en lecture seule, chacun avec un lien vers l’endroit où il se contrôle.",
+        "ask_kiro_crew_desc": "Ouvre un petit panneau par-dessus l’app que tu utilises, où tu dis à {{productName}} quoi y faire.",
+        "ask_kiro_crew_mac_app": "App de bureau Mac uniquement",
+        "ask_kiro_crew_mac_app_on": "Activé dans l’app de bureau Mac",
+        "ask_kiro_crew_setup": "Ouvrir Computer Use"
       },
       "kasBundleCard": {
         "installed": "Moteur intégré {{version}}",

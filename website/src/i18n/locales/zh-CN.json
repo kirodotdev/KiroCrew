@@ -13141,7 +13141,11 @@
         "bot_messaging": "Bot 消息",
         "bot_messaging_desc": "你的 Bot 和成员交谈的频道与私信。开关后请重启 {{productName}}。",
         "automations": "自动化标签页",
-        "automations_desc": "在“自定义”中添加“自动化”标签页：只读列出所有会自行开始工作的内容，每项都带有指向其控制位置的链接。"
+        "automations_desc": "在“自定义”中添加“自动化”标签页：只读列出所有会自行开始工作的内容，每项都带有指向其控制位置的链接。",
+        "ask_kiro_crew_desc": "在你正在使用的应用上方打开一个小面板，在其中告诉 {{productName}} 要在该应用里做什么。",
+        "ask_kiro_crew_mac_app": "仅限 Mac 桌面应用",
+        "ask_kiro_crew_mac_app_on": "已在 Mac 桌面应用中开启",
+        "ask_kiro_crew_setup": "打开 Computer Use"
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",
