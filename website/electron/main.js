@@ -88,7 +88,9 @@ const {
   resumeCrewCompanion,
   setCrewCompanionContentProtection,
 } = require("./crew-companion/index");
-const { hostsDashboard, openDashboardSession } = require("./dashboard-session");
+const {
+  dashboardWindowFor, hostsDashboard, openDashboardRoute, openDashboardSession,
+} = require("./dashboard-session");
 // A session opened from outside the dashboard (a Crew Companion notification, an
 // app window) is a user-intent show: unhide the app a fullscreen tray-close hid,
 // then bring it in front, as the summon hotkey does.
@@ -131,6 +133,7 @@ const { createPetContentProtection } = require("./pet-content-protection");
 const { registerSignInAgain } = require("./sign-in-again");
 const { createGrantReadings, registerComputerUseGrant, watchRealInput } = require("./computer-use-grant");
 const { init: initDesktopAgent } = require("./runtime/desktop-agent/index");
+const { createOpenInApp } = require("./runtime/desktop-agent/open-in-app");
 const { createTrayFace } = require("./runtime/desktop-agent/tray-face");
 const { init: initPermissionGuide } = require("./runtime/permission-guide/index");
 const { createAskAppOpener } = require("./runtime/desktop-agent/ask-app");
@@ -363,6 +366,8 @@ let desktopAgent = null;
 let permissionGuide = null;
 // The kirocrew:// deep-link handler (armed by the single-instance winner below).
 let deepLinks = null;
+/** Whether a window's page has mounted its `navigate` listener (`installNavigateReady`). */
+let takesRoute = () => false;
 // The window a start-time update apply shows while its command runs.
 const installSplash = createInstallSplash({
   BrowserWindow,
@@ -577,7 +582,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   installDeepLinks({ app, handler: deepLinks, log: glog });
   // The close notice's click waits for the same ack (close-hide-notice.js).
-  installNavigateReady({
+  takesRoute = installNavigateReady({
     app,
     ipcMain,
     handler: {
@@ -1135,6 +1140,12 @@ app.whenReady().then(async () => {
       appName: app.name,
       log: glog,
     }),
+    openInApp: createOpenInApp({
+      getWindow: () => dashboardWindowFor(windows, BACKEND_URL),
+      base: BACKEND_URL,
+      openRoute: openDashboardRoute,
+      surface: { ...SURFACE_APP, takesRoute },
+    }),
     openExternal: (url) => openExternalSafely(shell.openExternal, url, glog),
     openAskApp: askApp.open,
     hasAskApp: askApp.present,
@@ -1310,7 +1321,7 @@ app.whenReady().then(async () => {
       // whether it was enabled.
       fetchGatewayAuth: () => fetchMochiGatewayAuth(BACKEND_URL),
       glog,
-      getDashboardWindow: () => windows.focusedDashboardWindow() || null,
+      getDashboardWindow: () => dashboardWindowFor(windows, BACKEND_URL),
       surfaceApp: SURFACE_APP,
       userDataDir: app.getPath("userData"),
       displayMemoryPath: appWindowDisplays,
@@ -1329,7 +1340,7 @@ app.whenReady().then(async () => {
       log: glog,
       displayMemoryPath: appWindowDisplays,
       showDashboardSession: (slotKey, crewId) => openDashboardSession(
-        windows.focusedDashboardWindow() || null, BACKEND_URL, slotKey, SURFACE_APP, crewId,
+        dashboardWindowFor(windows, BACKEND_URL), BACKEND_URL, slotKey, SURFACE_APP, crewId,
       ),
       openExternal: (url) => openExternalSafely(shell.openExternal, url, glog),
       // Which crew each app's windows show is this computer's choice, kept by the shell.

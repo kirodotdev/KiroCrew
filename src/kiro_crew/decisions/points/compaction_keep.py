@@ -126,6 +126,7 @@ from kiro_crew.credential_cut import MARK, cut_head, cut_tail
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.points import as_text
 from kiro_crew.decisions.pool import off_loop
+from kiro_crew.decisions.scan_text import redact_readings
 from kiro_crew.decisions.types import Answer, Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -323,7 +324,13 @@ def redacted(text: object, limit: int | None) -> str:
 
     Goes through :func:`~kiro_crew.platform.context.redact_via_context`, not
     ``security.redact_credentials`` alone, so a loaded companion's credential patterns
-    apply too. Exfiltration URLs are cleared on top.
+    apply too. Exfiltration URLs are cleared on top. Both run under
+    ``redaction_switch.always_scan``: a compaction runs inside its chat turn's CHAT
+    seam, where the redaction setting would skip them, and the decision model is not
+    the owner.
+
+    A tool input is JSON text, where an escape can hide a key from every pattern, so the
+    redactors also read it with its escapes undone (``scan_text.redact_readings``).
 
     Clipped AFTER redaction: a cut inside a secret leaves a fragment no pattern matches.
     The clip keeps the HEAD, because a tool input is identified by its start (the
@@ -340,9 +347,12 @@ def redacted(text: object, limit: int | None) -> str:
         # breaking the point's import on the compaction path.
         from kiro_crew.platform.context import redact_via_context
         from kiro_crew.security import redact_exfiltration_urls
+        from kiro_crew.security.redaction_switch import always_scan
 
-        cleaned = redact_via_context(raw)
-        cleaned, _warnings = redact_exfiltration_urls(cleaned)
+        with always_scan():
+            cleaned = redact_readings(
+                raw, lambda value: redact_exfiltration_urls(redact_via_context(value))[0]
+            )
     except Exception:
         logger.debug("compaction.keep: redaction failed; dropping the field", exc_info=True)
         return ""
@@ -689,9 +699,8 @@ def build_state(transcript: Transcript, stage: Stage) -> dict[str, Any]:
 def estimated_tokens(state: Mapping[str, Any]) -> int:
     """Roughly how many tokens *state* is, rendered the way the wire renders it.
 
-    ``json.dumps`` rather than ``len`` of the parts, for the reason
-    ``gate._scan_text`` dumps: the fitting decision has to be made about the bytes
-    that will actually be sent, keys and quoting included.
+    ``json.dumps`` rather than ``len`` of the parts: the fitting decision has to be made
+    about the bytes that will actually be sent, keys and quoting included.
     """
     try:
         rendered = json.dumps(state, ensure_ascii=False, default=str)

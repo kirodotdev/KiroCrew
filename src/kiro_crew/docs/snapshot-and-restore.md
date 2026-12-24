@@ -380,6 +380,14 @@ command warns that the bundle may not come from this install and that its config
 change sandbox, approval and channel settings. The dashboard import says the same in its
 result.
 
+A restored `mcp.json` (a replace, or a merge into an install that has none) comes back
+with every server entry that can run a command, connect to a URL or change a server
+another file declares switched off. The command
+names them; turn each one back on from the MCP Servers page after reading it. The
+dashboard import does the same when a replace installs the file and lists the names in
+`disabled_mcp_servers`. If switching a server off would discard comments or trailing
+commas, the restore or import refuses the bundle before installing it.
+
 ### What merge does per component
 
 - **Memory**: existing entries win, new keys are added

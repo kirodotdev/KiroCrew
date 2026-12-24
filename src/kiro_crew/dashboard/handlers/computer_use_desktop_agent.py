@@ -94,6 +94,16 @@ ERR_STOPPED = "desktop_agent_stopped"
 #: person had in front, its window title, and whether screenshots are on.
 #: Context for the person's next message, never a turn or a transcript row.
 DESKTOP_AGENT_REQUEST_PREFIX = "[Desktop agent request]"
+#: The request entry's routing line: Kiro Crew's own sessions and places are read and
+#: opened through the session tools (``mcp_tools.catalog.desktop_sessions``), never by
+#: driving the app's window, and told in the person's language. Said here alone: no tool
+#: description repeats it.
+DESKTOP_AGENT_SESSIONS_ROUTING = (
+    "For the person's Kiro Crew sessions or a place in Kiro Crew, use sessions_overview, "
+    "sessions_find and open_in_app, never the computer_* tools on the Kiro Crew window. "
+    "For a closed chat use search_chat_history. Those tools answer in English: tell the "
+    "person in their own language, with session titles unchanged."
+)
 #: The pending-context source the request entry is seated under.
 CONTEXT_SOURCE = "desktop agent"
 #: How long the request entry stays seatable: one ask, answered soon after.
@@ -494,11 +504,17 @@ async def _gate(
 
 
 async def api_desktop_agent_read(request: web.Request) -> web.Response:
-    """GET /api/computer-use/desktop-agent: the ``State``."""
+    """GET /api/computer-use/desktop-agent: the ``State``. With ``?open=<id>`` the shell also
+    asks whether that ``open_in_app`` may show now (``open``)."""
     agent, refused = await _gate(request, OP_READ)
     if refused is not None or agent is None:
         return refused or _error("not_found", 404)
-    return web.json_response(await agent.payload())
+    payload = await agent.payload()
+    if open_id := request.query.get("open", ""):
+        from kiro_crew.dashboard.handlers.desktop_agent_sessions_routes import may_still_open
+
+        payload["open"] = await may_still_open(agent.state, open_id)
+    return web.json_response(payload)
 
 
 async def api_desktop_agent_summon(request: web.Request) -> web.Response:
@@ -699,7 +715,8 @@ def _push_slots(state: Any) -> None:
 
 
 def request_entry_text(front: "FrontApp | None", *, screenshots: bool) -> str:
-    """The ``[Desktop agent request]`` entry: the front app, its window, the screen mode."""
+    """The ``[Desktop agent request]`` entry: the front app, its window, the screen mode,
+    and the routing line for Kiro Crew's own sessions and places."""
     from kiro_crew.computer_use import policy
 
     name = _one_line(front.name if front is not None else "") or "unknown"
@@ -713,6 +730,7 @@ def request_entry_text(front: "FrontApp | None", *, screenshots: bool) -> str:
         f"Front app: {policy.redact_result(name)}",
         f"Front window: {policy.redact_result(title) if title else 'unknown'}",
         f"Screen: {SCREEN_SCREENSHOTS_ON if screenshots else SCREEN_TEXT_ONLY}",
+        DESKTOP_AGENT_SESSIONS_ROUTING,
     ]
     return "\n".join(lines)
 

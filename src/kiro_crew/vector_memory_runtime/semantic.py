@@ -25,6 +25,7 @@ from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_relevance_rule as _relevance_rule
 from kiro_crew import memory_schema, memory_v2
 from kiro_crew.config.memory_sections import relevance_rule_mode_from
+from kiro_crew.context_assembly.markers import neutralize_semantic_frame
 from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_INTERACTIVE, stop_if_abandoned
 from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES, order_by_request_relevance
 from kiro_crew.memory_index import recall_rows as _index_rows
@@ -1088,7 +1089,9 @@ def get_preferences_context(store: VectorMemoryStore, query_text: str = "", cap:
         rendered = (
             json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value)
         )
-        lines.append(f"{row['key']}: {rendered}")
+        # Scrubbed before the cap is measured: a value cannot close this block or
+        # the memory block that holds it.
+        lines.append(neutralize_semantic_frame(f"{row['key']}: {rendered}"))
     if not lines:
         return ""
     header = (
@@ -1274,7 +1277,9 @@ def _fact_line(store: VectorMemoryStore, r) -> str:
     # as written, as in the preferences block: an escaped "\uac00" costs six
     # characters of the cap for one the model reads.
     val_str = json.dumps(val, ensure_ascii=False) if isinstance(val, (dict, list)) else str(val)
-    return f"{store._fact_label(dict(r))}: {val_str}"
+    # Scrubbed here, so the cap is measured on the line as shown: a label or value
+    # cannot close the facts block or the memory block that holds it.
+    return neutralize_semantic_frame(f"{store._fact_label(dict(r))}: {val_str}")
 
 
 def _fact_lines(

@@ -131,6 +131,19 @@ UPDATE_CHANNEL = "system.update"
 # (defensive: nothing emits unknown kinds today, but old JSONL rows might).
 _FALLBACK_CHANNEL = "system.agent"
 
+# The kinds only a note on a system channel may carry: every system channel's
+# last segment. The dashboard draws its own controls from ``kind`` alone
+# (Approve and Reject on "approval", the job links on "cron"), and an app may
+# name a channel of its own after any of them.
+_SYSTEM_KINDS = frozenset(channel.rsplit(".", 1)[-1] for channel in SYSTEM_CHANNELS)
+# What a note on an app's own channel carries instead. No reader keys on it, so
+# the note shows as any other app note does.
+_APP_KIND = "app"
+# Meta keys that name the approval a press of Approve or Reject decides; the
+# first also names the banner of a note with no key. A note on an app's own
+# channel must not name one.
+_SYSTEM_ONLY_META_KEYS = frozenset({"approval_id", "approval_instance"})
+
 _MAX_TITLE_LEN = 500
 _MAX_BODY_LEN = 20000
 _MAX_KEY_LEN = MAX_SHORT_STRING
@@ -548,7 +561,29 @@ def normalize_note(note: dict[str, Any]) -> dict[str, Any]:
         note["source"] = _SYSTEM_SOURCE
     if "priority" not in note:
         note["priority"] = SYSTEM_CHANNELS.get(note["channel"], _DEFAULT_PRIORITY)
+    # A row stored by a build that gave an app's channel a system kind is shown
+    # by the rule a new note is pushed under.
+    _keep_system_marks_on_system_channels(note)
     return note
+
+
+def _keep_system_marks_on_system_channels(note: dict[str, Any]) -> None:
+    """Take the system kind and the approval keys off a note on an app's own channel.
+
+    A system kind stays on a system channel, which only the gateway routes a
+    note to (its own notes and the Crew API's): an app's own channel named
+    "approval" or "cron" does not earn it. Shared by the push and by the JSONL
+    normalizer, so a stored row and a new note read the same. A channel or a
+    kind that is not a string (a malformed stored row) names no system one.
+    """
+    channel = note.get("channel")
+    if isinstance(channel, str) and channel in SYSTEM_CHANNELS:
+        return
+    kind = note.get("kind")
+    if isinstance(kind, str) and kind in _SYSTEM_KINDS:
+        note["kind"] = _APP_KIND
+    for key in _SYSTEM_ONLY_META_KEYS:
+        note.pop(key, None)
 
 
 class NotificationBus:
@@ -691,5 +726,6 @@ class NotificationBus:
                 if key in note or key.startswith("_") or key in _RESERVED_NOTE_KEYS:
                     continue
                 note[key] = _finite_json(value)
+        _keep_system_marks_on_system_channels(note)
         self._sink(note)
         return note

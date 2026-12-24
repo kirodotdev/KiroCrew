@@ -1126,6 +1126,25 @@ def _is_gateway_running() -> bool:
     return False
 
 
+def _same_regular_file_contents(source: Path, live: Path) -> bool:
+    from kiro_crew.jsonl_util import open_regular_nofollow
+
+    try:
+        size = source.lstat().st_size
+        with (
+            open_regular_nofollow(source, max_bytes=size) as left,
+            open_regular_nofollow(live, max_bytes=size) as right,
+        ):
+            while True:
+                chunk = left.read(64 * 1024)
+                if chunk != right.read(64 * 1024):
+                    return False
+                if not chunk:
+                    return True
+    except OSError:
+        return False
+
+
 def _hold_back_executables(
     snap: Path,
     mc: Path,
@@ -1133,19 +1152,22 @@ def _hold_back_executables(
     mode: str,
     include_config: bool = False,
 ) -> dict[str, list[str]]:
-    """Switch off, in the staged bundle, every cron and hook that would run a command.
+    """Switch off, in the staged bundle, every cron, hook and MCP server that would run.
 
     Uses the dashboard import's own helpers, so both ways in apply one rule: a
     command or script cron is restored paused (a command failing the ``cron_add``
-    vet is dropped), and a script hook is restored disabled. Message-only crons and
-    skill-only hooks run nothing and stay on. Returns the names, for
-    :func:`_report_held_back`, keyed ``dropped`` / ``paused`` / ``unrunnable`` /
-    ``hooks``, plus ``kept_crons``: the names a merge's destination already has, and
-    ``unloadable``: a line for each job taken out because the scheduler cannot load it.
+    vet is dropped), and a script hook and a data-home ``mcp.json`` server entry
+    that can start or change a server are restored disabled. Message-only crons,
+    skill-only hooks and placeholder server entries run nothing and stay on. Returns
+    the names, for :func:`_report_held_back`, keyed ``dropped`` / ``paused`` /
+    ``unrunnable`` / ``hooks`` / ``mcp_servers``, plus ``kept_crons``: the names a
+    merge's destination already has, and ``unloadable``: a line for each job taken
+    out because the scheduler cannot load it.
     """
     # Imported here: the portability family imports this module at load time.
     from kiro_crew import portability
 
+    _disable_imported_mcp_servers = portability._disable_imported_mcp_servers
     _disable_imported_script_hooks = portability._disable_imported_script_hooks
     _sanitize_imported_crons = portability._sanitize_imported_crons
 
@@ -1154,6 +1176,7 @@ def _hold_back_executables(
         "paused": [],
         "unrunnable": [],
         "hooks": [],
+        "mcp_servers": [],
         "kept_crons": [],
         "unloadable": [],
     }
@@ -1182,6 +1205,22 @@ def _hold_back_executables(
         hooks = _disable_imported_script_hooks(snap / "hooks.json")
         if installs_hooks:
             held["hooks"] = hooks
+        # A Replace installs mcp.json whole (it is not one of the picked documents); a
+        # merge only where there is none.
+        if mode == "replace" or not os.path.lexists(mc / "mcp.json"):
+            held["mcp_servers"] = _disable_imported_mcp_servers(snap / "mcp.json")
+        elif _same_regular_file_contents(snap / "mcp.json", mc / "mcp.json"):
+            # Merge has nothing to install. Rewriting first would create a false conflict.
+            with platform_compat.pinned_directory(snap) as staged:
+                staged.unlink("mcp.json")
+        else:
+            # Keep the staged copy for the merge driver's conflict report.
+            # If the live file disappears before copy time, only disabled servers
+            # (or an empty registry when the rewrite was refused) can be installed.
+            try:
+                _disable_imported_mcp_servers(snap / "mcp.json")
+            except OSError:
+                portability._publish_staged_cron_store(snap / "mcp.json", None, {"mcpServers": {}})
     return held
 
 
@@ -1237,6 +1276,11 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
         for name in held["hooks"]:
             print(f"     {_safe_name(_terminal_safe(name))}")
         print("   Check each one, then enable it on the dashboard's Hooks page.")
+    if held.get("mcp_servers"):
+        print("⏸  Restored DISABLED: these MCP servers can run a command or connect to a URL:")
+        for name in held["mcp_servers"]:
+            print(f"     {_safe_name(_terminal_safe(name))}")
+        print("   Check each one, then enable it on the dashboard's MCP Servers page.")
     if held.get("agent_config"):
         # The held list names what the ARCHIVE carried; a current copy exists only where
         # the live tree has one, so the two cases are not worded alike.

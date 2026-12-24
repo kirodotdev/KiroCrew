@@ -812,6 +812,8 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         ``cursor.from`` naming the first row sent. Only a reader that pages
         older with ``before=next_before`` sends it (the dashboard store); the
         app-sdk embed does not, so its window is not cut.
+      - ``identity``: 404 unless the slot shows this conversation
+        (``desktop_agent_sessions.slot_identity``), for a link that names one.
 
     Either param being a non-integer is a 400, not an uncaught 500 out of the
     handler.
@@ -827,7 +829,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     denied = deny_app_slot_access(request.get("app", ""), slot, name, "slot_detail")
     if denied is not None:
         return denied
-    _note_owner_focus(request, state, name)
+    identity = request.query.get("identity", "")
+    if not identity:
+        _note_owner_focus(request, state, name)
 
     limit_raw = request.query.get("limit")
     before_raw = request.query.get("before")
@@ -1626,6 +1630,14 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         except Exception:
             logger.warning("slot-detail render/encode failed for %s", slot.key, exc_info=True)
             return history_corpus_unreadable()
+    if identity:
+        from kiro_crew.dashboard.desktop_agent_sessions import slot_identity
+
+        # Asked once all is read: the session can close, or its key show another
+        # conversation, meanwhile.
+        if state._slots.get(name) is not slot or slot_identity(slot) != identity:
+            return slot_not_found()
+        _note_owner_focus(request, state, name)
     if fill:
         wire_render.schedule_fill(
             memo_scope, messages, running, live_child=live_child, workspace=workspace

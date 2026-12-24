@@ -60,8 +60,12 @@ function headAnchorRows(rows: ChatMessage[]): ChatMessage[] {
  *  empty -- a cold view has no scrollback to protect, and a wider window would
  *  be one nothing asked for), when the page already reaches the start, or when
  *  it already anchors. `countAs`, set by a caller only in a dev build, is the
- *  reason a walk that fetched older pages is counted under. */
-export async function walkWindowBackTo(key: string, page: SlotDetailPage, held: ChatMessage[], mustInclude?: string, countAs?: string): Promise<SlotDetailPage> {
+ *  reason a walk that fetched older pages is counted under. With *identity* every
+ *  page must be of that very conversation: one of another rejects (404). */
+export async function walkWindowBackTo(key: string, page: SlotDetailPage, held: ChatMessage[], mustInclude?: string, countAs?: string, identity?: string): Promise<SlotDetailPage> {
+  const readPage = async (before?: number) => normalizeSlotDetail(key, await (identity
+    ? api.chatSlotDetail(key, SLOT_DETAIL_MAX_LIMIT, before, undefined, identity)
+    : before === undefined ? api.chatSlotDetail(key, SLOT_DETAIL_MAX_LIMIT) : api.chatSlotDetail(key, SLOT_DETAIL_MAX_LIMIT, before)), true)
   const anchor = headAnchorRows(held)
   const anchorCounts = midOccurrences(anchor)
   /* `mustInclude` names one held row the caller needs RE-SERVED, not kept: a
@@ -94,7 +98,7 @@ export async function walkWindowBackTo(key: string, page: SlotDetailPage, held: 
   // older -- a server answering the same `next_before` twice would otherwise
   // keep this loop alive for as long as it keeps saying `has_more`.
   while (hasMore && before > 0 && pages < WINDOW_WALK_MAX_PAGES) {
-    const older = normalizeSlotDetail(key, await api.chatSlotDetail(key, SLOT_DETAIL_MAX_LIMIT, before), true)
+    const older = await readPage(before)
     pages += 1
     latest = older
     messages = [...older.messages, ...messages]
@@ -122,7 +126,7 @@ export async function walkWindowBackTo(key: string, page: SlotDetailPage, held: 
   let status: ReturnType<typeof normalizeSlotDetail> = latest
   let newestEdge: { total: number | undefined } = page
   if (pages > 0) {
-    const newest = normalizeSlotDetail(key, await api.chatSlotDetail(key, SLOT_DETAIL_MAX_LIMIT), true)
+    const newest = await readPage()
     const windowCounts = midOccurrences(messages)
     const newestCounts = midOccurrences(newest.messages)
     const seamMid = newest.messages[0]?.meta?.mid
