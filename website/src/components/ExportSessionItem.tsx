@@ -164,6 +164,7 @@ export default function ExportSessionItem(
             <ErrorNotice
               id={errorId}
               message={state.message}
+              read={false}
               title={i18nT('components.exportSessionItem.failed')}
               variant="inline"
             />

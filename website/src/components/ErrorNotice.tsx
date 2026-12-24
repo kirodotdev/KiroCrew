@@ -3,7 +3,8 @@ import { useSyncExternalStore } from 'react'
 import { AlertCircle, AlertTriangle, Info, Sparkles, X } from 'lucide-react'
 import AskAgentButton, { handoffErrorToAgent } from './AskAgentButton'
 import { isGatewayConnected, subscribeGatewayConnected, type ErrorReport } from '../utils/errorReport'
-import { getAnnouncedOutage, getTransportOutage, hidesHandoff, isOutageMessage, subscribeTransportOutage } from '../api/transportHealth'
+import { getTransportOutage, hidesHandoff, subscribeTransportOutage } from '../api/transportHealth'
+import { useOutageStand } from '../hooks/useOutageStand'
 
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
@@ -224,6 +225,7 @@ export default function ErrorNotice({
   showIcon = true,
   handoffHint,
   announce = true,
+  read,
 }: {
   /** DOM id for controls, including menu hand-offs, that describe themselves with this alert. */
   id?: string
@@ -433,17 +435,25 @@ export default function ErrorNotice({
    * readable, it just no longer interrupts. On by default.
    */
   announce?: boolean
+  /**
+   * Whether the failure is a read the page made by itself, not one a person
+   * asked for. `true`: while the ConnectionBanner is on screen the notice draws
+   * nothing (`useOutageStand`); set it on a fixed sentence for a failed read, and
+   * check that nothing then reads as "nothing here". `false`: a person pressed
+   * for it, so it always shows. Unset, a failed query is recognised by itself.
+   */
+  read?: boolean
 } & ErrorNoticeNoHandoff) {
   // Subscribes to language switches: a parent compiled by the React Compiler
   // caches this element while its props are unchanged, so without its own
   // subscription the notice would keep the previous language's text.
   useLanguageGeneration()
   const outage = useSyncExternalStore(subscribeTransportOutage, getTransportOutage)
-  const waits = useWaitsForCrew(message)
-  if (!message) return null
+  const stand = useOutageStand(message, read)
   // The gateway cannot be reached and this notice is that failure: the banner
-  // (ConnectionBanner) says it once for every panel, so this one only waits.
-  if (waits) {
+  // (ConnectionBanner) says it once for every panel.
+  if (!message || stand === 'hidden') return null
+  if (stand === 'waits') {
     const Wait = variant === 'inline' ? 'span' : 'div'
     return (
       <Wait id={id} data-testid="transport-wait" className={`text-[12px] text-muted ${className}`}>
@@ -571,16 +581,11 @@ export default function ErrorNotice({
   )
 }
 
-/** True while a ConnectionBanner says the gateway cannot be reached and `message` is that failure. */
-function useWaitsForCrew(message: string | null | undefined): boolean {
-  return isOutageMessage(useSyncExternalStore(subscribeTransportOutage, getAnnouncedOutage), message)
-}
-
 /**
  * A control a page draws beside its notice, outside it (a Retry): hidden while
- * that notice shows only the wait line, so the banner's Retry is the one on
- * screen. Pass the notice's own `message`.
+ * that notice steps aside for the ConnectionBanner, so the banner's Retry is the
+ * one on screen. Pass the notice's own `message` and `read`.
  */
-export function HiddenWhileWaiting({ message, children }: { message: string | null | undefined; children: ReactNode }) {
-  return useWaitsForCrew(message) ? null : <>{children}</>
+export function HiddenWhileWaiting({ message, read, children }: { message: string | null | undefined; read?: boolean; children: ReactNode }) {
+  return useOutageStand(message, read) === 'shown' ? <>{children}</> : null
 }

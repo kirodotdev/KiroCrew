@@ -427,6 +427,13 @@ function isTransportRejection(report: ErrorReport): boolean {
 }
 
 /**
+ * Ends the message of a query's outage failure (`markQueryRead` in
+ * api/transportHealth). Invisible (a word joiner), so the text reads the same,
+ * and a pressed action's equal text stays apart from it.
+ */
+export const QUERY_READ_MARK = '\u2060'
+
+/**
  * Recover the structured report behind a bare message string.
  *
  * The upgrade path for the ~80 existing `setError(e.message)` call sites: the
@@ -446,7 +453,7 @@ function isTransportRejection(report: ErrorReport): boolean {
  */
 export function findReport(message: string | null | undefined): ErrorReport | undefined {
   if (!message) return undefined
-  const needle = redactSecrets(message).trim()
+  const needle = redactSecrets(message.replace(QUERY_READ_MARK, '')).trim()
   if (!needle) return undefined
   return _journal.find(r => !isTransportRejection(r) && r.message.trim() === needle)
 }

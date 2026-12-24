@@ -6,6 +6,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
+import { claimOutageBanner, noteTransportRejection } from '../../api/transportHealth'
+import { sseConnected } from '../../store/dashboardSlice'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
 import { memberThreadQueryKey } from '../../api/membersQuery'
 import { __resetPaneDraftsForTests } from '../../utils/chatPaneDrafts'
@@ -711,6 +713,21 @@ describe('MembersPage roster cache (React Query)', () => {
       slot_key: 'member-oncall-confirmed',
     })
     expect(screen.queryByTestId('member-thread-error-details')).toBeNull()
+  })
+
+  it("opened while the gateway is away: the chat says it is opening, with no error under the banner, and opens by itself on the return", async () => {
+    localStorage.setItem(LAST_MEMBER_KEY, 'oncall')
+    const release = claimOutageBanner()
+    noteTransportRejection('/api/members', new TypeError('Failed to fetch'), Date.now())
+    const { store } = await renderPage([row()], 'kirocrew', { thread: new TypeError('Failed to fetch') })
+    await waitFor(() => expect(api.memberThread).toHaveBeenCalledTimes(1))
+    expect(await screen.findByText('Opening the conversation…')).toBeInTheDocument()
+    expect(screen.queryByTestId('member-thread-error')).toBeNull()
+    expect(screen.queryByTestId('member-thread-error-details')).toBeNull()
+    vi.mocked(api.memberThread).mockResolvedValue({ slot_key: 'member-oncall', slug: 'oncall', member: 'oncall', created: false })
+    act(() => { store.dispatch(sseConnected()) })
+    expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-oncall')
+    release()
   })
 
   it('invalidating the crew-registry prefix (what the crew editor and the websocket hook do) refreshes the roster in place', async () => {

@@ -7,7 +7,7 @@
  * its own red card with the same sentence, an "Ask the agent" that cannot reach
  * the agent behind the same path, and its own retry ladder. This module turns
  * those failures into one outage: the banner (`components/ConnectionBanner`)
- * says it once, each notice steps aside (`components/ErrorNotice`), and every
+ * says it once, each notice steps aside (`hooks/useOutageStand`), and every
  * read waits for one shared retry time instead of retrying on its own.
  *
  * The rules:
@@ -30,7 +30,7 @@
 import { friendlyErrText, isSlotCapError, markOutageRead, statusErrText } from './apiError'
 import { flattenCrewApiError } from './crewApiError'
 import { looksLikeHtmlDocument } from './edgeAuthChallenge'
-import { parseErrorField } from '../utils/errorReport'
+import { parseErrorField, QUERY_READ_MARK } from '../utils/errorReport'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 import { i18nT } from '../i18n/t'
 
@@ -41,7 +41,7 @@ import { i18nT } from '../i18n/t'
  * - `edge_rate_limited`: the tunnel edge's (API Gateway) 429, `{"message": "Rate exceeded"}`.
  * - `rate_limited`: any other 429 that names no gateway reason; the sender is unknown.
  * - `relay_offline`: the relay's 503 `{"reason": "crew_not_connected"}`.
- * - `proxy_unavailable`: a 502 or 503 whose body is a proxy's page or empty.
+ * - `proxy_unavailable`: a 502 whose body is not JSON, or a 503 whose body is a proxy's page or empty.
  * - `network`: the request never got a response.
  */
 export type TransportCause =
@@ -71,6 +71,13 @@ const namesGatewayReason = (body: string): boolean =>
  *  JSON (`could not persist UI preferences`), never an HTML document. */
 const isProxyPage = (body: string): boolean => body.trim() === '' || looksLikeHtmlDocument(body.trim())
 
+/** The gateway answers its own 502s in JSON. The one route that answers plain
+ *  text (`apps/app_web_origin.py`) is an app's own origin, not a gateway path
+ *  (`isGatewayRequest`). A tunnel client answers `Failed to reach <target>`. */
+const isJson = (body: string): boolean => {
+  try { JSON.parse(body); return true } catch { return false }
+}
+
 /**
  * The transport cause a failed response stands for, or null when the gateway
  * answered it (its own 429 or 503 names a reason, and is that panel's failure).
@@ -87,7 +94,7 @@ export function transportFailureCause(status: number, rawBody: string): Transpor
     return 'rate_limited'
   }
   if (status === 503 && reason === 'crew_not_connected') return 'relay_offline'
-  if ((status === 502 || status === 503) && isProxyPage(body)) return 'proxy_unavailable'
+  if (status === 502 ? !isJson(rawBody) : status === 503 && isProxyPage(body)) return 'proxy_unavailable'
   return null
 }
 
@@ -126,6 +133,10 @@ let probeOut = false
 let probeGen = 0
 /** How many ConnectionBanners this document has mounted (pop-outs have none). */
 let banners = 0
+/** Which outage this is, from 1. A drop within the settle time continues the last one. */
+let outageNo = 0
+/** Set while an ended outage's notices stay out of the way (OUTAGE_SETTLE_MS). */
+let settling: ReturnType<typeof setTimeout> | null = null
 const listeners = new Set<() => void>()
 /** Bumped by the test reset, so a request sent before it cannot write after it. */
 let epoch = 0
@@ -150,7 +161,17 @@ export const getTransportOutage = (): TransportOutage | null => outage
  */
 export const getAnnouncedOutage = (): TransportOutage | null => (banners > 0 ? outage : null)
 
-/** A mounted ConnectionBanner claims the announcement; the returned function releases it. */
+/** How long after the return a hidden notice stays hidden, while its read loads again. */
+export const OUTAGE_SETTLE_MS = 10_000
+
+/** The number of the outage that is on right now, or 0. A notice notes it when it appears. */
+export const outageInProgress = (): number => (outage ? outageNo : 0)
+
+/** The number of the outage whose read notices draw nothing now, or 0: while a
+ *  banner says it, and for OUTAGE_SETTLE_MS after it ends. */
+export const getQuietOutage = (): number => (banners > 0 && (outage || settling) ? outageNo : 0)
+
+/** An on-screen ConnectionBanner claims the announcement; the returned function releases it. */
 export function claimOutageBanner(): () => void {
   banners += 1
   publish(outage)
@@ -189,6 +210,9 @@ function noteFailure(cause: TransportCause, status: number, message: string | nu
   lastFailureAt = now
   kept = answer
   if (!outage) {
+    if (settling) clearTimeout(settling)
+    else outageNo += 1
+    settling = null
     round = 0
     publish({ cause, status, retryAt: now + sharedWaitMs(0, wait), messages: message === null ? [] : [message] })
     return
@@ -207,6 +231,10 @@ function noteAnswered(sentAt: number): void {
   if (!outage || sentAt <= lastFailureAt) return
   kept = null
   round = 0
+  settling = setTimeout(() => {
+    settling = null
+    publish(null)
+  }, OUTAGE_SETTLE_MS)
   publish(null)
 }
 
@@ -309,21 +337,45 @@ export function retryTransportNow(): void {
   publish({ ...outage, retryAt: Date.now() })
 }
 
+/** Whether an error is of the kind that makes an outage: no response, or a refusal in front of the gateway. */
+function isOutageFailure(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  const { status, body } = error as { status?: unknown; body?: unknown }
+  return error instanceof TypeError
+    || (typeof status === 'number' && typeof body === 'string' && transportFailureCause(status, body) !== null)
+}
+
 /**
  * The delay a query's retry should wait while an outage holds and its error is
  * one of the outage's failures: until the shared retry time, plus up to 0.5 s
  * of jitter so the reads do not all land in the same instant. Null otherwise.
  */
 export function sharedRetryDelayMs(error: unknown): number | null {
-  if (!outage || typeof error !== 'object' || error === null) return null
-  const { status, body } = error as { status?: unknown; body?: unknown }
-  const ours = error instanceof TypeError
-    || (typeof status === 'number' && typeof body === 'string' && transportFailureCause(status, body) !== null)
-  if (!ours) return null
+  if (!outage || !isOutageFailure(error)) return null
   // While the probe is out a read is held at once, so wait at least a second
   // for its answer rather than spend every retry inside one round trip.
   return Math.max(outage.retryAt - Date.now(), probeOut ? 1_000 : 0) + Math.random() * 500
 }
+
+/**
+ * Mark a query's failure that is this outage's, so a notice showing its message
+ * knows it is a page's own read. Only the query cache calls this: a pressed
+ * action is a mutation or a plain await, and its message stays unmarked.
+ */
+export function markQueryRead(error: unknown): void {
+  if (getAnnouncedOutage() && error instanceof Error && isOutageFailure(error) && !isQueryReadMessage(error.message)) {
+    error.message += QUERY_READ_MARK
+  }
+}
+
+/**
+ * True for an outage's refusal that lands just after the gateway answered again:
+ * a held read (`holdRead`) repeats the old refusal, and one that was really
+ * refused now would have started a new outage. It says nothing about the present.
+ */
+export const isLateOutageFailure = (error: unknown): boolean => !outage && settling !== null && isOutageFailure(error)
+
+export const isQueryReadMessage = (message: string): boolean => message.includes(QUERY_READ_MARK)
 
 /**
  * True when `message` ends with one of the outage's failure messages. A read
@@ -352,6 +404,9 @@ function __resetTransportHealthForTests(): void {
   probeOut = false
   probeGen = 0
   banners = 0
+  outageNo = 0
+  if (settling) clearTimeout(settling)
+  settling = null
   listeners.clear()
   epoch += 1
 }

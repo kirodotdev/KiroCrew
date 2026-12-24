@@ -1,4 +1,4 @@
-import { useEffect, useState, lazy, Suspense, isValidElement, type ReactNode } from 'react'
+import { useEffect, useState, useSyncExternalStore, lazy, Suspense, isValidElement, type ReactNode } from 'react'
 import { TOPBAR_FOCUS_Z, TOPBAR_Z } from '../../lib/themeDecorLayer'
 import { kiroSignInSegment, kiroUsageSegment } from './kiroUsageReadout'
 import { metricsSegment, MetricsErrorNotice } from './metricsReadout'
@@ -14,6 +14,7 @@ import { SELECTION_INERT_ATTR } from '../../pages/chat/useSelectionInertOverlays
 import { PackLoaderImage } from '../../pages/chat/PackLoaderImage'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import ErrorNotice from '../../components/ErrorNotice'
+import { getAnnouncedOutage, subscribeTransportOutage } from '../../api/transportHealth'
 import { useNotificationSheet, NotificationSheet } from '../notifications/notificationSheet'
 import InstanceTabBar from '../../components/InstanceTabBar'
 import { getTopBarWidgets } from '../../apps/topBarWidgets'
@@ -249,6 +250,8 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
   // the window shows one bell and one set of readouts, the relay Crew's.
   // Until the shell confirms it, and for any other tab, the bar is whole.
   const tabStripOnly = useAppSelector(relayHeaderInFront)
+  // One offline sign at a time: the ConnectionBanner's, while it is on screen.
+  const bannerSpeaks = useSyncExternalStore(subscribeTransportOutage, getAnnouncedOutage) !== null
   // Every Explore surface below mounts only while its Feature Preview is on.
   // Turning it off closes an open sheet; turning it on reads milestones once.
   const explore = useExplorePreview()
@@ -826,7 +829,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               <span className="tb-offline-notice-msg truncate">{i18nT('app.relay_crew_connecting')}</span>
             </span>
           )}
-          {!isMobile && !tabStripOnly && !connected && !gatewayConnecting && !authRequired && !relayRetrying && (
+          {!isMobile && !tabStripOnly && !bannerSpeaks && !connected && !gatewayConnecting && !authRequired && !relayRetrying && (
             <ErrorNotice
               variant="inline"
               announce={false}
@@ -919,11 +922,12 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             this stays quiet then rather than saying "reconnecting" over a fix
             that is pasting a token. Absolute (out of the bar's grid flow) so
             the three-track invariant holds. The same ErrorNotice as the
-            desktop notice, announced: nothing else on the phone speaks it.
+            desktop notice, announced. Gone while the ConnectionBanner is on
+            screen: that says the same, with the reason and the retry.
             `pointer-events-none`: the strip hangs over the top 24px of
             whatever <main> paints; a readout must not swallow the taps and
             scroll starts that land there while the socket is down. */}
-        {isMobile && !tabStripOnly && !connected && !gatewayConnecting && !authRequired && !relayRetrying && (
+        {isMobile && !tabStripOnly && !bannerSpeaks && !connected && !gatewayConnecting && !authRequired && !relayRetrying && (
           <ErrorNotice
             variant="inline"
             noHandoffReason="The gateway is offline, so a hand-off to the agent cannot be delivered."

@@ -8,6 +8,7 @@ import { retryPolicy } from '../../api/queryClient'
 import { asFrontRead } from '../../api/readGate'
 import { Badge, Btn, IconButton } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import { useNoticeHidden } from '../../hooks/useOutageStand'
 import { useTheme } from '../../hooks/useTheme'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useSandboxDoc } from '../../hooks/useSandboxDoc'
@@ -1305,12 +1306,14 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
   // When the crewmate last wrote a value on the page on screen, for the "Updated" line.
   const writtenAt = useMemo(() => (shown ? lastWrittenAt(islandRead(shown.html)) : 0), [shown])
   const updatedId = useId()
+  const readHidden = useNoticeHidden(isError && !isOwnerOnly(error) ? 'dashboard' : null, true)
   const updatedShown = liveMember && writtenAt > 0
 
   // `!shown`: a new query key (a language switch) loads with nothing cached, and
   // a page already on screen stays mounted through it. Unmounting it here meant a
   // failed read for that key remounted the frame on its spent document url.
-  if ((isLoading && !shown) || awaitingFirstPage) {
+  // The ConnectionBanner says why a first read failed; it runs again on the return.
+  if (((isLoading || readHidden) && !shown) || awaitingFirstPage) {
     // One loading treatment for the whole wait: the read and the mint below both
     // draw this same skeleton, so a cold open reads as one load filling in rather
     // than a sequence of unrelated placeholders.
@@ -1356,7 +1359,7 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
             draw. "Drawn" is the word for the branch below, where a page DID arrive
             and would not render. Two dead ends that read the same tell a reader
             nothing about which one they are in. */}
-        <ErrorNotice message={i18nT('pages.membersPage.dashboard_unavailable')} testId="crew-dashboard-error" />
+        <ErrorNotice message={i18nT('pages.membersPage.dashboard_unavailable')} read testId="crew-dashboard-error" />
         <Btn onClick={() => void refetch()} data-testid="crew-dashboard-error-retry">
           <RotateCw className="lucide-inline" aria-hidden />
           {i18nT('pages.membersPage.webview_retry')}

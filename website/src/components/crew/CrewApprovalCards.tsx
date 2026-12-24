@@ -123,7 +123,7 @@ export default function CrewApprovalCards({ root, compact = false, tree = 'crew'
           newest read failed this says so, and the cards still show the exact
           tool input, so the person can decide. Nothing to lose on hand-off: the
           requests are on the server and the draft is saved per chat. */}
-      {failed && <ErrorNotice variant="inline" message={i18nT('commandCenter.workers_error')} askAgent testId="crew-approval-workers-error" />}
+      {failed && <ErrorNotice variant="inline" message={i18nT('commandCenter.workers_error')} read askAgent testId="crew-approval-workers-error" />}
       {requests.map(r => <CrewApprovalCard key={requestKey(r.worker, r.approval)} root={root} request={r} compact={compact} tree={tree} />)}
     </section>
   )

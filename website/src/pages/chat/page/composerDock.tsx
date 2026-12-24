@@ -5,7 +5,7 @@ import { composerTypingSignal } from '../shared-crew/typingSignal'
 import { AnimatePresence } from 'framer-motion'
 import { FolderGit2 } from 'lucide-react'
 
-import ErrorNotice from '../../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../../components/ErrorNotice'
 import { Glass } from '../../../components/Glass'
 import { COMPOSER_RADIUS } from '../../../components/composerRadius'
 import { setMovedSlot, useMovedSlot } from '../../../hooks/useMoveSlotToFolder'
@@ -122,16 +122,18 @@ export function useComposerAboveBand({
           This pane takes no hue: the red text on a red-mixed pane falls
           below AA in some dark palettes. */}
       {sessionControlsFailed && (
-        <div className="pt-1.5" key="session-controls-error">
-          <Glass variant="chip" thickness="thick" radius={8} className="flex px-3 py-1.5">
-            <ErrorNotice
-              title={i18nT('components.sessionControlHost.controls_unavailable')}
-              message={sessionControlsFailed.message}
-              askAgent
-              variant="inline"
-            />
-          </Glass>
-        </div>
+        <HiddenWhileWaiting message={sessionControlsFailed.message}>
+          <div className="pt-1.5" key="session-controls-error">
+            <Glass variant="chip" thickness="thick" radius={8} className="flex px-3 py-1.5">
+              <ErrorNotice
+                title={i18nT('components.sessionControlHost.controls_unavailable')}
+                message={sessionControlsFailed.message}
+                askAgent
+                variant="inline"
+              />
+            </Glass>
+          </div>
+        </HiddenWhileWaiting>
       )}
       {/* In-flow tip inside the composer's own width wrapper: shares
        the composer's exact box geometry (Raymond 2026-07-21: tip
@@ -226,13 +228,15 @@ export function useComposerAboveBand({
         )}
       </AnimatePresence>
       {tipError && (
-        <div className="pt-1.5" key="tip-load-error">
-          {/* No hand-off: this sits above the chat composer, whose draft is
-              unsaved local state the hand-off's navigation would discard. */}
-          <Glass variant="chip" thickness="thick" radius={8} className="flex px-3 py-1.5">
-            <ErrorNotice variant="inline" impact="minor" message={tipError} testId="tip-load-error" />
-          </Glass>
-        </div>
+        <HiddenWhileWaiting message={tipError}>
+          <div className="pt-1.5" key="tip-load-error">
+            {/* No hand-off: this sits above the chat composer, whose draft is
+                unsaved local state the hand-off's navigation would discard. */}
+            <Glass variant="chip" thickness="thick" radius={8} className="flex px-3 py-1.5">
+              <ErrorNotice variant="inline" impact="minor" message={tipError} testId="tip-load-error" />
+            </Glass>
+          </div>
+        </HiddenWhileWaiting>
       )}
     </>
     )

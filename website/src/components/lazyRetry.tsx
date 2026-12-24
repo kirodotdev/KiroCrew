@@ -34,6 +34,7 @@ import { lazy, useEffect, useId, useRef, useState, Suspense, type ComponentType,
 import ErrorBoundary from './ErrorBoundary'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
 import { Btn } from './ui'
+import { useNoticeHidden } from '../hooks/useOutageStand'
 import { DropdownMenuItem } from './ui/dropdown-menu'
 import { i18nT } from '../i18n/t'
 
@@ -49,6 +50,17 @@ export interface LazyRetryOptions {
    * in a `No hand-off:` comment. On by default.
    */
   askAgent?: boolean
+  /**
+   * The page mounts this part by itself, so a failed load draws nothing while the
+   * ConnectionBanner is on screen (ErrorNotice's `read`). Never for a part a
+   * person opens: that press would do nothing visible.
+   */
+  read?: boolean
+}
+
+/** The failure notice's frame, gone with its notice while that is hidden. */
+function ReadFrame({ message, read, children }: { message: string; read?: boolean; children: ReactNode }) {
+  return useNoticeHidden(message, read ?? false) ? null : <>{children}</>
 }
 
 /** Props the host passes besides the loaded component's own. */
@@ -98,7 +110,7 @@ function lazyComponent<P extends object>(load: () => Promise<{ default: Componen
 
 export function lazyRetry<P extends object>(
   load: () => Promise<{ default: ComponentType<P> }>,
-  { layout, title, scope, askAgent = true }: LazyRetryOptions,
+  { layout, title, scope, askAgent = true, read }: LazyRetryOptions,
 ): ComponentType<P & LazyRetryHostProps> {
   // Shared by every mount, so a component whose chunk already loaded renders
   // on the next mount without suspending again. Replaced only by a retry.
@@ -138,56 +150,58 @@ export function lazyRetry<P extends object>(
         fallback={(error) => (
           <>
             {keepOnFailure}
-            {layout === 'menu' ? (
-              <>
-                <ErrorNotice
-                  id={noticeId}
-                  variant="inline"
-                  className="px-2 py-1.5"
-                  title={title()}
-                  message={error.message}
-                  messageClassName="sr-only"
-                />
-                <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={event => {
-                  // Kept open so the part loads in place.
-                  event.preventDefault()
-                  menuToFocus.current = (event.currentTarget as HTMLElement | null)?.closest<HTMLElement>('[role="menu"]') ?? null
-                  retry()
-                }}>
-                  {i18nT('components.errorBoundary.try_again')}
-                </DropdownMenuItem>
-                <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => window.location.reload()}>
-                  {i18nT('components.errorBoundary.reload_page')}
-                </DropdownMenuItem>
-                {askAgent && <ErrorNoticeMenuItem Item={DropdownMenuItem} message={error.message} describedBy={noticeId} />}
-              </>
-            ) : layout === 'inline' ? (
-              <span className={FRAME_CLASS.inline} title={error.message}>
-                {/* No hand-off: the unsent composer draft beside this line (the chat's,
-                    or a ChatEmbed's around a message) is unsaved. */}
-                {/* One line, never taller than the row: a raw chunk URL would
-                    take the row's width, so it is read out and shown on hover,
-                    and the title truncates when the row is narrow. */}
-                <ErrorNotice
-                  variant="inline"
-                  title={title()}
-                  message={error.message}
-                  messageClassName="sr-only"
-                  className="min-w-0"
-                />
-                {retryButtons}
-              </span>
-            ) : (
-              <div className={FRAME_CLASS[layout]}>
-                <ErrorNotice
-                  title={title()}
-                  message={error.message}
-                  askAgent={askAgent}
-                  onHandoff={onHandoff}
-                  footer={<div className="flex items-center gap-2">{retryButtons}</div>}
-                />
-              </div>
-            )}
+            <ReadFrame message={error.message} read={read}>
+              {layout === 'menu' ? (
+                <>
+                  <ErrorNotice
+                    id={noticeId}
+                    variant="inline"
+                    className="px-2 py-1.5"
+                    title={title()}
+                    message={error.message}
+                    messageClassName="sr-only"
+                  />
+                  <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={event => {
+                    // Kept open so the part loads in place.
+                    event.preventDefault()
+                    menuToFocus.current = (event.currentTarget as HTMLElement | null)?.closest<HTMLElement>('[role="menu"]') ?? null
+                    retry()
+                  }}>
+                    {i18nT('components.errorBoundary.try_again')}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => window.location.reload()}>
+                    {i18nT('components.errorBoundary.reload_page')}
+                  </DropdownMenuItem>
+                  {askAgent && <ErrorNoticeMenuItem Item={DropdownMenuItem} message={error.message} describedBy={noticeId} />}
+                </>
+              ) : layout === 'inline' ? (
+                <span className={FRAME_CLASS.inline} title={error.message}>
+                  {/* No hand-off: the unsent composer draft beside this line (the chat's,
+                      or a ChatEmbed's around a message) is unsaved. */}
+                  {/* One line, never taller than the row: a raw chunk URL would
+                      take the row's width, so it is read out and shown on hover,
+                      and the title truncates when the row is narrow. */}
+                  <ErrorNotice
+                    variant="inline"
+                    title={title()}
+                    message={error.message}
+                    messageClassName="sr-only"
+                    className="min-w-0"
+                  />
+                  {retryButtons}
+                </span>
+              ) : (
+                <div className={FRAME_CLASS[layout]}>
+                  <ErrorNotice
+                    title={title()}
+                    message={error.message}
+                    askAgent={askAgent}
+                    onHandoff={onHandoff}
+                    footer={<div className="flex items-center gap-2">{retryButtons}</div>}
+                  />
+                </div>
+              )}
+            </ReadFrame>
           </>
         )}
       >

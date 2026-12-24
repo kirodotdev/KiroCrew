@@ -1,7 +1,7 @@
-import { QueryClient } from '@tanstack/react-query'
+import { QueryCache, QueryClient } from '@tanstack/react-query'
 import { isEdgeChallengeError, isPermissionRefusal } from './apiError'
 import { edgeThrottleDelayMs } from './edgeThrottleRetry'
-import { sharedRetryDelayMs } from './transportHealth'
+import { isLateOutageFailure, markQueryRead, sharedRetryDelayMs } from './transportHealth'
 import { isInstancesDisabledError } from '../utils/instancesDisabled'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
@@ -148,6 +148,13 @@ export const retryDelayPolicy = (attempt: number, error: unknown): number =>
  */
 export function newQueryClient(): QueryClient {
   const client = new QueryClient({
+    queryCache: new QueryCache({
+      onError: (error, query) => {
+        // Answered with the ended outage's refusal: read it again before anything shows it.
+        if (isLateOutageFailure(error) && query.isActive()) queueMicrotask(() => { query.fetch().catch(() => {}) })
+        else markQueryRead(error)
+      },
+    }),
     defaultOptions: {
       queries: {
         retry: retryPolicy,

@@ -40,6 +40,7 @@ import { isSectionMarkerRow } from '../pages/chat/SectionMarkerRow'
 import { useChatSetting } from '../hooks/useChatSetting'
 import { useRedactionHostsReload } from './chat/useRedactionHostsReload'
 import ErrorNotice from './ErrorNotice'
+import { useNoticeHidden } from '../hooks/useOutageStand'
 import { GUIDE_KEEP_CLEAR } from '../guide/trustRoot'
 import VoicePlaybackNotice from './VoicePlaybackNotice'
 import StatusNotice from './StatusNotice'
@@ -758,7 +759,7 @@ export default function ChatPane({
   // load: only while this slot's first page is in flight and nothing of it is
   // in the store yet. A cached revisit has its page at once, so it never shows
   // on a later refresh; a host that cannot vouch for history never sees it.
-  const firstPageSkeleton = historyKnown && slotDetailLoading && allMessages.length === 0
+  const firstPageLoading = historyKnown && slotDetailLoading && allMessages.length === 0
   useEffect(() => {
     if (slotDetail?.messages) {
       dispatch(hydrateSlotMessages({ slot: slotKey, messages: slotDetail.messages, queue: slotDetail.queue, hasMore: slotDetail.has_more, bounded: hydrateLimit !== undefined, total: slotDetail.total, running: slotDetail.running, nextBefore: slotDetail.next_before }))
@@ -779,6 +780,9 @@ export default function ChatPane({
   // mounted pane) answers the failed hydrate, as it clears the chat page's own load notice.
   // On the warm path the warm stands in for the hydrate read: its failure shows the same notice.
   const slotDetailFailed = heldWarm.warm ? heldWarm.failed : slotDetailQueryFailed && !transcriptLoaded
+  // While the ConnectionBanner stands for that notice, the pane still reads as loading.
+  const historyAway = useNoticeHidden(slotDetailFailed ? 'history' : null, true)
+  const firstPageSkeleton = firstPageLoading || (historyAway && allMessages.length === 0)
   // That page also sets the hydrated latch, which only a later successful hydrate (the hidden Retry) would otherwise set.
   const failedHydrateAnswered = !heldWarm.warm && slotDetailQueryFailed && transcriptLoaded
   useEffect(() => {
@@ -1556,6 +1560,7 @@ export default function ChatPane({
           testId="chat-pane-effort-capabilities-error"
           message={provider.capabilities.reasoningEffort && selectionCapabilitiesFailed(selectionCapabilitiesQ)
             ? i18nT('pages.chatPage.effort_options_unavailable') : ''}
+          read
         />
         {/* No hand-off: this pane holds an unsent draft; the reads retry in place. */}
         <ErrorNotice
@@ -1563,6 +1568,7 @@ export default function ChatPane({
           className="mx-4 mt-2"
           testId="chat-pane-model-default-error"
           message={chipDefault.failed ? i18nT('pages.settings.chatPanel.failed_to_load_config') : ''}
+          read
         />
         {/* No hand-off: the composer draft is untouched by a failed stop; the
             turn is still running, so the Stop button stays for a retry. */}

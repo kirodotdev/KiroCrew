@@ -820,7 +820,7 @@ export default function App() {
           {/* Inert does not reach what main portals out (the guide pill, a
               link preview, a page's Modal): take those off screen with it. */}
           <OffScreenOverlayScope offScreen={contentCovered || relayActive !== null}>
-          <ConnectionBanner covered={contentCovered} />
+          <ConnectionBanner covered={contentCovered || relayActive !== null} />
           <MigrationCheck />
           {/* Route-independent, unlike MigrationCheck: "you crashed" is true of
               the app, not of the page, and the launch after a crash rarely lands

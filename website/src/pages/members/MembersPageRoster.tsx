@@ -752,9 +752,10 @@ export function MembersPageRosterColumn({
                 drawer block; a read failure on a page holding no draft is safe
                 to hand to the agent. */}
             {patrol.failed && (
-              <div className="px-4 pb-2">
+              <div className="px-4 pb-2 empty:hidden">
                 <ErrorNotice
                   message={t('pages.membersPage.patrol_error_roster')}
+                  read
                   variant="inline"
                   askAgent
                   testId="member-roster-patrol-error"
@@ -768,9 +769,10 @@ export function MembersPageRosterColumn({
                 said here, where it would have been, not dropped. No draft on this
                 page, so the hand-off is safe. */}
             {ownerCheckFailed && (
-              <div className="px-4 pb-2">
+              <div className="px-4 pb-2 empty:hidden">
                 <ErrorNotice
                   message={t('pages.membersPage.owner_check_failed')}
+                  read
                   variant="inline"
                   askAgent
                   testId="member-roster-owner-check-error"
@@ -778,9 +780,10 @@ export function MembersPageRosterColumn({
               </div>
             )}
             {teamsNoticeShown && (
-              <div className="px-4 pb-2">
+              <div className="px-4 pb-2 empty:hidden">
                 <ErrorNotice
                   message={t('pages.membersPage.teams_load_failed')}
+                  read
                   variant="inline"
                   askAgent
                   onDismiss={dismissTeamsNotice}

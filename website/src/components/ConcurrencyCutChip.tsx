@@ -12,6 +12,7 @@ import { cn } from '../lib/utils'
 import { useAppSelector } from '../store'
 import { findReport } from '../utils/errorReport'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
+import { useNoticeHidden } from '../hooks/useOutageStand'
 
 /**
  * Chat-header chip for a concurrency cut the adaptive controller holds.
@@ -75,7 +76,9 @@ export function useThrottleView(): { view: ThrottleView | undefined; error: unkn
     retry: 1,
     retryDelay: THROTTLE_RETRY_MS,
   })
-  const reported = isError && connected ? error : null
+  // Withheld as well while the ConnectionBanner says it, though the socket is up.
+  const outage = useNoticeHidden(isError ? 'spawnAdaptive' : null, true)
+  const reported = isError && connected && !outage ? error : null
   return { view: reported != null ? undefined : data?.throttle, error: reported }
 }
 

@@ -2,7 +2,7 @@ import { useState, useCallback, useMemo } from 'react'
 import { createTranscriptRenderers, type TranscriptRendererOptions } from '../pages/chat/transcriptRenderers'
 import type { ComposerBusyMode } from './ChatInput'
 import type { CrewmateIdentity } from '../pages/chat/CrewmateMessage'
-import ErrorNotice from './ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from './ErrorNotice'
 import { Btn } from './ui'
 import { i18nT } from '../i18n/t'
 import { earlierConversationRenderer, foldEarlierConversation } from './EarlierConversation'
@@ -167,15 +167,18 @@ export function ChatPaneAboveRows({ slotKey, activeSlot, messages, paneMessages,
   return (
     <>
       {slotDetailFailed && (
-        <div className="mx-4 my-2 flex items-start gap-2">
+        <div className="mx-4 my-2 flex items-start gap-2 empty:hidden">
           {/* No hand-off: the composer draft (`input`) in this pane is unsaved local
               state. The retry is the recovery path for the hydration read. */}
           <ErrorNotice
             className="flex-1"
             testId="chat-pane-hydrate-error"
             message={i18nT('components.chatPane.history_load_failed')}
+            read
           />
-          <Btn onClick={() => { void refetchSlotDetail() }}>{i18nT('components.chatPane.retry')}</Btn>
+          <HiddenWhileWaiting message={i18nT('components.chatPane.history_load_failed')} read>
+            <Btn onClick={() => { void refetchSlotDetail() }}>{i18nT('components.chatPane.retry')}</Btn>
+          </HiddenWhileWaiting>
         </div>
       )}
       {/* A crewmate whose whole history is machinery (a patroller that
