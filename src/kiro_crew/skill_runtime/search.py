@@ -260,7 +260,9 @@ def search_skills_report(
     ]
     terms = sorted(sk.recall_terms((query or "").strip().lower()))
     if not terms:
-        return SkillSearchReport([], building)
+        # A name can be all stop words or one letter; the user still asked for it.
+        named = [row for row in rows if row.get("user_only")]
+        return SkillSearchReport(named[offset : offset + limit], building)
     # Ask every term across both surfaces: a metadata hit must not suppress
     # the other query words found only in the procedure.
     matched: dict[str, set[str]] = {}

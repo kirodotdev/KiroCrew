@@ -437,6 +437,9 @@ def _skill_scope(
             work_dir=work_dir,
             also_allowed=frozenset(c.name for c in copies),
             session_dir=session_dir,
+            whole_catalog=kas_skill_scope.reads_whole_catalog(
+                agent, spec, agents_dir=spec_dir, work_dir=work_dir
+            ),
         )
     except Exception:  # see the docstring: only the copies stay usable
         return _failed([c.name for c in copies]), tuple(c.uri for c in copies)

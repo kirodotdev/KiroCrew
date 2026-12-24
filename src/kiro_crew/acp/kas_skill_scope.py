@@ -712,6 +712,14 @@ def _spec_globs(
     return inherited_skill_globs(work_dir) if can_inherit_skills(spec) else []
 
 
+def reads_whole_catalog(
+    agent: str, spec: dict[str, Any], *, agents_dir: Path, work_dir: str | Path | None
+) -> bool:
+    """Whether Crew serves this agent its whole catalog, not a skill scope of the agent's
+    own. :func:`scope_globs` answers ``None`` for both when the two match the same trees."""
+    return _spec_globs(agent, spec, agents_dir / f"{agent}.json", work_dir) is None
+
+
 def scope_globs(
     agent: str,
     spec: dict[str, Any],
@@ -843,6 +851,7 @@ def skill_scope_rules(
     work_dir: str | Path | None = None,
     also_allowed: frozenset[str] = frozenset(),
     session_dir: str | Path | None = None,
+    whole_catalog: bool = True,
 ) -> list[dict[str, Any]]:
     """The ``permissions`` rules that hold a KAS session to the skills *globs* match.
 
@@ -852,7 +861,8 @@ def skill_scope_rules(
     scope is then the default trees as Crew admits them. An empty scope denies every
     skill. A skill only the user may start (:func:`user_only_names`) is denied in every
     scope, the whole catalog included, where Crew can load it for the user
-    (:func:`held_in_default_trees`). *also_allowed* are names in scope that *globs* do not show: the copies
+    (:func:`held_in_default_trees`, which *whole_catalog*, :func:`reads_whole_catalog`, is
+    for). *also_allowed* are names in scope that *globs* do not show: the copies
     :func:`refused_skill_copies` made. *session_dir* is the ``cwd`` the session
     is created with, whose ``.kiro/skills`` KAS loads; *work_dir* when ``None``. A
     sub-agent on its parent's runtime may run in another checkout than the
@@ -863,8 +873,8 @@ def skill_scope_rules(
     if globs is None:
         trees = _default_tree_globs(session_dir or work_dir)
         if not _unadmitted_workspace_skills(session_dir or work_dir):
-            return _denied_by_name(held_in_default_trees(trees))
-        globs, held = trees, held_in_default_trees(trees)
+            return _denied_by_name(held_in_default_trees(trees, whole_catalog=whole_catalog))
+        globs, held = trees, held_in_default_trees(trees, whole_catalog=whole_catalog)
     else:
         held = user_only_names(globs)
     names = sorted(n for n in (skill_names(globs) - held) | also_allowed if _literal(n))
@@ -1483,13 +1493,15 @@ def refused_skill_copies(
             refused.append(path)
     copies: list[SkillCopy] = []
     root = paths.data_home() / COPY_DIR_NAME
+    trees = _default_tree_globs(work_dir)
+    whole = reads_whole_catalog(agent, spec, agents_dir=agents_dir, work_dir=work_dir)
     for path in refused:
         read = _kept_skill_read(path)
         if read is None or read[0] > _MAX_COPY_BYTES:
             continue
         _size, text, front, body, _st, _seen = read
         if user_only(parse_frontmatter(text, SKILL_LOADER)) and (
-            globs is not None or path in _kept_files(served_trees(_default_tree_globs(work_dir)))
+            globs is not None or path in _kept_files(served_trees(trees, whole_catalog=whole))
         ):
             continue  # Crew loads it for the user, and KAS must not offer it
         # Every name a rule may have been written against: kiro-cli's (read

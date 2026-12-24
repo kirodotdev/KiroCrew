@@ -74,6 +74,22 @@ def test_the_index_says_nothing_about_held_skills_when_there_are_none(tmp_path):
     assert "only the user starts them" not in alone.get_context(budget=20_000)
 
 
+@pytest.mark.parametrize("discovery_only", [False, True])
+@pytest.mark.parametrize("pinned", [False, True])
+def test_the_instruction_stays_when_no_skill_is_left_to_list(tmp_path, discovery_only, pinned):
+    root = tmp_path / "skills"
+    _create_skill(root, "held", HELD.format("held", FLAG))
+    if pinned:
+        _create_skill(root, "rules", HELD.format("rules", "always: true\n"))
+    alone = _settled(SkillsLoader(root, install_builtins=False))
+
+    text = alone.get_context(budget=20_000, discovery_only=discovery_only)
+
+    assert text.count("skill_search that exact name") == 1
+    assert ("BODY rules" in text) is pinned
+    assert "held" not in text.replace("BODY rules", "")
+
+
 def test_a_trigger_does_not_load_it(loader):
     assert loader.get_triggered_skills("please sharpen the plan") == ["open"]
 
@@ -99,6 +115,14 @@ def test_a_search_finds_one_whose_own_name_holds_the_word_skill(tmp_path):
 
     assert [r["key"] for r in held.search_skills_report("Skill Builder").matches] == [key]
     assert not held.search_skills_report("builder").matches
+
+
+@pytest.mark.parametrize("name", ["R", "how"])
+def test_a_search_finds_one_whose_name_is_no_search_term(tmp_path, name):
+    _create_skill(tmp_path / "skills", name, HELD.format(name, FLAG))
+    held = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
+
+    assert [r["key"] for r in held.search_skills_report(name).matches] == [name]
 
 
 def test_browsing_still_lists_it_marked(loader):
@@ -228,6 +252,32 @@ async def test_kas_is_told_not_to_offer_it(monkeypatch, kas_skill_home, agent): 
 
     assert {"open-0", "open-1", "open-2"} <= offered
     assert not {n for n in offered if n.lower().startswith("held")}
+
+
+@pytest.mark.asyncio
+async def test_kas_is_told_when_the_agent_maps_the_very_trees_it_would_inherit(
+    kas_skill_home,  # noqa: F811
+):
+    home = kas_skill_home
+    home.skill("open")
+    home.skill("held", FLAG)
+    _kas_agent("mapped", {"tools": ["*"], "resources": [f"skill://{home.skills}/*/SKILL.md"]})
+
+    assert kas_offers(home, await home.entry("mapped")) == {"open"}
+
+
+@pytest.mark.asyncio
+async def test_no_skill_past_a_file_bound_stays_offered(monkeypatch, kas_skill_home):  # noqa: F811
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", 2)
+    for i in range(4):
+        home.skill(f"held-{i}", FLAG)
+    _kas_agent("kirocrew-worker", {"tools": ["*"]})
+
+    [rule] = skill_rules(await home.entry("kirocrew-worker"))
+
+    assert rule["match"] == [f"held-{i}" for i in range(4)]
 
 
 @pytest.mark.asyncio

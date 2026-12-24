@@ -381,7 +381,7 @@ def get_context(
     notice = (
         sk._DISCOVERY_IN_PROGRESS_NOTICE if loader.catalog_status(project_dir) == "building" else ""
     )
-    if not all_skills:
+    if not all_skills and not (user_only_hint and budget is not None):
         return notice
     if budget is None:
         return notice + loader._legacy_context(
@@ -600,9 +600,14 @@ def get_context(
         if index_counts_out is not None:
             index_counts_out["listed"] = len(lines) if admitted_block else 0
             index_counts_out["total"] = len(ranked)
-    elif index_counts_out is not None:
-        index_counts_out["listed"] = 0
-        index_counts_out["total"] = 0
+    else:
+        # Nothing to list, but the user can still name a skill that was held back.
+        alone = f"## Available Skills\n\n{user_only_hint}\n"
+        if user_only_hint and len(wrap([alone])) <= optional_budget:
+            optional.append(alone)
+        if index_counts_out is not None:
+            index_counts_out["listed"] = 0
+            index_counts_out["total"] = 0
 
     return notice + (required if required_parts_out is None else "") + wrap(optional)
 

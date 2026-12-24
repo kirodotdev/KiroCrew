@@ -17,7 +17,8 @@ def user_only_names(globs: list[str]) -> set[str]:
     """The names KAS gives the user-only skills *globs* match. Blocking.
 
     A name that another matched skill also has, one the model may start, is left out:
-    a rule names skills, not files, and would take that skill away too.
+    a rule names skills, not files, and would take that skill away too. Every match is
+    read: a scan that stopped early would leave the rest offered with nothing to say so.
     """
     from kiro_crew.acp import kas_skill_scope as scope
     from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
@@ -37,8 +38,6 @@ def user_only_names(globs: list[str]) -> set[str]:
             if match in seen or not os.path.isfile(probe):
                 continue
             seen.add(match)
-            if len(seen) > scope._MAX_SKILL_FILES:
-                return held - offered
             raw = safe_read_prefix(_share_as_drive(probe), scope._FRONTMATTER_BYTES)
             if raw is None:
                 continue
@@ -50,12 +49,13 @@ def user_only_names(globs: list[str]) -> set[str]:
     return held - offered
 
 
-def served_trees(trees: list[str]) -> list[str]:
-    """The default-tree globs *trees* whose skills Crew's own catalog serves. Blocking.
+def served_trees(trees: list[str], *, whole_catalog: bool) -> list[str]:
+    """The default-tree globs *trees* whose skills Crew itself can load. Blocking.
 
-    ``~/.kiro/skills`` is in the catalog only as an extra skill path (the user's, or the
-    edition's), and Kiro cloud's replica never is. A workspace tree is in *trees* only for
-    a trusted project, which the catalog serves too.
+    Kiro cloud's replica never is one. An agent with a skill scope of its own reaches
+    ``~/.kiro/skills`` through that scope. A *whole_catalog* agent reads Crew's catalog,
+    which holds that folder only as an extra skill path (the user's, or the edition's). A
+    workspace tree is in *trees* only for a trusted project, which both serve.
     """
     from kiro_crew.config import paths
     from kiro_crew.config.loader import KiroCrewConfig
@@ -63,8 +63,10 @@ def served_trees(trees: list[str]) -> list[str]:
     from kiro_crew.skills import skills_dir
     from kiro_crew.skills_discovery import _read_edition_paths, _screen_extra_paths
 
-    folder = paths.kiro_home() / "skills"
     unserved = set(replica_skill_globs())
+    if not whole_catalog:
+        return [tree for tree in trees if tree not in unserved]
+    folder = paths.kiro_home() / "skills"
     extra = _screen_extra_paths(KiroCrewConfig.load())
     roots = {skills_dir().resolve(), *extra, *(_read_edition_paths(extra) or [])}
     if folder.resolve() not in roots:
@@ -72,11 +74,11 @@ def served_trees(trees: list[str]) -> list[str]:
     return [tree for tree in trees if tree not in unserved]
 
 
-def held_in_default_trees(trees: list[str]) -> set[str]:
+def held_in_default_trees(trees: list[str], *, whole_catalog: bool) -> set[str]:
     """:func:`user_only_names` of the :func:`served_trees` among *trees*, less a name that
     a skill of the other trees has. Blocking."""
     from kiro_crew.acp.kas_skill_scope import skill_names
 
-    served = served_trees(trees)
+    served = served_trees(trees, whole_catalog=whole_catalog)
     held = user_only_names(served)
     return held - skill_names([tree for tree in trees if tree not in served]) if held else held
