@@ -668,7 +668,8 @@ def _claude_imports(holders: Iterable[Path]) -> Iterator[Path]:
         head = safe_read_prefix(_share_as_drive(str(holder)), _CLAUDE_MEMORY_READ_BYTES)
         if head is None:
             continue
-        text = head.decode("utf-8", errors="replace")
+        # A byte-order mark is not part of line 1: left in, it hides an import there.
+        text = head.decode("utf-8", errors="replace").removeprefix("\ufeff")
         # The shared fence machine decides what is inside a block. Lines reach it with
         # their indentation removed, as this reader has always read them, so a fence
         # nested in a list item still counts as one.
