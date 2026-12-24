@@ -1477,21 +1477,96 @@ class TestAChatWhoseModeIsNotItsOwnKeepsItsCleanWakeMark:
         assert state.get_slot(KEY)._wake_foreign_wrote is True
 
     @pytest.mark.asyncio
-    async def test_a_chat_waiting_on_its_turned_off_report_is_recorded_marked(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("since", "recorded"),
+        [
+            # Its clean mark alone never stands in for the mode the owner is still to hear about.
+            ({}, ("trust", False)),
+            ({"_trust_reads": True}, ("trust_reads", True)),
+            ({"_mode_own_pick": True}, ("normal", True)),
+        ],
+    )
+    async def test_a_chat_waiting_on_its_turned_off_report_keeps_that_report(
+        self, home: Path, since: dict, recorded: tuple
     ) -> None:
-        # Someone may write in it before that record lands, and it holds no mode to keep.
-        pending: list[frozenset] = []
-        monkeypatch.setattr(
-            chat_trust_restart, "_set_pending", lambda _state, entries: pending.append(entries)
-        )
         state = await _boot(home)
-        pending.clear()
-        session = slot_history_key(state.get_slot(KEY))
-        entry = chat_trust_restart.HeldMode(KEY, "trust", session, wake_clean=True)
-        await _restore_and_report(state, (entry,))
-        [lost] = pending[0]
-        assert lost.key == KEY and lost.wake_clean is False
+        slot = state.get_slot(KEY)
+        slot._wake_foreign_wrote = False
+        for name, value in since.items():
+            setattr(slot, name, value)
+        writer = getattr(state, chat_trust_restart._WRITER_ATTR)
+        lost = chat_trust_restart.HeldMode(KEY, "trust", slot_history_key(slot))
+        writer.pending = frozenset({lost})
+        [entry] = chat_trust_restart._held_or_pending(state, writer)
+        assert ((entry.mode, entry.keep), entry.wake_clean) == (recorded, True)
+
+
+async def _someone_writes_then_crash(state) -> None:
+    """A third chat's text reaches the chat; nothing yields before the process dies."""
+    from kiro_crew.dashboard.deny_override import mark_wake_foreign
+
+    chat_trust_restart.start_prompt_writer(state)
+    mark_wake_foreign(state.get_slot(KEY))
+
+
+class TestACrashRightAfterSomeoneElseWroteNeverRestoresACleanMark:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", [_follows_its_creator, _seeded_by_its_profile, _holds_no_mode])
+    async def test_in_a_running_chat(self, home: Path, mode) -> None:
+        before = await _boot(home)
+        slot = before.get_slot(KEY)
+        slot._wake_foreign_wrote = False
+        mode(slot)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
+        await _someone_writes_then_crash(before)
+        after = await _boot(home)
+        assert after.get_slot(KEY)._wake_foreign_wrote is True
+
+    @pytest.mark.asyncio
+    async def test_in_a_chat_on_its_own_trust(self, home: Path) -> None:
+        before = await _clean_trusted(home)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
+        await _someone_writes_then_crash(before)
+        after = await _boot(home)
+        assert after.get_slot(KEY)._wake_foreign_wrote is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("wrote", "flushed"), [(True, False), (True, True), (False, True)])
+    async def test_before_the_boot_gave_the_mark_back(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, wrote: bool, flushed: bool
+    ) -> None:
+        first = await _boot(home)
+        first.get_slot(KEY)._wake_foreign_wrote = False
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, first)
+
+        async def _write_flush_then_crash(state, _held) -> None:
+            if wrote:
+                await _someone_writes_then_crash(state)
+            if flushed:
+                await asyncio.to_thread(chat_trust_restart.record, state)
+
+        with monkeypatch.context() as crash:
+            crash.setattr(chat_trust_restart, "restore_or_report", _write_flush_then_crash)
+            await _boot(home)
+        after = await _boot(home)
+        assert after.get_slot(KEY)._wake_foreign_wrote is wrote
+
+    @pytest.mark.asyncio
+    async def test_while_a_pick_is_being_saved(self, home: Path) -> None:
+        from kiro_crew.dashboard.deny_override import mark_wake_foreign
+
+        state = await _boot(home)
+        slot = state.get_slot(KEY)
+        slot._wake_foreign_wrote = False
+        release = await asyncio.to_thread(
+            chat_trust_restart.propose, state, [slot], "trust", owner_set=True
+        )
+        assert release is not None
+        mark_wake_foreign(slot)
+        [entry] = chat_trust_restart._held_or_pending(
+            state, getattr(state, chat_trust_restart._WRITER_ATTR)
+        )
+        assert entry.mode == "trust" and entry.wake_clean is False
 
 
 def test_a_write_since_the_boot_read_keeps_the_chat_marked() -> None:
@@ -1529,17 +1604,24 @@ def test_a_record_from_before_wake_marks_were_kept_restores_the_owners_chat_clea
     assert restored._wake_foreign_wrote is False
 
 
-def test_a_wake_mark_never_waits_on_the_record_writer(monkeypatch) -> None:
-    from kiro_crew.dashboard.deny_override import mark_wake_foreign
+def test_only_a_mark_that_stops_being_clean_removes_the_record(monkeypatch) -> None:
+    from kiro_crew.dashboard.deny_override import clear_wake_foreign, mark_wake_foreign
 
-    drops: list[object] = []
-    monkeypatch.setattr(chat_trust_restart, "_drop_record_if_narrowed", drops.append)
+    slot = SimpleNamespace(key=KEY, _wake_foreign_wrote=True)
+    state = SimpleNamespace(_slots={KEY: slot})
+    writer = chat_trust_restart._Writer()
+    setattr(state, chat_trust_restart._WRITER_ATTR, writer)
     scheduled: list[object] = []
-    loop = SimpleNamespace(call_soon_threadsafe=lambda fn, target: scheduled.append(target))
-    target = SimpleNamespace(loop=loop)
+    loop = SimpleNamespace(call_soon_threadsafe=lambda _fn, target: scheduled.append(target))
+    target = SimpleNamespace(loop=loop, state=lambda: state)
     monkeypatch.setattr(chat_trust_restart, "_prompt_target", target)
-    slot = SimpleNamespace(_wake_foreign_wrote=False)
+    removed: list[str] = []
+    monkeypatch.setattr(kept_grants, "remove_record", lambda name: removed.append(name) or True)
+    clear_wake_foreign(slot)
+    assert removed == [] and scheduled == [target]
+    [clean] = chat_trust_restart._held_or_pending(state, writer)
+    writer.written, sampled = frozenset({clean}), writer.gen
     mark_wake_foreign(slot)
-    assert slot._wake_foreign_wrote is True
-    # Only scheduled, off the loop: the commit lock a write holds is never taken here.
-    assert scheduled == [target] and drops == []
+    # Gone before the text runs, and a write sampled before it can no longer land.
+    assert removed == [kept_grants.CHATS_RECORD] and writer.gen > sampled
+    assert scheduled == [target, target]

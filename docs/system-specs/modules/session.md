@@ -848,7 +848,9 @@ choose"). The periodic flush, the shutdown save every restart runs
 slot's mode changes write the open persistent chats holding a mode to the signed
 chats record (`kept_grants.CHATS_RECORD`), and each open chat only its owner and its
 verified creator wrote in (`wake_clean`, given back at the restore whether or not a mode
-comes back, for its job wakes: [acp-client](acp-client.md)). A mode pick (one chat's, Approve for me's,
+comes back, for its job wakes: [acp-client](acp-client.md)). A mode turned off, or a
+clean mark someone else's text ended, removes a record that still holds it before the
+change returns, so a crash before the next write never brings it back. A mode pick (one chat's, Approve for me's,
 All chats') also writes it before it is answered (`record_acknowledged`, which
 samples again when another change fenced its write out), so a crash right after
 the answer keeps the mode it acknowledged. A card's Trust whose press
