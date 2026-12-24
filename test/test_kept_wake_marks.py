@@ -38,9 +38,9 @@ def kept_wake_marks():
 
 
 @pytest.fixture(autouse=True)
-def _no_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_deadline(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """A slow runner never makes the exit give up on its write; a test that wants that says so."""
-    monkeypatch.setattr(crash_dump_store, "MARKER_STEP_BOUND_SECS", FALLBACK_TIMEOUT_SECS)
+    _floor_monkeypatch.setattr(crash_dump_store, "MARKER_STEP_BOUND_SECS", FALLBACK_TIMEOUT_SECS)
 
 
 def _record() -> Path:
