@@ -818,6 +818,33 @@ def test_bundle_cut_log_drops_a_record_a_dropped_line_may_open(
     assert cut == "...[truncated: showing last %d bytes]...\n" % size + _NEXT
 
 
+def test_tail_truncation_keeps_credentials_attached_to_their_anchor(tmp_path, monkeypatch):
+    """A byte-offset tail must not strip a header name off its own credential.
+
+    ``_EXTRA_REDACTIONS`` anchors on the header NAME and redacts to end-of-line,
+    so a cut landing *inside* `Authorization: Basic <b64>` would keep the secret
+    and drop the token that redacts it. The tail therefore starts on a line
+    boundary. Built with a tiny max_bytes so the boundary is exercised without
+    writing 4 MiB. Its lines start records, as a cut member starts at one.
+    """
+    home = tmp_path / "home"
+    _isolate(monkeypatch, home)
+    monkeypatch.setattr(diagnostics, "_MAX_MEMBER_BYTES", 200)
+    monkeypatch.setattr(diagnostics, "_LEAD_IN_BYTES", 0)
+
+    secret = "TAILboundaryLEAK123456789abcdefXYZ"
+    # Pad so the 200-byte window starts partway through the padding line.
+    log = "x" * 300 + f"\n02:09:54 Authorization: Basic {secret}\n02:09:55 tail marker line\n"
+    (home / "gateway.log").write_text(log)
+
+    r = diagnostics.collect_bundle(output_dir=tmp_path / "out")
+    with zipfile.ZipFile(r.zip_path) as z:
+        gw = z.read("gateway.log").decode()
+
+    assert "tail marker line" in gw, "tail did not include the end of the log"
+    assert secret not in gw, "credential survived: tail cut it off its redaction anchor"
+
+
 def _cut_member(window: str, monkeypatch: pytest.MonkeyPatch, lead_in: int) -> str:
     """What the bundle keeps of a cut log whose last bytes, lead-in included, are *window*."""
     monkeypatch.setattr(diagnostics, "_LEAD_IN_BYTES", lead_in)
