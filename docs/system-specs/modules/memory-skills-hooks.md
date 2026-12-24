@@ -11890,6 +11890,18 @@ slow hook among several still logs both. An event in which no hook ran never
 logs it. The per-event line changes no hook's behaviour, order or verdict.
 `test_hook_fire_timing.py` pins both lines on both sides of the threshold.
 
+**The Hooks page's edit form sends only the fields the person changed.**
+`HookForm` (`website/src/pages/HooksPage.tsx`) keeps the body it opened with and,
+on Save, sends `PUT /api/hooks/{id}` only the fields that differ from it;
+`ScriptHookStore.update` sets each key present, so a form opened before another tab
+or an agent changed the hook leaves the fields it never touched (command, matcher,
+timeout, skills, scope) as they are now. A Save that changes nothing sends no request
+and closes the form; the create form sends every field. An event, its matcher and
+its matcher mode travel together, as do the scope's bot and folder: when one changed,
+its group is sent, so a stale tab cannot pair its value with another tab's. The form
+is held while an update is in flight. Two tabs that change the same field still keep
+the last save: the update carries no revision.
+
 ### `safe_read_file(path: str, *, canonical_gate: bool = False) -> str`
 
 Central guarded file read. Resolves the path via `expanduser().resolve()`, checks against

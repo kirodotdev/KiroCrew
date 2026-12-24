@@ -233,8 +233,11 @@ function timeAgo(ts: number): string {
   return _timeAgo(ts)
 }
 
-function HookForm({ hook, bots, onSave, onCancel, focusScope }: {
+function HookForm({ hook, bots, onSave, onCancel, focusScope, saving }: {
   hook?: Hook; bots: ScopeBot[]; onSave: (data: Partial<Hook>) => void; onCancel: () => void
+  /** An update from this form is in flight: Save waits for it, so a second Save is
+   *  not diffed against values the first one has already changed on the server. */
+  saving?: boolean
   /** Opened from a row that says to choose another bot or folder: bring the Runs in
    *  picker into view and focus it. */
   focusScope?: boolean
@@ -276,10 +279,34 @@ function HookForm({ hook, bots, onSave, onCancel, focusScope }: {
     (event === 'UserPromptSubmit' || event === 'AgentSpawn') && !command.trim()
   // A legacy/edited hook can arrive with skills that can no longer fire. Show
   // them read-only with a warning (never silently delete on mount — that would
-  // be data loss the user never asked for). The save sends skills unchanged;
-  // the backend rejects the invalid pairing with an actionable field-level
-  // error, and the warning banner tells the user what to change.
+  // be data loss the user never asked for). The backend validates the hook as
+  // merged with an edit and rejects the invalid pairing with an actionable
+  // field-level error, and the warning banner tells the user what to change.
   const inertSkills = !isSkillsCapable && skills.length > 0
+
+  // The matcher is dropped HERE, for a trigger whose payload cannot be
+  // filtered, so the value survives a round trip through the picker.
+  const body: Partial<Hook> = { name, event, matcher: dormantMark(event) ? '' : matcher, matcher_mode: matcherMode, command, skills, timeout, scope_bot: scopeBot, scope_folder: scopeFolder.trim() }
+  // The fields as the form shows them (the folder untrimmed, so removing stray
+  // spaces is a change), kept as they opened. An edit sends only the fields that
+  // differ: the server merges per key, so a tab opened before another tab or an
+  // agent changed this hook does not put back the fields this tab never touched.
+  // An event, its matcher and its mode mean something only together, as do the bot
+  // and folder of the scope, so a change to one sends its group. An edit that
+  // changes nothing sends nothing.
+  const shown: Partial<Hook> = { ...body, scope_folder: scopeFolder }
+  const [opened] = useState(shown)
+  const save = () => {
+    if (saving) return
+    if (!hook) { onSave(body); return }
+    const keys = (Object.keys(shown) as (keyof Hook)[]).filter(k => JSON.stringify(shown[k]) !== JSON.stringify(opened[k])
+      // Spaces only added around the folder it opened with are not a change; removing any is.
+      && (k !== 'scope_folder' || body.scope_folder !== opened.scope_folder?.trim() || !shown.scope_folder?.includes(opened.scope_folder ?? '')))
+    for (const group of [['event', 'matcher', 'matcher_mode'], ['scope_bot', 'scope_folder']] as (keyof Hook)[][]) {
+      if (group.some(k => keys.includes(k))) keys.push(...group)
+    }
+    onSave(Object.fromEntries(keys.map(k => [k, body[k]])) as Partial<Hook>)
+  }
 
   // Dynamic placeholder text per matcher mode
   const matcherPlaceholder = isToolHook
@@ -296,6 +323,9 @@ function HookForm({ hook, bots, onSave, onCancel, focusScope }: {
     <Card>
       <CardTitle>{hook ? i18nT('pages.hooksPage.edit_hook') : i18nT('pages.hooksPage.new_hook_2')} <InfoTip text={i18nT('pages.hooksPage.script_hooks_fire_shell_commands_on_chat_lifecyc')} /></CardTitle>
       <div className="flex flex-col gap-3">
+      {/* The fields are held while an update is in flight, so nothing typed then is
+          dropped when it lands; Save stays focusable and refuses the press (busy). */}
+      <fieldset disabled={saving} className="flex flex-col gap-3 min-w-0">
         <div className="flex gap-2 items-center flex-wrap">
           <Input placeholder={i18nT('pages.hooksPage.hook_name')} aria-label={i18nT('pages.hooksPage.hook_name')} value={name} onChange={e => setName(e.target.value)} />
           <SimpleSelect
@@ -482,10 +512,9 @@ function HookForm({ hook, bots, onSave, onCancel, focusScope }: {
               : i18nT('pages.hooksPage.saved_switched_off_never')}
           </div>
         )}
+      </fieldset>
         <div className="flex gap-2 items-center">
-          {/* The matcher is dropped HERE, for a trigger whose payload cannot be
-              filtered, so the value survives a round trip through the picker. */}
-          <SendBtn onClick={() => onSave({ name, event, matcher: dormantMark(event) ? '' : matcher, matcher_mode: matcherMode, command, skills, timeout, scope_bot: scopeBot, scope_folder: scopeFolder.trim() })}>{i18nT('pages.hooksPage.save')}</SendBtn>
+          <SendBtn onClick={save} busy={saving}>{i18nT('pages.hooksPage.save')}</SendBtn>
           <Btn onClick={onCancel} className="h-9 px-4 text-sm font-semibold rounded-lg">{i18nT('pages.hooksPage.cancel')}</Btn>
         </div>
       </div>
@@ -587,7 +616,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
 
   const mutOpts = { onSuccess: () => refresh(), onError: (e: Error) => e }
   const createMut = useMutation({ mutationFn: (data: Partial<Hook>) => api.createHook(data), ...mutOpts, onSuccess: () => { setCreating(false); refresh() } })
-  const updateMut = useMutation({ mutationFn: ({ id, data }: { id: string; data: Partial<Hook> }) => api.updateHook(id, data), ...mutOpts, onSuccess: () => { setEditing(null); refresh() } })
+  const updateMut = useMutation({ mutationFn: ({ id, data }: { id: string; data: Partial<Hook> }) => api.updateHook(id, data), ...mutOpts, onSuccess: (_r, { id }) => { setEditing(e => (e === id ? null : e)); refresh() } })
   const deleteMut = useMutation({
     mutationFn: (id: string) => api.deleteHook(id),
     // Refetch BEFORE the armed-delete hook re-enables the row (mutateAsync
@@ -628,7 +657,11 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
   const unsentNotice = unsentHookErr && open('unsent', unsentHookErrAt) ? (unsentHookErr instanceof Error ? unsentHookErr.message : String(unsentHookErr)) : null
   const providerNotice = providerHookErr && open('provider', providerHookErrAt) ? (providerHookErr instanceof Error ? providerHookErr.message : String(providerHookErr)) : null
   const handleCreate = (data: Partial<Hook>) => createMut.mutate(data)
-  const handleUpdate = (id: string, data: Partial<Hook>) => updateMut.mutate({ id, data })
+  const handleUpdate = (id: string, data: Partial<Hook>) => {
+    // Nothing changed: no request, but close as a save does, clearing a failed update's error.
+    if (Object.keys(data).length === 0) { updateMut.reset(); setEditing(null); return }
+    updateMut.mutate({ id, data })
+  }
   const handleToggle = (id: string) => toggleMut.mutate(id)
   const handleTest = (id: string) => {
     if (testInFlight.current) return
@@ -917,7 +950,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
 
         {editing && (() => {
           const h = hooks.find(x => x.id === editing)
-          return h ? <HookForm key={h.id} hook={h} bots={bots} focusScope={editFocusScope} onSave={data => handleUpdate(h.id, data)} onCancel={() => setEditing(null)} /> : null
+          return h ? <HookForm key={h.id} hook={h} bots={bots} focusScope={editFocusScope} saving={updateMut.isPending && updateMut.variables?.id === h.id} onSave={data => handleUpdate(h.id, data)} onCancel={() => setEditing(null)} /> : null
         })()}
 
         <Card>
