@@ -494,6 +494,8 @@ class TestAModuleLevelExceptionDropsItsTracebackWhenTheModuleIsDone:
             module=module, callspec=types.SimpleNamespace(params={"error": error})
         )
 
-        dropped = root_conftest.release_module_tracebacks(item, types.SimpleNamespace(module=module))
+        dropped = root_conftest.release_module_tracebacks(
+            item, types.SimpleNamespace(module=module)
+        )
 
         assert (dropped, error.__traceback__) == (1, None)

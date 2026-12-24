@@ -1122,6 +1122,7 @@ def _drain_windows_proactor_finalizers() -> None:
 
     atexit.register(_final_gc_pass)
 
+
 #: The containers the walk in :func:`release_module_tracebacks` looks inside.
 _TABLE_CONTAINERS = (dict, list, tuple, set, frozenset)
 
