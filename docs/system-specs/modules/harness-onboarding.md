@@ -492,6 +492,10 @@ maps each id to a probe returning a `BackendInstallState` that names the missing
 component and the command that fixes it. When the missing component is the harness's
 ACP adapter and the harness's own CLI resolves, `present_components` names that CLI,
 so the install card asks for the adapter by name rather than for the harness.
+When the command needs a tool a stock Linux image can lack, the launch record names it
+in `linux_install_tool` (goose's installer unpacks a `.tar.bz2`, so `bzip2`). On a Linux
+host without it the probe sets `install_tool_missing`, and the card gives the `apt` and
+`dnf` commands that install the tool before the harness's own command.
 
 **A harness in `ACP_BACKEND_LAUNCH` needs no probe and no row.** `_PROBES` binds
 `_probe_self_served` to every member of `ACP_BACKENDS_SELF_SERVED_ACP`, and that

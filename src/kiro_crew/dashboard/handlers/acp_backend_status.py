@@ -210,6 +210,8 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
             list(state.missing_components) if state.installed == MISSING else []
         ),
         "install_command": state.install_command,
+        # A tool that command needs and this host lacks; MISSING-only.
+        "install_tool_missing": state.install_tool_missing if state.installed == MISSING else "",
         # Text for an install no one command performs; MISSING-only, never copyable.
         "install_instructions": state.install_instructions if state.installed == MISSING else "",
         # The release a resolving binary runs when it is not the verified one

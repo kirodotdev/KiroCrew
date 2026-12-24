@@ -44,7 +44,7 @@ offers when the harness is missing:
 |---|---|---|
 | OpenCode | `npm i -g opencode-ai@1` | The `opencode` binary, which serves ACP itself (`opencode acp`). This is OpenCode 1, the line the launch is tested against; a binary of any other major is refused. OpenCode's [intro](https://opencode.ai/docs/) lists its other installers. |
 | Pi | `npm i -g pi-acp@0.0.35 @earendil-works/pi-coding-agent` | The `pi-acp` adapter at the release Kiro Crew is tested against, and the latest `pi` agent it starts (Kiro Crew names no tested release of the agent, only a minimum). Pi needs Node.js 22.19 or newer. |
-| goose | `curl -fsSL https://raw.githubusercontent.com/block/goose/main/download_cli.sh \| GOOSE_VERSION=1.63.0 bash` | A standalone `goose` binary at the release Kiro Crew is tested against (the installer's own default is the latest stable release), which also serves ACP itself (`goose acp`). No Node and no separate adapter package. |
+| goose | `curl -fsSL https://raw.githubusercontent.com/block/goose/main/download_cli.sh \| GOOSE_VERSION=1.63.0 bash` | A standalone `goose` binary at the release Kiro Crew is tested against (the installer's own default is the latest stable release), which also serves ACP itself (`goose acp`). No Node and no separate adapter package. On Linux the installer needs `bzip2`. |
 
 Then select it in **Settings → Agent Harness**, or set it in
 `~/.kiro/crew/config.json`:

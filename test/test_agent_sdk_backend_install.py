@@ -1031,6 +1031,8 @@ class TestEndpointPayloadShape:
                 "installed",
                 "missing_components",
                 "install_command",
+                # A tool that command needs and this host lacks (goose's bzip2).
+                "install_tool_missing",
                 # Text for an install no one command performs (Antigravity); MISSING-only.
                 "install_instructions",
                 # Non-empty only on a wrong-release MISSING verdict (Copilot's pin).
@@ -1094,6 +1096,7 @@ class TestEndpointPayloadShape:
             "installed": "installed",
             "missing_components": [],
             "install_command": "",
+            "install_tool_missing": "",
             "install_instructions": "",
             "found_version": "",
             "present_components": [],

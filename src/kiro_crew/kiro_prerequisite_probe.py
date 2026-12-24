@@ -26,9 +26,9 @@ from kiro_crew.kiro_prerequisite_candidate import (
     _IDENTITY_PROXY_ENV_KEYS,
     _allowlisted_env,
     _identity_probe_env,
-    _installer_lacks_unzip,
     _is_runnable_executable,
     _probe_filesystem_state,
+    installer_lacks_tool,
 )
 from kiro_crew.kiro_prerequisite_identity import _AUTH_FINGERPRINT_ABSENT
 from kiro_crew.kiro_prerequisite_identity_store import _prepare_auth_workspace
@@ -705,7 +705,7 @@ async def _probe(
                 probe_error=_probe_failure_text(version_probe),
                 probe_status=version_probe.returncode if version_probe else None,
                 unzip_missing=await asyncio.to_thread(
-                    _installer_lacks_unzip, self._platform, self._environ
+                    installer_lacks_tool, "unzip", self._platform, self._environ
                 ),
             )
             self._whoami_skipped = whoami_skipped
