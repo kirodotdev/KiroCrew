@@ -52,8 +52,11 @@ comment. Put rationale in `> ` lines; other prose is for humans only.
 
    `pr_status.py` and the server's `--disposition-gate` reject multiple spans,
    multiple finding-title bullets, cross-lane or nonexistent spans, or no span
-   when that lane has live findings. Edit or delete an invalid comment, not code;
-   the readiness self-heal sweep picks it up within about 15 minutes, or run
+   when that lane has live findings. Edit or delete an invalid comment, not code.
+   A record that claims several `span=` findings also clears once you post a later
+   one-finding comment for the same lane and each of its spans, one per bullet when
+   findings share a span; a spanless one
+   with several bullets still needs the edit. The readiness self-heal sweep picks it up within about 15 minutes, or run
    `gh workflow run pr-readiness.yml -f pr=<n> -f sha=<head>`.
 
    A disposition can downgrade repeats but never waives a new defect. Do not instruct
