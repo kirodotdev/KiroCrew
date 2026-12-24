@@ -900,8 +900,7 @@ def _apply_claude_env_defaults(
     """
     if backend in ACP_BACKENDS_PLAN_CHECKLIST:
         env.setdefault(CLAUDE_TODO_TOOLS_ENV, "1")
-    config_dir = env.get("CLAUDE_CONFIG_DIR")
-    user_dir = Path(config_dir) if config_dir else None
+    user_dir = claude_config_dir(env, work_dir=work_dir) if env.get("CLAUDE_CONFIG_DIR") else None
     if (
         chat
         and backend == ACP_BACKEND_CLAUDE

@@ -737,6 +737,15 @@ class TestSubstitutionFollow:
         own = tmp_path / "own"
         assert state._claude_config_dir == (own / ".claude" if variable == "HOME" else own)
 
+    def test_the_seed_leaves_the_mode_the_launched_process_settings_choose(self, tmp_path):
+        own = tmp_path / "own"
+        own.mkdir()
+        (own / "settings.json").write_text(json.dumps({"permissions": {"defaultMode": "plan"}}))
+        client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE)
+        client._claude_config_dir = own
+        payload = json.loads(client._render_claude_settings_payload())
+        assert "defaultMode" not in payload.get("permissions", {})
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("shared", [False, True], ids=["per-chat", "shared"])
     async def test_a_listed_model_is_not_sent_once_its_time_ran_out(

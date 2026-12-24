@@ -400,7 +400,9 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     perms: dict[str, Any] = {}
     if self._permission_mode:
         perms["defaultMode"] = self._permission_mode
-    elif not a_source_chooses_default_mode(Path(self._work_dir)):
+    elif not a_source_chooses_default_mode(
+        Path(self._work_dir), config_dir=self._claude_config_dir
+    ):
         # With no file naming a mode, claude-agent-acp 0.101.0 and later start the
         # session in ``auto``, where Claude's classifier decides every call no ask rule
         # below names (an MCP call, for one) without asking Crew's gate. The asking mode
