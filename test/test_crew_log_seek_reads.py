@@ -160,14 +160,22 @@ def test_a_seq_gap_below_the_page_falls_back_to_the_full_walk(decoded, monkeypat
     assert len(decoded) == 2 and decoded[0] < 50 and decoded[-1] == BIG - 1469
 
 
-def test_a_unit_of_two_segments_reads_from_the_top(decoded, monkeypatch):
+def test_a_unit_of_two_segments_seeks_into_the_segment_that_holds_the_seq(decoded):
+    """The answers are the one-file unit's; the walk skips the segment before the seq."""
     _unit()
+    reads = (
+        lambda: _get(BIG - 3),
+        lambda: _get(BIG // 2 + 5),
+        lambda: _page(None),
+        lambda: _page(BIG // 2 + 10),
+        lambda: _page(BIG // 2 - 10),  # the window crosses into the first segment
+    )
+    expected = [read() for read in reads]
     _split_into_segments(lg.KIND_SESSION, UNIT, BIG // 2)
-    for read in (lambda: _get(BIG - 3), lambda: _page(None)):
-        expected = _full_walk(monkeypatch, read)
+    for read, want in zip(reads, expected):
         del decoded[:]
-        assert read() == expected
-        assert decoded[-1] >= BIG // 2, "no seek across segments"
+        assert read() == want
+        assert max(decoded) <= 101 + read_budget.K, decoded
 
 
 def test_a_digest_witness_hashes_in_the_walk_that_finds_its_boundary(monkeypatch):
@@ -190,11 +198,11 @@ def test_a_digest_witness_hashes_in_the_walk_that_finds_its_boundary(monkeypatch
     handle.release_ownership()
 
 
-def test_read_page_past_end_still_checks_a_later_segment_header():
-    """A later segment with another unit's header is refused, never read for last_seq.
+def test_read_page_past_end_still_checks_the_newest_segment_header():
+    """A newest segment with another unit's header is refused, never read for last_seq.
 
     The tail shortcut reads only the newest segment's last record, so on a unit of more
-    segments it would report a foreign file's seq before the walk checked its header.
+    segments its header is checked first, or a foreign file's seq would be reported.
     """
     _unit()
     _split_into_segments(lg.KIND_SESSION, UNIT, BIG // 2)

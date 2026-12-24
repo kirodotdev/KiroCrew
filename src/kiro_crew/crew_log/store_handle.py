@@ -60,6 +60,7 @@ from kiro_crew.crew_log.store_paths import (
     logger,
     newest_segment,
     now_ms,
+    oldest_segment,
     segment_first_seqs,
     segment_path_for,
     segment_paths,
@@ -1274,9 +1275,11 @@ class CrewLog:
         Oldest first, refusing bad provenance.
 
         *seek* is a seq the caller skips everything below, given only by the rendering
-        reads, which check no advancing seq: on a unit of ONE segment the walk starts at
-        a record :func:`_offset_below` finds by bisecting the bytes, so the prefix below
-        is never decoded. More than one segment, or a resume point, reads as before.
+        reads, which check no advancing seq: the walk starts in the segment that holds
+        it, at a record :func:`_offset_below` finds by bisecting the bytes, so the prefix
+        below is never decoded and the earlier segments are not opened (their headers
+        and boundaries go unchecked, as for a resume point). A resume point reads as
+        before.
 
         Every segment repeats the header because retention may remove the first one.
         Each header must therefore identify this same crew log and schema before any
@@ -1309,8 +1312,16 @@ class CrewLog:
             # previous segment's LAST one, which a prefilter would skip.
             contains = None
         from_index, from_offset = self._resume_at(paths, resume, newest_end, cuts)
-        if seek is not None and seek > 1 and len(paths) == 1 and not from_offset:
-            from_offset = _offset_below(paths[0], seek, newest_end or 0)
+        if seek is not None and seek > 1 and not from_offset:
+            # Start at the last segment whose first seq is at or below *seek*: the
+            # segments before it hold only seqs below it, so they are not opened.
+            starts = [(_segment_first_seq(p) or seek + 1) <= seek for p in paths]
+            at = max((i for i, ok in enumerate(starts) if ok), default=0)
+            try:
+                stop = newest_end if at == len(paths) - 1 else paths[at].stat().st_size
+                from_index, from_offset = at, _offset_below(paths[at], seek, stop or 0)
+            except OSError:
+                pass  # a segment gone under the walk: read from the top
         for index, path in enumerate(paths):
             if index < from_index:
                 continue
@@ -1460,7 +1471,10 @@ class CrewLog:
             from_top = False
             for entry, segment, _at in self._iter_segments_located(seek=start):
                 if not walked:
-                    from_top = entry.seq == _segment_first_seq(Path(segment))
+                    # The walk began at the unit's first record, not just a segment's.
+                    from_top = entry.seq == _segment_first_seq(Path(segment)) and (
+                        oldest_segment(self._path.parent) == self._path.parent / segment
+                    )
                 walked += 1
                 if before is not None and entry.seq >= before:
                     if start is not None:

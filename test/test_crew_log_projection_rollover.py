@@ -88,3 +88,58 @@ def test_tree_edge_cache_follows_the_newest_nonempty_segment():
     assert scanner.reading(with_edges=True).nodes["A"].parent_slot == "D"
     child.append("session/released", {"previous_parent": {"slot": "D"}}, src=GATEWAY)
     assert scanner.reading(with_edges=True).nodes["A"].parent_slot is None
+
+
+def test_a_rolled_units_page_reads_and_listing_row_skip_its_earlier_segments(monkeypatch):
+    from kiro_crew.crew_log import store_handle
+
+    monkeypatch.setattr(checkpoint, "MIN_ADVANCE_ENTRIES", 1)
+    handle = _log("s-rolled")
+    _opened(handle)
+    monkeypatch.setattr(store, "SEGMENT_ROLL_BYTES", 1)
+    for turn in range(1, 25):
+        _turn(handle, turn)
+    assert len(lg.segment_paths(lg.KIND_SESSION, "s-rolled")) > 20
+    read._listed_row("s-rolled", with_type_counts=False)  # leaves a savepoint
+
+    decoded: list[str] = []
+    framer = store_handle._iter_entries_located
+
+    def spy(path, *args, **kwargs):
+        for item in framer(path, *args, **kwargs):
+            decoded.append(path.name)
+            yield item
+
+    monkeypatch.setattr(store_handle, "_iter_entries_located", spy)
+    last = handle.last_seq
+    reads = {
+        "get": lambda: handle.get(last - 2),
+        "page": lambda: handle.page(limit=3),
+        "read_page": lambda: read.read_page("s-rolled", last - 2, last),
+        "listing": lambda: read._listed_row("s-rolled", with_type_counts=False),
+    }
+    for name, run in reads.items():
+        decoded.clear()
+        assert run(), name
+        assert "log.jsonl" not in decoded, (name, decoded)
+        assert len(decoded) < 12, (name, len(decoded))
+    assert read.read_page("s-rolled", last - 2, last)["last_seq"] == last
+    assert decoded
+    assert [e.seq for e in handle.page(limit=3).entries] == [last, last - 1, last - 2]
+
+
+def test_paging_a_rolled_unit_end_to_end_returns_every_seq_once(monkeypatch):
+    handle = _log("s-rolled")
+    _opened(handle)
+    monkeypatch.setattr(store, "SEGMENT_ROLL_BYTES", 1)
+    for turn in range(1, 25):
+        _turn(handle, turn)
+    seqs, before = [], None
+    while True:
+        page = handle.page(before, limit=5)
+        seqs += [entry.seq for entry in page.entries]
+        before = page.next_before
+        if before is None:
+            break
+    assert seqs == list(range(handle.last_seq, 0, -1))
+    assert all(handle.get(seq).seq == seq for seq in range(1, handle.last_seq + 1))
