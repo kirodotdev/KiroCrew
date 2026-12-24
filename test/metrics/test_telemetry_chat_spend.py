@@ -178,6 +178,43 @@ def test_a_bad_dollar_amount_beside_valid_credits_keeps_the_turn(_isolated_shard
     assert out["usd"] == {"credits": 0.5}
 
 
+def test_a_linked_tab_sums_the_sub_agent_parts_of_every_key_its_rows_carry(
+    _isolated_shards, monkeypatch, _floor_monkeypatch
+):
+    now = _now(monkeypatch)
+    t = NOW - timedelta(hours=1)
+    _write(
+        _isolated_shards,
+        [_row(t, slot="chat-5-1798000000", credits=3.0), _row(t, slot="workflow-run-9")],
+    )
+    asked: list[list[str]] = []
+
+    def parts(slots):
+        asked.append(list(slots))
+        return {s: (2.5 if s == "chat-5-1798000000" else None) for s in slots}, False
+
+    _floor_monkeypatch.setattr(spend_mod, "subagent_credit_parts", parts)
+    out = chat_spend("workflow-run-9", linked="dashboard:chat-5-1798000000", now=now)
+    assert asked == [["workflow-run-9", "chat-5-1798000000"]]
+    assert out["credits_subagents"] == 2.5
+
+
+def test_a_bad_credit_amount_beside_a_valid_dollar_charge_keeps_the_turn(
+    _isolated_shards, monkeypatch
+):
+    now = _now(monkeypatch)
+    _write(_isolated_shards, [_row(NOW - timedelta(hours=2), credits=2.0)])
+    day = NOW.astimezone().strftime("%Y-%m-%d")
+    with (_isolated_shards / f"{day}.jsonl").open("a", encoding="utf-8") as fh:
+        line = json.dumps(_row(NOW - timedelta(hours=1), credits=7.0, cost=0.5))
+        fh.write(line.replace('"credits": 7.0', '"credits": 1e999') + "\n")
+    out = chat_spend(SLOT, now=now)
+    assert out["turns"] == 2
+    assert out["credits"] == 2.0
+    assert out["usd"] == {"credits": 0.5}
+    assert out["tokens"]["input"] == 200
+
+
 def test_a_chat_billed_in_both_units_counts_each_turn_once_with_both_amounts(
     _isolated_shards, monkeypatch
 ):

@@ -2082,10 +2082,10 @@ linked `cron:<job>` takes each run's `cron:<job>:<run>` rows, as the job's tab s
 credits (`usage_cost._billed`). A chat billed in both is the credits view with its
 dollars beside it: `usd` holds the dollar total and each split row its own `usd`, so
 every turn is counted once and every amount has a row. Each unit is checked on its
-own: a non-finite amount in the chat's unit drops its row, a non-finite dollar amount
-beside valid credits drops only that amount, and models and purposes are named as the Spend tab names them. The response
-carries `credits`, `turns`, `credits_subagents` (from the crew-log fold, `None` when not
-reported) with `subagents_pending` while a first read of that fold is in flight (the
+own: a row is dropped only when no unit the chat is read in holds a finite charge, so
+in a chat billed in both a bad amount in one unit drops only that amount, and models and purposes are named as the Spend tab names them. The response
+carries `credits`, `turns`, `credits_subagents` (the crew-log fold parts of every row
+key the chat's turns carry, summed; `None` when none was reported) with `subagents_pending` while a first read of that fold is in flight (the
 section asks again each second until it lands), the four token sums with
 `tokens_reported`, and `by_model`, `by_agent` and `by_purpose` ranked by `rank_spend`,
 every row of each. The route is dashboard-only: an app caller is refused with `404`

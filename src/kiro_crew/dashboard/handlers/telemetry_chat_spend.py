@@ -150,17 +150,21 @@ def chat_spend(slot: str, linked: str = "", now: float | None = None) -> dict[st
     by_purpose: dict[str, dict[str, Any]] = {}
     tokens = dict.fromkeys(_TOKEN_FIELDS, 0)
     tokens_reported = 0
+    # The row keys this chat's turns were filed under, the tab's own first: a
+    # linked tab's sub-agents are in the crew log of the session it links to.
+    matched: list[str] = [slot]
 
     for _ts, obj in rows:
         # Each unit is checked on its own, as each Spend tab view checks only its
-        # own: a row whose amount in the chat's unit is not a finite number is
-        # dropped (it cannot be counted, and it is not a free turn), while a bad
-        # dollar amount beside valid credits costs only that dollar amount.
+        # own. A row with no finite amount in any unit the chat is read in is
+        # dropped (it cannot be counted, and it is not a free turn); in a chat
+        # billed in both, a bad amount in one unit costs only that amount.
         main_raw = _amount(obj, "cost" if unit == "usd" else "credits")
-        if main_raw is None:
+        usd_raw = _amount(obj, "cost") if mixed else 0.0
+        if main_raw is None and not (mixed and _billed(obj, "cost")):
             continue
-        main = main_raw
-        usd = (_amount(obj, "cost") or 0.0) if mixed else 0.0
+        main = main_raw or 0.0
+        usd = usd_raw or 0.0
         reported = [f for f in _TOKEN_FIELDS if _coerce_int(obj.get(f)) > 0]
         for f in reported:
             tokens[f] += _coerce_int(obj.get(f))
@@ -174,16 +178,20 @@ def chat_spend(slot: str, linked: str = "", now: float | None = None) -> dict[st
             )
             or "unknown"
         )
+        row_slot = str(obj.get("slot") or "")
+        if row_slot not in matched:
+            matched.append(row_slot)
         agent_raw = obj.get("agent")
         _add(by_model, model, main, usd)
         _add(by_agent, agent_raw if isinstance(agent_raw, str) else "", main, usd)
-        _add(by_purpose, _purpose_of(obj, str(obj.get("slot") or "")), main, usd)
+        _add(by_purpose, _purpose_of(obj, row_slot), main, usd)
 
     part: float | None = None
     pending = False
     if unit == "credits" and turns:
-        parts, pending = subagent_credit_parts([slot])
-        part = parts.get(slot)
+        parts, pending = subagent_credit_parts(matched)
+        measured = [p for p in parts.values() if p is not None]
+        part = sum(measured) if measured else None
 
     return {
         "slot": slot,
