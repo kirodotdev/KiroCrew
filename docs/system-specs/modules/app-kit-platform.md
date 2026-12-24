@@ -7768,6 +7768,15 @@ the import order, the seven facade call sites and the reload end to end,
 guard, and `test_app_backend_refactor_characterization.py` pins the generation,
 ordering and identity guards that cross owners.
 
+With no `backend.type`, the spawn treats a `.sh` file, or an extensionless file whose
+first line is a shebang naming no `python`, as a shell launcher (`_is_shell_entry`).
+The execute bit plays no part in that choice, so a launcher that lost it, or sits on a
+noexec mount, never falls through to the Python branch. The exec branch runs an
+executable launcher directly and any other through its shebang interpreter
+(`_shebang_argv`; `/bin/sh` when it has no shebang).
+`manifest.spawn_launches_entry_point_as_python` makes the same choice for dependency
+provisioning, and `test_apps_provisioning_predicate.py` pins the two together.
+
 Writers: `apps/backend.py`, `apps/backend_runtime/`.
 
 ## 22. The app directory's gateway-owned root entries are never the source's
