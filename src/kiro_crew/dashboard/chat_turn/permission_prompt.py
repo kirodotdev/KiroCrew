@@ -512,8 +512,7 @@ async def _on_permission_prompt(
     # A job's wake turn in a Bot's chat asks nobody: its card is born declined, so it
     # is not mirrored, relayed or waited on, and the decline is named below.
     _wake_unasked = _bg_tasks.wake_asks_nobody(turn, slot)
-    # Fabric on: a request read while the person's Stop is on its way is declined as the
-    # Stop declined the pending ones. Its open card would hold the engine's cancel.
+    # Fabric on: declined while a Stop is on its way; an open card would hold its cancel.
     _fabric_on = runtime_fabric_on()
     _stop_overtook = _fabric_on and slot._stopping
     if tool_approval_timeout_secs() <= 0 or _desktop_declined or _wake_unasked or _stop_overtook:
