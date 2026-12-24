@@ -1485,7 +1485,9 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.terminal_bash_prompt import (  # noqa: F401
+        _CHAINED,
         _END_MARK_MAX,
+        _HAND_ON,
         _PROMPT_CODE_VAR,
         _PROMPT_LINE,
         _PROMPT_SETUP,
