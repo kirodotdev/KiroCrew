@@ -359,9 +359,9 @@ The router answers a claimed step request in this order:
 
    | Whose | Which runs | An ordinary call | A deny rule, a held limit, a first AWS use |
    |---|---|---|---|
-   | `CHAT` | one the launch route started for the machine's owner, one the chat's model started on a turn that follows the chat's mode, one an app's chat started on its own turn | the chat's mode | the chat's mode, in no app's chat (step 6) |
+   | `CHAT` | one the launch route started for the machine's owner, one the chat's model started on a turn that follows the chat's mode (a Shared Crew teammate's in a session included, while they are admitted), one an app's chat started on its own turn | the chat's mode | the chat's mode, in no app's chat (step 6) |
    | `CHANNEL` | one a channel message's turn started, or a turn such a message was steered into; one on a turn with no named author (a listed sender's, a cron delivery while the Shared Crew preview is on); one first seen while no turn runs; one with no record (read first from Kiro Agent: a reattach, boot recovery, a list) | the chat's Trust and a YOLO turned on in Settings; never the `gateway --approval yolo` grant or the chat's own YOLO | none |
-   | `OUTSIDE` | one a Dashboard card's, an untrusted channel sender's, an app's or a teammate's turn started, a job's wake one of those may stand behind, or a turn that took such text later (`kas_step_mode._turn_works_for_another`); one the launch route started for a teammate; one a teammate directs | none: each call waits for a person | none |
+   | `OUTSIDE` | one a Dashboard card's, an untrusted channel sender's, an app's, a teammate's in a Bot's chat, or a revoked teammate's turn started, a job's wake one of those may stand behind, or a turn that took such text later (`kas_step_mode._turn_works_for_another`); one the launch route started for a teammate; one a teammate directs | none: each call waits for a person | none |
 
    The router reads it from the turn that runs when the run's first notification arrives
    (`_kas_turn_channel_reader`, `router_gate._note_first_sight`). A chat's own run was judged
@@ -369,7 +369,15 @@ The router answers a claimed step request in this order:
    (`answering_mode.chat_mode`'s *granted*); a channel's run takes what a channel's turn
    takes when it asks (`yolo_reaches`, [cli.md](cli.md)). The turn that reads a
    run's end inherits the run's origin ("Observe", above), so a run its model
-   starts there is recorded as the ended run was. An auto-approval
+   starts there is recorded as the ended run was. A `CHAT` run whose turn ran a Shared
+   Crew teammate's words when the run was first seen (the sender, or one who had steered
+   it) is kept with them (`router_base.HeldOrigin`): each read of its origin asks whether
+   they are all still admitted, and the first that finds one revoked makes the run
+   `OUTSIDE` for good, a later invite included (`router_gate._run_origin`,
+   `_note_outside`), so the next step waits for a person.
+   The turn that reads such a run's end, an observe turn or the turn Kiro Agent folds
+   the end into (`_mark_running_turn`), takes them as its contributors
+   (`observe_senders`), checked at each of its calls. An auto-approval
    selects the request's allow-once option only, passes the name-grant check every
    auto-approve tier runs, and is written to the security event log first; a write
    that fails holds the request instead.

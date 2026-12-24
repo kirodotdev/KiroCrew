@@ -724,8 +724,8 @@ def turn_follows_chat_mode(slot: Any) -> bool:
         getattr(slot, "_turn_teammate_sent", False) is True
         and getattr(slot, "_turn_owner_sent", False) is not True
     ):
-        # A teammate's turn opened in the chat's mode by the teammate mark: once a
-        # person it runs words of has lost access, the rule refuses it.
+        # A teammate's turn opened in the chat's mode by the teammate mark: reached
+        # only when ``turn_is_owners`` above found a sender that is not admitted now.
         return False
     return getattr(slot, "_turn_mode_opener", False) is True
 

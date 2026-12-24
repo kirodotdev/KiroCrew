@@ -973,7 +973,9 @@ def _a_channel_message(_chat: Chat, _monkeypatch: pytest.MonkeyPatch) -> dict[st
 
 def _a_channel_runs_end(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The owner typed the turn, and a workflow run a channel started ends into it."""
-    router = SimpleNamespace(observe_from_channel=lambda _message: True)
+    router = SimpleNamespace(
+        observe_from_channel=lambda _message: True, observe_senders=lambda _message: ()
+    )
     monkeypatch.setattr("kiro_crew.kas_workflows.router._ROUTER", router)
     return _TYPED
 

@@ -345,8 +345,9 @@ def _mark_running_turn(slot: Any, message: str) -> None:
     the ``--approval yolo`` grant from its later calls and from a run its model
     starts when the run is a channel's or its origin was not kept. The end of a run no
     mode answers for (``RunOrigin.OUTSIDE``) is text of that someone's steered into the
-    turn, so a run its model starts is theirs too. Read
-    before the router drops the message's token.
+    turn, so a run its model starts is theirs too. The teammates a chat's own run's origin
+    holds on (``router_base.HeldOrigin``) join the turn's contributors, checked at each of
+    its calls. Read before the router drops the message's token.
 
     A job started from here on may run work the channel asked for, so the chat is also
     marked as one whose job wakes take no Trust or YOLO
@@ -358,6 +359,12 @@ def _mark_running_turn(slot: Any, message: str) -> None:
 
     router = getattr(router_mod, "_ROUTER", None)
     origin = router.observe_from_channel(message) if router is not None else None
+    if router is not None and getattr(slot, "turn_running", False) is True:
+        from kiro_crew.shared_crew.turn_sender import merge
+
+        slot._turn_contributors = merge(
+            getattr(slot, "_turn_contributors", ()), router.observe_senders(message)
+        )
     if not origin:
         return
     from kiro_crew.dashboard.deny_override import mark_wake_foreign

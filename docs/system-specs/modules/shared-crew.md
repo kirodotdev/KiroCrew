@@ -893,8 +893,14 @@ ruling that a teammate's press is the owner's): every open chat the owner drives
 a Bot's own chat (its Profile sets it), a session a Bot opened (it follows its creator,
 `_posture_inherited`), or an app, scheduled, channel or Slack chat
 (`test_all_chats_press_reach_kinds`, `test_a_teammates_all_chats_press_reaches_exactly_the_owners_chats`).
-A chat a Bot runs that carries no inherited-mode mark would be reached by both presses;
-no creation path makes one. `/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
+A session a Bot opened loses that mark once a person picks its mode by hand (Trust,
+Trust reads or Normal from its own pane, or a card's Trust: `slot_approval`,
+`slot_approve`, `permission_prompt` among others), and from then on both presses reach it as they
+reach any chat the owner drives; a Bot's own chat never is. A Kiro Workflows run a
+teammate's turn starts takes the chat's mode only while they are admitted
+([kas-workflows](kas-workflows.md), step 8; `router_base.HeldOrigin`), and a revoke
+re-derives each session's stored approval policy (`routes_invites.drop_revoked_grants`),
+so a sub-agent of their turn loses the chat's YOLO at its next request. `/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
 gate (`useCanSetApprovalModes`) to pass a teammate in a session: the chat menu offers
 them the chat's own YOLO row and the "Change default mode" link, which opens Settings'
 Default Approval Mode row with that session named (`?session=`). That row works as the

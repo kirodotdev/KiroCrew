@@ -422,9 +422,25 @@ class RunOrigin(enum.IntEnum):
     OUTSIDE = 2
 
 
-#: ``() -> RunOrigin``: whose work the owning chat's running turn does NOW; read when a run
-#: is first seen (``note_chat_session``).
-TurnChannelReader = Callable[[], RunOrigin]
+@dataclass(frozen=True)
+class HeldOrigin:
+    """A chat's own run whose origin holds only while *holds* answers True.
+
+    A run a Shared Crew teammate's turn started, or one whose turn ran a teammate's
+    words (*senders*, ``turn_sender.Senders``): *holds* asks whether each of them is
+    still admitted, at every read of the run's origin (``router_gate._run_origin``), and
+    the run is another's from the first read it does not. The turn that reads the run's
+    end runs their words too (``KasWorkflowRouter.observe_senders``).
+    """
+
+    origin: RunOrigin
+    senders: tuple[str, ...]
+    holds: Callable[[], bool]
+
+
+#: ``() -> RunOrigin | HeldOrigin``: whose work the owning chat's running turn does NOW;
+#: read when a run is first seen (``note_chat_session``).
+TurnChannelReader = Callable[[], "RunOrigin | HeldOrigin"]
 
 #: ``() -> (agent, app, session_key)``: the owning chat's agent alias, app and the
 #: session key its turns run on NOW, as its turn passes them to the tool gate, the

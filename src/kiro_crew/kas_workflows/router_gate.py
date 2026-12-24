@@ -408,8 +408,29 @@ def _run_origin(self: KasWorkflowRouter, workflow_id: str) -> RunOrigin:
     first read from Kiro Agent (a reattach, boot recovery, a list), whose start no
     record of this gateway names, counts as channel content's
     (:attr:`~RunOrigin.CHANNEL`).
+
+    A chat's own run kept with what it holds on (``router_base.HeldOrigin``) is another's
+    (:func:`_note_outside`) from the first read its check fails or raises, so a teammate
+    who lost access has the next step of a run their turn started wait for a person.
     """
-    return self._run_origins.get(workflow_id, RunOrigin.CHANNEL)
+    origin = self._run_origins.get(workflow_id, RunOrigin.CHANNEL)
+    kept = self._run_holds.get(workflow_id) if origin is RunOrigin.CHAT else None
+    if kept is None:
+        return origin
+    try:
+        held = kept.holds() is True
+    except Exception:  # noqa: BLE001 -- a check that cannot answer gives no rights
+        held = False
+    if held:
+        return origin
+    _note_outside(self, workflow_id)
+    return RunOrigin.OUTSIDE
+
+
+def _run_senders(self: KasWorkflowRouter, workflow_id: str) -> tuple[str, ...]:
+    """The teammates *workflow_id*'s own-chat origin holds on (``router_base.HeldOrigin``)."""
+    kept = self._run_holds.get(workflow_id)
+    return kept.senders if kept is not None else ()
 
 
 def _note_run_origin(self: KasWorkflowRouter, workflow_id: str, origin: RunOrigin) -> None:
@@ -426,9 +447,12 @@ def _note_run_origin(self: KasWorkflowRouter, workflow_id: str, origin: RunOrigi
     if len(workflow_id) > MAX_RUN_ID_CHARS:
         return
     self._run_origins.pop(workflow_id, None)
+    self._run_holds.pop(workflow_id, None)
     self._run_origins[workflow_id] = origin
     while len(self._run_origins) > MAX_ROUTED_RUNS:
-        self._run_origins.pop(next(iter(self._run_origins)))
+        oldest = next(iter(self._run_origins))
+        self._run_origins.pop(oldest)
+        self._run_holds.pop(oldest, None)
 
 
 def _note_outside(self: KasWorkflowRouter, workflow_id: str) -> None:
@@ -454,12 +478,19 @@ def _note_first_sight(self: KasWorkflowRouter, workflow_id: str) -> None:
     slot_key = self.slot_of(workflow_id) if workflow_id in self.mirror else None
     reader = self._slot_turn_channel.get(slot_key) if slot_key else None
     origin = RunOrigin.CHANNEL
+    kept = None
     try:
         if reader is not None:
-            origin = RunOrigin(reader())
+            answer = reader()
+            if isinstance(answer, router_base.HeldOrigin):
+                answer, kept = answer.origin, answer
+            origin = RunOrigin(answer)
     except Exception:  # noqa: BLE001 -- an unreadable turn counts as channel content's
         logger.debug("chat turn's origin unreadable for %s", slot_key, exc_info=True)
+        origin, kept = RunOrigin.CHANNEL, None
     _note_run_origin(self, workflow_id, origin)
+    if kept is not None and workflow_id in self._run_origins:
+        self._run_holds[workflow_id] = kept
 
 
 def _chat_identity(self: KasWorkflowRouter, slot_key: str) -> tuple[str, str, str] | None:

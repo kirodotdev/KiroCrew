@@ -289,7 +289,27 @@ async def api_revoke(request: web.Request) -> web.Response:
         # The share is gone at Tailscale, but the seed could not be cleared.
         return _error(503, exc.code)
     await close_revoked_sockets(request.app, withdrawn)
+    drop_revoked_grants(request.app)
     return web.json_response(result)
+
+
+def drop_revoked_grants(app: web.Application) -> None:
+    """Re-derive each session's stored approval policy once a revoke took someone's access.
+
+    A revoked teammate's running turn does not follow the chat's mode, so its session's
+    ``"auto"`` (what its sub-agents inherit) goes back to ``""``, and a sub-agent already
+    running loses it at its next request (``turn_session.parent_trust_revoked``). Never
+    raises.
+    """
+    state = app.get("state")
+    if getattr(state, "sessions", None) is None:
+        return
+    try:
+        from kiro_crew.dashboard.chat_api.slot_approval import sync_session_policies
+
+        sync_session_policies(state)
+    except Exception:  # noqa: BLE001 -- the revoke stands; each call re-checks anyway
+        logger.warning("re-deriving approval policies after a revoke failed", exc_info=True)
 
 
 def _revoked_socket(ws: Any, logins: frozenset[str]) -> bool:
