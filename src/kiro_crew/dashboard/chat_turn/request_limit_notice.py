@@ -9,6 +9,11 @@ throttle shows one row for the whole wait, not one from each side.
 A Stop during the hold ends the prompt with nothing sent, so no answer and no error
 row follows the pending row. The turn's ``finally`` then appends the ladder's throttle
 give-up row, as the ladder's own Stop arm does, and the pending row settles.
+
+The re-send of a ladder that the gate paced (a Kiro per-user throttle) binds the rest
+of ``agent.request_limit_wait_secs`` as its wait expiry. When the hold reaches it, the
+gate ends the prompt with nothing sent, and the turn settles the same way as after a
+Stop.
 """
 
 from __future__ import annotations
@@ -28,7 +33,10 @@ from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS
 if TYPE_CHECKING:
     from kiro_crew import turn_timing
     from kiro_crew.dashboard.chat_runner import _should_suppress_requeue, logger
-    from kiro_crew.dashboard.chat_turn.acp_recovery import _append_transient_give_up
+    from kiro_crew.dashboard.chat_turn.acp_recovery import (
+        _append_transient_give_up,
+        _ladder_started,
+    )
     from kiro_crew.dashboard.chat_turn.session_events import (
         _arm_first_event_notice,
         _disarm_first_event_notice,
@@ -42,7 +50,8 @@ class _RequestLimitBinding:
     """One chat turn's binding to the gate, and the pending row its hold showed.
 
     ``notice_paused`` is True while a gate wait holds back the turn's first-event
-    notice, and ``waited_ms`` adds up the turn's waits at the gate.
+    notice, ``waited_ms`` adds up the turn's waits at the gate, and ``expired`` is
+    True when a wait reached its expiry.
     """
 
     turn: Any
@@ -50,6 +59,7 @@ class _RequestLimitBinding:
     row: dict | None = None
     notice_paused: bool = False
     waited_ms: float = 0.0
+    expired: bool = False
 
 
 def _pending_notice_tail(slot: Any, notice: str) -> dict | None:
@@ -115,12 +125,12 @@ def _hold_settled(messages: list[dict], row: dict) -> bool:
 
 
 def _settle_request_limit_hold(binding: _RequestLimitBinding) -> None:
-    """Append the throttle give-up row when a Stop ended the hold with nothing sent."""
+    """Append the throttle give-up row when a Stop or the expiry ended the hold unsent."""
     turn, row = binding.turn, binding.row
     if row is None or turn._turn_emitted:
         return
     slot = turn.slot
-    if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
+    if not (binding.expired or _should_suppress_requeue(slot) or _stop_pressed(turn)):
         return
     if _hold_settled(slot.messages, row):
         return
@@ -130,7 +140,9 @@ def _settle_request_limit_hold(binding: _RequestLimitBinding) -> None:
 def _bind_request_limit(turn: _ChatTurn) -> _RequestLimitBinding:
     """Bind *turn*'s gate priority and hold row to this task, until :func:`_unbind_request_limit`.
 
-    A turn the session's own person sent is interactive: the cap never holds it.
+    A turn the session's own person sent is interactive: the cap never holds it. The
+    re-send of a ladder that the gate paced waits for no more than the rest of the
+    ladder's wait (:func:`_wait_expiry`).
     """
     level = (
         request_limit_gate.PRIORITY_INTERACTIVE
@@ -145,9 +157,39 @@ def _bind_request_limit(turn: _ChatTurn) -> _RequestLimitBinding:
             binding.row = row
 
     binding.tokens = request_limit_gate.bind(
-        level, _held, (lambda: _pause_first_event(binding), lambda ms: _admitted(binding, ms))
+        level,
+        _held,
+        (lambda: _pause_first_event(binding), lambda ms: _admitted(binding, ms)),
+        _wait_expiry(binding),
     )
     return binding
+
+
+def _wait_expiry(binding: _RequestLimitBinding) -> tuple[Any, Any] | None:
+    """The ``(left, expired)`` pair for a paced ladder's re-send, else None.
+
+    Only a top-level re-send of a ladder that the gate paced gets one, and only while
+    the gate is active. Every other turn waits at the gate as before.
+    """
+    turn = binding.turn
+    slot = turn.slot
+    started = _ladder_started(slot)
+    if turn._prompt_depth or started <= 0.0 or not slot._transient_ladder_paced:
+        return None
+    if not request_limit_gate.active():
+        return None
+
+    def _expired() -> None:
+        logger.info(
+            "Slot %s: the request limit hold passed agent.request_limit_wait_secs; "
+            "the re-send is not sent",
+            slot.key,
+        )
+        binding.expired = True
+        # The hold can end before it showed its own row: settle the ladder's row.
+        binding.row = binding.row or _show_request_limit_hold(turn, 0.0)
+
+    return (lambda: request_limit_gate.recovery_left(started), _expired)
 
 
 def _pause_first_event(binding: _RequestLimitBinding) -> None:

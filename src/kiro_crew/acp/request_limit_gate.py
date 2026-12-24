@@ -129,6 +129,7 @@ class _TaskBinding:
     level: int
     listener: Callable[[float], None] | None
     watch: tuple[Callable[[], None], Callable[[float], None]] | None
+    expiry: tuple[Callable[[], float], Callable[[], None]] | None = None
 
 
 #: A task copies its parent's context when it starts, so a task that a bound chat
@@ -163,6 +164,24 @@ def _current_listener() -> Callable[[float], None] | None:
 def _current_watch() -> tuple[Callable[[], None], Callable[[float], None]] | None:
     bound = _bound_here()
     return bound.watch if bound is not None else _wait_watch.get()
+
+
+def _current_expiry() -> tuple[Callable[[], float], Callable[[], None]] | None:
+    bound = _bound_here()
+    return bound.expiry if bound is not None else None
+
+
+def _wait_deadline(
+    expiry: tuple[Callable[[], float], Callable[[], None]] | None, since: float
+) -> float | None:
+    """The gate-clock time a wait that starts at *since* ends unsent, or None."""
+    if expiry is None:
+        return None
+    try:
+        return since + max(0.0, float(expiry[0]()))
+    except Exception:
+        logger.debug("request limit wait budget failed", exc_info=True)
+        return None
 
 
 def current_priority() -> int:
@@ -202,15 +221,20 @@ def bind(
     level: int,
     listener: Callable[[float], None] | None = None,
     watch: tuple[Callable[[], None], Callable[[float], None]] | None = None,
+    expiry: tuple[Callable[[], float], Callable[[], None]] | None = None,
 ) -> contextvars.Token[_TaskBinding | None]:
-    """Set this task's priority, hold listener and wait watch until :func:`unbind`.
+    """Set this task's priority, hold listener, wait watch and wait expiry until :func:`unbind`.
 
     For a caller whose prompts run across a long body that one ``with`` cannot wrap.
-    *watch* is a ``(queued, done)`` pair as :func:`set_task_wait_watch` takes. Only
-    the calling task reads them: a task it starts gets the values it would get
-    without them, so a background call never shows this caller's row.
+    *watch* is a ``(queued, done)`` pair as :func:`set_task_wait_watch` takes.
+    *expiry* is a ``(left, expired)`` pair. ``left()`` is read once when a prompt
+    starts to wait and gives the seconds that the wait can last. When they pass
+    before the gate lets the prompt go, ``expired()`` is called and the wait ends
+    as an aborted :class:`Ticket`, so nothing is sent. Only the calling task reads
+    these values. A task it starts gets the values it would get without them, so a
+    background call never shows this caller's row.
     """
-    return _task_binding.set(_TaskBinding(_running_task(), int(level), listener, watch))
+    return _task_binding.set(_TaskBinding(_running_task(), int(level), listener, watch, expiry))
 
 
 def unbind(token: contextvars.Token[_TaskBinding | None]) -> None:
@@ -389,8 +413,9 @@ class RequestLimitGate:
         """Wait until a prompt of *owner* on *backend* may be written.
 
         A backend outside :data:`GATED_BACKENDS` is never counted or held. A
-        :class:`Ticket` with ``aborted`` set means :meth:`abort` ended the wait:
-        nothing may be sent. Cancelling the awaiting task leaves the queue too.
+        :class:`Ticket` with ``aborted`` set means :meth:`abort` or the expiry that
+        :func:`bind` set ended the wait: nothing may be sent. Cancelling the awaiting
+        task leaves the queue too.
         """
         if (backend or "") not in GATED_BACKENDS:
             return Ticket(None)
@@ -411,6 +436,8 @@ class RequestLimitGate:
             waiter = _Waiter(level, self._seq, owner, loop, asyncio.Event(), now)
             self._waiters.append(waiter)
         listener = _current_listener()
+        expiry = _current_expiry()
+        deadline = _wait_deadline(expiry, waiter.since)
         told = False
         admitted = False
         _call_watch(0)
@@ -429,7 +456,11 @@ class RequestLimitGate:
                         self._wake_all()
                         admitted = True
                         return Ticket(self, counted=True, waited_secs=now - waiter.since)
+                    if deadline is not None and now >= deadline:
+                        break
                     pause = self._next_check(waiter, now)
+                    if deadline is not None:
+                        pause = min(pause, max(0.05, deadline - now))
                     expected = max(0.0, self.cool_until - now)
                     waited = now - waiter.since
                     waiter.event.clear()
@@ -445,6 +476,14 @@ class RequestLimitGate:
                     await asyncio.wait_for(waiter.event.wait(), timeout=pause)
                 except asyncio.TimeoutError:
                     pass
+            # The wait ran past the budget that bind() set: the prompt is not sent.
+            waited = max(0.0, self._clock() - waiter.since)
+            try:
+                if expiry is not None:
+                    expiry[1]()
+            except Exception:
+                logger.debug("request limit wait expiry failed", exc_info=True)
+            return Ticket(self, aborted=True, waited_secs=waited)
         finally:
             if not admitted:
                 with self._lock:
@@ -713,7 +752,9 @@ def recovery_open(
     goes before :func:`wait_secs` has passed since the ladder's first retry
     (*ladder_started_at*, ``time.monotonic()``; ``0.0`` is a ladder this throttle
     starts). Every re-send waits at the gate, so this sets how long the turn keeps
-    its place, never how fast it sends.
+    its place, never how fast it sends. The chat binds the rest of the same budget
+    as the re-send's wait expiry (:func:`bind`), so the re-send is never sent after
+    the budget ends.
     """
     if not paces(exc):
         return False

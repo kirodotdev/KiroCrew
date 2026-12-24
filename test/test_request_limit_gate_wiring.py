@@ -368,6 +368,10 @@ class _Slot:
     def __init__(self) -> None:
         self.key = "chat-test"
         self.messages: list[dict] = []
+        # No retry ladder is open.
+        self._transient_5xx_retries = 0
+        self._transient_ladder_started = 0.0
+        self._transient_ladder_paced = False
 
     def append(self, role, content, css="", meta=None):
         row = {"role": role, "content": content, "meta": meta or {}}
@@ -680,13 +684,21 @@ async def test_a_held_turn_that_kiro_throttles_shows_one_pending_row(gate, tmp_p
     assert len(pending) == 1
 
 
-async def _throttled_once(state, slot, during_backoff=None) -> list[str]:
-    """Run one chat turn that Kiro throttles on its first send; return what was sent."""
+async def _throttled_once(
+    state, slot, during_backoff=None, *, error: Exception | None = None, resend=None
+) -> list[str]:
+    """Run one chat turn that Kiro throttles on its first send; return what was sent.
+
+    *error* replaces the per-user throttle of the first send. *resend*, when given,
+    runs before the re-send; when it returns False the re-send ends unsent, as
+    ``AcpSessionHandle.prompt`` ends an aborted wait at the gate.
+    """
     from unittest.mock import AsyncMock, patch
 
     from chat_test_helpers import drain_background_tasks
     from test_chat_requeue_resolved_stop import _client, _wire
 
+    from kiro_crew.acp.types import STOP_REASON_CANCELLED
     from kiro_crew.dashboard import chat_runner
     from kiro_crew.dashboard.chat import _run_chat
     from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
@@ -694,9 +706,12 @@ async def _throttled_once(state, slot, during_backoff=None) -> list[str]:
     sent: list[str] = []
 
     async def _stream(msg):
+        if sent and resend is not None and not await resend():
+            yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)
+            return
         sent.append(msg)
         if len(sent) == 1:
-            raise _raised(_LIVE_FRAME)
+            raise error if error is not None else _raised(_LIVE_FRAME)
         yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="answered")
         yield LLMEvent(kind=EVENT_COMPLETE)
 
@@ -765,27 +780,76 @@ async def test_two_turns_that_kiro_throttles_keep_the_conversation(gate, tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_a_cool_down_that_grows_past_the_wait_during_the_backoff_still_re_sends(
-    gate, tmp_path, monkeypatch
-):
-    """The wait bounds only the ladder's choice to re-send: a later cool-down does not undo it."""
+async def test_a_re_send_that_the_gate_holds_past_the_wait_ends_unsent(gate, tmp_path, monkeypatch):
+    """The wait bounds the re-send's hold too: a cool-down that grows past it ends the turn."""
     from test_chat_requeue_resolved_stop import _state
 
     from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat_utils import (
+        TRANSIENT_NOTICE_META_KEY,
+        TRANSIENT_NOTICE_THROTTLE_GIVE_UP,
+    )
 
     state = _state(tmp_path, monkeypatch)
     monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
     monkeypatch.setattr(rlg, "wait_secs", lambda: 300.0)  # flake-ok: a test clock, no real wait
     slot = state.get_or_create_slot("s1")
     slot._titled = True
+    owner = object()
 
     def _another_throttle(_delay):
         # A prompt of another session is throttled while this turn backs off.
         gate.cool_until = gate.test_clock.t + 600.0
 
-    sent = await _throttled_once(state, slot, during_backoff=_another_throttle)
-    assert sent == ["hello", "hello"]
-    assert not _ends_on_the_throttle_card(slot)
+    async def _past_the_wait() -> None:
+        await async_wait_until(
+            lambda: gate.is_waiting(owner), describe=lambda: "the re-send waits at the gate"
+        )
+        gate.test_clock.t += 301.0
+        gate.poke()
+
+    async def _resend() -> bool:
+        stepper = asyncio.create_task(_past_the_wait())
+        try:
+            ticket = await rlg.admit(owner, "kas")
+        finally:
+            stepper.cancel()
+        ticket.release()
+        return not ticket.aborted
+
+    sent = await _throttled_once(state, slot, during_backoff=_another_throttle, resend=_resend)
+    assert sent == ["hello"]
+    # As after a Stop in the hold: the ladder's throttle give-up row is last.
+    last = [row for row in slot.messages if row.get("role") != "done"][-1]
+    assert last["role"] == "error"
+    assert (last.get("meta") or {}).get(
+        TRANSIENT_NOTICE_META_KEY
+    ) == TRANSIENT_NOTICE_THROTTLE_GIVE_UP
+    assert slot._transient_5xx_retries == 0, "the next turn starts a fresh ladder"
+
+
+@pytest.mark.asyncio
+async def test_only_a_paced_ladder_s_re_send_has_a_wait_expiry(gate, tmp_path, monkeypatch):
+    """A 5xx ladder's re-send waits at the gate as before: the per-user wait is not its budget."""
+    from test_chat_requeue_resolved_stop import _state
+
+    from kiro_crew.dashboard import chat_runner
+
+    state = _state(tmp_path, monkeypatch)
+    monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    seen: list[object] = []
+
+    async def _resend() -> bool:
+        seen.append(rlg._current_expiry())
+        return True
+
+    for error in (AcpError("InternalServerError: backend hiccup", transient=True), None):
+        slot = state.get_or_create_slot("s5xx" if error is not None else "suser")
+        slot._titled = True
+        sent = await _throttled_once(state, slot, error=error, resend=_resend)
+        assert sent == ["hello", "hello"]
+    assert seen[0] is None
+    assert seen[1] is not None
 
 
 @pytest.mark.asyncio
