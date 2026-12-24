@@ -128,7 +128,7 @@ def test_the_backend_s_session_rows_and_handshake_dialect(tmp_path) -> None:
 
 #: Client ``_mimocode_*`` fields: per-spawn records. The config read-back is the
 #: adapter's own (``HarnessReadBack``), not a client field.
-_MIMOCODE_CLIENT_FIELDS = ("_mimocode_governed_stop",)
+_MIMOCODE_CLIENT_FIELDS: tuple[str, ...] = ()
 
 
 def test_the_client_carries_exactly_the_mimocode_fields_reset_is_held_to(tmp_path) -> None:
@@ -138,7 +138,7 @@ def test_the_client_carries_exactly_the_mimocode_fields_reset_is_held_to(tmp_pat
     )
 
 
-@pytest.mark.parametrize("field", _MIMOCODE_CLIENT_FIELDS)
+@pytest.mark.parametrize("field", (*_MIMOCODE_CLIENT_FIELDS, "_governed_mcp_stop"))
 def test_reset_state_returns_each_mimocode_field_to_its_fresh_value(tmp_path, field: str) -> None:
     """A new process inherits no read-back from the last launch."""
     fresh = getattr(AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_MIMOCODE), field)

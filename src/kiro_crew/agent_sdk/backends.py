@@ -326,6 +326,10 @@ with no row here.
    * - ``ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY``
      - driver-internal (whether a mirror's shared translation adds Crew's own
        servers to a custom agent's spec before it builds the ``session/new`` array)
+   * - ``ACP_BACKENDS_GOVERNED_MCP_TRIPWIRE``
+     - driver-internal (whether a running session is stopped when an ``mcp`` control
+       is installed mid-session: MiMo Code with any server mounted, opencode with the
+       computer or guide stub mounted)
    * - ``ACP_BACKENDS_SPEC_FILE_GRANTS``
      - pre-session registry query (whether a start on a crew-bound spec Crew does
        not own is refused while the file's grants exceed the ceiling)
@@ -1346,6 +1350,7 @@ from kiro_crew.agent_sdk.backends_mcp import (  # noqa: E402,F401 - re-exported 
     ACP_BACKENDS_CREW_OAUTH_BRIDGE,
     ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY,
     ACP_BACKENDS_EFFORT_OVERLAY,
+    ACP_BACKENDS_GOVERNED_MCP_TRIPWIRE,
     ACP_BACKENDS_HONOR_ZERO_TOOL_BAN,
     ACP_BACKENDS_MARKDOWN_AGENT_SPECS,
     ACP_BACKENDS_MCP_CONFIG_HOT_RELOAD,

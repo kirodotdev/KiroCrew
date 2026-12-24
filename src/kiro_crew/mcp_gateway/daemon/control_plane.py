@@ -132,9 +132,7 @@ def _spawns_own_control_plane(
     if spec_gate:
         expected = managed_mcp_spec_entry(server_name, include_opt_in=True)
     else:
-        from kiro_crew.agent_materialization.managed_mcp import (
-            managed_mcp_invocation_ignoring_gate,
-        )
+        from kiro_crew.agent import managed_mcp_invocation_ignoring_gate
 
         expected = managed_mcp_invocation_ignoring_gate(server_name)
     if not expected:

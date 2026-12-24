@@ -393,9 +393,9 @@ async def test_shutdown_ends_a_job_the_agent_left_in_its_session(started, monkey
 async def _trip_a_gate(client: AcpClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """A gate tripwire: an MCP control came to govern a MiMo Code session mid-session."""
     client._acp_backend = ACP_BACKEND_MIMOCODE
-    client._mimocode_governed_stop = ("an mcp control governs this session", "Start a new chat.")
+    client._governed_mcp_stop = ("an mcp control governs this session", "Start a new chat.")
     with pytest.raises(AcpToolGateUnroutable):
-        await client._tripwire_mimocode_governed_mcp(JsonRpcMessage(method="session/update"))
+        await client._tripwire_governed_mcp(JsonRpcMessage(method="session/update"))
 
 
 async def _stall_a_tool(client: AcpClient, monkeypatch: pytest.MonkeyPatch) -> None:

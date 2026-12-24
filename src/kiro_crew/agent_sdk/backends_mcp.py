@@ -738,3 +738,5 @@ ACP_BACKENDS_TEMPLATE_ADDITIONS_AT_SPAWN = frozenset(
 # other array hosts read the same array but have no such measurement, so none
 # inherits the claim.
 ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY = frozenset({ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX})
+
+ACP_BACKENDS_GOVERNED_MCP_TRIPWIRE = frozenset({ACP_BACKEND_MIMOCODE, ACP_BACKEND_OPENCODE})

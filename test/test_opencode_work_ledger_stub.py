@@ -16,6 +16,7 @@ nothing fails these tests as surely as one that admits too much.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -365,3 +366,165 @@ def test_a_computer_or_guide_look_alike_is_withheld(agents_dir, stub):
     _grant(agents_dir, server)
     assert server in _mounted([_stub(server)])
     assert server not in _mounted([stub])
+
+
+def _live_client(tmp_path, monkeypatch, mounted: list[str]):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.acp.client import AcpClient, JsonRpcMessage
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE
+    from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+    client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
+    client._session_id = "oc-live"
+    client._session_key = "dashboard:oc-live"
+    client._session_mcp_cache = [{"name": name} for name in mounted]
+    client._kill_process = AsyncMock(return_value=None)
+    client._process = SimpleNamespace(stdin=object(), returncode=None, pid=UNALLOCATABLE_PID)
+    written: list[dict] = []
+
+    async def _write(data, request_id, *, before_write=None):
+        if before_write is not None:
+            before_write()
+        written.append(json.loads(data))
+
+    client._write_response_bounded = _write
+    audits: list[dict] = []
+    emitter = SimpleNamespace(
+        log_tool_invocation=lambda **kw: kw.get("session_key") == "sandbox" or audits.append(kw)
+    )
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: emitter)
+    monkeypatch.setattr("kiro_crew.permission_floor.refusal_for", lambda event, **kw: None)
+    request = JsonRpcMessage.from_dict(
+        {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "oc-live",
+                "toolCall": {
+                    "toolCallId": "call-1",
+                    "title": "kirocrew-computer_computer_click",
+                    "kind": "other",
+                },
+                "options": [
+                    {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "always", "name": "Allow always", "kind": "allow_always"},
+                    {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+                ],
+            },
+        }
+    )
+    return client, request, written, audits
+
+
+def _answers(written: list[dict]) -> list[str]:
+    return [frame["result"]["outcome"]["optionId"] for frame in written]
+
+
+@pytest.mark.parametrize("server", [_COMPUTER, _GUIDE])
+def test_an_mcp_control_installed_mid_session_stops_a_session_with_an_admitted_stub(
+    monkeypatch, tmp_path, server
+):
+    from kiro_crew.acp.client import AcpToolGateUnroutable
+
+    client, request, written, audits = _live_client(tmp_path, monkeypatch, [_WORK, server])
+    event = client._build_permission_event(request)
+    assert event is not None
+    monkeypatch.setattr(governance, "mcp_scope_governed_now", lambda: False)
+    asyncio.run(client._tripwire_governed_mcp(request, event))
+    assert written == [] and client._kill_process.await_count == 0
+    monkeypatch.setattr(governance, "mcp_scope_governed_now", lambda: True)
+    with pytest.raises(AcpToolGateUnroutable, match="restricts MCP tools") as excinfo:
+        asyncio.run(client._tripwire_governed_mcp(request, event))
+    assert "this chat was stopped" in str(excinfo.value)
+    assert repr(server) in str(excinfo.value)
+    assert _answers(written) == ["reject"]
+    client._kill_process.assert_awaited_once_with(force=True)
+    assert [a["metadata"]["reason"] for a in audits] == ["opencode_governed_mcp"]
+
+
+def test_an_mcp_control_installed_before_the_approval_refuses_the_grant(monkeypatch, tmp_path):
+    from kiro_crew.acp.client import AcpToolGateUnroutable
+
+    client, request, written, audits = _live_client(tmp_path, monkeypatch, [_COMPUTER])
+    event = client._build_permission_event(request)
+    assert event is not None
+    monkeypatch.setattr(governance, "mcp_scope_governed_now", lambda: True)
+    assert asyncio.run(client.approve_tool(event.request_id)) is False
+    assert _answers(written) == ["reject"]
+    assert client._kill_process.await_count == 0
+    with pytest.raises(AcpToolGateUnroutable, match="this chat was stopped"):
+        asyncio.run(client._tripwire_governed_mcp(request))
+    client._kill_process.assert_awaited_once_with(force=True)
+    assert [a["metadata"]["reason"] for a in audits] == ["opencode_governed_mcp"]
+
+
+def test_an_mcp_control_leaves_a_session_without_an_admitted_stub_running(monkeypatch, tmp_path):
+    client, request, written, _ = _live_client(tmp_path, monkeypatch, [_WORK])
+    event = client._build_permission_event(request)
+    monkeypatch.setattr(governance, "mcp_scope_governed_now", lambda: True)
+    asyncio.run(client._tripwire_governed_mcp(request, event))
+    assert asyncio.run(client.approve_tool(event.request_id)) is True
+    assert _answers(written) == ["once"]
+    assert client._kill_process.await_count == 0
+
+
+def test_the_projected_array_of_an_ungoverned_start_trips_once_the_scope_is_governed(
+    agents_dir, monkeypatch, tmp_path
+):
+    from kiro_crew.acp.harness.opencode import opencode_governed_stub_issue
+
+    _grant(agents_dir, _COMPUTER)
+    monkeypatch.setattr(governance, "mcp_scope_governed_now", lambda: False)
+    projected = _project([_stub(_COMPUTER)]).params["mcpServers"]
+    client, _, _, _ = _live_client(tmp_path, monkeypatch, [])
+    client._session_mcp_cache = projected
+    assert opencode_governed_stub_issue(client) == ("", "")
+    monkeypatch.setattr(governance, "mcp_scope_governed_now", lambda: True)
+    issue, remedy = opencode_governed_stub_issue(client)
+    assert repr(_COMPUTER) in issue and remedy
+
+
+def test_a_permission_request_in_the_event_loop_stops_a_governed_session(monkeypatch, tmp_path):
+    from collections import deque
+
+    from kiro_crew.acp.client import AcpToolGateUnroutable
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+    client, request, written, _ = _live_client(tmp_path, monkeypatch, [_COMPUTER])
+    monkeypatch.setattr(governance, "mcp_scope_governed_now", lambda: True)
+    frames = deque([request])
+
+    async def fake_read(timeout=20.0):
+        if client._buffer:
+            return client._buffer.popleft()
+        return frames.popleft() if frames else None
+
+    client._read_message = fake_read
+
+    async def drain() -> None:
+        async for _ in client._dispatch_events(req_id=1, timeout=FALLBACK_TIMEOUT_SECS):
+            pass
+
+    with pytest.raises(AcpToolGateUnroutable, match="this chat was stopped"):
+        asyncio.run(asyncio.wait_for(drain(), timeout=FALLBACK_TIMEOUT_SECS))
+    assert _answers(written) == ["reject"]
+    client._kill_process.assert_awaited_once_with(force=True)
+
+
+def test_every_tripwire_backend_has_a_live_check(monkeypatch):
+    from types import SimpleNamespace
+
+    from kiro_crew.acp import client_permissions
+    from kiro_crew.acp.harness import mimocode, opencode
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_GOVERNED_MCP_TRIPWIRE
+
+    monkeypatch.setattr(
+        mimocode, "_mimocode_governed_mcp_issue", lambda c, live: ("stop", c.backend)
+    )
+    monkeypatch.setattr(opencode, "opencode_governed_stub_issue", lambda c: ("stop", c.backend))
+    for backend in ACP_BACKENDS_GOVERNED_MCP_TRIPWIRE:
+        client = SimpleNamespace(backend=backend)
+        assert client_permissions._live_governed_mcp_issue(client) == ("stop", backend)

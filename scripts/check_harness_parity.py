@@ -541,6 +541,11 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
         "Crew-side: which servers Crew puts in the standard session/new array"
     ),
     "ACP_BACKENDS_NO_MCP_INIT_FRAMES": "Crew-side: how long Crew drains after session/new",
+    "ACP_BACKENDS_GOVERNED_MCP_TRIPWIRE": (
+        "standard ACP: session/request_permission, refused and the session stopped when an "
+        "mcp control lands mid-session (MiMo Code with any server mounted, opencode with the "
+        "computer or guide stub mounted)"
+    ),
     "ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS": (
         "standard ACP: available_commands_update and a /name session/prompt; "
         "_meta.kiro.type only narrows the rows forwarded, and the corpus holds no command lists"

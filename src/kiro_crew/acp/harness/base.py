@@ -195,7 +195,7 @@ class ProcessSession(Protocol):
     _agent_version_read: bool
     _session_harness_deny_rules: tuple[str, ...]
     _session_mcp_unhonoured: frozenset[str]
-    _mimocode_governed_stop: tuple[str, str] | None
+    _governed_mcp_stop: tuple[str, str] | None
     _session_mcp_cache: list[dict[str, Any]] | None
     _pi_gate_nonce: str
     _pi_mcp_handoff: tuple[str, bytes]

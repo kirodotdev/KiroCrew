@@ -2606,7 +2606,10 @@ Computer Use (`kirocrew-computer`) and the guide (`kirocrew-guide`) are admitted
 same way (`admitted_stub_servers`), and only while the `mcp` scope is ungoverned:
 an opencode MCP call carries only its fused `<server>_<tool>` title, so no `mcp`
 rule is asked about it, and while `governance.mcp_scope_governed_now()` answers yes
-neither stub is mounted. goose, copilot, deepseek, strands and antigravity keep
+neither stub is mounted. A running session that mounted either stub asks again at
+every permission request and before every approval, and is stopped once the answer
+turns yes (`acp.harness.opencode.opencode_governed_stub_issue`, through the governed-MCP
+tripwire in `client_permissions` that MiMo Code also takes). goose, copilot, deepseek, strands and antigravity keep
 both withheld. goose's `permission.yaml` can pre-approve a tool and the agent's
 shell can write it, and antigravity's MCP identity on a permission request has
 not been captured through a completed tool call. Each admitted stub must have its

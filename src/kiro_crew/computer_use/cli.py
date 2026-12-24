@@ -142,9 +142,9 @@ def _routes_computer(backend: str) -> bool:
     if backend == ACP_BACKEND_CODEX:
         return True
     if backend == ACP_BACKEND_OPENCODE:
-        from kiro_crew.providers.mirrors.opencode import admitted_stub_servers
+        from kiro_crew.agent_sdk.array_withheld import opencode_admitted_stub_servers
 
-        return _COMPUTER_SERVER in admitted_stub_servers()
+        return _COMPUTER_SERVER in opencode_admitted_stub_servers()
     return False
 
 

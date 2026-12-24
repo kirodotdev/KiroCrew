@@ -937,7 +937,7 @@ def _mimocode_governed_mcp_issue(session: ProcessSession, *, live: bool = False)
     (``governance.mcp_scope_governed_now``), a session that would mount any server --
     Crew's array or the harness's own config -- is refused at start, and one already
     running is stopped at its next permission request or approval (``live``,
-    ``client_permissions._tripwire_mimocode_governed_mcp``), because a ceiling
+    ``client_permissions._tripwire_governed_mcp``), because a ceiling
     installed mid-process binds on the next decision everywhere else. One with nothing
     to mount starts, and a host with no ``mcp`` control is unchanged.
     """

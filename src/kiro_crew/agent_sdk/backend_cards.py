@@ -412,6 +412,13 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "runs that spec as written, a parity gap the agent-host contract names per "
         "harness rather than a feature anyone picks a harness by"
     ),
+    "ACP_BACKENDS_GOVERNED_MCP_TRIPWIRE": (
+        "whether a running session is stopped when an mcp control is installed mid-session: "
+        "a MiMo Code session that mounts any server, an opencode session that mounts the "
+        "computer or guide stub. Each holds mid-session what its start already holds "
+        "(MiMo Code refuses the session, opencode withholds the two stubs), so it adds "
+        "nothing a reader choosing a harness would weigh"
+    ),
     "ACP_BACKENDS_TEMPLATE_ADDITIONS_AT_SPAWN": (
         "whether a server the user approved for a template Crew does not own reaches "
         "that template's sessions here. The approval card asks the same question for "

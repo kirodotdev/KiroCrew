@@ -558,11 +558,11 @@ def test_an_mcp_control_installed_mid_session_stops_the_next_permission_request(
     event = client._build_permission_event(request)
     assert event is not None
     # Not governed yet: the request is not a tripwire's business.
-    asyncio.run(client._tripwire_mimocode_governed_mcp(request, event))
+    asyncio.run(client._tripwire_governed_mcp(request, event))
     assert written == [] and client._kill_process.await_count == 0
     governed_host.install(_MCP_CEILING)
     with pytest.raises(AcpToolGateUnroutable, match="restricts MCP tools") as excinfo:
-        asyncio.run(client._tripwire_mimocode_governed_mcp(request, event))
+        asyncio.run(client._tripwire_governed_mcp(request, event))
     message = str(excinfo.value)
     assert "this chat was stopped" in message and "'kirocrew-core'" in message
     assert "pick another harness" in message
@@ -584,12 +584,12 @@ def test_an_mcp_control_installed_before_the_approval_refuses_the_grant(
     governed_host.install(_MCP_CEILING)
     assert asyncio.run(client.approve_tool(event.request_id)) is False
     assert _answers(written) == ["reject"]
-    assert client._mimocode_governed_stop is not None
+    assert client._governed_mcp_stop is not None
     assert client._kill_process.await_count == 0
     with pytest.raises(AcpToolGateUnroutable, match="this chat was stopped"):
-        asyncio.run(client._tripwire_mimocode_governed_mcp(request))
+        asyncio.run(client._tripwire_governed_mcp(request))
     client._kill_process.assert_awaited_once_with(force=True)
-    assert client._mimocode_governed_stop is None
+    assert client._governed_mcp_stop is None
     assert [a["metadata"]["reason"] for a in audits] == ["mimocode_governed_mcp"]
 
 
@@ -601,7 +601,7 @@ def test_the_live_check_leaves_other_sessions_alone(governed_host, monkeypatch, 
         _live_client(tmp_path, monkeypatch, ["kirocrew-core"], backend="opencode"),
     ):
         event = client._build_permission_event(request)
-        asyncio.run(client._tripwire_mimocode_governed_mcp(request, event))
+        asyncio.run(client._tripwire_governed_mcp(request, event))
         assert asyncio.run(client.approve_tool(event.request_id)) is True
         assert _answers(written) == ["once"]
         assert client._kill_process.await_count == 0
