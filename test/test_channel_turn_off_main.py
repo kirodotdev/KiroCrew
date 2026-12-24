@@ -107,7 +107,7 @@ def test_off_a_turn_with_still_due_iterates_mains_continue_timed_out_calls(monke
     def _main(open_prompt, message):
         import sys
 
-        calls.append(sys._getframe(1).f_code.co_name)  # main's caller: TurnDriver._drive
+        calls.append(sys._getframe(1).f_code.co_name)  # main's caller, not resend_events
         return real(open_prompt, message)
 
     # ``_drive`` binds it from the dispatch facade at each turn.
@@ -116,4 +116,4 @@ def test_off_a_turn_with_still_due_iterates_mains_continue_timed_out_calls(monke
     turn = TurnDriver(provider, RecordingRenderer())
     turn.still_due = lambda: True
     assert asyncio.run(asyncio.wait_for(turn.run("hello"), 30)) == "ok"
-    assert calls == ["_drive"]
+    assert calls == ["<lambda>"]

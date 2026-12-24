@@ -89,10 +89,11 @@ async def discard_unanswered_prompt(self: AcpSessionHandle) -> bool:
     """Rewind KAS history to before this handle's last prompt; True when KAS did.
 
     For a caller about to re-send a prompt that failed before any output:
-    without it KAS keeps the failed copy and the model reads both. Sends
+    without it KAS keeps the failed copy and the model reads both. Raises
+    :class:`AcpError` when that prompt's recorded row stays: the engine refused
+    the rewind, did not announce checkpoints, or still runs the turn. Sends
     nothing (False) when no row was recorded (only the KAS update branch
-    records one, so every other harness stops here), when the engine did not
-    announce checkpoints, when a turn is running, when a later turn started
+    records one, so every other harness stops here), when a later turn started
     on this handle since that prompt, so another prompt's row is never the one
     rewound, or once the engine answered that prompt (text, a tool call, a
     sub-agent's dispatch or activity, or the turn's end) or its consumer left
@@ -103,19 +104,21 @@ async def discard_unanswered_prompt(self: AcpSessionHandle) -> bool:
     caps = getattr(self._runtime, "_agent_capabilities", None)
     meta = caps.get("_meta") if isinstance(caps, dict) else None
     kiro = meta.get("kiro") if isinstance(meta, dict) else None
+    if row is None or row[0] != self._prompt_starts:
+        return False
     if not (
-        row is not None
-        and row[0] == self._prompt_starts
-        and self._turn_done.is_set()
+        self._turn_done.is_set()
         and isinstance(kiro, dict)
         and kiro.get(kas_wire.CAPABILITY_CHECKPOINTS) is True
     ):
-        return False
+        raise AcpError("KAS keeps the failed prompt: it cannot be rewound")
     req_id = await self._send_awaited(
         METHOD_KAS_CHECKPOINT_REVERT, {"sessionId": self._session_id, "messageId": row[1]}
     )
     result = getattr(await self._wait_for_response(req_id, timeout=10.0), "result", None)
-    return isinstance(result, dict) and result.get("success") is True
+    if not (isinstance(result, dict) and result.get("success") is True):
+        raise AcpError("KAS keeps the failed prompt: it refused the rewind")
+    return True
 
 
 #: The KAS verbs :func:`kas_command_call` may send, by the slash command a person

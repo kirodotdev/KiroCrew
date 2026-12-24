@@ -1042,15 +1042,27 @@ toward keeping the file. The LAST close in the file is the one read, because a r
 appends to the crew log it already had and only the newest close describes the life that ended.
 
 **Permanently deleting a session removes its crew log; closing a tab does not.** The dashboard's
-history-delete funnel (`dashboard/handlers/sessions_parts/slot_teardown.py` `_remove_session_crew_logs`) runs only once
-the teardown SUCCEEDED, because `destroy_if` refuses when the session was replaced by a successor
+history-delete funnel (`dashboard/handlers/sessions_parts/slot_teardown.py` `_remove_session_crew_logs`) takes an
+open tab's own unit only once the teardown SUCCEEDED, because `destroy_if` refuses when the session was replaced by a successor
 generation, is busy, or still has a live slot owner, and in each of those cases the session may be
 writing right now. It flushes the emitter first, so the teardown entry lands and releases the cached
 handle's lease, then waits (`eager.drain`, its own 2 s bound) for the eager folder to settle, which
 covers the fold that entry woke: that fold seals the unit's savepoints under a shared hold of the
 same lease, and a removal claiming it mid-seal answers `owned`.
 The candidates are the units `store.session_units_by_slot` lists for the deleted row's
-slots that are also in the set of ids the delete claim PROVED. A candidate is kept when it is
+slots that are also in the set of ids the delete claim PROVED. A row whose tab was already closed has
+no live session to prove an id, so `delete_claim._closed_row_units` proves them before the unlink: the
+header names the row's slot (for a `cron:` or task-review row, the tab name derived from its key) AND
+the unit's `session/opened` records a `session_key` whose transcript is that row. The key is
+what tells the row's units from those of another conversation that used the same slot key, and listing
+before the unlink is what leaves out one that starts on it afterwards. A unit
+whose opening records no `session_key` (written before the field existed) is not proved and stays. So
+does every unit of a row named like a channel tab (`dashboard_slack_<ts>`): an unbound channel tab
+records that same key while it writes the channel's transcript. The listing first flushes the emitter
+(2 s bound), then reads one strict listing (`store.held_listing`). A timeout, a store that cannot be
+listed, or a header or opening that cannot be read refuses the delete with
+`ledger_exclusion_unwritable` and the row intact, because a unit missed there has no row left to retry.
+A candidate is kept when it is
 protected (a live slot or a running session serves it), when another conversation's session-map key
 still maps it or the map cannot be read, when a writer holds its lease, or when a fresh read of what is
 running names it just before removal. Every unit taken is first excluded from its slot's ledger fold,

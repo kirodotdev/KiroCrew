@@ -480,6 +480,35 @@ def _source_at(root: Path | None, rev: str | None, module: str) -> tuple[str, bo
     return None
 
 
+def sources_at(rev: str, modules: Iterable[str]) -> dict[str, tuple[str, bool] | None]:
+    """:func:`_source_at` at *rev* for each of *modules*, read by one git process."""
+    names = list(modules)
+    stems = ["/".join(("src", *name.split("."))) for name in names]
+    asked = [f"{rev}:{stem}{end}" for stem in stems for end in (".py", "/__init__.py")]
+    out = subprocess.run(
+        ["git", "-C", str(REPO), "cat-file", "--batch"],
+        env=_git_env(),
+        input="".join(f"{name}\n" for name in asked).encode(),
+        capture_output=True,
+        check=True,
+        timeout=60,
+    ).stdout
+    texts: list[str | None] = []
+    for name in asked:
+        header, _, out = out.partition(b"\n")
+        if header == f"{name} missing".encode():
+            texts.append(None)
+            continue
+        size = int(header.split()[2])
+        texts.append(out[:size].decode("utf-8").replace("\r\n", "\n"))
+        out = out[size + 1 :]
+    pairs = zip(names, texts[::2], texts[1::2], strict=True)
+    return {
+        name: (module, False) if module is not None else (init, True) if init is not None else None
+        for name, module, init in pairs
+    }
+
+
 def main_projection(rev: str, module: str, qual: str, want: str = "") -> tuple[str, str] | None:
     """Main's function as ``(module:qual, text)``: at the same module, else a module
     at *rev* whose function of that name has the digest *want* (a byte-move)."""

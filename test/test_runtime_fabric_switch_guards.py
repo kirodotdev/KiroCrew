@@ -1235,13 +1235,11 @@ def _main_rows(rev: str, ours_too: bool) -> Iterator[tuple[Any, Any, Any, str | 
     *rev* (None when main there has no such function) and, with *ours_too*, the tree's."""
     copies = getattr(DATA, "SWITCH_COPIES", {})
     ours_at: dict = {}
-    mains_at: dict = {}
-    for (module, qual), row in sorted(g.read_rows().items()):
-        if not (row.main_digest or row.delta):
-            continue
-        if module not in mains_at:
+    rows = [(k, r) for k, r in sorted(g.read_rows().items()) if r.main_digest or r.delta]
+    mains_at = g.sources_at(rev, dict.fromkeys(module for (module, _), _ in rows))
+    for (module, qual), row in rows:
+        if module not in ours_at:
             ours_at[module] = g._source_at(REPO, None, module) if ours_too else None
-            mains_at[module] = g._source_at(None, rev, module)
         ours, mains = ours_at[module], mains_at[module]
         assert mains and (ours or not ours_too), f"{module}:{qual}: module missing at {rev}"
         try:

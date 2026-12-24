@@ -177,10 +177,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         provider_model_pin_refused,
         provider_raw_model,
         reactive_model_candidate,
+        refused_model_notice,
         resolve_substitute_set_model,
         route_baseline_latch,
         slot_switch_session_lock,
         swap_landed_before_cancel,
+        swap_refused_model,
     )
     from kiro_crew.llm_helpers_parts.tool_approval import (  # noqa: F401
         ToolApprovalPolicy,
@@ -218,6 +220,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         save_conversation_turn_off_loop,
     )
     from kiro_crew.llm_helpers_parts.turn_stream import (  # noqa: F401
+        _TURN_ACTED_KINDS,
         _UNFINGERPRINTED,
         _UNFINISHED_TURN_STOP_REASONS,
         _call_fingerprint,
@@ -225,6 +228,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _discard_failed_prompt,
         _join_continued,
         _without_retried_stalls,
+        retry_refused_model,
         stream_and_collect,
         stream_and_collect_json,
         unfinished_turn_error,
@@ -264,6 +268,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_AT_LAUNCH  # noqa: F401
     from kiro_crew.agent_sdk.drivers.acp import (  # noqa: F401
+        model_is_unusable,
         provider_error_client,
         resolve_pin_spelling_on,
     )
@@ -285,7 +290,14 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         resolve_billing_stats,
     )
     from kiro_crew.agent_sdk.drivers.acp_vocab import (  # noqa: F401
+        EVENT_ELICITATION_REQUEST,
         EVENT_SUBAGENT_ACTIVITY,
+        EVENT_THINKING_CHUNK,
+        EVENT_TODO_UPDATE,
+        EVENT_TOOL_CALL_FACTS,
+        EVENT_TOOL_CALL_UPDATE,
+        PROMPT_ANSWER_EVENTS,
+        STOP_REASON_CANCELLED,
         STOP_REASON_STALE_RECOVER,
         STOP_REASON_TIMEOUT,
         STOP_RECOVERY_MAX_RETRIES,
