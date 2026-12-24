@@ -14,6 +14,9 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from test_crew_api_bot_wake import BOT, GRANT, _wake, client, grants  # noqa: F401 -- fixtures
 from test_crew_api_responses import _hermetic_home  # noqa: F401 -- autouse fixture
 from test_crew_workers_mate_root import _fresh_roots  # noqa: F401 -- autouse fixture

@@ -210,6 +210,19 @@ EVENT_MODEL_FALLBACK = "model_fallback"
 #: :attr:`AcpEvent.harness_notice`: ``acp/harness_notices.py``, ``acp/raw_sdk_tasks.py``.
 EVENT_HARNESS_NOTICE = "harness_notice"
 
+#: The events that answer a prompt: text, a tool call, a sub-agent's dispatch or
+#: activity, or the turn's end. A prompt that got one is answered, so its KAS row
+#: is not a failed prompt to rewind.
+PROMPT_ANSWER_EVENTS = frozenset(
+    (
+        EVENT_TEXT_CHUNK,
+        EVENT_TOOL_CALL,
+        EVENT_SUBAGENT_LIST,
+        EVENT_SUBAGENT_ACTIVITY,
+        EVENT_COMPLETE,
+    )
+)
+
 # ── ACP Protocol Methods ──
 
 METHOD_INITIALIZE = "initialize"

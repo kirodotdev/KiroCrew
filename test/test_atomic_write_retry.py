@@ -172,6 +172,9 @@ async def test_a_caller_on_the_event_loop_reraises_instead_of_sleeping(tmp_path,
     with replace_sharing_violation(match="state.json", times=2) as sim:
         with pytest.raises(PermissionError):
             aw.atomic_write(target, "payload-v1")
+        # Joins the executor job that also removes the staged file: on Windows the name
+        # stays listed while that job's delete is still in progress.
+        await asyncio.get_running_loop().shutdown_default_executor()
 
     assert sim["n"] == 1
     assert not target.exists()

@@ -607,4 +607,6 @@ def gate(
             return
         (ceiling or _SHARED).check(session_key)
 
+    # For a turn that sends its message again (``retry_refused_model``): it is counted already.
+    setattr(_gate, "again", inner)
     return _gate

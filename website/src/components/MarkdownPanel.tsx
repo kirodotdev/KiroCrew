@@ -9,7 +9,8 @@ import ErrorNotice from './ErrorNotice'
 import { errMessage } from '../utils/thunkError'
 import { useConfirm } from './ConfirmDialog'
 import Clickable from './Clickable'
-import { formatCommentsMessage, instructionDraftKeyFor, type InlineComment } from './CommentOverlay'
+import { formatCommentsMessage, instructionDraftKeyFor, REVEAL_COMMENT_ROW_EVENT, type InlineComment } from './CommentOverlay'
+import { FOLDER_BODY_COLLAPSE_MS } from './FolderBody'
 import { useImageBoxDraft, useImageBoxHost } from './useImageBoxComments'
 import { ImageCommentCtx, popoverBesideBox, type PlainRect } from '../utils/imageComments'
 import SelectionToolbar, { type SelectionAction, type SelectionComposer } from './SelectionToolbar'
@@ -528,6 +529,14 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     } finally { setRefreshing(false) }
   }, [filePath, onRefresh, refreshing, dirty, readFromDisk, applyDiskRead, reportActionError, setMissingOnDisk])
 
+  /** Which close is current. Each guardedClose takes the next number, and a
+   *  confirmed Cancel, a path change or an unmount moves it on: a close still
+   *  waiting on the disk that sees another number was replaced (by a newer
+   *  close, a discard, another file or no panel at all) and stops, leaving the
+   *  decision to whatever replaced it. */
+  const closeGenRef = useRef(0)
+  useEffect(() => () => { closeGenRef.current++ }, [filePath])
+
   // Discard pending edits (matches the artifact detail page's Cancel button).
   // Re-reads the file from disk into the buffer, clearing dirty. Confirms first
   // because edits are gone for good. Only markdown-ish files have a preview to
@@ -543,6 +552,10 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       title: i18nT('components.markdownPanel.discard_unsaved_changes'),
       confirmLabel: i18nT('components.markdownPanel.discard_changes_button'),
     }))) return
+    // The discard is the newer decision. A close still waiting on the disk
+    // stops here: asking again, it would overtake this re-read, keep the edits
+    // just let go and ask about them once more.
+    closeGenRef.current++
     setRefreshing(true)
     try {
       if (onRefresh) { await onRefresh(filePath) }
@@ -878,12 +891,16 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       prev.row.style.background = ''
       prev.row.style.transition = ''
     }
-    row.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    // A folded list opens first; the scroll waits for the fold to open.
+    const folded = !!row.closest('[inert]')
+    row.dispatchEvent(new Event(REVEAL_COMMENT_ROW_EVENT, { bubbles: true }))
+    const scroll = () => row.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    const t0 = folded ? window.setTimeout(scroll, FOLDER_BODY_COLLAPSE_MS) : (scroll(), undefined)
     row.style.transition = 'background 0.3s ease'
     row.style.background = 'var(--accent-subtle, rgba(99, 102, 241, 0.25))'
     const t1 = window.setTimeout(() => { row.style.background = '' }, 2800)
     const t2 = window.setTimeout(() => { row.style.transition = ''; commentFlashRef.current = null }, 3100)
-    commentFlashRef.current = { row, timers: [t1, t2] }
+    commentFlashRef.current = { row, timers: t0 === undefined ? [t1, t2] : [t0, t1, t2] }
   }, [])
 
   // ── Image box comments (see `useImageBoxComments`) ──────────────────────
@@ -1115,6 +1132,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   }, [])
 
   const guardedClose = useCallback(async (beforePrompt?: () => void) => {
+    const closeGen = ++closeGenRef.current
     // A buffer whose file is gone from disk is the only copy there is, edited
     // or not, so the file being gone decides the prompt: "Discard unsaved
     // changes?" would imply a saved version survives the close, and none does.
@@ -1131,22 +1149,31 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     // the redaction tag would close unasked.
     let gone = lastCopy
     let unverified = false
-    if (!gone && liveWatch) {
+    // Only a buffer that can be the last copy has anything the disk's answer
+    // could protect. An empty buffer, the seeded "file not found" sentence and
+    // a binary tab's empty text buffer close without a read, so no other read
+    // of the tab can overtake their close.
+    if (!gone && liveWatch && bufferIsLastCopy()) {
+      const editGen = editGenRef.current
       // Quiet: whatever this read cannot answer, the dialog below says, so a
       // notice as well would tell it twice and outlive a Cancel.
-      const verdict = await adoptDisk({ quietFailure: true })
-      // The user may have typed while the read was out (which also aborts it):
-      // `dirty` captured above is stale, so nothing below trusts it, and an
-      // overtaken read closes nothing -- the next Escape asks again. A read
-      // that FAILED could not say whether the file is there: that is a
-      // question for the user, not a silent refusal (a gateway that is down
-      // would otherwise make the tab impossible to close).
-      if (verdict === 'superseded') return
-      // ...and only when there is a copy the answer could protect: an empty
-      // buffer, the seeded "file not found" sentence or a binary tab's empty
-      // text buffer would be told it "may hold the only remaining version" of
-      // nothing.
-      unverified = verdict === 'failed' && bufferIsLastCopy()
+      let verdict = await adoptDisk({ quietFailure: true })
+      // A newer read of this tab overtakes this one -- the watch re-reads on
+      // every frame that lands while a read is out -- and leaves the buffer and
+      // this close as they were, so the close asks the disk once more instead
+      // of doing nothing.
+      if (verdict === 'superseded' && editGenRef.current === editGen && closeGenRef.current === closeGen) verdict = await adoptDisk({ quietFailure: true })
+      // A replaced close stops. So does one the user typed past (the first
+      // keystroke on a clean buffer aborts the read): the render's `dirty` may
+      // be stale, so nothing below reads it, and the next Escape asks about
+      // the edits.
+      if (closeGenRef.current !== closeGen || (verdict === 'superseded' && editGenRef.current !== editGen)) return
+      // A read that FAILED, or was overtaken twice, could not say whether the
+      // file is there: that is a question for the user, not a silent refusal
+      // (a gateway that is down would otherwise make the tab impossible to
+      // close). Asked only while the buffer is still a copy, which the host can
+      // change while the close waits.
+      unverified = (verdict === 'failed' || verdict === 'superseded') && bufferIsLastCopy()
       gone = verdict === 'missing' && bufferIsLastCopy()
     }
     const ask: typeof confirm = (opts) => { beforePrompt?.(); return confirm(opts) }
@@ -1503,7 +1530,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             {viewBuilt && !showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && (
               <DiffViewBlock flush sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} pagedPath={pagedDiffPath} pagedView={pagedDiffView} gatewayPath={gatewayPairPath} />
             )}
-            {viewBuilt && previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer flush isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
+            {viewBuilt && previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer flush isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
               diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={previewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} markdownClassName="msg-content text-sm leading-relaxed" editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
@@ -1602,7 +1629,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             {!showBinaryCard && liveDiffTooLargeText && (liveDiffRefused ? <div className="px-3 pt-2"><ErrorNotice message={liveDiffTooLargeText} askAgent={false} testId="markdown-panel-live-diff-refused-fullscreen" /></div> : <p className="px-3 pt-2 text-[12px] text-muted" role="note" data-testid="markdown-panel-live-diff-too-large-fullscreen">{liveDiffTooLargeText}</p>)}
             {!showBinaryCard && diffNoBaselineText && !editing && <ZeroDiffNotice message={diffNoBaselineText} onExitDiff={readOnly ? undefined : toggleDiffMode} />}
             {!showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && <DiffViewBlock sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} pagedPath={pagedDiffPath} pagedView={pagedDiffView} gatewayPath={gatewayPairPath} />}
-            {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
+            {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
               diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={fullscreenPreviewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={fullscreenFileOpen} onFolderOpen={fullscreenFolderOpen} previewStyle={mdPreviewStyle} editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>

@@ -665,6 +665,29 @@ async def test_a_shutdown_held_past_its_deadline_names_the_step_and_the_time(
 
 
 @pytest.mark.asyncio
+async def test_a_deadline_in_the_broker_wait_is_no_warning(monkeypatch, seams, caplog) -> None:
+    """The broker's own bound outlasts the graceful one and its stop is shielded, so a
+    deadline in that last wait is an expected exit: one plain line, no traceback."""
+    _graceful_exit_seams(monkeypatch)
+    # A zero budget cuts at the stop's first wait, which is the broker's here.
+    monkeypatch.setattr(gw, "GRACEFUL_SHUTDOWN_SECS", 0)
+    orch = _bare_orchestrator()
+
+    async def _only_the_broker_is_left() -> None:
+        orch._shutdown_step = "stopping the MCP broker"
+        await asyncio.Event().wait()
+
+    orch._shutdown = _only_the_broker_is_left
+
+    with caplog.at_level(logging.INFO, logger="kiro_crew.slack.gateway"):
+        await orch._shutdown_and_exit()
+
+    assert _deadline_lines(caplog) == []
+    (line,) = [r for r in caplog.records if r.getMessage().startswith("MCP broker still stopping")]
+    assert line.levelno == logging.INFO and line.exc_info is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("raised_after_the_cut", [None, RuntimeError])
 async def test_a_step_that_absorbs_the_deadline_still_gets_the_timeout_line(
     monkeypatch, seams, caplog, raised_after_the_cut

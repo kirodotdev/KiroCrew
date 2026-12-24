@@ -652,7 +652,9 @@ class ClaudeLaunch(ProcessAdapter):
         self._pinned_claude_code = await asyncio.to_thread(_pin_required_run, session, argv)
         # The child's own, before the seed reads it: the launch lays these over the
         # gateway's environment, and ``agent.env`` can set neither variable.
-        self._session._claude_config_dir = claude_config_dir({**os.environ, **session._extra_env})
+        self._session._claude_config_dir = claude_config_dir(
+            {**os.environ, **session._extra_env}, work_dir=self._work_dir
+        )
         await prepare_claude_session(cast(ClaudeProcessSession, session), argv)
         # Bound here rather than in AcpClient.__init__ for the same reason: the
         # constructor is shared with kiro-cli.
@@ -692,24 +694,26 @@ class ClaudeLaunch(ProcessAdapter):
             self._session._claude_process_loads_user_memory = loads_user_memory
             self._session._claude_keeps_commands_in_own_sandbox = (
                 _settings_keep_commands_in_own_sandbox(
-                    self._session, self._work_dir, env.get("CLAUDE_CONFIG_DIR")
+                    self._session, self._work_dir, claude_config_dir(env, work_dir=self._work_dir)
                 )
             )
 
 
 async def _resolve_claude_argv() -> list[str]:
-    """The claude-agent-acp entry argv, resolved once per resolution generation.
+    """The claude-agent-acp entry argv, resolved once per resolution generation, and
+    again when a cached file is gone (``acp.launch.resolution_gone``).
 
     Shared by both drivers' launches. Raises ``AcpError`` naming the install
     command when no adapter is found.
     """
     global _claude_acp_argv_cache  # noqa: PLW0603
     cached: tuple[list[str] | None, str] | object = _claude_acp_argv_cache
-    if cached is launch_mod._UNRESOLVED:
+    gone = await asyncio.to_thread(launch_mod.resolution_gone, cached)
+    if gone or cached is launch_mod._UNRESOLVED:
         # Fenced on the resolution generation -- see ``acp.launch._resolution_generation``.
         epoch = launch_mod._resolution_epoch(ACP_BACKEND_CLAUDE)
-        cached = await asyncio.to_thread(_resolve_claude_acp_bin)
-        if launch_mod._resolution_epoch(ACP_BACKEND_CLAUDE) == epoch:
+        cached = resolved = await asyncio.to_thread(_resolve_claude_acp_bin)
+        if launch_mod._resolution_epoch(ACP_BACKEND_CLAUDE) == epoch and (resolved[0] or not gone):
             _claude_acp_argv_cache = cached
     claude_argv, acp_search_path = cached if isinstance(cached, tuple) else (None, "")
     if not isinstance(claude_argv, list) or not claude_argv:
@@ -898,8 +902,7 @@ def _apply_claude_env_defaults(
     """
     if backend in ACP_BACKENDS_PLAN_CHECKLIST:
         env.setdefault(CLAUDE_TODO_TOOLS_ENV, "1")
-    config_dir = env.get("CLAUDE_CONFIG_DIR")
-    user_dir = Path(config_dir) if config_dir else None
+    user_dir = claude_config_dir(env, work_dir=work_dir) if env.get("CLAUDE_CONFIG_DIR") else None
     if (
         chat
         and backend == ACP_BACKEND_CLAUDE
@@ -1138,7 +1141,9 @@ class ClaudeHarness(MembershipHarness):
             **chosen,
         )
         state.memory_mode = memory_mode
-        state._claude_config_dir = self._child_config_dir
+        if self._child_config_dir is not None:
+            # Claude Code runs in the chat's folder, so a relative directory is read there.
+            state._claude_config_dir = Path(work_dir) / self._child_config_dir
         argv = await _resolve_claude_argv()
         try:
             await state.prepare(argv)
@@ -1402,7 +1407,7 @@ class ClaudeHarness(MembershipHarness):
             _settings_keep_commands_in_own_sandbox,
             state,
             state._work_dir,
-            self._child_config_dir,
+            state._claude_config_dir or self._child_config_dir,
         )
 
     def bind_session_handle(self, state: Any, handle: Any) -> None:

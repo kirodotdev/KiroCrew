@@ -7,7 +7,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '../hooks/useTheme'
-import chatReducer, { setSlotStatusDetail, sseChatMessage, sseThinkingChunk, sseToolActivity, sseToolResult, syncSlotRunningFromServer } from '../store/chatSlice'
+import chatReducer, { setSlotStatusDetail, sseChatMessage, sseSubagentComputerUse, sseSubagentDone, sseThinkingChunk, sseToolActivity, sseToolResult, syncSlotRunningFromServer } from '../store/chatSlice'
 import dashboardReducer, { sseSlots } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 
@@ -323,6 +323,32 @@ describe("a mate's chat", () => {
     expect(view.queryByTestId('crewmate-quiet-hint')).toBeNull()
     expect(detailCalls().map((c) => c[2])).toEqual([undefined, 204, 104])
     expect(detailCalls().every((c) => c[1] !== undefined)).toBe(true)
+  })
+
+  /** A sub-agent of this crewmate drove a window and ended; this page never had its picture. */
+  const endedSubagent = () => {
+    const store = makeStore()
+    store.dispatch(sseSubagentComputerUse({ slot: SLOT, id: 'aa11', child_session: 'subagent:aa11', computer_use: { since: 1790000006, started: 1790000005, row: { mid: '', ts: MACHINERY[1].ts } } }))
+    store.dispatch(sseSubagentDone({ slot: SLOT, id: 'aa11', elapsed: 9, outcome: 'completed' }))
+    return store
+  }
+
+  it('says who has not spoken, and where the work went, beside a sub-agent that ended with no picture', async () => {
+    const view = renderLive(endedSubagent())
+    expect(await view.findByTestId('crewmate-quiet-hint')).toHaveTextContent("Radar hasn't said anything to you yet.")
+    expect(view.getByTestId('crewmate-quiet-where')).toBeInTheDocument()
+  })
+
+  it('…also when the newest page holds only a sub-agent\'s card, which ended with no picture', async () => {
+    const SPEECH = { role: 'assistant', content: 'Found the cause: the label was renamed.', cls: '', ts: '2026-09-21T09:00:00Z' }
+    ;(api.chatSlotDetail as ReturnType<typeof vi.fn>).mockImplementation((_key: string, _limit?: number, before?: number) =>
+      Promise.resolve(before === undefined
+        ? { messages: MACHINERY, running: false, has_more: true, total: 107, next_before: 104 }
+        : { messages: [SPEECH], running: false, has_more: false, total: 107, next_before: 0 }))
+    const view = renderLive(endedSubagent())
+    // Two reads in a row stand before this text: the newest page, and the older one that
+    // the pane asks for by itself once the first has drawn nothing.
+    await waitFor(() => expect(view.getByText(/Found the cause/)).toBeInTheDocument(), { timeout: 5000 })
   })
 
   it('…and says who has not spoken only once no older page is left', async () => {

@@ -236,13 +236,21 @@ class PlanHost:
     #: carve-out that holds the folder: the seal is applied after those and lands on
     #: top of them.
     project_mcp_targets: tuple[str, ...] = ()
+    #: Namespace-only candidates for sealing a broken hook link's first absent name.
+    #: Each pair is ``(absent_name, holding_folder)``. The namespace plan decides the
+    #: folder after every mount is known. Empty on Seatbelt.
+    broken_hook_folders: tuple[tuple[str, str], ...] = ()
+    #: Namespace-only host mount points read when :attr:`broken_hook_folders` is nonempty.
+    #: ``None`` means the host mount table could not be read.
+    host_mount_points: tuple[str, ...] | None = ()
     #: The existing folders above :attr:`project_mcp_targets` and above the gateway
     #: checkouts' git control files (:attr:`git_control_readonly`), guarded against rename
     #: like :attr:`readonly_ancestor_guards` (namespace: those this uid could rename).
     #: Emitted only, never checked against an exception, window or carve-out, for the
     #: same reason as the targets: the person's project folder must stay writable.
     project_ancestor_guards: tuple[str, ...] = ()
-    #: The resolved Bot-move ledger (a moved Bot's held limits), sealed read-only.
+    #: The resolved Bot records that gate an approval (the Bot-move ledger and the
+    #: revoked-approvals record), sealed read-only.
     mate_ledger_targets: tuple[str, ...] = ()
     #: The running gateway's packaged install tree (both spellings), sealed read-only.
     #: Empty for an editable or from-source checkout.
@@ -517,6 +525,10 @@ class ConfinementPlan:
     session_services_kept: bool = False
     #: :attr:`PlanHost.tmux_tmpdir`. Always empty on the Seatbelt plan.
     tmux_tmpdir: str = ""
+    #: Namespace-only outcomes for broken hook holding folders. Each entry is
+    #: ``(absent_name, holding_folder, open_reason)``; an empty reason means the folder
+    #: was sealed.
+    broken_hook_folders: tuple[tuple[str, str, str], ...] = ()
 
     @property
     def sensitive_dirs(self) -> tuple[str, ...]:
@@ -1094,20 +1106,24 @@ def operator_readonly_layer(
     # agent can write the exception's own name, so it can swap the directory for a link
     # to a read-only sibling, and the next plan would then re-open that sibling. Only
     # the part BELOW the entry is judged, so an entry under a symlinked root (``/tmp``
-    # on macOS) still accepts the exceptions inside it.
+    # on macOS) still accepts the exceptions inside it. Pick the deepest entry holding
+    # it, through either spelling, so an entry named through a link still judges an
+    # exception named by its real path.
     linked: list[Refusal] = []
     for raw, probe in list(probes.items()):
-        holder = next(
+        holder, spelled = max(
             (
-                entry
+                (entry, spelling)
                 for entry in accepted
-                if path_within(probe.lexical, entry.lexical) and entry.lexical != probe.lexical
+                for spelling in dict.fromkeys((entry.lexical, entry.canonical))
+                if path_within(probe.lexical, spelling) and spelling != probe.lexical
             ),
-            None,
+            key=lambda pair: len(pair[1]),
+            default=(None, ""),
         )
         if holder is None:
             continue
-        below = os.path.relpath(probe.lexical, holder.lexical)
+        below = os.path.relpath(probe.lexical, spelled)
         if os.path.normpath(os.path.join(holder.canonical, below)) != probe.canonical:
             del probes[raw]
             linked.append(
@@ -1362,7 +1378,7 @@ def _namespace_plan(
     readonly.extend(path for path in host.relocated_crew_readonly if path not in kept)
     # Same relocation hole for the kiro agents tree (fork governance's specs).
     readonly.extend(path for path in host.kiro_agents_targets if path not in kept)
-    # The Bot-move ledger: the held limits the gateway's approval gates read.
+    # The Bot records the gateway's approval gates read: held limits, revoked approvals.
     readonly.extend(path for path in host.mate_ledger_targets if path not in kept)
     # The gateway's own packaged install tree: what it executes on its next start. Not
     # liftable by ``extra_visible_dirs`` (that list lifts masks, never seals), and the
@@ -1432,6 +1448,46 @@ def _namespace_plan(
     # Deduplicated: the restore loop opens each destination for WRITE after the first
     # pass made it read-only, so a repeated entry kills the spawn.
     expose = list(dict.fromkeys(expose))
+
+    def at_or_below(path: str, folder: str) -> bool:
+        path = fold(path)
+        try:
+            return os.path.commonpath((folder, path)) == folder
+        except ValueError:
+            return False
+
+    # A plain read-only self-bind over another read-only self-bind changes no access.
+    # Those seals and the launcher-created parent pins are not counted: the folder seal
+    # may hide them, but it hides no mount whose loss changes access.
+    sandbox_mounts = (
+        *(mask.path for mask in masks if not mask.cancelled),
+        *windows,
+        *writable,
+        *operator_readonly,
+        *operator_writable,
+        *store_files,
+        *(destination for destination, _name in expose),
+        *host.session_bus_sockets,
+    )
+    broken_hook_folders: list[tuple[str, str, str]] = []
+    for name, candidate in host.broken_hook_folders:
+        folder = fold(candidate)
+        if host.host_mount_points is None:
+            reason = "the host mount table could not be read"
+        elif any(at_or_below(point, folder) for point in host.host_mount_points):
+            reason = "a filesystem is mounted at or below it"
+        elif any(at_or_below(mount, folder) for mount in sandbox_mounts):
+            reason = "the sandbox places a mount at or below it"
+        elif any(at_or_below(folder, mount) for mount in (*windows, *writable, *operator_writable)):
+            # A write carve-out is bound after the seal without its submounts, so one
+            # at or above the folder would hide the seal. Every writable mount above
+            # the folder is counted alike.
+            reason = "a writable sandbox mount covers it"
+        else:
+            reason = ""
+            if folder not in kept and folder not in readonly:
+                readonly.append(folder)
+        broken_hook_folders.append((name, folder, reason))
     # A target nested under a directory the launcher masks EARLIER is legitimately
     # absent by the time it is pinned, because its parent's empty mask covers it; only a
     # name that moved is a race. Subtracted by string, never by asking the filesystem.
@@ -1526,6 +1582,7 @@ def _namespace_plan(
         bus_sockets=tuple(dict.fromkeys(host.session_bus_sockets)),
         session_services_kept=host.session_services_kept,
         tmux_tmpdir=host.tmux_tmpdir,
+        broken_hook_folders=tuple(broken_hook_folders),
     )
 
 

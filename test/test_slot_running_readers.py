@@ -150,6 +150,8 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A worker report, the upgrade notice or an app's wake waits for
                 # the crewmate's thread to be free, reservation included.
                 ("mate_thread_wakes.py", "_idle"),
+                # So does the turn a finished terminal command starts.
+                ("terminal_run_wake.py", "_free"),
                 # The app's Bot list reports a reserved thread as busy, like the
                 # owner's roster does.
                 ("handlers/members_app.py", "app_bot_list"),
@@ -360,12 +362,18 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("chat_slack.py", "drain_slack_backfill"),
                 # A Bot's home channel row says whether its own chat runs a turn now.
                 ("crew_api_bot_messaging.py", "_working"),
+                # A Crew API send asks to join the turn executing now, as the composer
+                # does; ``chat_send`` still settles the reservation.
+                ("crew_api_chat_send.py", "_through_the_dashboard"),
                 # The gateway's Connect card is raised for the refused tool call of
                 # the turn executing now, the same admission as the guide caller's.
                 ("connect_card_raise.py", "dashboard_user_turn_slot"),
                 # The synthesis outage re-check fires only on an idle slot: a
                 # running TURN, not a reservation, is what it must not overlap.
                 ("chat_turn/queue_cycle.py", "_arm_synthesis_recheck"),
+                # A sub-agent's card stands under a row of the turn that spawned it,
+                # which is one executing now: a reservation has spawned nothing.
+                ("computer_use_live_runs.py", "spawn_place"),
                 # A guide or card tool call is admitted only from the turn this
                 # slot is executing; a reservation has no tool call yet.
                 ("handlers/guide.py", "_resolve_agent_caller"),

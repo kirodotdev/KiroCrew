@@ -3107,7 +3107,8 @@ real arguments** the ACP event carries:
   `raw_params["path"]` → `filesystem.read`. When every read target the
   arguments name is anchored (a local path that `tool_paths._is_anchored`
   with `require_drive` calls absolute, so with a drive or UNC share on
-  Windows, and spelled so that `~` / `$VAR` / `%VAR%` expansion leaves it
+  Windows (without it a rooted path with no drive counts too, on every Python
+  version, although `ntpath.isabs` rejects one from 3.13), and spelled so that `~` / `$VAR` / `%VAR%` expansion leaves it
   unchanged, since the matcher expands it but the reading tool may not; or a
   guest path its workdir anchors) and every batch `operations` entry names a
   path (an Image entry keeps its title), `gate_decision` judges the read on them and drops the
@@ -4905,7 +4906,9 @@ process.
 Separately, a mode report read after a requested-`auto` start has settled that puts the
 session in a mode it may not hold (`acceptEdits` or `bypassPermissions`, which it never
 requested, or an `auto` Crew withdrew, the ceiling does not permit as `trust`, or that a
-session on the foreign-`settings.local.json` exclusion path reached) schedules the same
+session on the foreign-`settings.local.json` exclusion path reached, unless the file it
+leaves out is another Crew session's seed, both file-ask builds succeeded, and its own
+start request carried all of Crew's file ask rules) schedules the same
 captured-process stop from the existing reader and waits for it before that reader can
 dispatch an agent-started turn. Any other settled `auto`, such as the end of a `plan`
 cycle approved with the adapter's "use auto mode" option, schedules nothing; a report read

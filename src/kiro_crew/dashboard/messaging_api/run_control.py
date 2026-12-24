@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
 
+from kiro_crew.credential_cut import cut_head
+
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.messaging import (
         _COLLECTED_ID_MAX_LEN,
@@ -584,7 +586,7 @@ async def api_spawn_lost(request: web.Request) -> web.Response:
         batch_total = max(0, min(body_int(body.get("batch_total", 0) or 0), 1000))
     except (TypeError, ValueError):
         batch_total = 0
-    reason = str(body.get("reason", "") or "spawn submission failed")[:300]
+    reason = cut_head(str(body.get("reason", "") or "spawn submission failed"), 300)
     parent_session = str(body.get("parent_session", "") or "")
     _, refusal = await internal_memory_scope(
         request, "spawn.batch", claimed_session=spawn_parent_claim(request, parent_session)
@@ -1236,6 +1238,7 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
     if agent_id.startswith("native:") and hasattr(state, "_native_cards"):
         card_info = getattr(state, "_native_cards", {}).get(agent_id)
         if card_info:
+            from kiro_crew.dashboard.chat_runner import _native_card_feed
             from kiro_crew.dashboard.native_child_stop import harness_stops_native_child
 
             # A harness that can stop this one child is asked to, and the card
@@ -1265,6 +1268,7 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
             # Otherwise the child runs on inside its parent's process, out of reach,
             # so only the Activity card is closed: it stops showing "Starting...".
             state._native_cards.pop(agent_id, None)
+            shown = ""
             # Persist the stop on the slot-owned tracker record so WS replay
             # (native_subagent_snapshots) reconstructs this card as STOPPED for
             # reconnecting clients — not as still-running or completed.
@@ -1275,14 +1279,16 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
                     if _slot is not None
                     else None
                 )
-                if _rec is not None and not _rec.get("done"):
+                if _slot is not None and _rec is not None and not _rec.get("done"):
                     _rec["done"] = True
                     _rec["done_at"] = time.time()
                     _rec["elapsed"] = time.time() - card_info.get("started", time.time())
                     _rec["error"] = None
                     _rec["stopped"] = True
                     _rec["outcome"] = "stopped"
-                    _rec["result"] = "(cancelled)"
+                    # What the card showed stays; the marker stands in for nothing.
+                    shown = _native_card_feed(_slot._native_subagent_output, agent_id)
+                    _rec["result"] = shown or "(cancelled)"
             except Exception:
                 logger.debug("native cancel: tracker update failed for %s", agent_id, exc_info=True)
             state.broadcast_ws(
@@ -1295,7 +1301,7 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
                     "stopped": True,
                     "task": "",
                     "agent": "",
-                    "result": "(cancelled)",
+                    "result": shown or "(cancelled)",
                 },
             )
             return web.json_response({"ok": True, "cancelled": True})
