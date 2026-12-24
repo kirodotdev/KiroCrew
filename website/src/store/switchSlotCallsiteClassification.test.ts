@@ -36,7 +36,6 @@ type Counts = { gesture: number; announced: number; keepTarget: number; plain: n
 /** file -> pinned counts. `reason` documents why the PLAIN sites stay silent. */
 const PINNED: Record<string, Counts> = {
   'src/shell/appShell.tsx': { gesture: 0, announced: 1, keepTarget: 0, plain: 0, reason: 'the popout nav-intent supplier announces; a forwarded intent is not a gesture in this window, so it marks none' },
-  'src/shell/nav/openInAppPath.ts': { gesture: 0, announced: 1, keepTarget: 0, plain: 0, reason: 'a native deep link or in-app link switches first and announces a failed open; a full key the server 404s goes quietly to the shared probe-and-resume outcome instead; it arrives from the shell or a link handler, not a gesture this site sees, so it marks none' },
   'src/apps/auto-improvement/lib/agentSession.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 2, reason: 'awaited unwrap() flows with their own catch/recovery' },
   'src/components/commandBar/CommandBarOverlayRootRows.tsx': { gesture: 2, announced: 2, keepTarget: 0, plain: 0, reason: 'attention row and recent row announce' },
   'src/components/commandBar/useCommandBarOverlayActivation.ts': { gesture: 0, announced: 0, keepTarget: 1, plain: 0, reason: 'create path keeps target on the create/fetch race' },
@@ -45,6 +44,7 @@ const PINNED: Record<string, Counts> = {
   'src/components/ImportSessionItem.tsx': { gesture: 1, announced: 1, keepTarget: 1, plain: 0, reason: 'on upload the just-imported slot is new, so a 404 is a create/fetch race (#6309); the shell notice\'s later Open is a click, so it announces and is a gesture' },
   'src/components/commandPalette/providers/recentsProvider.ts': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'palette recents row announces' },
   'src/components/notifications/NotificationDetailPanel.tsx': { gesture: 3, announced: 3, keepTarget: 0, plain: 0, reason: 'go-to-chat buttons announce; the two to-chat hand-offs open through openCreatedSlot' },
+  'src/lib/openClosedSession.ts': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'the shared link opener (switchOrResumeLinkedSession) switches first and announces a failed open; a full key or cron tab the server 404s goes quietly to the probe-and-resume outcome instead; a link from the shell (useOpenInAppPath) is a pick, not a gesture this site sees, while a note link (useOpenNoteLink) is the person\'s own click and passes gesture' },
   'src/hooks/useOwnSlotChat.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 1, reason: 'binds an embedded chat (artifact companion, app SDK ChatPanel) to a slot its host supplied; awaited unwrap() reports a 404 to the host and shows other failures' },
   'src/hooks/useKeyboardShortcuts.ts': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'keyboard session jump announces' },
   'src/hooks/useSessionActions.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 1, reason: 'switches to a just-created slot (data.key)' },
@@ -154,8 +154,8 @@ describe('switchSlot call-site classification ratchet (#6372)', () => {
     }
     expect(seen).toEqual({
       'src/lib/crewDeepLink.ts': 1,
+      'src/lib/openClosedSession.ts': 1,
       'src/shell/appShell.tsx': 1,
-      'src/shell/nav/openInAppPath.ts': 1,
     })
   })
 
