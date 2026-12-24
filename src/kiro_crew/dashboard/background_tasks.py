@@ -1327,6 +1327,12 @@ async def tell_linked_thread(state: Any, slot: Any, session_key: str) -> None:
         logger.debug("wake decline not posted to the linked thread", exc_info=True)
 
 
+def wake_mark_is_clean(state: Any, slot_key: str) -> bool:
+    """Whether only the owner and its verified creator wrote in the chat *slot_key*."""
+    slot = state._slots.get(slot_key) if slot_key else None
+    return getattr(slot, "_wake_foreign_wrote", True) is False
+
+
 def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
     """Whether text *sender_key* sent into *slot* leaves its wake mark clean. Never raises.
 
@@ -1353,7 +1359,7 @@ def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
             return False
         if str(getattr(creator, "_trust_scope", "") or "").startswith(REMOTE_TRUST_SCOPE_PREFIX):
             return False
-        return getattr(creator, "_wake_foreign_wrote", True) is False
+        return wake_mark_is_clean(state, sender_key)
     except Exception:  # noqa: BLE001 -- unreadable: the send marks the chat
         return False
 
@@ -1536,6 +1542,7 @@ __all__ = [
     "end_outside_mark",
     "wake_takes_no_grant",
     "creator_vouches",
+    "wake_mark_is_clean",
     "watch",
     "timed_grant_on",
     "grant_chat",

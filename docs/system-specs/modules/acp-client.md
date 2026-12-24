@@ -5046,8 +5046,9 @@ with background jobs on read such a turn. Design record:
   other than the owner and its verified creator wrote in while the Shared Crew preview
   is on (`dashboard/background_tasks.wake_takes_no_grant`, `wake_withholds_grants`; a
   creator's send that waited in the queue is still the creator's, its sender held in
-  memory as `slot_queue_repository.LIVE_SENDER_KEY`, if the creator vouched both at the
-  send and when the text runs: Trust picked in between speaks for later sends only;
+  memory as `slot_queue_repository.LIVE_SENDER_KEY`, if the creator was clean when
+  the gateway received the call (`send_to_target`'s `sender_clean`) and still vouches when
+  the text runs: Trust picked in between speaks for later sends only;
   `running_wake_takes_no_grant` for every check that reads the slot: Trust,
   `yolo_reaches`, the browser's script card, a workflow step's mode and what its
   sub-agents inherit). A chat's own YOLO reaches a wake as it reaches the chat's other

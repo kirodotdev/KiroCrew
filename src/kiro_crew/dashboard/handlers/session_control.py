@@ -26,6 +26,7 @@ from kiro_crew.dashboard import session_control_queue as scq
 from kiro_crew.dashboard import session_control_replay
 from kiro_crew.dashboard import session_control_run_queued as scrq
 from kiro_crew.dashboard import session_send_receipts
+from kiro_crew.dashboard.background_tasks import wake_mark_is_clean
 from kiro_crew.dashboard.handlers import remote_dispatch_routes as crew_routes
 from kiro_crew.dashboard.handlers import work_ledger as work_ledger_routes
 from kiro_crew.dashboard.handlers._shared import (
@@ -52,6 +53,11 @@ logger = logging.getLogger(__name__)
 # route, never by anything outside this module.
 _MEMBER_ADMITTED = "session_control_member_admitted"
 
+# Request-scoped answer :func:`_require_internal` takes before the route's first await:
+# the calling chat's wake mark was clean when its call arrived. Read back by
+# :func:`_carried_clean` on every route that delivers the caller's text.
+_SENDER_CLEAN = "session_control_sender_clean"
+
 
 def _carried_fence(request: web.Request) -> bool | None:
     """The ownership-fence verdict this request's admission already settled.
@@ -64,6 +70,11 @@ def _carried_fence(request: web.Request) -> bool | None:
     other caller (owner / Global-V1), whose fence is evaluated inline as before.
     """
     return True if request.get(_MEMBER_ADMITTED) is True else None
+
+
+def _carried_clean(request: web.Request) -> bool:
+    """``send_to_target``'s ``sender_clean``, as it stood when the call arrived."""
+    return request.get(_SENDER_CLEAN) is True
 
 
 async def _private_caller_refusal(request: web.Request) -> web.Response | None:
@@ -184,6 +195,9 @@ async def _require_internal(request: web.Request) -> web.Response | None:
     exactly as before.
     """
     if request.get("internal_auth") is True:
+        state: DashboardState = request.app["state"]
+        caller_key = sc.caller_slot_key(state, _read_session_key(request))
+        request[_SENDER_CLEAN] = wake_mark_is_clean(state, caller_key)
         return await _private_caller_refusal(request)
     # Best-effort, the property `_audit_denied` exists to carry for exactly this
     # shape of site: a refusal logged BEFORE the audit middleware has run.
@@ -355,6 +369,7 @@ async def _deliver_first_message(
             message=message,
             caller_fenced=_carried_fence(request),
             via="session_create",
+            sender_clean=_carried_clean(request),
         )
     except sc.SessionControlError as exc:
         return {"delivery_error": {"error": exc.message, "code": exc.code}}
@@ -1153,6 +1168,7 @@ async def _send(request: web.Request) -> web.Response:
             message=message,
             steer=steer,
             caller_fenced=_carried_fence(request),
+            sender_clean=_carried_clean(request),
         )
     except sc.SessionControlError as exc:
         return _refusal(exc)
@@ -1281,6 +1297,7 @@ async def _broadcast(request: web.Request) -> web.Response:
             targets=targets,
             all_created=all_created,
             caller_fenced=_carried_fence(request),
+            sender_clean=_carried_clean(request),
             before_delivery=lambda target: work_ledger_routes.read_send_handback(caller, target),
             after_delivery=lambda handback, sent: work_ledger_routes.stamp_send_handback(
                 state, handback, delivered_to=str(sent.get("target") or ""), message=message

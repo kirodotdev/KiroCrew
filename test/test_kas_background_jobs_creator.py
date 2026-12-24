@@ -359,7 +359,68 @@ async def test_a_retry_of_the_creators_turn_is_still_the_creators(monkeypatch, c
     assert seen == (["chat-c"] if clean_at_open else [""])
 
 
-def test_only_a_turn_written_verb_hands_its_caller_on():
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clean_at_call", [True, False])
+@pytest.mark.parametrize("verb", ["send", "broadcast", "create"])
+async def test_a_send_is_the_creators_only_if_it_was_clean_when_the_call_arrived(
+    tmp_path, monkeypatch, verb, clean_at_call
+):
+    """Through the routes: Trust picked on the sender while a call waits is not for its text."""
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+
+    from kiro_crew.dashboard import chat_runner, create_rate_limit
+    from kiro_crew.dashboard import session_control as sc
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.dashboard.deny_override import clear_wake_foreign, mark_wake_foreign
+    from kiro_crew.dashboard.handlers import session_control as routes
+
+    create_rate_limit.reset_for_tests()
+    monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
+    state, _slot = _peer_state(tmp_path, monkeypatch)
+    # The routes read whole slots, which the stand-ins are not.
+    del state._slots["chat-c"], state._slots["chat-x"]
+    creator = state.get_or_create_slot("chat-c")
+    if not clean_at_call:
+        mark_wake_foreign(creator)
+    handed: list[str] = []
+    ran = asyncio.Event()
+
+    async def turn(*_args: Any, **kwargs: Any) -> None:
+        handed.append(kwargs.get("_live_sender_key", ""))
+        ran.set()
+
+    admit = routes._private_caller_refusal
+
+    async def pick_trust_meanwhile(request: Any) -> Any:
+        clear_wake_foreign(creator)
+        return await admit(request)
+
+    monkeypatch.setattr(chat_runner, "_run_chat", turn)
+    # The first thing the route waits on.
+    monkeypatch.setattr(routes, "_private_caller_refusal", pick_trust_meanwhile)
+    body = {
+        "send": {"target": "chat-w", "message": "go"},
+        "broadcast": {"targets": ["chat-w"], "message": "go", "mode": "queue"},
+        "create": {"title": "worker", "message": "go"},
+    }[verb]
+    app = web.Application()
+    app["state"] = state
+    request = make_mocked_request(
+        "POST",
+        f"/api/session-control/{verb}",
+        headers={"X-Session-Key": slot_history_key(creator)},
+        app=app,
+    )
+    request["internal_auth"] = request["peer_verified"] = True
+    monkeypatch.setattr(request, "json", AsyncMock(return_value=body), raising=False)
+    response = await getattr(routes, f"api_session_control_{verb}")(request)
+    assert response.status == 200 and "_error" not in response.text, response.text
+    await await_until(ran, what="the worker's turn starting")
+    assert handed == ["chat-c" if clean_at_call else ""]
+
+
+def test_only_a_turn_written_verb_answers_for_the_senders_turn():
     from kiro_crew.dashboard.session_control_parts import session_messaging
     from kiro_crew.dashboard.workflow_session_port import WORKFLOW_SEND_VIA
 

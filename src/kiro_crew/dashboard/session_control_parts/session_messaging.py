@@ -120,10 +120,8 @@ def _neutralize_send_provenance(body: str) -> str:
 #: cannot judge whether a sibling is about to make the same change.
 BROADCAST_VIA = "session_broadcast"
 
-#: The verbs whose text the calling session's own turn wrote. Only these hand the
-#: caller's key to the delivery (``session_deliver.Origin.caller_key``), so a send
-#: from the target's verified creator can leave its wake mark clean; a workflow
-#: script's send does not.
+#: The verbs whose text the calling session's own turn wrote, so that turn says whose
+#: words they are (``outside_text``); a workflow script's send answers for its run.
 _TURN_WRITTEN_VIAS = frozenset({"session_send", "session_create", BROADCAST_VIA})
 
 
@@ -257,6 +255,7 @@ async def send_to_target(
     caller_fenced: bool | None = None,
     via: str = "session_send",
     outside_text: bool | None = None,
+    sender_clean: bool = False,
     _delivery_progress: "_DeliveryProgress | None" = None,
 ) -> dict[str, Any]:
     """Deliver *message* to *target* as its next agent turn.
@@ -272,6 +271,12 @@ async def send_to_target(
     answers: text from a turn that takes no chat mode takes none here either
     (``dashboard/outside_text.py``). A workflow script's send belongs to its run, not to
     the turn its chat is in now, so it is read only when a turn wrote the text.
+
+    ``sender_clean`` says the calling chat's own wake mark was clean when the gateway
+    received the call (``background_tasks.wake_mark_is_clean``). Only then may the target's
+    verified creator leave its mark clean (``creator_vouches``, asked here and again when
+    the text runs): Trust picked on the caller meanwhile does not speak for this text.
+    A script's send never says so.
 
     The delivery path is the same queue-vs-run decision the dashboard composer
     uses (``enqueue_or_run_prompt``): an idle target starts a turn immediately,
@@ -401,9 +406,8 @@ async def send_to_target(
     from kiro_crew.dashboard import session_deliver
 
     caller_key = caller_slot_key(state, caller_session_key)
-    # The key the delivery may vouch with, only while it vouches now: a held steer is
-    # asked again when it lands, and Trust picked meanwhile must not speak for this text.
-    vouched = via in _TURN_WRITTEN_VIAS and creator_vouches(state, slot, caller_key)
+    # The key the delivery may vouch with, a held steer's and a queued entry's included.
+    vouched = sender_clean and creator_vouches(state, slot, caller_key)
     live_caller = caller_key if vouched else ""
 
     def _peer(**arm: Any) -> session_deliver.Origin:
@@ -1193,6 +1197,7 @@ async def broadcast_to_targets(
     targets: "list[str] | None" = None,
     all_created: bool = False,
     caller_fenced: bool | None = None,
+    sender_clean: bool = False,
     before_delivery: "Callable[[str], Awaitable[Any]] | None" = None,
     after_delivery: "Callable[[Any, dict[str, Any]], Awaitable[object]] | None" = None,
 ) -> dict[str, Any]:
@@ -1471,6 +1476,7 @@ async def broadcast_to_targets(
                     caller_fenced=caller_fenced,
                     via=BROADCAST_VIA,
                     outside_text=outside_text,
+                    sender_clean=sender_clean,
                     _delivery_progress=delivery_progress,
                 ),
                 timeout=BROADCAST_TARGET_ALLOWANCE_SECS,
