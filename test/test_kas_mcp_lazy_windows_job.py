@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew import (
     kas_env_shim,
@@ -406,12 +407,13 @@ def test_rf_row_27_a_grandchild_whose_parent_left_ends_with_a_stop(tree: _Tree) 
 @_REAL_CHILDREN
 def test_rf_row_27_a_terminated_launcher_leaves_nothing(tree: _Tree) -> None:
     python = getattr(sys, "_base_executable", sys.executable)
-    proc = subprocess.Popen(
-        [python, "-I", "-S", kas_mcp_lazy.__file__, "--mode", "session", "--"]
-        + [python, "-c", _PARENT_THAT_LEAVES, str(tree.note)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-    )
+    with unblocked_signals():
+        proc = subprocess.Popen(
+            [python, "-I", "-S", kas_mcp_lazy.__file__, "--mode", "session", "--"]
+            + [python, "-c", _PARENT_THAT_LEAVES, str(tree.note)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        )
     tree.parents.append(proc)
     assert proc.stdin is not None
     proc.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n')
