@@ -207,8 +207,8 @@ class CleanupState:
     hibernated: dict[str, Hibernated] = field(default_factory=dict)
     # Runtime pid -> the tree the watchdog found it at (``session_rss_rebound``).
     rss_footprints: dict[int, RssFootprint] = field(default_factory=dict)
-    #: Engine pid -> when it was first read over its ceiling, and the size past which its
-    #: chats' jobs no longer keep them, while it still is over
+    #: Engine pid -> when it was first read over its ceiling, and the size up to which a
+    #: running job keeps its chat there, while it still is over
     #: (``session_rss_drain_fabric``; empty with the runtime fabric off).
     rss_over: dict[int, tuple[float, int]] = field(default_factory=dict)
     # Busy session key -> leftover pids last reported this turn (session_cleanup_leftovers).
