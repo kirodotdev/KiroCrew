@@ -36,7 +36,7 @@ from test_mate_worker_dispatch import _create, _fresh_create_budget, crewmate  #
 
 from kiro_crew import atomic_write, kept_grants
 from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
-from kiro_crew.dashboard import chat_persistence, chat_trust_restart
+from kiro_crew.dashboard import chat_persistence, chat_trust_restart, mode_scope
 from kiro_crew.dashboard import server as srv
 from kiro_crew.dashboard import token_secret
 from kiro_crew.dashboard.chat_handlers import api_chat_mode
@@ -990,7 +990,7 @@ class TestARemovalThatIsSlowOrFails:
         monkeypatch.setattr(chat_trust_restart, "restore_or_report", _pick_on_a_dead_disk)
         after = await _boot(home)
         assert after.get_slot(KEY)._trust is False
-        assert kept_grants.NOT_SAVED in [n.get("body") for n in after._notification_log]
+        assert mode_scope.OLD_MODE_MAY_RETURN in [n.get("body") for n in after._notification_log]
         assert getattr(after, chat_trust_restart._WRITER_ATTR).removing is None
         await _settle(after)
 

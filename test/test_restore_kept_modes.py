@@ -449,7 +449,7 @@ async def test_an_off_press_before_the_boot_reads_the_record_keeps_approve_for_m
             await chat_trust_restart.restore_or_report(state, held)
         assert (session in approve_for_me_keys(state)) is not pressed
         bodies = [n.get("body") for n in state._notification_log]
-        assert (kept_grants.NOT_SAVED in bodies) is refused
+        assert (mode_scope.OLD_MODE_MAY_RETURN in bodies) is refused
     finally:
         kept_grants._reset_for_tests()
         chat_trust_restart._reset_for_tests()
@@ -483,7 +483,9 @@ async def test_a_pick_the_disk_refuses_with_no_record_read_says_so(
     from kiro_crew.dashboard.chat_api import slot_approval, slot_effort
 
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-    monkeypatch.setattr(state_module, "_SLOT_LIST_PARTIAL_DEADLINE_S", 0.01)
+    monkeypatch.setattr(
+        state_module, "_SLOT_LIST_PARTIAL_DEADLINE_S", 0.01
+    )  # flake-ok: must expire
     monkeypatch.setattr(token_secret, "_SECRET", None)
     monkeypatch.setattr(token_secret, "_EPHEMERAL_SECRET", None)
     monkeypatch.setattr(kept_grants, "boot_verdict", lambda: kept_grants.VERDICT_KEPT)
@@ -533,7 +535,7 @@ async def test_a_pick_the_disk_refuses_with_no_record_read_says_so(
             async with TestClient(TestServer(app)) as client:
                 answer = await client.post(url, json=body)
                 assert answer.status == 503, await answer.text()
-        assert kept_grants.NOT_SAVED in [n.get("body") for n in state._notification_log]
+        assert mode_scope.OLD_MODE_MAY_RETURN in [n.get("body") for n in state._notification_log]
     finally:
         kept_grants._reset_for_tests()
         chat_trust_restart._reset_for_tests()
@@ -557,7 +559,9 @@ async def test_a_delete_the_boot_later_made_good_fails_no_later_pick(tmp_path, m
     from kiro_crew.dashboard import state as state_module
 
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-    monkeypatch.setattr(state_module, "_SLOT_LIST_PARTIAL_DEADLINE_S", 0.01)
+    monkeypatch.setattr(
+        state_module, "_SLOT_LIST_PARTIAL_DEADLINE_S", 0.01
+    )  # flake-ok: must expire
     monkeypatch.setattr(token_secret, "_SECRET", None)
     monkeypatch.setattr(token_secret, "_EPHEMERAL_SECRET", None)
     monkeypatch.setattr(kept_grants, "boot_verdict", lambda: kept_grants.VERDICT_KEPT)

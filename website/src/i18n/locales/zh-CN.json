@@ -2452,6 +2452,7 @@
       "gateway_yolo_locked": "YOLO 已对整个网关开启。请先在设置中关闭它，才能在这里选择模式。",
       "open_settings": "打开设置",
       "chat_yolo_failed": "无法在此对话中开启 YOLO，请重试。",
+      "mode_change_not_saved": "模式已改变，但没有保存。重启后旧模式可能会恢复。",
       "mode_not_saved": "无法保存该模式，因此模式未改变，请重试。",
       "pick_superseded": "此对话中更新的一次模式选择取代了这次选择。",
       "yolo_confirm_title": "开启 YOLO？",

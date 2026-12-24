@@ -149,6 +149,10 @@ def not_saved_response() -> web.Response:
     )
 
 
+#: The bell and the 503 for a pick whose older, wider mode is still on disk.
+OLD_MODE_MAY_RETURN = "The mode changed, but a restart may bring the old one back."
+
+
 def kept_record_response() -> web.Response:
     """503 for a pick in force whose older, wider mode may still come back at a restart.
 
@@ -157,7 +161,7 @@ def kept_record_response() -> web.Response:
     return web.json_response(
         {
             "ok": False,
-            "error": "the mode changed, but a restart may bring the old one back",
+            "error": OLD_MODE_MAY_RETURN,
             "code": "mode_change_not_saved",
         },
         status=503,
@@ -542,7 +546,9 @@ async def record_or_notify(state: DashboardState, yolo_saved: bool = True) -> bo
     stale = wider_record_left(state)
     if stale or not (saved and yolo_saved):
         state.notify(
-            "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
+            "safety",
+            "An approval-mode change may not be saved to disk",
+            OLD_MODE_MAY_RETURN if stale else kept_grants.NOT_SAVED,
         )
     return not stale
 

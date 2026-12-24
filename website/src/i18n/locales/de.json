@@ -2503,6 +2503,7 @@
       "gateway_yolo_locked": "YOLO ist für das ganze Gateway an. Schalte es in den Einstellungen aus, um hier einen Modus zu wählen.",
       "open_settings": "Einstellungen öffnen",
       "chat_yolo_failed": "YOLO konnte in diesem Chat nicht eingeschaltet werden. Versuche es erneut.",
+      "mode_change_not_saved": "Der Modus wurde geändert, aber nicht gespeichert. Nach einem Neustart kann der alte Modus zurückkehren.",
       "mode_not_saved": "Der Modus konnte nicht gespeichert werden und wurde nicht geändert. Versuche es erneut.",
       "pick_superseded": "Eine neuere Moduswahl in diesem Chat hat diese ersetzt.",
       "yolo_confirm_title": "YOLO einschalten?",

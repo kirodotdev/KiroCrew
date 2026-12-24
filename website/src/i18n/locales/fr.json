@@ -2554,6 +2554,7 @@
       "gateway_yolo_locked": "YOLO est activé pour toute la passerelle. Désactive-le dans les Réglages pour choisir un mode ici.",
       "open_settings": "Ouvrir les Réglages",
       "chat_yolo_failed": "Impossible d’activer YOLO dans cette discussion. Réessaie.",
+      "mode_change_not_saved": "Le mode a changé, mais il n'a pas été enregistré. Après un redémarrage, l'ancien mode peut revenir.",
       "mode_not_saved": "Le mode n'a pas pu être enregistré, il n'a donc pas changé. Réessaie.",
       "pick_superseded": "Un choix de mode plus récent dans cette discussion a remplacé celui-ci.",
       "yolo_confirm_title": "Activer YOLO ?",

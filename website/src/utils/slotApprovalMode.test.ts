@@ -50,6 +50,7 @@ describe('pickRefusalNotice', () => {
     const { pickRefusalNotice } = await import('./slotApprovalMode')
     expect(pickRefusalNotice({ code: 'mode_not_saved' })).toMatch(/could not be saved/i)
     expect(pickRefusalNotice({ code: 'pick_superseded' })).toMatch(/newer mode pick/i)
+    expect(pickRefusalNotice({ code: 'mode_change_not_saved' })).toMatch(/changed, but it was not saved/i)
     expect(pickRefusalNotice({ code: 'mode_disabled_by_policy' })).toBe('')
     expect(pickRefusalNotice(undefined)).toBe('')
   })
