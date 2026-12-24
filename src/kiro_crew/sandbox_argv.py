@@ -1318,7 +1318,7 @@ def namespace_argv(
                 "could not create %s for its sandbox mask",
                 safe_terminal_line(target),
             )
-    # The Bot-move ledger (a moved Bot's held limits) refuses like the ceilings.
+    # The Bot records that gate an approval refuse like the ceilings.
     _materialize_mate_ledger(_required_targets)
     # The mask loop has the same guard (``isdir``), so the on-demand hidden
     # directories get the same treatment for the same reason.
