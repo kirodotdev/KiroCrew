@@ -219,6 +219,22 @@ def test_a_link_at_a_kept_inbox_is_not_followed(tmp_path):
     assert (elsewhere / "1-ab12.jsonl").exists()
 
 
+def test_a_link_at_a_kept_telemetry_folder_is_not_followed(tmp_path):
+    """The same one folder up: nothing is read or written through the link, and the name
+    can go, since the drain never counts a row behind it."""
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / ae.INBOX).mkdir(parents=True)
+    (elsewhere / ae.INBOX / "1-ab12.jsonl").write_text("{}\n")
+    (elsewhere / ae.CONSENT).write_text('{"v":2,"recording":true,"epoch":"0123456789abcdef"}')
+    data = tmp_path / "app" / "data"
+    data.mkdir(parents=True)
+    make_dir_link(data / ae.TELEMETRY_DIR, elsewhere)
+    assert not ae._holds_rows(tmp_path / "app")
+    assert ae._forgettable(tmp_path / "app")
+    assert (elsewhere / ae.INBOX / "1-ab12.jsonl").exists()
+    assert json.loads((elsewhere / ae.CONSENT).read_text())["recording"] is True
+
+
 def test_the_per_test_reset_forgets_the_recorded_series():
     from conftest_resets_decisions import _reset_app_event_consent_counts
 

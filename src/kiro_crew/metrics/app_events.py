@@ -963,18 +963,16 @@ def _prune(drained: set[str], listed: set[str]) -> None:
 def _holds_rows(root: Path) -> bool:
     """Whether the app folder *root*'s inbox may still hold a published file. It is listed
     through the held folders (:func:`_opened`), at most :data:`MAX_NAMES_SCANNED` names:
-    true when a link or a file sits at the data or telemetry folder's name, the inbox
-    cannot be listed, or it holds more names than that. A link at the inbox's name is no
-    inbox: the drain never reads through one, so nothing behind it can count."""
+    true when it cannot be listed or holds more names than that. A link or a file at the
+    data, telemetry or inbox folder's name is no inbox: the drain never reads through one,
+    so nothing behind it can count."""
     data = root / "data"
     if not os.path.lexists(data / TELEMETRY_DIR / INBOX):
         return False
     try:
         with _opened(data, root, create=False) as folders:
-            if folders is None:
-                return True
-            if folders[1] is None:
-                return False
+            if folders is None or folders[1] is None:
+                return False  # a link or a file at a folder's name: never read through
             listing = folders[1].iter_names()
             try:
                 names = [name for name, _ in itertools.islice(listing, MAX_NAMES_SCANNED + 1)]
@@ -1004,7 +1002,9 @@ def _forgettable(root: Path) -> bool:
     try:
         with _opened(data, root, create=False) as folders:
             if folders is None:
-                return False  # a link or a file at a name: leave it as it is
+                # A link or a file at a folder's name: the drain never reads or tells
+                # through it, so no line behind it can count. It is left as it is.
+                return True
             _write_consent(folders[0], None)
     except OSError:
         return False
