@@ -30,6 +30,7 @@ from kiro_crew.dashboard.handlers.terminal_bash_prompt import (
     lines_to_mark,
 )
 from kiro_crew.dashboard.handlers.terminal_session import PASTE_OFF, PASTE_ON, run_editor_open
+from kiro_crew.dashboard.handlers.terminal_zsh_prompt import is_zsh
 
 if platform_compat.IS_POSIX:
     import fcntl
@@ -516,9 +517,13 @@ async def _record_and_forward_terminal_output(
             became_ready = True
         if sess.run_output_from is not None:
             at = 0
-            for upto, status in marks:
+            for upto, status, lines in marks:
                 _note_line_editor(sess, data[at:upto])
-                _note_end_mark(sess, sess.output_bytes + upto, status, data[:upto])
+                here = sess.output_bytes + upto
+                if lines:
+                    _note_end_mark(sess, here, status, data[:upto], lines)
+                else:
+                    sess.run_said_from = here
                 at = upto
             _note_line_editor(sess, data[at:])
         sess.scrollback.extend(data)
@@ -592,7 +597,7 @@ async def _write_terminal_input(
             if b"\r" in data or b"\n" in data:
                 # The first submitted line: in a Run in terminal tab, the command.
                 sess.run_output_from = sess.output_bytes
-                sess.run_lines = lines_to_mark(data)
+                sess.run_lines = lines_to_mark(data, zsh=is_zsh(sess.shell))
                 if sess.run is not None:
                     sess.run.send()
         elif sess.run_output_next is None and not _is_terminal_reply(data):

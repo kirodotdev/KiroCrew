@@ -1,5 +1,5 @@
 """What the dock terminal's own Bash says at its prompt: that it is ready, and that a
-command has ended.
+command has ended. How that end is read is shared with zsh (``terminal_zsh_prompt``).
 
 A login Bash runs an inherited ``PROMPT_COMMAND`` after its profile files and before
 every prompt. :func:`_bash_ready_env` builds that environment. The first run makes an id
@@ -18,9 +18,17 @@ from __future__ import annotations
 import os
 import re
 import signal
+import uuid
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.handlers.terminal_session import run_editor_open
+from kiro_crew.dashboard.handlers.terminal_shell import _is_bash_shell
+from kiro_crew.dashboard.handlers.terminal_zsh_prompt import (
+    _ZSH_MARK,
+    _zsh_output,
+    _zsh_start_env,
+    is_zsh,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.terminal_session import _TerminalSession
@@ -143,17 +151,35 @@ def _bash_ready_env(token: str) -> dict[str, str]:
     }
 
 
+def _mark_ends(shell: str, env: dict[str, str]) -> tuple[str, bytes | None]:
+    """Set up *env* so that the dock's own *shell* marks each command's end.
+
+    Returns the tab's token ("" for a shell that marks nothing) and the readiness marker to
+    wait for, which only Bash writes.
+    """
+    token = uuid.uuid4().hex
+    if _is_bash_shell(shell):
+        env.update(_bash_ready_env(token))
+        return token, f"\x1b]697;KiroCrewReady;{token}\x07".encode("ascii")
+    start = _zsh_start_env(token, env) if is_zsh(shell) else {}
+    env.update(start)
+    return (token if start else ""), None
+
+
 #: Longer than anything taken out, so a held tail that is none of it is let go.
 _END_MARK_MAX = 100
+#: Bash's end mark: (status, id).
+_BASH_MARK = re.compile(rb"\x1b\]133;D;(\d{0,3});aid=([0-9a-f]{32})\x07")
 
 
 def _take_end_marks(
     sess: _TerminalSession, data: bytes
-) -> tuple[bytes, list[tuple[int, int | None]]]:
-    """*data* without this tab's end marks, and each one's (offset in it, exit status if
-    known).
+) -> tuple[bytes, list[tuple[int, int | None, int]]]:
+    """*data* without this tab's marks, and each one's (offset in it, exit status if known,
+    lines it ends). A start mark, which only zsh writes, ends none.
 
-    The shell says its id once, just before it is ready, and that is taken out too. What is
+    The shell says its id once, just before it is ready (zsh: before anything else), and
+    that is taken out too. What is
     split over two reads is held back until the rest arrives, so the client may get the
     start of an escape sequence one read later (:func:`_give_back_held` at the end).
     """
@@ -164,24 +190,28 @@ def _take_end_marks(
     # Where readiness begins in *data*; before it when its start came in an earlier read.
     marker, probe = sess.ready_marker, bytes(sess.ready_probe)
     found = (probe + data).find(marker) if marker else -1
+    zsh = is_zsh(sess.shell)
     for said in re.finditer(re.escape(said_head) + rb"([0-9a-f]{32})\x07", data):
         data = data.replace(said[0], b"")
-        if sess.shell_ready or 0 <= found < len(probe) + said.start():
+        late = sess.shell_ready or 0 <= found < len(probe) + said.start()
+        if sess.end_mark_said if zsh else late:
             # The shell says it once, just before it is ready. A second word, or one that
             # comes later, is another's: no mark can be trusted, so none is.
             sess.end_mark_id, sess.run_end = "", None
             sess.run_lines = sess.run_marks = 0
         else:
-            sess.end_mark_id = said[1].decode("ascii")
+            sess.end_mark_id, sess.end_mark_said = said[1].decode("ascii"), True
     out, marks = bytearray(), []
     at = 0
     # One whose id is not trusted is taken out too, and counts for nothing.
-    for mark in re.finditer(rb"\x1b\]133;D;(\d{0,3});aid=([0-9a-f]{32})\x07", data):
+    for mark in (_ZSH_MARK if zsh else _BASH_MARK).finditer(data):
         out += data[at : mark.start()]
         at = mark.end()
         if mark[2].decode("ascii") == sess.end_mark_id:
-            marks.append((len(out), int(mark[1]) if mark[1] else None))
-    return bytes(out + _hold_back(sess, data[at:], b"\x1b]133;D;", said_head)), marks
+            lines = int(mark[3] or 0) if zsh else 1
+            marks.append((len(out), int(mark[1]) if mark[1] else None, lines))
+    heads = (b"\x1b]133;D;", said_head) + ((b"\x1b]133;C;",) if zsh else ())
+    return bytes(out + _hold_back(sess, data[at:], *heads)), marks
 
 
 def _hold_back(sess: _TerminalSession, data: bytes, *heads: bytes) -> bytes:
@@ -202,7 +232,7 @@ def _give_back_held(sess: _TerminalSession) -> bytes:
     return held
 
 
-#: What Bash says of a job that was stopped, not ended (their numbers differ on macOS).
+#: What a shell says of a job that was stopped, not ended (their numbers differ on macOS).
 _STOPPED = {
     128 + getattr(signal, name)
     for name in ("SIGSTOP", "SIGTSTP", "SIGTTIN", "SIGTTOU")
@@ -210,13 +240,17 @@ _STOPPED = {
 }
 
 
-def _note_end_mark(sess: _TerminalSession, at: int, status: int | None, said: bytes) -> None:
+def _note_end_mark(
+    sess: _TerminalSession, at: int, status: int | None, said: bytes, lines: int = 1
+) -> None:
     """Keep the end mark at output offset *at* for the tab's run, with the output held by
     then: the scrollback, and *said*, which is not in it yet. A prompt hook that prints a
     lot could push that out before it is read.
 
     Bash writes one mark for each complete command, a blank or comment line included,
-    so a run of N lines never writes more than N; a later one is another command's.
+    so a run of N lines never writes more than N; a later one is another command's. zsh
+    writes one for a command of several *lines*, too. `!!` can bring back more lines than
+    were typed, so no more are counted than its editor has taken, when it says so.
     """
     sess.run_took_line = False
     if status in _STOPPED and (sess.run_end is None or sess.run_marks < sess.run_lines):
@@ -231,24 +265,33 @@ def _note_end_mark(sess: _TerminalSession, at: int, status: int | None, said: by
         # (`x; echo` goes on to the echo), and no later mark is surely its own.
         sess.run_end, sess.run_lines = None, 0
         return
-    sess.run_marks += 1
-    sess.run_end = (at, status, bytes(sess.scrollback + said))
+    zsh = is_zsh(sess.shell)
+    sess.run_marks += lines
+    if zsh and sess.run_output_accepted:
+        sess.run_marks = min(sess.run_marks, sess.run_lines_taken)
+    kept = _zsh_output(sess, at, said) if zsh else bytes(sess.scrollback + said)
+    sess.run_end = (at, status, kept)
 
 
 #: What may leave something running or printing after the command: a lone ``&``, or a
 #: process substitution (``> >(tee log)``, ``<(x)``). Searched for in the whole
 #: text, quotes included.
 _LEAVES_WORK = re.compile(rb"[<>]\(|(?<![&<>|])&(?![&>])")
+#: ``>&1`` (not ``2>&1``): beside another redirect zsh copies the output with a helper it
+#: does not wait for, so the last of it can come after the prompt.
+_ZSH_COPIES = re.compile(rb"(?<![\d&>])1?>&1(?!\d)")
 
 
-def lines_to_mark(data: bytes) -> int:
+def lines_to_mark(data: bytes, *, zsh: bool = False) -> int:
     """How many end marks a run sent as *data* waits for: one for each line.
 
     0 for a command that may leave work behind: the end of its line is not the end of
     its output, so our marks count for nothing and what the terminal shows decides.
-    Bash takes a line at CR and at LF, so CRLF is two, the second blank.
+    A shell takes a line at CR and at LF, so CRLF is two, the second blank.
     """
-    return 0 if _LEAVES_WORK.search(data) else data.count(b"\r") + data.count(b"\n")
+    if _LEAVES_WORK.search(data) or (zsh and _ZSH_COPIES.search(data)):
+        return 0
+    return data.count(b"\r") + data.count(b"\n")
 
 
 def run_marked_end(sess: _TerminalSession, *, quiet: bool) -> bool:
@@ -256,7 +299,7 @@ def run_marked_end(sess: _TerminalSession, *, quiet: bool) -> bool:
 
     One mark for each line sent: every line is done. Fewer, as for a loop over several
     lines: only once the line editor has taken every line, reads a new one after the last
-    mark and has taken none since (its paste marks say so, Bash 5.1+), the output is
+    mark and has taken none since (its paste marks say so, Bash 5.1+ and zsh), the output is
     *quiet*, and the reader is not held up with more of it unread.
     """
     if sess.run_end is None:
