@@ -243,9 +243,11 @@ async def test_trust_approves_a_plain_child_read():
 
 
 @pytest.mark.asyncio
-async def test_today_the_unrebuilt_child_read_shows_the_unverified_card_under_trust():
+async def test_without_the_rebuild_reads_mode_shows_the_unverified_card():
+    # Since #56881 Trust approves the unrebuilt request; Reads mode still judges
+    # its title alone and shows the UNVERIFIED card.
     event, _, _ = _read_event()
-    approved, _, cards, unverified = await _outcome(_child(event, "r1"), _MODES["trust"])
+    approved, _, cards, unverified = await _outcome(_child(event, "r1"), _MODES["reads"])
     assert (approved, cards, unverified) == (0, 1, True)
 
 
