@@ -428,6 +428,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
         update_blocked_reason,
     )
     from kiro_crew.platform.update_partial_clone import fetch_missing_objects
+    from kiro_crew.platform.update_stale_dashboard import dashboard_is_stale, has_tracked_changes
 
     # One env for every git call below, built first: it strips an inherited
     # `GIT_DIR`, so the branch, the guards and the reset all judge `proj`, and it
@@ -603,7 +604,25 @@ def _update(force: bool = False, release: str | None = None) -> None:
         print("  ⚠️  git diff timed out — continuing to the divergence check")
         up_to_date = False
     if up_to_date:
-        print("\n✅ Already up to date!")
+        if not dashboard_is_stale(proj, _git_env):
+            print("\n✅ Already up to date!")
+            return
+        # A `git pull` moved the code without building it, or an earlier update's
+        # build did not finish. The build runs the checkout's own scripts, as it does
+        # after a reset, so it gets the reset's guarantee: the files are the upstream
+        # revision's.
+        print("  ℹ️  The code is up to date, but the dashboard was built from another version.")
+        _exec_config = repo_exec_config_reason(proj, git="git", human_transport=True)
+        if _exec_config:
+            print(f"  🛡️  Update refused: {_exec_config}, which git would run during the update.")
+            print("      Remove it from the checkout's git config, then retry.")
+            sys.exit(1)
+        if has_tracked_changes(proj, _git_env):
+            print("  ⚠️  Not rebuilt, because this checkout has uncommitted changes.")
+            print(f"      To build the dashboard with them, run `make build` in {proj}")
+            return
+        _snapshot_memory_or_exit()
+        _build_and_install(proj)
         return
 
     # Divergence guard. The hard reset below discards local COMMITTED work,
@@ -664,6 +683,9 @@ def _update(force: bool = False, release: str | None = None) -> None:
     def _report_up_to_date(ahead: int) -> None:
         suffix = f" ({ahead} local commit(s) ahead of {upstream})" if ahead else ""
         print(f"\n✅ Already up to date!{suffix}")
+        if dashboard_is_stale(proj, _git_env):
+            print("  ⚠️  The dashboard was built from another version.")
+            print(f"      To build it from this checkout, run `make build` in {proj}")
 
     verdict, ahead, behind = _divergence_verdict()
     if verdict == "unreadable":
@@ -926,8 +948,19 @@ def _update(force: bool = False, release: str | None = None) -> None:
             )
             print(f"  ⚠️  kiro-cli update could not run ({exc}) — run manually: kiro-cli update")
 
+    _build_and_install(proj)
+
+
+def _build_and_install(proj: str) -> None:
+    """Build the dashboard and install the revision *proj* has checked out.
+
+    The last part of an update, also run alone when only the dashboard is behind.
+    Exits 1 when the install or the build fails.
+    """
     # Ensure a supported Node.js for frontend builds
     from kiro_crew.cli import _ensure_node  # circular import: cli -> cli_server -> cli
+    from kiro_crew.platform.update_governance import git_command_env
+    from kiro_crew.platform.update_stale_dashboard import dashboard_is_stale
 
     print("  🔄 Checking Node.js…")
     _ensure_node(proj)
@@ -966,7 +999,12 @@ def _update(force: bool = False, release: str | None = None) -> None:
         print(f"      Do not restart the gateway until the dashboard builds{see_log}.")
         sys.exit(1)
 
-    print("\n✅ Kiro Crew updated!")
+    if build.outcome == "skipped" and dashboard_is_stale(proj, git_command_env()):
+        print("\n⚠️  Kiro Crew updated, except the dashboard, which is still the previous version.")
+        # Not `kirocrew update`: on a release-tag checkout that moves to a branch.
+        print(f"  Fix the warning above, then run `make build` in {proj}")
+    else:
+        print("\n✅ Kiro Crew updated!")
 
     _refresh_agent_config(proj)
 
