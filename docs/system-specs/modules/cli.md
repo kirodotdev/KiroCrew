@@ -2415,6 +2415,18 @@ One flag is a MODE rather than a check and short-circuits before the list above 
    checkout's git config again right before each download. When it cannot, the
    update exits non-zero with the checkout unchanged. A complete clone skips this
    step.
+   "Already up to date" is about the code: git does not track the built dashboard,
+   so a `git pull`, or an update whose build failed or was skipped, leaves it
+   behind. `platform/update_stale_dashboard.dashboard_is_stale` compares the tree
+   recorded in `static/dist` with `HEAD:website`; a build that recorded no tree is
+   not judged. When HEAD's files are the pinned commit's and the dashboard is
+   stale, the update runs its build and install steps (`_build_and_install`, after
+   the memory snapshot), as it would after a reset. With uncommitted changes to
+   tracked files, or on an ahead-only checkout, it names `make build` instead,
+   since the build would run files that are not upstream's. An update whose build
+   was skipped (no npm) over a stale dashboard exits 0 and, in place of the success
+   line, says the dashboard is still the previous version and names `make build`: a
+   plain `kirocrew update` would move a release-tag checkout to a branch.
    The reset itself has no timeout: a kill lands mid-checkout, after git has
    removed the old revision's files and before it writes the new ones, which
    leaves HEAD where it was, `.git/index.lock` behind and a package that fails
