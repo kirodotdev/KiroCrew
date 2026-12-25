@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from governance_chokepoints_helpers import _isolate  # noqa: F401
 from governance_chokepoints_helpers import _install
+from test_channel_host_bot_messaging import client  # noqa: F401 - ``client`` is a fixture
 
 from kiro_crew.channel_host import boot, bot_messaging, bot_messaging_boot
 from kiro_crew.config.loader_config import KiroCrewConfig
@@ -144,6 +145,28 @@ def test_the_bots_tool_server_skips_the_channels_gate_only_when_built_in(
         == 0
     )
     assert seen["permitted"]() is permitted
+
+
+@pytest.mark.asyncio
+async def test_the_bots_page_loads_under_a_policy_that_does_not_name_it(
+    client: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    # The /members page reads these routes. A channels allowlist that leaves
+    # bot-messaging out used to refuse the start, so every one answered 503
+    # "turned off by the channels policy"; now the start runs and they load.
+    _install(ALLOW_SLACK)
+    bot_messaging.set_running(None)
+    monkeypatch.setattr(bot_messaging, "BotMessaging", lambda *a: client.chat)
+    orch = await _start(monkeypatch)
+    try:
+        assert bot_messaging.running() is client.chat
+        for path in ("/v1/crew/bot-messaging/conversations", "/v1/crew/bot-messaging/users"):
+            r = await client.get(path)
+            body = await r.json()
+            assert r.status == 200, (path, body)
+            assert not (isinstance(body, dict) and "error" in body), path
+    finally:
+        await boot.stop_channel_host(orch)
 
 
 def test_a_channel_server_entry_that_takes_its_name_is_still_held() -> None:
