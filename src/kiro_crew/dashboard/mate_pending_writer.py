@@ -1,0 +1,350 @@
+"""The single owner of a gateway's pending worker-report record.
+
+Callers mutate ``mate_thread_wakes._pending(state)`` on the event loop, bump the
+shared generation, and wake this writer. The writer alone loads and replaces
+``pending.json``. A generation waiter learns whether the snapshot containing
+its change landed, without owning or cancelling the write task.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+from kiro_crew.dashboard import mate_pending_reports as store
+
+logger = logging.getLogger(__name__)
+
+PENDING_WRITE_RETRY_SECS = 60.0
+DRAIN_TIMEOUT_SECS = 2.0
+
+Pending = dict[str, dict[str, dict[str, Any]]]
+
+_DURABLE = "_durable"
+_DURABLE_COPY = "_durable_copy"
+_INTERNAL_FIELDS = {_DURABLE, _DURABLE_COPY}
+
+
+def _plain(entry: dict[str, Any]) -> dict[str, Any]:
+    return {name: value for name, value in entry.items() if name not in _INTERNAL_FIELDS}
+
+
+def _disk_entry(entry: dict[str, Any]) -> dict[str, Any] | None:
+    if entry.get(_DURABLE) is True:
+        return _plain(entry)
+    durable_copy = entry.get(_DURABLE_COPY)
+    return dict(durable_copy) if isinstance(durable_copy, dict) else None
+
+
+def _copy(pending: Pending) -> Pending:
+    return {
+        key: {
+            worker: disk_entry
+            for worker, entry in workers.items()
+            if (disk_entry := _disk_entry(entry)) is not None
+        }
+        for key, workers in pending.items()
+        if any(_disk_entry(entry) is not None for entry in workers.values())
+    }
+
+
+def _with_delivering(state: Any, snapshot: Pending) -> Pending:
+    from kiro_crew.dashboard import mate_thread_wakes as wakes
+
+    reserved = _copy(wakes._delivering(state))
+    for key, workers in reserved.items():
+        for worker, entry in workers.items():
+            # A newer report from the same worker can coexist with the report being
+            # delivered. Give the reservation its own key so both count at the cap.
+            reservation = f"{key}\0{worker}"
+            snapshot[reservation] = {worker: entry}
+    return snapshot
+
+
+def carry_durable(entry: dict[str, Any], prior: dict[str, Any]) -> bool:
+    """Keep *prior*'s disk representation until *entry* itself fits."""
+    durable_copy = _disk_entry(prior)
+    if durable_copy is None:
+        return False
+    entry[_DURABLE_COPY] = durable_copy
+    return True
+
+
+def mark_durable(state: Any, key: str, worker: str, entry: dict[str, Any]) -> bool:
+    """Tag *entry* durable only when it and every reserved report fit."""
+    from kiro_crew.dashboard import mate_thread_wakes as wakes
+
+    snapshot = _copy(wakes._pending(state))
+    snapshot.setdefault(key, {})[worker] = _plain(entry)
+    durable = store.fits(_with_delivering(state, snapshot))
+    if durable:
+        entry[_DURABLE] = True
+        entry.pop(_DURABLE_COPY, None)
+    else:
+        entry.pop(_DURABLE, None)
+        logger.warning("pending worker report record is full: new reports kept in memory only")
+    return durable
+
+
+def generation(state: Any) -> int:
+    value = getattr(state, "_mate_wakes_generation", 0)
+    return value if isinstance(value, int) else 0
+
+
+def _event(state: Any) -> asyncio.Event:
+    event = getattr(state, "_mate_pending_write_event", None)
+    if not isinstance(event, asyncio.Event):
+        event = asyncio.Event()
+        state._mate_pending_write_event = event
+    return event
+
+
+def _waiters(state: Any) -> list[tuple[int, asyncio.Future[bool]]]:
+    return vars(state).setdefault("_mate_pending_write_waiters", [])
+
+
+def _resolve(state: Any, through: int, landed: bool) -> None:
+    kept: list[tuple[int, asyncio.Future[bool]]] = []
+    for wanted, waiter in _waiters(state):
+        if wanted <= through:
+            if not waiter.done():
+                waiter.set_result(landed)
+        else:
+            kept.append((wanted, waiter))
+    state._mate_pending_write_waiters = kept
+    state._mate_pending_write_result = (through, landed)
+    if landed:
+        state._mate_pending_written_generation = max(
+            through, getattr(state, "_mate_pending_written_generation", 0)
+        )
+
+
+def _merge_loaded(state: Any, loaded: Pending) -> None:
+    from kiro_crew.dashboard import mate_thread_wakes as wakes
+
+    pending = wakes._pending(state)
+    delivering = wakes._delivering(state)
+    for key, workers in loaded.items():
+        held = pending.setdefault(key, {})
+        in_delivery = delivering.get(key, {})
+        for worker, entry in workers.items():
+            entry[_DURABLE] = True
+            current = held.get(worker)
+            if current is None:
+                current = in_delivery.get(worker)
+            if current is None:
+                held[worker] = entry
+            else:
+                current["turns"] += entry["turns"]
+                if in_delivery.get(worker) is current:
+                    current[_DURABLE] = True
+                else:
+                    carry_durable(current, entry)
+                    mark_durable(state, key, worker, current)
+        if not held:
+            pending.pop(key, None)
+    if loaded:
+        logger.info("restored pending worker reports for %d thread(s)", len(loaded))
+    for key in set(pending) | set(delivering):
+        wakes.schedule_flush(state, key)
+
+
+def _load_or_set_aside() -> Pending:
+    import time
+
+    from kiro_crew.dashboard.crew_api_approval_records import set_aside
+
+    path = store.record_path()
+    try:
+        return store.load(path)
+    except (ValueError, RecursionError):
+        moved = set_aside(path, time.time())
+        logger.warning("pending worker report record was not valid; moved to %s", moved)
+        return {}
+
+
+def _save(snapshot: Pending) -> None:
+    if not store.save(store.record_path(), snapshot):
+        raise OSError("durable pending worker reports exceed the record size limit")
+
+
+async def _run(state: Any) -> None:
+    from kiro_crew.dashboard import mate_thread_wakes as wakes
+
+    loaded = False
+    write_failed = False
+    retry: asyncio.TimerHandle | None = None
+    event = _event(state)
+
+    def arm_retry() -> None:
+        nonlocal retry
+        if retry is not None and not retry.cancelled():
+            return
+
+        def retry_write() -> None:
+            nonlocal retry
+            retry = None
+            event.set()
+
+        retry = asyncio.get_running_loop().call_later(wakes.PENDING_WRITE_RETRY_SECS, retry_write)
+
+    while True:
+        task = asyncio.current_task()
+        if not loaded:
+            try:
+                restored = await asyncio.to_thread(_load_or_set_aside)
+                _merge_loaded(state, restored)
+                state._mate_wakes_taken_back = True
+                state._mate_pending_restore_gate = False
+                loaded = True
+            except Exception:
+                logger.warning("pending worker reports could not be restored", exc_info=True)
+                arm_retry()
+        if not event.is_set() and task is not None:
+            task.set_name("mate-pending-writer")
+        await event.wait()
+        if task is not None:
+            task.set_name("mate-pending-writer-busy")
+        event.clear()
+        target = generation(state)
+        snapshot = _copy(wakes._pending(state))
+        try:
+            if not loaded:
+                raise OSError("pending worker report record has not been read")
+            await asyncio.to_thread(_save, snapshot)
+        except Exception:
+            write_failed = True
+            logger.warning("pending worker reports could not be kept on disk", exc_info=True)
+            _resolve(state, target, False)
+            arm_retry()
+            continue
+        if retry is not None:
+            retry.cancel()
+            retry = None
+        _resolve(state, target, True)
+        if write_failed:
+            write_failed = False
+            for key in list(wakes._pending(state)):
+                wakes.schedule_flush(state, key)
+
+
+def start(state: Any) -> asyncio.Task[Any]:
+    task = getattr(state, "_mate_pending_writer_task", None)
+    if not isinstance(task, asyncio.Task) or task.done():
+        task = asyncio.get_running_loop().create_task(_run(state), name="mate-pending-writer-busy")
+        # The state attribute is the task's strong reference. It stays out of
+        # ``_background_tasks``: the writer runs for the gateway's life, and that set
+        # holds work its owners await to completion.
+        state._mate_pending_writer_task = task
+    return task
+
+
+def changed(state: Any) -> int:
+    state._mate_wakes_generation = generation(state) + 1
+    start(state)
+    _event(state).set()
+    return generation(state)
+
+
+def take_for_delivery(state: Any, key: str, reports: dict[str, dict[str, Any]]) -> int | None:
+    """Move *reports* into delivery and request removal, or refuse after drain starts.
+
+    Returns the removal generation, ``0`` when *reports* changed, and ``None``
+    when shutdown closed removals. This function has no await: drain either
+    closes removals first, or observes this batch and its generation.
+    """
+    from kiro_crew.dashboard import mate_thread_wakes as wakes
+
+    if getattr(state, "_mate_pending_removals_closed", False):
+        return None
+    popped = wakes._pending(state).pop(key, None)
+    if popped is not reports:
+        if popped:
+            wakes._pending(state)[key] = popped
+        return 0
+    wakes._delivering(state)[key] = reports
+    return changed(state)
+
+
+def return_from_delivery(state: Any, key: str, reports: dict[str, dict[str, Any]]) -> int:
+    """Merge a declined batch back into pending and request its repair write.
+
+    One synchronous step: the batch leaves delivery before any size check, so no
+    check counts it twice. Every returned report is back in pending before the
+    first size check, so each check counts the whole batch. A newer report keeps
+    its own admitted disk form until the merged entry fits.
+    """
+    from kiro_crew.dashboard import mate_thread_wakes as wakes
+
+    if wakes._delivering(state).get(key) is reports:
+        wakes._delivering(state).pop(key)
+    held = wakes._pending(state).setdefault(key, {})
+    merged: list[tuple[str, dict[str, Any]]] = []
+    for worker, entry in reports.items():
+        current = held.get(worker)
+        if current is None:
+            held[worker] = entry
+            continue
+        if not carry_durable(current, current):
+            carry_durable(current, entry)
+        current.pop(_DURABLE, None)
+        current["turns"] += entry["turns"]
+        merged.append((worker, current))
+    for worker, current in merged:
+        mark_durable(state, key, worker, current)
+    return changed(state)
+
+
+async def written(state: Any, wanted: int) -> bool:
+    result = getattr(state, "_mate_pending_write_result", (-1, False))
+    if result[0] >= wanted:
+        return bool(result[1])
+    waiter = asyncio.get_running_loop().create_future()
+    _waiters(state).append((wanted, waiter))
+    start(state)
+    return await waiter
+
+
+async def _retry_written(state: Any, wanted: int) -> bool:
+    """Request one immediate attempt after *wanted*'s cached failure."""
+    waiter = asyncio.get_running_loop().create_future()
+    _waiters(state).append((wanted, waiter))
+    start(state)
+    _event(state).set()
+    return await waiter
+
+
+async def drain(state: Any) -> bool:
+    """Bound shutdown on every requested write and report in delivery. Never raises."""
+    state._mate_pending_removals_closed = True
+    from kiro_crew.dashboard import mate_thread_wakes as wakes
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + DRAIN_TIMEOUT_SECS
+    try:
+        while True:
+            wanted = generation(state)
+            if wanted > 0:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    return False
+                landed = await asyncio.wait_for(
+                    asyncio.shield(written(state, wanted)), timeout=remaining
+                )
+                if not landed:
+                    remaining = deadline - loop.time()
+                    if remaining <= 0 or not await asyncio.wait_for(
+                        asyncio.shield(_retry_written(state, wanted)), timeout=remaining
+                    ):
+                        return False
+            # A declined delivery requests its repair write only after the removal
+            # waiter resolves. Let that flush run, then include its new generation.
+            await asyncio.sleep(0)
+            if generation(state) == wanted and not wakes._delivering(state):
+                return True
+            if loop.time() >= deadline:
+                raise asyncio.TimeoutError
+    except Exception:
+        logger.warning("pending worker reports did not drain before shutdown", exc_info=True)
+        return False

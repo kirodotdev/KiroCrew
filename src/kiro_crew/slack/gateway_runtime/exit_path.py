@@ -975,6 +975,12 @@ async def _shutdown_and_exit(
         )
     await _sign_in_drain
     await _env_stop
+    try:
+        from kiro_crew.dashboard.mate_thread_wakes import drain_pending_writes
+
+        await drain_pending_writes(self.dashboard_state)
+    except Exception:  # noqa: BLE001 - shutdown continues after the bounded drain
+        logger.warning("Pending worker reports could not be drained", exc_info=True)
     # The app backends this gateway spawned. The dashboard's cleanup hook stops
     # them, but the web server runs that hook only after its in-flight requests
     # drain, so a graceful shutdown that ran out of time may never have reached

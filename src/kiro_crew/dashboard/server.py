@@ -1825,6 +1825,14 @@ async def start_dashboard(
     state._background_tasks.add(_notice_task)
     _notice_task.add_done_callback(state._background_tasks.discard)
 
+    # The worker reports a busy, stopped or paused Bot had not been given before the
+    # last stop are delivered now, each once.
+    from kiro_crew.dashboard.mate_thread_wakes import restore_pending_reports
+
+    _reports_task = asyncio.create_task(restore_pending_reports(state))
+    state._background_tasks.add(_reports_task)
+    _reports_task.add_done_callback(state._background_tasks.discard)
+
     # Remove the hosts apps launched once their lifetime passes (``ctx.hosts``); the
     # first pass waits two minutes, off the boot path.
     from kiro_crew.dashboard import cloud_app_hosts_sweep

@@ -558,6 +558,14 @@ async def start_api_server(
 
     await prepare_gateway(state)
 
+    # Headless gateways own the same pending-report record and may rehydrate a
+    # Bot thread through the API, so they must load and flush it too.
+    from kiro_crew.dashboard.mate_thread_wakes import restore_pending_reports
+
+    _reports_task = asyncio.create_task(restore_pending_reports(state))
+    state._background_tasks.add(_reports_task)
+    _reports_task.add_done_callback(state._background_tasks.discard)
+
     logger.info("API-only server listening on %s:%d", bind_addr, _bound_port)
 
     # Arm the prevent-sleep poll now the loop is up and the port is bound
