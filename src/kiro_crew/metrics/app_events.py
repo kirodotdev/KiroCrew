@@ -1005,6 +1005,8 @@ def _forgettable(root: Path) -> bool:
                 # A link or a file at a folder's name: the drain never reads or tells
                 # through it, so no line behind it can count. It is left as it is.
                 return True
+            if os.path.lexists(root / APP_MANIFEST_FILENAME):
+                return False  # installed again meanwhile: it is told its own token
             _write_consent(folders[0], None)
     except OSError:
         return False
