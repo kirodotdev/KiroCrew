@@ -847,6 +847,15 @@ def _first_nonempty(*values: object) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _warn_repeated_root(
+    key: object, skills_root: Path, repeated: set[object], report: ImportReport
+) -> None:
+    """Name a skills root declared more than once, the first time it repeats."""
+    if key not in repeated:
+        repeated.add(key)
+        report.warnings.append(f"skills root declared more than once, walked once: {skills_root}")
+
+
 def _convert_skills(root: Path, declared: object, out_dir: Path, report: ImportReport) -> list[str]:
     roots = _declared_path_list(root, declared, "skills")
     if not roots:
@@ -858,13 +867,50 @@ def _convert_skills(root: Path, declared: object, out_dir: Path, report: ImportR
 
     emitted: list[str] = []
     seen: set[str] = set()
+    # A root declared again, by any spelling of the same folder, would find the same
+    # skills again, each a duplicate: it is walked once and named once. Each spelling
+    # (the exact string: Windows Path equality ignores case) maps to the folder's key,
+    # its (st_dev, st_ino) with its case-folded name (a root that is itself a skill is
+    # named by it), or the spelling where the volume gives no file ID. ``None`` marks
+    # a spelling that is no directory, already reported.
+    key_of: dict[str, object] = {}
+    walked: set[object] = set()
+    repeated: set[object] = set()
+    capped = False
     for skills_root in roots:
+        if len(emitted) >= MAX_SKILLS:
+            # Every later skill is past the cap, so no later root is walked.
+            if not capped:
+                report.warnings.append(
+                    f"{MAX_SKILLS} skills found; later skills roots are not read"
+                )
+            break
+        spelled = str(skills_root)
+        if spelled in key_of:
+            if (known := key_of[spelled]) is not None:
+                _warn_repeated_root(known, skills_root, repeated, report)
+            continue
         if not skills_root.is_dir():
+            key_of[spelled] = None
             report.warnings.append(f"declared skills root is not a directory: {skills_root}")
             continue
+        key: object = spelled
+        try:
+            st = skills_root.stat()
+            # A volume that reports no file ID (0) names no folder by it: the path decides.
+            if st.st_ino:
+                key = (st.st_dev, st.st_ino, skills_root.name.casefold())
+        except OSError:
+            pass
+        key_of[spelled] = key
+        if key in walked:
+            _warn_repeated_root(key, skills_root, repeated, report)
+            continue
+        walked.add(key)
         for skill_dir in _discover_skill_dirs(skills_root):
             if len(emitted) >= MAX_SKILLS:
                 report.warnings.append(f"more than {MAX_SKILLS} skills found; the rest are skipped")
+                capped = True
                 break
             name = skill_dir.name
             if name.casefold() in seen:

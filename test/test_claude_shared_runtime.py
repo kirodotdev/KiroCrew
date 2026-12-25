@@ -1930,6 +1930,7 @@ def test_the_shared_envelope_asks_what_the_per_session_client_asks(
     """Pinned to the per-session result, so the two paths cannot drift. The array
     carries no pooled stubs: with them the shared list may name more servers."""
     from types import SimpleNamespace
+    from unittest.mock import AsyncMock
 
     from kiro_crew.acp.client_claude_session import _claude_session_meta, _prepare_claude_held_asks
 
@@ -1941,6 +1942,7 @@ def test_the_shared_envelope_asks_what_the_per_session_client_asks(
         _session_mcp_cache=list(_SERVERS),
         _agent=None,
         _work_dir=None,
+        _prepare_claude_session_name=AsyncMock(),
     )
     asyncio.run(_prepare_claude_held_asks(client))
     per_session = _claude_session_meta(client)["claudeCode"]["options"]

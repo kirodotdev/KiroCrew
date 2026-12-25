@@ -13,6 +13,7 @@ import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import { isBottomTerminalOpen, openBottomTerminal } from '../hooks/useBottomTerminal'
 import { i18nT } from '../i18n/t'
 import { shareTargetChatQuery } from '../utils/shareTarget'
+import { requestOnboardingReplay } from './boot/firstRun'
 
 /**
  * A route page loaded on first navigation, rendering nothing until its chunk
@@ -56,6 +57,18 @@ export function McpRedirect() {
 }
 export function TasksRedirect() { const { search } = useLocation(); return <Navigate to={'/projects' + search} replace /> }
 export function ChatRedirect() { const { search } = useLocation(); return <Navigate to={'/chat' + search} replace /> }
+/** `/onboarding`: replays first run, as the `/onboarding` slash command does, over the chat.
+ *  First run is the owner's, so a teammate, or anyone on a gateway that does not say
+ *  who owns it, lands on the chat alone. Nothing happens until the owner check
+ *  answers; a failed one leaves the request held, and the shell offers its retry. */
+export function OnboardingRoute() {
+  const { search } = useLocation()
+  const { notOwner, owner, unsaid, failed } = useViewerIsNotOwner()
+  const replays = owner || failed
+  useEffect(() => { if (replays) requestOnboardingReplay() }, [replays])
+  if (!replays && !notOwner && !unsaid) return null
+  return <Navigate to={'/chat' + search} replace />
+}
 export function OrchestratedRedirect() { const { slug } = useParams(); const { search } = useLocation(); return <Navigate to={`/chat${slug ? '/' + slug : ''}${search}`} replace /> }
 
 /** `/terminal`: the Terminal is the docked panel, not a page. The owner lands on

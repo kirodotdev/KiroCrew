@@ -236,11 +236,15 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     // Every save below parses with `.then(j)`: a refused write (403, 400, a 409
     // changed baseline) rejects instead of resolving to a Response its Save
     // button would read as success.
-    saveMemoryPreferences: (content: string, store?: string) => put('/api/memory/preferences' + memoryStoreQuery(store), { content }).then(j) as Promise<{ ok: boolean }>,
+    //
+    // `base` is the text the editor loaded. The gateway writes only while the
+    // document still holds it (else 409 `memory_document_changed`); with none it
+    // compares against its own read, which the document always matches.
+    saveMemoryPreferences: (content: string, store?: string, base?: string) => put('/api/memory/preferences' + memoryStoreQuery(store), { content, base }).then(j) as Promise<{ ok: boolean }>,
     memoryProjects: (store?: string) => fetch('/api/memory/projects' + memoryStoreQuery(store)).then(j) as Promise<{ content?: string; content_redacted?: boolean }>,
-    saveMemoryProjects: (content: string, store?: string) => put('/api/memory/projects' + memoryStoreQuery(store), { content }).then(j) as Promise<{ ok: boolean }>,
+    saveMemoryProjects: (content: string, store?: string, base?: string) => put('/api/memory/projects' + memoryStoreQuery(store), { content, base }).then(j) as Promise<{ ok: boolean }>,
     memoryHistory: (store?: string) => fetch('/api/memory/history' + memoryStoreQuery(store)).then(j) as Promise<{ content?: string; content_redacted?: boolean }>,
-    saveMemoryHistory: (content: string, store?: string) => put('/api/memory/history' + memoryStoreQuery(store), { content }).then(j) as Promise<{ ok: boolean }>,
+    saveMemoryHistory: (content: string, store?: string, base?: string) => put('/api/memory/history' + memoryStoreQuery(store), { content, base }).then(j) as Promise<{ ok: boolean }>,
     memorySettings: () => fetch('/api/memory/settings').then(j),
     saveMemorySettings: (s: {history_idle_hours?: number; history_max_days?: number; pinned_memory?: 'off' | 'enforce'}) => put('/api/memory/settings', s).then(j) as Promise<{ ok: boolean }>,
     /** Every declared store with its lineage, row counts and backup state.

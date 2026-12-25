@@ -285,7 +285,7 @@ def _drop_withdrawn_stubs(
     if not withdrawn:
         return mcp_servers
     for name in sorted(withdrawn):
-        logger.info("worker stub %s withdrawn: its server was muted or removed", name)
+        logger.info("stub %s withdrawn: the session's spec does not mount its server", name)
     return [e for e in mcp_servers if not (isinstance(e, dict) and e.get("name") in withdrawn)]
 
 
@@ -954,6 +954,11 @@ async def _mirrored_session_mcp(
         # Its by-name lookup above answers nothing; the projection withholds
         # exactly the entries these stubs replace, from this one lookup.
         stubbed = frozenset(str(s["name"]) for s in stubs if s.get("name"))
+    # A session of the default agent that no kirocrew-mate tool answers takes no stub
+    # of it, as on KAS (``member_mate_tools.session_uses_mate_tools``).
+    from kiro_crew.member_mate_tools import without_idle_mate_elements, without_idle_mate_server
+
+    stubs = without_idle_mate_elements(stubs, active_agent, session_key)
     stubs, stub_token = await self._own_stub_session(stubs, session_key, work_dir)
 
     def _project_and_snapshot() -> tuple[Any, Any, frozenset[str], tuple[PrunedServer, ...]]:
@@ -997,11 +1002,18 @@ async def _mirrored_session_mcp(
 
             withdrawn = withdrawn_worker_stubs(projection.agent_spec or {}, stubbed)
         snapshot = _ref_spec_snapshot(active_agent, work_dir)
-        return projection, snapshot, withdrawn, spec_dropped_servers(active_agent, snapshot)
+        dropped = spec_dropped_servers(active_agent, snapshot)
+        # The guard judges the spec this array is built for: the array leaves the idle
+        # kirocrew-mate out (below), and only the array satisfies a ref on a mirrored
+        # host. After the drop record, which the spec's own entry still answers.
+        snapshot = without_idle_mate_server(snapshot, active_agent, session_key)
+        return projection, snapshot, withdrawn, dropped
 
     projection, ref_spec, withdrawn, spec_dropped = await asyncio.to_thread(_project_and_snapshot)
     servers = projection.params.get("mcpServers") or []
     servers = _drop_withdrawn_stubs(list(servers) if isinstance(servers, list) else [], withdrawn)
+    # Nor the element the spec declares for it.
+    servers = without_idle_mate_elements(servers, active_agent, session_key)
     # Before the app-tools and seed-lag steps below, which withhold for reasons of
     # their own that this record does not name.
     withheld = await asyncio.to_thread(

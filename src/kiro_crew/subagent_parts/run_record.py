@@ -1217,6 +1217,7 @@ def seed_run_folder(
         require=info.require,
         depth=info.depth,
         silent=info.silent,
+        label=info.label,
         memory_store=info.memory_store,
         execution_context=info.execution_context,
         memory_mode=info.memory_mode,
