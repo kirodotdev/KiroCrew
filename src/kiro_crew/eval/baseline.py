@@ -4,11 +4,11 @@
 summary (the ``eval_<timestamp>.json`` the command already writes) and names every
 scenario whose score fell by more than the allowed amount. A scenario's score is its
 share of passed assertions (``assertions`` is ``"passed/total"`` in the summary), or
-1 or 0 from ``passed`` when it has no assertions. A turn that errored counts every
-assertion it would have checked as failed. A scenario that checked nothing because
-its assertions were left out (judge assertions without ``--judge``, the row's
-``not_evaluated``) has no score, and against a baseline that scored it, that is named
-as a failure too.
+1 or 0 from ``passed`` when it has no assertions. A turn that errored or was cut before
+it finished counts every assertion it would have checked as failed. A scenario that
+checked nothing because its assertions were left out (judge assertions without
+``--judge``, the row's ``not_evaluated``) has no score, and against a baseline that
+scored it, that is named as a failure too.
 
 Nothing here refuses a run. A baseline that cannot be used, or a bad ``--max-drop``,
 is dropped with one warning and the command goes on as it would without them.
@@ -272,7 +272,7 @@ def junit_xml(scenarios: list[dict[str, Any]], reasons: dict[str, str] | None) -
 
     *reasons* gives the failure line for a scenario the baseline names a regression;
     a scenario that checked nothing is skipped; any other failed scenario's line is
-    its assertion count.
+    its assertion count. The turns that errored or were cut follow either line.
     """
     cases: list[str] = []
     failed = 0
@@ -287,7 +287,9 @@ def junit_xml(scenarios: list[dict[str, Any]], reasons: dict[str, str] | None) -
             body = f'<skipped message="{_xml(line)}"/>'
         elif why or not s.get("passed"):
             failed += 1
-            line = why or f"assertions {s.get('assertions')}"
+            line = "; ".join(
+                [why or f"assertions {s.get('assertions')}", *s.get("turn_errors", ())]
+            )
             body = f'<failure message="{_xml(line)}"/>'
         cases.append(
             f'<testcase classname="kirocrew.eval" name="{_xml(name)}" '

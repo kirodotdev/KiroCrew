@@ -8785,14 +8785,30 @@ still serves (a superseded generation is dropped on the next store), at most 16 
 them and `_VISIBLE_MEMO_MAX_ROWS` (32,768) catalog rows in total; a larger catalog is
 filtered per read, uncached and never truncated. An out-of-band edit of a
 flat skill's `app:` frontmatter line is therefore seen at the next catalog
-revalidation (a new list object), not on the very next read. `_scoped_entries`, which
+revalidation (a new list object), not on the very next read. A retargeted link is seen
+on the next read: the memo keeps every first-per-key row considered by the app gate,
+the visible subset, and the followed `stat` identity (device, inode, change time) of
+each flat operator row's `SKILL.md`, taken before the gate runs. It serves the kept
+rows only while every first-per-key identity still matches (`_visible_identities`),
+so a link moved into a disabled app's skill and then restored is reconsidered on
+each transition. Windows and UNC-shaped paths pass through `screen_file_path` with
+the canonical gate before the followed stat, so a worker thread's read makes no
+`mc-pathres` submission. While an app is disabled or released, a path that screen
+declines, a check that did not complete (`PathDecline.UNCHECKED`) included, gets a
+distinct identity, is kept out of frontmatter priming, the app gate and the visible
+list for that read, and is never probed directly; the next read screens it again,
+so a path admitted later invalidates the memo. With no app
+disabled or released the rows are served unfiltered.
+Namespaced rows (their owner is the key's first segment) and project
+rows are not probed. `_scoped_entries`, which
 expands an agent's `skill://` mapping on every turn, keeps its catalog-wide app-gated
 rows and each row's strict mapping resolve against the served list the same way
 (`skill_runtime/scoped_memo.py`, within the same bounds and dropped with the visible
 memo): the catalog-wide app gate runs again only when the disabled or released set
 changes, and the broad mapping match (`_matches_any`) resolves every catalog path once
 per list. Selection then re-checks only the candidate rows against the live app gate and
-a fresh mapping resolve, before choosing one copy per key, so a kept answer never selects
+a fresh mapping resolve (the loader roots it fences an alias to are validated once per
+turn, not per row), before choosing one copy per key, so a kept answer never selects
 a row the live tree would not: a link retargeted into a disabled app or out of the
 mapping drops out on the same list, and the next live selected copy of that key is
 served. External mapping-walk rows enter after catalog app gating and skip that gate, so

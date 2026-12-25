@@ -56,6 +56,7 @@ from kiro_crew.dashboard.kiro_readiness import (
     turn_gate_target,
 )
 from kiro_crew.dashboard.relay_archive import relay_archive_refusal
+from kiro_crew.dashboard.restored_rows import chained_older
 from kiro_crew.dashboard.slot_buffers import flush_restored_hold
 from kiro_crew.dashboard.slot_ownership import (
     audit_app_slot_denial,
@@ -464,7 +465,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         # chained DISK read plus the raw window, so on-disk-line units are the
         # ones that line up (the durable-only counter measures a different,
         # role-filtered space).
-        disk_older = getattr(slot, "_disk_older_count", 0)
+        disk_older = chained_older(slot)
         chained_len = disk_older + len(msgs)
 
         # Resolve the index. ``ts`` takes precedence over ``at_message_index``
@@ -596,7 +597,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         # The flush's append can trim the window's front, which moves the index
         # and the archived count it is offset by.
         index = next((i for i, row in enumerate(slot.messages) if row is rewound_row), -1)
-        disk_older = getattr(slot, "_disk_older_count", 0)
+        disk_older = chained_older(slot)
         if index < 0:
             return web.json_response(
                 {"error": "user message not found", "code": "user_message_not_found"},

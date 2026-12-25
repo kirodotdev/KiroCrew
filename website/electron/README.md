@@ -465,8 +465,8 @@ Notes:
   extraction itself stays on the native progress page without timer-driven art.
 - A fresh install's native Finish page offers to launch the app; it names no
   Kiro CLI prerequisite, since the default agent runs the KAS engine the app
-  carries. Auto-updates skip the Finish page and keep their existing automatic
-  relaunch.
+  carries. Auto-updates skip the Finish page; the installer relaunches the app
+  after a restart, not after a plain quit.
 
 See `../../docs/guides/windows-install.md` for the CI-built installer and the
 current Windows support status.

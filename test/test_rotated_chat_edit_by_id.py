@@ -189,6 +189,79 @@ async def test_a_file_that_changes_after_the_read_refuses_the_edit(
 
 
 @pytest.mark.asyncio
+@ROUTES
+@pytest.mark.parametrize("change", ["archive", "chain"])
+async def test_another_file_that_changes_after_the_read_refuses_the_edit(
+    tmp_path, monkeypatch, route, change
+):
+    """An archive segment or another file of the chat changes before the write: 409."""
+    from kiro_crew.dashboard import rotated_edit
+    from kiro_crew.history_archive_text import rotated_segment_paths
+
+    state, slot, key = await _rotated_open_chat(tmp_path, monkeypatch, turns=150)
+    _sessions_double(state)
+    row, log = _row(slot, "question 149"), state.conversation_log
+    path = rotated_segment_paths(log._dir, log._path(key).stem)[-1]
+    if change == "chain":
+        path = _older_chain_file(monkeypatch, log, key)
+    real, calls = rotated_edit.holds, []
+
+    def file_changes_first(conv_log, k, tail):
+        calls.append(k)
+        if len(calls) == 2:  # the check under the transcript lock
+            _add_line(path, {"role": "assistant", "content": "late", "meta": {"mid": "late-1"}})
+        return real(conv_log, k, tail)
+
+    monkeypatch.setattr(rotated_edit, "holds", file_changes_first)
+    status, answer = await _edit(
+        state, route, {"ts": row["ts"], "at_message_id": row["meta"]["mid"]}
+    )
+    assert (status, answer.get("code")) == (409, "rewind_rotated_chat"), answer
+    live = [m.get("content") for m in log.read_messages(key)]
+    assert "question 149" in live and "edited" not in live
+
+
+def _older_chain_file(monkeypatch, log, key: str, *rows: dict):
+    """An older transcript of the same chat, holding *rows*."""
+    older = f"{key}-older"
+    log._path(older).write_text(json.dumps({"_type": "metadata", "created_at": "x"}) + "\n")
+    for row in rows:
+        _add_line(log._path(older), row)
+    monkeypatch.setattr(log, "chained_keys", lambda _key: [older, key])
+    return log._path(older)
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_row_with_a_copy_in_an_older_file_of_the_chat_is_refused(
+    tmp_path, monkeypatch
+):
+    """The older file holds a row the cut would drop, so the cut cannot be placed."""
+    from kiro_crew.dashboard import rotated_edit
+
+    state, slot, key = await _rotated_open_chat(tmp_path, monkeypatch, turns=150)
+    log, mid = state.conversation_log, _row(slot, "question 149")["meta"]["mid"]
+    other = {"role": "user", "content": "other", "meta": {"mid": "other-1"}}
+    _older_chain_file(monkeypatch, log, key, other)
+    assert rotated_edit.read(log, key, mid, slot.messages) is not None
+    _older_chain_file(monkeypatch, log, key, other, _row(slot, "answer 149"))
+    assert rotated_edit.read(log, key, mid, slot.messages) is None
+
+
+@pytest.mark.asyncio
+@ROUTES
+async def test_archived_rows_with_no_recorded_rotation_refuse_the_edit(
+    tmp_path, monkeypatch, route
+):
+    """Nothing says which side of an unrecorded rotation the window was loaded on."""
+    state, slot, key = await _rotated_open_chat(tmp_path, monkeypatch, turns=150)
+    _sessions_double(state)
+    row = _row(slot, "question 149")
+    await asyncio.to_thread(state.conversation_log.update_metadata, key, {"rotation_generation": 0})
+    slot._disk_older_generation = 0
+    await _refused(state, slot, key, route, {"ts": row["ts"], "at_message_id": row["meta"]["mid"]})
+
+
+@pytest.mark.asyncio
 async def test_a_rewind_that_keeps_sub_agents_refuses_a_rotated_chat(tmp_path, monkeypatch):
     """A save refused after the swap could not undo it: 409 before the swap."""
     state, slot, key = await _rotated_open_chat(tmp_path, monkeypatch, turns=150)
