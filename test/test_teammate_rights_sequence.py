@@ -32,7 +32,7 @@ _INVITES = {"A": "a11ce0000001", "B": "b0b000000002"}
 KEY = {name: f"ssm:{invite}" for name, invite in _INVITES.items()}
 PEOPLE = (OWNER, "A", "B")
 SEEDS = range(int(os.environ.get("TEAMMATE_SEQUENCE_SEEDS", "300")))
-STEPS = 14
+STEPS = 20
 
 
 @pytest.fixture(autouse=True)
@@ -142,7 +142,8 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
     else:
         ops += ["send", "steer", "end", "retry"] + (["spawn"] if model.run is None else [])
     if model.run is not None:
-        ops += ["run-steer", "follow-up"] + (["dispatch"] if model.follow_ups else [])
+        # Twice as likely as the chat's steps: a run's orders need more of them.
+        ops += 2 * (["run-steer", "follow-up"] + (["dispatch"] if model.follow_ups else []))
     op = rng.choice(ops)
     accepted = rng.random() < 0.5
     log.append(f"{op}({person if op not in ('revoke', 'readmit') else teammate}, {accepted})")
@@ -284,4 +285,64 @@ async def test_every_order_rests_on_whose_words_reached_it(seed: int) -> None:
     world, model, log = _World(), _Model(), []
     for _ in range(STEPS):
         await _step(rng, world, model, log)
+        _check(world, model, log)
+
+
+class _Script:
+    """A random source that plays back one fixed order: ``(person, teammate, op, accepted)``."""
+
+    def __init__(self, step: tuple[str, str, str, bool]) -> None:
+        self._picks = list(step[:3])
+        self._accepted = step[3]
+
+    def choice(self, options):
+        want = self._picks.pop(0)
+        assert want in options, (want, options)
+        return want
+
+    def random(self) -> float:
+        return 0.0 if self._accepted else 1.0
+
+
+#: The orders that found each finding of the 12-25 review, replayed as they ran.
+_FOUND = {
+    # A Continue the owner presses of a turn a teammate's words reached, after the
+    # teammate's removal, runs their words again: no rights.
+    "continue-after-revoke": [
+        ("A", "A", "send", True),
+        ("owner", "A", "end", True),
+        ("owner", "A", "revoke", True),
+        ("owner", "A", "continue", True),
+    ],
+    # A follow-up queued before a teammate steered the run rests on that teammate too.
+    "follow-up-after-steer": [
+        ("owner", "A", "send", True),
+        ("owner", "A", "spawn", True),
+        ("owner", "A", "follow-up", True),
+        ("A", "A", "run-steer", True),
+        ("owner", "A", "dispatch", True),
+        ("owner", "A", "revoke", True),
+    ],
+    # A steer the run refused adds nobody: the teammate's removal changes nothing.
+    "refused-run-steer": [
+        ("owner", "A", "send", True),
+        ("owner", "A", "spawn", True),
+        ("A", "A", "run-steer", False),
+        ("owner", "A", "revoke", True),
+    ],
+    # The same for a steer the chat's turn refused.
+    "refused-chat-steer": [
+        ("owner", "A", "send", True),
+        ("A", "A", "steer", False),
+        ("owner", "A", "revoke", True),
+    ],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", sorted(_FOUND))
+async def test_each_found_order_rests_on_whose_words_reached_it(name: str) -> None:
+    world, model, log = _World(), _Model(), []
+    for step in _FOUND[name]:
+        await _step(_Script(step), world, model, log)  # type: ignore[arg-type]
         _check(world, model, log)
