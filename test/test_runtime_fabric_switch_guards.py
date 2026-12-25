@@ -900,11 +900,13 @@ def test_every_reviewed_id_names_a_test_this_tree_holds() -> None:
         path = REPO / rel
         tree = ast.parse(path.read_text(encoding="utf-8")) if path.is_file() else None
         scope = tree.body if tree is not None else []
+        node = None
         for name in (*names[:-1], names[-1].split("[", 1)[0]):
-            node = next((n for n in scope if getattr(n, "name", None) == name), None)
+            owner, node = node, next((n for n in scope if getattr(n, "name", None) == name), None)
             scope = getattr(node, "body", [])
             if node is None:
-                missing.append(tid)
+                if not getattr(owner, "bases", []):  # a class may inherit it from a helper's
+                    missing.append(tid)
                 break
     assert missing == [], _red(missing)
 

@@ -1056,10 +1056,7 @@ class TestProjectFilesDenialAttribution:
 _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # The pin target check of ``kirocrew agent pin`` and the dashboard's pin routes,
     # and the listing of contested names both surfaces show.
-    "kiro_crew/agent_spec_pin_ops.py": [
-        ("agent_spec_pin", "cli"),
-        ("agent_spec_pin", "dashboard"),
-    ],
+    "kiro_crew/agent_spec_pin_ops.py": [("agent_spec_pin", s) for s in ("cli", "dashboard")],
     # One read: the launch loop reads each authored spec to project it. Alias
     # reclaim is keyed on lease liveness and reads no authored source.
     "kiro_crew/acp/skill_projection_parts/preparation.py": [("native_skill_projection", "acp")],

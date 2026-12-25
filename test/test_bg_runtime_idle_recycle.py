@@ -230,17 +230,19 @@ async def test_an_empty_kas_runtime_is_parked_after_two_minutes(
 ):
     """An empty engine still holds ~224 MB: KAS's is parked once empty that long."""
     import kiro_crew.session_background as bg
+    import kiro_crew.session_background_fabric as bg_fabric
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
     clock = ManualClock(monotonic_start=1000.0)
     clock.install(monkeypatch, bg)
+    clock.install(monkeypatch, bg_fabric)
     mgr = SessionManager(cfg, provider_factory=_provider_factory())
     rt = _runtime(busy=False, stale=None)
     rt.acp_backend = ACP_BACKEND_KAS
     mgr._bg_runtime = rt
 
     assert await mgr._reap_idle_stale_bg_runtime() is False  # the clock starts
-    clock.advance(bg.BG_EMPTY_RETIRE_SECS - 1)
+    clock.advance(bg_fabric.BG_EMPTY_RETIRE_SECS - 1)
     assert await mgr._reap_idle_stale_bg_runtime() is False
     clock.advance(2)
     assert await mgr._reap_idle_stale_bg_runtime() is True
@@ -254,17 +256,19 @@ async def test_off_an_empty_kas_runtime_is_kept_as_on_main(cfg, monkeypatch):
     """Main keeps an empty background engine until its age or memory ceiling."""
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import kiro_crew.session_background as bg
+    import kiro_crew.session_background_fabric as bg_fabric
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
     clock = ManualClock(monotonic_start=1000.0)
     clock.install(monkeypatch, bg)
+    clock.install(monkeypatch, bg_fabric)
     mgr = SessionManager(cfg, provider_factory=_provider_factory())
     rt = _runtime(busy=False, stale=None)
     rt.acp_backend = ACP_BACKEND_KAS
     mgr._bg_runtime = rt
 
     assert await mgr._reap_idle_stale_bg_runtime() is False
-    clock.advance(bg.BG_EMPTY_RETIRE_SECS + 1)
+    clock.advance(bg_fabric.BG_EMPTY_RETIRE_SECS + 1)
     assert await mgr._reap_idle_stale_bg_runtime() is False
     assert mgr._draining_bg_runtimes == []
     await mgr.close_all()
@@ -275,10 +279,12 @@ async def test_a_session_on_the_runtime_restarts_its_empty_clock(
     cfg, monkeypatch, runtime_fabric_on
 ):
     import kiro_crew.session_background as bg
+    import kiro_crew.session_background_fabric as bg_fabric
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
     clock = ManualClock(monotonic_start=1000.0)
     clock.install(monkeypatch, bg)
+    clock.install(monkeypatch, bg_fabric)
     mgr = SessionManager(cfg, provider_factory=_provider_factory())
     busy = [False]
     rt = _runtime(busy=False, stale=None)
@@ -287,7 +293,7 @@ async def test_a_session_on_the_runtime_restarts_its_empty_clock(
     mgr._bg_runtime = rt
 
     assert await mgr._reap_idle_stale_bg_runtime() is False
-    clock.advance(bg.BG_EMPTY_RETIRE_SECS - 10)
+    clock.advance(bg_fabric.BG_EMPTY_RETIRE_SECS - 10)
     busy[0] = True
     assert await mgr._reap_idle_stale_bg_runtime() is False
     busy[0] = False
@@ -303,10 +309,12 @@ async def test_a_session_between_two_sweeps_restarts_the_empty_clock(
 ):
     """No sweep sees a short session, so choosing the runtime for it starts the time over."""
     import kiro_crew.session_background as bg
+    import kiro_crew.session_background_fabric as bg_fabric
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
     clock = ManualClock(monotonic_start=1000.0)
     clock.install(monkeypatch, bg)
+    clock.install(monkeypatch, bg_fabric)
     mgr = SessionManager(cfg, provider_factory=_provider_factory())
     monkeypatch.setattr(mgr, "_bg_backend_supports_runtime", lambda: True)
     monkeypatch.setattr(mgr, "_configured_bg_backend_raw", lambda: ACP_BACKEND_KAS)
@@ -317,12 +325,12 @@ async def test_a_session_between_two_sweeps_restarts_the_empty_clock(
     mgr._bg_runtime = rt
 
     assert await mgr._reap_idle_stale_bg_runtime() is False
-    clock.advance(bg.BG_EMPTY_RETIRE_SECS - 1)
+    clock.advance(bg_fabric.BG_EMPTY_RETIRE_SECS - 1)
     await mgr.get_bg_session()
     rt.create_session.assert_awaited_once()
     clock.advance(2)
     assert await mgr._reap_idle_stale_bg_runtime() is False
-    clock.advance(bg.BG_EMPTY_RETIRE_SECS)
+    clock.advance(bg_fabric.BG_EMPTY_RETIRE_SECS)
     assert await mgr._reap_idle_stale_bg_runtime() is True
     await mgr.close_all()
 

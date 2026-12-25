@@ -4,7 +4,6 @@
 # Only shrinks: a note on what the switch changes goes on the fabric side (its twin, its
 # seam's on branch, a fabric module's docstring), never into main's prose. Sorted rows,
 # path<TAB>name.
-src/kiro_crew/acp/client_claude_session.py	<module>
 src/kiro_crew/acp/harness/kas_spec_projection.py	resolve_projected_spec
 src/kiro_crew/acp/kas_engine_subagents.py	engine_subagents_on
 src/kiro_crew/acp/kas_legacy_negotiation.py	_pin_legacy_negotiation

@@ -75,9 +75,6 @@ BG_PARK_MAX_SECS = 900.0
 #: Three quick displacements therefore end the oldest runtime's turns.
 BG_PARKED_MAX = 2
 
-#: Seconds a KAS background runtime may hold no session before it is parked.
-BG_EMPTY_RETIRE_SECS = 120.0
-
 #: ``_is_stale`` reasons that kill a busy runtime instead of parking it: past the
 #: handle ceiling the process itself is the danger. ``"rss"`` is not one: an RSS
 #: kill would end the live background turns of a runtime that has merely grown.
@@ -409,7 +406,7 @@ class BackgroundSessionRuntime:
     def __init__(self, owner: _BackgroundOwner, deps: BackgroundRuntimeDeps) -> None:
         self._owner = owner
         self._deps = deps
-        # When the KAS background runtime was first found empty (``_empty_long_enough``).
+        # When the KAS background runtime was first found empty (``session_background_fabric``).
         self._bg_empty_since: float | None = None
         self._bg_empty_runtime: Any = None
         self.state = BackgroundRuntimeState()
@@ -854,30 +851,6 @@ class BackgroundSessionRuntime:
                 return
             await self._owner._displace_bg_runtime_locked(runtime, cached_backend, configured)
 
-    def _empty_long_enough(self, runtime: Any) -> str | None:
-        """``"empty"`` once a KAS background runtime has held no session for
-        :data:`BG_EMPTY_RETIRE_SECS`, else ``None``.
-
-        An empty engine process still holds about 224 MB, and one that served many
-        sessions keeps the V8 heap they grew (measured on KAS 0.66.117), so it is
-        parked like a stale one and the next background session starts a fresh
-        process. Measured from the first sweep that found it empty. KAS only
-        (positive identity); every other host keeps the staleness ceilings alone.
-        """
-        if not runtime_fabric_on():
-            return None  # main keeps it to the age or memory ceiling
-        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-
-        if getattr(runtime, "acp_backend", None) != ACP_BACKEND_KAS:  # harness-ok: KAS only
-            return None
-        now = time.monotonic()
-        since = self._bg_empty_since
-        if since is None or self._bg_empty_runtime is not runtime:
-            self._bg_empty_since = now
-            self._bg_empty_runtime = runtime
-            return None
-        return "empty" if now - since >= BG_EMPTY_RETIRE_SECS else None
-
     async def reap_idle_stale_bg_runtime(self) -> bool:
         """Retire the shared background runtime once it is idle AND stale.
 
@@ -911,7 +884,9 @@ class BackgroundSessionRuntime:
             try:
                 stale_reason = await runtime._is_stale()
                 if runtime_fabric_on():
-                    stale_reason = stale_reason or self._empty_long_enough(runtime)
+                    from kiro_crew.session_background_fabric import empty_long_enough
+
+                    stale_reason = stale_reason or empty_long_enough(self, runtime)
             except Exception:
                 logger.debug("idle-stale sweep: staleness probe failed", exc_info=True)
                 return False
