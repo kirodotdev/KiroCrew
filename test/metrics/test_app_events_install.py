@@ -45,6 +45,52 @@ def test_a_line_queued_before_an_update_is_dropped_not_labelled_new(
     assert rec.counters[0]["attrs"]["entity_version"] == "2.0.0"
 
 
+def test_an_update_counts_its_series_against_the_cap(
+    tmp_path, spec, rec, monkeypatch, caplog  # noqa: F811 -- the imported fixtures
+):
+    """A point's series carries its version: the same event after an update is a new series,
+    so it is held to the cap, not admitted as one already seen."""
+    monkeypatch.setattr(ae, "MAX_SERIES_PER_APP", 1)
+    _scan(monkeypatch, {"app-a": "1.0.0"})
+    ae.drain_app("app-a", tmp_path, spec)
+    _publish(tmp_path, _line("el.run_started", {"kind": "search"}))
+    assert ae.drain_app("app-a", tmp_path, spec) == 1
+    _scan(monkeypatch, {"app-a": "2.0.0"})
+    ae.drain_app("app-a", tmp_path, spec)  # told the new install's token
+    _publish(tmp_path, _line("el.run_started", {"kind": "search"}))
+    with caplog.at_level("WARNING", logger=ae.logger.name):
+        assert ae.drain_app("app-a", tmp_path, spec) == 0
+    assert any("series_over_cap=1" in r.getMessage() for r in caplog.records)
+    assert len(rec.counters) == 1
+
+
+def test_a_given_up_file_counts_toward_the_queue_cap(
+    tmp_path, spec, rec, monkeypatch, caplog  # noqa: F811 -- the imported fixtures
+):
+    """A file skipped as unreadable is kept, so it holds a place under the queue cap: files
+    that never read cannot pile up past it."""
+    monkeypatch.setattr(ae, "MAX_FILE_ATTEMPTS", 1)
+    monkeypatch.setattr(ae, "MAX_QUEUED_FILES", 2)
+    _scan(monkeypatch, {"app-a": "1.0.0"})
+    ae.drain_app("app-a", tmp_path, spec)
+    stuck = _publish(tmp_path, _line("el.run_started"), seq=1)
+    real = ae._read
+
+    def read(folder, name, *args):
+        if name == stuck.name:
+            raise OSError(errno.EIO, "Input/output error")
+        return real(folder, name, *args)
+
+    monkeypatch.setattr(ae, "_read", read)
+    ae.drain_app("app-a", tmp_path, spec)  # gives up on it, keeps it
+    _publish(tmp_path, _line("el.run_started"), seq=2)
+    _publish(tmp_path, _line("el.run_started"), seq=3)
+    with caplog.at_level("WARNING", logger=ae.logger.name):
+        assert ae.drain_app("app-a", tmp_path, spec) == 1  # seq 2; seq 3 is past the cap
+    assert any("inbox_full=1" in r.getMessage() for r in caplog.records)
+    assert _inbox(tmp_path) == [stuck.name]
+
+
 @pytest.fixture
 def record(monkeypatch):
     """The app's install record as ``_read_installed`` reads it; ``None``: there, unread."""

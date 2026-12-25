@@ -438,7 +438,10 @@ def _read_personal_app_ids(
             )
         return None, frozenset(), True
     _personal_read_warned = False
-    return ids, frozenset(getattr(installs, "unread", frozenset())), False
+    # An app the read named but no id came back for (its id not saved: a failed write) is
+    # unknown too, never private: private deletes its inbox unread.
+    unread = frozenset(getattr(installs, "unread", frozenset())) | (set(installs) - set(ids))
+    return ids, frozenset(unread), False
 
 
 def refresh_public_app_ids() -> dict[str, str] | None:

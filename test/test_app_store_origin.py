@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -189,6 +190,98 @@ def test_an_unreadable_install_record_is_unread_not_removed(tmp_path, labels):
     ids = public_app_ids()
     assert "weather-app" not in ids and "other-app" in ids
     assert ids.unread == frozenset({"weather-app"})
+
+
+def _stat_fails_at(monkeypatch, target: Path) -> None:
+    """``stat`` and ``lstat`` of *target* fail as a lock or an access fault does."""
+    import errno
+    import os
+
+    for fn in ("stat", "lstat"):
+        real = getattr(os, fn)
+
+        def fails(path, *args, _real=real, **kwargs):
+            if str(path) == str(target):
+                raise PermissionError(errno.EACCES, "held")
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, fn, fails)
+
+
+@pytest.mark.parametrize("at", ["folder", "record"])
+@pytest.mark.parametrize("scan", ["public", "personal"])
+def test_an_app_the_scan_cannot_stat_is_unread_not_gone(tmp_path, labels, monkeypatch, at, scan):
+    """A stat that fails says nothing: the app is read on, or named unread, never left out
+    (left out, it reads private, and a private app's inbox is deleted unread)."""
+    from kiro_crew.apps.manager import INSTALLED_META_FILENAME
+    from kiro_crew.apps.store_origin import PublicAppIds, public_app_ids
+    from kiro_crew.metrics.personal_app_ids import personal_installs
+
+    _install(tmp_path, "weather-app", registry_id="" if scan == "public" else None)
+    folder = manager.app_dir("weather-app")
+    if at == "record":
+        real = manager._read_installed
+        monkeypatch.setattr(
+            manager,
+            "_read_installed",
+            lambda name, **kw: None if name == "weather-app" else real(name, **kw),
+        )
+    _stat_fails_at(monkeypatch, folder if at == "folder" else folder / INSTALLED_META_FILENAME)
+    ids = public_app_ids() if scan == "public" else personal_installs(PublicAppIds({}, {}))
+    assert "weather-app" in ids or "weather-app" in ids.unread
+
+
+def test_a_folder_check_reads_the_disk_each_time(tmp_path):
+    """Never cached: an app folder made after a check is seen by the next one."""
+    from kiro_crew.apps.store_origin import _maybe_app_folder
+
+    folder = tmp_path / "late-app"
+    assert not _maybe_app_folder(folder)
+    folder.mkdir()
+    assert _maybe_app_folder(folder)
+
+
+def test_a_folder_named_like_a_record_is_no_record(tmp_path):
+    """Only a file (or a link) can be an install record: a folder at its name never reads,
+    so it would hold the app unread for good."""
+    from kiro_crew.apps.store_origin import _record_there
+
+    (tmp_path / "installed.json").mkdir()
+    assert not _record_there(tmp_path / "installed.json")
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="POSIX links")
+def test_a_dangling_link_at_a_records_name_is_no_record(tmp_path):
+    """A link to nothing never reads either: the app is not held unread for good."""
+    from kiro_crew.apps.store_origin import _record_there
+
+    (tmp_path / "installed.json").symlink_to(tmp_path / "gone.json")
+    assert not _record_there(tmp_path / "installed.json")
+    (tmp_path / "gone.json").write_text("{}", encoding="utf-8")
+    assert _record_there(tmp_path / "installed.json")
+
+
+@pytest.mark.parametrize("scan", ["public", "personal"])
+def test_an_apps_folder_the_scan_cannot_stat_fails_the_scan(tmp_path, labels, monkeypatch, scan):
+    """Not an empty scan: every app would read private. A failed scan keeps the last names."""
+    from kiro_crew.apps.store_origin import PublicAppIds, public_app_ids
+    from kiro_crew.metrics.personal_app_ids import personal_installs
+
+    _install(tmp_path, "weather-app", registry_id="" if scan == "public" else None)
+    root = manager.apps_dir()
+    # Python 3.13+: Path.is_dir answers false for any error, so a return to it must fail here.
+    monkeypatch.setattr(type(root), "is_dir", lambda self: False if self == root else True)
+    real = type(root).iterdir
+
+    def unlisted(self):
+        if self == root:
+            raise PermissionError(13, "held")
+        return real(self)
+
+    monkeypatch.setattr(type(root), "iterdir", unlisted)
+    _stat_fails_at(monkeypatch, root)
+    with pytest.raises(OSError):
+        public_app_ids() if scan == "public" else personal_installs(PublicAppIds({}, {}))
 
 
 def test_an_uninstalled_store_app_drops_out(tmp_path, labels):

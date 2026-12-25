@@ -19476,8 +19476,8 @@ pass left and an empty folder are removed at once; any other name is never read 
 removed when a second pass sees it (`_STRAYS`), so a temp file an app is still writing in the
 inbox is not deleted under it (a pass looks at most at `MAX_NAMES_SCANNED` names); a file that would cross the pass's line cap waits whole, unless it is the pass's
 first. Nothing reads a file's time, so order is the sequence and the retry bound is a
-count. A file that can be neither read nor deleted is skipped for the life
-of the process. What the drain keeps in memory per app (`_ATTEMPTS`, `_GAVE_UP`) holds only
+count. A file that still does not read after that is skipped for the life of the process,
+never deleted unread (a lock held for long is not a file with nothing in it). What the drain keeps in memory per app (`_ATTEMPTS`, `_GAVE_UP`) holds only
 files still in the inbox and is dropped once the app is no longer drained (`_prune`, each
 `drain_once`). Every read refuses a link at its name (`open_file_no_reparse`, non-blocking,
 regular files only) and is size-bounded; a pass reads at most `MAX_FILES_PER_PASS` files and
@@ -19518,7 +19518,9 @@ other app keeps its own. An app whose install record did not read this scan
 edition's registry rows) is unknown, not removed: it keeps its last name (and its stored
 personal id), and the drain leaves its files until a scan reads it
 (`feature_usage.app_identity_known`). While a personal scan fails, every app with no
-public id is unknown the same way, kept id or not (`feature_usage.app_record_read`); a line queued under one name is never counted under
+public id is unknown the same way, kept id or not (`feature_usage.app_record_read`), as
+is every personal app when the id store cannot be read (a lock) and one whose new id was
+not saved; a scan that cannot stat an app's folder or record names it unread, never absent; a line queued under one name is never counted under
 another; one odd row (an amount out of range, JSON nested too deep) is skipped
 alone. What each cap drops is counted and logged once per app per pass, and a pass whose
 app-label refresh fails counts nothing, so its files wait. The drain opens the app folder,

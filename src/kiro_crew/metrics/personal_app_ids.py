@@ -33,6 +33,10 @@ from kiro_crew.atomic_write import atomic_write
 
 logger = logging.getLogger(__name__)
 
+#: The last write of the record failed and said so (one warning per streak): apps whose
+#: id is not saved wait unnamed until a write succeeds.
+_write_warned = False
+
 #: The ``Entity`` namespace of a personal app. No edition registry may use it
 #: (``store_origin._namespaced_id``).
 PERSONAL_NAMESPACE = "personal"
@@ -71,7 +75,9 @@ def _store_path() -> Path:
 
 
 def _read_store() -> "dict[str, dict[str, str]]":
-    """The stored entries, each a valid ``{installedAt, id}``; ``{}`` when none or unreadable."""
+    """The stored entries, each a valid ``{installedAt, id}``; ``{}`` when there is none or
+    it does not parse (minted afresh). Raises :class:`OSError` when it is there and cannot be
+    read just now (a lock, an access fault): no id is known then, and none is minted over it."""
     from kiro_crew.atomic_write import read_bytes_with_retry
 
     try:
@@ -79,8 +85,8 @@ def _read_store() -> "dict[str, dict[str, str]]":
         data = json.loads(raw.decode("utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError):
-        logger.debug("personal app ids: record unreadable; minting afresh", exc_info=True)
+    except ValueError:
+        logger.debug("personal app ids: record does not parse; minting afresh", exc_info=True)
         return {}
     apps = data.get("apps") if isinstance(data, dict) else None
     if not isinstance(apps, dict):
@@ -106,8 +112,9 @@ def ids_for(installs: "Mapping[str, str]") -> "dict[str, str]":
     otherwise, forgets apps not in *installs*, and writes the record only when it
     changed. An app *installs* names as unread (:class:`PersonalInstalls`) keeps its stored
     entry and is not returned: its record did not read, so whether it is the same install is
-    unknown. Never raises: after a failed write, returns only matching ids already
-    committed to the record.
+    unknown. Raises :class:`OSError` when the record is there and cannot be read; after a
+    failed write, returns only matching ids already committed to the record (the caller
+    holds every other app unknown).
     """
     stored = _read_store()
     unread: "frozenset[str]" = getattr(installs, "unread", frozenset())
@@ -120,14 +127,22 @@ def ids_for(installs: "Mapping[str, str]") -> "dict[str, str]":
             minted = f"{PERSONAL_NAMESPACE}.{secrets.token_hex(8)}"
             entry = {"installedAt": installed_at, "id": minted}
         kept[name] = entry
+    global _write_warned
     if kept != stored:
         try:
             path = _store_path()
             path.parent.mkdir(parents=True, exist_ok=True)
             text = json.dumps({"v": 1, "apps": kept}, sort_keys=True) + "\n"
             atomic_write(path, text, mode=0o600)
+            _write_warned = False
         except Exception:
-            logger.debug("personal app ids: record not written", exc_info=True)
+            if not _write_warned:
+                _write_warned = True
+                logger.warning(
+                    "personal app ids: record not written; app usage events of apps with no "
+                    "saved id wait until it is",
+                    exc_info=True,
+                )
             return {
                 name: entry["id"]
                 for name, entry in kept.items()
@@ -160,15 +175,16 @@ def personal_installs(public: "Mapping[str, str]") -> "dict[str, str]":
         _read_installed,
         apps_dir,
     )
+    from kiro_crew.apps.store_origin import _maybe_app_folder, _record_there
 
     root = apps_dir()
     out: "dict[str, str]" = {}
     unread: "set[str]" = set()
     public_unread: "frozenset[str]" = getattr(public, "unread", frozenset())
-    if not root.is_dir():
+    if not _maybe_app_folder(root):  # not there; one that cannot be told fails the scan
         return PersonalInstalls(out)
     for entry in root.iterdir():
-        if _is_sidecar_entry(entry.name) or entry.name in public or not entry.is_dir():
+        if _is_sidecar_entry(entry.name) or entry.name in public or not _maybe_app_folder(entry):
             continue
         if entry.name in public_unread:
             unread.add(entry.name)  # its stored id is kept, and not named this scan
@@ -179,12 +195,15 @@ def personal_installs(public: "Mapping[str, str]") -> "dict[str, str]":
             unread.add(entry.name)
             continue
         if meta is None:
-            if (entry / INSTALLED_META_FILENAME).is_file():
+            if _record_there(entry / INSTALLED_META_FILENAME):
                 unread.add(entry.name)  # a record there that did not read
             continue
-        if meta.origin == "builtin" or not meta.installedAt:
+        installed_at = meta.installedAt
+        if meta.origin == "builtin" or not isinstance(installed_at, str) or not installed_at:
             continue
-        out[entry.name] = meta.installedAt
+        if len(installed_at) > _INSTALLED_AT_MAX_CHARS:
+            continue  # no id is ever kept for it: private (its own record), not unknown
+        out[entry.name] = installed_at
     return PersonalInstalls(out, frozenset(unread))
 
 

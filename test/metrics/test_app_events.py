@@ -684,9 +684,11 @@ def test_any_read_error_keeps_the_file_for_the_next_pass(tmp_path, spec, rec, mo
 
 
 @pytest.mark.usefixtures("public")
-def test_a_file_that_never_reads_is_dropped_after_the_bound(
+def test_a_file_that_never_reads_is_skipped_not_deleted_after_the_bound(
     tmp_path, spec, rec, monkeypatch, caplog
 ):
+    """A read that keeps failing (a lock held for long) never deletes the file unread: past
+    the bound it is skipped, so it holds no slot, and it is tried again after a restart."""
     monkeypatch.setattr(ae, "MAX_FILE_ATTEMPTS", 3)
     ae.drain_app("experiment-loop", tmp_path, spec)
     _publish(tmp_path, _line("el.run_started"))
@@ -700,7 +702,7 @@ def test_a_file_that_never_reads_is_dropped_after_the_bound(
     assert len(_inbox(tmp_path)) == 1
     with caplog.at_level("WARNING", logger=ae.logger.name):
         ae.drain_app("experiment-loop", tmp_path, spec)
-    assert _inbox(tmp_path) == []
+    assert len(_inbox(tmp_path)) == 1 and ae._GAVE_UP[ae.inbox_key(tmp_path)]
     assert any("files_unreadable=1" in r.getMessage() for r in caplog.records)
 
 
@@ -726,7 +728,7 @@ def test_a_file_that_cannot_be_taken_is_kept_and_counted_once_later(
 
 
 @pytest.mark.usefixtures("public")
-def test_a_file_that_can_be_neither_read_nor_deleted_stops_holding_the_window(
+def test_a_given_up_file_stops_holding_the_window_and_is_never_deleted(
     tmp_path, spec, rec, monkeypatch
 ):
     monkeypatch.setattr(ae, "MAX_FILE_ATTEMPTS", 1)
@@ -741,8 +743,7 @@ def test_a_file_that_can_be_neither_read_nor_deleted_stops_holding_the_window(
         return real_read(folder, name, *args)
 
     def unlink(self, name):
-        if name == stuck.name:
-            raise PermissionError(errno.EACCES, "held")
+        assert name != stuck.name, "a file that does not read is never deleted unread"
         return real_unlink(self, name)
 
     monkeypatch.setattr(ae, "_read", read)

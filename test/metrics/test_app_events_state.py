@@ -273,6 +273,48 @@ def test_personal_ids_turned_off_after_a_failed_read_are_no_failed_scan(monkeypa
     assert not fu._personal_scan_failed and fu.app_record_read("notes")
 
 
+def _stat_fails_at(monkeypatch, target) -> None:
+    """``lstat`` of *target*, and of anything under it, fails as a lock or an access fault
+    does; every other path reads as it is."""
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if str(path) == str(target) or str(path).startswith(str(target) + os.sep):
+            raise PermissionError(errno.EACCES, "held")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+
+def test_an_inbox_that_cannot_be_told_may_still_hold_rows(tmp_path, monkeypatch):
+    root = tmp_path / "app-a"
+    root.mkdir()
+    _stat_fails_at(monkeypatch, root / "data" / ae.TELEMETRY_DIR / ae.INBOX)
+    assert ae._holds_rows(root)
+
+
+@pytest.mark.parametrize("at", ["root", "manifest", "telemetry"])
+def test_a_folder_that_cannot_be_told_keeps_its_apps_name(tmp_path, monkeypatch, at):
+    """A stat that fails is not a name that is gone: the kept name waits for the next pass."""
+    root = tmp_path / "app-a"
+    root.mkdir()
+    target = {
+        "root": root,
+        "manifest": root / "app.json",
+        "telemetry": root / "data" / ae.TELEMETRY_DIR,
+    }[at]
+    _stat_fails_at(monkeypatch, target)
+    assert not ae._forgettable(root)
+
+
+def test_an_install_that_cannot_be_told_is_not_taken_for_removed(tmp_path, monkeypatch):
+    monkeypatch.setattr(fu, "_personal_ids_decided", True)
+    root = tmp_path / "app-a"
+    root.mkdir()
+    _stat_fails_at(monkeypatch, root / "app.json")
+    assert not ae._maybe_removed(["app-a"], lambda app: root)
+
+
 def test_a_kept_inbox_with_more_names_than_a_pass_scans_counts_as_queued(tmp_path, monkeypatch):
     inbox = tmp_path / "data" / ae.TELEMETRY_DIR / ae.INBOX
     inbox.mkdir(parents=True)

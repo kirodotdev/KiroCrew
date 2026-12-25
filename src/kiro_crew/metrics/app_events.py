@@ -79,7 +79,7 @@ warning naming each cap and how much it dropped.
 are recorded, and deleted after: one that cannot be taken (Windows: another process holds
 it) is kept and counted by a later pass, so no line is counted twice, and a taken file a
 pass left behind is never counted. Any read or take error keeps the file for the next
-pass, up to :data:`MAX_FILE_ATTEMPTS` passes; a link, a FIFO or a device at a published
+pass, up to :data:`MAX_FILE_ATTEMPTS` passes, then it is skipped (kept) until a restart; a link, a FIFO or a device at a published
 name is removed at once, and any other name once a second pass sees it. A file that would cross the pass's line cap waits for the next
 pass whole, unless it is the pass's first. Nothing here reads a file's time: order is
 the published sequence, and the retry bound is a count of passes. What the drain keeps
@@ -141,7 +141,8 @@ MAX_QUEUED_FILES = 2048
 #: Most inbox names one pass looks at for one app (to pick files, to wipe), so an inbox an
 #: app filled with names costs a bounded pass; the rest are seen by later passes.
 MAX_NAMES_SCANNED = 4096
-#: Passes a file may fail to read or delete before it is dropped.
+#: Passes a file may fail to read or take before it is skipped (kept, never deleted unread)
+#: until a restart.
 MAX_FILE_ATTEMPTS = 30
 #: Most lines one pass reads for one app; files past it wait for the next pass, and the
 #: lines of a file past it are dropped.
@@ -270,18 +271,28 @@ def _version_from_record(app: str, meta: object) -> bool:
     )
 
 
+def _lexists(path: Path) -> bool:
+    """Whether *path* is there (a link included); true when that cannot be told (a stat error
+    other than a missing name: a lock, an access fault), so it never reads as gone. Unlike
+    ``os.path.lexists``, which answers false for any error."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        pass
+    return True
+
+
 def _record_present(app: str) -> bool:
     """Whether *app*'s install record is on disk (read or not); true when that cannot be
     told, so a stat error leaves the files alone too."""
     from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir
 
     try:
-        os.lstat(app_dir(app) / INSTALLED_META_FILENAME)
-    except (FileNotFoundError, NotADirectoryError):
-        return False
-    except (OSError, ValueError):
-        pass
-    return True
+        return _lexists(app_dir(app) / INSTALLED_META_FILENAME)
+    except ValueError:
+        return True
 
 
 def _label(app: object) -> str | None:
@@ -576,8 +587,8 @@ def _published(inbox: _Folder, run: _Pass) -> list[str]:
     """The published files to try this pass, lowest sequence first: at most
     :data:`MAX_FILES_PER_PASS`, among the first :data:`MAX_NAMES_SCANNED` names listed (an
     inbox an app filled with names is never scanned or sorted whole). A file this process
-    gave up on is skipped, so it cannot hold the window, and what is kept for a file is
-    dropped once the file is gone. Past :data:`MAX_QUEUED_FILES` the newest are deleted
+    gave up on is never picked, though it still holds its place under the cap, and what is
+    kept for a file is dropped once the file is gone. Past :data:`MAX_QUEUED_FILES` the newest are deleted
     unread (``inbox_full``); when the window alone holds that many, each published file
     listed in the next :data:`MAX_NAMES_SCANNED` names that is newer than every file kept
     is past the cap too and goes the same way, so an inbox past the window shrinks each
@@ -610,9 +621,8 @@ def _published(inbox: _Folder, run: _Pass) -> list[str]:
                     still_strays.add(name)
                 continue
             if name in gave_up:
-                still_gave_up.add(name)
-                continue
-            if name in tries:
+                still_gave_up.add(name)  # kept, never tried again: it still holds a place
+            elif name in tries:
                 still_tried.add(name)
             yield int(match.group(1)), name
 
@@ -630,7 +640,8 @@ def _published(inbox: _Folder, run: _Pass) -> list[str]:
             if match is not None and int(match.group(1)) > newest_kept:
                 if _unlink_quietly(inbox, name):
                     run.dropped["inbox_full"] += 1
-    out = [name for _, name in queued[: min(MAX_FILES_PER_PASS, MAX_QUEUED_FILES)]]
+    out = [name for _, name in queued[:MAX_QUEUED_FILES] if name not in gave_up]
+    out = out[:MAX_FILES_PER_PASS]
     if strays or still_strays:
         _STRAYS[key] = still_strays
     if gave_up:
@@ -680,21 +691,19 @@ def _line_count(raw: bytes) -> int:
     return raw.count(b"\n") + (1 if raw and not raw.endswith(b"\n") else 0)
 
 
-def _failed(app_key: str, name: str, run: _Pass, inbox: _Folder) -> None:
-    """Count one failed read or delete of *name*; past :data:`MAX_FILE_ATTEMPTS` the file is
-    dropped (deleted when it can be, else skipped for the life of the process)."""
+def _failed(app_key: str, name: str, run: _Pass) -> None:
+    """Count one failed read or take of *name*; past :data:`MAX_FILE_ATTEMPTS` the file is
+    skipped for the life of the process, never deleted unread: a read that keeps failing (a
+    lock held for long) is not a file with nothing in it. It is never picked meanwhile but
+    still holds its place under the queue cap (:func:`_published`), and it is tried again
+    after a gateway restart."""
     tries = _ATTEMPTS.setdefault(app_key, {})
     tries[name] = tries.get(name, 0) + 1
     if tries[name] < MAX_FILE_ATTEMPTS:
         return
     del tries[name]
     run.dropped["files_unreadable"] += 1
-    try:
-        inbox.unlink(name)
-    except OSError:
-        # shutdown: a file that can be neither read nor deleted is skipped, bounded by
-        # the names an app can make; it is tried again after a gateway restart.
-        _GAVE_UP.setdefault(app_key, set()).add(name)
+    _GAVE_UP.setdefault(app_key, set()).add(name)
 
 
 def _recording_off() -> bool:
@@ -774,9 +783,9 @@ def _drain_file(
             if _unlink_quietly(inbox, name):
                 run.dropped["not_a_file"] += 1
             else:
-                _GAVE_UP.setdefault(inbox.key, set()).add(name)  # skipped, so it holds no slot
+                _GAVE_UP.setdefault(inbox.key, set()).add(name)  # never picked; holds its place
         else:
-            _failed(inbox.key, name, run, inbox)  # kept: a read error that may pass
+            _failed(inbox.key, name, run)  # kept: a read error that may pass
         return 0
     budget = MAX_LINES_PER_PASS - run.read
     if run.read and _line_count(raw) > budget:
@@ -788,7 +797,7 @@ def _drain_file(
     except FileNotFoundError:
         return 0
     except OSError:
-        _failed(inbox.key, name, run, inbox)
+        _failed(inbox.key, name, run)
         return 0
     _ATTEMPTS.get(inbox.key, {}).pop(name, None)
     # The install record is read again once the pass's first file is taken, outside the
@@ -891,8 +900,19 @@ def _count_row(app: str, spec: Any, row: dict[str, Any], run: _Pass, recorder: A
     declared = spec.events.get(event) if isinstance(event, str) else None
     if declared is None:
         return 0
-    # The series the point lands in: the event and its folded attributes.
-    shape = json.dumps([event, _folded(declared.attributes, row.get("attrs"))], sort_keys=True)
+    # The series the point lands in, as it is recorded: the instrument, the app's label and
+    # version (an update or a name move is a new series), the event, its unit and attributes.
+    shape = json.dumps(
+        [
+            bool(declared.unit),
+            _label(app),
+            feature_usage.app_public_version(app),
+            event,
+            declared.unit,
+            _folded(declared.attributes, row.get("attrs")),
+        ],
+        sort_keys=True,
+    )
     amount: float | None = None
     if "amount" in row:
         raw = row["amount"]
@@ -1116,15 +1136,7 @@ def _installed_at(inbox: Path) -> bool:
     from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, INSTALLED_META_FILENAME
 
     root = inbox.parent.parent.parent
-    for name in (APP_MANIFEST_FILENAME, INSTALLED_META_FILENAME):
-        try:
-            os.lstat(root / name)
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        except OSError:
-            pass  # cannot be told: kept
-        return True
-    return False
+    return any(_lexists(root / name) for name in (APP_MANIFEST_FILENAME, INSTALLED_META_FILENAME))
 
 
 def _refused(data: Path) -> bool:
@@ -1151,7 +1163,7 @@ def _holds_rows(root: Path) -> bool:
     data, telemetry or inbox folder's name is no inbox: the drain never reads through one,
     so nothing behind it can count."""
     data = root / "data"
-    if not os.path.lexists(data / TELEMETRY_DIR / INBOX):
+    if not _lexists(data / TELEMETRY_DIR / INBOX):
         return False
     try:
         with _opened(data, root, create=False) as folders:
@@ -1176,14 +1188,14 @@ def _forgettable(root: Path) -> bool:
     so a later install there is told its token afresh)."""
     from kiro_crew.apps.manager import APP_MANIFEST_FILENAME
 
-    if not os.path.lexists(root):
+    if not _lexists(root):
         return True
-    if os.path.lexists(root / APP_MANIFEST_FILENAME):
+    if _lexists(root / APP_MANIFEST_FILENAME):
         return False  # installed again (or still): read from disk now, not from a listing
     data = root / "data"
     if _holds_rows(root):
         return False
-    if not os.path.lexists(data / TELEMETRY_DIR):
+    if not _lexists(data / TELEMETRY_DIR):
         return True  # no consent file was ever told here
     try:
         with _opened(data, root, create=False) as folders:
@@ -1192,7 +1204,7 @@ def _forgettable(root: Path) -> bool:
                 # through it, so no line behind it can count; it is left as it is. A folder
                 # that did not open for another reason keeps the name: the next pass retries.
                 return _refused(data)
-            if os.path.lexists(root / APP_MANIFEST_FILENAME):
+            if _lexists(root / APP_MANIFEST_FILENAME):
                 return False  # installed again meanwhile: it is told its own token
             _write_consent(folders[0], None)
     except OSError:
@@ -1214,7 +1226,7 @@ def _maybe_removed(named: Iterable[str], app_root: Callable[[str], Path]) -> boo
             root = app_root(app)
         except ValueError:
             return True
-        if not os.path.lexists(root / APP_MANIFEST_FILENAME) and not _holds_rows(root):
+        if not _lexists(root / APP_MANIFEST_FILENAME) and not _holds_rows(root):
             return True
     return False
 

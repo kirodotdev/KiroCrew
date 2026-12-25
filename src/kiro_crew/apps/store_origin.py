@@ -37,10 +37,14 @@ if a count ever has to resist that.
 from __future__ import annotations
 
 import asyncio
+import errno
 import functools
 import logging
+import os
 import re
+import stat
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -237,6 +241,31 @@ def _index_unread(registry_id: str, namespaces: dict[str, _NamedRegistry]) -> bo
     return named is not None and named.listed is None
 
 
+def _maybe_app_folder(path: Path) -> bool:
+    """Whether *path* is a folder, or cannot be told just now (a stat error other than a
+    missing name: a lock, an access fault). ``Path.is_dir`` answers false for any error on
+    Python 3.13+, and an app a scan leaves out reads private, whose inbox is deleted unread."""
+    try:
+        return stat.S_ISDIR(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
+def _record_there(path: Path) -> bool:
+    """Whether an install record is at *path* (read or not): a file there, through a link
+    too, or one that cannot be told, so a record a scan cannot stat is unread, not absent. A
+    folder, another kind, or a link to nothing (or to itself) is no record: it never reads."""
+    try:
+        mode = os.stat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        return exc.errno != errno.ELOOP
+    return stat.S_ISREG(mode)
+
+
 @functools.cache
 def _shipped_builtin_ids() -> tuple[tuple[str, str], ...]:
     """``(name, version)`` from each built-in ``app.json`` in this package. Read once per process."""
@@ -273,10 +302,10 @@ def public_app_ids() -> PublicAppIds:
     # Read only when a record names a registry, so a machine with none never asks.
     namespaces: dict[str, _NamedRegistry] | None = None
     root = apps_dir()
-    if not root.is_dir():
+    if not _maybe_app_folder(root):  # not there; one that cannot be told fails the scan
         return PublicAppIds(ids, names)
     for entry in root.iterdir():
-        if _is_sidecar_entry(entry.name) or not entry.is_dir():
+        if _is_sidecar_entry(entry.name) or not _maybe_app_folder(entry):
             continue
         try:
             meta = _read_installed(entry.name)
@@ -285,7 +314,7 @@ def public_app_ids() -> PublicAppIds:
             unread.add(entry.name)
             continue
         if meta is None:
-            if (entry / INSTALLED_META_FILENAME).is_file():
+            if _record_there(entry / INSTALLED_META_FILENAME):
                 unread.add(entry.name)  # a record there that did not read
             continue
         if meta.origin != "registry" or meta.dev:
