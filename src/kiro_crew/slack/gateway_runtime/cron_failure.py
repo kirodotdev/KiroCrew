@@ -307,6 +307,7 @@ async def _alert_cron_failure(
     exit_code: int | None = None,
     pin: tuple[str, str] | None = None,
     uncounted: bool = False,
+    changed_script: bool = False,
 ) -> bool:
     """Tell the user WHY a script/command cron run failed or was denied.
 
@@ -345,6 +346,10 @@ async def _alert_cron_failure(
     *pin* is a script run's launch ``(channel_type, target_id)``: its reason
     carries that run's output, so it goes where the run's grant bound it.
 
+    *changed_script* is a denial of a script whose bytes differ from the ones the
+    owner approved (a page refresh script changed or gone on disk): a sign someone else
+    wrote it, so it is told whatever ``silent`` says, once per reminder window.
+
     *uncounted* is a run its caller counted no failure for, such as a Crew API
     schedule refused before dispatch: only ``alert_after_failures`` holds it,
     and its texts say no failure was counted.
@@ -376,7 +381,7 @@ async def _alert_cron_failure(
             # A fire-time denial stops the run before it starts: logged at
             # WARNING, the gateway's default level, silent job or not.
             logger.warning("Cron '%s' (%s): blocked by policy: %s", job.name, job.id, text)
-        if job.silent and not awaiting_sign_in:
+        if job.silent and not awaiting_sign_in and not changed_script:
             # Silent jobs still execute and still count toward auto-pause;
             # only the user-facing surfaces are suppressed.
             return False
@@ -393,6 +398,8 @@ async def _alert_cron_failure(
                 "it calls no tool that needs it, set wait_for_host_sign_in to false with "
                 "cron_update, or turn off the wait on the job's row on the Schedule page."
             )
+        elif denied and changed_script:
+            headline, kind = "Blocked: its script changed after you approved it", "denied"
         elif denied:
             headline, kind = "Blocked by policy", "denied"
         elif uncounted:
