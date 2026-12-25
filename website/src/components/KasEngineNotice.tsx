@@ -20,6 +20,7 @@ const STATUS_QUERY_KEY = ['kas-bundle'] as const
 // lazily loaded notice into the first bundle.
 export { KAS_ENGINE_IDLE_POLL_MS, KAS_ENGINE_INSTALL_POLL_MS } from './kasEnginePoll'
 import { KAS_ENGINE_IDLE_POLL_MS, KAS_ENGINE_INSTALL_POLL_MS } from './kasEnginePoll'
+import { APP_NOTICE_CLASS } from './appNoticeLayout'
 
 /**
  * App-level notice for Kiro Crew's own KAS engine, mounted beside the sign-in
@@ -79,7 +80,7 @@ export default function KasEngineNotice() {
     if (dismissedError === key) return null
     return (
       <ErrorNotice
-        className="mx-3 md:mx-6 mt-4 mb-2"
+        className={APP_NOTICE_CLASS}
         message={i18nT('pages.developer.kasBundleCard.status_unavailable')}
         report={reportForError(statusQuery.error)}
         askAgent
@@ -94,7 +95,7 @@ export default function KasEngineNotice() {
     const { done, total } = status.progress
     return (
       <StatusNotice
-        className="mx-3 md:mx-6 mt-4 mb-2"
+        className={APP_NOTICE_CLASS}
         tone="info"
         message={total > 0
           ? i18nT('components.kasEngineNotice.downloading_progress', { percent: fmtPercent(done / total) })
@@ -118,7 +119,7 @@ export default function KasEngineNotice() {
     : ''
   return (
     <ErrorNotice
-      className="mx-3 md:mx-6 mt-4 mb-2"
+      className={APP_NOTICE_CLASS}
       title={i18nT('components.kasEngineNotice.failed_title')}
       message={retryError ? `${error}\n${retryError}` : error}
       messagePlacement="below"

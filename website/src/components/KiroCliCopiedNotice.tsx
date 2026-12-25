@@ -7,6 +7,7 @@ import ErrorNotice from './ErrorNotice'
 import { KiroSignInDialog } from './KiroSignInDialog'
 import StatusNotice from './StatusNotice'
 import { Btn } from './ui'
+import { APP_NOTICE_CLASS } from './appNoticeLayout'
 
 /** Same cache entry the engine notice and the chat's sign-in strip read. */
 const STATUS_QUERY_KEY = ['kas-bundle'] as const
@@ -46,7 +47,7 @@ export default function KiroCliCopiedNotice() {
   if (dismissMut.isError) {
     return (
       <ErrorNotice
-        className="mx-3 md:mx-6 mt-4 mb-2"
+        className={APP_NOTICE_CLASS}
         message={i18nT('components.kiroCliCopiedNotice.dismiss_failed')}
         askAgent
         onDismiss={() => dismissMut.reset()}
@@ -62,7 +63,7 @@ export default function KiroCliCopiedNotice() {
   return (
     <>
       <StatusNotice
-        className="mx-3 md:mx-6 mt-4 mb-2"
+        className={APP_NOTICE_CLASS}
         tone="info"
         testId="kiro-cli-copied-notice"
         message={message}

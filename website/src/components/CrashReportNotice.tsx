@@ -37,6 +37,7 @@ import ReportProblemModal from './ReportProblemModal'
 
 import { i18nT } from '../i18n/t'
 import { fmtDateTime, toDate } from '../i18n/format'
+import { APP_NOTICE_CLASS } from './appNoticeLayout'
 
 /**
  * Bridge from electron/preload.js. Absent in a plain browser and in the PWA,
@@ -120,7 +121,7 @@ export default function CrashReportNotice() {
   return (
     <div
       role="status"
-      className="mx-3 md:mx-6 mt-4 mb-2 bg-warn/10 border border-warn/30 rounded-lg pl-rail-offset-3 pr-rail-offset-3 py-3 md:pl-rail-offset-4 md:pr-rail-offset-4 md:py-4 animate-rise"
+      className={`${APP_NOTICE_CLASS} bg-warn/10 border border-warn/30 rounded-lg pl-rail-offset-3 pr-rail-offset-3 py-3 md:pl-rail-offset-4 md:pr-rail-offset-4 md:py-4 animate-rise`}
     >
       <div className="flex items-start gap-3">
         <AlertTriangle size={18} className="text-warn shrink-0 mt-0.5" />
