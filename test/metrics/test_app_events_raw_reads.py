@@ -13,6 +13,7 @@ catch, and ``apps/official_catalog.py`` (main's module, read here only through
 import ast
 import errno
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -149,7 +150,7 @@ def test_a_failed_read_is_unknown_and_only_a_missing_name_is_gone(
     def fail(*_a, **_k):
         raise OSError(err, "probe")
 
-    monkeypatch.setattr(known_read.os, "lstat", fail)
+    monkeypatch.setattr(known_read, "os", SimpleNamespace(lstat=fail, stat=fail))  # its own
     read = known_read.lexists(tmp_path / "x")
     assert (read is known_read.UNKNOWN) is (answer == "unknown")
     assert known_read.gone(tmp_path / "x") is (answer == "gone")
@@ -169,7 +170,7 @@ def test_a_followed_link_that_loops_is_unknown_unless_the_caller_says_otherwise(
     def loops(*_a, **_k):
         raise OSError(errno.ELOOP, "probe")
 
-    monkeypatch.setattr(known_read.os, "stat", loops)
+    monkeypatch.setattr(known_read, "os", SimpleNamespace(stat=loops, lstat=loops))  # its own
     assert known_read.stat(tmp_path / "x") is known_read.UNKNOWN
     assert store_origin._maybe_app_folder(tmp_path / "x") is True
     assert store_origin._record_there(tmp_path / "x") is False

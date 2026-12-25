@@ -589,3 +589,30 @@ def test_an_identity_answer_takes_unread_and_failure_from_the_scan_it_reads(monk
     monkeypatch.setattr(fu, "_personal_scan_failed", False)
     assert fu._record_read_in(APP, older) is False
     assert fu._record_read_in("other-app", older) is False  # no public id, personal failed
+
+
+def test_every_identity_read_takes_the_scans_sets_from_its_map(monkeypatch):
+    """The name a move is counted under and the public id read the scan's unread set and
+    personal outcome from the map they read, never a newer scan's globals."""
+    from kiro_crew.apps.store_origin import PublicAppIds
+
+    older = PublicAppIds({}, {})
+    older.scan_unread, older.personal_failed = frozenset({APP}), False
+    monkeypatch.setattr(fu, "_public_app_ids", older)
+    monkeypatch.setattr(fu, "_unread_app_ids", frozenset())  # a newer scan's set
+    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
+    monkeypatch.setattr(fu, "_personal_app_ids", {APP: "personal.0123456789abcdef"})
+    assert fu.app_public_id(APP) == fu.APP_PRIVATE  # unread in its scan: no kept id
+    assert fu._moved_name(APP) is None  # unknown in its scan: no move
+
+
+def test_turning_personal_ids_off_clears_the_published_scans_failure(monkeypatch):
+    from kiro_crew.apps.store_origin import PublicAppIds
+
+    scan = PublicAppIds({}, {})
+    scan.scan_unread, scan.personal_failed = frozenset(), True
+    monkeypatch.setattr(fu, "_public_app_ids", scan)
+    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
+    monkeypatch.setattr(fu, "_personal_scan_failed", True)
+    fu.set_personal_ids_wanted(False)
+    assert fu._scan_failed(fu._public_app_ids) is False

@@ -309,6 +309,10 @@ def test_the_gate_reads_catalog_targets_without_the_storefront_build(
         fu.refresh_public_app_ids()
     assert fu.app_identity_known("weather-app") and ae._label("weather-app") == "weather-app"
     assert [r for r in caplog.records if r.name == official_catalog.logger.name] == []
+    from kiro_crew.apps import store_origin
+
+    # A name inventory() refuses is no listed target either.
+    assert [r["name"] for r in store_origin._catalog_targets(cached)] == ["weather-app"]
 
 
 @pytest.mark.parametrize("owner", ["builtin", "store", "registry"])

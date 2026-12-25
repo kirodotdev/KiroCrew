@@ -365,6 +365,8 @@ def set_personal_ids_wanted(wanted: bool) -> threading.Thread | None:
     was_wanted = _personal_ids_wanted
     if bool(wanted) != was_wanted:
         _personal_scan_failed = False  # an old failure says nothing of the new setting
+        if getattr(_public_app_ids, "personal_failed", None):
+            _public_app_ids.personal_failed = False  # type: ignore[attr-defined]
     if wanted and not was_wanted:
         _personal_app_ids_filled = False  # before the flag: a refresh that sees it fills
     _personal_ids_wanted = bool(wanted)
@@ -401,15 +403,26 @@ def app_record_read(app: str) -> bool:
     return _record_read_in(app, _public_app_ids)
 
 
+def _scan_unread(ids: "dict[str, str]") -> "frozenset[str]":
+    """The unread apps of the scan that published *ids* (the globals for a plain map), so
+    one answer never pairs one scan's map with another's sets."""
+    unread = getattr(ids, "scan_unread", None)
+    return _unread_app_ids if unread is None else unread
+
+
+def _scan_failed(ids: "dict[str, str]") -> bool:
+    """Whether the personal scan of the scan that published *ids* failed (as above)."""
+    failed = getattr(ids, "personal_failed", None)
+    return _personal_scan_failed if failed is None else failed
+
+
 def _record_read_in(app: str, ids: "dict[str, str]") -> bool:
     """:func:`app_record_read` against *ids*, one published map: the store-catalog gate
     sets travel with its scan."""
-    unread = getattr(ids, "scan_unread", None)
-    failed = getattr(ids, "personal_failed", None)
     return (
-        app not in (_unread_app_ids if unread is None else unread)
+        app not in _scan_unread(ids)
         and app not in getattr(ids, "event_unknown", ())
-        and not ((_personal_scan_failed if failed is None else failed) and app not in ids)
+        and not (_scan_failed(ids) and app not in ids)
     )
 
 
@@ -528,16 +541,17 @@ def _moved_name(app: str) -> str | None:
         ids = _public_app_ids
         if (
             (app not in ids or app in getattr(ids, "event_private", ()))
-            and app not in _unread_app_ids
+            and app not in _scan_unread(ids)
             and app not in getattr(ids, "event_unknown", ())
             and app_consent.last_named_as_itself(app)
         ):
             return APP_PRIVATE
         return None
-    if app in getattr(_public_app_ids, "event_private", ()):
+    ids = _public_app_ids
+    if app in getattr(ids, "event_private", ()):
         return APP_PRIVATE
-    label = app_public_id(app)
-    return "store:" + label if label == APP_PRIVATE and app in _public_app_ids else label
+    label = app_public_id(app, ids)
+    return "store:" + label if label == APP_PRIVATE and app in ids else label
 
 
 def app_public_id(app: object, ids: dict[str, str] | None = None) -> str:
@@ -555,7 +569,7 @@ def app_public_id(app: object, ids: dict[str, str] | None = None) -> str:
         return OTHER
     known = _public_app_ids if ids is None else ids
     if app not in known:
-        if app in _unread_app_ids or _personal_scan_failed:
+        if app in _scan_unread(known) or _scan_failed(known):
             # Not read this scan: a kept personal id may be another install's by now.
             return APP_PRIVATE
         # A personal app's random id, while a destination asks for them; only a

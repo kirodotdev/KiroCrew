@@ -355,16 +355,20 @@ def _listed_after(installed_at: object, stamp: float) -> bool:
 
 def _catalog_targets(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Each cached catalog app's name and clone target, as ``official_catalog.inventory``
-    keeps them (a valid ``git`` source, the first row of a name), without building the
-    storefront row or logging the rows it drops: this runs on every scan."""
+    keeps them (an admissible name, a valid ``git`` source, the first row of a name),
+    without building the storefront row or logging the rows it drops: this runs on every
+    scan."""
     from kiro_crew.apps import official_catalog
+    from kiro_crew.apps.manifest import app_name_error
 
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     for entry in entries:
         name = entry["name"]
+        if app_name_error(name) is not None or len(name) > official_catalog._MAX_NAME_LEN:
+            continue
         coords = official_catalog._coordinates(entry.get("source"))
-        if coords is None or name in seen or len(name) > official_catalog._MAX_NAME_LEN:
+        if coords is None or name in seen:
             continue
         seen.add(name)
         rows.append({"name": name, "gitUrl": coords["url"]})
