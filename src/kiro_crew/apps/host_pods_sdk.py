@@ -300,7 +300,7 @@ def _own_pod(job: Any, name: str, row: hs._Row) -> None:
 
 
 def _pending_names(state: Any) -> set[tuple[str, str]]:
-    """Names whose up is still running: a down of one waits until that up ends."""
+    """Names whose up or down is still running: another up or down of one is refused."""
     names = getattr(state, "app_host_pod_pending_names", None)
     if names is None:
         names = state.app_host_pod_pending_names = set()
@@ -321,7 +321,7 @@ async def _reserve(state: Any, job_id: str, name: str, row: hs._Row) -> bool:
             raise hs._refuse(row, HOST_NOT_READY, "the host is being removed")
         pending = _pending_names(state)
         if (job_id, name) in pending:
-            raise hs._refuse(row, POD_BUSY, "an up of this pod is still running")
+            raise hs._refuse(row, POD_BUSY, "an up or down of this pod is still running")
         if name in fresh.app_pods:
             # A rebuild: the pod runs again once this up starts it, so a down waits too.
             pending.add((job_id, name))
@@ -594,13 +594,20 @@ async def pod(
                 "pod_log": hs._redacted(str(answer.get("pod_log") or "")),
                 "job_log": hs._redacted(str(answer.get("job_log") or "")),
             }
-        if (jid, pod_name) in _pending_names(state):
-            # An up of this name may still start its job: a down now would release the
-            # name before that pod runs, and nothing would track it.
-            raise hs._refuse(row, POD_BUSY, "an up of this pod is still running")
-        await close_forward(state, sdk.app_name, jid, pod_name)
-        answer = await _verb(lane, "down", pod_name, row=row, wait=DOWN_WAIT_SECS)
-        await _release(state, jid, pod_name)
+        # Marked under the launch lock, as an up's reservation is: an up of this name may
+        # still start its job, and one let through during this down would start a pod the
+        # down then forgets, so each refuses while the other runs.
+        async with hs._hc()._launch_lock(state):
+            running = _pending_names(state)
+            if (jid, pod_name) in running:
+                raise hs._refuse(row, POD_BUSY, "an up or down of this pod is still running")
+            running.add((jid, pod_name))
+        try:
+            await close_forward(state, sdk.app_name, jid, pod_name)
+            answer = await _verb(lane, "down", pod_name, row=row, wait=DOWN_WAIT_SECS)
+            await _release(state, jid, pod_name)
+        finally:
+            _pending_names(state).discard((jid, pod_name))
         return {"job_id": jid, "name": pod_name, "outcome": str(answer.get("outcome") or "")}
 
     return await _run_call(sdk, row, body)

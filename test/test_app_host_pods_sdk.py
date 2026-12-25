@@ -752,6 +752,32 @@ def test_a_down_while_a_rebuild_runs_waits_for_that_up(
     assert (job.id, POD) not in hp._pending_names(state)
 
 
+def test_an_up_sent_while_a_down_runs_is_refused_and_the_down_ends_clean(
+    granted, rows, host, forwards, state, checkout, monkeypatch
+) -> None:
+    """An up of a pod whose down is still on the host is refused, so no replacement
+    starts that the down's release would forget."""
+    work, head = checkout
+    job = _host_job(state, pods=(POD,))
+    sdk = _sdk(state)
+    verb = hp._verb
+
+    async def up_during_down(lane, action, *args, **kwargs):
+        if action == "down":
+            with monkeypatch.context() as m:
+                m.setattr(hp, "_verb", verb)
+                with pytest.raises(hosts.AppHostRefused) as busy:
+                    await sdk.pod(job.id, "up", POD, checkout=str(work), commit=head)
+            assert busy.value.code == hp.POD_BUSY
+        return await verb(lane, action, *args, **kwargs)
+
+    monkeypatch.setattr(hp, "_verb", up_during_down)
+    assert _run(sdk.pod(job.id, "down", POD))["name"] == POD
+    assert "start" not in [v[0] for v in host.verbs]
+    assert state.cloud_launch_store.get(job.id).app_pods == []
+    assert (job.id, POD) not in hp._pending_names(state)
+
+
 # ── reads ──
 
 
