@@ -7034,7 +7034,6 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   |---|---|
   | The text may leave work behind: a lone `&`, `>(`, `<(` | the run |
   | The text names a terminal device (`/dev/tty`, `/dev/pts`, `/dev/std…`, `/dev/fd`, `/proc/`): for `>log >/dev/tty` zsh copies the output with a helper it does not wait for | the run |
-  | The command changed `$!` (a function that starts a job), or the user's plain `precmd` function did, which zsh runs before every hook | the rest of the tab |
   | The shell's own output or errors go elsewhere (`exec >file`) | the rest of the tab |
   | Paste marks are off (`unset zle_bracketed_paste`, `unsetopt zle`): nothing tells the typed line from the output, and as before no turn starts | the rest of the tab |
   | `PROMPT_EOL_MARK` is set, also to nothing, or `prompt_sp` or `prompt_cr` is off: the output's end cannot be told | the rest of the tab |
@@ -7045,8 +7044,11 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   Known limits: when one command sends the same output to a file and to the terminal
   (`cmd > log >&2`), zsh copies it in the background, so the last lines can come after
   the end mark. The terminal shows them and the exit code is right; the report lacks them. When one line of a block empties `preexec_functions` and a later line of it puts it back,
-  the report can miss the first line's output; the exit code is right. A job a prompt hook starts does not count as
-  the command's. A `preexec` hook that puts itself last at every prompt and prints text adds
+  the report can miss the first line's output; the exit code is right. A function that starts a job
+  has ended when it returns: the run ends there with its exit code, and what the job prints
+  later shows in the terminal, or in the next command's output (Bash writes no mark then,
+  since it compares `$!`; zsh does not, as a prompt hook that starts a job would turn its
+  marks off). A `preexec` hook that puts itself last at every prompt and prints text adds
   that text to the output; the end and the exit code stay right (powerlevel10k's is such a
   hook and prints none). The user's `.zshenv` is read from ours with `source`, as kitty and
   VS Code do it. Inside it, `$0`, `ZSH_EVAL_CONTEXT` and the call stack differ, so one that

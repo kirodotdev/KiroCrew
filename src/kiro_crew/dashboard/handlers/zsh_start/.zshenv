@@ -19,11 +19,6 @@ _kirocrew_start() {
   {
     builtin emulate -L zsh
     (( $#funcstack == 1 )) || builtin return 0
-    _kirocrew_job=$!
-    # First again, so that a job a user's own precmd hook starts is not the command's. Their
-    # plain `precmd` function still runs before it.
-    (( ! ${precmd_functions[(Ie)_kirocrew_end]} )) ||
-      precmd_functions=(_kirocrew_end ${precmd_functions:#_kirocrew_end})
     # The last start got no end: what comes next would be taken for more of it.
     (( ! _kirocrew_open )) || _kirocrew_id=
     if [[ -t 1 && -t 3 && -n $_kirocrew_id ]]; then
@@ -42,11 +37,8 @@ _kirocrew_end() {
     [[ ! -o zle || ! -o prompt_sp || ! -o prompt_cr || -n ${PROMPT_EOL_MARK+set} ]] || sp=1
     builtin emulate -L zsh
     (( $#funcstack == 1 )) || builtin return 0
-    # The command changed $!, so it may have left work behind: no mark from here on. What a
-    # hook starts at the prompt does not count.
-    [[ -z $_kirocrew_job || $! == "$_kirocrew_job" ]] || _kirocrew_id=
-    # Without the other hook a job would not be seen. Nor is there a mark before the first
-    # prompt, or while the shell's own output or errors go elsewhere.
+    # No mark without the other hook, before the first prompt, or while the shell's own
+    # output or errors go elsewhere.
     if (( _kirocrew_ran && ${preexec_functions[(Ie)_kirocrew_start]} )) &&
       [[ -t 1 && -t 3 && -n $_kirocrew_id && -n $sp ]] &&
       [[ ${zle_bracketed_paste[2]-} == $'\e[?2004l' ]]; then
@@ -56,7 +48,7 @@ _kirocrew_end() {
     # that puts itself last after this (powerlevel10k's prints nothing) still comes behind.
     (( ! ${preexec_functions[(Ie)_kirocrew_start]} )) ||
       preexec_functions=(${preexec_functions:#_kirocrew_start} _kirocrew_start)
-    _kirocrew_job= _kirocrew_ran=1
+    _kirocrew_ran=1
     builtin return 0
   } 3>&2 2>/dev/null
 }
@@ -66,7 +58,7 @@ _kirocrew_end() {
 () {
   builtin emulate -L zsh
   builtin local raw i c
-  builtin typeset -g _kirocrew_id= _kirocrew_job=
+  builtin typeset -g _kirocrew_id=
   builtin typeset -gi _kirocrew_ran=0 _kirocrew_open=0
   [[ -o interactive && -n $_kirocrew_token ]] || builtin return 0
   builtin zmodload zsh/system && sysread -s 16 raw </dev/urandom || builtin return 0

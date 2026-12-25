@@ -98,7 +98,7 @@ async def test_a_hidden_answer_stays_hidden(real_tab):
         "alias -g local=nope s=nope; alias printf=nope builtin=nope return=nope",
         "true &!",
         "job() { sleep 0.1 & }; precmd_functions+=(job); setopt no_monitor",
-        "job() { true &! }; precmd_functions=(job $precmd_functions)",
+        "job() { true &! }; precmd() { job }; precmd_functions=(job $precmd_functions)",
     ],
 )
 async def test_the_users_setup_keeps_working_and_so_do_the_marks(real_tab, rc):
@@ -122,6 +122,7 @@ async def test_the_users_setup_keeps_working_and_so_do_the_marks(real_tab, rc):
 @pytest.mark.parametrize(
     "rc,command",
     [
+        ("", "true &"),
         ("PROMPT_EOL_MARK=", "echo first\nunset PROMPT_EOL_MARK; echo second; false"),
         ("", "unset zle_bracketed_paste\necho hi; false"),
         ("unset zle_bracketed_paste", "printf '\\e[?2004l'; echo hi; false"),
@@ -130,6 +131,7 @@ async def test_the_users_setup_keeps_working_and_so_do_the_marks(real_tab, rc):
         ("", "exec 4>&1 >/dev/null\nexec >&4\necho hi; false"),
     ],
     ids=[
+        "job",
         "eol mark",
         "paste marks",
         "a child's paste marks",
@@ -217,12 +219,10 @@ def _watch_marks(monkeypatch, note) -> None:
 @pytest.mark.parametrize(
     "rc,command",
     [
-        ("", "true &"),
-        ("later() { true & }", "for i in 1; do later; done"),
         ("exec > >(cat)", "for i in 1; do echo x; done"),
         ("exec 2> >(cat)", "for i in 1; do echo x >&2; done"),
     ],
-    ids=["job", "job in a function", "shell through a reader", "errors through a reader"],
+    ids=["shell through a reader", "errors through a reader"],
 )
 async def test_no_end_mark_once_work_may_be_left_behind(real_tab, monkeypatch, rc, command):
     ends = []
@@ -238,6 +238,19 @@ async def test_no_end_mark_once_work_may_be_left_behind(real_tab, monkeypatch, r
         await tab.ws.send_bytes(b"echo OV''ER\n")
         await async_wait_until(lambda: b"OVER" in tab.seen)
         assert ends == []
+
+
+async def test_a_function_that_starts_a_job_has_ended_when_it_returns(real_tab):
+    """What the job prints later shows in the terminal, and the next command has its own mark,
+    exit code and output."""
+    async with real_tab("later() { (sleep 0.3; echo LA''TER) & return 6 }") as tab:
+        out = await tab.run("later\nsleep 1; echo next; (exit 4)")
+        assert (out.done, out.exit_code, tab.sess.run_marks) == (True, 4, 2)
+        assert out.text.splitlines()[-1] == "next"
+        assert b"LATER" in tab.seen
+    async with real_tab("later() { (sleep 0.3; echo LA''TER) & return 6 }") as tab:
+        out = await tab.run("later")
+        assert (out.done, out.exit_code, "LATER" in out.text) == (True, 6, False)
 
 
 async def test_the_commands_text_never_goes_into_a_mark(real_tab, monkeypatch):
