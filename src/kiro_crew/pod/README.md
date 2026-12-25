@@ -825,6 +825,7 @@ worktree build, and pinning a colliding pod's own `PORT=` remains the manual way
 | `KIROCREW_POD_BIN` | (auto) | binary baked into the Linux template unit; `pod up` replaces it with the worktree binary through a per-instance drop-in |
 | `KIROCREW_POD_KIRO_BIN` | (unset) | agent backend pinned into the service definition as `KIROCREW_KIRO_BIN` |
 | `KIROCREW_POD_KAS_ENGINE_DIR` | (unset) | KAS engine root pinned into the service definition as `KIROCREW_BUNDLED_KAS_DIR`; the offline seam for KAS chats (`kiro_crew.testing.fake_kas_engine`) |
+| `KIROCREW_HOME` | `~/.kiro/crew` | the CLI's data home; set to another folder, it is pinned into the pod's service definition each time the CLI starts the pod (`pod up` of a stopped pod, `pod restart`; on Linux in the pod's drop-in, never the shared template), so the boot's own data-home work and audit rows land there. `pod up` of a running pod leaves it as it was started. The pod's gateway still gets its own home (`runtime.build_pod_env`) |
 
 The `KIROCREW_POD_ENV_DIR` folder is made owner-only
 (`PodConfig.make_owner_only_pods_dir`, `restrict_dir_to_owner`) before the env
