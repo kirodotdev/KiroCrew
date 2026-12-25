@@ -63,6 +63,35 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _fire, _record_stop_hook_call
 
 
+def _redacted_copy(text: str) -> str:
+    """*text* through the URL pass, then the credential pass: one call for a worker thread."""
+    out, _ = redact_exfiltration_urls(text)
+    out, _ = redact_credentials(out)
+    return out
+
+
+def _redacted_and_copy(text: str | None) -> tuple[str, str]:
+    """A result's field text and its card and hook copy, in one worker-thread call."""
+    out = _redact_tool_field(text)
+    return out, _redacted_copy(out)
+
+
+def _redacted_result(text: str) -> str:
+    """A raw result as :func:`_render_subagent_app` reads it, in one worker-thread call."""
+    return _redacted_copy(_redact_tool_field(text))
+
+
+def _redacted_spec_result(text: str) -> str:
+    """The spec hooks' longer copy of a result, in one worker-thread call."""
+    return _redacted_copy(mcp_apps_render.strip_marker(_redact_tool_field(text)))
+
+
+def _redacted_child_outputs(output: str | None, hook_output: str | None) -> tuple[str, str]:
+    """A sub-agent call's output and the spec hooks' copy of it, in one worker-thread call."""
+    out = _redact_tool_field(output)
+    return out, _redact_tool_field(hook_output) or out
+
+
 async def _on_tool_result(turn: _ChatTurn, event) -> None:
     """A tool's result: its row, file changes, session directive, MCP-app render and what it arms."""
     _compact_after_turn_noticed = turn._compact_after_turn_noticed
@@ -114,7 +143,6 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         _wt_result_key = _tcid_identity_key(event.tool_call_id)
         if _wt_result_key and _wt_result_key in _wt_pending_coding:
             _wt_maybe_cadence(turn)
-    _out = _redact_tool_field(event.tool_output)
     # Redact the join key once for the WS broadcast and the
     # message-meta comparison below. `_tool_meta` stores the
     # redacted form, so the comparison must use the redacted form
@@ -231,6 +259,12 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         if turn._undelivered_watch is not None:
             await turn._undelivered_watch.on_result(event)
         await _settle_unwritten(slot, _not_written)
+    # A result can be up to 1 MB: redacting it on the loop stalls every chat. The hop
+    # comes after the call's terminal status, failed-write marks and crew-log completion
+    # are recorded, and makes the card and hook copy too, so the rest of the handler
+    # yields no more for it than before.
+    _out, _out_copy = await asyncio.to_thread(_redacted_and_copy, event.tool_output)
+    _first_out = _out
     # MCP Apps (flag-independent on this side): if gatewayd spooled a
     # UI payload it injected an opaque marker into the result text.
     # Load it, push an mcp_app_render event to this slot, and strip
@@ -763,6 +797,16 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 # Recorded directive tool but no valid marker in the
                 # result — strip any stray sentinel from the transcript.
                 _out = session_directive.strip_marker(_out)
+    # Redact the FULL output once, then bound each consumer's copy
+    # (the native card's 4000 and the PostToolUse hook's 2000):
+    # bounding first can cut a credential at the boundary into
+    # fragments no redaction regex matches, and sharing the pass
+    # keeps the full-text cost single. Made in the hop above; a text a directive or an
+    # app marker rewrote is copied here, on the loop, so nothing yields between an
+    # applied directive and the row's meta write below.
+    # shortcut: this second pass over the already-redacted text is kept; drop it once
+    # redact() is shown to be a fixed point of these two passes.
+    _redacted_out = _out_copy if _out == _first_out else _redacted_copy(_out)
     state.broadcast_ws(
         "tool_result",
         {
@@ -783,13 +827,6 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     # shows actual results (git log, file contents, summaries) —
     # not just tool names. Mirrors spawn_sub_agents' subagent_chunk.
     _nat_card_r = _native_tc_card.get(event.tool_call_id) if event.tool_call_id else None
-    # Redact the FULL output once, then bound each consumer's copy
-    # (the native card's 4000 and the PostToolUse hook's 2000):
-    # bounding first can cut a credential at the boundary into
-    # fragments no redaction regex matches, and sharing the pass
-    # keeps the full-text cost single.
-    _redacted_out, _ = redact_exfiltration_urls(_out)
-    _redacted_out, _ = redact_credentials(_redacted_out)
     if (
         _nat_card_r
         and event.tool_output
@@ -1021,10 +1058,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 and not _dir_tool
                 and event.tool_call_id not in _dir_consumed_out
             ):
-                _spec_out, _ = redact_exfiltration_urls(
-                    mcp_apps_render.strip_marker(_redact_tool_field(event.hook_tool_output))
-                )
-                _spec_out, _ = redact_credentials(_spec_out)
+                _spec_out = await asyncio.to_thread(_redacted_spec_result, event.hook_tool_output)
                 _spec_cut = event.hook_tool_output_cut
             await _fire(
                 turn,
@@ -1106,8 +1140,9 @@ async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
         earlier=turn._pending_tool_ids.pop(event.tool_call_id, None),
     )
     try:
-        _output = _redact_tool_field(event.tool_output)
-        _spec_output = _redact_tool_field(event.hook_tool_output) or _output
+        _output, _spec_output = await asyncio.to_thread(
+            _redacted_child_outputs, event.tool_output, event.hook_tool_output
+        )
         await _fire(
             turn,
             HOOK_EVENT_POST_TOOL_USE,
@@ -1150,8 +1185,7 @@ async def _render_subagent_app(turn: _ChatTurn, event) -> None:
     info = turn._native_tracker.get(sid)
     if not isinstance(info, dict) or not info.get("engine"):
         return
-    output, _ = redact_exfiltration_urls(_redact_tool_field(event.tool_output or ""))
-    output, _ = redact_credentials(output)
+    output = await asyncio.to_thread(_redacted_result, event.tool_output or "")
     marker = mcp_apps_render.find_marker(output)
     if getattr(event, "mcp_app", None) is None and marker is None:
         return
