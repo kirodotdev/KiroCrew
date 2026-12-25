@@ -1613,7 +1613,7 @@ def _scoped_entries(
             if admitted_root is None:
                 continue
             known.add(identity)
-            digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+            digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass")).hexdigest()[:16]
             selected.append(
                 sk._ScopedSkillEntry(
                     f"mapped/{digest}/{path.parent.name}", path, None, admitted_root

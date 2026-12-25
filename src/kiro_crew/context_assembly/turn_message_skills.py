@@ -14,6 +14,8 @@ import hashlib
 import logging
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.skill_runtime.listing import escape_surrogates
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -191,9 +193,9 @@ def append_triggered_skills(
             # Log the split: a pointer the agent never reads leaves no other trace.
             logger.info(
                 "Triggered skills: %s (bodies=%s pointers=%s)",
-                ", ".join(triggered),
-                ", ".join(enforced) or "-",
-                ", ".join(pointer_only) or "-",
+                escape_surrogates(", ".join(triggered)),
+                escape_surrogates(", ".join(enforced) or "-"),
+                escape_surrogates(", ".join(pointer_only) or "-"),
             )
             # (skill_key, stripped_body, body_sha256), collected first so the
             # dedup decision runs once as a single guarded transaction.
@@ -229,7 +231,7 @@ def append_triggered_skills(
                     demoted.append(name)
                     continue
                 safe_name = ctx._neutralize_structural_markers(name)
-                safe_name = safe_name.replace("\r", " ").replace("\n", " ")
+                safe_name = escape_surrogates(safe_name.replace("\r", " ").replace("\n", " "))
                 safe_stripped = ctx._neutralize_structural_markers(stripped)
                 parts.append(f"[Skill: {safe_name}]\n{safe_stripped}\n[End of skill]\n\n")
                 # Only a delivered body earns weight in the hotness ledger.
