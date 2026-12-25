@@ -336,7 +336,8 @@ def test_a_sub_agent_names_the_teammates_of_the_turn_that_spawned_it(tmp_path) -
     with deny_override.spawn_mode(state, True, WHO):
         assert deny_override.SPAWN_SENDERS.get() == WHO
     with deny_override.spawn_mode(state, False, WHO):
-        assert deny_override.SPAWN_SENDERS.get() == (), "a run that follows nothing holds none"
+        # A run that follows nothing still names them: a continuation of it runs their words.
+        assert deny_override.SPAWN_SENDERS.get() == WHO
     nested = SimpleNamespace(
         id="r1",
         done=False,
