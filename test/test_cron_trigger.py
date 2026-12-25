@@ -632,3 +632,58 @@ class TestCronTriggerToolDefinition:
         trigger = next(t for t in tools if t["name"] == "cron_trigger")
         assert "job_id" in trigger["inputSchema"]["properties"]
         assert "job_id" in trigger["inputSchema"]["required"]
+
+
+class TestCronTriggerCLIInAgentShell:
+    """``kirocrew cron trigger`` from an agent's sandboxed shell names its own session."""
+
+    def _run(self, monkeypatch, *, sandboxed: bool):
+        import argparse
+        from unittest.mock import patch as _patch
+
+        from kiro_crew.cli_commands import _cron
+
+        monkeypatch.setattr("kiro_crew.sandbox_launch_mark.launched_in_sandbox", lambda: sandboxed)
+        monkeypatch.setenv("KIROCREW_SESSION_KEY", "dashboard:alice")
+        args = argparse.Namespace(cron_action="trigger", job_id="abc12345")
+        with _patch(
+            "kiro_crew.cron_trigger.trigger_cron_job_status",
+            return_value=(True, "Triggered job: t (abc12345)", None),
+        ) as mock_trigger:
+            _cron(args)
+        return mock_trigger.call_args
+
+    def test_agent_shell_names_its_session_over_the_socket(self, monkeypatch):
+        call = self._run(monkeypatch, sandboxed=True)
+        assert call.kwargs["identity_headers"]["X-Session-Key"] == "dashboard:alice"
+        assert call.kwargs["via_socket"] is True
+
+    def test_host_terminal_names_nothing(self, monkeypatch):
+        call = self._run(monkeypatch, sandboxed=False)
+        assert call.kwargs.get("identity_headers") is None
+        assert not call.kwargs.get("via_socket")
+
+
+def test_a_socket_only_trigger_never_falls_back_to_tcp(tmp_path, monkeypatch):
+    """The agent-shell trigger carries its session token: with no gateway socket it is
+    unreachable, and nothing is sent over TCP."""
+    from kiro_crew import cron_trigger
+
+    sent: list[str] = []
+    monkeypatch.setattr(
+        cron_trigger,
+        "loopback_urlopen",
+        lambda *a, **k: sent.append("tcp") or (_ for _ in ()).throw(AssertionError("tcp")),
+    )
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.urls.dashboard_socket_path", lambda port: str(tmp_path / "absent.sock")
+    )
+    ok, msg, status = cron_trigger.trigger_cron_job_status(
+        "abc12345",
+        1,
+        tmp_path / "secret",
+        identity_headers={"X-Session-Key": "dashboard:alice", "X-Session-Token": "t"},
+        via_socket=True,
+    )
+    assert (ok, status, sent) == (False, None, [])
+    assert "cannot reach gateway" in msg

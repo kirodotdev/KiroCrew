@@ -17,6 +17,7 @@ from kiro_crew.loopback_http import (
     gateway_socket_kwargs,
     http_error_reason,
     loopback_urlopen,
+    unix_socket_urlopen,
 )
 
 _JOB_ID_RE = re.compile(r"[a-f0-9]{6,12}")
@@ -70,6 +71,8 @@ def trigger_cron_job_status(
     port: int,
     secret_path: Path,
     identity_headers: Mapping[str, str] | None = None,
+    *,
+    via_socket: bool = False,
 ) -> tuple[bool, str, int | None]:
     """:func:`trigger_cron_job` plus the HTTP status of a refused trigger.
 
@@ -78,7 +81,12 @@ def trigger_cron_job_status(
     without reading the message text.
 
     *identity_headers* names the session the trigger acts for (the cron MCP
-    server passes its own key and token); the CLI passes none.
+    server passes its own key and token; the CLI in an agent's sandboxed shell its
+    session's). *via_socket* keeps the gateway's Unix socket for a caller that
+    names a session, so the kernel attests a key that arrives without a token. It
+    goes over the socket ONLY: the request carries the session's token, which a
+    process holding the TCP port must never receive, so a missing socket is an
+    unreachable gateway rather than a TCP retry.
     """
     if not _JOB_ID_RE.fullmatch(job_id):
         return False, f"Invalid job ID format: {job_id}", None
@@ -127,9 +135,18 @@ def trigger_cron_job_status(
     try:
         # data=b"" is required by urllib to send a POST (not GET)
         req = urllib.request.Request(url, method="POST", data=b"", headers=headers)
-        # A caller that names a session is placed by that; the CLI names none.
-        over = {} if identity_headers else gateway_socket_kwargs(port)
-        with loopback_urlopen(req, timeout=_TIMEOUT_SECS, **over) as resp:
+        if via_socket:
+            # Socket only (see above): ``unix_socket_urlopen`` has no TCP handler.
+            from kiro_crew.dashboard.urls import dashboard_socket_path
+
+            opened = unix_socket_urlopen(
+                req, _TIMEOUT_SECS, socket_path=dashboard_socket_path(port)
+            )
+        else:
+            # A caller that names a session is placed by that; the CLI names none.
+            over = {} if identity_headers else gateway_socket_kwargs(port)
+            opened = loopback_urlopen(req, timeout=_TIMEOUT_SECS, **over)
+        with opened as resp:
             try:
                 body = json.loads(resp.read())
             except (ValueError, http.client.HTTPException):

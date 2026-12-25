@@ -136,6 +136,95 @@ def _member_own_job_guard(operation: str, fallback: RouteGuard) -> RouteGuard:
     return guard
 
 
+async def _foreign_job_refusal(
+    request: web.Request, job_id: str, *, missing_ok: bool = False
+) -> web.Response | None:
+    """Refuse a sandboxed internal caller on a job it did not create and is not.
+
+    The job's own ``cron:<id>`` and the session that created it (``session_key``,
+    the scope the cron MCP tools use) are its owners, read strictly: a store that
+    cannot confirm the owner answers 409, never admits. A missing job has no owner,
+    so it is refused 403, except with *missing_ok* (run, cancel), where it gets a
+    plain 404: the route's own 404 names the last run, which only an owner may read.
+    """
+    # Local: a module-level name here would be served by the ``cron`` facade.
+    from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
+
+    if not await _sandboxed.is_sandboxed_internal_caller(request):
+        return None
+    try:
+        job = await request.app["state"].crons.get_job_async(job_id, strict=True)
+    except (CronStoreBusy, CronStoreUnreadable) as exc:
+        return _store_unconfirmed(exc)
+    if job is None and missing_ok:
+        return web.json_response({"error": "job not found", "code": "job_not_found"}, status=404)
+    owner = str(getattr(job, "session_key", "") or "") if job else ""
+    return await _sandboxed.own_target_refusal(request, owner, f"cron:{job_id}" if job else "")
+
+
+async def _sandboxed_caller(request: web.Request) -> bool:
+    """Whether *request* is a sandboxed internal caller (``sandboxed_internal_caller``)."""
+    from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
+
+    return await _sandboxed.is_sandboxed_internal_caller(request)
+
+
+async def _audit_sandboxed_ack_denial(request: web.Request, job_id: str) -> None:
+    """The ``denied`` row for a sandboxed ack naming another job's notification."""
+    from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
+
+    session = await _sandboxed.attested_session(request)
+    await _sandboxed.audit(
+        request,
+        session,
+        "the notification is not this job's",
+        operation="crons.ack",
+        resources=f"job_id={job_id}",
+    )
+
+
+async def _sandboxed_own_jobs(
+    request: web.Request, state: DashboardState
+) -> set[str] | web.Response | None:
+    """The ids of a sandboxed internal caller's own jobs, its refusal, or ``None`` for others."""
+    from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
+
+    if not await _sandboxed.is_sandboxed_internal_caller(request):
+        return None
+    session = await _sandboxed.attested_session(request)
+    if not session:
+        await _sandboxed.audit(request, "", "names no attested session; not a host process")
+        return _sandboxed.session_required()
+    try:
+        jobs = await state.crons.list_jobs_async(include_disabled=True, strict=True)
+    except (CronStoreBusy, CronStoreUnreadable) as exc:
+        return _store_unconfirmed(exc)
+    own = {
+        j.id
+        for j in jobs
+        if _sandboxed.owns_target(session, str(j.session_key or ""), f"cron:{j.id}")
+    }
+    # The ownership filter is an access decision on a GET, which nothing else records.
+    await _sandboxed.audit(
+        request,
+        session,
+        outcome="allowed",
+        operation="crons.history_all",
+        resources=f"jobs={len(own)}",
+    )
+    return own
+
+
+def _store_unconfirmed(exc: Exception) -> web.Response:
+    """409 when the store cannot confirm a job's owner: busy (retryable) or unreadable."""
+    if isinstance(exc, CronStoreUnreadable):
+        return _cron_unreadable_response(exc)
+    return web.json_response(
+        {"error": _CRON_BUSY_BODY["error"], "retryable": True, "code": "cron_store_busy"},
+        status=409,
+    )
+
+
 async def _run_target_missing(state: DashboardState, job_id: str) -> web.Response:
     """The 404 for a run of a missing job, naming its last run when history kept one.
 
@@ -181,6 +270,8 @@ async def api_cron_run(request: web.Request) -> web.Response:
     app_denied = await _refuse_foreign_app_job(request, state, [job_id], "crons.run")
     if app_denied is not None:
         return app_denied
+    if (foreign := await _foreign_job_refusal(request, job_id, missing_ok=True)) is not None:
+        return foreign
     # Freshness-guaranteed lookup: this endpoint is handed a job id minted by
     # ANOTHER process (`kirocrew cron add`, the MCP cron_add tool), which writes
     # crons.json directly. The cache-only `list_jobs()` would not see that job
@@ -231,6 +322,8 @@ async def api_cron_cancel(request: web.Request) -> web.Response:
     app_denied = await _refuse_foreign_app_job(request, state, [job_id], "crons.cancel")
     if app_denied is not None:
         return app_denied
+    if (foreign := await _foreign_job_refusal(request, job_id, missing_ok=True)) is not None:
+        return foreign
     jobs = state.crons.list_jobs(include_disabled=True)
     job = next((j for j in jobs if j.id == job_id), None)
     if not job:
@@ -270,6 +363,8 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
     app_denied = await _refuse_foreign_app_job(request, state, [job_id], "crons.to_chat")
     if app_denied is not None:
         return app_denied
+    if (foreign := await _foreign_job_refusal(request, job_id)) is not None:
+        return foreign
     from kiro_crew.chat_names import ClearedName
 
     slot_name = ClearedName(f"cron-{job_id}")
@@ -406,6 +501,8 @@ async def api_cron_ack(request: web.Request) -> web.Response:
     app_denied = await _refuse_foreign_app_job(request, state, [job_id], "crons.ack")
     if app_denied is not None:
         return app_denied
+    if (foreign := await _foreign_job_refusal(request, job_id)) is not None:
+        return foreign
     # Default cap: the body is a short summary + notification ts. allow_absent
     # keeps the missing-body-means-defaults contract; see api_cron_enable.
     body, body_err = await read_bounded_json(request, allow_absent=True)
@@ -423,13 +520,17 @@ async def api_cron_ack(request: web.Request) -> web.Response:
     notification_ts = body.get("ts", "")
     # An app may mark read only a notification of the job it just passed:
     # the same ts / kind / job_id match api_notification_unack makes.
+    # A sandboxed agent, held to its own job above, is held to that job's notes too.
     app = _app_caller(request)
-    if notification_ts and app:
+    if notification_ts and (app or await _sandboxed_caller(request)):
         if not any(
             n.get("ts") == notification_ts and n.get("kind") == "cron" and n.get("job_id") == job_id
             for n in state._notification_log
         ):
-            _audit_app_cron(app, "crons.ack", "denied", job_id)
+            if app:
+                _audit_app_cron(app, "crons.ack", "denied", job_id)
+            else:
+                await _audit_sandboxed_ack_denial(request, job_id)
             return _owner_denial_response(request)
     if not notification_ts:
         ok, refused = await _cron_write(state.crons.ack_job_async(job_id, summary))
@@ -533,6 +634,8 @@ async def api_cron_history(request: web.Request) -> web.Response:
     app_denied = await _refuse_foreign_app_job(request, state, [job_id], "crons.history")
     if app_denied is not None:
         return app_denied
+    if (foreign := await _foreign_job_refusal(request, job_id)) is not None:
+        return foreign
     limit, offset = _history_page(request)
     history = state.crons.get_history()
     idle_hidden = 0
@@ -564,6 +667,8 @@ async def api_cron_history_detail(request: web.Request) -> web.Response:
     app_denied = await _refuse_foreign_app_job(request, state, [job_id], "crons.history_detail")
     if app_denied is not None:
         return app_denied
+    if (foreign := await _foreign_job_refusal(request, job_id)) is not None:
+        return foreign
     detail = await state.crons.get_history().get_run_detail(job_id, run_id)
     if not detail:
         return web.json_response({"error": "run not found"}, status=404)
@@ -602,6 +707,13 @@ async def api_cron_history_all(request: web.Request) -> web.Response:
         # without this SEL row no event records that the app was confined to its
         # own runs. One row per request on this on-demand (not polled) route.
         _audit_app_cron(app, "crons.history_all", "allowed", f"rows={total}")
+    elif (own := await _sandboxed_own_jobs(request, state)) is not None:
+        if isinstance(own, web.Response):
+            return own
+        # A sandboxed agent sees only the runs of its own jobs, as the per-job read.
+        runs, total = await state.crons.get_history().get_all_history(
+            job_ids=own & {job_id} if job_id else own, limit=limit, offset=offset
+        )
     else:
         runs, total = await state.crons.get_history().get_all_history(
             job_ids=[job_id] if job_id else None, limit=limit, offset=offset

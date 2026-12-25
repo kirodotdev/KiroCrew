@@ -1320,7 +1320,26 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         # facade, whose name set is pinned.
         from kiro_crew.cron_trigger import ALREADY_RUNNING_STATUS, trigger_cron_job_status
 
-        ok, msg, http_status = trigger_cron_job_status(args.job_id, port, secret_path)
+        # From an agent's sandboxed shell the gateway holds the trigger to the jobs
+        # its own session made, so the shell names that session as the cron MCP
+        # server does: the gateway-injected key and, when it has one, its signed
+        # token, over the Unix socket, where the kernel attests a key sent without a
+        # token. A host terminal names nothing, as before.
+        from kiro_crew.sandbox_launch_mark import launched_in_sandbox
+
+        identity: dict[str, str] = {}
+        if launched_in_sandbox():
+            from kiro_crew.mcp_core_parts.gateway import session_identity_headers
+            from kiro_crew.mcp_core_parts.identity import require_strict_session_key
+
+            identity = session_identity_headers(require_strict_session_key("cron trigger")[0])
+        ok, msg, http_status = trigger_cron_job_status(
+            args.job_id,
+            port,
+            secret_path,
+            identity_headers=identity or None,
+            via_socket=bool(identity),
+        )
         # The success line is the command's output; a failure reason goes to
         # stderr like every other cron refusal.
         print(msg, file=sys.stdout if ok else sys.stderr)
