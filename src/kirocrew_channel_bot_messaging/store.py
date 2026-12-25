@@ -9,10 +9,13 @@ Row types (``events.type``) and their ``data``:
 
 ======================  ====================================================
 ``channel.created``     ``{title, private, home_of}``; ``home_of`` names the one Bot
-                        whose home channel it is (missing on any other channel)
+                        whose home channel it is (missing on any other channel);
+                        ``app`` names the installed app it was made for
 ``member.added``        ``{member, kind}``; kind is ``bot`` or ``person``
 ``member.removed``      ``{member}``
-``message.posted``      ``{text, thread}``
+``message.posted``      ``{text, thread}``; an app's post adds ``sender_kind``
+                        (``app``, or ``external`` with ``sender_name`` and
+                        ``origin`` for a message it relays from outside)
 ``message.updated``     ``{message_id, text}``
 ``reaction.added``      ``{message_id, emoji}``
 ``reaction.removed``    ``{message_id, emoji}``
@@ -52,6 +55,9 @@ CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
 BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
 BEGIN SELECT RAISE(ABORT, 'events is append-only'); END;
+-- One post per origin in a channel (Store.by_origin): a relayed message is found again.
+CREATE INDEX IF NOT EXISTS events_by_origin ON events(channel, json_extract(data, '$.origin'))
+WHERE type = 'message.posted';
 CREATE TABLE IF NOT EXISTS cursors (member TEXT PRIMARY KEY, seq INTEGER NOT NULL);
 
 CREATE VIEW IF NOT EXISTS channels AS
@@ -288,19 +294,26 @@ class Store:
 
     def message(self, channel: str, message_id: int) -> dict[str, Any] | None:
         row = self.db.execute(
-            "SELECT message_id, user, ts, text, edited FROM messages "
-            "WHERE channel = ? AND message_id = ?",
+            f"SELECT {_MESSAGE_COLUMNS} WHERE m.channel = ? AND m.message_id = ?",
             (channel, message_id),
         ).fetchone()
         return self._message(row) if row else None
+
+    def by_origin(self, channel: str, origin: str) -> int | None:
+        """The id of the message posted in *channel* with *origin*, or None."""
+        row = self.db.execute(
+            "SELECT seq FROM events WHERE channel = ? AND type = 'message.posted' "
+            "AND json_extract(data, '$.origin') = ? ORDER BY seq LIMIT 1",
+            (channel, origin),
+        ).fetchone()
+        return int(row[0]) if row else None
 
     def history(self, channel: str, limit: int, before: int | None = None) -> list[dict[str, Any]]:
         """The latest *limit* messages (older than id *before*, when given), newest
         first, each with its reactions."""
         rows = self.db.execute(
-            "SELECT message_id, user, ts, text, edited FROM messages "
-            "WHERE channel = ? AND (? IS NULL OR message_id < ?) "
-            "ORDER BY message_id DESC LIMIT ?",
+            f"SELECT {_MESSAGE_COLUMNS} WHERE m.channel = ? AND (? IS NULL OR m.message_id < ?) "
+            "ORDER BY m.message_id DESC LIMIT ?",
             (channel, before, before, limit),
         ).fetchall()
         out = [self._message(r) for r in rows]
@@ -335,12 +348,14 @@ class Store:
     def all_channels(self, only: str | None = None) -> list[dict[str, Any]]:
         rows = self.db.execute(
             "SELECT channel, json_extract(data, '$.title'), json_extract(data, '$.private'), "
-            "json_extract(data, '$.home_of'), \"by\", ts FROM events WHERE type = 'channel.created' "
+            "json_extract(data, '$.home_of'), \"by\", ts, json_extract(data, '$.app') "
+            "FROM events WHERE type = 'channel.created' "
             "AND (? IS NULL OR channel = ?) ORDER BY seq",
             (only, only),
         )
-        return [
-            {
+        out = []
+        for c, t, p, h, b, ts, app in rows:
+            row = {
                 "id": c,
                 "home_of": h or "",
                 "title": t or "",
@@ -348,8 +363,10 @@ class Store:
                 "created_by": b,
                 "created_ts": ts,
             }
-            for c, t, p, h, b, ts in rows
-        ]
+            if app:
+                row["app"] = str(app)
+            out.append(row)
+        return out
 
     def listen_mode(self, channel: str, bot: str, before: int | None = None) -> str:
         """``all`` or ``mentions``: what *bot* hears in *channel* (just before event *before*)."""
@@ -414,7 +431,7 @@ class Store:
 
     @staticmethod
     def _message(row: tuple[Any, ...]) -> dict[str, Any]:
-        mid, user, ts, text, edited = row
+        mid, user, ts, text, edited, data = row
         msg: dict[str, Any] = {
             "message_id": str(mid),
             # Slack's own id field; the Slack server's read_history returns it too.
@@ -425,7 +442,22 @@ class Store:
             "edited": bool(edited),
             "reactions": [],
         }
+        posted = json.loads(data)
+        # An app's post says so; a relayed one also who sent it and where it came from.
+        for key in SENDER_FIELDS:
+            if posted.get(key):
+                msg[key] = str(posted[key])
         return msg
+
+
+#: What a ``message.posted`` row may add about its sender (an app's post).
+SENDER_FIELDS = ("sender_kind", "sender_name", "origin")
+
+#: A message row with the data it was posted with: the posted event, joined back.
+_MESSAGE_COLUMNS = (
+    "m.message_id, m.user, m.ts, m.text, m.edited, e.data "
+    "FROM messages m JOIN events e ON e.seq = m.message_id"
+)
 
 
 def _iso(ts: float) -> str:

@@ -29,6 +29,7 @@ import pytest
 import yaml
 
 from kiro_crew.dashboard import crew_api_auth
+from kiro_crew.dashboard.crew_api_bot_messaging_routes import APP_ONLY_ROUTES
 from kiro_crew.dashboard.crew_api_errors import is_crew_api_path, is_owner_path
 
 SPEC_DIR = (
@@ -85,6 +86,9 @@ def _callers_served(
         return APP
     if route in crew_api_auth.EMBED_ROUTES:
         return EMBED
+    if route in APP_ONLY_ROUTES:
+        # Its handler answers a first-party session 403 app_only.
+        return APP
     if route in app_served:
         # A route whose entitlement only an installed App's grant holds has no owner
         # caller: its handler answers a first-party session 404.

@@ -248,6 +248,19 @@ NEEDS_ENTITLEMENT = {
     *WORKFLOWS,
     *SCHEDULES,
 }
+#: The served routes only ``bots:chat`` admits (an installed app's bot messaging): an
+#: approval that names no scope never gives it, so a grant is given it by name.
+BOTS_CHAT_ONLY = frozenset(
+    key
+    for key in crew_api_auth.APP_SERVED_ROUTES
+    if ROUTES[key].scopes == frozenset({la.BOTS_CHAT})
+)
+
+
+def _chat_token(store: Any, clock: Any) -> str:
+    """A grant the owner gave ``bots:chat`` by name."""
+    tokens = _grant(store, clock, client_id="chat-app", scope=la.BOTS_CHAT, given=[la.BOTS_CHAT])
+    return str(tokens["access_token"])
 
 
 def test_the_routes_that_serve_an_app_credential() -> None:
@@ -292,6 +305,16 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         *WORKFLOWS,
         MEMORY,
         *SCHEDULES,
+        # An installed app's bot messaging, in the channels made for it.
+        ("GET", "/v1/crew/bot-messaging/users"),
+        ("GET", "/v1/crew/bot-messaging/conversations"),
+        ("GET", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages"),
+        ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages"),
+        ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/external-messages"),
+        ("POST", "/v1/crew/bot-messaging/channels"),
+        ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"),
+        ("DELETE", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"),
+        ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen"),
     }
     # A served route needs no entitlement, except one an installed App's grant alone
     # holds and the knowledge search's, notification send's, workflow runs', memory
@@ -308,15 +331,18 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         assert ROUTES[key].api_tier == PUBLIC
         assert set(ROUTES[key].entitlements) <= {*INSTALLED_ONLY_SCOPES.values(), *local}
     # The Public routes no app is served yet: a change of a chat, a chat's items and its
-    # running turn, for the machine owner, and bot messaging's routes, the owner's alone.
-    from kiro_crew.dashboard.crew_api_bot_messaging import OPERATIONS
-
+    # running turn, for the machine owner, and the bot messaging paths an app has no
+    # method on.
     assert crew_api_auth.app_owner_only_routes() == {
         "/v1/crew/chats/{chat_id}",
         "/v1/crew/chats/{chat_id}/items",
         "/v1/crew/chats/{chat_id}/messages",
         "/v1/crew/chats/{chat_id}/stream",
-    } | {path for _method, path in OPERATIONS}
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/read",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}",
+        "/v1/crew/bot-messaging/status",
+        "/v1/crew/bot-messaging/bots/{bot}/home",
+    }
 
 
 @pytest.mark.asyncio
@@ -325,13 +351,23 @@ async def test_an_app_credential_holding_every_scope_reaches_only_the_listed_rou
 ) -> None:
     token = _grant(store, clock, scope=ALL_SCOPES)["access_token"]
     router = _every_row_router()
+    assert BOTS_CHAT_ONLY
     for method, pattern in ROUTES:
         resp, _request, ran = await _send(
             router, path=_concrete(pattern), method=method, headers=_bearer(token)
         )
-        # This grant holds no entitlement, so the routes that need one refuse it.
-        served = (method, pattern) in crew_api_auth.APP_SERVED_ROUTES - NEEDS_ENTITLEMENT
+        # This grant holds no entitlement and no bots:chat, so the routes that need one
+        # refuse it.
+        served = (method, pattern) in (
+            crew_api_auth.APP_SERVED_ROUTES - NEEDS_ENTITLEMENT - BOTS_CHAT_ONLY
+        )
         assert (resp.status, ran) == ((200, True) if served else (403, False)), (method, pattern)
+    chat = _chat_token(store, clock)
+    for method, pattern in BOTS_CHAT_ONLY:
+        resp, _request, ran = await _send(
+            router, path=_concrete(pattern), method=method, headers=_bearer(chat)
+        )
+        assert (resp.status, ran) == (200, True), (method, pattern)
 
 
 @pytest.mark.asyncio
@@ -362,6 +398,16 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
             # Served, but this grant holds no entitlement.
             assert (resp.status, ran) == (403, False), (method, pattern)
             assert _error(resp)["code"] == "entitlement_required", (method, pattern)
+            continue
+        if (method, pattern) in BOTS_CHAT_ONLY:
+            # Served, but this grant was not given bots:chat.
+            assert (resp.status, ran) == (403, False), (method, pattern)
+            assert _error(resp)["code"] == "insufficient_scope", (method, pattern)
+            chat = _bearer(_chat_token(store, clock))
+            resp, _request, ran = await _send(
+                router, path=_concrete(pattern), method=method, headers=chat
+            )
+            assert ran is True, (method, pattern)
             continue
         if (method, pattern) in crew_api_auth.APP_SERVED_ROUTES:
             assert (resp.status, ran) == (200, True), (method, pattern)

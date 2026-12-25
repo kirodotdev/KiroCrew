@@ -107,9 +107,13 @@ async def test_every_app_route_answers_grant_paused_while_paused_and_serves_afte
     # A route whose entitlement local authorization gives (the knowledge search) is
     # reached by a grant the owner gave that entitlement.
     needs = crew_api_scopes.ROUTES[method, pattern].entitlements
-    tokens = (
-        _entitled_grant(store, clock, needs) if needs else _grant(store, clock, scope=ALL_SCOPES)
-    )
+    if needs:
+        tokens = _entitled_grant(store, clock, needs)
+    elif crew_api_scopes.ROUTES[method, pattern].scopes == {la.BOTS_CHAT}:
+        # Given only by name (an installed app's bot messaging).
+        tokens = _grant(store, clock, scope=la.BOTS_CHAT, given=[la.BOTS_CHAT])
+    else:
+        tokens = _grant(store, clock, scope=ALL_SCOPES)
     headers = _bearer(tokens["access_token"])
     path = _concrete(pattern)
 

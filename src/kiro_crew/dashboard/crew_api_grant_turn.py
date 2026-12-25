@@ -55,8 +55,11 @@ class TurnRefused(Exception):
         self.message = message
 
 
-def _may_run(grant_id: str, needs: str | None) -> dict[str, str | None]:
+def _may_run(
+    grant_id: str, needs: str | None, cfg: KiroCrewConfig | None = None
+) -> dict[str, str | None]:
     """The Bots grant *grant_id* may run a turn with now, each with its member id.
+    *cfg* is the config the roster is read from, else a fresh load.
 
     The one check of a grant's turn: :func:`_admit` asks it before a turn starts and
     :func:`may_continue` while one runs. Empty when the grant does not work now, is
@@ -64,16 +67,28 @@ def _may_run(grant_id: str, needs: str | None) -> dict[str, str | None]:
     the roster or the grant record cannot be read: the caller answers that, and gives
     no Bot.
     """
-    now_is = _bot_identities(KiroCrewConfig.load())
+    now_is = _bot_identities(cfg if cfg is not None else KiroCrewConfig.load())
     store = local_authorization.gateway_local_authorization()
     if needs is not None and not store.holds_scope(grant_id, needs):
         return {}
     return {name: now_is.get(name) for name in store.bots_a_turn_may_run(grant_id, now_is)}
 
 
-def bots_of(credential: LocalCredential) -> list[str]:
-    """The names ``GET /v1/models`` lists for *credential*, in the grant's order."""
-    return list(_may_run(credential.grant_id, None)) if credential.allows(BOTS_CHAT) else []
+def bots_of(credential: LocalCredential, cfg: KiroCrewConfig | None = None) -> list[str]:
+    """The names ``GET /v1/models`` lists for *credential*, in the grant's order.
+
+    *cfg*: read the roster from this config, so a caller that resolves those names
+    again in it gets the same Bots the grant's member-id check named."""
+    if not credential.allows(BOTS_CHAT):
+        return []
+    return grant_bots(credential.grant_id, cfg)
+
+
+def grant_bots(grant_id: str, cfg: KiroCrewConfig | None = None) -> list[str]:
+    """The Bot names grant *grant_id* may run a turn with now, as the grant's record
+    reads (no token): none while it is paused, revoked, run out, its App is off, or it
+    lost ``bots:chat``. Raises when the roster or the record cannot be read."""
+    return list(_may_run(grant_id, None, cfg))
 
 
 def gives_folder(grant_id: str, workspace: session_mounts.SessionWorkspace) -> bool:

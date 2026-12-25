@@ -31,6 +31,46 @@ HOME_RELOAD_NOTICE = (
 started_with_preview = False
 
 
+def app_sender_admitted(bot: str, event: dict[str, Any]) -> bool:
+    """Whether a message an installed app posted may still start Bot *bot*'s turn. Blocking.
+
+    Asked with membership, before routing and again at delivery, since a message can
+    wait in a busy Bot's queue while the owner pauses or revokes the app's grant. The
+    grant must still work and be active, hold ``bots:chat`` under its terms, keep the
+    Bot memory setting ``read_write`` and give this Bot. Any other sender is not asked.
+    A grant that cannot be read answers no: the turn is dropped, the message stays.
+    """
+    from kiro_crew.dashboard.crew_api_bot_messaging_app import SENDER_PREFIX
+
+    sender = str((event.get("data") or {}).get("user_id") or "")
+    if not sender.startswith(SENDER_PREFIX):
+        return True
+    try:
+        return _app_grant_gives(sender[len(SENDER_PREFIX) :], bot)
+    except Exception:  # noqa: BLE001 - an unreadable grant gives nothing
+        logger.warning("bot messaging: the grant of %s cannot be read", sender, exc_info=True)
+        return False
+
+
+def _app_grant_gives(app: str, bot: str) -> bool:
+    from kiro_crew.channel_host import bot_messaging
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard import crew_api_grant_turn, local_authorization
+    from kiro_crew.dashboard.crew_api_bot_messaging_app import MEMORY_READ_WRITE
+    from kiro_crew.dashboard.local_authorization_installed import grant_id_of
+
+    store = local_authorization.gateway_local_authorization()
+    grant_id = grant_id_of(store, app)
+    if grant_id is None or not store.active_now(grant_id):
+        return False
+    if store.memory_setting(grant_id) != MEMORY_READ_WRITE:
+        return False
+    # One config read for the grant's member-id check and the Bot's slug.
+    cfg = KiroCrewConfig.load()
+    name = bot_messaging.bots_of(cfg).get(bot)
+    return name is not None and name in crew_api_grant_turn.grant_bots(grant_id, cfg)
+
+
 async def start_bot_messaging(orch: Any, permitted: Callable[[str], bool]) -> None:
     """Start bot messaging as a detached task on *orch*; a no-op when off or already running.
 
@@ -127,6 +167,9 @@ async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: 
         allowed = await admit(permitted, bot_messaging.SERVER, event)
         if allowed is not True:
             return allowed
+        if not await asyncio.to_thread(app_sender_admitted, bot, event):
+            # The app's grant does not give this Bot now: no turn; the channel keeps it.
+            return DROPPED
         channel = str((event.get("data") or {}).get("conversation_id") or "")
         try:
             return True if await chat.is_member(bot, channel) else DROPPED
