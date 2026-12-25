@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import { PINNED_VIEWS, type ViewKind } from '../../hooks/usePanelTabs'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
 
 /**
@@ -112,13 +113,14 @@ export function resetPinnedViewOrder(): void {
   listeners.forEach(l => l())
 }
 
-/** Test-only: forget the cached and unsaved order, so a test that made storage
+/** Test seam: forget the cached and unsaved order, so a test that made storage
  *  refuse a write leaves nothing for the next one. */
-export function __resetPinnedViewOrder(): void {
+export function __resetPinnedViewOrderForTests(): void {
   unsaved = null
   cachedRaw = undefined
   cachedOrder = [...PINNED_VIEWS]
 }
+registerModuleStateReset(__resetPinnedViewOrderForTests)
 
 /** The stored order, and a setter that takes the drag's list of visible views. */
 export function usePinnedViewOrder(): [ViewKind[], (visibleNext: readonly string[]) => void] {

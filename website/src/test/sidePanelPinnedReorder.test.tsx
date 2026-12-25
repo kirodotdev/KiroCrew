@@ -52,7 +52,7 @@ globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} 
 import SidePanel from '../pages/chat/SidePanel'
 import { PINNED_VIEWS, usePanelTabs, offerPanelView, __resetPanelTabs, type PanelTab } from '../hooks/usePanelTabs'
 import {
-  PINNED_VIEW_ORDER_KEY, __resetPinnedViewOrder, applyVisiblePinnedOrder, isDefaultPinnedViewOrder, resetPinnedViewOrder,
+  PINNED_VIEW_ORDER_KEY, applyVisiblePinnedOrder, isDefaultPinnedViewOrder, resetPinnedViewOrder,
   resolvePinnedViewOrder, usePinnedViewOrder, writePinnedViewOrder,
 } from '../pages/chat/pinnedViewOrder'
 import { usePinnedViews } from '../pages/chat/usePinnedViews'
@@ -86,8 +86,9 @@ function renderPanel() {
 const chipNames = () => screen.getAllByRole('tab').map(el => el.getAttribute('aria-label'))
 
 // The order store reads storage on every snapshot, so clearing it resets the
-// stored order. An order storage refused lives in module state, so that is reset too.
-beforeEach(() => { localStorage.clear(); __resetPinnedViewOrder(); __resetPanelTabs(); pinnedGroup.onReorder = null })
+// stored order. An order storage refused lives in module state, which the
+// setup's registered reset (`__resetPinnedViewOrderForTests`) clears before each test.
+beforeEach(() => { localStorage.clear(); __resetPanelTabs(); pinnedGroup.onReorder = null })
 afterEach(() => { vi.useRealTimers() })
 
 describe('pinned view order helpers', () => {
@@ -233,6 +234,15 @@ describe('the side panel strip follows the pinned order', () => {
     fireEvent.pointerUp(window, { clientX: 150, clientY: 10, pointerId: 1, pointerType: 'mouse' })
     // With the drag dropped, the same right-click opens the menu.
     fireEvent.contextMenu(item)
+    expect(screen.getByRole('menu')).toBeTruthy()
+  })
+
+  it('opens the pinned menu on a Ctrl+click, which macOS sends as a primary press that arms a drag', () => {
+    renderPanel()
+    const item = screen.getByTestId('side-panel-pinned-chip-files')
+    fireEvent.pointerDown(item, { clientX: 150, clientY: 10, pointerId: 1, button: 0, pointerType: 'mouse', ctrlKey: true })
+    expect(item.getAttribute('data-dragging')).toBe('true')
+    fireEvent.contextMenu(item, { ctrlKey: true })
     expect(screen.getByRole('menu')).toBeTruthy()
   })
 

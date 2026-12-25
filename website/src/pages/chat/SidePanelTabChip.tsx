@@ -106,10 +106,12 @@ function DraggablePinnedChip({ tab, active, instantLayout, orderChanged, onSelec
           {...itemProps}
           onPointerDown={e => { dragPointer.current = e.pointerType; itemProps.onPointerDown(e) }}
           // A right-click during a mouse drag would open the menu over the chip
-          // being dragged, so it is swallowed until the drop. A touch needs no
-          // guard here: `useLongPressReorder` swallows Android's long-press
+          // being dragged, so it is swallowed until the drop. A Ctrl+click is
+          // let through: macOS sends it as a primary press, which arms the
+          // drag, and then asks for the menu with it. A touch needs no guard
+          // here: `useLongPressReorder` swallows Android's long-press
           // `contextmenu` for the whole touch.
-          onContextMenu={e => { if (dragging && dragPointer.current !== 'touch') e.preventDefault() }}
+          onContextMenu={e => { if (dragging && dragPointer.current !== 'touch' && !e.ctrlKey) e.preventDefault() }}
           data-testid={`side-panel-pinned-chip-${tab.id}`}
           data-dragging={dragging ? 'true' : undefined}
           className={`relative shrink-0 rounded-t-md rounded-b-none ${dragging ? 'ring-1 ring-accent' : ''}`}
