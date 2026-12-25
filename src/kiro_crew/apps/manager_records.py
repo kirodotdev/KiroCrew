@@ -1732,6 +1732,7 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
         pods_grant,
         pull_requests_grant,
         slack_grant,
+        webhook_connections_grant,
     )
     from kiro_crew.apps.aws_cli_operations import GRANT_KEY as AWS_CLI_KEY  # noqa: PLC0415
     from kiro_crew.apps.github_cli_commands import GRANT_FAMILY as GITHUB_CLI_KEY  # noqa: PLC0415
@@ -1746,6 +1747,7 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
         pods_grant.GRANT_FAMILY,
         pull_requests_grant.GRANT_FAMILY,
         hosts_grant.GRANT_FAMILY,
+        webhook_connections_grant.GRANT_FAMILY,
     )
     for family in STAGED_GRANT_FAMILIES:
         if (
@@ -1756,7 +1758,8 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
             or family in (HOST_DATA_KEY, AWS_CLI_KEY, GITHUB_CLI_KEY)
         ):
             # ``permissions.workerAutoApprove``, ``members``, ``unattended``, ``slack``,
-            # ``pods``, ``pullRequests`` and ``hosts`` are flags, not entry lists, and
+            # ``pods``, ``pullRequests``, ``hosts`` and ``webhookConnections`` are flags, not
+            # entry lists, and
             # ``permissions.hostData``, ``awsCli`` and ``githubCli`` build their seams from
             # what is declared: each stays as declared, because every use re-reads the
             # owner's approval

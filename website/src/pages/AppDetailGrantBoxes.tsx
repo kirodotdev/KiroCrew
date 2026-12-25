@@ -99,6 +99,21 @@ export function WebhookSourceBox({ source }: { source: string }) {
   )
 }
 
+/** `permissions.webhookConnections`: the app makes webhook tokens for its own Bots and chats. */
+export function WebhookConnectionsBox() {
+  return (
+    <div className="rounded-md border border-border px-2.5 py-2" data-testid="webhook-connections">
+      <div className="flex items-start gap-2 text-text">
+        <Webhook size={13} className="mt-[2px] shrink-0 text-muted" />
+        <span>{i18nT('pages.appDetailPage.webhook_connections_desc')}</span>
+      </div>
+      <div className="mt-1.5 text-[11px] text-muted">
+        {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>webhookConnections</code>
+      </div>
+    </div>
+  )
+}
+
 /** `permissions.hiddenSessions`: the app's own chats are left out of the session lists. */
 export function HiddenSessionsBox() {
   return (
@@ -197,6 +212,11 @@ export function PodsStaged() {
 /** The reconsent line for a held-back `permissions.hosts`. */
 export function HostsStaged() {
   return <div className="text-[13px]" data-testid="hosts-staged">{i18nT('pages.appDetailPage.grants_reconsent_hosts', appHostCost())}</div>
+}
+
+/** The reconsent line for a held-back `permissions.webhookConnections`. */
+export function WebhookConnectionsStaged() {
+  return <div className="text-[13px]" data-testid="webhook-connections-staged">{i18nT('pages.appDetailPage.grants_reconsent_webhook_connections')}</div>
 }
 
 /** The reconsent line for a held-back `permissions.pullRequests`. */

@@ -80,7 +80,7 @@ describe('DeveloperPanel', () => {
     // per-card behaviour (fail-closed reads, ingress links, one key per flag) is
     // pinned in previewSurfaces.test.tsx against the section in isolation; this
     // pins that DeveloperPanel actually MOUNTS it on its Feature Previews page.
-    beforeEach(() => { localStorage.removeItem('mc-preview-webhooks') })
+    beforeEach(() => { localStorage.removeItem('mc-preview-artifact-deploy') })
 
     it('renders the preview toggles under their group headings', () => {
       renderPanel()
@@ -89,7 +89,7 @@ describe('DeveloperPanel', () => {
       }
       // The old separate Bots section is gone: its switch is a Crew and bots row.
       expect(screen.queryByRole('heading', { name: 'Bots' })).toBeNull()
-      expect(screen.getByRole('switch', { name: 'Webhooks' })).toHaveAttribute('aria-checked', 'false')
+      expect(screen.getByRole('switch', { name: 'Artifact Deploy' })).toHaveAttribute('aria-checked', 'false')
       expect(screen.queryByRole('switch', { name: 'Bots' })).toBeNull()
       expect(screen.getByRole('switch', { name: 'Chat on a crew' })).toHaveAttribute('aria-checked', 'false')
     })
@@ -107,10 +107,10 @@ describe('DeveloperPanel', () => {
 
     it('flipping a preview writes its own flag and offers the hidden page', () => {
       renderPanel()
-      fireEvent.click(screen.getByRole('switch', { name: 'Webhooks' }))
-      expect(localStorage.getItem('mc-preview-webhooks')).toBe('1')
-      fireEvent.click(screen.getByText('Open Webhooks'))
-      expect(screen.getByTestId('loc').textContent).toBe('/webhooks')
+      fireEvent.click(screen.getByRole('switch', { name: 'Artifact Deploy' }))
+      expect(localStorage.getItem('mc-preview-artifact-deploy')).toBe('1')
+      fireEvent.click(screen.getByText('Open Artifact Deploy'))
+      expect(screen.getByTestId('loc').textContent).toBe('/deploy')
     })
   })
 

@@ -126,7 +126,7 @@ export type RegistryApp = {
     // global shortcuts, tray). A UX gate only — the marker is client-side.
     requiresDesktopApp?: boolean }
   manifest?: {
-    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; pods?: boolean; pullRequests?: boolean; hosts?: boolean; hostData?: string[] }
+    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; pods?: boolean; pullRequests?: boolean; hosts?: boolean; webhookConnections?: boolean; hostData?: string[] }
     mcpServers?: Record<string, McpServerView>
     platform?: { requiresDesktopApp?: boolean }
     /** The manifest `agentTools` block, as written: the install card lists its tools. */
@@ -185,6 +185,8 @@ export type StagedGrantRows = {
   pullRequestsGrant?: { approved: boolean; staged: boolean }
   /** Whether the owner approved `permissions.hosts`; absent when undeclared. */
   hostsGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.webhookConnections`; absent when undeclared. */
+  webhookConnectionsGrant?: { approved: boolean; staged: boolean }
   /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
   userSessionReachGrant?: { approved: string[]; staged: string[] }
   /** `permissions.desktopCapabilities` the owner approved, and the ones an update holds back; absent when undeclared. */
@@ -356,6 +358,8 @@ export type InstalledApp = StagedGrantRows & {
       pullRequests?: boolean
       /** Its own remote hosts through core's cloud launcher, inside the owner's limits (apps/hosts_sdk.py). */
       hosts?: boolean
+      /** Webhook tokens for its own Bots and chats (apps/webhook_connections_sdk.py). */
+      webhookConnections?: boolean
       /** The gateway's own records it reads or edits (apps/host_data_grants.py). */
       hostData?: string[]
       /** Bot scopes, `"read"` and `"wake"` (apps/bot_grants.py). */

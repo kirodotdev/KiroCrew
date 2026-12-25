@@ -565,6 +565,7 @@ _DISCLOSED_PERMISSIONS = (
     "pods",
     "pullRequests",
     "hosts",
+    "webhookConnections",
 )
 
 

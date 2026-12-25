@@ -296,6 +296,18 @@ describe('ActivityDock', () => {
     expect(screen.getByTestId('wake-probe').textContent).toBe('check_in')
   })
 
+  it('keeps a check-in the announcement names, whatever the task list says', async () => {
+    const client = new QueryClient()
+    // A check-in names no task; the task then ends while the turn still runs.
+    act(() => { applyBackgroundTaskMessage(client, 'background_wake_turn', { slot: SLOT, task_id: null, reason: 'check_in' }, []) })
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([
+      rec({ status: 'completed', ended_at: '2026-12-16T10:09:30Z', exit_code: 0, can_cancel: false }),
+    ]))
+    mount(<WakeProbe />, false, client)
+    await flush()
+    expect(screen.getByTestId('wake-probe').textContent).toBe('check_in')
+  })
+
   it('drops an announcement on reconnect, when its end message may have been lost', async () => {
     vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec({ id: 'toolu_keep', tool_call_id: 'toolu_keep', description: 'MARK_KEEP' })]))
     const client = new QueryClient()

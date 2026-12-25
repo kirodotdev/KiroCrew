@@ -1010,6 +1010,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "value, never text written in the chat.",
     ),
     (
+        "Crew API inbound webhooks",
+        "dashboard/crew_api_inbound_webhooks.py",
+        "/v1/crew/inbound-webhooks, to the machine owner. The only text from a chat it "
+        "serves is the title of the one a webhook sends to, which passes the chat list's "
+        "own title redaction: the exfiltration-URL scanner, then the credential scanner. The "
+        "label and the instruction are the owner's own text and are served as written; the "
+        "secret is served once, by the create and the rotate that made it.",
+    ),
+    (
         "Crew API chat change",
         "dashboard/crew_api_chat_edit.py",
         "The answer of PATCH /v1/crew/chats/{chat_id}, to the machine owner alone: the "

@@ -76,9 +76,9 @@ _LIST_FIELDS = (
 #: ``webhookSource`` takes inbound deliveries on its routes, ``mcpInventory``
 #: reads the operator's MCP server and tool names, ``members`` creates and runs
 #: Bots of the app's own, ``pullRequests`` reads pull requests under the owner's
-#: code site sign-in, and ``hosts`` launches remote machines in the owner's AWS
-#: account; each is shown at the trust prompt, so turning one on waits for the owner
-#: too.
+#: code site sign-in, ``hosts`` launches remote machines in the owner's AWS
+#: account, and ``webhookConnections`` makes webhook tokens for the app's own Bots and
+#: chats; each is shown at the trust prompt, so turning one on waits for the owner too.
 _BOOL_FIELDS = (
     "storage",
     "network",
@@ -101,6 +101,7 @@ _BOOL_FIELDS = (
     "pods",
     "pullRequests",
     "hosts",
+    "webhookConnections",
 )
 #: ``Permissions`` fields that grant nothing: ``bad_browser_sites``,
 #: ``bad_kiro_operations``, ``bad_browser_recipes``, ``bad_aws_cli`` and

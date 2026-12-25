@@ -1238,7 +1238,7 @@ export default function CrewEditorNextDialog({
                       <p className="text-[12px] text-muted">
                         {i18nT('crewEditorNext.webhooks_frame')}
                       </p>
-                      <CrewWebhookSection crew={editingAgent} onNavigateAway={guardedNavigate} />
+                      <CrewWebhookSection crew={editingAgent && { ...editingAgent, slug: memberId }} onNavigateAway={guardedNavigate} />
                     </fieldset>
                   </div>
                 </div>

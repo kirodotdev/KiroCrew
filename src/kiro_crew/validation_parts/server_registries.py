@@ -143,6 +143,7 @@ from kiro_crew.validation_parts.messaging_session_schemas import (
     SESSIONS_FIND_SCHEMA,
     SESSIONS_OVERVIEW_SCHEMA,
     WAIT_SCHEMA,
+    WEBHOOK_CONNECTION_SCHEMA,
     WORK_DISPATCH_SCHEMA,
     WORKER_CAPABILITIES_SCHEMA,
 )
@@ -177,6 +178,7 @@ MCP_CORE_SCHEMAS: dict[str, ToolSchema] = {
     "wait": WAIT_SCHEMA,
     "mcp_server_wait": MCP_SERVER_WAIT_SCHEMA,
     "register_hook": REGISTER_HOOK_SCHEMA,
+    "webhook_connection": WEBHOOK_CONNECTION_SCHEMA,
     "file_send": FILE_SEND_SCHEMA,
     "autonudge_stop": AUTONUDGE_STOP_SCHEMA,
     "monitor_watch": MONITOR_WATCH_SCHEMA,

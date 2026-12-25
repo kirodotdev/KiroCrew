@@ -165,6 +165,7 @@ class TestWidenedPermissions:
             "pods",
             "pullRequests",
             "hosts",
+            "webhookConnections",
         ],
     )
     def test_a_trust_prompt_switch_turned_on_is_a_widening(self, grant):

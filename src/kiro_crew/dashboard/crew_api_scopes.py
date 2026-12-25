@@ -211,6 +211,12 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/webhooks"): _pub("webhooks:manage"),
     ("POST", "/v1/crew/webhooks"): _pub("webhooks:manage"),
     ("DELETE", "/v1/crew/webhooks/{webhook_id}"): _pub("webhooks:manage"),
+    # No scope: the machine owner alone. An inbound webhook lets its holder start turns in
+    # the owner's chats, and creating or rotating one answers its token.
+    ("GET", "/v1/crew/inbound-webhooks"): _pub(),
+    ("POST", "/v1/crew/inbound-webhooks"): _pub(),
+    ("DELETE", "/v1/crew/inbound-webhooks/{webhook_id}"): _pub(),
+    ("POST", "/v1/crew/inbound-webhooks/{webhook_id}/rotate"): _pub(),
     # Planned (channels and work-ledger boards): no route serves these yet.
     ("GET", "/v1/crew/channels"): _pub("channels:read"),
     ("POST", "/v1/crew/channels"): _pub("channels:write"),

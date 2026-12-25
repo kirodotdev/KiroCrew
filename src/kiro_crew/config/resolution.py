@@ -223,8 +223,15 @@ _MAP_ENTRIES_RETIRED: dict = {
     # RETIRED: kas_background_jobs graduated; KAS background jobs are always on.
     # RETIRED: dashboard_stale_fields; the out-of-date mark and the wake are always on
     # outside the LTS edition (dashboard_agentic.stale_fields_enabled).
+    # RETIRED: webhooks graduated; Settings > Webhooks is always there.
     ("dashboard", "feature_previews"): frozenset(
-        {"layout_harness", "dashboard_stale_wake", "kas_background_jobs", "dashboard_stale_fields"}
+        {
+            "layout_harness",
+            "dashboard_stale_wake",
+            "kas_background_jobs",
+            "dashboard_stale_fields",
+            "webhooks",
+        }
     ),
 }
 _SECTION_KEYS_DELIBERATELY_DROPPED: dict = {
