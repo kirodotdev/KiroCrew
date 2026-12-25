@@ -114,6 +114,10 @@ RECOVERY_SENDER_KEY = "_recovery_sender"
 #: turn, reports as (``queue_drain.reported_agent``). Gateway-written and
 #: process-local: a kinded entry is not durable, and an edit removes it.
 REPORT_AGENT_KEY = "_report_agent"
+#: Entry key: the chat whose live send queued the entry, set only for the slot's verified
+#: creator (``background_tasks.creator_vouches``, asked again when the turn opens). Never
+#: durable: the session file is agent-editable, so a stored sender would be forgeable.
+LIVE_SENDER_KEY = "_live_sender"
 #: Group id a signed-out turn stamps on entries it puts back; the group drains alone.
 PUT_BACK_KEY = "_signout_put_back"
 #: How many put-back entries share one row: it is theirs only when they drain together.
@@ -150,6 +154,27 @@ def stamp_source_channels(owner: Any, queue_id: str, channels: tuple[str, ...]) 
         if isinstance(item, dict) and item.get("id") == queue_id:
             item[SOURCE_CHANNELS_KEY] = clean
             return
+
+
+def stamp_live_sender(owner: Any, queue_id: str, sender_key: str) -> None:
+    """Record *sender_key* on the queued entry *queue_id* (:data:`LIVE_SENDER_KEY`)."""
+    if not sender_key:
+        return
+    for item in owner._queue:
+        if item.get("id") == queue_id:
+            item[LIVE_SENDER_KEY] = sender_key
+            return
+
+
+def batch_live_sender(consumed: list[dict[str, Any]]) -> str:
+    """The one :data:`LIVE_SENDER_KEY` behind every entry of *consumed* the owner did not
+    write; empty when they name two, or one names none."""
+    senders = {
+        item.get(LIVE_SENDER_KEY, "")
+        for item in consumed
+        if item.get("_directive_owner_origin") is not True
+    }
+    return senders.pop() if len(senders) == 1 else ""
 
 
 def source_channels_of(item: Any) -> tuple[str, ...]:
@@ -1276,8 +1301,9 @@ class SlotQueueRepository:
                 # those were; replacement text is the editor's, so the line goes.
                 item.pop(RECOVERY_SENDER_KEY, None)
             # An edited card is the editor's to send, even with its words kept: its
-            # turn reports as no sub-agent run's agent.
+            # turn reports as no sub-agent run's agent, and no creator vouches for it.
             item.pop(REPORT_AGENT_KEY, None)
+            item.pop(LIVE_SENDER_KEY, None)
             if item["content"] != previous and isinstance(item.get("meta"), dict):
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.

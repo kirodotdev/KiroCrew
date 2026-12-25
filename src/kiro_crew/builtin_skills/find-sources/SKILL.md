@@ -1,6 +1,6 @@
 ---
 name: find-sources
-description: Use when the person asks you to find web sources on a topic for their knowledge library. You list up to ten candidates, they pick by number, and you read each pick in full before adding it. Adding to the shared library needs knowledge.auto_add_documents, which is off by default.
+description: "Use when the person asks you to find web sources on a topic for their library: list ten, read picks in full. Adding to the shared library needs knowledge.auto_add_documents, which is off by default."
 triggers: find sources for my library, find web sources, find sources for the knowledge library, add sources to my library, find sources on a topic
 inject_on_trigger: false
 ---

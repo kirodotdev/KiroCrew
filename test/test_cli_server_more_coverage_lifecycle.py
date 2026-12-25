@@ -173,7 +173,7 @@ class TestStopLockHolderFallback:
         monkeypatch.setattr(cli_server.service_controller, "stop_service", lambda: False)
         monkeypatch.setattr(platform_compat, "find_listening_pids", lambda port: [])
         monkeypatch.setattr(platform_compat, "listening_pid_tool_available", lambda: True)
-        monkeypatch.setattr(cli_server, "_report_authenticated_shutdown", lambda port: False)
+        monkeypatch.setattr(cli_server, "_report_authenticated_shutdown", lambda port, **_kw: False)
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
         monkeypatch.setattr(cli_server, "_pid_exited", lambda pid: True)
         # flake-ok: pre-existing time.sleep stub moved verbatim; the stop path's exit poll returns at once and no test waits on real time
@@ -354,7 +354,7 @@ class TestRestartIndeterminateLock:
         monkeypatch.setattr(cli_server.service_controller, "installed_unit_path", lambda: None)
         monkeypatch.setattr(platform_compat, "find_listening_pids", lambda port: [])
         monkeypatch.setattr(platform_compat, "listening_pid_tool_available", lambda: True)
-        monkeypatch.setattr(cli_server, "_report_authenticated_shutdown", lambda port: False)
+        monkeypatch.setattr(cli_server, "_report_authenticated_shutdown", lambda port, **_kw: False)
         monkeypatch.setattr(cli_server.run_marker, "read_pid", lambda port: None)
         lock_path = Path("/var/lib/kirocrew/gateway.lock")
 
@@ -395,7 +395,7 @@ class TestStopOnWindows:
         # flake-ok: pre-existing time.sleep stub moved verbatim; the stop path's exit poll returns at once and no test waits on real time
         # nosemgrep: kirocrew.test-stdlib-clock-rebound -- pre-existing time.sleep stub moved verbatim so the stop path's exit poll returns at once
         monkeypatch.setattr("time.sleep", lambda s: None)
-        monkeypatch.setattr(cli_server, "_request_gateway_shutdown", lambda port: False)
+        monkeypatch.setattr(cli_server, "_request_gateway_shutdown", lambda port, **_kw: False)
 
     def test_tree_kill_reports_terminated(self, monkeypatch, sel_rec, capsys) -> None:
         seen: list[int] = []
@@ -1052,7 +1052,13 @@ class TestGateway:
     def test_missing_config_is_created_before_load(self, gw, monkeypatch, tmp_path, capsys) -> None:
         captured, cfg_cls = gw
         monkeypatch.setattr(cli_server, "config_path", lambda: tmp_path / "absent.json")
+        recovered_at: list[int] = []  # an interrupted first save would refuse the default
+        monkeypatch.setattr(
+            "kiro_crew.config.loosening_provenance.adopt_interrupted_save",
+            lambda: recovered_at.append(cfg_cls.saved),
+        )
         asyncio.run(cli_server._gateway())
+        assert recovered_at == [0]
         assert cfg_cls.saved == 1
         assert "Created default config" in capsys.readouterr().out
 

@@ -11,6 +11,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
+    from kiro_crew.agent_sdk.capabilities import SubagentRun
     from kiro_crew.session import LLMProvider
     from kiro_crew.session_capabilities import LoadedCapabilities
 
@@ -98,6 +99,10 @@ class _Session:
     # False for a sub-agent cold-started with ``include_memory=false``. Carried by
     # ``allocation_identity`` so its successor keeps the harness's memory out too.
     include_memory: bool = True
+    # The kind of sub-agent run whose cold start this was (``subagent_run``), or "".
+    # Only the compaction restart, which goes on with the same run, reads it back:
+    # ``allocation_identity`` leaves it out, because a person may use the successor.
+    subagent_run: SubagentRun = ""
     # The profile ``aws.project_profiles`` set on this session's process at its
     # cold start; ``None`` when the binding set none (no map, an unbound
     # directory, a caller that chose its own profile, a pooled process). A

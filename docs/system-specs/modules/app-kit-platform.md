@@ -4498,7 +4498,10 @@ colon-bearing SSH userinfo to OpenSSH as the complete username rather than
 treating the suffix as a password, so executable and governance paths reject it
 instead of rewriting it to a different identity. Git also percent-decodes a
 non-HTTP URI before it splits out user and host, so a `%` escape in an `ssh://`,
-`git+ssh://` or `git://` authority is rejected the same way. SCP likewise has no password
+`git+ssh://` or `git://` authority is rejected the same way. A target that starts
+with `-`, or an `ssh://`/`git+ssh://` authority that does, is rejected too: git
+or ssh would read it as an option (`--upload-pack=` names a program), and each
+registry `git clone` also puts `--` before the URL. SCP likewise has no password
 field: in a no-scheme target whose first colon precedes `@`, Git treats the text
 before that colon as the host and everything after it as the path. Such an
 ambiguous target is rejected rather than rewritten to a different host. URI
@@ -7429,7 +7432,7 @@ and dispatches the row; no app markup or code runs in the menu.
   the first turn's forced full save does, and a restart restores it. A fork never
   copies it. `chat_title.title_then_refresh` ends with `after_title_check`, which
   reads the title state then standing: a title call in flight, no title yet, or a
-  low-signal title whose early refresh has not reached its attempt keep the record;
+  low-signal title that no call has judged with the reply in view keep the record;
   a non-`auto` origin (any `apply_manual_title`), the placeholder, or a project moved
   since birth drop it; anything else sends. "Regenerate title" drops it in
   `apply_regenerated_title`. A drop clears it in memory on every tab of the

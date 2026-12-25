@@ -1168,10 +1168,10 @@ async def _run_chat(
     # ``session_send``. ``None`` lets the structural actor decide; a queue drain
     # passes True or False because its per-entry all() outranks the batch actor.
     _sound_automation: bool | None = None,
-    # The caller slot key the gateway resolved for a peer's live ``session_send``
-    # that starts this turn now (``session_deliver._deliver_peer``). In memory only:
-    # a queued, recovered or restored turn never carries it. Read once at the turn's
-    # start (``background_tasks.creator_vouches``).
+    # The caller slot key the gateway resolved for the peer ``session_send`` this turn
+    # runs, started now (``session_deliver._deliver_peer``) or drained from the queue
+    # (``slot_queue_repository.LIVE_SENDER_KEY``). In memory only: a restored turn never
+    # carries it. Read once at the turn's start (``background_tasks.creator_vouches``).
     _live_sender_key: str = "",
     # The owner's crew did not write the text: the turn takes no chat mode
     # (``deny_override.opener_is_outside``).

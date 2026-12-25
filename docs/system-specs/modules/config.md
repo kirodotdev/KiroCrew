@@ -179,15 +179,20 @@ running beside this one), and every change is on a short allow list (`_OLDER_WRI
 telemetry acknowledgments (`dashboard.privacy_acked` and the ack versions), and dashboard
 look-and-feel keys such as `dashboard.theme_mode` and `dashboard.language`); any other change,
 a key added later included, stays pending. The third exception:
-a save notes the digest of the copy it replaces in `config-provenance/inflight/config.json.sha256`
+a save of any protected file notes the digest of the copy it replaces in
+`config-provenance/inflight/<file>.sha256`
 before it endorses and removes the note once it is done, so a gateway stopped in between (a
 crash, a kill, a restart or an update mid-save) leaves the version endorsed before plus that
-note; the next start (`adopt_unendorsed`, then `adopt_interrupted_save`) endorses the file again
-when its bytes match the note, and drops the note once decided; all under the config
-writers' lock taken without waiting, so a save running beside the start keeps its own note,
-and a recovery that cannot be written keeps it too. So no restart, update or crash
+note; the next start (`adopt_interrupted_save`, before `cli_server._gateway` checks for or loads the config, and again last in `adopt_unendorsed`) endorses the file again
+when its bytes match the note, and drops the note once decided. A save that found no copy (a
+file's first save) notes the on-disk file or its absence instead, and the start then endorses the
+matching bytes, or removes the copy that save made when the file is missing or not one
+`adopt_unendorsed` takes. All of it runs under that file's
+writers' lock (`<file>.lock`, which every writer of the four holds; beside a link's target, except
+`computer_use.json`, whose save replaces the link) taken without waiting, so a save running beside the start keeps its own note,
+and a file that cannot be read, or a recovery or a failed save's rollback that cannot be written, keeps it too. So no restart, update or crash
 leaves every save refused. The fourth exception: a pod restart re-floors a pod's copy that its
-`config.json` no longer matches (below). Every other leaf and any other content stay pending (the accepted
+`config.json` no longer matches (below). Any other content stays pending (the accepted
 risk is in [security](../modules/security.md)). Any other file that differs from an existing copy is PENDING (`pending_changes`: leaf, on-disk signature,
 a changed-key diff with credential-bearing values withheld): it keeps loading as the endorsed
 copy until the owner applies or discards it in Settings > Security, or with `kirocrew config
@@ -5865,8 +5870,12 @@ languages, switch only when the user asks in the conversation, keep code and
 identifiers verbatim, and leave text written for other readers (commits, PR
 text, code comments, public posts) in the project's own language. The section
 says it outranks the levels' "user's language" line, which is written for the
-auto case. The frame renders `""` only when the level is `default` AND no
-language rule applies.
+auto case. A frame carries one language rule: Answer Only's own "Reply in the
+user's language." (`_ANSWER_ONLY_LANGUAGE_LINE`) closes its rules only when no
+`## Reply language` section renders, a set code or a stored Auto language
+being the more specific rule. Concise keeps its "Preserve the user's language"
+bullet, which is about content too. The frame renders `""` only when the level
+is `default` AND no language rule applies.
 
 Under Auto (no code set) a chat judges its language once, from the first real
 request its person typed that holds enough words (`reply_language.detect`,
@@ -5903,8 +5912,14 @@ Every follow-up turn that is not a post-compaction re-injection also carries a
 short frame (`sections.py::reply_language_refresh`): a one-line reminder of a
 non-default `dashboard.verbosity` level (`_REPLY_STYLE_REMINDERS`, headed
 `## Reply style: <level> (still on)`; none for `default`, none for a Bot whose
-Soul sets its voice) and `## Reply language`: `_reply_language_rule` when a
-language is set, the Auto line above otherwise. Without the style line a Bot's
+Soul sets its voice) and `## Reply language`: when a language is set, the
+rule's short form (`_reply_language_reminder`), the Auto line above otherwise.
+The short form keeps each instruction of `_reply_language_rule` (that language
+whatever messages, tool output or files use, another one only when the user
+asks, precedence over the `[UI LANGUAGE]` reply sentence, payload kept as
+written, the project's language for other readers) and leaves out its reason
+and its "rule above" referent; the session frame, re-sent at resume and after
+compaction, keeps the whole rule. Without the style line a Bot's
 Slack turns and worker reports after the first carried no style rule and ran
 long. Either body keeps the "only when the user
 asks" exception: a user who asks for another language mid-conversation is not
@@ -5917,11 +5932,15 @@ place every follow-up turn is built; the templates and tool output themselves
 are never translated. A worker reads the same line, and its prompt tells it to
 write `work_report` `summary` (shown on the goal board) in that language.
 
-A `subagent:` session is the one kind that does NOT receive the frame
-(`_response_preferences_apply`, resolved through the same runtime-source seam
-as `[RUNTIME]`): its final message is read by its parent agent, which needs the
-caveats and edge cases the `answer_only` level tells the writer to
-drop.
+A `subagent:` session and a workflow run's own (`wf:` and its siblings) are the
+kinds that do NOT receive the frame (`_response_preferences_apply` over
+`sections.AGENT_READ_SOURCES`, resolved through the same runtime-source seam
+as `[RUNTIME]`): the final message goes to a parent agent or to the run's script,
+which needs the caveats and edge cases the `answer_only` level tells the writer to
+drop. A workflow's result is also shown to the person who started the run, so its
+sessions get the reply language as one line outside the frame
+(`workflow_language_line`): the set language, or "Reply in the user's language."
+under Auto. It is sent at session start and with each later step of a named session.
 
 Session-start context is what compaction drops, so `build_message` re-injects
 the block on a continuing turn with `needs_reinjection` set, beside the skills
@@ -5957,6 +5976,19 @@ section stays while `browser_harness.ops.browsing_available()` holds, cannot be
 read, or finds an install an update broke (the first op repairs it), and becomes
 a short pointer otherwise, read at session start; see
 [browser.md](browser.md#capability-model).
+
+`{{SLACK_BEGIN}}` and `{{SLACK_END}}`, and each `{{PERSON_CHAT_BEGIN}}` and
+`{{PERSON_CHAT_END}}` pair, mark spans that follow who reads the session. Both go for
+a session no person reads (`sections.no_person_reads`): a sub-agent's, whose reader is
+its parent, and a workflow run's own, whose reader is its script. Slack's Resume can
+bind any other listed session to a thread ([slack-gateway](slack-gateway.md)). A key
+that a dashboard tab shows keeps the spans: the result tab of a workflow such a session
+started runs a person's turns on that key; see
+[context management § 3](../../architecture/context-management.md#3-sub-agent-sessions-spawn_run).
+The `{{AGENT_READER_BEGIN}}` and `{{AGENT_READER_END}}` pair marks the other reading,
+which a session renders exactly where it loses the person-chat spans.
+A kept span reads as if the file had no markers, and a marker without its partner
+is dropped with its text kept.
 
 The process-lifetime rule of `config/prompt.md` names a one-shot `command` cron
 job, which native Windows refuses at create
@@ -6146,7 +6178,11 @@ allows a direct read of the live files only inside `read_config_text`.
 
 A file that is not UTF-8 raises `resolution.ConfigNotUtf8Error` there, a
 `UnicodeDecodeError` whose text is the path, the line and column of the first byte
-that does not decode, and the fix, and never text of the file. A refused save and the
+that does not decode, and the fix, and never text of the file. A file saved as UTF-16 or
+UTF-32 (Windows PowerShell 5.1's `>`, Notepad's "Unicode"), which
+`user_json.wide_encoding` recognises by its byte-order mark or its NUL pattern, is
+named as such at line 1, column 1, and the file stays ignored rather than decoded: its
+settings would otherwise take effect unreviewed. A refused save and the
 live watcher repeat that text. The loader and the agent-spec readers log it through
 `resolution.log_unread_config`, once in a process for each such place, and
 `syntax_report` reports the file at start as it reports a JSON syntax error. The loader

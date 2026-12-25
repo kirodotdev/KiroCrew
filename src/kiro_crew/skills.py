@@ -27,6 +27,7 @@ import stat
 import sys as _sys
 import threading
 from collections import OrderedDict
+from collections.abc import Collection
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Iterable, Iterator, Literal, NamedTuple
@@ -325,6 +326,25 @@ _DOLLAR_SKILL_PATTERN = re.compile(r"(?<![\w$])\$([a-z0-9][a-z0-9/_-]*)")
 # Cap how many distinct $skills one message may expand — bounds prompt growth and
 # matches the spirit of the per-message trigger cap.
 _MAX_DOLLAR_SKILLS = 5
+
+
+def prune_pending_by_ttl(loader: SkillsLoader) -> int:
+    """Prune *loader*'s pending queue by ``skills.pending_ttl_days``, read from config here.
+
+    Returns the count pruned. Removes nothing while the load stands in for a ``config.json``
+    or ``config.local.json`` that did not read or parse
+    (:func:`kiro_crew.config.unparsed.read_as_defaults`): the owner may keep candidates
+    longer than the TTL such a load holds, so none leaves by age on it; the next call
+    on an unmarked load prunes by the configured TTL as before.
+    """
+    # Deferred so importing this module does not load ``kiro_crew.config.unparsed``.
+    from kiro_crew.config.unparsed import read_as_defaults
+
+    cfg = KiroCrewConfig.load()
+    if read_as_defaults(cfg):
+        logger.info("pending skills: a config file does not read or parse, pruning nothing")
+        return 0
+    return loader.prune_pending(cfg.skills.pending_ttl_days)
 
 
 class SkillContextCapacityError(ValueError):
@@ -1319,6 +1339,7 @@ class SkillsLoader:
         discovery_only: bool = False,
         required_parts_out: list[str] | None = None,
         index_counts_out: dict[str, int] | None = None,
+        unlisted: Collection[str] = (),
     ) -> str:
         """Build a bounded directory over the agent's resolved available set.
 
@@ -1336,6 +1357,7 @@ class SkillsLoader:
             discovery_only=discovery_only,
             required_parts_out=required_parts_out,
             index_counts_out=index_counts_out,
+            unlisted=unlisted,
         )
 
     def _legacy_context(

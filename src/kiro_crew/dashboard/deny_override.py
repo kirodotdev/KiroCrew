@@ -471,8 +471,8 @@ def note_turn_opener(
 
     A turn that is not the owner's or a background one also marks the narrower
     ``_wake_foreign_wrote`` that only a job's wake reads
-    (``background_tasks.wake_withholds_grants``), unless *creator_sent*: the turn is a
-    live send from the chat's verified creator (``background_tasks.creator_vouches``).
+    (``background_tasks.wake_withholds_grants``), unless *creator_sent*: the turn runs a
+    send from the chat's verified creator (``background_tasks.creator_vouches``).
 
     *teammate_sent*: a Shared Crew teammate opened the turn in a session
     (``_turn_teammate_sent``). It follows the chat's mode as the owner's does

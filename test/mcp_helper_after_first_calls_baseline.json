@@ -84,6 +84,7 @@
    "kiro_crew.agent_materialization.first_crewmate",
    "kiro_crew.agent_materialization.fork_refresh",
    "kiro_crew.agent_materialization.guide_platform",
+   "kiro_crew.agent_materialization.heartbeat_tools",
    "kiro_crew.agent_materialization.kiro_hooks",
    "kiro_crew.agent_materialization.managed_mcp",
    "kiro_crew.agent_materialization.mcp_aliases",

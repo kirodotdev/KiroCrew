@@ -1704,6 +1704,7 @@ async def _git_clone_or_pull(
             "--branch",
             branch,
             "--single-branch",
+            "--",
             git_url,
             str(dest),
         ]

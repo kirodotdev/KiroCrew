@@ -64,6 +64,7 @@ from kiro_crew.dashboard.deny_override import (
     teammate_steer_keeps_rights,
 )
 from kiro_crew.dashboard.slot_queue_repository import (
+    LIVE_SENDER_KEY,
     PUT_BACK_KEY,
     RESTORED_QUEUE_KEY,
     is_held_queue_entry,
@@ -789,6 +790,7 @@ async def steer_into_running_turn(
         # (``update_self``), so the turn counts as one the user did not send.
         # Set before the RPC for the reason above; ``chat_runner`` resets it.
         slot._turn_user_sent = False
+    vouched = not owner_origin and creator_vouches(state, slot, sender_key)
     if not owner_origin:
         # Not the owner's: no crew-scoped read; an app's or other dashboard user's ends the mode.
         # A teammate's text in a session leaves the turn's mode as the owner's would, any
@@ -811,7 +813,6 @@ async def steer_into_running_turn(
             slot._turn_contributors = merge_senders(
                 getattr(slot, "_turn_contributors", ()), teammate_origin
             )
-        vouched = creator_vouches(state, slot, sender_key)
         in_session = bool(teammate_origin) and is_teammate_session(slot)
         out = bool(app_actor) or another_persons(
             user_origin, owner_origin, channel_origin, in_session
@@ -880,6 +881,8 @@ async def steer_into_running_turn(
         # server's mark rides the entry as the peer queue arm's does. A nudge's
         # requeue already names its actor (``AUTOMATION_STEER_META``).
         slot._steer_attachment_meta.setdefault(message, {})[SOUND_AUTOMATION_META_KEY] = True
+    if vouched:
+        slot._steer_attachment_meta.setdefault(message, {})[LIVE_SENDER_KEY] = sender_key
     if user_origin and not channel_origin:
         # The composer's own human asked this to act now. Held for the requeue
         # with the attachment lists rather than in the lockstep origin maps,

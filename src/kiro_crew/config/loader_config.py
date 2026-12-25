@@ -23,7 +23,7 @@ from kiro_crew.agent_sdk.backends import (
     launch_effort_supported,
     resolve_cc_permission_mode,
 )
-from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_ACP, capabilities_for
+from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_ACP, SubagentRun, capabilities_for
 from kiro_crew.config.integration_sections import (
     AppSettingsConfig,
     AppUpdatesConfig,
@@ -1702,6 +1702,10 @@ class KiroCrewConfig:
             # same reason: swallowed, its claude session would load and write
             # Claude Code's auto-memory.
             include_memory: bool = True,
+            # The kind of sub-agent run (``turn_session.subagent_run_kind``). NAMED for
+            # the same reason: swallowed, its claude session would mount built-ins it has
+            # no use for.
+            subagent_run: SubagentRun = "",
             # A Default the dashboard slot recorded with no live clear. NAMED for
             # the same reason: swallowed, the start would read back the level the
             # slot's earlier pick left in the workspace cli.json.
@@ -1912,6 +1916,7 @@ class KiroCrewConfig:
                 on_gate_queued=on_gate_queued,
                 side_read_only=side_read_only,
                 include_memory=include_memory,
+                subagent_run=subagent_run,
                 clear_effort_overlay=clear_effort_overlay,
                 # Only a work dir DERIVED from a one-run key is the provider's
                 # to reclaim at shutdown; an explicit ``cwd`` is the caller's

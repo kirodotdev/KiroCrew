@@ -931,6 +931,7 @@ if _typing.TYPE_CHECKING:
         _git_target_has_ambiguous_ssh_userinfo,
         _git_target_has_encoded_authority,
         _git_target_has_query_or_fragment,
+        _git_target_is_option_shaped,
         _git_target_is_unsupported,
         _git_transport_env,
         _git_url_host,

@@ -1892,10 +1892,14 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 # the turn's task published (or known not to come): both wait for
                 # that turn's prompt handoff before they use the background kiro-cli
                 # session. No-ops once titled / in-flight; the instant 60-char
-                # provisional stays as the fallback if the LLM SKIPs or errors. Not
-                # from an app's text on a user's session: the user's turns name it.
+                # provisional stays as the fallback if the LLM SKIPs or errors, or
+                # if the opener is only a greeting and its turn reached the
+                # engine (``on_send``: that turn's chat_done names it). Not from an
+                # app's text on a user's session: the user's turns name it.
                 if may_configure and not slot._titled and not slot._title_in_flight:
-                    _tt = asyncio.create_task(_maybe_auto_title(state, slot))
+                    _tt = asyncio.create_task(
+                        _maybe_auto_title(state, slot, on_send=turn_dispatched)
+                    )
                     # The handle lets chat_done's chained title→refresh pass wait
                     # for this attempt to settle (see title_then_refresh).
                     slot._title_task = _tt

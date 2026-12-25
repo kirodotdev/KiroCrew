@@ -289,6 +289,10 @@ from kiro_crew.dashboard.state_parts.slot_directory import (  # noqa: E402,F401 
     native_subagent_output_tail,
     request_slot_origin,
 )
+from kiro_crew.dashboard.state_parts.slot_ladder import (  # noqa: E402,F401 -- re-exported; see state_parts
+    init_ladder_fields,
+    retry_wait,
+)
 from kiro_crew.dashboard.state_parts.slot_list_hold import (  # noqa: E402,F401 -- re-exported; see state_parts
     _SLOT_LIST_PARTIAL_DEADLINE_S,
 )

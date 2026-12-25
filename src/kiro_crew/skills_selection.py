@@ -57,9 +57,9 @@ _FAMILY_LINE_MAX_LABELS = 6
 # few verbose descriptions can't dominate the block. Sized as a guardrail against
 # a pathological description rather than a routine trim: the description is the
 # only signal the model has for deciding whether to load a skill, so the cap sits
-# above the typical length (~290 chars across the built-in set) and bites only the
-# outliers. Descriptions also arrive from the public registry, where their length
-# is not ours to control — hence a cap rather than hand-trimming.
+# above a packaged one's target (200 characters, test_builtin_skill_index_line.py)
+# and bites only the outliers. Descriptions also arrive from the public registry,
+# where their length is not ours to control — hence a cap rather than hand-trimming.
 _SHORT_DESC_CHARS = 300
 # A skill whose file mtime is within this window gets a recency boost in the
 # ranking so a freshly-added, never-used skill still surfaces instead of being

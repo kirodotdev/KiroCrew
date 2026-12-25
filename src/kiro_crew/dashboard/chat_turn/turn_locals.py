@@ -135,6 +135,9 @@ class _ChatTurn:
     _sound_automation: "bool | None"
     # A peer's live send's resolved caller slot key (``_run_chat``'s ``_live_sender_key``).
     _live_sender_key: "str"
+    # That key when it vouched as the turn opened, else empty: what a retry carries on,
+    # so Trust picked on the creator meanwhile does not speak for this turn's text.
+    _vouched_sender: "str"
     _outside_text: "bool"
     regenerate_hint: "str"
     _on_consumed: "Callable[[bool], None] | None"
@@ -319,6 +322,13 @@ class _ChatTurn:
     # The permission request being decided had its PreToolUse hooks fired by the
     # gate and they passed; reset at the start of each request's decision.
     _pre_tool_hooks_fired: "bool"
+    # The (hook name, note) pairs the request's PreToolUse hooks left for the model
+    # (``_fire``), steered once the call is approved; reset with the flag above.
+    _pre_tool_hook_notes: "list[tuple[str, str]]"
+    # The request being decided is a sub-agent's (its own ``sub_session_id`` or a
+    # native child's call): its notes are not steered, since the steer would reach
+    # this turn's own session, not the child that asked.
+    _pre_tool_hook_note_child: "bool"
     _produced_visible_output: "bool"
     _pending_budget_notice_text: "str | None"
     _provider_budget_banner: "bool"
@@ -605,6 +615,7 @@ class _ChatTurn:
         self._turn_actor = _turn_actor
         self._sound_automation = _sound_automation
         self._live_sender_key = _live_sender_key
+        self._vouched_sender = ""
         self._outside_text = _outside_text
         self.regenerate_hint = regenerate_hint
         self._on_consumed = _on_consumed
