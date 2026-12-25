@@ -605,9 +605,10 @@ _SCENARIOS: dict[str, tuple[_Scenario, _Outcome]] = {
 def _drop_scenario_frames() -> None:
     """Drop the tracebacks the errors in this module's tables hold.
 
-    The tables (``_SCENARIOS``, ``_STEP_PROMPT_PATHS``) build their errors once, at
-    import, and each raise adds that test's frames (gateways, schedulers, mocks) to the
-    traceback the error already holds, so without this the tables grow with every test.
+    The tables (``_SCENARIOS``, ``_STEP_PROMPT_PATHS``, ``_DELIVERED_THEN_RESET_FAILS``)
+    build their errors once, at import, and each raise adds that test's frames
+    (gateways, schedulers, mocks) to the traceback the error already holds, so without
+    this the tables grow with every test.
     Walks the module's containers and its own dataclass rows, and every exception's
     cause and context.
     """
@@ -910,20 +911,22 @@ _RESET_FAILED = _alert("RuntimeError: provider shutdown failed")
 _DELIVERED = ("Cron: llm-job", _RESULT)
 
 
+#: A table, so ``_drop_scenario_frames`` reaches these rows' errors too.
+_DELIVERED_THEN_RESET_FAILS = (
+    _Scenario(reset_error=_failed_shutdown()),
+    # The backoff's re-run delivers, and its own frame ends the session.
+    _Scenario(claims=(_transient(),), reset_error=_failed_shutdown()),
+    # The re-run on a fresh runtime delivers, after the reset that ended the dead one.
+    _Scenario(claims=(_process_exited(),), reset_error=_failed_shutdown(), resets_before_error=1),
+    _Scenario(
+        claims=(_SHARED_RUNTIME_DIES,), reset_error=_failed_shutdown(), resets_before_error=1
+    ),
+)
+
+
 @pytest.mark.parametrize(
     "scenario",
-    [
-        _Scenario(reset_error=_failed_shutdown()),
-        # The backoff's re-run delivers, and its own frame ends the session.
-        _Scenario(claims=(_transient(),), reset_error=_failed_shutdown()),
-        # The re-run on a fresh runtime delivers, after the reset that ended the dead one.
-        _Scenario(
-            claims=(_process_exited(),), reset_error=_failed_shutdown(), resets_before_error=1
-        ),
-        _Scenario(
-            claims=(_SHARED_RUNTIME_DIES,), reset_error=_failed_shutdown(), resets_before_error=1
-        ),
-    ],
+    _DELIVERED_THEN_RESET_FAILS,
     ids=[
         "a delivered run",
         "a run delivered by its backoff re-run",
