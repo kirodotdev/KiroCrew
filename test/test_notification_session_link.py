@@ -239,6 +239,19 @@ async def test_a_stopped_chats_note_reopens_the_archived_chat(monkeypatch, tmp_p
     assert not state._slots[tab]._titled
 
 
+def test_a_gateway_note_that_names_an_open_tab_names_its_transcript(monkeypatch, tmp_path):
+    """A job's result note names only its tab, which is not named after its transcript."""
+    state = _make_state(monkeypatch, tmp_path)
+    _open_cron_tab(state, monkeypatch)
+
+    note = state.notify("cron", "Cron: nightly", "done", meta={"slot": "cron-abc"})
+    assert note.get("history_key") == "cron:abc"
+    # A tab that is not open names no transcript, and a key the producer gave stands.
+    assert "history_key" not in state.notify("agent", "t", "b", meta={"slot": "chat-9-9"})
+    given = state.notify("agent", "t", "b", meta={"slot": "cron-abc", "history_key": "cron:abc:r1"})
+    assert given["history_key"] == "cron:abc:r1"
+
+
 async def _send_message_fallback(
     state: DashboardState, attribution_session: str, options: list[str] | None = None
 ) -> None:

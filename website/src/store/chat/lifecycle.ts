@@ -334,7 +334,7 @@ export const resumeFromHistory = createAsyncThunk<
     // it. A resume rebuilds the slot from its transcript and can take seconds;
     // the fulfilled reducer asks `forkMayOpen` before it opens the session.
     const origin = captureForkOrigin(getState() as RootState)
-    const d = await (slot ? api.resumeChatSlot(key, title, slot) : api.resumeChatSlot(key, title))
+    const d = await api.resumeChatSlot(key, title, ...(slot ? [slot] : []))
     if (d.ok) {
       // A resume re-bases the cursor of the chat it opens, which may own the page in flight.
       abortActiveOlderFetch()

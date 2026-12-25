@@ -42,11 +42,18 @@ export function hiddenChatAppPage(
 }
 
 /** What reopens the closed chat a note names: its tab, its transcript, and no
- *  title, since the note's own is not the chat's. A note stored without
- *  `history_key` gets the key its tab's name implies: a channel tab is named
- *  after its transcript, any other chat's transcript is `dashboard:<slot>`.
- *  shortcut: a tab bound to another session (a scheduled job, a Task Runner
- *  result) cannot be told by its name, so such an older note still opens empty. */
-export function noteResumeTarget(slot: string, note: { history_key?: string }): { key: string; slot: string; title: string } {
-  return { key: note.history_key || (slotChannelNamespace(slot) ? slot : `dashboard:${slot}`), slot, title: '' }
+ *  title, since the note's own is not the chat's. An app writes its note's fields
+ *  itself, so the transcript it names opens under its own name, never as another
+ *  tab. A note stored without `history_key` gets the key its tab's name implies: a
+ *  channel tab is named after its transcript, a job's tab `cron-<job id>` runs on
+ *  `cron:<job id>` (the gateway's `slot_transcript_key`), any other chat's
+ *  transcript is `dashboard:<slot>`.
+ *  shortcut: a Task Runner result or one run's own cron tab cannot be told by its
+ *  name, so such an older note still opens empty. */
+export function noteResumeTarget(slot: string, note: { history_key?: string; source?: string }): { key: string; slot: string; title: string } {
+  const named = note.history_key
+  if (named) return { key: named, slot: note.source?.startsWith('app:') ? named : slot, title: '' }
+  if (slotChannelNamespace(slot)) return { key: slot, slot, title: '' }
+  const isJobTab = /^cron-[0-9a-f]{8}$/.test(slot)
+  return { key: isJobTab ? slot.replace('cron-', 'cron:') : `dashboard:${slot}`, slot, title: '' }
 }

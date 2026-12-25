@@ -567,8 +567,8 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     endWait: (slot: string, waitId: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/end-wait', { wait_id: waitId }).then(j),
     approveChatSlot: (slot: string, action: string, extra?: Record<string, string | number>) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/approve', { action, ...extra }).then(j),
     /** `key` is the transcript to load, `slot` the tab to open it as when that is not the same name.
-     *  An empty `title` names nothing: a chat with no saved title stays untitled. */
-    resumeChatSlot: (key: string, title?: string, slot: string = key) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/resume', { name: slot, key, title: title ?? key }).then(j),
+     *  With `slot`, an empty `title` is sent as it is: a chat with no saved title stays untitled. */
+    resumeChatSlot: (key: string, title?: string, slot?: string) => post('/api/chat/slots/' + encodeURIComponent(slot ?? key) + '/resume', { name: slot ?? key, key, title: slot === undefined ? title || key : title }).then(j),
     forkChatSlot: (slot: string, atIndex?: number, prompt?: string, mode?: string, direction?: string, messageId?: string, memoryMode?: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/fork', { ...(atIndex !== undefined ? { at_message_index: atIndex } : {}), ...(messageId ? { at_message_id: messageId } : {}), ...(prompt ? { prompt } : {}), ...(mode ? { mode } : {}), ...(direction ? { direction } : {}), ...(memoryMode ? { memory_mode: memoryMode } : {}) }).then(j),
     sideTools: () => fetch('/api/chat/side/tools').then(j) as Promise<{ read_only_tools: boolean; claude_adapter_outdated: boolean; claude_adapter_min_version: string; claude_adapter_update_command: string; config_unavailable: boolean }>,
     sideState: (slot: string) => fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/side').then(j) as Promise<SideSnapshot>,

@@ -41,6 +41,7 @@ describe('NotificationDetailPanel Resume chat', () => {
     ['a Task Runner review tab under its own name', 'task-review-ab', 'taskrunner:t1:chat:ab', 'taskrunner:t1:chat:ab'],
     ["the tab's own transcript for an older note that names none", 'chat-2-200', undefined, 'dashboard:chat-2-200'],
     ["a channel tab's transcript for an older note that names none", 'slack_1700000000.123456', undefined, 'slack_1700000000.123456'],
+    ["a job's transcript for an older note that names none", 'cron-0a1b2c3d', undefined, 'cron:0a1b2c3d'],
   ])('reopens %s', async (_name, slot, history_key, transcript) => {
     renderWithProviders(<NotificationDetailPanel n={{ ...note(history_key), slot }} onClose={() => {}} />)
 
@@ -49,13 +50,22 @@ describe('NotificationDetailPanel Resume chat', () => {
     await waitFor(() => expect(api.resumeChatSlot).toHaveBeenCalledExactlyOnceWith(transcript, '', slot))
   })
 
+  it("opens the transcript an app's note names under its own name, never as the tab the note names", async () => {
+    renderWithProviders(<NotificationDetailPanel n={{ ...note('dashboard:chat-9-9'), source: 'app:notes' }} onClose={() => {}} />)
+
+    await userEvent.click(screen.getByRole('button', { name: /Resume chat/i }))
+
+    await waitFor(() => expect(api.resumeChatSlot).toHaveBeenCalledExactlyOnceWith('dashboard:chat-9-9', '', 'dashboard:chat-9-9'))
+  })
+
   it("sends the tab name, the transcript key and no title apart", async () => {
     const { api: wire } = await vi.importActual<typeof import('../api/client')>('../api/client')
     const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"ok":true}', { status: 200 }))
     onTestFinished(() => { fetched.mockRestore() })
 
     await wire.resumeChatSlot('taskrunner:t1:chat:ab', '', 'task-review-ab')
-    await wire.resumeChatSlot('dashboard_chat-1')
+    // Every other caller names no tab, and its empty title still falls back to the key.
+    await wire.resumeChatSlot('dashboard_chat-1', '')
 
     const sent = fetched.mock.calls.map(([url, init]) => [url, JSON.parse(String(init?.body))])
     expect(sent).toEqual([
