@@ -786,6 +786,7 @@ class _GateMixin(ManagerComponent):
         # parent's post-restart one. The trace origin is pinned on the same first pass. Imported
         # here: this body runs on the facade's globals.
         from kiro_crew.messaging import owner_grants
+        from kiro_crew.shared_crew import turn_sender as _turn_sender
         from kiro_crew.subagent_manager.admission.gate_reporting import pin_spawn_origins
 
         _crew_log_asked = pin_spawn_origins(
@@ -795,13 +796,7 @@ class _GateMixin(ManagerComponent):
         _owner_grants_withheld = owner_grants.admitted_withheld(
             self._manager, parent_session_key, _owner_grants_withheld, _from_queue
         )
-        from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
-
-        _row_senders = (
-            list(_spawn_senders)
-            if _spawn_senders is not None
-            else (None if _from_queue else list(SPAWN_SENDERS.get()))
-        )
+        _row_senders = _turn_sender.queue_row_senders(_spawn_senders, _from_queue)
         queue_params: dict = {
             "task": task,
             "parent_session_key": parent_session_key,
@@ -864,9 +859,7 @@ class _GateMixin(ManagerComponent):
             # The chat's row this spawn came from: read again at the drain, it would be a later one.
             "_live_place": _live_place,
             "_owner_grants_withheld": _owner_grants_withheld,
-            # Same reason: who the run rests on, read from the route when it is first
-            # admitted, so a durable row drained after a restart still names them.
-            "_spawn_senders": _row_senders,
+            "_spawn_senders": _row_senders,  # same; who it rests on, through a restart
             # Same rule for the asking turn: `spawn_async` re-enters from this
             # dict (prepare -> write -> re-enter), so a follow-up whose asking
             # ordinal was pinned by its watcher would otherwise be re-read from

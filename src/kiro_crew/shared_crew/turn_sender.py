@@ -58,6 +58,7 @@ __all__ = [
     "of_row",
     "of_rows",
     "of_turn",
+    "queue_row_senders",
     "recorded",
     "recorded_conversation",
     "reached",
@@ -409,6 +410,19 @@ def run_steer_refused(info: Any, token: object) -> None:
     if holds.pop(token, None) is None:
         return
     _run_steers_apply(info, holds)
+
+
+def queue_row_senders(carried: object, from_queue: bool) -> list[str] | None:
+    """What a sub-agent's queue row keeps of who it rests on: what the row it was drained
+    from carried, else the spawning route's (``deny_override.SPAWN_SENDERS``). ``None``
+    for a row an older build wrote, drained again."""
+    if isinstance(carried, (list, tuple)):
+        return list(merge(tuple(carried)))
+    if from_queue:
+        return None
+    from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
+
+    return list(SPAWN_SENDERS.get())
 
 
 def of_follow_ups(info: Any, messages: Any) -> Senders:
