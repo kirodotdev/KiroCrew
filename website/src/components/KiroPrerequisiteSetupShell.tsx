@@ -11,6 +11,7 @@ import { useScrollEdgesY } from '../hooks/useScrollEdges'
 import { Btn } from './ui'
 import { CopyCommand } from './agentHarness'
 import ErrorNotice from './ErrorNotice'
+import SetupSettingsExit from './KiroPrerequisiteSettingsExit'
 import { i18nT } from '../i18n/t'
 import { signInSentence } from '../api/signInCommand'
 import { isUnansweredRead } from '../api/queryClient'
@@ -80,7 +81,7 @@ export function SetupShell({
               data-testid="gate-scroll-region"
               className="flex min-h-0 flex-1 flex-col overflow-y-auto"
             >
-              <div ref={attachScrollContent} className="my-auto w-full px-6 py-8 sm:px-10 sm:py-10">{children}</div>
+              <div ref={attachScrollContent} className="my-auto w-full px-6 py-8 sm:px-10 sm:py-10">{children}<SetupSettingsExit /></div>
             </div>
             {/* `from-card` matches SECTION_CLASS's own `bg-card`, so the fade
                 dissolves into the column rather than onto a mismatched surface.

@@ -7355,7 +7355,14 @@ still refresh while the dashboard body is blocked. On a new gateway it:
    later" lines name **Settings > Agent Harness** (`/settings/agent`), where
    the same switch lives after setup, so a user who set up with a non-Kiro
    agent can reach it (the old `/developer?tab=agent-backend` link redirects
-   there);
+   there). Every setup screen the owner sees while the LTS gate is open, other
+   than the retry screen of a status read that failed, ends with **Open Settings**, which opens the app on that page
+   (`KiroPrerequisiteSettingsExit.tsx`). A pop-out or embedded pane cannot show
+   Settings, so its setup screen has no such button. The button is
+   off while a setup action runs, so that a failure shows first. The exit
+   lasts for that page load and saves nothing: the app stays open, Import setup and
+   the tour stay closed, and a reload shows the setup screen again while no agent
+   is ready;
 3. shows the Linux/macOS or Windows one-line Kiro CLI install command to copy,
    and links to Kiro's official setup page (`OFFICIAL_INSTALL_DOCS_URL`,
    `https://kiro.dev/cli/`). On a Linux host without `unzip`, which the
@@ -7489,7 +7496,8 @@ waiting on — installing from kiro.dev and signing in, possibly from a terminal
 touch the gateway not at all, so a latch-reading poll could never observe either
 and the gate would hold until the user pressed Check again. The cost is bounded to
 exactly this screen: two short `kiro-cli` spawns per interval, ending the moment
-`ready` flips, and a returning user never reaches it. This does NOT reintroduce
+`ready` flips or the owner leaves for Settings (`leftSetup`: the latch every 30s, and no
+harness-picker poll, unless the LTS gate closes), and a returning user never reaches it. This does NOT reintroduce
 reauthentication chrome for an established install — that decision is unchanged
 (see "The dashboard does not guide the user to sign in").
 
