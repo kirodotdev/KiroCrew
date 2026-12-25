@@ -52,6 +52,12 @@ _MANIFESTS = {
     )
 }
 _SECRET = "sk-ant-api03-" + "abcdefghijklmnopqrstuvwxyz0123456789"
+#: Set stamps for a turn that precedes an approval or a question. That item's own stamp
+#: is ``time.time()``, a float; a row's is a microsecond ISO string. Read in the same tick
+#: of a coarse clock (about 15.6 ms on Windows), the parsed row can round past the
+#: float, which places the item before its own turn.
+_TURN_ASKED = "2026-01-01T00:00:00+00:00"
+_TURN_REPLIED = "2026-01-01T00:00:01+00:00"
 
 
 @pytest.fixture(autouse=True)
@@ -575,8 +581,8 @@ async def test_a_question_item_carries_the_cards_brief_and_its_chat_context(
     state, smart, monkeypatch
 ):
     slot = state.get_or_create_slot("chat-q", origin=SlotOrigin.USER)
-    slot.append("user", "Move the build cache", "msg msg-u", meta={"human": True})
-    slot.append("assistant", "Half done; I need a region.", "msg msg-a")
+    slot.append("user", "Move the build cache", "msg msg-u", meta={"human": True}, ts=_TURN_ASKED)
+    slot.append("assistant", "Half done; I need a region.", "msg msg-a", ts=_TURN_REPLIED)
     ask_id = await _open_briefed_card(state, monkeypatch, "chat-q")
     async with _serve(state) as client:
         body = await _inbox(client)
@@ -728,8 +734,8 @@ async def test_an_item_that_outlives_its_turn_keeps_that_turns_background(state,
     """A chat stops on one request, its note stays unread, and the chat goes on with
     another: the note, and an approval or a question from before, still show the first."""
     slot = state.get_or_create_slot("chat-a", origin=SlotOrigin.USER)
-    slot.append("user", "Move the build cache", "msg msg-u", meta={"human": True})
-    slot.append("assistant", "Half of it is moved.", "msg msg-a")
+    slot.append("user", "Move the build cache", "msg msg-u", meta={"human": True}, ts=_TURN_ASKED)
+    slot.append("assistant", "Half of it is moved.", "msg msg-a", ts=_TURN_REPLIED)
     task = await _coordinator(state, "agent:sweep", slot="chat-a", tool_purpose="Delete it")
     _question(state, "ask-1", "chat-a", state._pending_approvals["agent:sweep"]["ts"])
     note = _note(state)
@@ -863,16 +869,22 @@ async def test_the_response_matches_the_contract_fixture(state, smart, monkeypat
     """Every kind, through the real handler, equals the committed fixture the
     dashboard's join is tested against, so the two halves cannot drift apart."""
     approval_slot = state.get_or_create_slot("chat-approval", origin=SlotOrigin.USER)
-    approval_slot.append("user", "Clear the build cache", "msg msg-u1", meta={"human": True})
-    approval_slot.append("assistant", "The cache is full; I will delete it.", "msg msg-a1")
+    approval_slot.append(
+        "user", "Clear the build cache", "msg msg-u1", meta={"human": True}, ts=_TURN_ASKED
+    )
+    approval_slot.append(
+        "assistant", "The cache is full; I will delete it.", "msg msg-a1", ts=_TURN_REPLIED
+    )
     task = await _coordinator(
         state, "cron:sweep", slot="chat-approval", tool_purpose="Delete the old build cache"
     )
     future = _native(state, "chat-native", "req-1")
     state._slots["chat-native"].append("user", "List the hosts", "msg msg-u2", meta={"human": True})
     q_slot = state.get_or_create_slot("chat-q", origin=SlotOrigin.USER)
-    q_slot.append("user", "Move the build cache", "msg msg-u3", meta={"human": True})
-    q_slot.append("assistant", "Half done; I need a region.", "msg msg-a3")
+    q_slot.append(
+        "user", "Move the build cache", "msg msg-u3", meta={"human": True}, ts=_TURN_ASKED
+    )
+    q_slot.append("assistant", "Half done; I need a region.", "msg msg-a3", ts=_TURN_REPLIED)
     await _open_briefed_card(state, monkeypatch, "chat-q")
     _choice(state, "chat-choice")
     # The same wait as the choice, cut from its reply: listed once, as the choice.
