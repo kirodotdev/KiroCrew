@@ -56,6 +56,7 @@ class _FakeAws:
         self.waited: list[str] = []
         self.tokens: list[str] = []
         self.sinks: dict = {}
+        self.own_groups: dict = {}
         self.on_wait = lambda: None
         monkeypatch.setattr(ec2, "find_stack", lambda *a, **k: None)
         monkeypatch.setattr(source_mod, "ensure_instance_boundary", lambda *a, **k: _BOUNDARY_ARN)
@@ -95,6 +96,7 @@ class _FakeAws:
         )
 
     def _run(self, argv, profile="", region="", **k):
+        self.own_groups[argv[1]] = k.get("own_group", False)
         if argv[1] in ("create-stack", "wait"):
             self.sinks[argv[1]] = k.get("proc_sink")
         if argv[1] == "create-stack":

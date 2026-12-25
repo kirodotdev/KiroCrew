@@ -1366,6 +1366,9 @@ def _create_new_stack(
         region,
         timeout=_DEPLOY_TIMEOUT,
         proc_sink=proc_sink,
+        # The cancel behind the sink ends the whole group. Not on macOS: launchd ends the
+        # gateway's own group when it restarts the job, and this call must end with it.
+        own_group=proc_sink is not None and not platform_compat.IS_MACOS,
     )
     return rc, out, err, stack_id
 

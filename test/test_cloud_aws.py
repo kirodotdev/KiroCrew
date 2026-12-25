@@ -115,6 +115,19 @@ class TestRunAws:
         assert "PYTHONHOME" not in env
         assert env.get("KC_UNRELATED_SETTING") == "kept"
 
+    @pytest.mark.parametrize("asked", [{}, {"own_group": True}], ids=["default", "own-group"])
+    def test_only_a_call_that_asks_leaves_the_terminals_group(self, monkeypatch, asked):
+        spawned: list = []
+
+        def fake_popen(*a, **k):
+            spawned.append(k["start_new_session"])
+            raise FileNotFoundError("aws")
+
+        monkeypatch.setattr(aws, "wrap_argv", lambda argv, mode: (argv, ""))
+        monkeypatch.setattr(aws, "popen_limited", fake_popen)
+        assert aws.run_aws(["sts", "get-caller-identity"], **asked)[0] == 127
+        assert spawned == [bool(asked)]
+
     def test_spawn_gets_widened_path_for_credential_process(self, monkeypatch, tmp_path):
         """A GUI-launched gateway's minimal PATH must not hide ``credential_process``.
 

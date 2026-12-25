@@ -341,6 +341,7 @@ def run_aws(
     timeout: int = DEFAULT_TIMEOUT,
     proc_sink: Optional[Any] = None,
     visible_dirs: tuple[str, ...] = (),
+    own_group: bool = False,
 ) -> tuple[int, str, str]:
     """Run a single ``aws`` CLI command. Returns ``(returncode, stdout, stderr)``.
 
@@ -369,6 +370,10 @@ def run_aws(
     are passed to the sandbox as ``extra_visible_dirs``, which lifts the mask for
     this child only.
 
+    ``own_group`` starts the call in a session, and so a process group, of its own, for
+    a caller that ends the whole group. It has no controlling terminal then: a
+    ``credential_process`` cannot prompt on it, and its Ctrl+C does not reach the call.
+
     On Linux a call whose launch another process's config save refused under the
     sandbox pin (``kirocrew config set`` in a terminal) runs once more, with its own
     pass and pin. Nothing ran in the refused one. A second refusal, or a launch a
@@ -376,13 +381,13 @@ def run_aws(
     """
     assert_chokepoint_allowed(args)
     argv = _build_argv(args, profile, region)
-    result, refused = _run_aws_once(args, argv, timeout, proc_sink, visible_dirs)
+    result, refused = _run_aws_once(args, argv, timeout, proc_sink, visible_dirs, own_group)
     if refused:
         logger.info(
             "aws call's launch was refused by a config save under its sandbox pin; "
             "running it once more"
         )
-        result, _ = _run_aws_once(args, argv, timeout, proc_sink, visible_dirs)
+        result, _ = _run_aws_once(args, argv, timeout, proc_sink, visible_dirs, own_group)
     return result
 
 
@@ -392,6 +397,7 @@ def _run_aws_once(
     timeout: int,
     proc_sink: Optional[Any],
     visible_dirs: tuple[str, ...],
+    own_group: bool,
 ) -> tuple[tuple[int, str, str], bool]:
     """One sandboxed run of *argv* for :func:`run_aws`, and whether to run it again.
 
@@ -416,6 +422,7 @@ def _run_aws_once(
                 aws_spawn_command(sandboxed),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                start_new_session=own_group,
                 # The CLI writes UTF-8 because it inherits the PYTHONUTF8=1 that
                 # ensure_utf8_console publishes, which aws-cli v1 and v2 honour.
                 # A locale decode would read that as the Windows ANSI code page.
@@ -569,7 +576,7 @@ def checked(
     on an authorization failure the precise denied action is attached as
     ``missing_action`` so the UI can tell the user exactly what to grant.
     """
-    run_extra = {"visible_dirs": visible_dirs} if visible_dirs else {}
+    run_extra: dict[str, Any] = {"visible_dirs": visible_dirs} if visible_dirs else {}
     rc, out, err = run_aws(args, profile, region, timeout=timeout, **run_extra)
     if rc != 0:
         missing = map_missing_action(err)

@@ -15,6 +15,7 @@ import pytest
 from test_cloud_ec2_capacity_retry import _FakeAws
 
 import kiro_crew.cloud.source as source_mod
+from kiro_crew import platform_compat
 from kiro_crew.cloud import aws, ec2
 from kiro_crew.cloud import launch_engine as le
 from kiro_crew.cloud import sizes
@@ -93,6 +94,7 @@ def test_the_id_is_reported_before_the_wait_which_goes_by_it(fake: _FakeAws) -> 
     sid = fake.stack_id(1)
     assert reported == [sid] and seen_at_wait == [[sid]] and fake.waited == [sid]
     assert result.instance_id == "i-1"
+    assert fake.own_groups["wait"] is False, "no cancel watch: it keeps the terminal"
 
 
 def test_a_name_taken_after_the_lookup_is_refused_and_nothing_is_touched(
@@ -206,8 +208,15 @@ def test_a_cancel_can_end_the_wait_but_never_the_create_call(fake: _FakeAws) -> 
     with pytest.raises(aws.AWSError):
         _create(fake, reported, proc_sink=sink, cancelled=lambda: True)
     assert fake.sinks == {"create-stack": None, "wait": sink}
+    assert fake.own_groups == {"create-stack": False, "wait": not platform_compat.IS_MACOS}
     assert reported == [fake.stack_id(1)], "the cancel's rollback deletes by this id"
     assert fake.deleted == 0 and fake.deployed == ["subnet-0c"]
+
+
+def test_the_wizards_deploy_stays_in_the_terminals_group(fake: _FakeAws) -> None:
+    # It hands a sink too, for its Ctrl+C, but never ``create_only``.
+    ec2.deploy(tag=TAG, tier=fake.tier, region="us-east-1", ship_source=True, proc_sink=object())
+    assert fake.own_groups == {"deploy": False}
 
 
 def test_each_create_carries_its_own_request_token(fake: _FakeAws) -> None:

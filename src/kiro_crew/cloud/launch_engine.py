@@ -17,6 +17,7 @@ daemon thread ends that blocked deploy once the launch is cancelled.
 from __future__ import annotations
 
 import logging
+import signal
 import subprocess
 import threading
 from typing import Any, Callable, Optional
@@ -58,28 +59,89 @@ def _end_deploy_on_cancel(
     returns. Once *cancelled* answers True, the watch ends the processes under the
     deploy, each pinned to its start identity, and then the deploy itself: the
     sandbox launcher forks the CLI, and that child holds the pipes ``run_aws``
-    reads until they close. The deploy then fails at once, so the launch's cancel
+    reads until they close. On Linux the deploy's own process group is stopped
+    meanwhile, so nothing in it starts or reaps a process between the read and the
+    kill; macOS has no such group (``ec2._create_new_stack`` says why). The deploy
+    then fails at once, so the launch's cancel
     path deletes the stack while AWS is still creating it. The watch runs until
     stopped, so each later spawn the sink is handed (``run_aws`` starting a refused
     launch once more) is ended too.
     """
-    procs: list[subprocess.Popen[Any]] = []
+    procs: list[tuple[subprocess.Popen[Any], str | None]] = []  # each with its start id
     stop = threading.Event()
+
+    def reads_as(pid: int, *states: str) -> bool:
+        stat = platform_compat.read_proc_stat(pid)
+        return stat is not None and stat.state in states
+
+    def all_stopped(*pids: int) -> bool:
+        return all(reads_as(pid, "T", "Z", "X") for pid in pids)
+
+    def within_a_second(test: Callable[[], bool]) -> bool:
+        return any(test() or stop.wait(0.01) for _ in range(100)) and test()
+
+    def end_children(proc: subprocess.Popen[Any], started: str | None) -> None:
+        def is_the_deploy() -> bool:
+            # Once the deploy is reaped its pid, and so the tree under it, may be a stranger's.
+            return bool(started) and platform_compat.get_process_start_id(proc.pid) == started
+
+        def members() -> dict[int, int | None]:
+            return platform_compat.linux_pgroup_members(proc.pid) or {}
+
+        own_group = platform_compat.IS_LINUX
+        if own_group:
+            # Stopped, the launcher cannot exit, so its pid (the group's id too) stays its own.
+            proc.send_signal(signal.SIGSTOP)
+            if not within_a_second(lambda: reads_as(proc.pid, "T")) or not is_the_deploy():
+                return
+            platform_compat.kill_process_group(proc.pid, signal.SIGSTOP)
+            # A fork in flight shows its child once its parent has stopped: read after that.
+            if not within_a_second(lambda: all_stopped(proc.pid, *members())):
+                return
+        tree = list(reversed(platform_compat.pinned_descendants(proc.pid) or []))
+        if not tree or not is_the_deploy():
+            return
+        held = True
+        if own_group:
+            # A helper whose parent has exited is under init now, but still in the group.
+            # Its start id is that read's own: a later one may be a stranger's.
+            group = members()
+            known = {proc.pid, *(pid for pid, _ in tree)}
+            tree += [(p, str(ticks)) for p, ticks in group.items() if ticks and p not in known]
+            # Only a stopped parent cannot reap a child and free its pid before the signal.
+            held = all(group.get(pid) for pid in (proc.pid, *group)) and within_a_second(
+                lambda: all_stopped(*(pid for pid, _ in tree))
+            )
+        sig = platform_compat.SIGKILL
+        for pid, start_id in tree:
+            # Tried once: by pid, one already killed and reaped may be a stranger. An exited
+            # orphan needs no signal, and init may reap it and free its pid at any time.
+            if platform_compat._pidfd_signal_pinned(pid, start_id, sig) is False and held:
+                if not own_group or reads_as(pid, "T"):
+                    platform_compat._signal_pinned_pid(pid, start_id, sig)
+        if not held:
+            return  # the caller ends the whole group
+        if own_group:
+            platform_compat.kill_process_group(proc.pid, signal.SIGCONT)
+        # Only the launcher reaps the CLI it forked, and then it exits.
+        proc.wait(timeout=5)
 
     def watch() -> None:
         while not stop.wait(_CANCEL_POLL_S):
-            proc = procs[-1] if procs else None
+            proc, started = procs[-1] if procs else (None, None)
             if proc is None or proc.poll() is not None or not cancelled():
                 continue
-            # Listed before the launcher dies: its children would lose the link to it.
-            tree = reversed(platform_compat.process_descendants(proc.pid))
-            platform_compat.terminate_pids_pinned(
-                [(pid, platform_compat.get_process_start_id(pid) or "") for pid in tree]
-            )
-            proc.kill()
+            try:
+                end_children(proc, started)
+            except Exception:  # noqa: BLE001 - a stopped deploy must still be ended
+                logger.warning("cancelled deploy's processes not all ended", exc_info=True)
+            platform_compat.kill_popen_tree(proc)
+
+    def sink(proc: subprocess.Popen[Any]) -> None:
+        procs.append((proc, platform_compat.get_process_start_id(proc.pid)))
 
     threading.Thread(target=watch, name="launch-deploy-cancel", daemon=True).start()
-    return procs.append, stop.set
+    return sink, stop.set
 
 
 class _RealSigninHandle:
