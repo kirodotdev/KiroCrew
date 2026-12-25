@@ -2050,21 +2050,26 @@ with nothing new in them. They all go through `kiro_crew.verdict_log.say`:
 | an MCP server not declared or withheld | `kas_agents_mcp_servers._project_mcp_servers` | agent, server |
 | a credential field not relayed | `kas_agents_mcp_servers._project_mcp_servers` | agent, server |
 | an `oauth` block or its `mode` not sent | `kas_engine_features.carry_oauth` | agent, server |
+| the MCP Tool Search decision the handshake sends | `runtime_spawn_launch._handshake_client_capabilities` | agent |
+| MCP switched off for a tool-less agent | `runtime_spawn_launch._send_mcp_off_if_toolless` | agent |
+| the gate row that keeps a spec off KAS's own loader | `kas_engine_loader.defers_behind_engine_loader` | agent |
 
 A line is logged at INFO the first time its key is met and whenever its text for that
 key changes, and at DEBUG while it stays the same. While the logger's gate drops INFO
 (`agent.log_level` is WARNING by default) nothing is remembered, so the first start
 after the level is raised says each line. The outcome no line states ends the key
 (`verdict_log.end`: the allow travels, the guard is off, no hook covers anything, the
-server is declared, the ceiling governs the server or `mcp.honour_auto_approve` is
-off), so the line returns at INFO when the decision does. A server the projection
+server is declared, the ceiling governs the server, `mcp.honour_auto_approve` is
+off, a start leaves MCP on for a tool-less agent's key, or no gate row pins the
+agent), so the line returns at INFO when the decision does. A server the projection
 skips (not declared, a registry pointer, a stubbed name) ends its credential-field and
 oauth keys too. A writer that declines the
 opt-in for its own map, or a read-only filter pass (`audit=False`), does not end the
 honoured line. The memo holds at most `verdict_log.MAX_KEYS` (1,024) keys and drops
 the oldest past that. Only the log line changes: every `_audit_permission_decision`
 call and every SEL row is still made on every start. Pinned by
-`test_start_verdict_log_once.py`.
+`test_start_verdict_log_once.py`, `test_tool_search_handshake_log_once.py`,
+`test_kas_toolless_mcp_off.py` and `test_kas_engine_loader.py`.
 
 On KAS only, the same screen refuses a SHELL command whose batch holds a file
 write (`batch_guard.is_file_edit`: `fs_write`, `fs_append`, `str_replace`, by
