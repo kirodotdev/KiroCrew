@@ -934,6 +934,8 @@ async def close_every_forward() -> None:
 
 
 def _kill(forward: Any) -> None:
+    """End *forward*. Blocking, at most ``FORWARD_GRACE_SECS``. It runs on the shared pool,
+    not :func:`_on_lane`, so an expired link closes on time while every pod worker is busy."""
     from kiro_crew.cloud import host_pod_transport as tr
 
     tr.close_forward(forward)
@@ -962,7 +964,7 @@ async def close_forward(
         entry.timer.cancel()
     atexit.unregister(entry.at_exit)
     _OPEN.discard(entry)
-    await _on_lane(_kill, entry.forward)
+    await asyncio.to_thread(_kill, entry.forward)
     return True
 
 
@@ -1077,13 +1079,13 @@ async def _open(state: Any, key: tuple[str, str, str], lane: Any, row: hs._Row) 
     try:
         token = await _take_token(lane, pod_name, row)
     except BaseException:
-        await _on_lane(_kill, forward)
+        await asyncio.to_thread(_kill, forward)
         raise
     if jid in _removing(state):
         # The host's removal closed its forwards while this one opened. The check and the
         # publication below share one step of the loop, so either the removal finds this
         # forward in the table or this open sees the mark.
-        await _on_lane(_kill, forward)
+        await asyncio.to_thread(_kill, forward)
         raise hs._refuse(row, HOST_NOT_READY, "the host is being removed")
     entry = _Forward(forward, local_port, time.time() + FORWARD_SECS)
     _forwards(state)[key] = entry

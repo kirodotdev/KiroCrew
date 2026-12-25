@@ -49,7 +49,12 @@ from kiro_crew.cloud import ssm
 from kiro_crew.dashboard import handlers_cloud as hc
 from kiro_crew.dashboard import urls
 from kiro_crew.testing.synthetic_credentials import github_classic
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout, wait_until
+from kiro_crew.testing.wait import (
+    FALLBACK_TIMEOUT_SECS,
+    async_wait_until,
+    default_timeout,
+    wait_until,
+)
 
 APP = "host-app"
 OTHER_APP = "other-app"
@@ -943,6 +948,45 @@ def test_an_expiry_queued_before_reopen_cannot_close_the_new_forward(
             await hp.close_job_forwards(state, job.id)
 
     _run(flow())
+
+
+def test_an_expired_link_closes_while_every_pod_worker_is_busy(
+    granted, rows, host, forwards, state, monkeypatch
+) -> None:
+    """A forward's time limit does not wait for a free worker of the pod pool."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    pool = ThreadPoolExecutor(
+        max_workers=hp.MAX_HOST_POD_WORKERS, thread_name_prefix="kc-host-pods"
+    )
+    monkeypatch.setattr(hp, "_lane_pool", pool)
+    monkeypatch.setattr(hp, "FORWARD_SECS", 0.2)
+    monkeypatch.setattr(pods_sdk, "host_owner_refusal", _owner)
+    job = _host_job(state, pods=(POD,))
+    release, running = threading.Event(), threading.Semaphore(0)
+
+    def busy() -> None:
+        running.release()
+        release.wait(FALLBACK_TIMEOUT_SECS)
+
+    async def flow() -> None:
+        await _sdk(state).pod_open(job.id, POD, request={"owner": True})
+        for _ in range(hp.MAX_HOST_POD_WORKERS):
+            pool.submit(busy)
+        for _ in range(hp.MAX_HOST_POD_WORKERS):
+            assert await asyncio.to_thread(running.acquire, True, FALLBACK_TIMEOUT_SECS)
+        try:
+            # Inside ``_run``'s own bound, so a miss fails as this wait's assertion.
+            await async_wait_until(lambda: forwards["close"], timeout=default_timeout() / 2)
+        finally:
+            release.set()
+
+    try:
+        _run(flow())
+    finally:
+        release.set()
+        pool.shutdown(wait=True)
+    assert len(forwards["close"]) == 1 and hp._forwards(state) == {}
 
 
 def test_the_forward_binds_loopback_only(monkeypatch) -> None:
