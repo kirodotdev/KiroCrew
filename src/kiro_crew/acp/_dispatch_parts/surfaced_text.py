@@ -11,7 +11,6 @@ instead of raising.
 
 from __future__ import annotations
 
-import collections.abc
 import difflib
 import json
 import re
@@ -265,10 +264,10 @@ def fits_tool_result(text: str, limit: int) -> bool:
 DIFF_SIDE_REDACT_CAP = 12288
 
 
-def mask_diff_lines(
-    safe_diff: str, block: dict[str, Any], redact: collections.abc.Callable[[str], str]
-) -> str:
+def mask_diff_lines(safe_diff: str, block: dict[str, Any], redact: Any) -> str:
     """*safe_diff*, the redacted diff of a ``diff`` content *block*, with more lines masked.
+
+    *redact* is the site's own redactor, text in and text out.
 
     A redactor that reads the diff alone misses a secret whose markers fall outside its
     context (an interior line of a PEM block), so each side is redacted whole too and a diff
@@ -311,9 +310,7 @@ class MaskedToolInput(str):
         return type(self), (str(self), self.shown)
 
     @classmethod
-    def for_diff(
-        cls, safe_diff: str, block: dict[str, Any], redact: collections.abc.Callable[[str], str]
-    ) -> tuple[str, str, str]:
+    def for_diff(cls, safe_diff: str, block: dict[str, Any], redact: Any) -> tuple[str, str, str]:
         """``(shown, scan, cache entry)`` for a ``diff`` *block*; ``""`` and a ``str`` when no mask."""
         shown = mask_diff_lines(safe_diff, block, redact)
         if shown == safe_diff:
