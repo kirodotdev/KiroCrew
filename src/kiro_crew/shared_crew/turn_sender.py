@@ -42,7 +42,7 @@ from typing import Any
 
 __all__ = [
     "NO_SENDER",
-    "RECORD_SENDERS_KEY",
+    "RECORD_MARK_KEY",
     "RESTS_ON_KEY",
     "ROW_SENDERS_KEPT",
     "RUN_STEER_NOT_DELIVERED",
@@ -58,9 +58,11 @@ __all__ = [
     "of_row",
     "of_rows",
     "of_turn",
-    "queue_row_senders",
-    "recorded",
-    "recorded_conversation",
+    "queue_row_mark",
+    "conversation_root",
+    "marked_conversation",
+    "record_marked",
+    "save_mark",
     "reached",
     "rights_hold",
     "row_noted_at_end",
@@ -412,17 +414,18 @@ def run_steer_refused(info: Any, token: object) -> None:
     _run_steers_apply(info, holds)
 
 
-def queue_row_senders(carried: object, from_queue: bool) -> list[str] | None:
-    """What a sub-agent's queue row keeps of who it rests on: what the row it was drained
-    from carried, else the spawning route's (``deny_override.SPAWN_SENDERS``). ``None``
-    for a row an older build wrote, drained again."""
-    if isinstance(carried, (list, tuple)):
-        return list(merge(tuple(carried)))
+def queue_row_mark(carried: object, listed: object, from_queue: bool) -> bool:
+    """Whether a sub-agent's queue row says a teammate's words are in it
+    (:data:`RECORD_MARK_KEY`): what the row it was drained from said (*carried*, or a
+    non-empty sender list this branch's earlier builds kept, *listed*), else whether the
+    spawning route named anyone (``deny_override.SPAWN_SENDERS``)."""
+    if carried is True or (isinstance(listed, list) and bool(listed)):
+        return True
     if from_queue:
-        return None
+        return False
     from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
 
-    return list(SPAWN_SENDERS.get())
+    return bool(SPAWN_SENDERS.get())
 
 
 def of_follow_ups(info: Any, messages: Any) -> Senders:
@@ -451,50 +454,78 @@ def keep_conversation(kept: dict[str, Senders], run: Any) -> None:
         del kept[next(iter(kept))]
 
 
-#: A run's ``state.json`` field: who it rests on (:data:`Senders` as a list), written with
-#: its session record and when a steer adds someone. A record without it was written by
-#: a build that kept none, so whose words the run ran is not known.
-RECORD_SENDERS_KEY = "spawn_senders"
+#: A run's ``state.json`` field: a teammate's words are in this run, or for the record of a
+#: conversation's first run, in any run of it. Only ever set, before the words are
+#: delivered, never cleared. Work that comes through a restart with it takes no chat mode
+#: (:func:`marked_conversation`): which teammates, and whether they are still admitted,
+#: is what this process cannot know then.
+RECORD_MARK_KEY = "teammate_words"
+#: The list of senders this branch's earlier builds saved instead: a non-empty one counts
+#: as the mark.
+_RECORD_LIST_KEY = "spawn_senders"
 
 
-def recorded(record: Any) -> Senders | None:
-    """Who the run whose ``state.json`` is *record* rests on, or ``None`` when it says
-    nothing (a record an older build wrote)."""
-    held = record.get(RECORD_SENDERS_KEY) if isinstance(record, dict) else None
-    if not isinstance(held, list):
-        return None
-    return merge(tuple(key for key in held if isinstance(key, str)))
+def record_marked(record: Any) -> bool:
+    """Whether a run's ``state.json`` *record* says a teammate's words are in it."""
+    if not isinstance(record, dict):
+        return False
+    held = record.get(_RECORD_LIST_KEY)
+    return record.get(RECORD_MARK_KEY) is True or (isinstance(held, list) and bool(held))
 
 
-def recorded_conversation(conversation_key: str) -> Senders | None:
-    """Everyone the saved runs of the sub-agent conversation *conversation_key* rested on,
-    read from their records, or ``None`` when one of them says nothing (:func:`recorded`).
-    For a continuation no run of which this process holds (after a restart). BLOCKING."""
-    from kiro_crew.subagent_persistence import _subagents_dir, read_state
+def marked_conversation(conv_id: str) -> bool:
+    """Whether the sub-agent conversation of first run *conv_id* holds a teammate's words,
+    read from that run's record (every run of it marks it there). A record that exists
+    and cannot be read counts as marked; a missing one leaves nothing to continue.
+    BLOCKING."""
+    from kiro_crew.subagent_persistence import _agent_dir, read_state
 
-    found: list[Senders] = []
-    base = _subagents_dir()
-    root = conversation_key.partition(":")[2]
-    for folder in base.iterdir() if base.is_dir() else ():
-        record = read_state(folder.name) if folder.is_dir() else None
-        if not isinstance(record, dict):
-            if folder.name == root:
-                return None  # the conversation's own run, unreadable: not known
-            continue
-        key = str(record.get("conversation_key") or "") or f"subagent:{folder.name}"
-        if key != conversation_key:
-            continue
-        senders = recorded(record)
-        if senders is None:
-            return None
-        found.append(senders)
-    return merge(*found)
+    record = read_state(conv_id)
+    if record is None:
+        try:
+            return (_agent_dir(conv_id) / "state.json").exists()
+        except ValueError:
+            return True
+    return record_marked(record)
+
+
+async def save_mark(manager: Any, run: Any, *, own: bool = True) -> bool:
+    """Set :data:`RECORD_MARK_KEY` on the sub-agent *run*'s record (*own*; a run not seeded
+    yet has none, and its session record carries the mark) and on its conversation's first
+    run's, before a teammate's words reach it. Set once per run. False when the run's own
+    record could not take it; the first run's record missing or unreadable reads as
+    marked anyway."""
+    import asyncio
+
+    if getattr(run, "_teammate_mark_saved", False) is True:
+        return True
+    try:
+        if own and getattr(run, "_folder_seeded", False) is True:
+            if not await manager._write_state_off_loop(
+                run, "teammate words", **{RECORD_MARK_KEY: True}
+            ):
+                return False
+        root = conversation_root(run)
+        if root and root != getattr(run, "id", ""):
+            from kiro_crew.subagent_persistence import update_state
+
+            await asyncio.to_thread(update_state, root, **{RECORD_MARK_KEY: True})
+    except Exception:  # noqa: BLE001 -- refused by the caller as retryable
+        logger.warning("could not mark %s's record", getattr(run, "id", ""), exc_info=True)
+        return False
+    run._teammate_mark_saved = True
+    return True
+
+
+def conversation_root(run: Any) -> str:
+    """The id of the first run of the sub-agent *run*'s conversation."""
+    return _conversation_of(run).partition(":")[2] or str(getattr(run, "id", ""))
 
 
 def of_conversation(agents: Any, conversation_key: str, kept: Any = None) -> Senders:
     """Everyone the earlier runs of the sub-agent conversation *conversation_key* rested
-    on, as this process holds them (live records, and *kept* by :func:`keep_conversation`
-    or read back from the runs' records after a restart): a continuation of it runs their
+    on, as this process holds them (live records, and *kept* by :func:`keep_conversation`,
+    or :data:`UNNAMED` for one marked through a restart): a continuation of it runs their
     words too."""
     if not conversation_key:
         return NO_SENDER

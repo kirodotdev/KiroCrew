@@ -925,6 +925,16 @@ text adds nobody, and a stored mark never stands in for the live check
 short orders of sends, steers, queues, Continues, retries, revokes and re-admits against a
 plain model of the rule, and replays the orders that found each gap.
 
+Through a restart the list is not kept, only one mark: anything that comes through a
+restart (a kept run's continuation, queued text, a row) and holds a teammate's words takes
+no chat mode and asks, whoever is admitted. A sub-agent run's `state.json` and its
+conversation's first run's carry `teammate_words` (`turn_sender.RECORD_MARK_KEY`), set
+before the words are delivered and never cleared; a continuation after a restart reads the
+first one (`deny_override.continuation_senders_known`), and a record that exists but cannot
+be read counts as marked. Before a restart nothing changes: the live senders decide. An
+owner-only chat is never marked, and with the Shared Crew preview off no record is read.
+Limit: a refused steer leaves the mark, so a continuation after a restart asks once more.
+
 | Kept in | Reader | Owner lowers the mode | Restart |
 |---|---|---|---|
 | turn, queue entry, retry | `turn_is_owners`, `turn_follows_chat_mode` | next call | queue read back takes no mode; where a teammate wrote it rests on `turn_sender.UNNAMED`, never admitted |
@@ -932,7 +942,7 @@ plain model of the rule, and replays the orders that found each gap.
 | refused steer, into a turn or a run | takes back only its own senders and mode change (`turn_sender.steer_refused`, `run_steer_refused`); one the client may still run counts as reached | nothing to end | nothing kept |
 | Continue, Regenerate of a row | the row's senders (`turn_sender.of_rows`, `of_row`) on the new turn | next call | the row's `teammateWords` mark with nobody named: rests on `UNNAMED`, no mode |
 | sub-agent, its follow-ups, steers, retries | `answering_mode.run_follows` | stored policy re-derived | flag not kept: no mode |
-| sub-agent continuation, a follow-up after a steer | the asker's, the run's senders at dispatch and its conversation's, a dismissed run's included (`of_follow_ups`, `of_conversation`); kept whether or not the run follows | stored policy re-derived | read back from the runs' records (`spawn_senders`, `deny_override.continuation_senders_known`); an older record with none: no mode where a teammate wrote |
+| sub-agent continuation, a follow-up after a steer | the asker's, the run's senders at dispatch and its conversation's, a dismissed run's included (`of_follow_ups`, `of_conversation`); kept whether or not the run follows | stored policy re-derived | the first run's `teammate_words` mark: marked or unreadable, no mode |
 | workflow run, channel run | `router_gate._run_origin` (`HeldOrigin`) | next step | no record: a channel's, as for every run |
 | dynamic workflow run | `RunLaunch.follows_now` | next call | follows nothing |
 | job wake | `wake_withholds_grants` | never had rights | never had rights |

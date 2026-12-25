@@ -87,6 +87,13 @@ class _Model:
     follow_ups: list[tuple[set[str], bool]] = field(default_factory=list)
     #: Everyone the runs of the current sub-agent conversation rested on.
     conversation: set[str] | None = None
+    #: A teammate's words reached the conversation once, so its record is marked for good.
+    conversation_marked: bool = False
+
+    def note_run(self) -> None:
+        """A run started, or a teammate's steer may reach it: the record keeps the mark."""
+        if self.run:
+            self.conversation_marked = True
 
     def holds(self, people: set[str]) -> bool:
         return all(self.admitted.get(p, False) for p in people)
@@ -96,6 +103,13 @@ class _Model:
 
     def run_follows(self) -> bool:
         return self.run is not None and not self.run_off and self.holds(self.run)
+
+
+async def _write_state(run, _what, **fields) -> bool:
+    """The manager's off-loop ``state.json`` write, inline."""
+    from kiro_crew.subagent_persistence import update_state
+
+    return update_state(run.id, **fields)
 
 
 class _World:
@@ -111,7 +125,7 @@ class _World:
         self.run: SimpleNamespace | None = None
         self.follow_ups: list[QueuedFollowUp] = []
         self.agents: dict[str, SimpleNamespace] = {}
-        self.manager = SimpleNamespace(_agents=self.agents)
+        self.manager = SimpleNamespace(_agents=self.agents, _write_state_off_loop=_write_state)
         self.state = SimpleNamespace(
             subagents=self.manager, owner_id="", get_slot=lambda _k: self.slot
         )
@@ -190,17 +204,16 @@ class _World:
         )
         self.agents[run_id] = self.run
         self.follow_ups = []
-        self.save(self.run)
+        # ``turn_session``'s session record: marked when a teammate's words are in it.
+        mark = {turn_sender.RECORD_MARK_KEY: True} if senders else {}
+        self.records(run_id, conversation_key=conversation, **mark)
+        self.run._folder_seeded = True
 
-    def save(self, run) -> None:
-        """What ``turn_session``'s session record or a steer's write keeps."""
-        self.records(
-            run.id,
-            conversation_key=run.conversation_key,
-            **{turn_sender.RECORD_SENDERS_KEY: list(run._spawn_senders)},
-        )
+    async def mark(self, run, *, own: bool = True) -> None:
+        """``turn_sender.save_mark`` on the run's record and its first run's."""
+        assert await turn_sender.save_mark(self.manager, run, own=own)
 
-    def continue_conversation(self, follows: bool, asking: tuple[str, ...]) -> None:
+    async def continue_conversation(self, follows: bool, asking: tuple[str, ...]) -> None:
         with deny_override.spawn_mode(None, follows, asking):
             senders = admission_surface._take_spawn_senders(
                 self.manager, f"r{self.runs + 1}", False, self.conversation
@@ -208,6 +221,8 @@ class _World:
         if self.run is not None:
             self.run.done = True
         self.new_run(follows, senders, self.conversation)
+        if senders:
+            await self.mark(self.run, own=False)
 
     def restart(self) -> None:
         """Nothing in memory survives: rows, queue and records on disk do."""
@@ -316,14 +331,16 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
         world.new_run(follows, turn_sender.of_turn(slot), "")
         model.run, model.run_off, model.follow_ups = set(model.turn), not follows, []
         model.conversation = set(model.turn)
+        model.conversation_marked = False
+        model.note_run()
     elif op == "continue-run":
         # ``spawn_continue`` from the chat's running turn, after a restart too.
         follows = deny_override.turn_follows_chat_mode(slot)
         known = await deny_override.continuation_senders_known(
-            world.state, world.conversation.partition(":")[2], "dashboard:chat-1"
+            world.state, world.conversation.partition(":")[2]
         )
         # ``spawn_continue``: a conversation resting on unnamed words follows no mode.
-        world.continue_conversation(
+        await world.continue_conversation(
             follows and known,
             turn_sender.merge(turn_sender.of_turn(slot), () if known else turn_sender.UNNAMED),
         )
@@ -331,14 +348,17 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
         model.run = set(model.conversation)
         model.run_off = not model.turn_holds() or UNKNOWN in model.conversation
         model.follow_ups = []
+        model.note_run()
     elif op == "run-steer":
         # ``run_control``: the run rests on the steerer once the text may reach it.
         token = turn_sender.run_steered(world.run, _sender(person))
+        if _sender(person):
+            # ``run_control``: marked before the text goes, and kept if it is refused.
+            await world.mark(world.run)
+            model.conversation_marked = True
         if not accepted:
             turn_sender.run_steer_refused(world.run, token)
         else:
-            if _sender(person):
-                world.save(world.run)  # ``run_control``: saved before the text goes
             model.run |= me
             model.conversation |= me
     elif op == "follow-up":
@@ -350,11 +370,14 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
     elif op == "dispatch":
         # The run ended; its follow-ups start one continuation of its conversation.
         follows = all(m.follows_chat_mode for m in world.follow_ups)
-        world.continue_conversation(follows, turn_sender.of_follow_ups(world.run, world.follow_ups))
+        await world.continue_conversation(
+            follows, turn_sender.of_follow_ups(world.run, world.follow_ups)
+        )
         model.run = model.run.union(*(people for people, _ in model.follow_ups))
         model.conversation |= model.run
         model.run_off = not all(f for _, f in model.follow_ups)
         model.follow_ups = []
+        model.note_run()
     elif op == "dismiss":
         # ``terminal_surface``: the record leaves memory; its senders stay by conversation.
         turn_sender.keep_conversation(
@@ -372,6 +395,9 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
             model.last = model.last | {UNKNOWN}
         model.queue = [{UNKNOWN} for _ in model.queue]
         model.run, model.follow_ups = None, []
+        # A conversation is known by its first run's mark alone now.
+        if model.conversation is not None:
+            model.conversation = {UNKNOWN} if model.conversation_marked else set()
     elif op == "revoke":
         ssm_invites._cache.pop(_INVITES[teammate], None)  # type: ignore[union-attr]
         # A revoke inside Crew also ends the chat mode of every run they started for good
@@ -636,28 +662,24 @@ def test_a_queued_child_that_does_not_follow_keeps_its_senders() -> None:
     with deny_override.spawn_mode(None, False, _sender("A")):
         admission_surface.carry_spawn_follows(manager, "q1", None, follows=False)
     assert admission_surface._take_spawn_follows(manager, "q1", True) is False
-    assert admission_surface._take_spawn_senders(manager, "q1", True, "", []) == _sender("A")
+    assert admission_surface._take_spawn_senders(manager, "q1", True, "", True) == _sender("A")
 
 
-@pytest.mark.parametrize("row", [list(_sender("A")), None], ids=["new-row", "older-row"])
-def test_a_queue_row_drained_after_a_restart_names_who_it_rests_on(row) -> None:
-    """The durable row carries them (``gate`` queue params); an older build's row names
-    nobody, so where a teammate may have written it rests on the unnamed sender."""
+@pytest.mark.parametrize("marked", [True, False], ids=["a-teammates-words", "owner-only"])
+def test_a_queue_row_drained_after_a_restart_by_its_mark(marked) -> None:
+    """Nothing kept in memory: a marked row rests on words nobody can name, an owner's
+    rests on nobody, as before (``gate`` queue params, ``_take_spawn_senders``)."""
     manager = SimpleNamespace(_agents={})
-    senders = admission_surface._take_spawn_senders(
-        manager, "q1", True, "", row, "dashboard:chat-1"
-    )
-    assert senders == (_sender("A") if row is not None else turn_sender.UNNAMED)
+    senders = admission_surface._take_spawn_senders(manager, "q1", True, "", marked)
+    assert senders == (turn_sender.UNNAMED if marked else ())
 
 
 @pytest.mark.asyncio
-async def test_an_unknown_conversation_stays_unknown_after_one_continuation(records) -> None:
-    """Its first continuation after a restart reads an older record; the next one does
-    not take a held run for proof (``continuation_senders_known``)."""
-    records("r0", conversation_key="")
-    state = SimpleNamespace(
-        subagents=SimpleNamespace(_agents={}), owner_id="", get_slot=lambda _k: None
-    )
-    assert await deny_override.continuation_senders_known(state, "r0", "dashboard:chat-1") is False
+async def test_a_marked_conversation_stays_unknown_after_one_continuation(records) -> None:
+    """Its first continuation after a restart reads the mark; the next one does not take
+    a held run for proof (``continuation_senders_known``)."""
+    records("r0", conversation_key="", **{turn_sender.RECORD_MARK_KEY: True})
+    state = SimpleNamespace(subagents=SimpleNamespace(_agents={}))
+    assert await deny_override.continuation_senders_known(state, "r0") is False
     state.subagents._agents["r1"] = SimpleNamespace(id="r1", conversation_key="subagent:r0")
-    assert await deny_override.continuation_senders_known(state, "r0", "dashboard:chat-1") is False
+    assert await deny_override.continuation_senders_known(state, "r0") is False

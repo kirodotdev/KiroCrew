@@ -1049,21 +1049,6 @@ def asking_senders(request: Any, state: Any) -> tuple[str, ...]:
     return merge(sender_of(request), asking_turn_senders(request, state))
 
 
-def _teammate_wrote_in(state: Any, session_key: str) -> bool:
-    """Whether a Shared Crew teammate may have written in the chat *session_key*
-    (:func:`teammate_wrote_in_slot`). True for a sub-agent's or workflow's session, or a
-    chat not found."""
-    if _crew_is_owners_alone():
-        return False
-    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
-
-    get_slot = getattr(state, "get_slot", None)
-    slot = get_slot(dashboard_slot_key(session_key)) if callable(get_slot) else None
-    if not session_key.startswith("dashboard:") or slot is None:
-        return True
-    return teammate_wrote_in_slot(state, slot)
-
-
 def teammate_wrote_in_slot(state: Any, slot: Any) -> bool:
     """Whether a Shared Crew teammate may have written in the chat *slot*: one of its
     participants is not the owner. False with the preview off; True when it cannot be
@@ -1081,40 +1066,36 @@ def teammate_wrote_in_slot(state: Any, slot: Any) -> bool:
         return True
 
 
-async def continuation_senders_known(state: Any, conv_id: str, parent_session: str) -> bool:
+async def continuation_senders_known(state: Any, conv_id: str) -> bool:
     """Make sure a continuation of the sub-agent conversation *conv_id* names everyone its
     earlier runs rested on, and say whether it may follow the chat's mode.
 
-    This process holds them while it holds a run of it (``turn_sender.of_conversation``).
-    After a restart they are read back from the runs' records into the manager's kept
-    senders. A record that says nothing (an older build's) leaves them unknown: then the
-    continuation follows no mode where a teammate may have written (:func:`_teammate_wrote_in`),
-    and as before elsewhere.
+    This process knows them for a conversation that started here, or one it already read
+    (``turn_sender.of_conversation``). One that comes through a restart is known only by
+    its first run's record: marked (``turn_sender.RECORD_MARK_KEY``), or unreadable, it
+    rests on words nobody here can name, so it follows no mode and asks. Unmarked, as
+    for every chat no teammate wrote in, it is as before.
     """
     import asyncio
 
     from kiro_crew.shared_crew import turn_sender
 
     manager = getattr(state, "subagents", None)
-    if manager is None:
-        return True
+    if manager is None or _crew_is_owners_alone():
+        return True  # no teammate exists, so nothing is marked
     key = f"subagent:{conv_id}"
     kept = manager.__dict__.setdefault("_conversation_senders", {})
-    # Known: it started in this process, or its records were read here before. A run of
-    # it held now proves neither (a restart's resume holds one that read nothing).
+    # Known: it started in this process, or its record was read here before. A run of it
+    # held now proves neither (a restart's resume holds one that read nothing).
     born = manager.__dict__.get("_conversations_born") or {}
-    if key in kept or key in born:
-        return not any(k in turn_sender.UNNAMED for k in kept.get(key, ()))
-    try:
-        saved = await asyncio.to_thread(turn_sender.recorded_conversation, key)
-    except Exception:  # noqa: BLE001 -- unread is unknown
-        logger.warning("could not read the records of %s", key, exc_info=True)
-        saved = None
-    if saved is None and _teammate_wrote_in(state, parent_session):
-        # Every later continuation of it rests on words nobody can name.
-        saved = turn_sender.UNNAMED
-    kept[key] = turn_sender.merge(kept.pop(key, ()), saved or ())
-    return not any(k in turn_sender.UNNAMED for k in kept[key])
+    if key not in kept and key not in born:
+        try:
+            marked = await asyncio.to_thread(turn_sender.marked_conversation, conv_id)
+        except Exception:  # noqa: BLE001 -- unread counts as marked
+            logger.warning("could not read the record of %s", key, exc_info=True)
+            marked = True
+        kept[key] = turn_sender.UNNAMED if marked else ()
+    return not any(k in turn_sender.UNNAMED for k in kept.get(key, ()))
 
 
 def stop_revoked_runs_following(state: Any) -> None:
