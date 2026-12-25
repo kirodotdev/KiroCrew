@@ -831,6 +831,7 @@ async def _persist_title(
     require_write: bool = False,
     keeps: TranscriptWitness | None = None,
     may_overwrite: Callable[[Mapping[str, Any]], bool] | None = None,
+    stage: tuple[int, dict[str, Any]] | None = None,
 ) -> bool:
     """Save the slot title (and its provenance) to the conversation history file.
 
@@ -859,6 +860,10 @@ async def _persist_title(
     ``may_overwrite`` is asked, under the metadata write lock and after
     ``still_current``, with the metadata already on disk; a ``False`` refuses
     the write and leaves the slot's dirty mark alone.
+    ``stage`` is the caller's own ``slot._title_staged``: only that write
+    carries the staged fields before they are on disk, and once it commits it
+    marks the stage landed (``slot._title_staged_landed``). Any other write
+    carries them only once that same stage has landed.
 
     WRITE-ORDER GUARD: two concurrent persists (a background titler's and a
     manual rename's) race on worker threads, and flock acquisition order is
@@ -899,9 +904,12 @@ async def _persist_title(
         epoch = [slot._title_epoch]
         snapshot_stage: list[Any] = [None]
         overwrite_refused = [False]
+        carries_stage = [False]
         fields: dict[str, Any] = {}
 
         def _snapshot_title_fields() -> None:
+            staged = slot._title_staged
+            landed = slot._title_staged_landed
             fields.clear()
             fields["title"] = slot.title
             origin = slot._title_origin
@@ -913,9 +921,13 @@ async def _persist_title(
             # goes True -> False when the early refresh consumes it, and a stale
             # True on disk would re-arm the early milestone on every restart.
             fields["title_low_signal"] = slot._title_low_signal
-            staged = slot._title_staged
             snapshot_stage[0] = staged
-            if staged is not None and staged[0] == epoch[0]:
+            carries_stage[0] = (
+                staged is not None
+                and staged[0] == epoch[0]
+                and (staged is stage or landed is staged)
+            )
+            if staged is not None and carries_stage[0]:
                 fields.update(staged[1])
 
         _snapshot_title_fields()
@@ -939,7 +951,11 @@ async def _persist_title(
             # two racing writes, the one the lock lets through last then always
             # carries the newest title, so the disk is right even when the
             # loop's corrective re-write below fails.
-            if slot._title_epoch != epoch[0] or slot._title_staged is not snapshot_stage[0]:
+            if (
+                slot._title_epoch != epoch[0]
+                or slot._title_staged is not snapshot_stage[0]
+                or (snapshot_stage[0] is not None and snapshot_stage[0] is not stage)
+            ):
                 epoch[0] = slot._title_epoch
                 _snapshot_title_fields()
             retained_mode = stricter_memory_mode(
@@ -948,6 +964,11 @@ async def _persist_title(
             if is_incognito_transcript(retained_mode):
                 fields["memory_mode"] = retained_mode
             return True
+
+        def _after_commit() -> None:
+            _record_pending_memory_mode(pending_mode_slot, fields.get("memory_mode", "persistent"))
+            if carries_stage[0] and snapshot_stage[0] is stage:
+                slot._title_staged_landed = stage
 
         try:
             write = state.conversation_log.update_metadata_if
@@ -959,9 +980,7 @@ async def _persist_title(
                 fields,
                 _fold_memory_mode,
                 require_write=require_write,
-                after_commit_under_lock=lambda: _record_pending_memory_mode(
-                    pending_mode_slot, fields.get("memory_mode", "persistent")
-                ),
+                after_commit_under_lock=_after_commit,
             )
             if not persisted:
                 logger.debug("Failed to persist title for slot %s", slot.key)

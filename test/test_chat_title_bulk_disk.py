@@ -310,7 +310,7 @@ class TestRealSave:
         await run_bulk_titles(state, [slot], include_renamed=True, run=run)
 
         assert (slot.title, joiner.title, joiner._title_origin) == ("Old a", "Old a", "user")
-        assert joiner._dirty is True
+        assert ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t").get("title") is None
         assert pushed == []
         assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
 
@@ -374,6 +374,59 @@ class TestRealSave:
 
         assert writes == []
         assert (slot.title, peer.title) == ("Old a", "Peer name")
+        assert pushed == []
+        assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_tab_opened_and_renamed_during_the_run_stops_the_transcript(
+        self, tmp_path, monkeypatch
+    ):
+        _log, state, (slot,), writes, pushed, _gen = self._setup(tmp_path, monkeypatch, "a")
+
+        async def generate(state, slot):
+            peer = _slot("b")
+            peer._binding = slot._binding
+            state._slots["b"] = peer
+            peer.title = "Peer name"
+            peer._title_origin = "user"
+            peer._title_epoch += 1
+            return "New title"
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=True, run=run)
+
+        assert writes == []
+        assert (slot.title, state._slots["b"].title) == ("Old a", "Peer name")
+        assert pushed == []
+        assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_tab_reopened_under_a_known_key_and_renamed_stops_the_transcript(
+        self, tmp_path, monkeypatch
+    ):
+        _log, state, (slot, peer), writes, pushed, _gen = self._setup(
+            tmp_path, monkeypatch, "a", "b"
+        )
+        peer._title_epoch = 1
+
+        async def generate(state, slot):
+            reopened = _slot("b")
+            reopened._binding = slot._binding
+            state._slots["b"] = reopened
+            reopened.title = "Peer name"
+            reopened._title_origin = "user"
+            reopened._title_epoch += 1
+            return "New title"
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=True, run=run)
+
+        assert writes == []
+        assert (slot.title, state._slots["b"].title) == ("Old a", "Peer name")
         assert pushed == []
         assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
 
@@ -516,15 +569,46 @@ class TestStagedPersist:
         )
         return log, state, slot
 
-    def test_any_write_carries_the_staged_title_while_its_epoch_holds(self, tmp_path, monkeypatch):
+    def test_the_staging_write_carries_its_stage(self, tmp_path, monkeypatch):
         _log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
 
-        assert asyncio.run(chat_title._persist_title(state, slot))
+        assert asyncio.run(chat_title._persist_title(state, slot, stage=slot._title_staged))
 
         persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
         assert (persisted["title"], persisted["title_origin"]) == ("New title", "auto")
         assert persisted["title_low_signal"] is False
         assert (slot.title, slot._title_origin) == ("Old title", "user")
+
+    def test_another_write_leaves_out_a_stage_not_on_disk(self, tmp_path, monkeypatch):
+        _log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
+
+        assert asyncio.run(chat_title._persist_title(state, slot))
+
+        persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
+        assert (persisted["title"], persisted["title_origin"]) == ("Old title", "user")
+
+    def test_another_write_carries_a_stage_after_it_lands(self, tmp_path, monkeypatch):
+        _log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
+        slot._title_staged_landed = None
+        stage = slot._title_staged
+
+        assert asyncio.run(chat_title._persist_title(state, slot, stage=stage))
+        assert slot._title_staged_landed is stage
+        assert asyncio.run(chat_title._persist_title(state, slot))
+
+        persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
+        assert (persisted["title"], persisted["title_origin"]) == ("New title", "auto")
+        assert persisted["title_low_signal"] is False
+
+    def test_a_disk_title_equal_to_the_stage_does_not_land_it(self, tmp_path, monkeypatch):
+        log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
+        slot._title_staged_landed = None
+        log.update_metadata("dashboard:t", {"title": "New title", "title_origin": "auto"})
+
+        assert asyncio.run(chat_title._persist_title(state, slot))
+
+        persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
+        assert (persisted["title"], persisted["title_origin"]) == ("Old title", "user")
 
     def test_a_rename_during_the_write_replaces_the_staged_title(self, tmp_path, monkeypatch):
         log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
