@@ -286,11 +286,48 @@ async def test_a_channel_born_chats_run_is_reattached_through_its_tab(tmp_path, 
     assert reconnected == ["slack_1785370133.085469"]
 
 
+@pytest.mark.asyncio
+async def test_binding_a_channel_tab_advances_the_revision(tmp_path, monkeypatch):
+    """With no unfinished run the mirror does not change; the new binding still does."""
+    from kiro_crew.session_map import SessionMap
+
+    monkeypatch.setattr("kiro_crew.session_map.config_dir", lambda: tmp_path)
+    session_map = SessionMap()
+    session_map.set("slack:1785370133.085469", "s-thread", provider="kas", cwd=str(tmp_path))
+    session_map.flush()
+    reader = FakeRuntime()
+    reader.answers[wire.METHOD_LIST] = {"runs": []}
+    router = _router(reader)
+    # The session map's first read advances the revision on its own; count after it.
+    await router._ensure_chat_sessions()
+    before = router.revision
+
+    async def reconnect(_slot_key: str) -> bool:
+        return True
+
+    await router.recover_on_boot(
+        lambda _s: True,
+        reconnect,
+        channel_tabs={"slack:1785370133.085469": "slack_1785370133.085469"},
+    )
+    assert router.revision == before + 1
+
+
 def test_a_tab_listed_twice_keeps_both_sessions():
+    """The bound channel session is the tab's current one, so it comes first."""
     chats = ChatSessions({"tab": (("s-dash",), "/a")}).with_chats({"tab": (("s-thread",), "/b")})
-    assert chats.sessions_of("tab") == ("s-dash", "s-thread")
+    assert chats.sessions_of("tab") == ("s-thread", "s-dash")
     assert chats.chat_of("s-dash") == "tab" and chats.chat_of("s-thread") == "tab"
-    assert chats.folders() == ["/a"]
+    assert chats.folders() == ["/b", "/a"]
+
+
+def test_a_merged_tab_keeps_its_own_newest_session():
+    """Another chat listing the tab's newest dashboard id as an older one does not take it."""
+    chats = ChatSessions(
+        {"fork": (("s-fork", "s-dash"), "/a"), "tab": (("s-dash",), "/a")}
+    ).with_chats({"tab": (("s-thread",), "/a")})
+    assert chats.chat_of("s-dash") == "tab"
+    assert chats.chat_of("s-thread") == "tab"
 
 
 @pytest.mark.asyncio

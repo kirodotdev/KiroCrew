@@ -352,7 +352,11 @@ async def recover_on_boot(
         except Exception:  # noqa: BLE001 -- the chats' own turns still reattach them
             logger.warning("session map unreadable; channel chats' runs wait for their turns")
         else:
-            self._chat_sessions = self._chat_sessions.with_chats(extra)
+            merged = self._chat_sessions.with_chats(extra)
+            if merged != self._chat_sessions:
+                # A run's chat binding is published state: a client refreshes on a new revision.
+                self.revision += 1
+            self._chat_sessions = merged
     outcomes: list[tuple[str, str, str]] = []
 
     def note(wid: str, slot_key: str, outcome: str) -> None:
