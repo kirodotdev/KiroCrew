@@ -12840,7 +12840,13 @@
       "clear_search_scope": "केवल {{folder}} के बजाय सभी फ़ोल्डर में खोजें",
       "search_in_folder_placeholder": "{{folder}} में खोजें…",
       "no_sessions_in_folder_match": "{{folder}} में कोई सत्र मेल नहीं खाता",
-      "search_scan_cut_short_folder": "{{folder}} के {{total}} सत्रों में से सबसे हाल के {{searched}} खोजे गए; वहाँ के पुराने सत्र नहीं खोजे गए।"
+      "search_scan_cut_short_folder": "{{folder}} के {{total}} सत्रों में से सबसे हाल के {{searched}} खोजे गए; वहाँ के पुराने सत्र नहीं खोजे गए।",
+      "search_older_window_one": "अगला {{number}} पुराना सत्र खोजो",
+      "search_older_window_other": "अगले {{number}} पुराने सत्र खोजो",
+      "search_older_window_range": "सत्र {{from}} से {{to}}",
+      "search_older_window_failed": "पुराने सत्रों को खोजना विफल रहा। फिर से कोशिश करो।",
+      "search_older_window_all_searched": "सभी सत्र खोजे गए",
+      "search_older_window_all_searched_local": "इस मशीन के सभी सत्र खोजे गए"
     },
     "connectionsPage": {
       "action_failed": "कार्रवाई विफल: {{error}}",

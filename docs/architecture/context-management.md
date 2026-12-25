@@ -71,10 +71,10 @@ begin on its own line; the assembly newline-terminates the caller's
 | 4b | `[ACTIVE MODEL]` | `context_assembly/sections.py` → `active_model_block`, from the live provider's `served_model` (the accessor the dashboard's model label reads); the harness gate in `agent_sdk/served_model_identity.py` | goose sessions only (`crew_states_served_model`: goose's own system prompt names no model, kiro-cli's does), when the session reports a model; also in a minimal start and a slim resume, and restated every follow-up (§2). Without it a model asked which model it is answers from training priors |
 | 5 | `[CREW MEMBER OPERATING MODE]` | constant prose | member DM slot, and `_member_dispatch_held`: the live session's `member_dispatch_mounted` (whether its composer actually appended the session-control entry), falling back to `_member_backend_can_dispatch` only when no provider evidence reached the build. `member.operating_mode_part` is the one gate for the session start and the first turn after a compaction |
 | 6 | `[MEMBER IDENTITY]` … | `_build_member_section` (see §5) | V1 member sessions |
-| 7 | `[UI LANGUAGE]` | `_build_ui_language_section`, the configured language | only when set explicitly |
+| 7 | `[UI LANGUAGE]` | `_build_ui_language_section`, the configured language | only when set explicitly; again after a resume and a compaction. `session_start.language_part` sends it with row 7a |
 | 7a | the reply-language line | `sections.workflow_language_line`: `dashboard.preferred_language`, else "Reply in the user's language." | a workflow run's own session only, in place of row 20; also in a minimal start, a slim resume and each later step of a named session |
 | 8 | `[CONTEXT SCOPE]` | `_build_context_scope_section` | a parent withheld a group (§3) |
-| 9 | `[USER PROFILE]` | onboarding answers in config | non-empty, `lessons` group |
+| 9 | `[USER PROFILE]` | onboarding answers in config | non-empty, `lessons` group. `session_start.orientation_parts` is the one gate of rows 9 to 11 for the session start and the first turn after a compaction |
 | 10 | `[WORKSPACE IDENTITY]` | `workspace_dir_for` | `kirocrew` agent only |
 | 11 | `[DOCUMENTATION]` | `_build_docs_section`, the packaged docs dir | `kirocrew` agent, `project` group |
 | 12 | `[Steering resources]` | `_load_steering_resources` → `file://*.md` in `~/.kiro/agents/kirocrew.json`, each anchored as kiro-cli anchors it (relative at the session's project, else `$HOME`; `~/` at `$HOME`; absolute at its own prefix), plus kiro-cli's inherited defaults (global steering; the project's steering and `AGENTS.md` when one is bound, except on Codex, OpenCode and Pi, which read `AGENTS.md` from their working directory, and on Claude Code when its session loads the project's memory files and the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to or directly imports `AGENTS.md`, `agent_spec.harness_reads_agents_md`), less each file that is also directly in `~/.claude/rules` and that a Claude Code session loads whole from there (`agent_spec.claude_loaded_user_files`), front matter stripped; a `manual`/`auto`/`fileMatch` document withheld (`folder_steering.every_session_body`); gated by `context_assembly/inclusion.py` → `steering_resources_part` | **Claude Code, Codex, OpenCode and Pi backends** (`ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`), `kirocrew` agent, `project` group, not a member chat; re-sent after a compaction (§2, item 8) |
@@ -829,6 +829,11 @@ re-adds, once:
 11. `[CONTEXT SCOPE]` — row 8's notice, from the caller's own groups, so a
     sub-agent run or a session opened with `session_create` is still told what its
     parent withheld. Nothing when nothing was withheld.
+12. `[UI LANGUAGE]`, `[USER PROFILE]`, `[WORKSPACE IDENTITY]` and `[DOCUMENTATION]` —
+    rows 7 and 9 to 11, through the functions session start calls. No later turn
+    names them, so without this a long chat writes its tool-call purposes in the
+    language the user typed, and no longer knows who it talks to, its workspace path
+    or where the docs are.
 
 If that turn does not land (cancelled, stalled, refused, errored, no completion),
 `rearm_reinjection` puts the flag back, so the context is never lost to a failed
@@ -851,9 +856,10 @@ task runner keeps its success verdict: a capped turn ends its step as failed,
 with no further attempt on that session. That verdict is the
 re-arm's only; `stop_reason_landed` still gates `note_turn_landed` and the other
 settles. A minimal-context turn
-gets back only the date line, the agent contract and the reply-style preferences; the critical
-rules, the scope notice, memory index, skills index, lessons, steering resources, folder steering,
-member section, operating mode and work ledger stay withheld
+gets back only the date line, the UI language, the agent contract and the
+reply-style preferences; the critical rules, the scope notice, rows 9 to 11, memory
+index, skills index, lessons, steering resources, folder steering, member section,
+operating mode and work ledger stay withheld
 (`post_compaction_parts(minimal_context=True)`).
 
 ### The `[work ledger]` snapshot

@@ -12511,7 +12511,12 @@
       "clear_search_scope": "{{folder}}만이 아니라 모든 폴더에서 검색",
       "search_in_folder_placeholder": "{{folder}}에서 검색…",
       "no_sessions_in_folder_match": "{{folder}}에 일치하는 세션 없음",
-      "search_scan_cut_short_folder": "{{folder}}의 세션 {{total}}개 중 최근 {{searched}}개를 검색했습니다. 그보다 오래된 세션은 검색하지 않았습니다."
+      "search_scan_cut_short_folder": "{{folder}}의 세션 {{total}}개 중 최근 {{searched}}개를 검색했습니다. 그보다 오래된 세션은 검색하지 않았습니다.",
+      "search_older_window_other": "다음 이전 세션 {{number}}개 검색",
+      "search_older_window_range": "세션 {{from}}~{{to}}",
+      "search_older_window_failed": "이전 세션을 검색하지 못했습니다. 다시 시도하세요.",
+      "search_older_window_all_searched": "모든 세션을 검색했습니다",
+      "search_older_window_all_searched_local": "이 컴퓨터의 모든 세션을 검색했습니다"
     },
     "connectionsPage": {
       "action_failed": "작업에 실패했습니다: {{error}}",

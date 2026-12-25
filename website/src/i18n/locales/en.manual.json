@@ -7446,7 +7446,13 @@
       "clear_search_scope": "Search all folders instead of {{folder}}",
       "search_in_folder_placeholder": "Search in {{folder}}…",
       "no_sessions_in_folder_match": "No sessions in {{folder}} match",
-      "search_scan_cut_short_folder": "Searched the {{searched}} most recent of {{total}} sessions in {{folder}}; older sessions there were not searched."
+      "search_scan_cut_short_folder": "Searched the {{searched}} most recent of {{total}} sessions in {{folder}}; older sessions there were not searched.",
+      "search_older_window_one": "Search the next {{number}} older session",
+      "search_older_window_other": "Search the next {{number}} older sessions",
+      "search_older_window_range": "Sessions {{from}} to {{to}}",
+      "search_older_window_failed": "Searching older sessions failed. Try again.",
+      "search_older_window_all_searched": "Every session was searched",
+      "search_older_window_all_searched_local": "Every session on this machine was searched"
     },
     "connectionsPage": {
       "action_failed": "Action failed: {{error}}",

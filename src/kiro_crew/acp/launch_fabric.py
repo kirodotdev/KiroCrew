@@ -140,14 +140,6 @@ async def wrap_child(
     return wrapped, cleanup, wrap_kwargs
 
 
-async def agent_env(host: Any, request: Any, tools: Any) -> Mapping[str, str]:
-    """``agent.env`` for this spawn: the driver's snapshot, else read off-loop (guarded:
-    the sandbox launcher is live). Kept for the child spawn record."""
-    if request.agent_env is not None:
-        return request.agent_env
-    return await host._to_thread_guarding_sandbox(tools.agent_env_overlay)
-
-
 def record_child_spawn(
     host: Any,
     *,

@@ -56,7 +56,8 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # ``spawn_run``'s ``task_kind`` argument, its four kinds and the ``tasks[]`` key
     # that overrides it (5,063 -> 5,143, the row's exact size); then cut by the
     # prompt diet (2026-12, -676 tokens: 5,104 -> 4,428, from the shorter spawn and
-    # core descriptions), set to that plus 5%, the next 50 up.
+    # core descriptions), set to that plus 5%, the next 50 up. ``search_chat_history``'s
+    # ``window`` argument (+14) fits inside that margin.
     "kirocrew": 4_650,
     # 1,200 for ``work_brief``, ``work_report`` and ``mcp_server_wait``; then +2,300
     # for ``spawn_run``, the sub-agent tool a worker hands the independent parts of
