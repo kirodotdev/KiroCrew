@@ -533,6 +533,74 @@ def test_two_syncs_install_the_newer_version_whatever_order_they_resume_in(
     assert [j.managed_by for j in store.jobs] == [page_refresh.managed_key("ada-bot", "tickets")]
 
 
+class _FiringStore(_Store):
+    """``_Store`` with the fire-time path's settlement: a started run goes through the
+    gate, and a refusal is an uncounted denial on the job, alerted when the gate's
+    reason is a changed script (``cron_exec``'s rule)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.denials: list[str] = []
+        self.alerts: list[str] = []
+
+    def trigger_run(self, job_id: str, *, on_done: Any = None, **_kw: Any) -> bool:
+        (job,) = [j for j in self.jobs if j.id == job_id]
+        reason = page_refresh.run_refusal(job)
+        if reason:
+            job.last_status, job.last_error = "error", reason
+            self.denials.append(job_id)
+            if reason == page_refresh.TAMPERED_ERROR and page_refresh.script_changed(job):
+                self.alerts.append(job_id)
+        if on_done is not None:
+            on_done()
+        return True
+
+
+def _approved_then_changed(monkeypatch, tmp_path) -> tuple[_FiringStore, Any]:
+    store = _FiringStore()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.enabled, job.last_status, job.last_error = True, "ok", ""
+    page_refresh._spec_file(job.script).write_text("def refresh(ctx):\n    pass  # edited\n")
+    monkeypatch.setattr(page_refresh, "_roster", lambda: ({"ada-bot"}, {"ada-bot": "ada"}, True))
+    return store, job
+
+
+def test_a_heartbeat_then_a_restart_tell_one_changed_script_once(monkeypatch, tmp_path) -> None:
+    """The Heartbeat finds the change and tells it through the fire-time path; the
+    restart's sync finds the same change, says nothing more, and repairs the file."""
+    store, job = _approved_then_changed(monkeypatch, tmp_path)
+    assert asyncio.run(page_refresh.run_page_refresh(store, "ada-bot", "ada")) == 0
+    asyncio.run(page_refresh.sync_all(store))
+    assert store.denials == [job.id] and store.alerts == [job.id]
+    assert page_refresh.script_intact(job.script) and job.enabled is False
+
+
+def test_a_start_up_sync_tells_a_changed_script_before_it_repairs_it(monkeypatch, tmp_path) -> None:
+    store, job = _approved_then_changed(monkeypatch, tmp_path)
+    asyncio.run(page_refresh.sync_all(store))
+    assert store.denials == [job.id] and store.alerts == [job.id]
+    assert page_refresh.script_intact(job.script) and job.enabled is False
+
+
+def test_a_missing_file_is_repaired_without_a_changed_script_alert(monkeypatch, tmp_path) -> None:
+    store, job = _approved_then_changed(monkeypatch, tmp_path)
+    page_refresh._spec_file(job.script).unlink()
+    asyncio.run(page_refresh.run_page_refresh(store, "ada-bot", "ada"))
+    asyncio.run(page_refresh.sync_all(store))
+    assert store.alerts == [] and page_refresh.script_intact(job.script)
+
+
+def test_a_new_version_the_bot_applies_is_not_a_changed_script(monkeypatch, tmp_path) -> None:
+    store, job = _approved_then_changed(monkeypatch, tmp_path)
+    page_refresh._spec_file(job.script).write_text(_SRC)  # the approved bytes, intact
+    newer = _SRC + "# v2\n"
+    _applied(monkeypatch, tmp_path, 4, [{"type": "ci", "every_min": 10, "script": newer}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert store.denials == [] and store.alerts == []
+
+
 def test_an_unreadable_store_stops_the_sync_before_any_file_goes(monkeypatch, tmp_path) -> None:
     store = _Store()
     _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
@@ -1616,12 +1684,13 @@ def test_the_sync_column_of_the_state_table(monkeypatch, tmp_path, script, job_s
     as an ``on`` one (the sync reads neither)."""
     from kiro_crew import mcp_panel
 
-    store = _Store()
+    store = _FiringStore()
     _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     (job,) = store.jobs
     path = page_refresh._spec_file(job.script)
     job.enabled = job_state == "on"
+    job.last_status, job.last_error = "ok", ""
     if job_state == "deleted":
         store.jobs = []
     _script_state(path, script)
@@ -1632,6 +1701,9 @@ def test_the_sync_column_of_the_state_table(monkeypatch, tmp_path, script, job_s
     assert after.enabled is (job_state == "on" and not repaired)
     assert (_OFF_LINE in mcp_panel._refresh_tail({"refresh": counts})) is waits
     assert path.read_text() == _SRC  # restored, or never touched
+    # The alert column: an approved (on) job over a changed file is told once, before
+    # the repair; a missing or unreadable file is no change, an off job no yes.
+    assert store.alerts == ([job.id] if (script, job_state) == ("changed", "on") else [])
 
 
 @pytest.mark.parametrize("script", ["same", "changed", "missing", "unreadable"])

@@ -216,12 +216,19 @@ page no longer in force (`RETIRED_ERROR`, a job a failed sync left behind until 
 sync removes it), a page in force that cannot be read (`UNREADABLE_PAGE_ERROR`, which no
 sync removes a job for), a fire-time policy, and a file whose digest the
 launcher refuses (`run_script_sandboxed` answers `integrity_refused`). Refresh jobs are
-silent, so a refusal sends no alert, with one exception: a script changed or gone after the
-owner's yes (`TAMPERED_ERROR` at fire or claim time, or the launcher's `integrity_refused`)
-is a sign someone else wrote it, so the owner gets the cron failure alert (bell and DM,
+silent, so a refusal sends no alert, with one exception: a script CHANGED after the
+owner's yes (the file is there and holds other bytes, `page_refresh.script_changed`;
+a file that is gone is refused but is no change) is a sign someone else wrote it, so the owner gets the cron failure alert (bell and DM,
 "Blocked: its script changed after you approved it") whatever `silent` says: one sounding alert and DM per
 reminder window (a repeat adds only main's quiet bell row) (`_alert_cron_failure(changed_script=True)`), told in the gates' words
-(`TAMPERED_ERROR`) whichever stage caught it, so one change is one alert. An apply that turns a swapped job off says so in its
+(`TAMPERED_ERROR`) whichever place finds it first, so one changed file is one denial and
+one alert. Fire, claim and launch tell it as they refuse it. The Heartbeat and every
+sync (start-up, apply, reapply, rollback, Keep) tell it through that same fire-time
+path before anything is repaired (`page_refresh.report_changed`: the job is started, the
+gate refuses it as an uncounted denial with the alert, nothing launches), for an
+enabled job only (the owner's yes); a job whose last outcome is already that refusal
+was told. A Schedule turn-on of a changed script is refused to the owner in its own
+answer. A new version the Bot applies is a new file under a new name, never a change. An apply that turns a swapped job off says so in its
 reply (`turned_off`, counted only for a job that stays: one a renamed type replaces is
 the `added` job), as it says a new script waits for the owner. A resolver error on a refresh
 file (gone, a link outside the script roots, a link loop) is the same changed-script
@@ -229,7 +236,8 @@ refusal at fire, claim and launch, never a counted failure, when the file no lon
 its bytes; over intact bytes the resolver's own error stands, so no false alert. While a Bot is paused its schedule runs nothing, a changed file included; the first tick
 after Resume refuses and alerts. A Heartbeat starts only
 jobs it can run: one it would
-refuse or skip is left for its scheduled tick, which writes the row. A real script error and a
+refuse or skip is left for its scheduled tick, which writes the row, except a changed
+script, which it reports at once (above). A real script error and a
 record the door refuses for its content count as failures, and an ordinary script cron keeps
 every failure.
 

@@ -752,9 +752,11 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                     "SEL logging failed in cron script fire-time deny path",
                     exc_info=True,
                 )
-            await self._alert_cron_failure(
-                job, gate_reason, denied=True, changed_script=gate_reason == _refresh.TAMPERED_ERROR
+            # A changed file is told; a missing one is refused but is no change.
+            changed = gate_reason == _refresh.TAMPERED_ERROR and await asyncio.to_thread(
+                _refresh.script_changed, job
             )
+            await self._alert_cron_failure(job, gate_reason, denied=True, changed_script=changed)
             return None
         # Run in sandboxed subprocess via wrap_argv()
         script_timeout = job.timeout or 30
@@ -982,7 +984,8 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                     )
                 # A changed-script alert only for a digest that was compared: an
                 # unpinned refusal compared nothing.
-                await self._alert_cron_failure(job, told, denied=True, changed_script=compared)
+                changed = compared and await asyncio.to_thread(page_refresh.script_changed, job)
+                await self._alert_cron_failure(job, told, denied=True, changed_script=changed)
                 return None
             unrecorded = page_refresh.unrecorded_reason(job, err)
             if unrecorded:
@@ -1108,8 +1111,11 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                 "SEL logging failed in cron script claim-time deny path",
                 exc_info=True,
             )
-        if exc.reason == _refresh.TAMPERED_ERROR:
-            # Changed after the owner's yes: told, as at fire time and at launch.
+        if exc.reason == _refresh.TAMPERED_ERROR and await asyncio.to_thread(
+            _refresh.script_changed, job
+        ):
+            # Changed after the owner's yes: told, as at fire time and at launch. A file
+            # that is gone is refused, but it is no change.
             await self._alert_cron_failure(job, exc.reason, denied=True, changed_script=True)
         return None
     except CronVetOverran as exc:

@@ -152,6 +152,11 @@ async def run_page_refresh(crons: Any, slug: str, member: str) -> int:
                 "page refresh for %s: job %s was not checked", slug, job.id, exc_info=True
             )
             continue
+        if refusal == TAMPERED_ERROR:
+            # A changed file is told now, through the fire-time path, not left to a
+            # tick a restart's repair may come before.
+            await report_changed(crons, job)
+            continue
         if refusal:
             # The fire-time gate refuses it too; skipped here so it starts no run, and its
             # scheduled tick writes the row.
@@ -255,6 +260,54 @@ def _read_body(spec: str) -> bytes | None:
         )
     except Exception:
         return None
+
+
+def script_changed(job: Any) -> bool:
+    """Whether a refresh job's file is there and holds other bytes than its name hashes:
+    a change. A missing or unreadable file is not one. Blocking IO."""
+    if job_owner(job) is None:
+        return False
+    spec = str(getattr(job, "script", ""))
+    body = _read_body(spec)
+    return body is not None and (
+        hashlib.sha256(body).hexdigest() != _spec_file(spec).stem.rpartition("_")[2]
+    )
+
+
+#: How long a sync or a Heartbeat waits for the fire-time refusal of a changed script.
+_REPORT_WAIT_S: Final[float] = 30.0
+
+
+async def report_changed(crons: Any, job: Any) -> None:
+    """Tell the owner once that an approved refresh script changed: start the job, so
+    the fire-time gate refuses it (an uncounted denial and the deduplicated changed-
+    script alert, ``cron_exec``), and wait for that run to end. Nothing launches: the
+    gate refuses before it. Only an enabled job, the owner's yes, and only a change
+    (:func:`script_changed`); a job whose last outcome is already that refusal was
+    told, so one changed file is one denial and one alert, whichever place finds it.
+
+    shortcut: when a run of the job is already in flight or claims are held for a
+    restart, nothing is started here; that run's own gates refuse and tell it. Upgrade
+    if a restart window must report a change by itself.
+    """
+    if getattr(job, "enabled", False) is not True:
+        return
+    if getattr(job, "last_status", "") == "error" and getattr(job, "last_error", "") == (
+        TAMPERED_ERROR
+    ):
+        return
+    if not await asyncio.to_thread(script_changed, job):
+        return
+    done = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    try:
+        started = crons.trigger_run(job.id, on_done=lambda: loop.call_soon_threadsafe(done.set))
+    except Exception:
+        logger.warning("page refresh: job %s's change was not reported", job.id, exc_info=True)
+        return
+    if started:
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(done.wait(), _REPORT_WAIT_S)
 
 
 def turn_on_refusal(job: Any) -> str | None:
@@ -834,6 +887,9 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
         # Any job on a file about to be written back, whatever its type: a page may
         # move a script to another type, and the old type's job runs the same file.
         if getattr(job, "script", "") in swapped:
+            # Told BEFORE the approved bytes go back: after the write nothing shows that
+            # the file was changed.
+            await report_changed(crons, job)
             if getattr(job, "enabled", False):
                 if await crons.enable_job_async(job.id, False):
                     turned_off.add(job.id)

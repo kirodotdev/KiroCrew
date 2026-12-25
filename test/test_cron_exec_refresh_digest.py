@@ -413,6 +413,22 @@ _LIFE: list[tuple[str, Any, Any, dict[str, Any]]] = [
         ),
     ),
     (
+        # Refused as at fire, but a file that is gone is no change: no alert.
+        "script gone",
+        page_refresh.TAMPERED_ERROR,
+        None,
+        dict(
+            ran=False,
+            status="error",
+            skipped=False,
+            fails=0,
+            alert=False,
+            denied=True,
+            record=False,
+            gone=True,
+        ),
+    ),
+    (
         "policy",
         _POLICY,
         None,
@@ -432,6 +448,21 @@ _LIFE: list[tuple[str, Any, Any, dict[str, Any]]] = [
         {"status": "error", "error": "Error: changed", "integrity_refused": True},
         dict(
             ran=True, status="error", skipped=False, fails=0, alert=True, denied=True, record=False
+        ),
+    ),
+    (
+        "launcher finds the file gone",
+        "",
+        {"status": "error", "error": "Error: changed", "integrity_refused": True},
+        dict(
+            ran=True,
+            status="error",
+            skipped=False,
+            fails=0,
+            alert=False,
+            denied=True,
+            record=False,
+            gone=True,
         ),
     ),
     (
@@ -476,6 +507,10 @@ async def test_a_refresh_runs_life_settles_as_its_table_row_says(
     from unittest.mock import MagicMock
 
     monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
+    # The file's state as the alert reads it: changed (other bytes), or gone.
+    want = dict(want)
+    gone = want.pop("gone", False)
+    monkeypatch.setattr(page_refresh, "script_changed", lambda _job: not gone)
     script = f"/crons/dashboard-refresh/ada/ci_{_DIGEST}.py:refresh"
     job = _job(script=script, managed_by=page_refresh.managed_key("ada", "ci"), enabled=True)
     job.last_status = "ok"
