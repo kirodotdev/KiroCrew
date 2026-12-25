@@ -1841,14 +1841,20 @@ async def _run_chat(
         # The step-limit arm runs before the Stop hook, so its note rings unless the
         # person took the chat back after it (_step_limit_still_owed). A Stop or a close
         # while a give-up arm or the cleanup above awaits settles the error note too.
+        _bound_error = False
+        if turn.died_notice and runtime_fabric_on():
+            from kiro_crew.dashboard import worker_recovery  # noqa: PLC0415 -- on only
+
+            await worker_recovery.read_bound(turn)  # holds a cancel, re-raised below
+            # A bound worker's item hears of a stopped death too: its conductor waits on it.
+            _bound_error = turn.died_notice == "chat_stopped_error" and (
+                getattr(turn, "worker_bound", False) or getattr(turn, "bound_unread", False)
+            )
         if turn.died_notice and (
             turn.died_notice not in ("chat_stopped_step_limit", "chat_stopped_error")
             or _step_limit_still_owed(turn)
+            or _bound_error
         ):
-            if runtime_fabric_on():
-                from kiro_crew.dashboard import worker_recovery  # noqa: PLC0415 -- on only
-
-                await worker_recovery.read_bound(turn)  # holds a cancel, re-raised below
             _notify_turn_died(turn, turn.died_notice)
         await _turn_release_handles(turn)
         _held_flush_cancel = await _turn_flush_file_changes(turn)

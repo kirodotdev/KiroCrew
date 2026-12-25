@@ -46,7 +46,8 @@ _BLOCKED, _AUTO, _WAIT = "blocked", "auto", "wait"
 
 #: kind -> column -> (model calls automation sent, bells, report kinds). The ``nostop``
 #: and ``stop_ok_restart`` columns are the earlier answers; every other cell is the
-#: rule: never resumed, one bell and one blocked report for the Stop.
+#: rule: never resumed, one bell and one blocked report for the Stop. An unbound chat's
+#: Stop rings nothing: the person who pressed it knows.
 _WANT = {
     "error": {
         "nostop": (1, [], [_AUTO]),
@@ -76,11 +77,11 @@ _WANT = {
     },
     "unbound": {
         "nostop": (1, [], []),
-        "stop_turn": (0, [_ERR], []),
+        "stop_turn": (0, [], []),
         "idle_stop": (0, [], []),
-        "stop_restart": (0, [_ERR], []),
+        "stop_restart": (0, [], []),
         "idle_stop_restart": (0, [], []),
-        "stop_ok_restart": (0, [_ERR], []),
+        "stop_ok_restart": (0, [], []),
     },
 }
 

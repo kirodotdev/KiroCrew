@@ -18,11 +18,10 @@ from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
 )
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
 from kiro_crew.messaging.dispatch import guest_allocation_kwargs
 from kiro_crew.requested_start_agent import requested_start_agent
-from kiro_crew.runtime_ownership import rides_with_others
+from kiro_crew.runtime_ownership import rides_with_others, runtime_fabric_on
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
 from kiro_crew.session_capabilities import CapabilityStartupError
@@ -1155,8 +1154,7 @@ async def _eager_spawn(
                     slot.key,
                 )
                 return
-            joined = joins_shared and await fab.join(sessions, allowance)
-            admitted = joined or await _admit_prefetch(  # on, a joiner takes no place
+            admitted = await (fab.join if joins_shared else _admit_prefetch)(
                 sessions, session_key, allowance, signal_generation=signal_generation
             )
             while (

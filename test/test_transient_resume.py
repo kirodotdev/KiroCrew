@@ -477,7 +477,7 @@ async def test_a_real_throttled_turn_reaches_the_resume_not_the_bell(rung) -> No
 
 
 @pytest.mark.asyncio
-async def test_a_stop_before_the_card_keeps_the_bell_and_schedules_no_resume(rung) -> None:
+async def test_a_stop_before_the_card_rings_nothing_and_schedules_no_resume(rung) -> None:
     """A Stop pressed while the spent ladder ran ended the turn on purpose: the wait's
     own Stop check reads only a later one, so the card arm must not schedule it."""
     from turn_harness import Do, Raise, TurnContext, TurnScript, run_turn
@@ -498,7 +498,7 @@ async def test_a_stop_before_the_card_keeps_the_bell_and_schedules_no_resume(run
     throttled.throttle = True
     await run_turn(TurnScript(events=[Do(_stop), Raise(throttled)], setup=_setup))
     rec = wr.recovery(seen["ctx"].state)
-    assert rung == ["chat_stopped_error"]
+    assert rung == []
     assert seen["ctx"].slot.key not in rec.due
     assert seen["ctx"].slot.key not in rec.chat_waits
 

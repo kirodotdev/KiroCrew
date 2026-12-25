@@ -91,9 +91,12 @@ async def start_place(
             place_sem().release(place)
 
 
-async def join(sessions: Any, allowance: int) -> bool:
-    """Admit a pre-warm that joins a shared process: it takes no place of *allowance*,
-    but the critical band's zero still ends every idle pre-warm. Always True."""
+async def join(sessions: Any, _key: str, allowance: int, *, signal_generation: Any) -> bool:
+    """Admit a pre-warm that joins a shared process, called in ``_admit_prefetch``'s place.
+
+    It takes no place of *allowance*, but the critical band's zero still ends every idle
+    pre-warm. Always True.
+    """
     if allowance <= 0:
         from kiro_crew.dashboard import chat_runner
 
