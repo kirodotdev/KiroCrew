@@ -300,7 +300,7 @@ def _own_pod(job: Any, name: str, row: hs._Row) -> None:
 
 
 def _pending_names(state: Any) -> set[tuple[str, str]]:
-    """New names whose first up may still roll back its reservation."""
+    """Names whose up is still running: a down of one waits until that up ends."""
     names = getattr(state, "app_host_pod_pending_names", None)
     if names is None:
         names = state.app_host_pod_pending_names = set()
@@ -308,7 +308,8 @@ def _pending_names(state: Any) -> set[tuple[str, str]]:
 
 
 async def _reserve(state: Any, job_id: str, name: str, row: hs._Row) -> bool:
-    """Record *name* on the job under the launch lock; return whether it was new."""
+    """Record *name* on the job under the launch lock and mark its up running; return
+    whether the name was new. The caller drops the mark when its up ends."""
     hc = hs._hc()
     store = await hc._astore(state)
     async with hc._launch_lock(state):
@@ -322,6 +323,8 @@ async def _reserve(state: Any, job_id: str, name: str, row: hs._Row) -> bool:
         if (job_id, name) in pending:
             raise hs._refuse(row, POD_BUSY, "an up of this pod is still running")
         if name in fresh.app_pods:
+            # A rebuild: the pod runs again once this up starts it, so a down waits too.
+            pending.add((job_id, name))
             return False
         if len(fresh.app_pods) >= MAX_PODS_PER_HOST:
             raise hs._refuse(row, POD_LIMIT_REACHED, f"at most {MAX_PODS_PER_HOST} pods a host")
@@ -592,8 +595,8 @@ async def pod(
                 "job_log": hs._redacted(str(answer.get("job_log") or "")),
             }
         if (jid, pod_name) in _pending_names(state):
-            # The first up of this name may still start its job: a down now would release
-            # the name before that pod runs, and nothing would track it.
+            # An up of this name may still start its job: a down now would release the
+            # name before that pod runs, and nothing would track it.
             raise hs._refuse(row, POD_BUSY, "an up of this pod is still running")
         await close_forward(state, sdk.app_name, jid, pod_name)
         answer = await _verb(lane, "down", pod_name, row=row, wait=DOWN_WAIT_SECS)
@@ -798,8 +801,7 @@ async def _up(
             await _release(state, job.id, name)
         raise
     finally:
-        if added:
-            _pending_names(state).discard((job.id, name))
+        _pending_names(state).discard((job.id, name))
     mode = "present" if held else bundle.mode
     sent = 0 if held else len(bundle.data)
     fill = hb.checked_fill(bundle.fill) if bundle.mode == "bundle" else None
