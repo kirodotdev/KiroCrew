@@ -34,6 +34,12 @@ KEY = {name: f"ssm:{invite}" for name, invite in _INVITES.items()}
 PEOPLE = (OWNER, "A", "B")
 #: Whose words a restart left unnamed (``turn_sender.UNNAMED``): never admitted.
 UNKNOWN = "?"
+#: Queued text a restart read back, resolved when it drains: rests on :data:`UNKNOWN`
+#: where a teammate wrote in the chat, else on nobody but takes no chat mode
+#: (:data:`OUTSIDE`).
+RESTORED = "restored"
+#: Text no chat mode answers for that rests on nobody: never admitted, never carried on.
+OUTSIDE = "~"
 #: The chat's session, which every run's record names.
 CHAT = "dashboard:chat-1"
 SEEDS = range(int(os.environ.get("TEAMMATE_SEQUENCE_SEEDS", "300")))
@@ -306,14 +312,15 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
         if world.queue:
             entries, world.queue = world.queue, []
             world.drain(entries)
-            model.turn = set().union(*model.queue)
+            restored = {UNKNOWN} if model.wrote else {OUTSIDE}
+            model.turn = set().union(*(restored if q == {RESTORED} else q for q in model.queue))
             model.queue = []
     elif op == "retry":
         # A recovery: the turn's own retry entry (``turn_ledgers``), drained next.
         entry = {
             "_directive_owner_origin": slot._turn_owner_sent is True,
             "_directive_teammate_origin": turn_sender.of_retry(slot, True),
-            "outside": UNKNOWN in model.turn,
+            "outside": bool(model.turn & {UNKNOWN, OUTSIDE}),
         }
         world.end()
         world.drain([entry])
@@ -342,7 +349,7 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
         world.agents.clear()
         world.new_run(follows, turn_sender.of_turn(slot), "")
         model.run, model.run_off, model.follow_ups = set(model.turn), not follows, []
-        model.conversation = set(model.turn)
+        model.conversation = model.turn - {OUTSIDE}
         model.conversation_unread = False
     elif op == "continue-run":
         # ``spawn_continue`` from the chat's running turn, after a restart too.
@@ -358,7 +365,7 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
         if model.conversation_unread:
             model.conversation = {UNKNOWN} if model.wrote else set()
             model.conversation_unread = False
-        model.conversation |= model.turn
+        model.conversation |= model.turn - {OUTSIDE}
         model.run = set(model.conversation)
         model.run_off = not model.turn_holds() or UNKNOWN in model.conversation
         model.follow_ups = []
@@ -383,7 +390,7 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
             follows, turn_sender.of_follow_ups(world.run, world.follow_ups)
         )
         model.run = model.run.union(*(people for people, _ in model.follow_ups))
-        model.conversation |= model.run
+        model.conversation |= model.run - {OUTSIDE}
         model.run_off = not all(f for _, f in model.follow_ups)
         model.follow_ups = []
     elif op == "dismiss":
@@ -399,9 +406,9 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
         if model.turn is not None:
             model.last, model.turn = model.turn, None
         # Rows that rested on a teammate name nobody now, nor does queued text.
-        if model.last:
+        if model.last and model.last - {OUTSIDE}:
             model.last = model.last | {UNKNOWN}
-        model.queue = [{UNKNOWN} for _ in model.queue]
+        model.queue = [{RESTORED} for _ in model.queue]
         model.run, model.follow_ups = None, []
         # A conversation is known by its chat's participants list alone now, as it reads
         # at the next continuation.
