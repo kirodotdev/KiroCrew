@@ -580,7 +580,6 @@ platform_compat_identity.py::_OWN_START_TIME
 platform_compat_offloop_spawn.py::_pool
 platform_compat_proctable.py::_darwin_libc_sysctl
 platform_compat_proctable.py::_darwin_libproc
-platform_compat_trust.py::_desktop_session_cache
 platform_compat_wintree.py::_PENDING_WINDOWS_TREE_CLEANUPS
 platform_owner_compat.py::_TOKEN_SID_CACHE
 pod/provision.py::_last_failed_step

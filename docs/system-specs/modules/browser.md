@@ -430,6 +430,23 @@ child only, never its descendants, and carries no command line or path.
 
 A snap-packaged Chromium is skipped: snap confinement breaks the debugging port.
 
+**A Linux gateway started outside the login** (`browser_harness/desktop_session.py`).
+The installed system service names no `DISPLAY` or `WAYLAND_DISPLAY`. Discovery then
+asks the user's systemd manager for the live desktop session
+(`platform_compat._user_manager_desktop_session`, the lookup "Show in file manager"
+uses), and a live one counts as a display. A windowed Kiro's Chromium is started with
+that session's variables where the gateway's own environment lacks them. The service
+starts before anyone signs in, so its warm headless Chromium predates the desktop:
+`ensure()` replaces it once discovery would pick a windowed browser, only while no chat
+window has a worker, tab or browser context in it or is making one. One in use is kept;
+a request still asking for the browser does not count as use. The lookup keeps
+its answer for 30 s; before a start or such a replacement, `ensure()` asks again when
+that answer is "no session", so a chat right after the login finds it. The startup warm
+itself ignores a login that lands while it runs (`login_ignored`), so it never opens a
+window or Chrome's Allow sheet; the next `browser` call or Test finds the desktop. The
+startup install and the repair ignore the login too, so such a host always gets Kiro's
+Chromium: Automatic falls back to it when Chrome's remote debugging is off.
+
 **Old libcups: the headless shell.** The full Chrome for Testing build links
 `libcups.so.2` and binds every symbol at load, so on a Linux host whose libcups
 lacks `ippValidateAttributes`, `cupsFindDestDefault`, `cupsFindDestSupported` or
