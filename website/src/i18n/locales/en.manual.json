@@ -2398,6 +2398,7 @@
       "tool_command_debian_ubuntu": "Debian or Ubuntu",
       "tool_command_fedora_rhel": "Fedora or RHEL",
       "tool_needs_administrator": "Both commands need sudo. If you cannot use sudo on this machine, ask its administrator to install {{tool}}, then check again.",
+      "sandbox_fix_appimage": "Keep the app open and run this in a terminal. It needs sudo. Then restart the app.",
       "sandbox_fix_needs_administrator": "This command needs sudo, and it must run from the gateway's own account, so the service is installed for that account. If you cannot use sudo here, ask an administrator of this machine to give this account sudo rights for it. Run from their own account, it installs the service for them, not for you.",
       "install_kiro_cli_then_run_on_host": "Then run this on the {{platform}} gateway host to install Kiro CLI.",
       "setup_intro": "Get a coding agent running on the <0>{{platform}} gateway host</0>, then the dashboard will open automatically.",
