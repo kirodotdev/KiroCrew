@@ -890,7 +890,7 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     turned_off: set[str] = set()
     # Told BEFORE the approved bytes go back, once per file: after the write nothing
     # shows that the file was changed.
-    # An outgoing job (its script no longer wanted) is told too: removing it and its
+    # An outgoing job (one whose script the page does not name) is told too: removing it and its
     # file would leave no later finder the change.
     specs = {spec for spec, _secs in wanted.values()}
     unreported = await report_changed(

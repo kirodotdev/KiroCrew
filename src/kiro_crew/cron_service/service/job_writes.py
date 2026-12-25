@@ -11,9 +11,9 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_jobs``.
+Instance fields written: ``_changed_script_pending``, ``_jobs``, ``_timeout_alerts``.
 
-Instance fields read: ``_history``, ``_push_refresh``.
+Instance fields read: ``_changed_script_alert``, ``_history``, ``_push_refresh``.
 """
 
 from __future__ import annotations
