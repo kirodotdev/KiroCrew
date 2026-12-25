@@ -1584,7 +1584,8 @@ started in a new process, runs on whatever account the vault holds then.
   since it names the refresh host. Its start URL is first put in the canonical
   form every sign-in stores (`service._canonical_start_url`; one that is not a
   start URL is not offered), and a start URL an edition manages
-  (`endpoints.idc_profile`) is never offered. Nor is a relocated kiro-cli store
+  (`endpoints.edition_manages`) is never offered, nor any company start URL
+  while the edition's contributor fails to answer. Nor is a relocated kiro-cli store
   (`kas_bundle.kiro_cli_identity_store_is_relocated`), whose fixed path may hold
   another account's leftover: that sign-in is the edition's own,
   with its pinned profile. It never offers or writes while new chats sign in

@@ -36,7 +36,7 @@ def _host_takes_the_vault(_floor_monkeypatch: pytest.MonkeyPatch):
         "kiro_crew.agent_sdk.kas_machine.configured_machine_auth", lambda: None
     )
     _floor_monkeypatch.setattr(adopt, "_api_key_signs_in", lambda: False)
-    _floor_monkeypatch.setattr(adopt, "idc_profile", lambda start_url: None)
+    _floor_monkeypatch.setattr(adopt, "edition_manages", lambda start_url: False)
     _floor_monkeypatch.setattr(
         "kiro_crew.agent_sdk.kas_bundle.kiro_cli_identity_store_is_relocated", lambda: False
     )
@@ -454,9 +454,7 @@ def test_a_region_that_is_not_an_aws_region_is_not_offered(vault, kiro_cli, regi
 
 def test_a_portal_an_edition_manages_is_not_offered(vault, kiro_cli, monkeypatch) -> None:
     kiro_cli()
-    monkeypatch.setattr(
-        adopt, "idc_profile", lambda url: object() if url.startswith(_COMPANY) else None
-    )
+    monkeypatch.setattr(adopt, "edition_manages", lambda url: url.startswith(_COMPANY))
 
     assert adopt.offer(vault) is None
     assert adopt.adopt(vault, "x") == adopt.NOT_OFFERED
@@ -510,7 +508,7 @@ def test_the_managed_portal_check_uses_the_canonical_start_url(
     vault, kiro_cli, monkeypatch
 ) -> None:
     asked: list[str] = []
-    monkeypatch.setattr(adopt, "idc_profile", lambda url: asked.append(url) or object())
+    monkeypatch.setattr(adopt, "edition_manages", lambda url: asked.append(url) or True)
     kiro_cli(start_url="https://Company.AWSAPPS.com/start/#/")
 
     assert adopt.offer(vault) is None
@@ -554,3 +552,30 @@ def test_a_signed_out_owner_poll_reads_the_kiro_cli_store_once(
     assert reply["chat_needs_sign_in"] is True
     assert reply["kiro_cli_sign_in_offered"] is True
     assert reads == [adopt.READ_ID]
+
+
+def test_an_edition_that_cannot_answer_offers_no_company_sign_in(
+    vault, kiro_cli, monkeypatch
+) -> None:
+    kiro_cli()
+    monkeypatch.setattr(adopt, "edition_manages", lambda url: None)
+
+    assert adopt.offer(vault) is None
+    assert adopt.adopt(vault, "0" * 32) == adopt.NOT_OFFERED
+    assert vault.holds_no_identity()
+
+
+def test_a_contributor_that_raises_is_unknown_not_unmanaged(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew.auth.login import endpoints
+
+    def boom():
+        raise RuntimeError("contributor broke")
+
+    ctx = SimpleNamespace(dashboard=SimpleNamespace(idc_sign_in_profiles=boom))
+    monkeypatch.setattr("kiro_crew.edition_locks.preview_on", lambda name: True)
+    monkeypatch.setattr("kiro_crew.platform.context.installed_context", lambda: ctx)
+
+    assert endpoints.edition_manages(_COMPANY) is None
+    assert endpoints.edition_idc_profiles() == {}

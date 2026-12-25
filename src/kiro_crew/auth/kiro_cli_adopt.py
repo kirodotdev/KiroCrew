@@ -37,9 +37,10 @@ The rules:
 * No value leaves. Nothing here logs, raises or returns a token, a secret, a
   client id or a profile ARN. :func:`offer` answers what the strip names and an
   opaque key, and :func:`adopt` a code.
-* Never a portal an edition manages (``endpoints.idc_profile``, asked with the
-  canonical start URL every sign-in stores): a sign-in there is the edition's
-  own, with its pinned profile, so the owner signs in as usual.
+* Never a portal an edition manages (``endpoints.edition_manages``, asked with
+  the canonical start URL every sign-in stores), nor any company portal while
+  the edition's answer is unknown: a sign-in there is the edition's own, with
+  its pinned profile, so the owner signs in as usual.
 * Never a relocated kiro-cli store (``kas_bundle.kiro_cli_identity_store_is_relocated``):
   the fixed path may hold a leftover of another account.
 * No network. The copied token is saved as read; a refresh happens on first use.
@@ -68,7 +69,7 @@ from kiro_crew.auth.login.endpoints import (
     BUILDER_ID_START_URL,
     OIDC_SCOPES,
     OIDC_SCOPES_EXTRA_KEY,
-    idc_profile,
+    edition_manages,
 )
 from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.auth.whoami import START_URL_EXTRA_KEY
@@ -178,7 +179,8 @@ def _token_from(con: Any, prefix: str, now: datetime) -> Optional[KasToken]:
     if secret_expires is not None and secret_expires <= now.timestamp():
         return None
     builder_id = start_url == BUILDER_ID_START_URL
-    if not builder_id and idc_profile(start_url) is not None:
+    # A managed portal, or one the edition could not answer for, is never copied.
+    if not builder_id and edition_manages(start_url) is not False:
         return None
     profile_arn = "" if builder_id else _profile_arn(con)
     if not builder_id and not profile_arn:
