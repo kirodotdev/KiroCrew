@@ -100,8 +100,8 @@ from kiro_crew.messaging.dispatch_tools import (
     _refuse_before_spawn_unless_toolless,
     _refuse_unless_toolless,
     _repair_toolless_spec,
+    _toolless_allocation_kwargs,
     _toolless_spec_before_spawn,
-    _toolless_turn_work_dir,
     _without_deny_reason,
     build_auto_approve,
     build_tool_gate,
@@ -968,21 +968,7 @@ class ChannelTurns:
             extra: dict[str, Any] = {"model": asker.model} if asker.model else {}
             extra.update(crew)
             if deny_all_tools:
-                # ``crew_agent=""`` is the explicit "no crew" answer
-                # (``config.loader.resolve_crew_identity``): without it a crew
-                # ENROLLED under the tool-less agent's name would be made canonical by
-                # the crew-namespace fallback, and its tooled template would start
-                # under a binding that reads as the tool-less agent. The spec named
-                # here must be the template itself, never a namesake crew.
-                extra["crew_agent"] = ""
-                # And the process must be a COLD start in this session's own work
-                # directory: a warm-pool process was spawned in the operator's project
-                # cwd, where a project-local spec under the same name (tools and all)
-                # shadows the generated one the harness would otherwise load. An
-                # explicit cwd that is not the pool's makes the pool ineligible
-                # (``cwd_blocks_pool``) and the per-session directory carries no
-                # project-local agents of its own.
-                extra["cwd"] = str(await asyncio.to_thread(_toolless_turn_work_dir, session_key))
+                extra.update(await _toolless_allocation_kwargs(session_key))
             # Bounded by the guard's own countdown: it holds a DONE only while it
             # still has a retry to grant, so this loop runs at most
             # ``1 + _COMPACTION_FAILED_RETRIES`` times. The driver renders through the
@@ -1898,6 +1884,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _guest_spec_repairs_started,
         _provider_backend,
         _restore_guest_spec,
+        _toolless_turn_work_dir,
+        guest_allocation_kwargs,
+        is_guest_session_key,
         toolless_turns_supported,
         warn_if_toolless_turns_unservable,
     )

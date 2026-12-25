@@ -193,6 +193,49 @@ def _toolless_turn_work_dir(session_key: str) -> Any:
     return path
 
 
+async def _toolless_allocation_kwargs(session_key: str) -> dict[str, str]:
+    """What a start of *session_key* on :data:`TOOLLESS_TURN_AGENT` passes beside the agent.
+
+    ``crew_agent=""`` is the explicit "no crew" answer
+    (``config.loader.resolve_crew_identity``): without it a crew ENROLLED under the
+    tool-less agent's name would be made canonical by the crew-namespace fallback, and its
+    tooled template would start under a binding that reads as the tool-less agent. The spec
+    named must be the template itself, never a namesake crew.
+
+    ``cwd`` makes the process a COLD start in this session's own work directory: a
+    warm-pool process was spawned in the operator's project cwd, where a project-local spec
+    under the same name (tools and all) shadows the generated one the harness would
+    otherwise load. An explicit cwd that is not the pool's makes the pool ineligible
+    (``cwd_blocks_pool``) and the per-session directory carries no project-local agents of
+    its own.
+    """
+    work_dir = await asyncio.to_thread(_toolless_turn_work_dir, session_key)
+    return {"crew_agent": "", "cwd": str(work_dir)}
+
+
+def is_guest_session_key(session_key: str) -> bool:
+    """Whether *session_key* is a channel guest's conversation.
+
+    A channel that answers guests builds a guest's key under :data:`TOOLLESS_TURN_AGENT`, so
+    the key says whose conversation it is, whatever agent its dashboard tab names.
+    """
+    from kiro_crew.messaging.link import session_key_agent
+
+    return session_key_agent(session_key) == TOOLLESS_TURN_AGENT
+
+
+async def guest_allocation_kwargs(session_key: str, agent: str | None) -> dict[str, str]:
+    """What a dashboard start of *session_key* on *agent* passes for a guest's conversation.
+
+    On the tool-less agent it must start as the channel starts it: the guest's next turn
+    runs on it, and is refused on one that is not tool-less. Empty for another agent, which
+    the owner can pick in the tab, and for every other conversation.
+    """
+    if agent != TOOLLESS_TURN_AGENT or not is_guest_session_key(session_key):
+        return {}
+    return await _toolless_allocation_kwargs(session_key)
+
+
 def _provider_backend(provider: Any) -> str | None:
     """The ACP backend id a provider drives, ``None`` when it cannot be read.
 
