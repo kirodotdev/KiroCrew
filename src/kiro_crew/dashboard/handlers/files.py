@@ -186,7 +186,6 @@ from kiro_crew.dashboard.file_api.git_panel import (  # noqa: F401
     api_project_git_status,
 )
 from kiro_crew.dashboard.file_api.grep import (  # noqa: F401
-    _RIPGREP_BOMS,
     _grep_doc_segments,
     _grep_docs,
     _grep_fenced,

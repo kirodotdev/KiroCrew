@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import codecs
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from kiro_crew.dashboard.handlers import files as f
+from kiro_crew.testing.wait import default_timeout
 
 TEXT = "first line\nthe needleword here\n"
 
@@ -70,13 +72,32 @@ _MARKED = {
 }
 
 
-@pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed")
+def _runnable_rg() -> str | None:
+    """A ripgrep that answers ``--version``; a version-manager shim with none selected does not."""
+    found = shutil.which("rg")
+    if found is None:
+        return None
+    try:
+        done = subprocess.run([found, "--version"], capture_output=True, timeout=default_timeout())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return found if done.returncode == 0 and done.stdout.startswith(b"ripgrep") else None
+
+
 def test_both_engines_answer_marked_files_identically(tmp_path, monkeypatch):
+    # Probed once, here: the fixtures have already isolated the user's configuration,
+    # which a version-manager shim reads to pick its ripgrep.
+    found = _runnable_rg()
+    if found is None:
+        pytest.skip("no runnable ripgrep")
     for name, data in _MARKED.items():
         (tmp_path / name).write_bytes(data)
-    found = shutil.which("rg")
     # On the facade: it rebinds the engine functions onto its own globals.
     monkeypatch.setattr(f, "_grep_rg_executable", lambda: found)
+    # Run ripgrep itself, not the host's confinement: a runner with no sandbox
+    # backend would refuse the wrap and give no verdict to compare.
+    monkeypatch.setattr(f, "wrap_argv", lambda cmd: (cmd, None))
+    monkeypatch.setattr(f, "cgroup_scope_argv", lambda cmd: cmd)
     deadline = f.time.monotonic() + 30
     answer = f._grep_rg(str(tmp_path), "needleword", deadline)
     assert answer is not None, "ripgrep gave no verdict"

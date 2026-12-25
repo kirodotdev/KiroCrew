@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import codecs
 import io
 import json
 import os
@@ -490,15 +489,6 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
     return out, bool(oversize)
 
 
-#: The byte-order marks ripgrep's default encoding detection reads, and the codec each
-#: names. A file opening with one is transcoded, mark dropped; any other is UTF-8.
-_RIPGREP_BOMS = (
-    (codecs.BOM_UTF8, "utf-8"),
-    (codecs.BOM_UTF16_LE, "utf-16-le"),
-    (codecs.BOM_UTF16_BE, "utf-16-be"),
-)
-
-
 def _text_as_ripgrep_reads(raw: bytes) -> str | None:
     """*raw* as ripgrep reads it with no ``--encoding``, or ``None`` when it is binary.
 
@@ -507,7 +497,15 @@ def _text_as_ripgrep_reads(raw: bytes) -> str | None:
     text, so UTF-16 text (a NUL beside every ASCII character in its bytes) is text.
     A NUL anywhere in the file makes it binary here, as this engine judged on main.
     """
-    for bom, codec in _RIPGREP_BOMS:
+    # The marks ripgrep's default encoding detection reads, and the codec each names.
+    # A local, not module state: an owner of the files facade keeps none, and its
+    # functions run on the facade's globals, so the marks are written as bytes.
+    boms = (
+        (b"\xef\xbb\xbf", "utf-8"),
+        (b"\xff\xfe", "utf-16-le"),
+        (b"\xfe\xff", "utf-16-be"),
+    )
+    for bom, codec in boms:
         if raw.startswith(bom):
             text = raw[len(bom) :].decode(codec, errors="replace")
             return None if "\x00" in text else text
