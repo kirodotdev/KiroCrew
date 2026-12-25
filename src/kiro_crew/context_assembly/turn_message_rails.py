@@ -24,11 +24,15 @@ def append_rail_blocks(
     minimal_context: bool,
     rebuilt: bool,
     has_history: bool,
+    child_window: bool,
+    provider_type: str | None,
+    aws_project: str | None,
 ) -> None:
     """Append each block this turn needs to *parts*, in order.
 
     *rebuilt*: the turn opens a context window (a new session, or the first turn after
-    a compaction). *minimal_context* leaves out every block but the return note.
+    a compaction). *child_window*: it opens a fresh session, not a resumed one.
+    *aws_project*: the turn's project, or its template's folder. *minimal_context* leaves out every block but the return note.
     """
     from kiro_crew import turn_timing
     from kiro_crew.edition_locks import runtime_fabric_on
@@ -47,8 +51,17 @@ def append_rail_blocks(
         parts.append(_mcp_block)
     turn_timing.segment("rails.mcp")
     # What works for AWS in this chat, once per context window, so the model does
-    # not reach for a profile flag after a failed lookup.
-    if _aws_block := _aws_access.turn_block(builder, session_key, agent, rebuilt=rebuilt):
+    # not reach for a profile flag after a failed lookup. A sub-agent's session gets
+    # its one line on a fresh session's first message.
+    if _aws_block := _aws_access.turn_block(
+        builder,
+        session_key,
+        agent,
+        rebuilt=rebuilt,
+        child_window=child_window,
+        provider_type=provider_type,
+        project=aws_project,
+    ):
         parts.append(_aws_block)
     turn_timing.segment("rails.aws")
     # A conductor's worker's MCP servers, so it dispatches instead of saying it

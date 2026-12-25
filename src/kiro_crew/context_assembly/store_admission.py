@@ -1413,6 +1413,11 @@ def session_start_store_preview(
     return families
 
 
+def _added_by_sending(text: str) -> int:
+    """How much longer *text* is in the sent message, which spells an em dash ``--``."""
+    return len(text.translate(_markers._MULTIBYTE_TABLE)) - len(text)
+
+
 def refit_lessons(
     blocks: _budgets.ContextParts,
     *,
@@ -1423,7 +1428,9 @@ def refit_lessons(
 ) -> int:
     """Re-render lessons when protected content passed the model-safe ceiling.
 
-    Returns the protected character count after any re-render.
+    Returns the protected character count after any re-render. Only the ceiling counts the
+    text as it is sent (:func:`_added_by_sending`); background admission, which reads the
+    returned count, sizes every block as it was built.
     """
     parts = blocks.parts
     protected_parts = blocks.protected
@@ -1435,18 +1442,21 @@ def refit_lessons(
     protected_chars = (
         len(essentials) + blocks.held_chars + sum(len(parts[i]) for i in protected_parts)
     )
+    sent_chars = protected_chars + sum(
+        _added_by_sending(text) for text in (essentials, *(parts[i] for i in protected_parts))
+    )
     if (
-        protected_chars > caps.protected_context
+        sent_chars > caps.protected_context
         and lessons_renderer is not None
         and lessons_part_index is not None
     ):
         logger.warning(
             "Protected context exceeds model-safe ceiling: chars=%d ceiling=%d; "
             "trimming lessons first",
-            protected_chars,
+            sent_chars,
             caps.protected_context,
         )
-        protected_without_lessons = protected_chars - len(parts[lessons_part_index])
+        protected_without_lessons = sent_chars - len(parts[lessons_part_index])
         parts[lessons_part_index] = lessons_renderer(
             max(1, caps.protected_context - protected_without_lessons)
         )

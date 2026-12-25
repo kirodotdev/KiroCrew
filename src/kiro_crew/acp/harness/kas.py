@@ -68,7 +68,10 @@ from kiro_crew.acp.harness.kas_spec_projection import (
     withheld_servers,
 )
 from kiro_crew.acp.kas_agents import KasAgentTranslationError
-from kiro_crew.acp.kas_agents_session_hoist import without_subagent_refused_servers
+from kiro_crew.acp.kas_agents_session_hoist import (
+    without_subagent_dead_tools,
+    without_subagent_refused_servers,
+)
 from kiro_crew.acp.kas_app_identity import resolve_app_identity_launches
 from kiro_crew.acp.kas_endpoints import CLOUD_CONFIG_ENDPOINT_ENV
 from kiro_crew.acp.kas_engine_prompt import engine_applies_agent_prompt
@@ -134,6 +137,11 @@ from kiro_crew.config import paths as paths_mod
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
 from kiro_crew.mcp_gateway import session_servers as session_servers_mod
+from kiro_crew.member_mate_tools import (
+    MATE_SERVER,
+    session_uses_mate_tools,
+    without_idle_mate_server,
+)
 from kiro_crew.platform_compat_metrics import engine_malloc_arena_env
 
 logger = logging.getLogger(__name__)
@@ -207,6 +215,10 @@ _PROJECTION_NAMES = (
     with_switched_off_tools,
     withheld_credentials_notice,
     without_subagent_refused_servers,
+    without_subagent_dead_tools,
+    MATE_SERVER,
+    session_uses_mate_tools,
+    without_idle_mate_server,
     LITE_AGENT_FILENAME,
     MATE_WORKER_AGENT,
     _skill_scope,

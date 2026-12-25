@@ -4392,7 +4392,27 @@ absence.
 same specs on the same terms (always emitted, no `autoApprove`, its own server so
 the set is withheld as one and the guide set stays the user's help with the
 dashboard; an existing spec gains the ref and `agent._MATE_AUTO_GRANTS` once,
-`mate_platform_granted.json`). Its tools are named for what they do and act on
+`mate_platform_granted.json`). On KAS and the mirrored hosts a session of Kiro
+Crew's default agent starts it only on a Bot's own thread: a member key in any of
+its three spellings, or an app's turn for a Bot
+(`member_mate_tools.session_uses_mate_tools`, with no agent read as the default
+one). Every other session of that agent (a dashboard chat, the CLI, a channel, a
+cron run, a pre-warmed session) has no caller its tools answer, so the KAS
+projection drops the server's entry and refs from the spec
+(`without_idle_mate_server`) and withdraws its pooled stub with the stubs
+`session/new` and `session/load` drop, and both mirrored array paths drop the
+element and the stub (`without_idle_mate_elements`). Only the array satisfies a ref
+on a mirrored host, so the spec snapshot their unresolved-ref guard judges drops the
+server too, after the drop record is read from it
+(`AcpClient._prepare_spawn_workspace`, `AcpRuntime._mirrored_session_mcp`).
+kiro-cli, which starts the spec's own servers from `--agent`, and Pi, which composes
+its array with no mirror, keep it on every session. On KAS and the mirrored hosts
+such a session's MCP report and its per-session server status no longer list
+`kirocrew-mate`, as a server or as an unresolved ref; the configured view
+(`/api/mcp/active`), doctor's stub check (`_STRICT_IDENTITY_SERVERS`, which reads
+the stubs, not a session) and every other agent are unchanged
+(`test_kas_idle_mate_server.py`).
+Its tools are named for what they do and act on
 the CALLING Bot only, never on a name passed in, in two tiers that follow
 who owns the field. `update_self` writes the presentation the Bot owns (its
 display name, description and ghost face, `members.SELF_EDITABLE_FIELDS`) at
@@ -5229,7 +5249,9 @@ answers `tools/list` from):
   yes a call for the same account and role, from any chat, is an ordinary call
   until the gateway stops. The gateway confirms nothing unless
   its own permission gate recorded an approval for that very call, so
-  a pre-approved call is refused. Local sessions only. Contract:
+  a pre-approved call is refused. A refusal also says what each sandbox tier
+  shows of the owner's AWS files, which a chat's `[AWS ACCESS]` note leaves to
+  it, unless it asks for another call. Local sessions only. Contract:
   [rfc-aws-owner-granted-access](../request-for-change/rfc-aws-owner-granted-access.md) §8)
 - **Sessions and history:** `list_sessions`, `get_chat_session`,
   `search_chat_history`
@@ -5345,6 +5367,16 @@ gate resolves to.
 refuses a `command` cron at create, it recommends a `script` job alone, and every
 other platform gets the text that names both.
 
+A server's text carries its triggers and the rules that span its calls; a rule of
+one call lives with that tool. So the cron text keeps the when-to triggers,
+`notify_only`, the no-LLM preference, the cheap-polling flags, the script's
+`Skip()` / `Done(msg)` / `Report(msg)` contract and the `async def` refusal (which
+`cron_add` does not state), real-run testing and the session-scoped listing. The
+script path, `ctx.message` and `ctx.notify()`, timezones and the two timeouts are in
+`cron_add`'s description, and `cron_list`'s `verbose` / `ids` in its own. Each text
+has a character budget (`test_each_text_stays_inside_its_budget`), the longer
+platform variant for the cron text.
+
 Each text opens with a one-line summary of at most `MAX_SUMMARY_CHARS` (250) and
 stays within `MAX_INSTRUCTIONS_CHARS` (4,096), measured 2026-10-27:
 
@@ -5358,6 +5390,16 @@ stays within `MAX_INSTRUCTIONS_CHARS` (4,096), measured 2026-10-27:
 | DeepSeek Harness | system prompt `### MCP server: <name>` | 32,768 bytes, over it `session/new` fails |
 | pi | nowhere for a `direct` server (only the first line, for `deferred`/`codemode`) | 250 chars |
 | kiro-cli, v2 engine (`acp` without `--agent-engine v3`) | nowhere | — |
+
+**Codex drops the field text of a large tool.** Of a tool whose input schema, as
+compact JSON, is over 5,000 characters, Codex shows the model the description and
+each field's type, and no field description (measured 2026-12-23 on codex-cli
+0.179.0, in its direct, tool-search and code modes: 5,000 is kept, 5,100 is not).
+`cron_add`, `monitor_start` and `spawn_run` are over it, and `cron_update` too on an
+edition that adds the host sign-in field. So a rule of such a tool that its caller
+cannot guess belongs in the tool's description or the server's text, never in a
+field alone. `test_a_tool_codex_strips_states_its_rules_outside_its_fields` pins the
+set of tools and those rules.
 
 The v2 engine is deprecated and gets no fallback: a session on it runs without
 these servers' usage text. That is a recorded maintainer decision. No selection
@@ -5385,10 +5427,22 @@ matters:
 |---|---|---|
 | How the call behaves: results, errors, refusals, limits | the tool's description | a deferred tool is loaded before it is called, so the description is in front of the model exactly when the rule applies |
 | When to reach for the tool | one line in `config/prompt.md` | a deferred tool shows only its name, so a trigger kept only in its description is unseen until the tool is already chosen |
-| Policy across tools (turn-end contract, the spawn default, Rules) | `config/prompt.md` | not any one tool's usage |
+| When to reach for a dashboard-card tool (`ask_question`, `suggest_followup`) | the per-turn `[REPLY FORMAT RULES]` guidance (`context_assembly/turn.py`), not `config/prompt.md` | it is sent only where the card renders (a dashboard surface, and for `suggest_followup` a turn the user-origin gate admits), so a Slack, cron or sub-agent session is never told to call a tool it cannot show |
+| Policy across tools (turn-end contract, which also carries `nothing_to_do`'s trigger, the spawn default, Rules) | `config/prompt.md` | not any one tool's usage |
 
 `test_moved_tool_rules_live_in_their_own_descriptions` pins the moved rules to
 their descriptions.
+
+A parameter states its own semantics; a fact the whole call shares is stated
+once. The dedicated-process cost of a spawn (`~3-5s`, `~0.55 GB`) is in
+`spawn_run`'s description, and its `model` and `reasoning_effort` fields say only
+that they can force that path (`test_spawn_run_states_the_process_cost_once`). The
+installed agent roster ends `spawn_run`'s description, where Codex shows it too, and
+every agent-taking field points there or at `spawn_list`
+(`test_the_roster_rides_once_and_every_agent_field_points_at_it`). The same
+description tells a sub-agent, which no completion event reaches, to use
+`spawn_sub_agents`, because every agent on every harness reads it before it starts
+a child there.
 
 ### Asking for an MCP server mid-chat (`request_server`)
 
@@ -7319,19 +7373,31 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 
 | Agents | Job tools | Budget (schema tokens per request, as the engine counts them) |
 |---|---|---:|
-| `kirocrew` | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait`; and its six most used small tools: `autonudge_stop`, `memory_recall`, `nothing_to_do`, `search_chat_history`, `skill_search`, `wait` | 4,950 |
-| `kirocrew-worker` | `work_brief`, `work_report`, `mcp_server_wait`, and `spawn_run`, the tool it hands the independent parts of its item to when the engine mounts no sub-agent tool of its own | 3,500 |
+| `kirocrew` | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait`; and its six most used small tools: `autonudge_stop`, `memory_recall`, `nothing_to_do`, `search_chat_history`, `skill_search`, `wait` | 4,650 |
+| `kirocrew-worker` | `work_brief`, `work_report`, `mcp_server_wait`, and `spawn_run`, the tool it hands the independent parts of its item to when the engine mounts no sub-agent tool of its own | 3,250 |
 | `kirocrew-mate-worker` | `work_brief`, `work_report`, `mcp_server_wait` | 1,200 |
 | `kirocrew-mate-conductor` (a Bot's own chat) | `nothing_to_do`, the call a heartbeat wake ends on | 300 |
-| `kirocrew-pipeline-conductor`, `kirocrew-security-conductor` | `work_dispatch`, `session_create`, `session_send`, `session_read_message`, `session_status`, `session_close`, `work_ledger_read`, `work_ledger_record`, `accept_eval`, `monitor_start`, `resource_status`, `wait`, `mcp_server_wait` | 9,050 |
-| `kirocrew-conductor`, `kirocrew-ledger-conductor`, `kirocrew-team-lead` | the thirteen above and `work_brief` | 9,200 |
-| a custom agent (`CUSTOM_AGENT_JOB_TOOLS`) | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait` | 3,350 (`CUSTOM_AGENT_JOB_TOOL_BUDGET`) |
+| `kirocrew-pipeline-conductor`, `kirocrew-security-conductor` | `work_dispatch`, `session_create`, `session_send`, `session_read_message`, `session_status`, `session_close`, `work_ledger_read`, `work_ledger_record`, `accept_eval`, `monitor_start`, `resource_status`, `wait`, `mcp_server_wait` | 9,000 |
+| `kirocrew-conductor`, `kirocrew-ledger-conductor`, `kirocrew-team-lead` | the thirteen above and `work_brief` | 9,150 |
+| a custom agent (`CUSTOM_AGENT_JOB_TOOLS`) | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait` | 3,050 (`CUSTOM_AGENT_JOB_TOOL_BUDGET`) |
 
 A row reaches the engine through the `initialize` request of the process the agent's
-chat starts. With the `chat_runtime_sharing` preview on, a loader-granting agent whose
-chat joins a process another agent founded runs on that founder's `neverDefer`, so its
-own row's tools (a worker's `spawn_run` among them) can sit behind the loader there
+chat starts, so a session on a process another agent founded runs on that founder's
+`neverDefer`. Two cases do. A sub-agent on another agent shares its parent's process by
+default (`agent.session_sharing`). With the `chat_runtime_sharing` preview on, a
+loader-granting agent whose chat joins such a process can find its own row's tools (a
+worker's `spawn_run` among them) behind the loader there
 (`acp/chat_runtime_sharing.agent_pins_tool_surface`).
+
+A sub-agent's session leaves out one listed tool, `autonudge_stop`, which refuses every
+`subagent:` caller. No session can shorten its process's `neverDefer`, so the start
+excludes it in the `excludedTools` of the session's `customAgents` entries
+(`kas_agents_session_hoist.SUBAGENT_DEAD_TOOLS`), which takes it off its tool list and
+out of its loader's catalogue. `nothing_to_do` stays listed: a person can open a
+sub-agent's conversation in a tab and set a loop on it, and that loop's quiet turn ends
+on this tool. `spawn_run` stays listed although a focused run's
+task says to create no agents unless it asks for them: a task that asks can want a
+model, a worktree or a Bot for its helper, which `spawn_sub_agents` does not take.
 
 The tools of the Kiro Crew servers Crew itself added to a custom agent
 (`acp/default_crew_servers.crew_added_servers`: the managed entry, byte for byte)
@@ -7351,10 +7417,10 @@ and a spec whose `tools` does not reach `kirocrew-core` gains none: one that nam
 Crew's tools one by one (`@kirocrew-core/memory_recall`) keeps exactly those, while
 one that lists only built-ins (`fs_read`, `execute_bash`) is given `@kirocrew-core`
 whole by Crew and so gains the row. Either way the list decides only what is listed
-up front; what the session may call is unchanged. The process
-sharing preview carries one limit: a loader-granting custom agent whose chat joins
-a process another agent founded runs on that founder's list
-(`acp/chat_runtime_sharing.agent_pins_tool_surface`). A spec that grants no loader
+up front; what the session may call is unchanged. The row holds on a process the
+custom agent founded: as a sub-agent on its parent's process, which is the default,
+or on a process it joins under the sharing preview, it runs on the founder's list
+(above). A spec that grants no loader
 keys its own agent and spec instead, so it never runs on another's list. An
 installed app's agent that has tools is projected onto KAS with `tool_search` added
 to its `tools` (`acp/kas_app_loader.with_app_tool_search_loader`, applied by
@@ -7377,7 +7443,7 @@ that raised one.
 conductor's prompt sends it to the host check before every dispatch wave and to a
 status read after a dispatch. Deferred, each load is a model step of its own, and
 the host check cannot share the first step of a new chat with the skill read, the
-ledger read and the goal record. The two cost 815 schema tokens together.
+ledger read and the goal record. The two cost 637 schema tokens together.
 
 The default agent's row also carries its six most used small tools
 (`_MAIN_CHAT_MOST_USED`). They were picked by counting, in a long-running
@@ -7388,8 +7454,13 @@ tool whose definition is small: `autonudge_stop`, `wait`, `skill_search`,
 `memory_recall`, `nothing_to_do` and `search_chat_history`, about 6 KB in all
 (1,491 schema tokens). `monitor_start`, `send_message` and `monitor_update` were
 called in more sessions than some of these, but each is 4 to 10 KB, so they stay
-deferred. With the six the row measures 4,673, so its budget is 4,950. A first
-use of one of them no longer spends a model round trip on a load.
+deferred. A first use of one of them no longer spends a model round trip on a
+load. The blocking `spawn_sub_agents` is on the row although few turns use it.
+Behind the loader, small models asked to wait for their helpers and answer in the
+same reply started `spawn_run` and ended the turn: in replays on KAS, 0 of 11 on
+GPT-5.6 Luna and 0 of 14 on Claude Haiku 4.5 waited, against 9 of 12 and 12 of 15
+with it listed (measured 2026-12-24). With the spawn and small-tool descriptions
+shortened by the prompt diet the row measures 4,428, so its budget is 4,650.
 
 #### A server that is still starting
 
@@ -7450,7 +7521,8 @@ The rules the table is held to (`test/test_job_tools.py`):
   table from becoming "defer nothing".
 - **The set is fixed per agent**, never per session, so the tool definitions an
   agent's requests open with are the same in every session of it and the cached
-  prefix stays valid.
+  prefix stays valid. The exception is a sub-agent, whose start leaves out two of
+  them (above).
 - **An agent with no row is untouched**, except a custom agent Crew added its own
   servers to, which takes the custom-agent row above: an app's agent, a crew
   member's template and a shipped agent with no row put on the wire what they did
@@ -8571,7 +8643,9 @@ that need the text alone. `nothing_to_do` exists for the turn-end contract the
 base prompt states: after its tool calls a turn ends with a closing text or with
 `nothing_to_do`, never by stopping bare after an ordinary tool — a bare stop
 keeps the recovery ladder, which is what makes the directive the only sanctioned
-silent exit. After the call the model writes only the end token its result names
+silent exit. A sub-agent's contract asks for the closing text alone, because its
+parent reads that text and nothing else.
+After the call the model writes only the end token its result names
 (`session_directive.QUIET_END_TOKEN`), which the ACP layer drops before any
 consumer reads the turn ([acp-client](../system-specs/modules/acp-client.md),
 "Quiet-end token drop"). Its ONE gate is who opened the turn: it applies on a monitor wake

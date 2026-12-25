@@ -104,3 +104,15 @@ def _kas_session_spec(agent: str, work_dir: str | Path | None) -> dict[str, Any]
     except Exception:  # noqa: BLE001 - a spec KAS cannot resolve answers no spec
         logger.debug("worker session spec: KAS spec unreadable for %s", agent, exc_info=True)
         return None
+
+
+def spec_on_backend(agent: str, backend: str, spec: dict[str, Any]) -> dict[str, Any]:
+    """*spec*, the user-level one read for *agent*, with what a spawn on *backend* adds to it.
+
+    ``acp.default_crew_servers.session_spec_on`` for a caller that holds the parse
+    already. :func:`worker_session_spec` reads for itself, and that read writes a
+    missing default spec, which a prompt build must not do.
+    """
+    from kiro_crew.acp.default_crew_servers import session_spec_on
+
+    return session_spec_on(backend, agent, spec)

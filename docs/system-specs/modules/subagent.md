@@ -303,7 +303,8 @@ so) and re-exported by `kiro_crew.subagent`, which stays the place to read and p
 | `_TURN_LIMIT` | 0 | Default tool-call limit per subagent, from `constants.DEFAULT_SUBAGENT_MAX_TURNS`: 0 is **no limit** (no config setting; per-spawn via `max_turns`, and an embedder may pass `SubagentManager(default_turn_limit=...)`) |
 | `_MAX_CREDITS` | 5000.0 | Credits one run may spend before it is stopped, from `constants.DEFAULT_SUBAGENT_MAX_CREDITS` (configurable via `agent.subagent_max_credits`; 0 is off). Checked at the run's own permission requests, and for calls the engine runs itself (they raise no request to refuse) at a terminal tool result once no dispatched call is still in flight, so every dispatched call has its audit row and its Pre and Post hooks before the run ends (`limit_bail.end_if_spent`). Both read against the live credits of the prompt in flight (`_RunCreditAccounting.live_credits`) through `limit_bail.limit_reached`, and against the settled credits through `limit_bail.over_budget` before every prompt (a Stop-hook continuation, a refusal resume, a recovery nudge, a retry, and the first prompt of a recovery that starts the same record again with the credits its first attempt spent) and before each wait that follows a settled prompt: the withheld terminal's stop-recovery or infrastructure-retry wait, and a failed prompt's usage-limit park or retry backoff (every `usage.settle` in the run's stream is followed by this check before the run waits or sends). A prompt that ended well is checked once more, on its live credits, before the run waits for its own background jobs (`turn_support.jobs_wait`): a run over its budget waits for none, its jobs are stopped and its result says the run reached its credit budget; that wait reads a turn limit or a deadline of 0 as no limit. It cancels nothing because no prompt is in flight, and keeps this attempt's text or what an earlier attempt streamed as the partial. No limit ending replaces an ending that is already owned (`limit_bail.ending_owned`: the run is done, an error is already stamped (a failed child under `on_child_failure=fail_parent`, an expired wait), or a Stop, a parent end or a reap has begun and its teardown has not cancelled the run task yet). `limit_bail.mark_limit_ended` is the one writer of a turn-limit, credit-budget or child-escalation ending and records nothing then; the limit is not named as a request's refusal reason either (`limit_reached` answers none), so the stop's ending stands and no limit failure is counted. It ends as the turn limit does: bail reason `credit_limit`, `error = "credit_limit:<n>"`, partial result kept, and `spawn_continue` resumes it. A harness that bills no credits never reaches it. The checks read what the provider has reported: `live_credits` sees a prompt's spend while it runs only where the transport reports it then; the KAS session handle sets a prompt's credits from its `turn_completion` frame (`session_handle_kas._apply_kas_turn_completion`), so on KAS the per-call checks see earlier prompts only, the budget is enforced at the next prompt boundary, a prompt that crosses it runs to its end, and one that ends normally is the run's result. |
 | `_STALL_IDLE_SECS` | 120 | Seconds with no stream activity before a running subagent is surfaced as **stalled** in the running-card (configurable via `agent.subagent_stall_idle_secs`). The badge never terminates anything. Its one effect beyond the card: a stalled child no longer holds the parent's user messages (`chat_turn.queue_drain.subagents_hold_user_messages`): a new send is dispatched, and a message already parked when the flag is set drains immediately — the `subagent_stalled` event fires `chat_turn.queue_drain.drain_idle_parent_queue_for_stall`, which starts the idle parent slot's queued-turn drain (a running slot and a live sibling are left alone). A child parked at the spawn approval does not hold user messages either: `running_agents_for` marks its row `awaitingSpawnApproval` (`_parked_at_spawn_approval`), because it has no process, the reaper never flags it stalled, and it may never start; once approved it holds like any running child. The user closes it from the UX (per-row stop / Stop-all), and the parent is told: a flagged stall outside any tool call, not read as working, sends it a health notice (*Health notices to the parent*), and a positive run deadline still applies. A WATCHDOG stall (`EVENT_COMPLETE` with `error: tool stall`) is a different signal and IS acted on: see *Stop reason → state*. |
-| `_SYSTEM_PREFIX` | (string) | Injected before task text to prevent spawn recursion |
+| `_SYSTEM_PREFIX` | (string) | Injected before task text to prevent spawn recursion, on every run but one whose spawn named a registered agent (`turn_session.takes_focused_prefix`). It says not to create other agents unless the task tells the run to: against a bare ban, a run asked for helpers of its own saw two orders that clash and did neither. The same test builds the run with `spawns_forbidden`, so Kiro Crew's own contract leaves out its sub-agent span (`test/test_subagent_spawn_span.py`), and starts the session as a `"focused"` run (`subagent_run`; `"named"` for the others), so on claude the session leaves out `Agent`, `Task`, `Workflow` and `AskUserQuestion`, a named run's `AskUserQuestion` alone (claude-code-provider, *The built-ins a sub-agent run leaves out*) |
+| `_NEXT_TASK_NOTE` | (string) | Opens the message of every continued run (`SubagentInfo.conversation_key` is set: `spawn_continue`, a retried follow-up, a restart resume), before `_SYSTEM_PREFIX` and for a named agent too (`turn_session.task_message`). The restored history still holds the task before this one, and a child read that task's limit on its own reply ("do not name the file") as still in force and refused to answer the next one. The sentence is conditional, because a run cut off by a restart or a limit is continued the same way with its task unfinished. `info.task` and the text skills match stay the caller's. Pinned by `test/test_subagent_next_task_note.py` |
 | `COMPLETION_KEEP_DEFAULT_CHARS` | 3000 | Default character cap for the completion event injected into the parent session (configurable via `agent.completion_keep_chars`). Lives in `context_management.py` alongside the helper. |
 
 ### Turn Limit Resolution Chain
@@ -2161,14 +2162,22 @@ roster and `spawn_list`'s "Available agents" line drop the names the parent's
 declaration forbids and say so
 (`mcp_tools.spawn._parent_allowlist_filter`). That is advisory — the tool
 server resolves its own session's template best-effort and filters nothing
-when it cannot — and the gate above is the decision.
+when it cannot — and the gate above is the decision. The roster rides once, at the
+end of `spawn_run`'s description: its `agent` and `agents` fields and
+`spawn_sub_agents`' `agent_or_mode` point there or at `spawn_list` instead of
+carrying a second copy in every request.
+
+The contract's `spawn_run` bullet sends an agent the person names to `spawn_run`
+(`kas_engine_subagents.NAMED_AGENT_SENTENCE`). Claude Code's own agent tool lists only its
+own types, so without that sentence a session there answered that a named Kiro Crew agent
+does not exist.
 
 Both rosters also list an agent whose spec mounts nothing
 (`client_mcp_array.spec_is_toolless`, judged on the spec a spawn of that name
 runs: `declared_spec_claim` with `agent.spec_pins`, unmarked when that answer is
 ambiguous or refused) after the agents that have tools, marked
-`(no tools)` (`mcp_tools.spawn._roster_with_tools_first`), so the parameter
-roster's cap cuts such names first. Such an agent, `kirocrew-lite` among them,
+`(no tools)` (`mcp_tools.spawn._roster_with_tools_first`), so the cap on
+`spawn_run`'s roster cuts such names first. Such an agent, `kirocrew-lite` among them,
 can only answer in text; a bare name in front of a model read like any other
 child, and a file job sent to one was lost. The mark is advisory: the agent stays
 spawnable by name, and the gate is unchanged. Both rosters list the user-level folder only (`list_agents()` with no project dir); a
@@ -5315,6 +5324,56 @@ Caller sites:
 Delegation guidance is injected from `src/kiro_crew/config/prompt.md`; no dedicated
 `skills/subagent/SKILL.md` ships.
 
+A child's turn-end contract asks for a closing text alone. The quiet end,
+`nothing_to_do`, is one of the person-only lines below: no sub-agent runner reads it, so
+a child that ended on it would hand its parent no result.
+
+A child renders the same file, minus the lines only a chat with a person can use.
+Each sits in a `{{PERSON_CHAT_BEGIN}}` span that `sections.person_chat_section`
+drops for a `subagent:` key that no dashboard tab shows (a workflow's result tab
+runs a person's turns on its sub-agent's key and keeps them): the diff rule and the
+fence rule beside it, the image-thumbnail line, the `[OPTIONS: …]` paragraph, the
+`find_ui`, `propose_change` and `propose_hook` lines, `set_project` and
+`reset_conversation`, the agent-config and sandbox-config bullets, the monitoring
+paragraph and the AWS access route. Its `[CRITICAL RULES]` forbid the `[OPTIONS: …]`
+marker, carry the fence rule, and have it name each changed file without its diff:
+the parent receives the head of the child's text (`agent.completion_keep`), so diffs
+ahead of the report push the report out. `guide_start` and the card tools refuse it,
+no monitor loop can be armed on its key, and `directive_origin` refuses the two
+directives. `find_ui` and `search_docs` still answer it where the guide server is
+mounted, and that server's instructions carry the look-it-up-first rule; KAS mounts no
+guide server for a child (`SUBAGENT_REFUSED_SERVERS`), because the two read-only tools
+are not worth its memory per run. Its first message carries its own AWS line
+(`aws_access.subagent_line`), which names the same `aws_access` route.
+
+In place of those routes it renders the `{{AGENT_READER_BEGIN}}` span, which no session
+a person reads gets: name a missing MCP server, setting or hook in the result, never
+hand-edit Kiro Crew's own config files, read a read-only error on them as the
+sandbox's limit, and wait with `wait` inside the turn.
+
+The Slack thread-visibility bullet goes too
+(`sections.slack_section`): only a dashboard tab that shows a `subagent:` key can be
+linked to a Slack thread, and that tab keeps the bullet, while Slack's Resume can bind
+any other listed session to one. A workflow step renders the child's contract too
+([context management § 3](../../architecture/context-management.md#3-sub-agent-sessions-spawn_run)).
+A child whose spawn named no registered agent (`turn_session.takes_focused_prefix`)
+also leaves out the `{{SUBAGENTS_BEGIN}}` span (`sections.subagent_section(forbidden=True)`):
+the spawn, `task_run`, `workflow_run` and `session_create` guidance, because its
+`_SYSTEM_PREFIX` says to create no agents unless the task asks for them. A task that does ask
+reaches the tool by its own description (`spawn_sub_agents` on KAS and Claude Code,
+`spawn_run` elsewhere). A named child keeps the span (`test/test_subagent_spawn_span.py`). On
+Claude Code a named child is told to wait for the helpers it starts with `Agent`, which its
+turn's end would stop, and any other child that it has no `Agent` and starts helpers with
+`spawn_sub_agents`
+([claude-code-provider](claude-code-provider.md#the-built-ins-a-sub-agent-run-leaves-out)). The
+trailing-space rule, the turn-end contract, `learn_add`, the
+destructive-AWS ban and every untrusted-data rule stay;
+`test/test_subagent_contract_diet.py` pins both lists.
+
+A child that loses that span also gets no skill index row for the packaged skills whose
+procedure starts agents or sessions (`agent_spec._AGENT_STARTING_SKILLS`). Search, list,
+read and `$key` still reach them, and a named child keeps every row.
+
 ### CLI: `kirocrew spawn run "task"`
 
 Posts to the dashboard API on the configured `--port`. By default it waits until
@@ -5406,9 +5465,10 @@ completions ring the bell only and nothing resumes it after its turn ends, so
 neither receipt tells it to end its turn. The `spawn_run` receipt says
 it is for parallel work alongside the caller's own and that `spawn_sub_agents`
 collects a child's result in the same turn; it does not tell the caller to
-poll, because a `spawn_run` parent keeps its slot. The `spawn_continue` receipt
-names `spawn_status` for the continued run, since `spawn_sub_agents` cannot wait
-on one.
+poll, because a `spawn_run` parent keeps its slot. `spawn_run`'s description says
+the same before a child is started, so the work is not done twice. The
+`spawn_continue` receipt names `spawn_status` for the continued run, since
+`spawn_sub_agents` cannot wait on one.
 
 `POST /api/spawn` answers `{id, task, status, parent_work_supported}`. `status` is
 `spawned`, or `queued` with `reason` and `reason_detail` when the gate deferred or held
@@ -5452,7 +5512,7 @@ into implementation workers.
 Parameters:
 - `task` (str): single task description. A brief (`task`, each `tasks[].task`, `spawn_continue`'s `task`, `spawn_steer`'s `message`, each `spawn_sub_agents` `agents[].prompt`) is held to `MAX_LONG_STRING`, the task-spec bound, and the tool list advertises it as that field's `maxLength` and names it in the description, so the model knows the limit before it writes.
 - `tasks` (list[str | dict]): multiple tasks for parallel execution, dispatched as one wave (one `batch_id`, one completion digest). An entry is a prompt string, or an object `{task: str, model?: str, reasoning_effort?: str, backend?: str, label?: str, light?: bool}` validated by `SPAWN_RUN_TASK_ITEM_SCHEMA` (unknown keys refused, each field under the same rule as its top-level counterpart; errors name the path, e.g. `tasks[0].cwd`). An object's non-empty field overrides the call's batch-wide value for that task only, so the same prompt can run on two models and be reviewed together. A per-task template stays in `agents`. Every other parameter (`max_turns`, `cwd`, `keep`, `crew`, `target_member`, `include_*`) stays batch-wide; it can join the object form later without another shape change. Effort verdict lines name each task's own level.
-- `cwd` (str, optional): absolute path to launch subagent in. Must be under a configured `subagent_cwd_allowed_roots` entry (default: `~/workspace`, `~/workspaces`, `~/workplace`, `~/workplaces`). Validated via realpath + prefix match. Pool skipped when cwd is set. These roots are a least-privilege allowlist and are never widened automatically: a persisted list whose roots all fail to exist on the host rejects every cwd, and the operator must edit `agent.subagent_cwd_allowed_roots` (or delete the key to take the shipped default). Neither the loader nor the guard stats the configured roots.
+- `cwd` (str, optional): absolute path to launch subagent in. Must be under a configured `subagent_cwd_allowed_roots` entry (default: `~/workspace`, `~/workspaces`, `~/workplace`, `~/workplaces`). Validated via realpath + prefix match. Pool skipped when cwd is set. These roots are a least-privilege allowlist and are never widened automatically: a persisted list whose roots all fail to exist on the host rejects every cwd, and the operator must edit `agent.subagent_cwd_allowed_roots` (or delete the key to take the shipped default). Neither the loader nor the guard stats the configured roots. A config file that does not parse loads as defaults, so every cwd gate and the spawn tools' `cwd` hint take the list through `subagent_backend_guards.allowed_cwd_roots(config)`: such a load (`config.unparsed.read_as_defaults`) answers `[]`, so the shipped roots never stand in for an owner's list during a tear, and no `cwd` override is admitted until the file parses again.
 - `isolate` (str, optional): `"worktree"` gives each task of the call its own git worktree of the repository `cwd` is in, batch-wide like `cwd`; needs `cwd`. Not on `spawn_sub_agents` and not in the `tasks[]` object form. A task without it runs exactly as before. See *Isolated runs: a worktree of their own* below.
 - `max_turns` (int, optional, 0 or more, no upper bound): override tool-call budget for this spawn (0 or omitted: no limit). `spawn_continue.max_turns` takes the same range. The tool list serves the range as `minimum`/`maximum` read from the same constants as the `FieldSpec`, and `test/test_spawn_schema_hints.py` pins every integer field of every served spawn tool to its `FieldSpec` bounds
 - `agent` (str, optional): one agent template applied to every task.
@@ -5913,7 +5973,7 @@ Folder-per-agent persistence at `~/.kiro/crew/subagents/{id}/`:
 
 ```
 ~/.kiro/crew/subagents/{id}/
-  state.json      # {id, task, agent, parent_session, started, pid, turns, last_tool, ...}
+  state.json      # {id, task, label (when the caller gave one), agent, parent_session, started, pid, turns, last_tool, ...}
   result.txt      # result text (APPENDED per streamed chunk, started afresh at each attempt's first chunk; rewritten whole from memory by a claimed completed ending, capped in place by any other)
   tombstone.json  # {id, task, parent_session, started, died, cause, outcome, result_available, ...} (written on failure/orphan and on delivery)
 ```

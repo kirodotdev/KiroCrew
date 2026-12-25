@@ -918,6 +918,11 @@ async def _mirrored_session_mcp(
         # Its by-name lookup above answers nothing; the projection withholds
         # exactly the entries these stubs replace, from this one lookup.
         stubbed = frozenset(str(s["name"]) for s in stubs if s.get("name"))
+    # A session of the default agent that no kirocrew-mate tool answers takes no stub
+    # of it, as on KAS (``member_mate_tools.session_uses_mate_tools``).
+    from kiro_crew.member_mate_tools import without_idle_mate_elements, without_idle_mate_server
+
+    stubs = without_idle_mate_elements(stubs, active_agent, session_key)
     if runtime_fabric_on():
         from kiro_crew.acp.fabric_runtime_session_setup import (  # noqa: PLC0415
             without_spec_side,
@@ -968,6 +973,10 @@ async def _mirrored_session_mcp(
             withdrawn = withdrawn_worker_stubs(projection.agent_spec or {}, stubbed)
         snapshot = _ref_spec_snapshot(active_agent, work_dir)
         dropped = spec_dropped_servers(active_agent, snapshot)
+        # The guard judges the spec this array is built for: the array leaves the idle
+        # kirocrew-mate out (below), and only the array satisfies a ref on a mirrored
+        # host. After the drop record, which the spec's own entry still answers.
+        snapshot = without_idle_mate_server(snapshot, active_agent, session_key)
         scope: Any = (None, False)
         if runtime_fabric_on():
             from kiro_crew.worker_mcp_selection import guard_scope  # noqa: PLC0415 -- on only
@@ -982,6 +991,8 @@ async def _mirrored_session_mcp(
         note_ref_scope(harness_state, scope)
     servers = projection.params.get("mcpServers") or []
     servers = _drop_withdrawn_stubs(list(servers) if isinstance(servers, list) else [], withdrawn)
+    # Nor the element the spec declares for it.
+    servers = without_idle_mate_elements(servers, active_agent, session_key)
     # Before the app-tools and seed-lag steps below, which withhold for reasons of
     # their own that this record does not name.
     withheld = await asyncio.to_thread(

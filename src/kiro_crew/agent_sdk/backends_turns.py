@@ -532,8 +532,9 @@ ACP_BACKENDS_SENT_IMAGE_RECORD = frozenset(
 #
 # One reader is the send-once binding in ``build_message``
 # (``context_assembly.turn_message``, through ``LLMProvider.reports_compaction``):
-# in the set the reply-format rules block and the ``[RUNTIME]`` and ``[PROJECT]``
-# lines are bound as the provider's delivery envelopes, so the engine is sent
+# in the set the reply-format rules block and the rest of
+# ``essential_delivery.SEND_ONCE_SLOTS`` (the ``[RUNTIME]`` and ``[PROJECT]`` lines, say)
+# are bound as the provider's delivery envelopes, so the engine is sent
 # each once per conversation and again after a compaction; outside it, and on a
 # harness that is not known, they are sent on every message, so a compaction the
 # harness ran on its own can never leave a conversation without them

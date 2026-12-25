@@ -10,7 +10,8 @@ Building ``AcpClient`` for the claude backend builds this
 class (``AcpClient.__new__``), so no caller names it.
 
 The members are bound from the claude owner modules (``client_claude_session``,
-``client_claude_seed``, ``client_seed_ownership``, ``client_claude_mode`` and
+``client_claude_session_name``, ``client_claude_seed``, ``client_seed_ownership``,
+``client_claude_mode`` and
 ``client_claude_mode_seams``) the way
 ``AcpClient`` binds its own owners, and the class keeps the facade as its module for
 reprs, pickles and type hints.
@@ -32,6 +33,7 @@ from kiro_crew.acp import client_claude_mode as _client_claude_mode
 from kiro_crew.acp import client_claude_mode_seams as _client_claude_mode_seams
 from kiro_crew.acp import client_claude_seed as _client_claude_seed
 from kiro_crew.acp import client_claude_session as _client_claude_session
+from kiro_crew.acp import client_claude_session_name as _client_claude_session_name
 from kiro_crew.acp import client_claude_session_reissue as _client_claude_session_reissue
 from kiro_crew.acp import client_claude_starting_mode as _client_claude_starting_mode
 from kiro_crew.acp import client_claude_turn as _client_claude_turn
@@ -77,7 +79,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # (``_side_read_only``) starts with only the read built-ins and no MCP
         # server, and its mode is pinned to ``default``. A sub-agent spawned with
         # ``include_memory=false`` (``_include_memory``) gets an envelope that turns
-        # Claude Code's auto-memory off.
+        # Claude Code's auto-memory off, and a sub-agent run (``_subagent_run``) one that
+        # leaves out the built-ins it has no use for.
         #
         # That Side Chat session's sensitive-path deny rules, built off the loop
         # before its launch (_prepare_claude_side_read_denies). Empty until then,
@@ -217,6 +220,17 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # The response whose starting mode was pinned, retained until the
         # Claude-owned drain applies the requested mode after the startup model.
         self._claude_start_response: dict[str, Any] | None = None
+        # The name this session was last given (client_claude_session_name). True while a
+        # ``session/new`` is built: only that envelope names the session.
+        self._claude_named_as = ""
+        self._claude_names_new_session = False
+        # The loop a new title is taken on, the lock its stored name is read under, the
+        # renames in flight, and the name each rename request not answered yet carries, by
+        # its id: _read_message takes the answer.
+        self._claude_name_loop: asyncio.AbstractEventLoop | None = None
+        self._claude_name_lock = asyncio.Lock()
+        self._claude_name_tasks: set[asyncio.Task[None]] = set()
+        self._claude_title_requests: dict[int, str] = {}
         # True from the read-back after the pin until the start's last step: a mode
         # report read meanwhile is restored by that start, not stopped
         # (_track_claude_starting_mode, _note_claude_mode_report).
@@ -588,6 +602,10 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _initialize_params = _client_claude_mode_seams._initialize_params
     _drain_notifications = _client_claude_mode_seams._drain_notifications
     _read_message = _client_claude_mode_seams._read_message
+    _new_session_following_substitution = (
+        _client_claude_mode_seams._new_session_following_substitution
+    )
+    rekey = _client_claude_mode_seams.rekey
     _push_model_config_option = _client_claude_mode_seams._push_model_config_option
     ensure_ready = _client_claude_mode_seams.ensure_ready
     _initialize_session = _client_claude_mode_seams._initialize_session
@@ -600,6 +618,14 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _worker_settings_lag = _client_seed_ownership._worker_settings_lag
     # A fresh conversation on the live process: ``kiro_crew.acp.client_new_conversation``.
     new_conversation = _client_new_conversation.new_conversation
+
+    # Name the session, and rename it with its chat: ``kiro_crew.acp.client_claude_session_name``.
+    _claude_session_title_advertised = _client_claude_session_name._claude_session_title_advertised
+    _prepare_claude_session_name = _client_claude_session_name._prepare_claude_session_name
+    crew_title_stored = _client_claude_session_name.crew_title_stored
+    _follow_claude_name = _client_claude_session_name._follow_claude_name
+    _claude_send_session_title = _client_claude_session_name._claude_send_session_title
+    _take_claude_title_answer = _client_claude_session_name._take_claude_title_answer
 
     # Read what a claude prompt turn carries: ``kiro_crew.acp.client_claude_turn``.
     _claude_compaction_event = _client_claude_turn._claude_compaction_event

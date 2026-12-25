@@ -5,13 +5,14 @@ the gateway-lock oracle, the pidfd and the signal itself. A refusal must send no
 not consult any of the new checks.
 """
 
+import errno
 import os
 import signal
 from pathlib import Path
 
 import pytest
 
-from kiro_crew import cli, cli_server, platform_compat
+from kiro_crew import _process_group_supervisor, cli, cli_server, platform_compat
 from kiro_crew.gateway_lock import LockHolder, LockProbeError
 
 
@@ -59,7 +60,7 @@ def host(monkeypatch):
     )
     monkeypatch.setattr(cli_server, "_is_kirocrew_process", lambda pid: state["kirocrew"])
     monkeypatch.setattr(cli_server, "lock_holder", holder)
-    monkeypatch.delattr(os, "pidfd_open", raising=False)
+    monkeypatch.setattr(platform_compat, "IS_LINUX", False)
     monkeypatch.setattr(os, "kill", kill)
     monkeypatch.setattr(cli_server, "_pid_exited", lambda pid: True)
     monkeypatch.setattr(cli_server, "_stop_mcp_gateway_daemon", lambda: None)
@@ -87,6 +88,7 @@ def pidfd_host(host, monkeypatch):
             return
         real_close(fd)
 
+    monkeypatch.setattr(platform_compat, "IS_LINUX", True)
     monkeypatch.setattr(os, "pidfd_open", pidfd_open, raising=False)
     monkeypatch.setattr(signal, "pidfd_send_signal", pidfd_send_signal, raising=False)
     monkeypatch.setattr(os, "close", close)
@@ -122,16 +124,54 @@ def test_without_pidfd_it_refuses(host, sel_rec, capsys) -> None:
     _assert_refused(host, sel_rec, capsys, "unpinnable_platform")
 
 
-def test_pidfd_open_without_a_pidfd_sender_refuses(
+@pytest.fixture
+def raw_calls(pidfd_host, monkeypatch):
+    """A Python built without the pidfd wrappers; the raw syscalls it makes are recorded."""
+    calls = []
+    monkeypatch.delattr(os, "pidfd_open", raising=False)
+    monkeypatch.delattr(signal, "pidfd_send_signal", raising=False)
+    monkeypatch.setattr(
+        _process_group_supervisor, "_syscall", lambda *args: calls.append(args) or 950
+    )
+    return calls
+
+
+def test_a_python_without_the_pidfd_wrappers_stops_through_the_raw_syscalls(
+    pidfd_host, raw_calls, sel_rec, capsys
+) -> None:
+    cli_server._stop(5476, expect_pid=4242)
+    assert raw_calls == [(434, 4242, 0), (424, 950, signal.SIGTERM, None, 0)]
+    assert pidfd_host["signals"] == [], "nothing is signalled by number"
+    assert "Sent SIGTERM to gateway (pid 4242)" in capsys.readouterr().out
+
+
+def test_a_full_file_table_is_named_not_blamed_on_the_platform(
     pidfd_host, sel_rec, capsys, monkeypatch
 ) -> None:
-    monkeypatch.delattr(signal, "pidfd_send_signal", raising=False)
-    _assert_refused(pidfd_host, sel_rec, capsys, "unpinnable_platform")
-    assert pidfd_host["closed"] == [], "no pidfd is opened when it cannot be used"
+    def full(pid):
+        raise OSError(errno.ENFILE, "file table overflow")
+
+    monkeypatch.setattr(os, "pidfd_open", full, raising=False)
+    with pytest.raises(SystemExit) as exc:
+        cli_server._stop(5476, expect_pid=4242)
+    assert exc.value.code == 1
+    assert "file table overflow" in capsys.readouterr().out
+    assert "reason=identity_unavailable" in sel_rec.calls[-1]["resources"]
+
+
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [(errno.ENOSYS, "signal_unavailable"), (errno.EPERM, "permission_denied")],
+)
+def test_a_refused_pidfd_send_is_a_refusal(pidfd_host, sel_rec, capsys, code, reason) -> None:
+    pidfd_host["kill_error"] = OSError(code, "refused")
+    _assert_refused(pidfd_host, sel_rec, capsys, reason)
+    assert pidfd_host["closed"] == [900 + 4242]
 
 
 def test_windows_is_refused(pidfd_host, sel_rec, capsys, monkeypatch) -> None:
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_compat, "IS_LINUX", False)
     _assert_refused(pidfd_host, sel_rec, capsys, "unpinnable_platform")
 
 
@@ -175,16 +215,13 @@ def test_a_pid_that_exits_before_the_signal_is_reported_not_stopped(
 
 
 def test_an_oversized_pid_is_refused_not_a_traceback(
-    pidfd_host, sel_rec, capsys, monkeypatch
+    pidfd_host, raw_calls, sel_rec, capsys
 ) -> None:
-    def overflow(pid):
-        raise OverflowError("signed integer is greater than maximum")
-
-    monkeypatch.setattr(os, "pidfd_open", overflow, raising=False)
     with pytest.raises(SystemExit) as exc:
-        cli_server._stop(5476, expect_pid=2**40)
+        cli_server._stop(5476, expect_pid=2**32 + 4242)
     assert exc.value.code == 1
     assert pidfd_host["signals"] == []
+    assert raw_calls == [], "a C int would cut the number to pid 4242"
     assert "reason=invalid_pid" in sel_rec.calls[-1]["resources"]
 
 
@@ -327,6 +364,15 @@ def test_the_pair_whose_pidfd_cannot_open_ends_the_pid_through_the_shutdown(
 
     monkeypatch.setattr(os, "pidfd_open", refuse_open, raising=False)
     _assert_ended_by_shutdown(pair, sel_rec, capsys, "expect_pid_no_pidfd")
+
+
+@pytest.mark.parametrize("code", [errno.ENOSYS, errno.EPERM])
+def test_the_pair_whose_pidfd_cannot_signal_ends_the_pid_through_the_shutdown(
+    pidfd_host, pair, sel_rec, capsys, code
+) -> None:
+    pair["kill_error"] = OSError(code, "refused")
+    _assert_ended_by_shutdown(pair, sel_rec, capsys, "expect_pid_no_pidfd")
+    assert pair["closed"] == [900 + 4242]
 
 
 def test_the_pair_with_an_unrecognised_command_line_ends_the_pid_through_the_shutdown(

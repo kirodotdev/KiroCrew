@@ -109,7 +109,7 @@ def _ledger_tool_definitions() -> list[dict[str, Any]]:
                 "when the next step arrives. On 'blocked' "
                 "or 'question', set reason when only a person can move it: 'approval' "
                 "when a tool approval timed out or is waiting, 'needs_human' only for "
-                "an ask case (a)-(e) in your CRITICAL RULES; leave "
+                "an ask case (a)-(e); leave "
                 "it unset for a build or service. A choice you can recommend is "
                 "'question' without needs_human, naming your recommendation and why. A "
                 "ledger whose open items all wait on a person holds the conductor's "

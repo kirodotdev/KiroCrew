@@ -195,7 +195,9 @@ from kiro_crew.context_assembly.member_gates import (  # noqa: F401
 )
 from kiro_crew.context_assembly.output_contract import (  # noqa: F401
     _CRITICAL_RULES,
+    _CRITICAL_RULES_ASK_HELD,
     _CRITICAL_RULES_CHANNEL,
+    _CRITICAL_RULES_CHANNEL_ASK_HELD,
     _CRITICAL_RULES_HEAD,
     _CRITICAL_RULES_SUBAGENT,
     _CRITICAL_RULES_TAIL,
@@ -1803,6 +1805,10 @@ class ContextBuilder:
         # The same, for how the contract names KAS's own sub-agent tool.
         self._engine_subagent_gates: dict[str, str] = {}
         self._engine_subagent_gates_lock = threading.Lock()
+        # Each session's latest contract render: its agent and the skills that
+        # contract keeps out of the index; see `_session_unlisted_skills`.
+        self._contract_unlisted: dict[str, tuple[str, tuple[str, ...]]] = {}
+        self._contract_unlisted_lock = threading.Lock()
         # Captured for the Jev decision point at `skills.select`. Production
         # reaches `build_message` only through `run_in_embed_pool`, a thread
         # executor with no running loop, so the point cannot obtain one where it
@@ -1926,6 +1932,7 @@ class ContextBuilder:
     _session_reading = _agent_spec._session_reading
     _live_computer_use_gate = staticmethod(_agent_spec._live_computer_use_gate)
     _session_computer_use_gate = _agent_spec._session_computer_use_gate
+    _session_unlisted_skills = _agent_spec._session_unlisted_skills
     _resolve_prompt_templates = staticmethod(_agent_spec._resolve_prompt_templates)
     _load_agent_prompt = staticmethod(_agent_spec._load_agent_prompt)
     _resolve_agent_prompt = _agent_spec._resolve_agent_prompt

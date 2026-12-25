@@ -464,7 +464,7 @@ Any CLI subcommand works the same way, for example
 The equivalent by hand:
 
 ```bash
-git clone https://github.com/kirodotdev/KiroCrew.git
+git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 cd website && npm install && npm run build && cd ..
 pip install --only-binary :all: -e ".[dev]"   # contributor tooling, matching `make backend`

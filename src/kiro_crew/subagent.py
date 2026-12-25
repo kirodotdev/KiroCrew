@@ -402,6 +402,7 @@ from kiro_crew.subagent_parts.run_limits import (  # noqa: F401
     _MAX_CONCURRENT,
     _MAX_CREDITS,
     _MAX_SPAWN_DEPTH,
+    _NEXT_TASK_NOTE,
     _ON_DONE_TIMEOUT,
     _PRESSURE_EPISODE_MAX_GAP_SECS,
     _PRESSURE_HOLD_PRUNE_FACTOR,

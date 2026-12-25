@@ -54,18 +54,23 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # then +61 for ``until_pid`` on ``wait``, so a wait on a background build ends when
     # the build exits (5,002 -> 5,063, the row's exact size); then +80 for
     # ``spawn_run``'s ``task_kind`` argument, its four kinds and the ``tasks[]`` key
-    # that overrides it (5,063 -> 5,143, the row's exact size).
-    "kirocrew": 5_143,
+    # that overrides it (5,063 -> 5,143, the row's exact size); then cut by the
+    # prompt diet (2026-12, -676 tokens: 5,104 -> 4,428, from the shorter spawn and
+    # core descriptions), set to that plus 5%, the next 50 up.
+    "kirocrew": 4_650,
     # 1,200 for ``work_brief``, ``work_report`` and ``mcp_server_wait``; then +2,300
     # for ``spawn_run``, the sub-agent tool a worker hands the independent parts of
     # its item to when the engine mounts none of its own (2,165 measured, plus 5% of it: 1,200 -> 3,473, the next 50 up),
     # because ``spawn_run``'s description carries the installed agent roster and so
     # moves a little per host; then +29 for what an omitted ``model`` runs on and
-    # what tasks without ``isolate`` share (3,365 -> 3,394, inside the budget).
-    "kirocrew-worker": 3_500,
+    # what tasks without ``isolate`` share (3,365 -> 3,394, inside the budget); then
+    # cut by the prompt diet (2026-12, -296 tokens: 3,373 -> 3,077), set to that plus
+    # 5%, the next 50 up.
+    "kirocrew-worker": 3_250,
     "kirocrew-mate-worker": 1_200,
     # ``nothing_to_do`` alone, 257 measured with :func:`_engine_tokens`; plus 5%, the
-    # next 50 up.
+    # next 50 up; then cut by the prompt diet (2026-12, -16 tokens: 257 -> 241), and
+    # that plus 5%, the next 50 up, is still 300.
     "kirocrew-mate-conductor": 300,
     # 7,653 with ``mcp_server_wait`` (63 tokens, on every row): the next 50 up; then
     # +50 for the ``git_commit`` acceptance shape in ``work_ledger_record``; then +100
@@ -87,9 +92,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # ``work_ledger_record`` (45 measured: 9,036 -> 9,081, the next 50 up), so a
     # message over a limit is cut before it is sent and not refused after; then +100
     # for ``guidance`` on ``work_dispatch``, served in every build but LTS since worker
-    # guidance left Feature previews (88 measured: 9,089 -> 9,177, the next 50 up).
-    "kirocrew-pipeline-conductor": 9_200,
-    "kirocrew-security-conductor": 9_200,
+    # guidance left Feature previews (88 measured: 9,089 -> 9,177, the next 50 up);
+    # then cut by the prompt diet (2026-12, -202 tokens: 9,177 -> 8,975, the next 50
+    # up), from ``resource_status``, ``session_status`` and ``wait``.
+    "kirocrew-pipeline-conductor": 9_000,
+    "kirocrew-security-conductor": 9_000,
     # 7,808 with it: the next 50 up; then +50 for the ``git_commit`` shape; then +100
     # for the same reach sentence (7,888 -> 7,996, the next 50 up); then +150 for
     # ``skills`` (7,996 -> 8,133, the next 50 up); then +100 for ``pending_wake_at``
@@ -98,10 +105,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # on ``wait`` (8,318 -> 8,379, the next 50 up); then +800 for ``resource_status``
     # and ``session_status`` (8,379 -> 9,194, the next 50 up); then +50 for the same
     # served limits (45 measured: 9,196 -> 9,241, the next 50 up); then +100 for the
-    # same ``guidance`` field (88 measured: 9,249 -> 9,337, the next 50 up).
-    "kirocrew-conductor": 9_350,
-    "kirocrew-ledger-conductor": 9_350,
-    "kirocrew-team-lead": 9_350,
+    # same ``guidance`` field (88 measured: 9,249 -> 9,337, the next 50 up); then cut
+    # by the prompt diet (2026-12, -202 tokens: 9,337 -> 9,135, the next 50 up).
+    "kirocrew-conductor": 9_150,
+    "kirocrew-ledger-conductor": 9_150,
+    "kirocrew-team-lead": 9_150,
 }
 
 #: What the runtime fabric line adds to a row with its switch on, in the same count:
@@ -200,8 +208,10 @@ def test_each_row_fits_its_budget(agent_name):
 #: ``spawn_status`` 327, ``mcp_server_wait`` 63; ``spawn_run``'s description carries
 #: the installed agent roster, so it moves a little per host); plus 5%, the next 50 up;
 #: then +80 for ``spawn_run``'s ``task_kind`` argument, its four kinds and the ``tasks[]``
-#: key that overrides it (the same 80 tokens the ``kirocrew`` row grew by).
-CUSTOM_AGENT_JOB_TOOL_BUDGET = 3_430
+#: key that overrides it (the same 80 tokens the ``kirocrew`` row grew by); then cut
+#: by the prompt diet (2026-12, -445 tokens: 3,337 -> 2,892, from the shorter spawn
+#: descriptions), set to that plus 5%, the next 50 up.
+CUSTOM_AGENT_JOB_TOOL_BUDGET = 3_050
 
 
 def test_the_custom_agent_row_fits_its_budget():
@@ -215,6 +225,32 @@ def test_the_custom_agent_row_fits_its_budget():
         f"over its budget of {CUSTOM_AGENT_JOB_TOOL_BUDGET}"
         f" (+{extra} with the runtime fabric on)"
     )
+
+
+def test_the_default_chat_lists_the_spawn_that_waits():
+    """``spawn_sub_agents`` stays on the list although few turns use it. Behind the
+    loader, small models asked to wait for their helpers and answer in the same reply
+    started ``spawn_run`` and ended the turn, so the person got no answer in it (KAS
+    replays: 0 of 25 waited, against 21 of 27 with the tool listed)."""
+    assert "kirocrew-core::spawn_sub_agents" in JOB_TOOLS["kirocrew"]
+    assert "kirocrew-core::spawn_run" in JOB_TOOLS["kirocrew"]
+
+
+@pytest.mark.parametrize(
+    "agent_name",
+    [
+        "kirocrew-conductor",
+        "kirocrew-ledger-conductor",
+        "kirocrew-team-lead",
+        "kirocrew-pipeline-conductor",
+        "kirocrew-security-conductor",
+    ],
+)
+def test_every_conductor_lists_monitor_start(agent_name):
+    """The gateway arms a goal's patrol itself, but a person can ask a conductor to check
+    something every few minutes. Behind the loader, small models sent a worker to do it
+    (KAS replays: 0 of 16 armed their own loop, against 14 of 18 with the tool listed)."""
+    assert "kirocrew-core::monitor_start" in JOB_TOOLS[agent_name]
 
 
 def test_no_budget_is_wide_enough_to_hold_a_whole_server():

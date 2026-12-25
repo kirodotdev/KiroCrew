@@ -85,6 +85,7 @@ from kiro_crew.telegram.dispatch import pickers as _pickers
 from kiro_crew.telegram.renderer import _GENERIC_ERROR_TEXT
 from kiro_crew.telegram.renderer import TelegramApprovalDecider as _APPROVAL_REGISTRY
 from kiro_crew.telegram.transport import TELEGRAM_CAPABILITIES
+from kiro_crew.tool_grant_launch_audit import session_served_agent
 
 if TYPE_CHECKING:
     from kiro_crew.messaging.transport import InboundMessage
@@ -714,6 +715,9 @@ async def _run_turn(
                 getattr(event, "title", "") or "",
                 session_key=session_key,
                 agent=agent,
+                # The agent that serves the session, so a bound grant's launch is
+                # checked; the driver moves it on this session's own agent switch.
+                served_agent=_tool_gate.served_agent,  # type: ignore[attr-defined]
                 **hook_gate_kwargs(event),
             )
             denied = result.action == TOOL_DENY
@@ -725,6 +729,8 @@ async def _run_turn(
             if result.action == TOOL_AUTO_APPROVE:
                 return "auto_approve"
             return ""
+
+        _tool_gate.served_agent = session_served_agent(provider)  # type: ignore[attr-defined]
 
         # The hooks match the sender's text as the turn will send it, attachments
         # and quoted reply included.

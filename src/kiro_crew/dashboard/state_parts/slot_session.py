@@ -259,17 +259,19 @@ def init_session_fields(self: _ChatSlot) -> None:
     # chat_title._maybe_auto_title / maybe_refresh_title /
     # api_chat_slot_generate_title).
     self._title_epoch = 0
-    # User-message count at the last background title refresh ATTEMPT (0 =
-    # never refreshed). Each milestone in chat_title._TITLE_REFRESH_MILESTONES
-    # fires at most once, attempt-counted (a KEEP/SKIP/error consumes it), so
-    # the refresh token budget is hard-bounded. Persisted so a gateway
-    # restart cannot re-spend consumed milestones.
+    # User-message count at the last background title refresh ATTEMPT, or at the
+    # SKIP that locked the first message as the title (0 = neither). Each
+    # milestone in chat_title._TITLE_REFRESH_MILESTONES fires at most once,
+    # attempt-counted (a KEEP/SKIP/error consumes it), so the refresh token
+    # budget is hard-bounded. Persisted so a gateway restart cannot re-spend
+    # consumed milestones.
     self._title_refresh_mark = 0
     # True when the current AUTO title was derived from a low-signal first
     # message (URL/identifier-dominated, e.g. a pasted ticket link) — the
     # one case where the name can only restate the link. Makes the title
-    # refresh due once the first turn's transcript exists (see
-    # chat_title._TITLE_EARLY_REFRESH_MILESTONE) instead of waiting for the
+    # refresh due once the first turn's transcript exists, or at a user turn
+    # after the mark when a SKIP already judged that transcript (see
+    # chat_title._TITLE_EARLY_REFRESH_MILESTONE), instead of waiting for the
     # first ordinary milestone. Persisted as ``title_low_signal`` and
     # rehydrated in chat_persistence; absent on legacy sessions = False.
     self._title_low_signal = False

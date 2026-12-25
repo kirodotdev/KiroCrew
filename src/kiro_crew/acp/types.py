@@ -345,6 +345,11 @@ METHOD_SESSION_CLOSE = "session/close"
 #: unlinking pi's session file and dropping the id from its own session map
 #: (pi-acp 0.0.34), so it is how a disposable pi session's record goes.
 METHOD_SESSION_DELETE = "session/delete"
+#: The standard ACP title verb (unstable), advertised as ``sessionCapabilities.title``.
+#: A REQUEST with ``{"sessionId": ..., "title": ...}``, answered ``{"title": ...}``.
+#: claude-agent-acp (0.115.0) takes it as the client's own name for the session, which
+#: no title it generates replaces (``client_claude_session_name``).
+METHOD_SESSION_SET_TITLE = "session/set_title"
 METHOD_COMPACTION_STATUS = "_kiro.dev/compaction/status"
 METHOD_CLEAR_STATUS = "_kiro.dev/clear/status"
 METHOD_AGENT_SWITCHED = "_kiro.dev/agent/switched"

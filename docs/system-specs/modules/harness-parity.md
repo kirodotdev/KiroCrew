@@ -717,8 +717,12 @@ it writes are read by an exact match, so a harness that writes none keeps every
 block in its message (`test_session_head.py`). The `claude` harness writes the
 same record for a named agent whose prompt it sends as `_meta.systemPrompt`
 ([claude-code-provider](claude-code-provider.md)), read back only for the agent
-the current turn runs (`test_claude_spec_prompt.py`). On claude the record is read
-only after a compaction: the first message keeps its block for a resume to replay.
+the current turn runs (`test_claude_spec_prompt.py`). On claude a resumed turn reads the
+history its load replayed instead: Claude Code keeps the system prompt a conversation
+started with, so the record does not say what the conversation runs on.
+After a compaction the record counts only on a harness whose
+`SessionCapabilities.keeps_agent_prompt_on_compaction` is set (KAS and claude); every
+other one gets the whole prompt back (`test_context_native_prompt_once.py`).
 
 ### KAS skill scope
 

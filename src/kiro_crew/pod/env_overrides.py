@@ -292,7 +292,9 @@ def service_engine_env(
         out = dict(env)
     else:
         out = {k: v for k, v in env.items() if k not in _ENGINE_PIN_ENV}
-        out.update(plane_env)
+        # The plane's ``KIROCREW_HOME`` is the service's data home; the pod gateway's own
+        # home stays the one *env* names (``runtime.build_pod_env``).
+        out.update({k: v for k, v in plane_env.items() if k != "KIROCREW_HOME"})
         share_host_kas_engines(out)
     for key, value in _data_home_engine_pins(home).items():
         out.setdefault(key, value)

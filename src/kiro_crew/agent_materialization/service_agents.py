@@ -625,8 +625,16 @@ def lite_spec_for_kas() -> dict[str, Any]:
     hook, a permission rule) cannot reach a KAS background turn. kiro-cli's
     ``--agent`` route still loads the file on disk, and its checks still judge it.
     Raises when the template cannot be governed; callers fail closed. Blocking.
+
+    It excludes KAS's own loader tools (``KAS_ENGINE_LOADER_TOOLS``): KAS gives
+    them to every session whatever ``tools`` names, only ``excludedTools`` takes
+    them away, and lite mounts nothing for them to load, so each background
+    one-liner would carry their definitions for no use.
     """
+    from kiro_crew.agent_sdk.tool_search import KAS_ENGINE_LOADER_TOOLS
+
     expected = _lite_agent_config()
+    _exclude(expected, KAS_ENGINE_LOADER_TOOLS)
     auto_approve.govern_spec(
         expected,
         agent_filename=_LITE_AGENT_FILENAME,

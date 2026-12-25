@@ -143,6 +143,10 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     withheld_credentials_notice = _k.withheld_credentials_notice
     withheld_servers = _k.withheld_servers
     without_subagent_refused_servers = _k.without_subagent_refused_servers
+    without_subagent_dead_tools = _k.without_subagent_dead_tools
+    MATE_SERVER = _k.MATE_SERVER
+    session_uses_mate_tools = _k.session_uses_mate_tools
+    without_idle_mate_server = _k.without_idle_mate_server
     from kiro_crew import required_harness
 
     required = req.required
@@ -290,6 +294,12 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     spec = with_kas_steering(spec, steering_dir)
     # A Bot's own chat on an agent of the user's: goals are set there.
     spec = with_member_goal_tools(spec, agent, session_key)
+    # And the default agent does not start kirocrew-mate on a session no tool
+    # of it answers: only a Bot's own thread (``session_uses_mate_tools``).
+    # Dropped from the spec here, before the projection, so neither the
+    # session agent's entry nor a sub-agent target's subtraction names it;
+    # its pooled stub is withdrawn below.
+    spec = without_idle_mate_server(spec, agent, session_key)
     spec_notices.extend(
         n for n in (inheritance_off_notice(steering_dir), use_aws_notice(agent, spec)) if n
     )
@@ -391,6 +401,11 @@ def project(req: ProjectionRequest) -> ProjectionResult:
             } - withdrawn
             stubbed = frozenset(stubbed) - gone
             withdrawn = frozenset(withdrawn) | gone
+    if MATE_SERVER in stubbed and not session_uses_mate_tools(agent, session_key):
+        # Its pooled stub would mount the server the spec above dropped, so it
+        # is withdrawn from the session-level array as a muted one is.
+        stubbed = frozenset(stubbed) - {MATE_SERVER}
+        withdrawn = frozenset(withdrawn) | {MATE_SERVER}
     if member_dispatch:
         # The member's dashboard server arrives as a session-level entry
         # too, so it joins the subtraction set for the same reason: an
@@ -643,8 +658,10 @@ def project(req: ProjectionRequest) -> ProjectionResult:
         # A sub-agent run is refused what the sessions above it are refused.
         custom_agents = hold_to_parents(custom_agents, agent, session_key, folder)
         custom_agents = limit_to_founders(custom_agents, agent, spec, founding)
-        # Nor does it start a server it has no use for (SUBAGENT_REFUSED_SERVERS).
+        # Nor does it start a server it has no use for (SUBAGENT_REFUSED_SERVERS),
+        # or list a tool that refuses it (SUBAGENT_DEAD_TOOLS).
         custom_agents = without_subagent_refused_servers(custom_agents, session_key)
+        custom_agents = without_subagent_dead_tools(custom_agents, session_key)
         if runtime_fabric_on():
             from kiro_crew.worker_mcp_selection import narrowed_batch_with  # noqa: PLC0415
 

@@ -41,11 +41,13 @@ a code-execution input:
 from __future__ import annotations
 
 import ast
+import contextlib
 import errno
 import json
 import os
 import stat
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -321,6 +323,34 @@ def write_target(
 _STAGING_LEAF = "live-target-staging"
 
 
+def _ignores_directory_modes(folder: Path) -> bool:
+    """Whether a directory in *folder* stays wider than owner-only after ``chmod 700``.
+
+    Asked of a scratch directory rather than the staging one, which may predate this
+    call and is never repaired. The creation mode alone proves nothing: a bindfs mount
+    can widen it and still honour ``chmod``. ``False`` when the probe cannot run: the
+    caller then keeps its ordinary advice. POSIX only.
+    """
+    try:
+        probe = tempfile.mkdtemp(prefix=".mode-probe-", dir=folder)
+    except OSError:
+        return False
+    try:
+        # By descriptor: a sandbox can swap the probe's name for a symlink.
+        fd = os.open(probe, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            with contextlib.suppress(OSError):  # FAT may refuse it; the mode read back decides
+                os.fchmod(fd, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  # noqa: E501  # fmt: skip
+            return bool(os.fstat(fd).st_mode & 0o077)
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            os.rmdir(probe)
+
+
 def _publish_pointer(payload: str) -> None:
     """Atomically replace the pointer with *payload*, staged where no sandbox can see it.
 
@@ -356,6 +386,15 @@ def _publish_pointer(payload: str) -> None:
         # is owner-only); refused rather than repaired, like the other planted-state
         # checks on this path, so a directory nobody here created is never silently
         # adopted.
+        if _ignores_directory_modes(path.parent):
+            # chmod and remove-and-retry both read back the mount's own mode here.
+            raise OSError(
+                errno.EPERM,
+                f"{staging} is not owner-only (mode {stat.S_IMODE(st.st_mode):o}), and the "
+                "volume holding it cannot keep owner-only permissions (FAT and exFAT cannot); "
+                "move the data home to a filesystem that can, or mount this volume "
+                "owner-only (umask=077 for FAT and exFAT), then retry the cutover",
+            )
         raise OSError(
             errno.EPERM,
             f"{staging} is not owner-only (mode {stat.S_IMODE(st.st_mode):o}); "

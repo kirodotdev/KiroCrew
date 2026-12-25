@@ -99,7 +99,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_MODEL_AT_LAUNCH,
     ACP_BACKENDS_SESSION_EVICTION,
 )
-from kiro_crew.agent_sdk.capabilities import SessionCapabilities, capabilities_for
+from kiro_crew.agent_sdk.capabilities import SessionCapabilities, SubagentRun, capabilities_for
 from kiro_crew.agent_sdk.tool_search import (  # noqa: F401
     TOOL_SEARCH_DEFAULT_MIN_PCT,
     TOOL_SEARCH_DEFAULT_MIN_TOKENS,
@@ -201,6 +201,7 @@ class AcpProvider(LLMProvider):
         disposable_work_dir: bool = False,
         side_read_only: bool = False,
         include_memory: bool = True,
+        subagent_run: SubagentRun = "",
         clear_effort_overlay: bool = False,
     ) -> None:
         # An unrecognized backend would pass every ``_is_<backend>`` check and
@@ -235,6 +236,11 @@ class AcpProvider(LLMProvider):
             # keeps Claude Code's auto-memory out of it. Inert on kiro-cli.
             "include_memory": include_memory,
         }
+        if subagent_run:
+            # A sub-agent run; the claude client leaves out the built-ins it has no use
+            # for. Inert elsewhere. Only when set, so every other session's client is
+            # built with exactly the kwargs it always had.
+            kwargs["subagent_run"] = subagent_run
         if agent:
             kwargs["agent"] = agent
         self.member_context = member_context
@@ -1251,12 +1257,21 @@ class AcpProvider(LLMProvider):
         if isinstance(self._client, AcpSessionProvider):
             return self._client.native_context_documents
         # A direct client's own record: the agent prompt its envelope carried, for
-        # the agent the client runs now, so a switched agent keeps its own block.
+        # the agent the client runs now, so a switched agent keeps its own block, and
+        # what the history of a restored session shows of it.
+        from kiro_crew import session_head
         from kiro_crew.acp.claude_spec_prompt import native_prompt_key
 
         recorded = getattr(self._client, "_harness_native_documents", None) or {}
-        key = native_prompt_key(str(getattr(self._client, "_agent", "") or ""))
-        return {key: recorded[key]} if key in recorded else {}
+        keys = (
+            native_prompt_key(str(getattr(self._client, "_agent", "") or "")),
+            session_head.HISTORY_PROMPT_KEY,
+            session_head.HISTORY_AGENT_KEY,
+        )
+        documents = {key: recorded[key] for key in keys if key in recorded}
+        if getattr(self._client, "_resumed", False) is True:
+            session_head.mark_restored(documents)
+        return documents
 
     @property
     def session_head_held(self) -> bool:

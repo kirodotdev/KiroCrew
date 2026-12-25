@@ -97,6 +97,7 @@ def create_agent_folder(
     require=(),
     depth=None,
     silent=False,
+    label="",
 ) -> Path:
     from kiro_crew.execution_context import ExecutionContext, execution_for_store
 
@@ -119,6 +120,9 @@ def create_agent_folder(
     state = {
         "id": agent_id,
         "task": task,
+        # The short name its caller gave the run, which names its session on a harness
+        # that lists sessions by a name (``session_names``). Absent = none was given.
+        **({"label": label} if label else {}),
         "agent": agent,
         "parent_session": parent_session,
         "started": time.time(),

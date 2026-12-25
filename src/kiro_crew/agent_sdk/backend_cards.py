@@ -726,8 +726,8 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "silent compaction dropped would be withheld"
     ),
     "ACP_BACKENDS_COMPACTION_REPORTED": (
-        "whether the engine is sent the reply-format rules and the unchanged [RUNTIME] "
-        "and [PROJECT] lines once per conversation and again after a compaction, or "
+        "whether the engine is sent the reply-format rules and the other unchanged lines "
+        "([RUNTIME] and [PROJECT], say) once per conversation and again after a compaction, or "
         "with every message. The model has them either way; outside the set each "
         "message carries one more copy, and a wrong membership is a defect -- rules "
         "a silent compaction dropped would not return"
@@ -832,6 +832,12 @@ OFF_CARD_SETS: Mapping[str, str] = {
     "ACP_BACKENDS_FORK_AT_MESSAGE": (
         "whether an edited message's rewind forks the native session or replays "
         "the transcript as text. The edit runs either way"
+    ),
+    "ACP_BACKENDS_CREW_NAMES_SESSION": (
+        "whether Crew names each session it creates, so the harness spends no model "
+        "request on a title of its own. Crew never reads a harness's session title, so "
+        "a non-member loses nothing a card could show; only the harness's own session "
+        "list and tools show the name"
     ),
     "ACP_BACKENDS_RELOAD_DISPOSED_SESSION": (
         "whether Crew reads one harness's own error for a session it disposed in a "

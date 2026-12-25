@@ -6,8 +6,10 @@ import { safeSetItem } from '../utils/safeStorage'
 import { secureRandomId } from '../utils/secureId'
 import { createTerminalHydrateRuling } from '../utils/terminalHydrateRuling'
 import {
+  isEditionPanelTabKind,
   isPanelTabKind,
   panelTabDescriptor,
+  pinnedEditionPanelTabs,
   type PanelTabDescriptor,
 } from './panelTabRegistry'
 import { pathBasename, stripTrailingSeparators, uploadDisplayName } from '../utils/pathBasename'
@@ -443,7 +445,9 @@ export function useAllAppTabs(): PanelTab[] {
     const out: PanelTab[] = []
     for (const slot of Object.keys(bySlot).sort()) {
       for (const t of bySlot[slot].tabs) {
-        if (t.kind === 'app' || isPanelTabKind(t.kind)) out.push(t)
+        // An edition tab renders from the active chat's own loop instead: a pinned
+        // one sits in every chat, so hosting it here would mount one body per chat.
+        if (t.kind === 'app' || (isPanelTabKind(t.kind) && !isEditionPanelTabKind(t.kind))) out.push(t)
       }
     }
     return out
@@ -467,7 +471,7 @@ export function useAnyLiveAppTab(): boolean {
   const bySlot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   return useMemo(
     () => Object.values(bySlot).some(
-      b => b.tabs.some(t => t.kind === 'app' || isPanelTabKind(t.kind)),
+      b => b.tabs.some(t => t.kind === 'app' || (isPanelTabKind(t.kind) && !isEditionPanelTabKind(t.kind))),
     ),
     [bySlot],
   )
@@ -1195,14 +1199,22 @@ export function usePanelTabs(
    *
    *  The removal arm is reachable through the ARGUMENT, not through content: the
    *  one production caller passes PINNED_VIEWS whole, so it does not fire in the
-   *  shipped app. See PINNED_VIEWS above. */
+   *  shipped app. See PINNED_VIEWS above.
+   *
+   *  Pinned edition tabs (`registerPanelTabs` with `pinned`) follow the block,
+   *  always: the argument does not reach them. Each is created like
+   *  `openPanelTab` creates a contributed tab, slot stamp included. */
   const syncPinned = useCallback((available: ViewKind[], leading: readonly ViewKind[] = []) => {
     update(b => {
       const desired = [...leading, ...PINNED_VIEWS.filter(k => available.includes(k))]
-      const dynamic = b.tabs.filter(t => !(PINNED_VIEWS as string[]).includes(t.id) && !(leading as readonly string[]).includes(t.id))
-      const pinned = desired.map(
-        k => b.tabs.find(t => t.id === k) ?? { id: k, kind: k, title: viewTitle(k) },
-      )
+      const edition = pinnedEditionPanelTabs()
+      const pinnedIds = new Set<string>([...PINNED_VIEWS, ...leading, ...edition.map(d => d.kind)])
+      const dynamic = b.tabs.filter(t => !pinnedIds.has(t.id))
+      const pinned: PanelTab[] = [
+        ...desired.map(k => b.tabs.find(t => t.id === k) ?? { id: k, kind: k, title: viewTitle(k) }),
+        ...edition.map(d => b.tabs.find(t => t.id === d.kind)
+          ?? { id: d.kind, kind: d.kind, title: d.title, appName: d.appName, appTabId: d.tabId, slot: slotKey }),
+      ]
       const nextTabs = [...pinned, ...dynamic]
       // Refocus if the active tab was a pinned view that just went away. Any of
       // the host's leading tabs is a valid focus even though none is a stored
@@ -1232,7 +1244,7 @@ export function usePanelTabs(
       if (sameOrder && activeId === b.activeId) return b
       return { tabs: nextTabs, activeId }
     })
-  }, [update, leadingIds, keepFocusIds])
+  }, [update, leadingIds, keepFocusIds, slotKey])
 
   const openFile = useCallback((path: string, content: string, slot: string | null = null, opts?: { replaceId?: string; line?: number; endLine?: number; diffMode?: boolean; binary?: boolean; partial?: PartialCause | false; placeholder?: boolean; hold?: boolean }) => {
     // `revealLine` is always present in the object, `undefined` when absent:

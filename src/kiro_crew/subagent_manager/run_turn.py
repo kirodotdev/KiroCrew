@@ -42,7 +42,6 @@ if TYPE_CHECKING:
 
     from ..subagent import (
         _CANCEL_RESUME_PREFIX,
-        _SYSTEM_PREFIX,
         _TRANSIENT_CONTINUE_MSG,
         EVENT_AGENT_SWITCHED,
         EVENT_COMPLETE,
@@ -83,7 +82,6 @@ if TYPE_CHECKING:
         extract_options,
         fire_tool_hooks,
         hook_gate_kwargs,
-        is_registered_agent_name,
         logger,
         refuse_stale_switch,
         run_in_embed_pool,
@@ -391,10 +389,11 @@ async def _run_inner_impl(
         )
     _session.refuse_withheld_pin(info, client)
     # Intentionally check info.agent (not resolved `agent`) so only
-    # explicitly requested agents skip _SYSTEM_PREFIX (defense-in-depth).
-    named_agent = bool(info.agent and is_registered_agent_name(info.agent))
+    # explicitly requested agents skip _SYSTEM_PREFIX (defense-in-depth). The
+    # session's start read the same test (``subagent_run_kind``).
+    named_agent = not _session.takes_focused_prefix(info)
     raw_task = info._raw_task or info.task
-    message = raw_task if named_agent else (_SYSTEM_PREFIX + raw_task)
+    message = _session.task_message(info, raw_task)
     if info._cancel_retry_used and (info.streaming_text or info.tool_count > 0):
         # One-shot auto-continue after an unexpected cancellation: tell the
         # model the prior attempt was interrupted so it completes the task
@@ -410,12 +409,6 @@ async def _run_inner_impl(
     # run never spends a turn discovering the absence for itself. Empty for a
     # healthy session, which leaves this prompt exactly as it was.
     message = self._spawn_mcp_notice(mcp_problems, info.crew_tools_withheld) + message
-    # One line on what works for AWS, on the child's first message only: its
-    # session gets no ``[AWS ACCESS]`` note from the turn's context.
-    if is_new and not _resumed:
-        from kiro_crew.context_assembly import aws_access
-
-        message = aws_access.subagent_line() + message
     # What the agent's own file takes from this session is named the same way.
     notice = await _session.session_start_notice(
         client, info, session_key, fresh=is_new and not _resumed
@@ -463,6 +456,9 @@ async def _run_inner_impl(
         # A parent agent reads this reply, not a person at a dashboard, so the
         # [OPTIONS:] and card guidance has nothing to render into.
         interactive=False,
+        # The reading that put _SYSTEM_PREFIX on the task: a child told not to
+        # create agents gets no contract span teaching how to.
+        spawns_forbidden=not named_agent,
         steering_dirs=info.steering_dirs,
         # The agent was validated against this directory's .kiro/agents, so
         # its spec is found there too. A cold-started run with no cwd has a

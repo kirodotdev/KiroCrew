@@ -31,7 +31,7 @@ def _drop_withdrawn_stubs(
     if not withdrawn:
         return mcp_servers
     for name in sorted(withdrawn):
-        logger.info("worker stub %s withdrawn: its server was muted or removed", name)
+        logger.info("stub %s withdrawn: the session's spec does not mount its server", name)
     return [e for e in mcp_servers if not (isinstance(e, dict) and e.get("name") in withdrawn)]
 
 

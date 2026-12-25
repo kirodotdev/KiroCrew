@@ -89,7 +89,9 @@ def test_every_spelled_out_op_list_is_the_tools_own() -> None:
     """A list that lags the tool's enum tells the agent an op does not exist.
 
     The prompt's list once stopped at ``tabs``, and an agent refused to call
-    ``ask`` because of it, while the tool's own schema offered it.
+    ``ask`` because of it, while the tool's own schema offered it. The prompt now
+    carries an op index with arguments instead, held to the same enum by
+    ``test_prompt_compact_contract.py``.
     """
     from kiro_crew.browser_harness.ops import OPS
 
@@ -98,4 +100,4 @@ def test_every_spelled_out_op_list_is_the_tools_own() -> None:
         for match in _OP_LIST.finditer(path.read_text(encoding="utf-8")):
             seen += 1
             assert tuple(match.group(1).split("|")) == OPS, path.relative_to(ROOT)
-    assert seen >= 2, "the prompt and the kirocrew-commands skill both spell the list"
+    assert seen >= 1, "the kirocrew-commands skill spells the list"
