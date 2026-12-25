@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import platform_compat_runtime, sandbox_tiers, served_dist
+from kiro_crew.testing.links import make_dir_link
 
 SCRIPT = Path(__file__).parent.parent / "packaging" / "build-desktop.sh"
 
@@ -74,12 +75,14 @@ def test_a_universal_backend_without_the_shared_bundle_keeps_its_package_path(
     assert served_dist.dist_dir(pkg) == pkg / "static" / "dist"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink")
 def test_a_dangling_dev_link_still_counts_as_the_packages_own(tmp_path: Path) -> None:
     pkg = _backend_package(tmp_path, with_static=False)
     _shared(tmp_path)
+    target = tmp_path / "not-built"
+    target.mkdir()
     (pkg / "static").mkdir()
-    (pkg / "static" / "dist").symlink_to(tmp_path / "not-built")
+    make_dir_link(pkg / "static" / "dist", target)
+    target.rmdir()
     assert served_dist.dist_dir(pkg) == pkg / "static" / "dist"
 
 
