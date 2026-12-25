@@ -17,6 +17,7 @@ from __future__ import annotations
 import itertools
 import random
 import re
+from typing import Any
 
 import pytest
 
@@ -28,9 +29,7 @@ from kiro_crew.acp.transport_errors import _RE_TRAILING_REQ_ID, _provider_detail
 
 _SEED = 20261225
 
-_STREAM_ENVELOPE = re.compile(
-    r"^\s*Encountered an error in the response stream:\s*", re.IGNORECASE
-)
+_STREAM_ENVELOPE = re.compile(r"^\s*Encountered an error in the response stream:\s*", re.IGNORECASE)
 #: The request-id suffix with its own leading whitespace run.
 _REQ_ID_WITH_LEADING_RUN = re.compile(
     r"\s*\(request(?:_|\s+)id\s*[:=]\s*[0-9a-fA-F-]+\)\s*$", re.IGNORECASE
@@ -168,8 +167,8 @@ def test_provider_detail_gives_the_answer_of_the_leading_run_pattern() -> None:
 
 
 @pytest.mark.parametrize("data", [None, "", 0, 7, b"(request_id: ab)", ["x"], {"a": 1}])
-def test_provider_detail_reads_a_value_that_is_not_text_as_before(data: object) -> None:
-    assert _provider_detail(data) == _provider_detail_with_leading_run(data)  # type: ignore[arg-type]
+def test_provider_detail_reads_a_value_that_is_not_text_as_before(data: Any) -> None:
+    assert _provider_detail(data) == _provider_detail_with_leading_run(data)
 
 
 @pytest.mark.parametrize("space", _WHITESPACE)
