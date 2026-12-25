@@ -11320,7 +11320,8 @@
         "outcome_kept": "残しました。これが今のライブページです。",
         "outcome_discarded": "破棄しました。ライブページは変わっていません。",
         "outcome_closed": "プレビューは終わりました。これが今のライブページです。",
-        "outcome_undo": "元に戻すには、{{name}} に前のダッシュボードに戻すよう頼んでね。"
+        "outcome_undo": "元に戻すには、{{name}} に前のダッシュボードに戻すよう頼んでね。",
+        "outcome_refresh_failed": "{{productName}} を再起動して、このページの古い更新ジョブの整理を終わらせてね。"
       },
       "browserLiveStage": {
         "stage_load_failed": "エージェントのブラウザー表示を読み込めませんでした。ゲートウェイへの接続を確認して、もう一度お試しください。",

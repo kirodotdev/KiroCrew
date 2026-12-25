@@ -1890,8 +1890,14 @@ async def api_cron_enable(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "enabled must be a boolean", "code": "invalid_enabled"}, status=400
         )
+    from kiro_crew.cron import CronTurnOnRefused
+
     try:
         ok = await state.crons.enable_job_async(job_id, enabled=enabled)
+    except CronTurnOnRefused as exc:
+        # A page refresh script turns on only while today's policy would let it run,
+        # decided under the store's lock (``CronService._enable_job_locked``).
+        return web.json_response({"error": str(exc), "code": "refresh_script_refused"}, status=409)
     except CronStoreBusy:
         return web.json_response(_CRON_BUSY_BODY, status=_CRON_BUSY_STATUS)
     except CronStoreUnreadable as exc:

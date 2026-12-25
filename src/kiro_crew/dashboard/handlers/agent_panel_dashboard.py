@@ -764,8 +764,8 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
     (`rfc-crewmate-dynamic-dashboard.md`, "a page goes live on apply").
 
     The body carries the three declarations -- ``model``, ``view`` and ``theme`` --
-    and an optional ``widgets`` list (sent, it replaces the stored one; left out, the
-    stored one is kept), and the gateway supplies the other two keys of the package: ``kind``, which is
+    and optional ``widgets`` and ``refresh`` lists (sent, each replaces the stored one;
+    left out, the stored one is kept), and the gateway supplies the other two keys of the package: ``kind``, which is
     fixed, and ``bound_to``, which is the authorization decision. A caller that sends
     either is refused by the argument schema. Because ``bound_to`` is derived from the
     vetted caller, this route only ever writes the caller's OWN package.
@@ -820,6 +820,9 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
                 },
                 status=403,
             )
+    # The page's refresh scripts follow the same rule: sent, they replace the stored
+    # ones; left out, the stored ones are kept.
+    refresh_sent = "refresh" in args
     # Asked of the model and theme only, so it too runs before any read.
     where = _credential_shaped_names({"model": args.get("model"), "theme": args.get("theme")})
     if where:
@@ -860,6 +863,8 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
     }
     if widgets_sent:
         package["widgets"] = args["widgets"]
+    if refresh_sent:
+        package["refresh"] = args["refresh"]
 
     def _save() -> tuple[Any, dict[str, int], dict[str, Any]]:
         from kiro_crew.dashboard_templates import instance as instance_store
@@ -877,25 +882,50 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
         return art, counts, parsed
 
     def _keep_stored_widgets(content: str, stored: dict[str, Any]) -> str:
-        """*content* with the stored package's ``widgets`` carried forward.
+        """*content* with the stored ``widgets`` and ``refresh`` carried forward.
+
+        Each is carried only when this save left its key out.
 
         A save that leaves ``widgets`` out sends only ``model`` / ``view`` / ``theme``,
         so rebuilding the package from them alone would silently erase widgets written another way. They are
         re-validated against the NEW model: a save that drops a field a widget binds
         is refused, saying so, rather than storing widgets that point at nothing.
         """
-        widgets = stored.get("widgets")
-        if not widgets:
+        widgets = stored.get("widgets") if not widgets_sent else None
+        refresh = stored.get("refresh") if not refresh_sent else None
+        if not widgets and not refresh:
             return content
-        merged = {**package, "widgets": widgets}
-        try:
-            return _dashboard.canonical_package_content(json.dumps(merged, ensure_ascii=False))
-        except ArtifactValidationError as exc:
-            raise ArtifactValidationError(
-                f"this save would break the widgets your stored package holds ({exc}). "
-                "Keep the fields they bind in model.types, or change the widgets with "
-                "artifact_update first; nothing was written"
-            ) from None
+        merged = {
+            **package,
+            **({"widgets": widgets} if widgets else {}),
+            **({"refresh": refresh} if refresh else {}),
+        }
+        if refresh:
+            from kiro_crew.artifact_store.dashboard_refresh import validate_refresh
+
+            # Checked on their own first, so a refusal names the part that failed: a
+            # stored script today's policy refuses is not a widget problem.
+            try:
+                validate_refresh(refresh)
+            except ArtifactValidationError as exc:
+                raise ArtifactValidationError(
+                    f"your stored refresh scripts no longer pass ({exc}). Send `refresh` "
+                    "with the entry changed, or [] to remove them; nothing was written"
+                ) from None
+        if widgets:
+            from kiro_crew.artifact_store.dashboard_widgets import validate_widgets
+
+            # The widgets alone, against the NEW model, so only their own refusal is
+            # said as a widget problem; anything else (the package cap) passes as is.
+            try:
+                validate_widgets(widgets, (_dashboard.parse_package(content)["model"])["types"])
+            except ArtifactValidationError as exc:
+                raise ArtifactValidationError(
+                    f"this save would break the widgets your stored package holds ({exc}). "
+                    "Keep the fields they bind in model.types, or change the widgets with "
+                    "artifact_update first; nothing was written"
+                ) from None
+        return _dashboard.canonical_package_content(json.dumps(merged, ensure_ascii=False))
 
     def _write_bound_package(store: Any, content: str) -> tuple[Any, str]:
         """Update the package bound to the caller, or create it. Under the save lock.
@@ -911,23 +941,36 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
             # binding lookup may have been rebound before this read, and the store's
             # fence checks only the token. So this snapshot must itself still carry
             # the caller's binding, and the update is fenced on its token.
+            # Decoded, NOT validated: a stored part a policy change refuses since (a
+            # refresh type the redactor now masks) must not hide the binding, or the
+            # save that repairs it is refused as "not bound". The replacement, with
+            # any omitted part carried forward, goes through the write gate below.
             try:
-                stored = _dashboard.parse_package(current.content or "")
+                decoded = _dashboard.decode_package(current.content or "")
             except ArtifactValidationError:
-                stored = {}
-            if stored.get("bound_to") != binding:
+                decoded = {}
+            stored = decoded if isinstance(decoded, dict) else {}
+            if (
+                getattr(current, "kind", None) != _dashboard.DASHBOARD_KIND
+                or stored.get("bound_to") != binding
+            ):
                 raise ArtifactValidationError(
                     f"the dashboard package {existing!r} is not bound to you any more; "
                     "nothing was written -- save again"
                 )
-            if not widgets_sent:
+            if not (widgets_sent and refresh_sent):
                 content = _keep_stored_widgets(content, stored)
+            # Fenced on that read's token AND its kind, under the store's lock: the
+            # decoded check above skips layout validation, so a record converted to
+            # another kind with the same binding text must not be written.
             art = store.update(
                 existing,
                 content=content,
                 actor="agent",
                 snapshot=True,
                 snapshot_token=current.content_token,
+                expected_token=current.content_token,
+                expected_kind=_dashboard.DASHBOARD_KIND,
             )
             return art, content
         art = store.create(
@@ -1324,6 +1367,26 @@ def _dashboard_block(slug: str) -> str:
     return dashboard_agentic.turn_block(slug)
 
 
+async def _sync_refresh(
+    state: Any, slug: str, crew_name: str, *, held: bool = False
+) -> dict[str, Any]:
+    """Make the page's refresh jobs match the version now in force; never raises.
+
+    The page is already live when this runs, so a failure is said in the reply
+    (``{"error": ...}``) rather than undoing the apply. *held*: the caller holds
+    ``page_refresh.transition(slug)`` around its commit and this sync.
+    """
+    from kiro_crew.dashboard import page_refresh
+
+    try:
+        return await page_refresh.sync(
+            getattr(state, "crons", None), slug, crew_name, crew_name, held=held
+        )
+    except Exception as exc:
+        logger.warning("dashboard: %s's refresh jobs could not be synced", slug, exc_info=True)
+        return {"error": f"the page is live, but its refresh scripts were not scheduled: {exc}"}
+
+
 async def api_dashboard_apply(request: web.Request) -> web.Response:
     """POST /api/agent-panel/dashboard/apply -- put a page live, as a new version.
 
@@ -1363,17 +1426,24 @@ async def api_dashboard_apply(request: web.Request) -> web.Response:
             return instance_store.adopt(slug, template_id.strip(), session_id=session_id)
         return _apply_own_package(slug, crew_name, slot)
 
-    try:
-        record = await asyncio.to_thread(_apply)
-    except ArtifactValidationError as exc:
-        # The saved package fails the store's own gate, or its binding
-        # cannot be resolved to one package. The sentence names what to fix.
-        return web.json_response({"error": str(exc), "code": "invalid_package"}, status=400)
-    except Exception as exc:
-        return _instance_refusal(exc)
-    # Tell an open dashboard its page changed, the same one-key frame the agentic
-    # write broadcasts. The tab refetches the page; this carries the slug only.
-    state: DashboardState = request.app["state"]
+    from kiro_crew.dashboard import page_refresh
+
+    # Commit and sync under one lock, so this reply counts this version's scripts.
+    async with page_refresh.transition(slug):
+        try:
+            record = await asyncio.to_thread(_apply)
+        except ArtifactValidationError as exc:
+            # The saved package fails the store's own gate, or its binding
+            # cannot be resolved to one package. The sentence names what to fix.
+            return web.json_response({"error": str(exc), "code": "invalid_package"}, status=400)
+        except Exception as exc:
+            return _instance_refusal(exc)
+        # Tell an open dashboard its page changed, the same one-key frame the agentic
+        # write broadcasts. The tab refetches the page; this carries the slug only.
+        state: DashboardState = request.app["state"]
+        # After the sync: an open tab refetches on the frame, and finds the new page's
+        # script files already written.
+        refresh = await _sync_refresh(state, slug, crew_name, held=True)
     _broadcast_changed(state, "dashboard_instance_changed", slug, crew_name, slot)
     return web.json_response(
         {
@@ -1381,6 +1451,7 @@ async def api_dashboard_apply(request: web.Request) -> web.Response:
             "instance_version": record.instance_version,
             "template_id": record.template_id,
             "package": getattr(record, "package_slug", "") or None,
+            "refresh": refresh,
             # The member section is built at session start and after a compaction,
             # not every turn, so the new page's block and upkeep pointer ride this
             # reply until then.
@@ -1417,17 +1488,25 @@ async def api_dashboard_rollback(request: web.Request) -> web.Response:
     def _rollback() -> Any:
         return instance_store.rollback(slug, to_version, session_id=_history_session(slot))
 
-    try:
-        record = await asyncio.to_thread(_rollback)
-    except Exception as exc:
-        return _instance_refusal(exc)
-    state: DashboardState = request.app["state"]
+    from kiro_crew.dashboard import page_refresh
+
+    # Commit and sync under one lock, so this reply counts this version's scripts.
+    async with page_refresh.transition(slug):
+        try:
+            record = await asyncio.to_thread(_rollback)
+        except Exception as exc:
+            return _instance_refusal(exc)
+        state: DashboardState = request.app["state"]
+        # After the sync: an open tab refetches on the frame, and finds the new page's
+        # script files already written.
+        refresh = await _sync_refresh(state, slug, crew_name, held=True)
     _broadcast_changed(state, "dashboard_instance_changed", slug, crew_name, slot)
     return web.json_response(
         {
             "ok": True,
             "instance_version": record.instance_version,
             "restored_from": to_version,
+            "refresh": refresh,
             "template_id": record.template_id,
             "dashboard": await asyncio.to_thread(_dashboard_block, slug),
         }

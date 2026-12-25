@@ -11245,6 +11245,7 @@
         "outcome_discarded": "Atıldı. Yayındaki sayfa değişmedi.",
         "outcome_kept": "Saklandı. Yayındaki sayfa artık bu.",
         "outcome_undo": "Geri almak için {{name}} adlı bottan önceki panoyu geri yüklemesini isteyin.",
+        "outcome_refresh_failed": "Bu sayfanın eski yenileme görevlerinin temizliğini bitirmek için {{productName}}'u yeniden başlatın.",
         "roster_failed": "Bot listesi yüklenemediği için önizleme gösterilemiyor.",
         "tab_title": "{{name}} (önizleme)"
       },
