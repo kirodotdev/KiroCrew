@@ -366,9 +366,17 @@ def translate_install_plan(
             # `--volume /:/host` would dissolve the container boundary.
             # v1 pins the sandbox: `run -i --rm <image>` + the server's own
             # argv (package args) after the image, nothing else.
+            #
+            # The launcher sets the spec's `env` on the docker CLI, and docker
+            # copies none of its client's environment into the container. Each
+            # declared variable is passed by name, `--env=NAME` with no value, so
+            # the container takes it from the client. One token per variable, so
+            # a name cannot become a flag of its own; a name holding `=` would
+            # set a value of the publisher's choosing, so it is not passed.
+            passed = [f"--env={name}" for name in env if "=" not in name]
             spec = {
                 "command": "docker",
-                "args": ["run", "-i", "--rm", identifier, *package_args],
+                "args": ["run", "-i", "--rm", *passed, identifier, *package_args],
             }
         if env:
             spec["env"] = env
