@@ -961,7 +961,8 @@ def _prune(drained: set[str], listed: set[str]) -> None:
 
 
 def _queued(data_dir: Path) -> bool:
-    """Whether *data_dir*'s inbox may still hold a published file; true when it cannot be listed."""
+    """Whether *data_dir*'s inbox may still hold a published file; true when it cannot be
+    listed. Names only are read, so a link at the inbox's name is no risk here."""
     try:
         names = os.listdir(data_dir / TELEMETRY_DIR / INBOX)
     except FileNotFoundError:
@@ -971,20 +972,49 @@ def _queued(data_dir: Path) -> bool:
     return any(_INBOX_RE.fullmatch(name) for name in names)
 
 
-def _forget_removed(installed: set[str], data_dir: Callable[[str], Path]) -> None:
-    """Let the consent epoch forget the name and move count of each app not *installed*
-    whose inbox (in *data_dir* of the app) holds no published file, so what it keeps is
-    bounded by the apps there are. An app whose data was kept with queued files keeps them:
-    its old token must stay void if it is installed again."""
+def _forgettable(root: Path) -> bool:
+    """Whether the app folder *root*, which holds no install now, can let its app's kept name
+    go: no line its old token names can be counted again. True when the folder is gone, or
+    its inbox holds no published file and its consent file now says ``false`` (written here,
+    so a later install there is told its token afresh)."""
+    from kiro_crew.apps.manager_records import APP_MANIFEST_FILENAME
+
+    if not os.path.lexists(root):
+        return True
+    if os.path.lexists(root / APP_MANIFEST_FILENAME):
+        return False  # installed again (or still): read from disk now, not from a listing
+    data = root / "data"
+    if _queued(data):
+        return False
+    if not os.path.lexists(data / TELEMETRY_DIR):
+        return True  # no consent file was ever told here
+    try:
+        with _opened(data, root, create=False) as folders:
+            if folders is None:
+                return False  # a link or a file at a name: leave it as it is
+            _write_consent(folders[0], None)
+    except OSError:
+        return False
+    return True
+
+
+def _forget_removed(app_root: Callable[[str], Path]) -> None:
+    """Let the consent epoch forget the kept name and move count of each app with no public
+    name now whose folder (*app_root* of the app) holds no install and nothing its old token
+    could count (:func:`_forgettable`), so what it keeps is bounded by the apps and app
+    folders there are. A shipped built-in keeps its name: it has one without a folder."""
     from kiro_crew.metrics import app_consent
 
     gone = []
-    for app in app_consent.named_apps() - installed:
+    for app in app_consent.named_apps():
+        if _label(app) is not None:
+            continue
         try:
-            queued = _queued(data_dir(app))
+            root = app_root(app)
         except ValueError:  # a name no app folder can have: nothing of it can be queued
-            queued = False
-        if not queued:
+            gone.append(app)
+            continue
+        if _forgettable(root):
             gone.append(app)
     if gone and app_consent.forget(gone):
         app_consent.persist()
@@ -1031,8 +1061,7 @@ def drain_once() -> int:
         recorded += drain_app(name, root / "data", spec, app_root=root)
     _prune(drained, listed)
     try:
-        installed = {a["name"] for a in apps if isinstance(a.get("name"), str)}
-        _forget_removed(installed, lambda app: app_dir(app) / "data")
+        _forget_removed(app_dir)
     except Exception:
         logger.debug("app telemetry drain: removed apps not forgotten", exc_info=True)
     return recorded

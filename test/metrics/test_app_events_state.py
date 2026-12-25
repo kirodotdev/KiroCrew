@@ -8,6 +8,7 @@ personal id unknown, and the per-test reset forgets the drain's recorded series.
 from __future__ import annotations
 
 import errno
+import json
 import threading
 
 from kiro_crew.apps.store_origin import PublicAppIds
@@ -27,32 +28,53 @@ def _scan(monkeypatch, ids: dict, names: dict | None = None) -> None:
     fu.refresh_public_app_ids()
 
 
+def _live_epoch() -> None:
+    """A live recorder and a pass that issued and wrote its epoch, so the file is valid."""
+    from kiro_crew.metrics import provider
+
+    with provider._lock:
+        app_consent.note_built(True, True, True)
+    app_consent.refresh()
+
+
+def _saved_names() -> dict:
+    from kiro_crew.config.paths import data_home
+
+    return json.loads((data_home() / app_consent.EPOCH_FILE).read_text())["named"]
+
+
 def test_an_uninstalled_apps_name_is_forgotten_once_its_rows_are_gone(tmp_path, monkeypatch):
-    monkeypatch.setattr(app_consent, "_owner", True)  # the gateway, which writes the file
+    _live_epoch()
     _scan(monkeypatch, {"app-a": "1.0.0"})
     _scan(monkeypatch, {})  # uninstalled, its data kept: its name moved to private
-    assert "app-a" in app_consent._named and app_consent.name_moves("app-a") == 1
-    inbox = tmp_path / "app-a" / "data" / ae.TELEMETRY_DIR / ae.INBOX
-    inbox.mkdir(parents=True)
-    (inbox / "1-ab12.jsonl").write_text("{}\n")
+    assert "app-a" in _saved_names() and app_consent.name_moves("app-a") == 1
+    tdir = tmp_path / "app-a" / "data" / ae.TELEMETRY_DIR
+    (tdir / ae.INBOX).mkdir(parents=True)
+    (tdir / ae.INBOX / "1-ab12.jsonl").write_text("{}\n")
+    (tdir / ae.CONSENT).write_text('{"v":2,"recording":true,"epoch":"0123456789abcdef"}')
 
-    def data_dir(app):
-        return tmp_path / app / "data"
+    def app_root(app):
+        return tmp_path / app
 
-    ae._forget_removed(set(), data_dir)
+    ae._forget_removed(app_root)
     assert "app-a" in app_consent._named  # a queued row still names the old install
-    (inbox / "1-ab12.jsonl").unlink()
-    ae._forget_removed(set(), data_dir)
+    (tdir / ae.INBOX / "1-ab12.jsonl").unlink()
+    ae._forget_removed(app_root)
     assert "app-a" not in app_consent._named and app_consent.name_moves("app-a") == 0
-    app_consent.reset_for_testing()  # a restart reads the file: forgotten there too
-    assert app_consent._load() and "app-a" not in app_consent._named
+    assert "app-a" not in _saved_names()  # a restart reads it forgotten too
+    # The kept data folder no longer names the old token, so a later install there is told
+    # its own before it writes.
+    assert json.loads((tdir / ae.CONSENT).read_text()) == {"v": 2, "recording": False}
 
 
-def test_an_installed_app_keeps_its_name_whatever_its_inbox_holds(tmp_path, monkeypatch):
-    _scan(monkeypatch, {"app-a": "1.0.0"})
-    _scan(monkeypatch, {})  # dev mode: private, still installed
-    ae._forget_removed({"app-a"}, lambda app: tmp_path / app / "data")
-    assert "app-a" in app_consent._named and app_consent.name_moves("app-a") == 1
+def test_an_installed_or_named_app_keeps_its_name(tmp_path, monkeypatch):
+    _live_epoch()
+    _scan(monkeypatch, {"app-a": "1.0.0", "app-b": "1.0.0"})
+    _scan(monkeypatch, {"app-b": "1.0.0"})  # app-a to dev mode: private, still installed
+    (tmp_path / "app-a").mkdir()
+    (tmp_path / "app-a" / "app.json").write_text("{}")
+    ae._forget_removed(lambda app: tmp_path / app)  # app-b has a name and no folder here
+    assert app_consent.name_moves("app-a") == 1 and "app-b" in app_consent._named
 
 
 def test_two_refreshes_publish_in_the_order_they_read(monkeypatch):

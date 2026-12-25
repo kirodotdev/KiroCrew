@@ -443,6 +443,7 @@ class _World:
             self.personal_ids[app] = f"personal.{self.serial:016x}"
         data = self.root / app / "data"
         data.mkdir(parents=True)
+        (data.parent / "app.json").write_text("{}")  # what the real install writes there
         self.apps[app] = data
         self.refresh()
         self.drain(app)  # the gateway makes the folders on its first pass
@@ -574,7 +575,7 @@ class _World:
             self.unvouched = False  # the last pass found the epoch good and wrote so
         keys = {ae.inbox_key(d) for d in self.apps.values()}
         ae._prune(keys, keys)
-        ae._forget_removed(set(self.apps), lambda app: self.root / app / "data")
+        ae._forget_removed(lambda app: self.root / app)
         kept = set(ae._ATTEMPTS) | set(ae._GAVE_UP) | set(ae._STRAYS)
         if kept - {ae.inbox_key(d) for d in self.apps.values()}:
             self.flag("I4", "drain state kept for an uninstalled app")
