@@ -241,8 +241,9 @@ output shows beside it. A sync tells an outgoing job too (one whose script the p
 longer names) before it removes the job and its file. A file whose denial could not be
 written is not repaired by that sync, and an outgoing job on it is not removed, nor its
 file deleted, so the change stays for the next finder; that sync finishes the other
-jobs and then fails, so Apply, rollback and Keep say the sync failed and start-up logs
-it and goes on; a second report of a job whose
+jobs and then fails, so Apply, rollback and Keep say the sync failed (the person's
+Keep shows a warning under its outcome line to restart Kiro Crew, whose start-up sync retries it)
+and start-up logs it and goes on; a second report of a job whose
 alert is still on its way sends nothing; the alert's hash is kept only while the job
 still holds that denial; and the Heartbeat and the launcher report from the read that
 decided, never a second one. Three known limits change only when or how often the owner

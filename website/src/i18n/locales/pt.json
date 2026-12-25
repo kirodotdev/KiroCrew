@@ -11923,7 +11923,8 @@
         "outcome_kept": "Pronto. Esta é a página no ar agora.",
         "outcome_discarded": "Descartada. A página no ar não mudou.",
         "outcome_closed": "Prévia encerrada. Esta é a página no ar agora.",
-        "outcome_undo": "Para desfazer, peça para {{name}} restaurar o painel anterior."
+        "outcome_undo": "Para desfazer, peça para {{name}} restaurar o painel anterior.",
+        "outcome_refresh_failed": "Reinicie o {{productName}} para terminar de limpar as tarefas de atualização antigas desta página."
       },
       "browserLiveStage": {
         "stage_load_failed": "Não foi possível carregar a visualização do navegador do agente. Verifique a conexão com o gateway e tente novamente.",
