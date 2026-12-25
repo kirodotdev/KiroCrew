@@ -6520,6 +6520,7 @@
         "feature_request_form_cli_missing": "File the request on GitHub",
         "feature_request_form_cli_missing_hint": "Kiro can't reply because kiro-cli isn't installed on this computer. File your feature request on GitHub instead: the form opens in a new tab, and you'll need a GitHub account.",
         "kiro_cli_signed_out": "You're not signed in to Kiro. Run one of these commands in your terminal.",
+        "kiro_cli_signed_in": "You're signed in to Kiro. Send your message again to continue.",
         "session_start_repeat_hint": "The agent session has failed to start more than once in a row. Restart the gateway from a terminal with {{command}}, then send your message again.",
         "capabilities_changed": "This bot’s agent file changed outside Customize. Open Customize, review and save the change, then send your message again.",
         "open_capabilities": "Open Customize",
