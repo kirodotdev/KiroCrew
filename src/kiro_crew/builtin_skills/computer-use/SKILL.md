@@ -147,6 +147,8 @@ not pass a frame straight through); **Focus** names the focused element; and
 A `<secure>` element shows no title, no value, no traits and no frame — only
 that it exists.
 
+**If the tree is not the window you meant**, read `references/windows.md`.
+
 **3. Act by index.**
 
 | Tool | Use it for |

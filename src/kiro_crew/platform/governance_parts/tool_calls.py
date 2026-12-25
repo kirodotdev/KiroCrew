@@ -61,13 +61,23 @@ _CU_ACTION_CLASSES: Dict[str, Tuple[str, ...]] = {
     # Observation only — no input is synthesized into any window.
     "list_apps": (CU_CLASS_OBSERVE,),
     "get_state": (CU_CLASS_OBSERVE,),
+    # Reads one app's window list (ids, titles, rects) and synthesizes no input,
+    # but is classed ``mutate`` to record that the listing is meant to be approved
+    # per call like the tools below. The row decides no approval: the gate reads
+    # this table only for a call whose ACP kind is ``read`` or ``fetch``, and the
+    # kind allow-list in ``_tier_read_only`` has already auto-approved such a call
+    # on the interactive path whatever the tool, while that tier auto-approves no
+    # ``kirocrew-computer`` call with any other kind or none, whatever its class.
+    "list_windows": (CU_CLASS_MUTATE,),
     # Control plane: drops Kiro Crew's OWN cached snapshots and touches no other
     # application, so it is neither observe nor mutate.  A read-only ceiling that
     # wants the model to be able to release its cache explicitly must therefore
     # allow ``["@observe", "@control"]`` (or leave ``end_turn`` ungated at the
     # dispatcher, which is legitimate — it is internal state, not automation).
     "end_turn": (CU_CLASS_CONTROL,),
-    # Mutators — each synthesizes input into another application's window.
+    # Input tools — each synthesizes input into another application's window.
+    # ``mutate`` is not limited to them: ``list_windows`` above carries it and
+    # synthesizes no input.
     "click": (CU_CLASS_MUTATE, CU_CLASS_POINTER),
     # A drag is pointer-only by nature: there is no accessibility action that
     # expresses "sweep from here to there", so unlike ``click`` it has no
