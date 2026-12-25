@@ -36,6 +36,7 @@ from kiro_crew.agent_files import AGENT_FILENAME, is_mate_service_agent
 from kiro_crew.agent_sdk import agent_specs
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.hook_event_governance import CARRIED_NAME_KEY
 from kiro_crew.mate_config import (
     MateConfigError,
     _resolved_source_spec,
@@ -51,6 +52,7 @@ from kiro_crew.mate_restriction_carry import (  # noqa: F401 - carried_policy: i
     _limiting_settings,
     carried_policy,
     carry_restrictions,
+    record_carry,
 )
 from kiro_crew.mate_spec_policy import POLICY_KEYS, SpecPolicyUncarried, object_form_hooks
 from kiro_crew.mate_worker import (
@@ -700,15 +702,16 @@ def _describe(label: str, tokens: set[tuple[str, ...]]) -> str:
 
 
 def _hook_entries(spec: dict[str, Any]) -> set[tuple[str, str]]:
-    """``(event, entry)`` for every hook *spec* declares, each entry canonical."""
+    """``(event, entry)`` per hook in *spec*, canonical, a carried name as ``<Event>/<name>``."""
     hooks = spec.get("hooks")
     if isinstance(hooks, list):
-        # An array entry the worker fires alike reads as its object-form entry, one
-        # switched off as none (``object_form_hooks``); any other names its own
-        # event (``trigger``, or ``event``).
+        from kiro_crew.mate_spec_policy import hook_names
+
+        # The object-form entry the worker fires, named over the whole list; else by its own event.
+        names = hook_names("", hooks)
         found: set[tuple[str, str]] = set()
         for e in hooks:
-            twin = object_form_hooks([e])
+            twin = object_form_hooks([e], names) if isinstance(e, dict) else None
             named = (e.get("trigger") or e.get("event")) if isinstance(e, dict) else None
             raw = {(str(named or "hook"), _canon(e))}
             found |= raw if twin is None else _hook_entries({"hooks": twin})
@@ -718,7 +721,9 @@ def _hook_entries(spec: dict[str, Any]) -> set[tuple[str, str]]:
     out: set[tuple[str, str]] = set()
     for event, entries in hooks.items():
         for entry in entries if isinstance(entries, list) else [entries]:
-            out.add((str(event), _canon(entry)))
+            name = entry.get(CARRIED_NAME_KEY) if isinstance(entry, dict) else None
+            tail = {CARRIED_NAME_KEY: name.partition("/")[2] if isinstance(name, str) else None}
+            out.add((str(event), _canon({**entry, **tail} if isinstance(entry, dict) else entry)))
     return out
 
 
@@ -1320,10 +1325,13 @@ def migrate_existing_crewmates(
     changes: dict[str, str] = {}
     #: Per crewmate, the restrictions its worker could not carry exactly.
     held: dict[str, list[dict[str, str]]] = {}
-    #: Per crewmate, the ``member_id`` its held restrictions were recorded under.
+    #: Per crewmate carried, the names it gave hooks (``mate_restriction_carry.NAMES_KEY``).
+    rows: dict[str, list[dict[str, str]]] = {}
+    #: Per crewmate, the ``member_id`` its held restrictions and hook names are recorded under.
     held_as: dict[str, str] = {}
     for name, source in candidates.items():
         label = _label(cfg, name)
+        agent = source or _DEFAULT_TEMPLATE
         if source == MATE_CONDUCTOR_AGENT:
             # Bound to the conductor already (the first crewmate a fresh install
             # creates): its chat runs where it will keep running, so it owes no
@@ -1340,8 +1348,10 @@ def migrate_existing_crewmates(
             verified.append(name)
             continue
         # A hit is kept for the pass; only a miss is looked up again below, as a
-        # spec another process held open may be readable by then.
-        shadowed = _shadowed_by_user_agent(name)
+        # spec another process held open may be readable by then. A crewmate on
+        # its own file is a candidate only because ``_candidates`` found it shadowed.
+        on_own_file = source == name and has_mate_config(name)
+        shadowed = on_own_file or _shadowed_by_user_agent(name)
         shadow = _crew_owned_shadow(cfg, name) if shadowed else None
         if shadow is not None:
             # The shadowing spec is this crewmate's own private copy, which Kiro
@@ -1383,7 +1393,9 @@ def migrate_existing_crewmates(
                 continue
             # Its held limits are recorded just before its repoint, once this
             # start has written and proven the file it moves onto.
-            fallback, held[name] = carry_restrictions(cfg, base, name, raw, fallback)
+            fallback, held[name], rows[name] = carry_restrictions(
+                cfg, base, name, raw, fallback, agent
+            )
             try:
                 _write_file(name, fallback)
                 _read_back(name)
@@ -1409,7 +1421,7 @@ def migrate_existing_crewmates(
             report.dry_run_failed[name] = reason
             logger.warning("crewmate migration: %s stays on %r because %s", label, source, reason)
             continue
-        planned, held[name] = carry_restrictions(cfg, base, name, old, planned)
+        planned, held[name], rows[name] = carry_restrictions(cfg, base, name, old, planned, agent)
         try:
             _write_file(name, planned)
             written = _read_back(name)
@@ -1468,15 +1480,11 @@ def migrate_existing_crewmates(
             ) -> None:
                 # Intent first: the thread pass is owed before the binding moves.
                 _record_migrated(name, source, moved=False)
-                if held.get(name):
+                if name in rows:
                     # Under the identity this move just gave the row, before it is
-                    # published, so its sessions find its held limits.
-                    from kiro_crew.mate_held_rules import record_held
-
-                    allocated = cfg.agents.get(name)
-                    member_id = getattr(allocated, "member_id", "") or ""
-                    record_held(name, member_id, held[name])
-                    held_as[name] = member_id
+                    # published, so its sessions find its held limits and hook names.
+                    held_as[name] = member_id = getattr(cfg.agents.get(name), "member_id", "") or ""
+                    record_carry(name, member_id, held.get(name) or None, rows[name])
                 if name in retire:
                     undos.append(_retire_shadow(cfg, name, retire[name]))
 

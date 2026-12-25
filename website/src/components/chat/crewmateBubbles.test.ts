@@ -14,6 +14,7 @@ import {
   withQueuedAsBubbles,
   awaitingCrewmateReply,
 } from './crewmateBubbles'
+import { CREWMATE_BROWSER_ROLE, filterCrewmateChatWithLiveCards } from './crewmateLiveCards'
 
 const at = (iso: string) => iso
 const user = (ts: string, content = 'hi'): ChatMessage => ({ role: 'user', content, cls: 'msg msg-u', ts })
@@ -531,5 +532,66 @@ describe.each(['deleted', 'replaced', 'expired'])("a pinned-memory notice (%s) i
   it('does not answer a waiting send', () => {
     const sent: ChatMessage = { ...user(at('2026-12-03T10:00:00Z')), meta: { sendId: 's1' } }
     expect(awaitingCrewmateReply([sent, pinned(at('2026-12-03T10:00:01Z'))], 's1')).toBe(true)
+  })
+})
+
+describe('the retries of a program wake that failed', () => {
+  const FAILED = 'program_wake_failed'
+  const error = (notice: string, more: Partial<ChatMessage> = {}): ChatMessage =>
+    ({ role: 'error', content: notice, cls: 'msg msg-err', ts: '', ...more, meta: { ...(notice.includes(' ') ? {} : { notice }), ...more.meta } })
+  const live = (notice: string) => error(notice, { kind: 'transient_retry' })
+  const reloaded = (notice: string) => error(notice, { meta: { kind: 'transient_retry' } })
+  const inject = (injectKind: string): ChatMessage => ({ role: 'inject', content: 'go on', cls: '', ts: '', meta: { injectKind } })
+  const stopCard: ChatMessage = { role: 'system', content: 'Stopped', cls: '', ts: '', meta: { kind: 'stop_event' } }
+  const browse: ChatMessage = { role: 'tool', content: 'x', cls: '', ts: '', meta: { tool_name: 'browser', tool_call_id: 'b1' } }
+  /** What each of the chat's two filters keeps of the red rows. */
+  const red = (rows: ChatMessage[]) => {
+    const kept = filterCrewmateChat(rows).filter(m => m.role === 'error').map(m => m.content)
+    const withCard = filterCrewmateChatWithLiveCards([browse, ...rows])
+    expect(withCard[0].role).toBe(CREWMATE_BROWSER_ROLE)
+    expect(withCard.filter(m => m.role === 'error').map(m => m.content)).toEqual(kept)
+    return kept
+  }
+
+  // Every row the gateway writes in red while it says the turn goes on.
+  it.each([
+    'connection_lost_retrying',
+    'session_busy_retrying',
+    'turn_stalled_recovering',
+    'tool_stalled_recovering',
+    'session_reconnecting',
+    'credentials_reloading',
+    'reasoning_mismatch_rebuilding',
+    'image_history_restarting',
+    'conversation_rejected_restarting',
+    'compaction_retrying',
+    'content filter', // the retry on another model has words and no token
+  ])('drops %s above the failure line, live and after a reload', notice => {
+    for (const row of [live, reloaded]) {
+      expect(red([row(notice), error(FAILED)])).toEqual([FAILED])
+      expect(red([row(notice)])).toEqual([notice])
+    }
+  })
+
+  it('reads past the rows of the wake itself, to a retry that ran and failed too', () => {
+    const rows = [reloaded('turn_stalled_recovering'), inject('recovery'), tool(''), reloaded('connection_lost_retrying'), error(FAILED)]
+    expect(red(rows)).toEqual([FAILED])
+  })
+
+  it.each<[string, ChatMessage]>([
+    ['a reply', said('')],
+    ['a quiet turn', said('', '\u200B')],
+    ["the person's message", user('')],
+    ['a stop card', stopCard],
+    ['another failure', error('connection_lost_give_up')],
+    ['a wake of another kind', inject('cron')],
+  ])('keeps the retry of a turn before %s', (_name, border) => {
+    const kept = red([reloaded('connection_lost_retrying'), border, reloaded('session_busy_retrying'), error(FAILED)])
+    expect(kept[0]).toBe('connection_lost_retrying')
+    expect(kept).not.toContain('session_busy_retrying')
+  })
+
+  it('keeps a retry below the failure line', () => {
+    expect(red([error(FAILED), reloaded('connection_lost_retrying')])).toEqual([FAILED, 'connection_lost_retrying'])
   })
 })

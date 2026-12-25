@@ -186,8 +186,9 @@ _BASE_NAMES = frozenset("""
 #: name keeps the kind and signature it had there, except ``_apply_startup_yolo``,
 #: which also takes the gateway's ``approval_mode``, and ``_make_csrf_middleware``,
 #: which also takes the keyword-only listener holders ``tailnet_direct`` and
-#: ``ssm_gate``.
-_BASE_SHAPE_DIGEST = "b3a4c547035ad5a60c158fc68e0f19c985dbdb6148ae614e10047a2cde902c44"
+#: ``ssm_gate``, and ``_kick_session_search_index``, which also takes the keyword-only
+#: event ``after``.
+_BASE_SHAPE_DIGEST = "f76baca7ef5ad303c89f36a03dc12dbadb58696266791d224ffebb311234dbe3"
 
 #: The definitions of the one-module file that ``_BASE_OWNERS`` does not name: the two
 #: entrypoints, and the helpers repository guards read by path or that own module

@@ -99,12 +99,13 @@ def scope_keys(
     """The keys a scope of *globs* reaches (``None`` is the whole catalog).
 
     The same filter the trigger path applies to a mapping: a key whose mapped copy
-    is not the copy that wins the key would inject the other copy's body.
+    is not the copy that wins the key would inject the other copy's body. A skill only
+    the user may start is left out: no trigger loads it.
     """
     return {
         row["key"]
         for row in skills.scoped_skills(project_dir=project_dir, only=globs)
-        if not row.get("mapping_root")
+        if not row.get("mapping_root") and not row.get("user_only")
     }
 
 
@@ -129,7 +130,11 @@ def unknown_keys(
 
     try:
         globs = child_skill_globs(
-            template, member_id, project_dir=project_dir, provider_type=provider_type
+            template,
+            member_id,
+            project_dir=project_dir,
+            provider_type=provider_type,
+            skills=skills,
         )
     except Exception:  # noqa: BLE001 -- an unreadable scope admits no key
         logger.info("trigger skills: scope of %s unreadable", template, exc_info=True)
@@ -164,7 +169,11 @@ def in_session_scope(
 
     try:
         globs = session_skill_globs(
-            session_key, agent, project_dir=scope_root, provider_type=provider_type
+            session_key,
+            agent,
+            project_dir=scope_root,
+            provider_type=provider_type,
+            skills=skills,
         )
     except Exception:  # noqa: BLE001 -- an unreadable scope triggers nothing
         logger.info("trigger skills: scope of %s unreadable", session_key, exc_info=True)

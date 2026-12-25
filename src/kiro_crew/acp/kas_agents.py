@@ -69,6 +69,7 @@ imports every name they define and stays their import path and patch surface, as
 
 from __future__ import annotations
 
+import fnmatch
 import importlib as _importlib
 import json
 import logging
@@ -87,7 +88,6 @@ from kiro_crew.acp.kas_agents_mcp_servers import (  # noqa: F401 - re-exported
     NOT_RUN_INSECURE_URL,
     NOT_RUN_REGISTRY,
     NOT_RUN_REGISTRY_IF_GOVERNED,
-    NOT_RUN_SCOPE_MUTED,
     WithheldOut,
     _project_mcp_servers,
 )
@@ -179,6 +179,7 @@ from kiro_crew.acp.kas_prompt import (
     _KAS_FALLBACK_PROMPT_AGENTS,
     _PROMPT_FILE_SCHEME,
     prompt_file_path,
+    prompt_file_spelling,
     spec_prompt,
 )
 from kiro_crew.acp.kas_prompt_paths import is_unsafe_prompt_path as _is_unsafe_prompt_path
@@ -568,7 +569,7 @@ def resolve_prompt(
     except (OSError, RuntimeError) as exc:  # ``~nosuchuser``, a symlink loop
         bad = f"agent {agent_id!r} prompt path {ref!r} cannot be resolved: {exc}"
         raise KasPromptFileUnreadable(bad, agents_dir / ref) from exc
-    if _is_unsafe_prompt_path(path):
+    if _is_unsafe_prompt_path(path, prompt_file_spelling(ref, agents_dir)):
         raise KasAgentTranslationError(
             f"agent {agent_id!r} prompt path {str(path)!r} is not an allowed location; "
             "refusing to inline it"
@@ -617,6 +618,34 @@ def resolve_prompt(
 # spec that withholds ``fs_read`` on kiro-cli withholds the same reads here.
 
 
+#: KAS's background job tools. KAS adds them beside an allowlisted shell itself
+#: (``tools/tool-filter.ts`` step 2c), except when its Default v2 deferral holds
+#: them in the ``load_resource`` catalogue: that filter (``scopeDeferred``) sees
+#: the deferred tools alone, without the shell pinned on the belt, and drops them,
+#: so the model had no ``job_cancel``. Named here they survive it. The engine's
+#: pool holds them only with the session's ``universalBackgroundTool`` on, so the
+#: names mount nothing in a session without jobs.
+_KAS_JOB_TOOL_IDS: tuple[str, ...] = ("job_list", "job_cancel")
+#: What admits KAS's job shell: its two ids and their ``shell`` tag, each matched
+#: by an allowlist entry exactly or as a ``*``/``?`` glob (``execute_*``).
+_KAS_JOB_SHELL_NAMES: tuple[str, ...] = ("execute_bash", "execute_pwsh", "shell")
+
+
+def _names_job_shell(entries: list[str]) -> bool:
+    """Whether a tool list entry names KAS's job shell (:data:`_KAS_JOB_SHELL_NAMES`).
+
+    Matched as KAS's ``globMatch`` does: an exact id admits either shell (KAS's
+    alias pair), a glob knows only ``*`` and ``?`` (``[`` is literal) and meets
+    only the shell this session runs, plus the ``shell`` tag.
+    """
+    session = ("execute_pwsh" if platform_compat.IS_WINDOWS else "execute_bash", "shell")
+    return any(
+        t in _KAS_JOB_SHELL_NAMES
+        or any(fnmatch.fnmatchcase(n, t.replace("[", "[[]")) for n in session)
+        for t in entries
+    )
+
+
 def _project_tools(spec: dict[str, Any], agent_id: str) -> str | list[str]:
     """Resolve the tool allowlist, failing closed when the spec is silent.
 
@@ -624,6 +653,8 @@ def _project_tools(spec: dict[str, Any], agent_id: str) -> str | list[str]:
     different type from a list, so it cannot simply be passed through. A list
     is spelled out in KAS's own tool ids as well as the spec's
     (:func:`expand_kiro_cli_tool_names`), because the engine translates nothing.
+    A list with the shell also names the job tools (:data:`_KAS_JOB_TOOL_IDS`),
+    unless the spec's ``excludedTools`` withholds the shell.
     """
     raw = spec.get("tools")
     if raw == "*":
@@ -632,7 +663,14 @@ def _project_tools(spec: dict[str, Any], agent_id: str) -> str | list[str]:
         entries = [t for t in raw if isinstance(t, str) and t]
         if "*" in entries:
             return "*"
-        return expand_kiro_cli_tool_names(entries)
+        tools = expand_kiro_cli_tool_names(entries)
+        excluded = spec.get("excludedTools")
+        withheld = expand_kiro_cli_tool_names(
+            [t for t in excluded if isinstance(t, str) and t] if isinstance(excluded, list) else []
+        )
+        if _names_job_shell(tools) and not _names_job_shell(withheld):
+            tools += [t for t in _KAS_JOB_TOOL_IDS if t not in tools]
+        return tools
     # Absent or malformed: KAS would resolve this to zero tools anyway. Emit that
     # explicitly and say so, rather than inferring an allowlist nobody wrote.
     logger.warning(
@@ -792,17 +830,20 @@ def _audit_permission_decision(refs: str, outcome: str, reason: str, agent_id: s
         logger.debug("SEL audit unavailable for KAS projection decision", exc_info=True)
 
 
-def _audit_skill_scope(rules: tuple[dict[str, Any], ...], agent_id: str) -> None:
+def _audit_skill_scope(
+    rules: tuple[dict[str, Any], ...], agent_id: str, *, replaces: bool = False
+) -> None:
     """Record the skill-scope denies a projection adds in the security event log.
 
     They narrow only, so no ceiling decides them, but they are part of the session's
-    permission policy and the trail must be able to reconstruct it. Never fails the
-    projection on an audit error.
+    permission policy and the trail must be able to reconstruct it. *replaces*
+    says that *rules* took the place of those recorded for this agent before them. Never
+    fails the projection on an audit error.
     """
     try:
         sel().log_api_access(
             caller="system",
-            operation="kas_skill_scope_denied",
+            operation="kas_skill_scope_replaced" if replaces else "kas_skill_scope_denied",
             outcome="ok",
             source="kas_agent_projection",
             resources=f"{_skill_scope_summary(rules)} for agent {agent_id or '?'}",

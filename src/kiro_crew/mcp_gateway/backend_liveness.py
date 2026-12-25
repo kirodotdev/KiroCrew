@@ -16,7 +16,7 @@ Instance fields written: ``_dead_reason``, ``_gateway_ending``, ``_gone_broadcas
 
 Instance fields read: ``_inbox_lock``, ``_init_done_event``,
 ``_last_ping_response_mono``, ``_shutdown_lock``, ``_stderr_tail``, ``_stub_inboxes``,
-``pool_key``, ``process``, ``refcount``, ``reports_inflight``, ``stdin``.
+``pool_key``, ``process``, ``refcount``, ``reports_inflight``, ``start_id``, ``stdin``.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from kiro_crew import platform_compat
@@ -98,6 +99,10 @@ PROGRESS_WEDGE_CEILING_SECS = 900.0
 # the last lines, where a traceback names its cause, can still be unread when
 # the death is seen. Bounded because a forked child can hold the pipe open.
 _STDERR_DRAIN_WAIT_SECS = 0.5
+
+# Pause between drains of an exited root's tree. A failure after shutdown's timeout
+# schedules no retry, so the stop can outlast that timeout by one pause and one pass.
+_EXITED_TREE_RETRY_SECS = 0.05
 
 
 def _is_heartbeat_id(msg_id: Any) -> bool:
@@ -646,6 +651,44 @@ async def shutdown(self: Backend, timeout: float = 5.0) -> None:
                     # death. An eviction drops the backend right after this,
                     # before the heartbeat could name it.
                     await self._report_backend_exit(f"exit rc={self.process.returncode}")
+                if platform_compat.IS_WINDOWS and self.start_id is not None:
+                    # Windows has no process group to outlive the root, so the
+                    # children it left (npx's cmd.exe and node) are reached only
+                    # from the root's process object, which asyncio still holds
+                    # while they keep a pipe open. Pinned to start_id, so a
+                    # reused pid is never signalled; POSIX is unchanged.
+                    deadline = time.monotonic() + timeout
+                    while True:
+                        try:
+                            drained = await asyncio.to_thread(
+                                platform_compat.kill_process_tree_pinned,
+                                self.process.pid,
+                                self.start_id,
+                                platform_compat.SIGKILL,
+                            )
+                        except (OSError, ValueError) as exc:
+                            # OSError: a tree the drain could not confirm gone;
+                            # ValueError: one of its pid or handle checks refused.
+                            # A failed pass keeps its pinned handles, so the next
+                            # call on this identity resumes from them.
+                            failure = str(exc)
+                        else:
+                            # False with no pin pending: an unverified root, left
+                            # untouched. With one: retiring its tracking raised.
+                            if drained or not platform_compat.windows_tree_cleanup_pending(
+                                self.process.pid, self.start_id
+                            ):
+                                break
+                            failure = "the tree ended but retiring its tracking failed"
+                        if time.monotonic() >= deadline:
+                            logger.warning(
+                                "backend pid=%s exited; cleaning up the processes it left "
+                                "did not complete: %s",
+                                self.process.pid,
+                                failure,
+                            )
+                            break
+                        await asyncio.sleep(_EXITED_TREE_RETRY_SECS)
             finally:
                 await self._cancel_background_tasks()
             return

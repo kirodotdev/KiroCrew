@@ -2,7 +2,7 @@
 
 ``background_settle.stop_running(only=...)`` stops the one job a person names, and the
 routes in ``dashboard/handlers/run_background_jobs.py`` list a live run's jobs and stop
-one behind the gates of the run's own stop. With the preview off nothing is shown.
+one behind the gates of the run's own stop.
 """
 
 from __future__ import annotations
@@ -39,7 +39,6 @@ def provider(monkeypatch):
         p.cancels.append(params)
         return {"results": [{"jobId": params["jobId"], "wasRunning": True, "confirmed": True}]}
 
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
     monkeypatch.setattr(bt, "provider_jobs_on", lambda prov: prov is p)
     monkeypatch.setattr(
         bt, "provider_session", lambda prov: (SID, bt.BACKEND_KAS) if prov is p else ("", "")
@@ -198,20 +197,6 @@ def test_an_untracked_cron_key_does_not_read_its_kept_session(provider, cron_ope
     assert body["jobs"] == []
 
 
-def test_with_the_preview_off_a_cron_run_lists_nothing_and_stops_nothing(
-    held, cron_open, monkeypatch
-):
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: False)
-    state = _cron_state()
-    body = _json(
-        asyncio.run(routes.api_cron_background_jobs(_request(state, {"job_id": "nightly"})))
-    )
-    assert body == {"enabled": False, "jobs": []}
-    match = {"job_id": "nightly", "task_id": "a"}
-    resp = asyncio.run(routes.api_cron_background_job_stop(_request(state, match, "POST")))
-    assert resp.status == 409 and held.cancels == []
-
-
 @pytest.mark.parametrize(
     "error, status",
     [
@@ -343,6 +328,33 @@ def test_a_finished_sub_agent_runs_id_reaches_no_later_runs_jobs(spawn_held, mon
     match = {"agent_id": "ab12", "task_id": "b"}
     resp = asyncio.run(routes.api_spawn_background_job_stop(_request(state, match, "POST")))
     assert resp.status == 404 and provider.cancels == []
+
+
+@pytest.mark.asyncio
+async def test_a_sub_agent_on_its_parents_shared_runtime_lists_its_jobs():
+    """A shared-runtime sub-agent runs on a bare ``AcpSessionProvider``, not an
+    ``AcpProvider`` (``subagent_manager.run_start``); its run still holds its jobs."""
+    from kiro_crew.acp.session_handle_agent_turns import KasJobsFrameQueue
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+
+    sid, key = "sid-shared-sub", "subagent:shared1"
+    provider = AcpSessionProvider.__new__(AcpSessionProvider)
+    watched: list[Any] = []
+    provider._handle = SimpleNamespace(
+        session_id=sid, _queue=KasJobsFrameQueue(), watch_agent_turns=watched.append
+    )
+    provider._runtime = SimpleNamespace(acp_backend="kas")
+    bt.STORE.upsert(sid, bt.BACKEND_KAS, "j1", status=bt.STATUS_RUNNING, description="sleep")
+    settle.admit(key)
+    try:
+        assert settle.track(key, provider) is True
+        assert [t.id for t in settle.run_jobs(key)[1]] == ["j1"]
+        # The run reads the turn a job's end starts: its wake watch is on the session.
+        assert len(watched) == 1 and callable(watched[0])
+    finally:
+        # Forgotten first, so the run's end has no running job to stop.
+        bt.STORE.forget(sid)
+        settle.release(key)
 
 
 def test_the_cron_tab_reaches_no_finished_runs_kept_alive_session() -> None:

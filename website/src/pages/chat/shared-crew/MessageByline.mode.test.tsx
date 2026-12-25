@@ -5,7 +5,7 @@ import { api } from '../../../api/client'
 import { ALL_UNAVAILABLE } from '../../../api/sharedCrewUi'
 import type { CrewModeResponse } from '../../../api/sharedCrewMode'
 import { useSharedCrewCapabilities, useSharedCrewMode, useSharedCrewPeople, useSharedCrewViewer, useTeamAttributionState } from '../../../hooks/sharedCrew/useSharedCrew'
-import { AppSenderByline, MessageByline, useOwnMessage } from './MessageByline'
+import { AppSenderByline, MessageByline, useSenderTest, useOwnMessage } from './MessageByline'
 
 vi.mock('../../../api/client', () => ({
   api: { sharedCrewViewer: vi.fn(), sharedCrewCapabilities: vi.fn(), sharedCrewMode: vi.fn(), sharedCrewPeople: vi.fn(), listApps: vi.fn() },
@@ -199,5 +199,49 @@ describe('MessageByline follows the Crew mode', () => {
     modeApi.mockResolvedValue(modeBody(mode))
     mount()
     expect((await screen.findByTestId('message-byline')).textContent).toBe('Unattributed')
+  })
+})
+
+describe('useSenderTest', () => {
+  /** Draws each row’s classification after the viewer read, optionally waiting for mode. */
+  function Sender({ waitForTeam }: { waitForTeam: boolean }) {
+    const team = useTeamAttributionState()
+    const viewerRead = useSharedCrewViewer()
+    const sender = useSenderTest()
+    if (!viewerRead.isSuccess || (waitForTeam && team === null)) return null
+    return (
+      <span data-testid="sender" data-team={String(team)}>
+        {[sender({ author: TEAMMATE.principal }), sender({ author: me }), sender(undefined)].join(',')}
+      </span>
+    )
+  }
+  function mountSender(waitForTeam: boolean) {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={qc}><Sender waitForTeam={waitForTeam} /></QueryClientProvider>)
+  }
+
+  it("classifies teammate, reader, and unstamped rows in an attributing Crew", async () => {
+    caps.mockResolvedValue({ ...ALL_UNAVAILABLE, attribution: 'available' })
+    modeApi.mockResolvedValue({ ...modeBody('network'), sources: [{ id: 'kiro_login', state: 'available', reason: '', people: 1 }] })
+    mountSender(true)
+    const el = await screen.findByTestId('sender', {}, { timeout: CHAIN_TIMEOUT_MS })
+    expect(el.dataset.team).toBe('true')
+    expect(el.textContent).toBe('other,own,own')
+  })
+
+  it('holds a teammate row while the mode read is pending', async () => {
+    modeApi.mockReturnValue(new Promise(() => {}))
+    mountSender(false)
+    const el = await screen.findByTestId('sender', {}, { timeout: CHAIN_TIMEOUT_MS })
+    expect(el.dataset.team).toBe('null')
+    expect(el.textContent).toBe('held,own,own')
+  })
+
+  it('classifies all user rows as own in a personal Crew', async () => {
+    modeApi.mockResolvedValue(modeBody('personal'))
+    mountSender(true)
+    const el = await screen.findByTestId('sender', {}, { timeout: CHAIN_TIMEOUT_MS })
+    expect(el.dataset.team).toBe('false')
+    expect(el.textContent).toBe('own,own,own')
   })
 })

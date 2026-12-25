@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
@@ -29,6 +30,7 @@ from urllib.parse import unquote
 
 from aiohttp import WSMsgType, web
 
+from kiro_crew import platform_compat
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard.handlers_instances_gate import _audit
 from kiro_crew.dashboard.instance_pane_body_redaction import (
@@ -38,6 +40,7 @@ from kiro_crew.dashboard.instance_pane_body_redaction import (
     redact_body,
     scans_body,
 )
+from kiro_crew.dashboard.instance_pane_bounds import CapabilityBounds
 from kiro_crew.dashboard.instance_pane_doc_capability import DOC_PATH_MAX_CHARS, is_doc_path
 from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
 from kiro_crew.dashboard.instance_pane_relay import PaneCapability, _mint_peer_key, get_store
@@ -45,9 +48,10 @@ from kiro_crew.dashboard.instance_pane_route_class import PaneRouteClass, _resol
 from kiro_crew.dashboard.instance_pane_shell_rewrite import rewrite_pane_css, rewrite_pane_shell
 from kiro_crew.dashboard.origin import is_https_request
 from kiro_crew.dashboard.token_auth_paths import is_spa_shell_path
-from kiro_crew.dashboard.urls import dashboard_path_prefix
+from kiro_crew.dashboard.urls import dashboard_origin, dashboard_path_prefix
 from kiro_crew.instances.ssh_tunnel_manager import TunnelState
 from kiro_crew.instances.ssh_tunnel_manager_peer import ProxyRequestError
+from kiro_crew.platform.governance_parts.matching import _origin_form
 
 logger = logging.getLogger(__name__)
 
@@ -219,8 +223,14 @@ _EXPOSE_HEADERS = ", ".join(_APP_RESPONSE_HEADERS)
 # does the masking -- one choke point, not one per sink.
 
 
-def pane_csp(prefix_origin: str) -> str:
-    """The Content-Security-Policy every relay response carries (RFC §5).
+#: A configured origin that is one plain CSP source: no wildcard, and no space,
+#: ``;`` or ``,``, which would start another source, directive or policy.
+_CSP_SAFE_ORIGIN = re.compile(r"https?://[A-Za-z0-9._:\[\]-]+")
+
+
+def pane_csp(*prefix_origins: str) -> str:
+    """The Content-Security-Policy every relay response carries (RFC §5), scoped
+    to *prefix_origins*: the pane's prefix under each origin the browser may be on.
 
     ``_BASE_CSP`` with these changes, so the real SPA keeps everything it uses
     today: a ``sandbox`` directive with no ``allow-same-origin`` (the pane is an
@@ -242,13 +252,15 @@ def pane_csp(prefix_origin: str) -> str:
     # at module top would risk a cycle. _BASE_CSP is a format template.
     from kiro_crew.dashboard.server import _BASE_CSP
 
-    # The WebSocket twin of the prefix origin: `wss://` for an https hub, `ws://`
+    # The WebSocket twin of each prefix origin: `wss://` for an https hub, `ws://`
     # for an http one. Using `wss://` unconditionally would block the pane's own
     # WebSocket on an http hub (connect-src would not match `ws://...`).
-    scheme = prefix_origin.split("://", 1)[0].lower()
-    ws_scheme = "ws://" if scheme == "http" else "wss://"
-    ws_origin = ws_scheme + prefix_origin.split("://", 1)[-1]
-    scoped = f"{prefix_origin} {ws_origin}"
+    sources = []
+    for prefix_origin in prefix_origins:
+        scheme, _, rest = prefix_origin.partition("://")
+        ws_scheme = "ws" if scheme.lower() == "http" else "wss"
+        sources += [prefix_origin, f"{ws_scheme}://{rest}"]
+    scoped = " ".join(sources)
     base = _BASE_CSP.format(
         connect_src_extra="",
         frame_src_extra="",
@@ -394,6 +406,10 @@ async def _valid_capability(
     # is refused -- fail-closed, so a leaked capability does not work from
     # elsewhere and an unresolved peer is not a free pass.
     peer = await _mint_peer_key(request)
+    # Its life is judged again on a clock read after that await: a host that slept
+    # through the peer read may have outlived the capability.
+    if not entry.is_live(platform_compat.deadline_now()):
+        return None, "unknown or expired"
     if peer != entry.peer:
         return None, "peer mismatch"
     # Forward generation + port: a capability is bound to the forward that was up
@@ -453,7 +469,9 @@ async def api_instance_pane_relay(request: web.Request) -> web.StreamResponse:
         _audit("pane_relay_serve", "denied", request_id=entry.instance_id, error="method")
         return web.Response(status=405)
     if method == "OPTIONS":
-        # The pane's own CORS preflight is answered by the relay, not forwarded.
+        # The pane's own CORS preflight is answered by the relay, not forwarded, and
+        # costs no request: a refused preflight would hide the request's own 429
+        # behind a browser network error.
         return _preflight_response(request, capability)
 
     # Traversal check on the RAW tail, then decode the clean path to forward. An
@@ -504,6 +522,18 @@ async def api_instance_pane_relay(request: web.Request) -> web.StreamResponse:
         _audit("pane_relay_serve", "denied", request_id=entry.instance_id, error="origin absent")
         return web.Response(status=403)
 
+    # The rate bound comes after the path, route and Origin refusals and before
+    # any forwarding work: a request they refuse keeps its own answer and spends
+    # nothing, and a leaked capability cannot be spent as a free proxy. The first
+    # refusal of a spell is audited and the rest are only logged at debug, so a
+    # flood writes no audit line per request. This answer is only ever seen by a
+    # holder of a live capability.
+    if not entry.bounds.take_request():
+        if entry.bounds.first_refusal():
+            _audit("pane_relay_serve", "denied", request_id=entry.instance_id, error="rate bound")
+        logger.debug("pane relay: request rate bound reached")
+        return _too_many_requests(request, capability)
+
     mgr = getattr(request.app["state"], "instances_manager", None)
     if mgr is None:
         return web.Response(status=502)
@@ -527,7 +557,13 @@ async def api_instance_pane_relay(request: web.Request) -> web.StreamResponse:
     # class and Origin have all been checked above exactly as for an HTTP request.
     if _is_websocket_upgrade(request):
         return await _relay_websocket(
-            request, mgr, entry.instance_id, forward_path, capability, list(request.query.items())
+            request,
+            mgr,
+            entry.instance_id,
+            forward_path,
+            capability,
+            list(request.query.items()),
+            entry.bounds,
         )
 
     body = await _relay_request_body(request, _capability_check(request, capability))
@@ -641,6 +677,28 @@ def _prefix_origin(request: web.Request, capability: str) -> str:
     return f"{scheme}://{host}{_pane_prefix(request, capability)}"  # nosemgrep: python.flask.security.audit.directly-returned-format-string.directly-returned-format-string
 
 
+def _prefix_origins(request: web.Request, capability: str) -> list[str]:
+    """Every prefix origin the pane CSP names: the one this request's ``Host``
+    gives, then the one ``dashboard.url`` gives when it differs. A proxy may send
+    ``Host: localhost:<port>`` while the browser is on the public name, and a
+    browser on localhost sends that same ``Host``, so both stay. Never read from
+    ``X-Forwarded-Host``, which a client can forge. The configured origin counts
+    only while the live ``allowed_origins`` holds it: a policy refresh can withdraw
+    it (``origin.withdraw_refused_origins``)."""
+    origins = [_prefix_origin(request, capability)]
+    spelled = dashboard_origin(request.app.get("dashboard_url", ""))
+    # A browser is on, and a CSP source must name, the `xn--` form. The live set
+    # may hold either spelling of that one origin.
+    public = spelled if spelled.isascii() else _origin_form(spelled)
+    if {spelled, public}.isdisjoint(request.app.get("allowed_origins", ())):
+        return origins
+    if _CSP_SAFE_ORIGIN.fullmatch(public):
+        configured = f"{public}{_pane_prefix(request, capability)}"
+        if configured not in origins:
+            origins.append(configured)
+    return origins
+
+
 def _preflight_response(request: web.Request, capability: str) -> web.Response:
     """Answer the pane's own CORS preflight locally (never forwarded)."""
     resp = web.Response(status=204)
@@ -654,7 +712,7 @@ def _apply_relay_headers(resp: web.StreamResponse, request: web.Request, capabil
     """Attach the headers every relay response carries, independent of the
     remote's own (which are dropped). The pane CSP carries no frame-ancestors
     (see pane_csp); the opaque sandbox is what protects the relay URL."""
-    resp.headers["Content-Security-Policy"] = pane_csp(_prefix_origin(request, capability))
+    resp.headers["Content-Security-Policy"] = pane_csp(*_prefix_origins(request, capability))
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "no-referrer"
     # The pane is an opaque origin: its own module scripts, fonts and fetches are
@@ -714,6 +772,25 @@ def _relay_forwarded_header() -> dict[str, str]:
     return {"Forwarded": "for=unknown", PANE_RELAY_MARKER: "1"}
 
 
+def _too_many_requests(request: web.Request, capability: str) -> web.Response:
+    """``429`` for a capability past its request rate or its open-socket count.
+
+    Unlike the relay's plain refusals, it carries the relay's own headers, so an
+    opaque-origin pane's ``fetch`` can read the status and ``Retry-After`` instead
+    of seeing a network error (a browser WebSocket shows script no handshake
+    status). Its body names a ``code`` and no ``error``: the dashboard reads
+    a ``429`` with no ``error`` and no ``detail`` as a throttle in front of the
+    gateway and re-sends a read, or a write it counts as safe to repeat, after a
+    short wait. That is safe because the relay forwarded nothing; any other write
+    shows the ``429``."""
+    resp = web.json_response({"code": "pane_relay_rate_limited"}, status=429)
+    _apply_relay_headers(resp, request, capability)
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["Retry-After"] = "1"
+    resp.headers["Access-Control-Expose-Headers"] = f"{_EXPOSE_HEADERS}, Retry-After"
+    return resp
+
+
 def _is_websocket_upgrade(request: web.Request) -> bool:
     """A WebSocket handshake: ``Upgrade: websocket`` with ``Connection: upgrade``.
     Both headers are matched case-insensitively and the Connection header is a
@@ -732,6 +809,7 @@ async def _relay_websocket(
     forward_path: str,
     capability: str,
     params: list,
+    bounds: CapabilityBounds,
 ) -> web.StreamResponse:
     """Relay a browser WebSocket to the remote over the forward, pumping frames
     both ways until either side closes.
@@ -742,7 +820,31 @@ async def _relay_websocket(
     ping/pong itself (``autoping``). Each frame is size-capped by the upstream
     dial, and an idle period with no frame either way closes the socket, so a
     silent remote cannot pin the connection open forever. The capability appears
-    only in the forward path form, which the log-redaction floor masks."""
+    only in the forward path form, which the log-redaction floor masks.
+
+    *bounds* counts the sockets one capability holds open: past the limit the
+    upgrade is refused ``429`` before the remote is dialled, and the count is
+    released however the socket ends."""
+    if not bounds.open_socket():
+        _audit("pane_relay_ws", "denied", request_id=instance_id, error="open sockets")
+        return _too_many_requests(request, capability)
+    try:
+        return await _relay_websocket_counted(
+            request, mgr, instance_id, forward_path, capability, params
+        )
+    finally:
+        bounds.close_socket()
+
+
+async def _relay_websocket_counted(
+    request: web.Request,
+    mgr: Any,
+    instance_id: str,
+    forward_path: str,
+    capability: str,
+    params: list,
+) -> web.StreamResponse:
+    """The dial and the pump of :func:`_relay_websocket`, once its socket is counted."""
     # Open the upstream FIRST, so a remote that refuses the handshake becomes a
     # plain failed response rather than a browser socket accepted then dropped.
     protocols = tuple(

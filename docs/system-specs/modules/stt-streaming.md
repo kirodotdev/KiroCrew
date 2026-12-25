@@ -943,6 +943,29 @@ or one in a session's first utterance, is kept too. The accepted residual is a l
 filler really said after a noise-gated pause. `test/test_stt_session.py` pins each
 condition.
 
+A recording with nothing said in it at all, quiet-room noise near -60 dBFS for many
+seconds, clears the same floor, and whisper turns it into an invented sentence of any
+length, so no text rule can catch it. So before the final decode of any utterance,
+the first too, whose detector never latched speech, `stt.session._holds_speech`
+judges the audio itself: its quiet floor is the 10th percentile of the energies of
+every frame but exact zeros, so a microphone warming up does not stand in for the room,
+and the faint background of a low-gain one, below `ABSOLUTE_SILENCE_DB`, still does.
+The recording holds speech when `MIN_SPEECH_EVIDENCE_FRAMES` frames clear that floor,
+held no lower than `ABSOLUTE_SILENCE_DB`, by `SPEECH_MARGIN_DB`, or as many in a row are
+above `ABSOLUTE_SILENCE_DB` and clear the floor itself by the lower `SUSTAINED_RISE_DB`.
+The second rule keeps a quiet word that never reaches the detector's margin; steady
+noise does not stay that far above its own floor. Under `MIN_DECODE_SECS` of nonzero
+frames may be nothing but a word between noise-gated zeros, which would be its own
+floor, so there the first rule uses the percentile of every frame. If neither rule
+holds, the final is empty and no decode runs. The floor is the whole recording's, not
+the streaming detector's, so a word too short to latch the detector, or one whose first
+frame seeded its floor, still has frames above it. One click is a single frame and does
+not count. A recording under `MIN_DECODE_SECS` is always decoded, since too few frames
+tell a floor from a word. The accepted residual is speech with no quieter frame in
+it at all, such as a hum that starts with the recording and is held to its end, and
+a word that rises less than `SUSTAINED_RISE_DB` above the room. Noise that swells,
+such as deep rumble, can still pass and be decoded.
+
 Both batch and final recognition retry an empty decode only when the resident
 model key changed. Silence does not pay for the same inference twice; all-zero
 batch recordings skip model loading and inference entirely.
@@ -1173,9 +1196,12 @@ the fuse exists to break; a directory that cannot take a small file cannot take 
 model download either, so the cost falls only on a host that already could not use
 speech.
 
-`WhisperEngine.capabilities()` is gated on the same verdict, because reading the build
-is itself a native call. On a refused host the status endpoint's acceleration block
-comes from the child's copy of the feature string, or reads `unknown`.
+`WhisperEngine.capabilities()` reads the build only through the same verdict, never in
+the gateway process: reading the build is itself a native call, and it holds the GIL
+until it returns, so a stall there (Metal device init on macOS) would freeze every
+thread past every timeout. The acceleration block is parsed from the child's copy of
+the feature string; a refused host, or a child that timed out or exited with an error,
+leaves that copy empty and reads `unknown`.
 
 **Deliberately not a worker process.** Running the recogniser in its own process would
 also survive a fault mid-decode, but it means shipping PCM frames, partial results and
@@ -1528,10 +1554,10 @@ Five properties, each with a test:
   runs first, which bounds the alignment's cost on a pathological reply.
 
   `GET /api/stt/status` skips the acceleration probe unless the local provider is BOTH
-  selected and enabled. Reading it calls `whisper_print_system_info()`, which on macOS
-  runs `ggml_metal_device_init` -- +31.8 MB resident held for the process lifetime and
-  a one-off 6.4 s library build on a cold cache -- so an operator who turned voice off
-  would otherwise pay that for one visit to Settings. The `backend` block is ABSENT
+  selected and enabled. Reading it runs the preflight child, whose
+  `whisper_print_system_info()` on macOS runs `ggml_metal_device_init` and a one-off
+  6.4 s library build on a cold cache, so an operator who turned voice off would
+  otherwise pay that for one visit to Settings. The `backend` block is ABSENT
   rather than null in that case, so the panel renders nothing instead of an unknown.
 
   The PROMPT is narrow for the same reason. Asking a model to fix "words the recogniser

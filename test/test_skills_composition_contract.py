@@ -44,26 +44,17 @@ import kiro_crew.skills as sk
 from kiro_crew import pinned_fs
 from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig
 from kiro_crew.skills import AutoSkillProvenance, ClaimRefusal, SkillsLoader
+from kiro_crew.testing.links import make_dir_link
 
 RUNTIME_PACKAGE = "kiro_crew.skill_runtime"
 RUNTIME_DIR = Path(sk.__file__).resolve().with_name("skill_runtime")
 FACADE_PATH = Path(sk.__file__).resolve()
 FACADE_LOGGER = "kiro_crew.skills"
 
-#: The owners the loader composes. A module added or removed changes the
-#: composition, so the set is spelled out rather than globbed.
+#: The owners the loader composes: every module of the runtime package, read from the
+#: package itself. The facade imports each one when it loads (``TestPlacement``).
 RUNTIME_MODULES = frozenset(
-    {
-        "audit",
-        "authoring",
-        "auto_skills",
-        "catalog",
-        "delivery",
-        "listing",
-        "read_credit",
-        "search",
-        "versions",
-    }
+    path.stem for path in RUNTIME_DIR.glob("*.py") if path.stem != "__init__"
 )
 
 #: Facade bindings that tests REBIND to change what the loader does, and which
@@ -115,7 +106,7 @@ _LOADER_MEMBERS = {
         _ALLOWED_CANDIDATE_TOP
     """,
     "method": """
-        __init__ _adopt_extra_paths _adopt_snapshot
+        __init__ _adopt_extra_paths _adopt_snapshot _agent_owned_keys _agent_owned_path
         _append_project_skill_bodies _archive_root _audit_project_skill_enforcement
         _auto_activity _auto_created_ts _auto_slug_available _auto_slug_claim_lock
         _body_hits _body_matches _cached_frontmatter _candidate_layout_findings_at
@@ -147,7 +138,8 @@ _LOADER_MEMBERS = {
         load_skill pending_candidate_is_staged preview_pending_update prune_pending
         read_auto_skill_body read_scoped_skill read_scoped_skill_page reconfigure
         resolve_dollar_skills
-        resolve_ledger_aliases resolve_tool_read_keys restore_auto_skill restore_builtin
+        resolve_ledger_aliases resolve_tool_read_keys resolve_tool_read_openings
+        restore_auto_skill restore_builtin
         run_skill_lifecycle scoped_skills search_skills search_skills_report
         set_inject_on_trigger set_pinned split_triggered stage_skill_candidate sync_builtins trigger_hint
         uninstalled_builtins update_auto_skill update_skill
@@ -167,6 +159,8 @@ _LOADER_SIGNATURES = {
     "__init__": "(self, skills_path: 'Path | None' = None, install_builtins: 'bool' = True, config: 'KiroCrewConfig | None' = None)",
     "_adopt_snapshot": "(self, project_key: 'str', snapshot: '_StoredCatalog', *, generation: 'int') -> 'list[tuple[str, Path, str | None]] | None'",
     "_adopt_extra_paths": "(self, resolved_paths: 'list[Path]') -> 'None'",
+    "_agent_owned_keys": "(self, project_dir: 'str | Path | None' = None) -> 'set[str]'",
+    "_agent_owned_path": "(self, path: 'str | Path') -> 'bool'",
     "_append_project_skill_bodies": "(self, parts: 'list[str]', project_skills: 'list[dict]', project_dir: 'str | Path | None', budget: 'int | None', pinned: 'set[str] | None' = None) -> '_delivery.SkippedProjectSkills'",
     "_archive_root": "(self) -> 'Path'",
     "_audit_project_skill_enforcement": "(self, project_dir: 'str | Path', key: 'str | None', allowed: 'bool') -> 'None'",
@@ -233,7 +227,7 @@ _LOADER_SIGNATURES = {
     "_resolve_path": "(self, name: 'str', project_dir: 'str | Path | None' = None) -> 'Path | None'",
     "_resolve_path_and_root": "(self, name: 'str', project_dir: 'str | Path | None' = None) -> 'tuple[Path, str | None] | None'",
     "_resolve_snapshot_version": "(self, versions_dir: 'Path', fm_version: 'int') -> 'int'",
-    "_rewrite_update_frontmatter": "(candidate_content: 'str', *, target_name: 'str', created_at: 'str', version: 'int', pinned: 'bool' = False, pointer_only: 'bool' = False) -> 'str'",
+    "_rewrite_update_frontmatter": "(candidate_content: 'str', *, target_name: 'str', created_at: 'str', version: 'int', pinned: 'bool' = False, pointer_only: 'bool' = False, user_only: 'bool' = False) -> 'str'",
     "_run_catalog_build": "(self, project_key: 'str', generation: 'int') -> 'None'",
     "_safe_name": "(name: 'str') -> 'bool'",
     "_scoped_entries": "(self, project_dir: 'str | Path | None', only: 'list[str] | None') -> 'list[_ScopedSkillEntry]'",
@@ -267,7 +261,7 @@ _LOADER_SIGNATURES = {
     "find_similar": "(self, description: 'str', threshold: 'float' = 0.85, *, exclude: 'str' = '') -> 'str | None'",
     "get_always_skills": "(self, project_dir: 'str | Path | None' = None) -> 'list[str]'",
     "get_auto_skill_version": "(self, name: 'str') -> 'int'",
-    "get_context": "(self, budget: 'int | None' = None, only: 'list[str] | None' = None, project_dir: 'str | Path | None' = None, project_body_budget: 'int | None' = None, *, discovery_only: 'bool' = False, required_parts_out: 'list[str] | None' = None, index_counts_out: 'dict[str, int] | None' = None) -> 'str'",
+    "get_context": "(self, budget: 'int | None' = None, only: 'list[str] | None' = None, project_dir: 'str | Path | None' = None, project_body_budget: 'int | None' = None, *, discovery_only: 'bool' = False, required_parts_out: 'list[str] | None' = None, index_counts_out: 'dict[str, int] | None' = None, unlisted: 'Collection[str]' = ()) -> 'str'",
     "get_pending_skill": "(self, slug: 'str') -> 'dict | None'",
     "get_triggered_skills": "(self, text: 'str', project_dir: 'str | Path | None' = None, *, select: 'Callable[[], list[str] | None] | None' = None, unusable: 'Collection[str]' = (), only: 'Collection[str] | None' = None) -> 'list[str]'",
     "has_dollar_candidate": "(text: 'str') -> 'bool'",
@@ -287,6 +281,7 @@ _LOADER_SIGNATURES = {
     "resolve_dollar_skills": "(self, text: 'str', project_dir: 'str | Path | None' = None, *, only: 'list[str] | None' = None) -> 'list[tuple[str, str, str]]'",
     "resolve_ledger_aliases": "(self) -> 'dict[str, list[str]]'",
     "resolve_tool_read_keys": "(self, tool_name: 'str' = '', raw_params: 'dict | None' = None, command: 'str | None' = None) -> 'list[str]'",
+    "resolve_tool_read_openings": "(self, tool_name: 'str' = '', raw_params: 'dict | None' = None, command: 'str | None' = None) -> 'dict[str, str]'",
     "restore_auto_skill": "(self, slug: 'str') -> 'str | None'",
     "restore_builtin": "(self, name: 'str') -> 'bool'",
     "run_skill_lifecycle": "(self, *, max_auto_skills: 'int', stale_after_days: 'int', archive_after_days: 'int', cron_referenced: 'set[str] | None' = None, exempt: 'set[str] | None' = None, now: 'float | None' = None) -> 'dict'",
@@ -350,8 +345,8 @@ _IMPORTED_KIRO_CREW_NAMES = """
 FileTooLargeError KiroCrewConfig MAX_SCRIPT_BYTES MIN_TRIGGER_OVERLAP PinnedDirectory
 SKILL_LOADER SKILL_SEARCH_INDEX_FILENAME SKILL_USAGE_FILENAME SkillSearchIndex
 SkillUsageLedger atomic_write body_fingerprint config_dir ensure_owner_rwx_dirs
-file_lock get_recorder hooks_module is_link_or_junction is_sensitive_path
-is_sensitive_resolved_path live open_access_control_source parse_frontmatter
+file_lock get_recorder hooks_module invocation_disabled is_link_or_junction
+is_sensitive_path is_sensitive_resolved_path live open_access_control_source parse_frontmatter
 pinned_directory pinned_fs pinned_parent_replace_supported project_scope_satisfied
 recall_terms redact_credentials redact_exfiltration_urls referenced_skill_names
 rmtree_force safe_read_file safe_read_file_bytes_nolink sel skill_trust trigger_score
@@ -444,10 +439,7 @@ def _sibling_name_imports(source: str) -> list[str]:
     return hits
 
 
-class TestSurface(
-    composition_contract_checks.TheRuntimePackageHoldsExactlyTheComposedModules,
-    composition_contract_checks.ThePackageShipsWithTheWheel,
-):
+class TestSurface(composition_contract_checks.ThePackageShipsWithTheWheel):
 
     def test_every_loader_member_keeps_its_name_and_kind(self) -> None:
         current: dict[str, list[str]] = {}
@@ -531,6 +523,7 @@ class TestPlacement(
         for node in tree.body:
             if isinstance(node, ast.ImportFrom) and node.module == RUNTIME_PACKAGE:
                 imported.update(alias.name for alias in node.names)
+        assert RUNTIME_MODULES, "no module found in the runtime package"
         assert imported == RUNTIME_MODULES
         for stem in RUNTIME_MODULES:
             assert f"{RUNTIME_PACKAGE}.{stem}" in sys.modules
@@ -1249,16 +1242,20 @@ class TestSeamsReachTheRuntime:
         assert loader._exact_read_while_building("alpha", ["nothing-matches"], None, 4096) is None
         assert calls[-1] == "_matches_any"
 
-    def test_the_ownership_check_anchors_at_the_package_root(self, make_loader) -> None:
+    def test_the_ownership_check_anchors_at_the_package_root(
+        self, make_loader, tmp_path, monkeypatch
+    ) -> None:
         """A builtin app's skill resolves inside ``kiro_crew/apps/builtins``, and its
         owner is the manifest name of that package directory."""
-        builtins_root = FACADE_PATH.parent / "apps" / "builtins"
-        manifest = next(
-            p for p in sorted(builtins_root.glob("*/app.json")) if (p.parent / "skills").is_dir()
-        )
-        skill = next(p for p in sorted((manifest.parent / "skills").rglob("SKILL.md")))
-        name = json.loads(manifest.read_text(encoding="utf-8"))["name"]
-        assert make_loader()._owning_app(skill.parent.name, skill) == name
+        assert sk._INSTALLED_PACKAGE_DIR == FACADE_PATH.parent
+        # No built-in app ships a skill, so the package tree is a stand-in.
+        app = tmp_path / "package" / "apps" / "builtins" / "demo_pkg"
+        skill = app / "skills" / "demo" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("---\nname: demo\ndescription: d\n---\n", encoding="utf-8")
+        (app / "app.json").write_text('{"name": "demo-pkg"}', encoding="utf-8")
+        monkeypatch.setattr(sk, "_INSTALLED_PACKAGE_DIR", tmp_path / "package")
+        assert make_loader()._owning_app("demo", skill) == "demo-pkg"
 
 
 # ── Characterization of the loader's delta contracts ──────────────────────────
@@ -1536,7 +1533,7 @@ class TestTheLedgerAliasFold:
     def test_an_alias_key_folds_under_the_served_key(self, tmp_path, make_loader) -> None:
         root = tmp_path / "skills"
         _skill(root, "real")
-        (root / "renamed").symlink_to(root / "real", target_is_directory=True)
+        make_dir_link(root / "renamed", root / "real")
         loader = make_loader()
         loader._usage = self._Ledger("real", "renamed")
         assert loader.resolve_ledger_aliases() == {"real": ["renamed"]}

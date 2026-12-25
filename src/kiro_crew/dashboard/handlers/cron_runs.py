@@ -54,6 +54,7 @@ from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
 from kiro_crew.dashboard.slot_persistence.metadata_values import _mark_source_links_off_unread
 from kiro_crew.dashboard.state import DashboardState, SlotOrigin, note_crew_log_class
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.shared_crew.admission_entry import run_initiator
 
 from ._shared import (
     RouteGuard,
@@ -189,8 +190,10 @@ async def api_cron_run(request: web.Request) -> web.Response:
         except CronStoreUnreadable as exc:
             return _cron_unreadable_response(exc)
         return await _run_target_missing(state, job_id)
-    # trigger_run is await-free, so although the lookup above awaits and two
-    # concurrent requests can both reach it, only one passes its guard.
+    # Admitted under the person who asked for it, as their own turns are.
+    initiator = await run_initiator(request)
+    # trigger_run is await-free, so although the awaits above let two concurrent
+    # requests both reach it, only one passes its guard.
     if getattr(state.crons, "claims_held", lambda: False)() is True:
         # A restart's committed hold stands (restart_gate._arm_commit_hold): a
         # run started now would be cut by the stop that follows, so none starts.
@@ -201,7 +204,7 @@ async def api_cron_run(request: web.Request) -> web.Response:
             },
             status=409,
         )
-    if not state.crons.trigger_run(job_id):
+    if not state.crons.trigger_run(job_id, initiator=initiator):
         return web.json_response({"error": "job is already running"}, status=409)
     state.push_refresh("crons")
     safe_name = redact_credentials(redact_exfiltration_urls(job.name)[0])[0]
@@ -260,7 +263,9 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
     app_denied = await _refuse_foreign_app_job(request, state, [job_id], "crons.to_chat")
     if app_denied is not None:
         return app_denied
-    slot_name = f"cron-{job_id}"
+    from kiro_crew.chat_names import ClearedName
+
+    slot_name = ClearedName(f"cron-{job_id}")
     # The job's tab key is held by an app's or a script cron's slot: it is not adopted (see
     # slot_ownership.app_holds_gateway_key), so there is no tab to open.
     if app_holds_gateway_key(

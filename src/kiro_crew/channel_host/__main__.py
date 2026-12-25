@@ -15,6 +15,11 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--server", required=True)
     one.add_argument("--bot", required=True)
     one.add_argument("--builtin", action="store_true", help="Kiro bot messaging's own server")
+    one.add_argument(
+        "--only-conversation",
+        default="",
+        help="refuse every tool call that names another conversation (a Bot's own chat)",
+    )
     gate = sub.add_parser("gate-file", help="run file_send's upload gate for a channel server")
     gate.add_argument("--server", required=True)
     posture = sub.add_parser("posture", help="ask the policy's account ceiling for a chat app")
@@ -29,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
         from kiro_crew.channel_host.file_gate import main as gate_file
 
         return gate_file(args.server)
-    return connect(args.server, args.bot, args.builtin)
+    return connect(args.server, args.bot, args.builtin, args.only_conversation)
 
 
 if __name__ == "__main__":

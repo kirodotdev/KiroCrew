@@ -169,7 +169,11 @@ from kiro_crew.cron_service.fields import (  # noqa: F401
     approval_wait_marker,
     auto_job_approver,
     cancelled_wait_raises,
+    current_job,
     effective_job_approval_mode,
+    job_session_approval_policy,
+    reads_job_holds,
+    settle_job_session_policy,
 )
 from kiro_crew.cron_service.grant_resurface import resurface_stale_grant
 from kiro_crew.cron_service.schedule import jitter_bound
@@ -722,6 +726,7 @@ from kiro_crew.subagent_completion_meta import (
     wave_final_meta,
 )
 from kiro_crew.subagent_wait_reasons import (
+    NEVER_STARTED_LANE_SHARE_PREFIX,
     NEVER_STARTED_MEMORY_PREFIX,
     QUEUED_WAIT_EXPIRED_TEXT,
 )
@@ -882,6 +887,8 @@ class GatewayOrchestrator:
     _force_exit_claimed: threading.Event
     # Set only by the first Ctrl-C (exit_path); read with getattr(..., None).
     _ctrl_c_marking: threading.Thread
+    # The shutdown step running now (exit_path), named by its deadline warning.
+    _shutdown_step: str
     _dashboard_runner: web.AppRunner | None
     _handler_tasks: set[asyncio.Task]
     _session_tasks: dict[str, asyncio.Task]

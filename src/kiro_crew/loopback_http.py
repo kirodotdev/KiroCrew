@@ -25,7 +25,7 @@ would replay the secret to whatever host ``Location`` names.
 
 This module is a **stdlib-only leaf** and must stay one: it imports only
 standard-library modules (``urllib.request``, ``http.client``, ``json``,
-``os``, ``socket``, ``ipaddress``, ``time``) and nothing from ``kiro_crew``.
+``os``, ``socket``, ``stat``, ``ipaddress``, ``time``) and nothing from ``kiro_crew``.
 That is what lets the cheapest callers use it -- ``cron_trigger`` imports
 nothing from ``kiro_crew`` at all,
 and the MCP stdio proxies deliberately avoid importing the gateway, since
@@ -39,6 +39,7 @@ import ipaddress
 import json
 import os
 import socket
+import stat
 import time
 import urllib.error
 import urllib.parse
@@ -502,8 +503,8 @@ def loopback_urlopen(
     it explicit costs nothing -- every existing loopback site already passes
     one.
 
-    When *unix_socket_path* is given and the file exists, the request is sent
-    over that ``AF_UNIX`` socket instead of TCP (the URL -- and therefore the
+    When *unix_socket_path* is given and names a socket (:func:`is_socket_file`),
+    the request is sent over that ``AF_UNIX`` socket instead of TCP (the URL -- and therefore the
     ``Host`` header -- is unchanged). This lets the gateway kernel-verify the
     caller's identity via ``SO_PEERCRED``; see ``dashboard/token_auth_callers``. The
     TCP fallback triggers ONLY when nobody answers on the socket at connect
@@ -534,7 +535,7 @@ def loopback_urlopen(
     """
     if unix_socket_path is not None and hasattr(socket, "AF_UNIX"):
         sock_path = os.fspath(unix_socket_path)
-        if os.path.exists(sock_path):
+        if is_socket_file(sock_path):
             try:
                 return unix_socket_urlopen(req, timeout, socket_path=sock_path)
             except urllib.error.HTTPError:
@@ -548,6 +549,30 @@ def loopback_urlopen(
                 # Stale socket file (gateway died / restarted TCP-only):
                 # connect never delivered anything, so TCP retry is safe.
     return build_loopback_opener().open(req, timeout=timeout)
+
+
+def is_socket_file(path: "str | os.PathLike[str]") -> bool:
+    """Whether *path*, or what it links to, is a unix socket this process can see.
+
+    Any other kind of file, a broken link and a path that may not be read are all
+    "no socket here", never an error.
+    """
+    try:
+        return stat.S_ISSOCK(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
+def gateway_socket_kwargs(port: int) -> dict[str, "os.PathLike[str]"]:
+    """:func:`loopback_urlopen`'s ``unix_socket_path`` for the gateway on *port*, if it has one.
+
+    For a call that carries the internal secret and names no session: on the socket the
+    kernel names the caller, while a TCP caller the gateway cannot read is refused.
+    """
+    from kiro_crew.dashboard.urls import dashboard_socket_path
+
+    path = dashboard_socket_path(port)
+    return {"unix_socket_path": path} if is_socket_file(path) else {}
 
 
 def stale_socket_refused(exc: BaseException) -> bool:

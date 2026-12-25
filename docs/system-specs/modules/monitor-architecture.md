@@ -1984,3 +1984,35 @@ The consequence for an operator who turns this key on and then wants one session
 back on the prompt loop: the session's agent can make that swap itself, with
 `monitor_stop` and then `monitor_start`. After a person's dashboard stop it
 cannot, and the remedy is the owner's clear or restart action, never a retry.
+
+## Migration guard rails: characterization and replay
+
+Before any trigger path moves onto a shared event router or scheduler, two
+pieces hold today's behaviour in place. Neither changes what runs.
+
+- **Characterization tests** pin what `main` does now, including where it
+  differs from a design note: `test/test_char_cron_interval_anchor.py` (an
+  `every` job's next run counts from its run's start, `close_run`),
+  `test/test_char_cron_timer_poll.py` (the 30 s re-read of `crons.json`),
+  `test/test_char_goal_checkin_outcomes.py` (a check-in skips a busy Bot, reports
+  `started` whatever `dispatch_hidden_turn` returned, and its prompt goldens under
+  `test/fixtures/char_goal_checkin/`), `test/test_char_autonudge_defer_timeline.py`
+  (a prompt loop defers and keeps its deadline), `test/test_char_stores_read_in_place.py`
+  (loading each trigger store leaves its bytes unchanged),
+  `test/test_char_register_hook_answers.py` and
+  `test/test_char_work_report_wake_at.py` (`wake_at` defers the stale flag and
+  wakes nobody).
+- **Replay** (`test/automation_replay.py`, tests only): runs the real
+  `CronService` timer on a copy of a fixture `crons.json` over simulated days, on
+  a virtual clock, and lists every fire; its load, due test, run claim and result
+  merge are the service's. It never writes the copy; a store the service refuses,
+  or a window past the fire cap, is refused rather than answered in part. AutoNudge
+  restart and cycle rules are pinned on the real service by the characterization
+  tests above.
+- **Case tests** (`test/test_char_cron_*_cases.py`, `test/test_char_loops_*_cases.py`,
+  `test/test_char_inbound_*_cases.py`) cover the edge cases no older test pinned:
+  cron Run Now, claims, resume and restart; check-in DST and pause races;
+  HEARTBEAT.md; patrol pushes; MCP events and channel-host held pages; webhooks;
+  `register_hook` callbacks. Each test names its case in its docstring. Where
+  `main` differs from the routing design, the docstring says `Finding:` and the
+  test pins what `main` does.

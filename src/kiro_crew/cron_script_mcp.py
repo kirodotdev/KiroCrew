@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import queue
+import re
 import shutil
 import subprocess
 import tempfile
@@ -203,7 +204,8 @@ class McpToolClient:
         # three are load-bearing:
         #   * _clean_cron_env() strips secrets from the INHERITED env;
         #   * _CRON_ENV_DENY is re-applied to the spec overlay so a denied key
-        #     cannot be reintroduced through the config;
+        #     cannot be reintroduced through the config, in any case on Windows,
+        #     where a name is read without regard to case;
         #   * sanitize_spec_env() drops loader/interpreter-injection keys
         #     (LD_*, DYLD_*, and the specific PYTHONPATH/HOME/STARTUP/USERBASE
         #     startup channels -- see env._SPEC_ENV_DENIED_PREFIXES; it is a prefix
@@ -234,12 +236,15 @@ class McpToolClient:
         # without a warning.
         from kiro_crew import agent as _agent
 
-        proc_env.update(
-            sanitize_spec_env(
-                ((k, v) for k, v in spec_env.items() if k not in _CRON_ENV_DENY),
-                pinned=_agent._managed_mcp_env(),
-            )
+        overlay = sanitize_spec_env(
+            ((k, v) for k, v in spec_env.items() if k not in _CRON_ENV_DENY),
+            pinned=_agent._managed_mcp_env(),
         )
+        if platform_compat.IS_WINDOWS:
+            # After the sanitizer, so it reports a reserved name in any case.
+            denied = platform_compat.env_key_allowed
+            overlay = {k: v for k, v in overlay.items() if not denied(k, _CRON_ENV_DENY)}
+        proc_env.update(overlay)
         if self._session_key:
             # Hard-assigned (not setdefault) AFTER both overlays, for the same
             # reason ScriptContext.notify() hard-assigns ``caller_session``: the
@@ -351,8 +356,21 @@ class McpToolClient:
             self._request.start()
             return
         assert self._proc.stdin is not None
-        self._proc.stdin.write(json.dumps(msg) + "\n")
-        self._proc.stdin.flush()
+        try:
+            self._proc.stdin.write(json.dumps(msg) + "\n")
+            self._proc.stdin.flush()
+        except OSError:
+            # A launcher that refuses its sandbox can exit before this write lands.
+            with self._capture_lock:
+                tail = self._stderr_tail()
+            text = (
+                f"MCP server '{self._server_name}' closed its input during "
+                f"'{msg.get('method')}'; stderr tail: {tail or '(empty)'}"
+            )
+            typed = self._sandbox_refusal(str(msg.get("method")), text, tail)
+            if typed is None:
+                raise
+            raise typed from None
 
     def _recv(self) -> dict | None:
         """The next line the server wrote as a JSON object, or ``None`` at EOF.
@@ -468,6 +486,30 @@ class McpToolClient:
         self._stop_grace_secs = 0.0
         return TimeoutError(f"MCP server '{self._server_name}' {what}")
 
+    @staticmethod
+    def _sandbox_refusal(method: str, text: str, tail: str) -> Exception | None:
+        """A ``SandboxUnavailableError`` when *method* is ``initialize`` and the stderr
+        *tail* starts with Seatbelt's own refusal line, else ``None``.
+
+        Typed so cron preview can tell a nested Seatbelt from any other exit.
+        """
+        # Imported here, not at module top: this module's served names are
+        # mirrored by the cron_script facade, and these two are not part of it.
+        from kiro_crew.sandbox import SandboxUnavailableError
+        from kiro_crew.sandbox_unavailable import _classify_unavailable
+
+        # shortcut: only Seatbelt's own refusal line counts. The shared
+        # is_sandbox_init_failure_output also takes any "sandbox-exec:" line,
+        # which a missing server binary prints too, and importing it would cross
+        # the agent-SDK boundary. Widen when another backend's wording is seen.
+        refusal = re.compile(
+            r"^\s*(?:sandbox-exec:\s*sandbox_apply\b|sandbox\s+initialization\s+failed)",
+            re.IGNORECASE | re.MULTILINE,
+        )
+        if method != "initialize" or not refusal.search(tail):
+            return None
+        return SandboxUnavailableError(text, kind=_classify_unavailable(False), detail=tail)
+
     def _local_answer(self, method: str, req_id: int) -> dict:
         """The local server's answer to *req_id*, read line by line from its stdout."""
         name = getattr(self, "_server_name", "?")
@@ -477,10 +519,14 @@ class McpToolClient:
                 rc = self._proc.poll()
                 with self._capture_lock:
                     tail = self._stderr_tail()
-                raise RuntimeError(
+                text = (
                     f"MCP server '{name}' disconnected during '{method}' "
                     f"(rc={rc}); stderr tail: {tail or '(empty)'}"
                 )
+                typed = self._sandbox_refusal(method, text, tail)
+                if typed is not None:
+                    raise typed
+                raise RuntimeError(text)
             if msg.get("id") == req_id:
                 return msg
         raise RuntimeError(f"MCP server '{name}' did not respond to '{method}' within 1000 lines")

@@ -10,15 +10,21 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { SourceFilesResponse } from './types'
 
-const api = vi.hoisted(() => ({ files: null as SourceFilesResponse | null }))
+const api = vi.hoisted(() => ({ files: null as SourceFilesResponse | null, skipRefused: false, filesWhileRead: null as SourceFilesResponse | null }))
 
 vi.mock('./api', () => ({
   knowledgeApi: vi.fn(async (path: string) => {
     if (path.endsWith('/files')) return api.files
+    if (api.skipRefused && path.endsWith('/files/skip')) {
+      // The sweep marked the row `scanning`, so the next listing shows it being read.
+      api.files = api.filesWhileRead
+      throw Object.assign(new Error('This file is being read now. Try again once the read ends.'), { code: 'file_being_read' })
+    }
     return {}
   }),
 }))
 
+import { knowledgeApi } from './api'
 import { FolderProgress } from './SourcesList'
 
 function filesResponse(file_path: string): SourceFilesResponse {
@@ -32,8 +38,9 @@ function filesResponse(file_path: string): SourceFilesResponse {
   }
 }
 
-function renderProgress() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+const newQueryClient = () => new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+
+function renderProgress(queryClient = newQueryClient()) {
   return render(
     <QueryClientProvider client={queryClient}>
       <FolderProgress sourceId="s1" />
@@ -122,5 +129,55 @@ describe('FolderProgress read-file list', () => {
     renderProgress()
     await waitFor(() => expect(screen.getAllByText('x.md')).toHaveLength(3))
     expect(screen.queryByRole('button', { name: /more|less/i })).toBeNull()
+  })
+})
+
+describe('FolderProgress after a refused Skip', () => {
+  beforeEach(() => { api.files = null; api.skipRefused = true; api.filesWhileRead = null })
+  afterEach(() => { api.skipRefused = false; cleanup() })
+
+  it('keeps the notice while the file is read and drops it once the read ends', async () => {
+    // Every file settled, so the panel has stopped polling: only the click refetches.
+    api.files = {
+      files: [
+        { file_path: '/kb/a.md', status: 'done', mtime: 0, item_count: 1 },
+        { file_path: '/kb/b.md', status: 'failed', mtime: 0, item_count: 0, error_message: 'bad' },
+      ],
+      total: 2, done: 1, failed: 1, skipped: 0,
+    }
+    api.filesWhileRead = {
+      files: [
+        { file_path: '/kb/a.md', status: 'done', mtime: 0, item_count: 1 },
+        { file_path: '/kb/b.md', status: 'scanning', mtime: 0, item_count: 0 },
+      ],
+      total: 2, done: 1, failed: 0, skipped: 0,
+    }
+    const listed = () => vi.mocked(knowledgeApi).mock.calls.filter(([p]) => p === '/sources/s1/files').length
+    const queryClient = newQueryClient()
+    renderProgress(queryClient)
+    const skip = await screen.findByRole('button', { name: 'Skip' })
+    const before = listed()
+
+    fireEvent.click(skip)
+
+    // b.md moves to the being-read line, the spinner beside its name, and the refusal shows.
+    await waitFor(() => {
+      expect(screen.getByText('b.md').parentElement?.querySelector('.animate-spin')).toBeTruthy()
+      expect(screen.getByTestId('source-file-skip-error').textContent).toContain('This file is being read now')
+    })
+    expect(listed()).toBeGreaterThan(before)
+
+    // The read ends: b.md is read, so the refusal no longer holds.
+    api.files = {
+      files: [
+        { file_path: '/kb/a.md', status: 'done', mtime: 0, item_count: 1 },
+        { file_path: '/kb/b.md', status: 'done', mtime: 0, item_count: 1 },
+      ],
+      total: 2, done: 2, failed: 0, skipped: 0,
+    }
+    void queryClient.invalidateQueries({ queryKey: ['source-files', 's1'] })
+
+    await waitFor(() => expect(screen.getByText('b.md').parentElement?.querySelector('.text-ok')).toBeTruthy())
+    expect(screen.queryByTestId('source-file-skip-error')).toBeNull()
   })
 })

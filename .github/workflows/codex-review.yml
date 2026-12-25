@@ -1,6 +1,7 @@
-name: GPT 6.1 Review
+name: GPT 6.2 Review
 
-# Second AI reviewer using OpenAI GPT-6.2 Sol via Amazon Bedrock (Mantle).
+# Second AI reviewer using OpenAI GPT-6.2 Astra via Amazon Bedrock (Mantle),
+# falling back to GPT-6.2 Sol when Astra fails for capacity or throttling.
 # Runs alongside claude-review.yml to provide a second independent perspective.
 # Runs the Codex CLI directly with model_provider = amazon-bedrock; the CLI
 # authenticates to Bedrock with the OIDC role's SigV4 credentials via the AWS
@@ -48,7 +49,7 @@ concurrency:
 jobs:
   codex-review:
     # BRANCH-PROTECTION NAME COLLISION -- keep this conditional. Two workflows
-    # publish the protected check name "GPT 6.1 Review": this same-repo lane and the
+    # publish the protected check name "GPT 6.2 Review": this same-repo lane and the
     # privileged Stage-2 fork-gpt-review.yml. GitHub resolves a required status
     # check to the NEWEST check-run carrying that name, so on a fork PR -- where
     # this lane reviews nothing -- any `pull_request` event firing AFTER the fork
@@ -69,7 +70,7 @@ jobs:
     # reports the intended name instead. `test_ai_review_workflows_fork_stage2.py` asserts
     # the guard is on every step, so a step added later cannot quietly run
     # against fork content.
-    name: "${{ github.event.pull_request.head.repo.full_name == github.repository && 'GPT 6.1 Review' || 'GPT 6.1 Review (same-repo lane, not applicable to forks)' }}"
+    name: "${{ github.event.pull_request.head.repo.full_name == github.repository && 'GPT 6.2 Review' || 'GPT 6.2 Review (same-repo lane, not applicable to forks)' }}"
     # `kirocrew-runners` larger-runner group, targeted by GROUP not label; see
     # "Larger runners for the review lanes and CodeQL" in
     # docs/ci/ci-and-reviews.md.
@@ -258,7 +259,7 @@ jobs:
             echo "active=true" >> "$GITHUB_OUTPUT"
             echo "actor=$actor" >> "$GITHUB_OUTPUT"
             # Line 3 of the record names an agent sign-off and the person it acted for.
-            by="$(printf '%s\n' "$record" | sed -nE '3s/^<!-- ai-review-agent-signoff on_behalf_of=([^ ]+) grant=([^ ]+) -->$/Agent sign-off on behalf of @\1/p')"
+            by="$(printf '%s\n' "$record" | sed -nE '3s/^<!-- ai-review-agent-signoff on_behalf_of=([^ ]+)( grant=[^ ]+)? -->$/Agent sign-off on behalf of @\1/p')"
             echo "by=${by:-Human judgment by @$actor}" >> "$GITHUB_OUTPUT"
             echo "source=$source" >> "$GITHUB_OUTPUT"
           else
@@ -350,10 +351,87 @@ jobs:
           # pass fails closed with no verdict.
           cat > "$HOME/.codex/config.toml" <<'EOF'
           model_provider = "amazon-bedrock"
-          model = "openai.gpt-6.2-sol"
+          model = "openai.gpt-6.2-astra"
           model_reasoning_effort = "medium"
           web_search = "disabled"
           EOF
+          # The capacity fallback every GPT call in this job uses. Written here, from
+          # this workflow's own text, and sourced by each model step; the read-only
+          # review sandbox cannot rewrite it. Pinned byte-identical across the GPT
+          # lanes and exercised by test_gpt_model_fallback.py.
+          cat > "$HOME/.codex/gpt-model-fallback.sh" <<'GPT_FALLBACK_EOF'
+          # --- gpt model fallback (one copy per GPT lane; pinned by test_gpt_model_fallback.py) ---
+          # Primary review model, and the one a call falls back to when the primary
+          # fails for capacity or throttling. Any other failure keeps today's
+          # behaviour: no second call, and the pass fails closed.
+          GPT_PRIMARY_MODEL="openai.gpt-6.2-astra"
+          GPT_FALLBACK_MODEL="openai.gpt-6.2-sol"
+          GPT_CODEX_CONFIG="$HOME/.codex/config.toml"
+          GPT_MODELS_USED="$HOME/.codex/gpt-models-used"
+
+          gpt_current_model() {
+            sed -n 's/^model = "\(.*\)"$/\1/p' "$GPT_CODEX_CONFIG"
+          }
+
+          # The CLI's final line-leading ERROR in the log tail decides the retry.
+          gpt_capacity_failure() {
+            tail -c 4000 "$1" 2>/dev/null \
+              | grep -E '^ERROR: ' | tail -n 1 \
+              | grep -Eiq '(\b429\b|too many requests|too many tokens|throttl|rate limit|\b503\b|service ?unavailable|model ?not ?ready|at capacity|overloaded|insufficient capacity)'
+          }
+
+          # Point the CLI config at the fallback model. Returns 1 when the config is
+          # not on the primary, so a job falls back at most once.
+          gpt_use_fallback_model() {
+            [ "$(gpt_current_model)" = "$GPT_PRIMARY_MODEL" ] || return 1
+            rm -f "$GPT_CODEX_CONFIG.tmp" || return 1
+            sed "s/^model = \"${GPT_PRIMARY_MODEL//./\\.}\"\$/model = \"$GPT_FALLBACK_MODEL\"/" "$GPT_CODEX_CONFIG" > "$GPT_CODEX_CONFIG.tmp" || return 1
+            mv "$GPT_CODEX_CONFIG.tmp" "$GPT_CODEX_CONFIG" || return 1
+            [ "$(gpt_current_model)" = "$GPT_FALLBACK_MODEL" ]
+          }
+
+          # Which model answered a call, for the job summary and the review comment.
+          gpt_record_model() {
+            local label="$1" fell="$2" answered="$3" line
+            line="$label: \`$(gpt_current_model)\`"
+            [ -n "$fell" ] && line="$line (fallback: \`$GPT_PRIMARY_MODEL\` hit a capacity or throttling error)"
+            [ "$answered" = "yes" ] || line="$line, no answer"
+            printf '%s\n' "$line" >> "$GPT_MODELS_USED"
+            printf -- '- GPT model, %s\n' "$line" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          }
+
+          # gpt_call LABEL OUTPUT LOG WALL COMMAND... shares one deadline across attempts.
+          gpt_call() {
+            local label="$1" out="$2" log="$3" wall="$4" rc fell="" answered="no"
+            local remaining deadline
+            shift 4
+            [[ "$wall" =~ ^([0-9]+)([ms]?)$ ]] || return 2
+            remaining=$((10#${BASH_REMATCH[1]}))
+            if [[ "${BASH_REMATCH[2]}" = m ]]; then remaining=$((remaining * 60)); fi
+            (( remaining > 0 )) || return 2
+            deadline=$(( $(date +%s) + remaining ))
+            while :; do
+              rm -f "$out"
+              rc=0
+              timeout "${remaining}s" "$@" 2>&1 | tee "$log" || rc=$?
+              if [ "$rc" -eq 0 ] && [ -s "$out" ]; then
+                answered="yes"
+                break
+              fi
+              [ "$rc" -ne 124 ] && gpt_capacity_failure "$log" || break
+              remaining=$(( deadline - $(date +%s) ))
+              if (( remaining >= 60 )) && gpt_use_fallback_model; then
+                echo "::warning::GPT $label: $GPT_PRIMARY_MODEL hit a capacity or throttling error (exit ${rc}); retrying once on $GPT_FALLBACK_MODEL."
+                fell="yes"
+                continue
+              fi
+              break
+            done
+            gpt_record_model "$label" "$fell" "$answered"
+            return "$rc"
+          }
+          # --- end gpt model fallback ---
+          GPT_FALLBACK_EOF
 
       # The diff the GPT reviewer starts from, written by the same base-owned
       # builder as every other lane's prefetch (whole-file deletion bodies off
@@ -775,15 +853,17 @@ jobs:
           AWS_REGION: us-east-1
         run: |
           set -uo pipefail
+          . "$HOME/.codex/gpt-model-fallback.sh"
           dir="$(mktemp -d "$RUNNER_TEMP/codex-preflight.XXXXXX")"
-          model="$(sed -n 's/^model = "\(.*\)"$/\1/p' "$HOME/.codex/config.toml")"
           rc=0
-          timeout 5m \
+          # A capacity or throttling error here moves the whole job to the
+          # fallback model before either pass starts.
+          gpt_call preflight "$dir/reply.md" "$dir/log.txt" 5m \
             "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec \
             --sandbox read-only --skip-git-repo-check --ephemeral -C "$dir" \
             --output-last-message "$dir/reply.md" \
-            "Reply with the single word OK and nothing else. Do not run any command." \
-            > "$dir/log.txt" 2>&1 || rc=$?
+            "Reply with the single word OK and nothing else. Do not run any command." || rc=$?
+          model="$(gpt_current_model)"
           if [ "$rc" -ne 0 ] || [ ! -s "$dir/reply.md" ]; then
             tail -c 2000 "$dir/log.txt"
             echo "::error::The review model ${model:-<unset>} did not answer a one-line preflight under this lane's role (AWS_CODEX_BEDROCK_ROLE_ARN, exit ${rc}). Check that the id is served in us-east-1 and that the role may invoke it, or revert the model change. The review passes are skipped and the gate fails closed."
@@ -791,7 +871,7 @@ jobs:
           fi
           echo "Preflight: ${model} answered under this lane's role."
 
-      - name: GPT 6.1 review (discovery pass)
+      - name: GPT 6.2 review (discovery pass)
         if: >-
           github.event.pull_request.head.repo.full_name == github.repository
           && (
@@ -843,7 +923,7 @@ jobs:
           PROMPT=$(printf '%s\n\n%s\n' "$(cat /tmp/codex-prompt.md)" \
             "DISCOVERY PASS: inspect the full current diff and report every candidate that meets the BLOCK BAR. This is candidate generation, not the final verdict.")
 
-          rm -f codex-pass-1.md
+          . "$HOME/.codex/gpt-model-fallback.sh"
           rc=0
           # Called by path, not from PATH: exporting the bin directory
           # through $GITHUB_PATH is a run-step write to an environment
@@ -856,11 +936,13 @@ jobs:
           # checkout, so a PR cannot plant a symlink at its name) because a
           # failed pass is classified below by the provider's own words --
           # only the captured output can tell a refusal from a crash.
-          timeout "$PASS_WALL" \
+          # gpt_call removes codex-pass-1.md first and retries once on the
+          # fallback model after a capacity or throttling error.
+          gpt_call "pass 1" codex-pass-1.md "$RUNNER_TEMP/codex-pass-1-log.txt" "$PASS_WALL" \
             "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec \
             --sandbox read-only \
             --output-last-message "codex-pass-1.md" \
-            "$PROMPT" 2>&1 | tee "$RUNNER_TEMP/codex-pass-1-log.txt" || rc=$?
+            "$PROMPT" || rc=$?
           if [ "$rc" -ne 0 ] || [ ! -s codex-pass-1.md ]; then
             # Anchored + tail-scoped on purpose: the provider emits the
             # refusal line at column 0 as the stream's final act, while an
@@ -868,10 +950,10 @@ jobs:
             # neither line-leading nor reliably last. The 4000-byte tail fits
             # a single pipe buffer, so the grep cannot SIGPIPE the tail.
             if tail -c 4000 "$RUNNER_TEMP/codex-pass-1-log.txt" | grep -q "^$REFUSAL_SIGNATURE"; then
-              echo "::warning::GPT 6.1 review pass 1 was refused by the provider (exit ${rc}); the verdict will name the refusal instead of advising a re-run."
+              echo "::warning::GPT 6.2 review pass 1 was refused by the provider (exit ${rc}); the verdict will name the refusal instead of advising a re-run."
               printf ' 1' >> "$RUNNER_TEMP/codex-refused-passes"
             else
-              echo "::warning::GPT 6.1 review pass 1 did not complete (exit ${rc}); the verdict will fail closed."
+              echo "::warning::GPT 6.2 review pass 1 did not complete (exit ${rc}); the verdict will fail closed."
             fi
             printf ' 1' >> codex-failed-passes
           fi
@@ -893,7 +975,7 @@ jobs:
           role-to-assume: ${{ secrets.AWS_CODEX_BEDROCK_ROLE_ARN }}
           aws-region: us-east-1
 
-      - name: GPT 6.1 review (falsification pass)
+      - name: GPT 6.2 review (falsification pass)
         id: gpt_pass2
         if: >-
           github.event.pull_request.head.repo.full_name == github.repository
@@ -958,21 +1040,23 @@ jobs:
               "DISCOVERY_1_END::${review_nonce}"
           )"
 
-          rm -f codex-pass-2.md
+          . "$HOME/.codex/gpt-model-fallback.sh"
           rc=0
           # tee'd into RUNNER_TEMP for the same reason as pass 1: the captured
           # stream is what classifies a failed pass as refused vs crashed.
-          timeout "$PASS_WALL" \
+          # gpt_call removes codex-pass-2.md first and retries once on the
+          # fallback model after a capacity or throttling error.
+          gpt_call "pass 2" codex-pass-2.md "$RUNNER_TEMP/codex-pass-2-log.txt" "$PASS_WALL" \
             "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec \
             --sandbox read-only \
             --output-last-message "codex-pass-2.md" \
-            "$PROMPT" 2>&1 | tee "$RUNNER_TEMP/codex-pass-2-log.txt" || rc=$?
+            "$PROMPT" || rc=$?
           if [ "$rc" -ne 0 ] || [ ! -s codex-pass-2.md ]; then
             if tail -c 4000 "$RUNNER_TEMP/codex-pass-2-log.txt" | grep -q "^$REFUSAL_SIGNATURE"; then
-              echo "::warning::GPT 6.1 review pass 2 was refused by the provider (exit ${rc}); the verdict will name the refusal instead of advising a re-run."
+              echo "::warning::GPT 6.2 review pass 2 was refused by the provider (exit ${rc}); the verdict will name the refusal instead of advising a re-run."
               printf ' 2' >> "$RUNNER_TEMP/codex-refused-passes"
             else
-              echo "::warning::GPT 6.1 review pass 2 did not complete (exit ${rc}); the verdict will fail closed."
+              echo "::warning::GPT 6.2 review pass 2 did not complete (exit ${rc}); the verdict will fail closed."
             fi
             failed_passes="${failed_passes} 2"
           fi
@@ -1031,7 +1115,7 @@ jobs:
             }
             # --- end block substantiation ---
             if [ -n "$(drop_unsubstantiated_block_marker codex-review-output.md "$HEAD")" ]; then
-              echo "::warning title=Unsubstantiated BLOCK::GPT 6.1 emitted [BLOCK-MERGE] for $HEAD without a Trigger: line and an Outcome: line, so the BLOCK is treated as PASS."
+              echo "::warning title=Unsubstantiated BLOCK::GPT 6.2 emitted [BLOCK-MERGE] for $HEAD without a Trigger: line and an Outcome: line, so the BLOCK is treated as PASS."
             fi
           fi
           # The refusal classification travels as a step OUTPUT, never by
@@ -1308,7 +1392,8 @@ jobs:
             #     a-shell-byte-filter-runs-in-the-c-locale,
             #     a-test-size-is-not-checked-against-the-real-host,
             #     a-file-size-limit-is-linux-only,
-            #     a-many-git-test-stubs-the-hook-scan, and the
+            #     a-many-git-test-stubs-the-hook-scan,
+            #     an-agent-record-quotes-the-persons-permission, and the
             #     website UI rules other than frontend-security --
             #     availability/hygiene classes with bounded harm.
             #   - fenced by the vocabulary above, not by name:
@@ -1664,7 +1749,7 @@ jobs:
             cat codex-adjudication.md
           fi
 
-      # Upsert a SINGLE GPT 6.1 summary comment per PR, keyed by a hidden marker,
+      # Upsert a SINGLE GPT 6.2 summary comment per PR, keyed by a hidden marker,
       # so re-scanning on every push UPDATEs that one comment instead of
       # stacking near-duplicates.
       - name: Post/update review comment
@@ -1690,12 +1775,12 @@ jobs:
           MARKER="<!-- codex-ai-review -->"
           kind="incomplete"
           verdict="⚠️ review incomplete"
-          sentence="GPT 6.1 did not produce a complete verdict for \`$HEAD\`; inspect the workflow logs and re-run it."
+          sentence="GPT 6.2 did not produce a complete verdict for \`$HEAD\`; inspect the workflow logs and re-run it."
           if [ "$HUMAN_OVERRIDE" = "true" ]; then
             kind="override"
             verdict="✅ human override accepted"
             source_url="https://github.com/$REPO/pull/$PR#issuecomment-$OVERRIDE_SOURCE"
-            sentence="${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides the GPT 6.1 finding for \`$HEAD\`; [the recorded reason]($source_url) is authoritative for this commit."
+            sentence="${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides the GPT 6.2 finding for \`$HEAD\`; [the recorded reason]($source_url) is authoritative for this commit."
           elif [ "$REFUSED" = "true" ]; then
             # The provider REFUSED this diff -- a terminal state distinct from
             # "incomplete": the refusal is caused by the reviewed content, so
@@ -1723,21 +1808,21 @@ jobs:
               if [ "${ADJ_DECISION:-}" = "cleared" ]; then
                 kind="clear"
                 verdict="✅ no blocking findings (all downgraded on adjudication)"
-                sentence="GPT 6.1 flagged blocking issues on \`$HEAD\`; Opus 5.5 adjudication downgraded every one of them. Downgraded: the remedy each one needs is disproportionate to the harm it prevents. ${ADJ_NOTE:-}"
+                sentence="GPT 6.2 flagged blocking issues on \`$HEAD\`; Opus 5.5 adjudication downgraded every one of them. Downgraded: the remedy each one needs is disproportionate to the harm it prevents. ${ADJ_NOTE:-}"
               else
                 kind="blocked"
                 verdict="🔴 changes requested (blocking)"
-                sentence="GPT 6.1 found at least one blocking issue that must be resolved before merging \`$HEAD\`. ${ADJ_NOTE:-}"
+                sentence="GPT 6.2 found at least one blocking issue that must be resolved before merging \`$HEAD\`. ${ADJ_NOTE:-}"
               fi
             else
               kind="clear"
               verdict="✅ no blocking findings"
-              sentence="GPT 6.1 completed its review of \`$HEAD\` and found no blocking issues."
+              sentence="GPT 6.2 completed its review of \`$HEAD\` and found no blocking issues."
             fi
           fi
           {
             echo "$MARKER"
-            echo "## GPT 6.1 Review — $verdict"
+            echo "## GPT 6.2 Review — $verdict"
             echo ""
             echo "$sentence"
             echo ""
@@ -1751,6 +1836,10 @@ jobs:
             fi
             echo "_This comment is updated in place on each push._"
             echo ""
+            if [ -s "$HOME/.codex/gpt-models-used" ]; then
+              echo "_Model: $(paste -sd ';' "$HOME/.codex/gpt-models-used" | sed 's/;/; /g')_"
+              echo ""
+            fi
             if [ "$kind" = "blocked" ] && [ -s codex-review-output.md ]; then
               cat codex-review-output.md
             elif [ "$kind" = "clear" ] && [ -s codex-review-output.md ]; then
@@ -1767,13 +1856,13 @@ jobs:
               echo
               echo "</details>"
             elif [ "$kind" = "incomplete" ]; then
-              echo "_See the GPT 6.1 Review job logs; this commit has no completed GPT verdict._"
+              echo "_See the GPT 6.2 Review job logs; this commit has no completed GPT verdict._"
             elif [ "$kind" = "refused" ]; then
-              echo "_The refusal text is in the GPT 6.1 Review job logs. It is caused by the diff's content: re-runs have not been observed to clear this class of refusal._"
+              echo "_The refusal text is in the GPT 6.2 Review job logs. It is caused by the diff's content: re-runs have not been observed to clear this class of refusal._"
             else
               # Name the kind of record the resolve step read; the verdict token above stays.
               case "$OVERRIDE_BY" in
-                "Agent sign-off"*) override_kind="an agent sign-off under a standing grant" ;;
+                "Agent sign-off"*) override_kind="an agent sign-off" ;;
                 *) override_kind="an authorized human decision" ;;
               esac
               echo "_The model was not re-run because ${override_kind} supersedes it._"
@@ -2468,9 +2557,9 @@ jobs:
           # stamps, and `kind` -- assigned above, not an env var -- is what
           # selects it.
           if [ "$kind" = "override" ]; then
-            guarded_comment_upsert "$MARKER" "[GPT-OVERRIDE]" "GPT 6.1 Review" "${RUNNER_TEMP:-/tmp}/codex-comment.md"
+            guarded_comment_upsert "$MARKER" "[GPT-OVERRIDE]" "GPT 6.2 Review" "${RUNNER_TEMP:-/tmp}/codex-comment.md"
           else
-            guarded_comment_upsert "$MARKER" "[GPT-REVIEWED]" "GPT 6.1 Review" "${RUNNER_TEMP:-/tmp}/codex-comment.md"
+            guarded_comment_upsert "$MARKER" "[GPT-REVIEWED]" "GPT 6.2 Review" "${RUNNER_TEMP:-/tmp}/codex-comment.md"
           fi
           # This lane is FAIL-CLOSED, and its gate reads the captured review
           # text rather than the PR, so an outcome that leaves this head's
@@ -2497,7 +2586,7 @@ jobs:
             case "$publication" in
               published|superseded) ;;
               *)
-                echo "::error::GPT 6.1 Review produced a verdict for $HEAD but it is not in this lane's slot (publication=${publication:-unknown}), so every marker-freshness check reads this PR as unreviewed for $HEAD. Re-run this lane to publish it.${READ_FAILURE_NOTE:+ Cause of the failed comment read: $READ_FAILURE_NOTE}"
+                echo "::error::GPT 6.2 Review produced a verdict for $HEAD but it is not in this lane's slot (publication=${publication:-unknown}), so every marker-freshness check reads this PR as unreviewed for $HEAD. Re-run this lane to publish it.${READ_FAILURE_NOTE:+ Cause of the failed comment read: $READ_FAILURE_NOTE}"
                 exit 1
                 ;;
             esac
@@ -2587,15 +2676,15 @@ jobs:
           ADJ_NOTE: ${{ steps.adj.outputs.note }}
         run: |
           if [ "$HUMAN_OVERRIDE" = "true" ]; then
-            echo "${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides GPT 6.1 for $HEAD. Passing gate."
+            echo "${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides GPT 6.2 for $HEAD. Passing gate."
             exit 0
           fi
           if [ "$ACTOR" = "dependabot[bot]" ]; then
-            echo "Dependabot PR ($ACTOR): GPT 6.1 AI review skipped (no Bedrock secrets/OIDC). Passing gate."
+            echo "Dependabot PR ($ACTOR): GPT 6.2 AI review skipped (no Bedrock secrets/OIDC). Passing gate."
             exit 0
           fi
           if [ ! -s codex-review-output.md ]; then
-            echo "::error::GPT 6.1 review produced no output"
+            echo "::error::GPT 6.2 review produced no output"
             exit 1
           fi
           reviewed="[GPT-REVIEWED] $HEAD"
@@ -2608,12 +2697,12 @@ jobs:
           # output for THIS run, so a marker quoted inside an old or completed
           # verdict body can never trip this branch.
           if [ "$REFUSED" = "true" ]; then
-            echo "::error::GPT 6.1 REFUSED to review $HEAD: the provider declined the request because of the diff's own content, and re-runs have not been observed to clear this class of refusal. Failing closed — a declined review is not an approval. This needs human adjudication: a repository writer can comment '/ai-review override gpt $HEAD <class>: <one-sentence reason>'."
+            echo "::error::GPT 6.2 REFUSED to review $HEAD: the provider declined the request because of the diff's own content, and re-runs have not been observed to clear this class of refusal. Failing closed — a declined review is not an approval. This needs human adjudication: a repository writer can comment '/ai-review override gpt $HEAD <class>: <one-sentence reason>'."
             exit 1
           fi
           # Positive proof the review ran for THIS commit (fail closed).
           if ! grep -Fq "$reviewed" codex-review-output.md; then
-            echo "::error::GPT 6.1 review did not complete for $HEAD (no [GPT-REVIEWED] marker). Failing closed — re-run the workflow or inspect the GPT 6.1 review step logs."
+            echo "::error::GPT 6.2 review did not complete for $HEAD (no [GPT-REVIEWED] marker). Failing closed — re-run the workflow or inspect the GPT 6.2 review step logs."
             echo "--- review output ---"
             cat codex-review-output.md
             exit 1
@@ -2626,9 +2715,9 @@ jobs:
           # finding, any upheld finding) leaves it at "uphold" and this gate red.
           if grep -Fq "$blocked" codex-review-output.md; then
             if [ "${ADJ_DECISION:-}" = "cleared" ]; then
-              echo "::warning::GPT 6.1 flagged blocking findings on $HEAD; Opus 5.5 adjudication downgraded all of them. ${ADJ_NOTE:-} They remain in the PR comment under a Downgraded: line."
+              echo "::warning::GPT 6.2 flagged blocking findings on $HEAD; Opus 5.5 adjudication downgraded all of them. ${ADJ_NOTE:-} They remain in the PR comment under a Downgraded: line."
             else
-              echo "::error::GPT 6.1 review flagged a blocking issue on $HEAD — see PR comment. ${ADJ_NOTE:-}"
+              echo "::error::GPT 6.2 review flagged a blocking issue on $HEAD — see PR comment. ${ADJ_NOTE:-}"
               exit 1
             fi
           fi
@@ -2636,9 +2725,9 @@ jobs:
           # finding without the marker means the model's label and its verdict
           # disagree. Worth tuning the prompt over; not worth blocking a merge.
           if grep -qE '^[[:space:]]*[-*]?[[:space:]]*(\*\*)?BLOCKING\b' codex-review-output.md; then
-            echo "::warning::GPT 6.1 emitted a BLOCKING-labelled finding for $HEAD without the [BLOCK-MERGE] marker. Gate passes on the marker; review the prompt if this recurs."
+            echo "::warning::GPT 6.2 emitted a BLOCKING-labelled finding for $HEAD without the [BLOCK-MERGE] marker. Gate passes on the marker; review the prompt if this recurs."
           fi
-          echo "GPT 6.1 review completed for $HEAD with no blocking findings."
+          echo "GPT 6.2 review completed for $HEAD with no blocking findings."
 
       # Counts only, never arguments or responses. `basis=gh-invocations`:
       # a `--paginate` call is one `rest` however many pages it read, and

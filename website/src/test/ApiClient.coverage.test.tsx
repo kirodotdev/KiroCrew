@@ -42,6 +42,7 @@ import {
 import { queryClient } from '../api/queryClient'
 import { refreshOnce } from '../api/refreshOnce'
 import { noteSignInCommand } from '../api/signInCommand'
+import enManual from '../i18n/locales/en.manual.json'
 import { recentErrors, reportForError, findReport, recordError, __resetErrorJournalForTests, TRANSPORT_REJECTION_COOLDOWN_MS, TRANSPORT_REJECTION_WINDOW_CAP } from '../utils/errorReport'
 import { buildErrorPrompt } from '../utils/errorReport.prompt'
 import { copyToClipboard } from '../utils/clipboard'
@@ -246,6 +247,14 @@ describe('client transport', () => {
     await api.deleteSteering('workspace/api.md', 'dashboard:chat-4')
     expect(call(2).method).toBe('DELETE')
     expect(call(2).headers['X-Session-Key']).toBe('dashboard:chat-4')
+  })
+
+  it('a steering update sends the read\'s hash as its edit base, and no base without one', async () => {
+    const base = 'f'.repeat(64)
+    await api.updateSteering('user/a.md', '# v2', undefined, undefined, undefined, base)
+    expect(call().body).toEqual({ content: '# v2', base_hash: base })
+    await api.updateSteering('user/a.md', '# v2')
+    expect(call(1).body).toEqual({ content: '# v2' })
   })
 
   it('a workspace write states which project the caller was listed', async () => {
@@ -609,6 +618,7 @@ const SIGN_IN_SENTENCES = [
   'session_expired_sign_in_again',
   'stale_owner_session_sign_in_again',
   'token_not_accepted',
+  'not_a_sign_in_url',
   'sign_in_url_not_verified_here',
   'sign_in_page_gateway_id',
 ] as const
@@ -642,6 +652,33 @@ describe('session-expired banner', () => {
     expect(el.textContent).toContain('kirocrew token')
     expect(el.querySelector('input')).not.toBeNull()
     expect(el.querySelector('button svg.lucide-x')).not.toBeNull()
+  })
+
+  it('tells a browser that never signed in so, without expiry wording', async () => {
+    fetchMock.mockResolvedValue(res(401, JSON.stringify({ error: 'no_refresh_cookie' })))
+    checkSessionExpired(res(403, '', { headers: { 'X-Auth-Required': 'true' } }))
+    await vi.waitFor(() => expect(banner()).not.toBeNull())
+    const el = banner() as HTMLElement
+    expect(el.querySelector('b')?.textContent).toBe(enManual.api.client.browser_not_signed_in)
+    expect(el.textContent).not.toMatch(/expired|no longer valid/i)
+    expect(el.querySelector('input')).not.toBeNull()
+  })
+
+  it('rejects a refused read with the sign-in sentence while the refresh it started never answers', async () => {
+    fetchMock.mockImplementation((url: string) => (url === '/api/auth/refresh'
+      ? new Promise<Response>(() => {})
+      : Promise.resolve(res(403, JSON.stringify({ error: 'Token required' }), {
+        headers: { 'X-Auth-Required': 'true' },
+      }))))
+    await expect(api.securityStats()).rejects.toThrow(enManual.api.client.session_expired_sign_in_again)
+    expect(fetchMock).toHaveBeenCalledWith('/api/auth/refresh', expect.anything())
+  })
+
+  it('keeps the expiry wording when the refresh chain was revoked', async () => {
+    fetchMock.mockResolvedValue(res(401, JSON.stringify({ error: 'refresh_chain_revoked' })))
+    checkSessionExpired(res(403, '', { headers: { 'X-Auth-Required': 'true' } }))
+    await vi.waitFor(() => expect(banner()).not.toBeNull())
+    expect(banner()?.querySelector('b')?.textContent).toBe(enManual.api.client.session_expired)
   })
 
   it('is idempotent — a second challenge does not stack a second banner', async () => {
@@ -805,7 +842,22 @@ describe('session-expired banner', () => {
 
     it('does nothing on an empty field', async () => {
       expect(await pasteAndEnter('   ')).toBeNull()
+      expect(banner()!.querySelector('[role="status"]')!.textContent).toBe('')
     })
+
+    it.each(['http://localhost:5476/wrong', 'http://127.0.0.1:5476/'])(
+      'says a pasted URL with no token is not a sign-in link: %s',
+      async (value) => {
+        // Nothing is sent for it, so without this the paste reads as ignored.
+        expect(await pasteAndEnter(value)).toBeNull()
+        const live = banner()!.querySelector('[role="status"]')!
+        expect(live.textContent).toContain('That URL is not a sign-in link')
+        expect(live.textContent).toContain('kirocrew token prints')
+        const input = banner()!.querySelector('input') as HTMLInputElement
+        expect(input.value).toBe(value)
+        expect(input.disabled).toBe(false)
+      },
+    )
 
     it('ignores keys other than Enter', async () => {
       fetchMock.mockResolvedValue(res(401, 'revoked'))

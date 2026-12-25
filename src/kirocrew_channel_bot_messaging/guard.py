@@ -14,7 +14,9 @@ kind. Three keys, told apart by the bearer key on each HTTP request:
 filters ``tools/list`` per caller, so a caller never sees a tool it cannot call,
 and it refuses a ``tools/call`` whose arguments name a property the tool does not
 declare (the SDK drops unknown arguments silently). A bot's model tools are refused
-until the host said that bot may post (:class:`Posting`).
+until the host said that bot may post (:class:`Posting`). A request that names
+:data:`ONLY_HEADER` (the facade a Bot's own chat holds) may use that conversation
+alone, and only while its stored ``home_of`` is the calling bot.
 """
 
 from __future__ import annotations
@@ -55,6 +57,17 @@ class Keys:
             raw = headers.get("authorization") or headers.get("Authorization") or ""
         key = raw.removeprefix("Bearer ").strip()
         return self._by_key.get(key) if key else None
+
+
+#: Set by Kiro Crew's scoped facade (``kiro_crew.channel_host.facade_bridge``).
+ONLY_HEADER = "x-bot-messaging-only"
+
+
+def only_conversation(headers: Mapping[str, str] | None) -> str:
+    """The one conversation a scoped facade's request may use, or ``""``."""
+    if headers is None:
+        return ""
+    return str(headers.get(ONLY_HEADER) or headers.get("X-Bot-Messaging-Only") or "")
 
 
 def request_headers(ctx: Any) -> Mapping[str, str] | None:
@@ -98,11 +111,14 @@ class Guard(ServerMiddleware[Any]):
         keys: Keys,
         schemas: dict[str, tuple[str, frozenset[str]]],
         posting: Posting | None = None,
+        home_of: Callable[[str], str] | None = None,
     ):
-        """*schemas*: tool name -> (audience, declared argument names)."""
+        """*schemas*: tool name -> (audience, declared argument names). *home_of*:
+        the Bot whose home a channel is by its stored ``home_of``, or ``""``."""
         self.keys = keys
         self.schemas = schemas
         self.posting = posting
+        self.home_of = home_of
 
     async def __call__(
         self, ctx: ServerRequestContext[Any, Any], call_next: CallNext
@@ -137,6 +153,13 @@ class Guard(ServerMiddleware[Any]):
             return _error(
                 f"{name} does not take {', '.join(unknown)}; it takes {', '.join(sorted(schema[1])) or 'no arguments'}"
             )
+        only = only_conversation(request_headers(ctx))
+        if only and who[1] == AUDIENCE_MODEL and "conversation" in schema[1]:
+            named = args.get("conversation") if isinstance(args, dict) else None
+            if named != only or self.home_of is None or self.home_of(only) != who[0]:
+                return _error(f"this chat may only use {who[0]}'s home channel {only}")
+        elif only and who[1] == AUDIENCE_MODEL and name != "list_conversations":
+            return _error(f"this chat may only use {who[0]}'s home channel {only}")
         if self.posting is not None and who[1] == AUDIENCE_MODEL:
             if who[0] not in self.posting.allowed:
                 return _error("Kiro Crew's policy does not let this bot use this channel now")

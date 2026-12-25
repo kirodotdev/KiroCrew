@@ -39,6 +39,7 @@ from kiro_crew.project_scope import (
     scope_selector_is_inadmissible,
 )
 from kiro_crew.validation import normalize_lesson_category
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import lesson_candidates as _lesson_candidates
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 from kiro_crew.vector_memory_runtime.write_outcomes import LessonWriteOutcome, LessonWriteResult
@@ -86,6 +87,26 @@ def _declined_by_outranking_row(existing: dict, report: str, source: str) -> Les
     )
 
 
+def _declined_by_stored_clause(existing: dict, report: str) -> LessonWriteResult:
+    """``deduped`` / ``stored_clause_kept``: the person's stored row keeps the NOT-clause.
+
+    Nothing has been deleted when this is returned: the scan only queues its supersedes.
+    """
+    logger.info("Lesson dedup: %r keeps its NOT-clause over a bare re-add", existing["key"])
+    return LessonWriteResult(
+        LessonWriteOutcome.DEDUPED,
+        "stored_clause_kept",
+        winner=report,
+        winner_repo_scope=_lessons._lesson_scope(json.loads(existing["value_json"])),
+    )
+
+
+def _row_has_clause(existing: dict) -> bool:
+    """Whether stored lesson row *existing* carries a NOT-clause, in either storage shape."""
+    fields = _lessons._lesson_fields_for_row(json.loads(existing["value_json"]), existing["key"])
+    return fields is not None and fields[1] is not None
+
+
 def write_lesson(
     self: VectorMemoryStore,
     rule: str,
@@ -130,6 +151,14 @@ def write_lesson(
     such a row, or shares half its keywords, reports ``deduped`` /
     ``higher_authority_overlap`` naming it, except a standing submission over an
     ``on_topic`` row, which is stored beside it (``lessons.tier_permissions``).
+
+    A ``user_explicit`` submission with no NOT-clause that reaches the 50% keyword rule
+    against a ``user_explicit`` row with a NOT-clause, or contains that row's rule and adds
+    no significant word to it, reports ``deduped`` / ``stored_clause_kept`` naming the row
+    instead of retiring it. Two tier cases keep the rules above
+    (``lessons.tier_permissions``): an ``on_topic`` submission over a standing or unstated
+    row is stored beside it, and a standing submission over an ``on_topic`` row retires it
+    (newest wins).
 
     **A call that stores nothing deletes nothing.** Every supersede the scan
     decides on is QUEUED, and the queue drains only once ``set_semantic`` has
@@ -520,6 +549,17 @@ def write_lesson(
         declines_on_match = (
             outranks and not covering_row_arrives_less_often and source != "migration"
         )
+        # A person's re-add with no NOT-clause leaves their own lesson that has one: a
+        # lexical match cannot tell a restatement from a correction, and replacing the
+        # row would drop guidance the re-add never mentioned. Cosine keeps newest-wins.
+        keeps_clause = (
+            negative is None
+            and source == "user_explicit"
+            and existing.get("source") == "user_explicit"
+            and may_retire_existing
+            and not covering_row_arrives_less_often
+            and _row_has_clause(existing)
+        )
 
         # Substring dedup
         if rule_lower in existing_lower and not covering_row_arrives_less_often:
@@ -536,6 +576,10 @@ def write_lesson(
         if existing_lower in rule_lower:
             if declines_on_match:
                 return _declined_by_outranking_row(existing, existing_report, source)
+            # A longer rule that adds a significant word is a narrower rule and still
+            # retires this one; one that adds none restates it.
+            if keeps_clause and rule_words <= self._lesson_keywords(existing_lower):
+                return _declined_by_stored_clause(existing, existing_report)
             # Like the topic and semantic branches below, this one deletes nothing:
             # at most it queues the supersede, and the drain after ``set_semantic``
             # logs each queued row it retires or skips.
@@ -561,6 +605,8 @@ def write_lesson(
                 if ratio >= 0.5:
                     if declines_on_match:
                         return _declined_by_outranking_row(existing, existing_report, source)
+                    if keeps_clause:
+                        return _declined_by_stored_clause(existing, existing_report)
                     if may_retire_existing:
                         deferred_supersedes.append(
                             (
@@ -830,18 +876,23 @@ def update_lesson_applies(
         return "refused"
     new_json = json.dumps(value, ensure_ascii=False)
     crew = self._lineage == memory_schema.LINEAGE_CREW
-    with self._db_lock, self.db:
-        # The body read above is the compare: a row that changed since is not written.
-        cursor = self.db.execute(
-            f"UPDATE {self._sem_rel} SET value_json=?, updated_at=?{', text=?' if crew else ''} "
-            f"WHERE key=? AND value_json=? AND is_deleted=0{self._sem_guard}",
-            (new_json, vm._now_iso(), *((new_json,) if crew else ()), key, old_json),
-        )
-        if not cursor.rowcount:
-            return "conflict"
-        self._record_mutation("directive", key, row, "user_explicit")
-        self._invalidate_semantic_scoring(key)
-    self._log_event("update", "semantic", key, old_json, new_json, "user_explicit")
+    with self._db_lock:
+        changes_before = self.db.total_changes
+        with self.db:
+            # The body read above is the compare: a row that changed since is not written.
+            cursor = self.db.execute(
+                f"UPDATE {self._sem_rel} SET value_json=?, updated_at=?{', text=?' if crew else ''} "
+                f"WHERE key=? AND value_json=? AND is_deleted=0{self._sem_guard}",
+                (new_json, vm._now_iso(), *((new_json,) if crew else ()), key, old_json),
+            )
+            if not cursor.rowcount:
+                return "conflict"
+            self._record_mutation("directive", key, row, "user_explicit")
+            self._invalidate_semantic_scoring(key)
+        self._log_event("update", "semantic", key, old_json, new_json, "user_explicit")
+        # One lesson row and its bookkeeping changed, no fact row, so the fact rows
+        # V2 recall keeps stay current.
+        _count_cache.note_fact_neutral_write(self, changes_before)
     return "updated"
 
 

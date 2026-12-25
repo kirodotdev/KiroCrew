@@ -35,7 +35,7 @@ from kiro_crew.crew_log.store_paths import (
     segment_paths,
 )
 from kiro_crew.crew_log.store_segment_reads import read_head
-from kiro_crew.crew_log.store_units import _proved_header
+from kiro_crew.crew_log.store_units import _note_local_unit_change, _proved_header
 from kiro_crew.session_ledger import _store_name, is_link, unlink_lock_in_hold
 
 #: :func:`remove_unit` outcomes. Stable strings, like ``resolve``'s, because a
@@ -298,6 +298,7 @@ def remove_unit(
         # Every file this owns is gone. A directory that will not go is residue,
         # not retained history, so the removal still counts -- but say so.
         logger.debug("crew log retention: %s log %r directory not removed", kind, unit_id)
+    _note_local_unit_change()
     if kind == KIND_SESSION:
         # The session tree projection holds this unit's lineage edge in memory, and
         # the disk it was folded from has stopped holding it. Dropped HERE, at the one
@@ -484,6 +485,8 @@ def _durable_rename(source: Path, destination: Path) -> bool:
     _mkdir_private(destination.parent)
     _sync_down(top, destination.parent)
     os.rename(source, destination)
+    # A unit came into a kind root or left one: this process's next read must see it.
+    _note_local_unit_change()
     try:
         _sync_down(top, destination.parent)
         _sync_down(top, source.parent)
@@ -493,6 +496,7 @@ def _durable_rename(source: Path, destination: Path) -> bool:
         )
         try:
             os.rename(destination, source)
+            _note_local_unit_change()
         except OSError:
             log_exception_text(
                 logger, logging.ERROR, "crew log: %s is at %s and not synced", source, destination

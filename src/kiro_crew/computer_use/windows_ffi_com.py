@@ -279,6 +279,22 @@ class POINT(ctypes.Structure):
     _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
 
+class GUITHREADINFO(ctypes.Structure):
+    """What ``GetGUIThreadInfo`` fills. ``cbSize`` must be set first, or the call fails."""
+
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("hwndActive", ctypes.c_void_p),
+        ("hwndFocus", ctypes.c_void_p),
+        ("hwndCapture", ctypes.c_void_p),
+        ("hwndMenuOwner", ctypes.c_void_p),
+        ("hwndMoveSize", ctypes.c_void_p),
+        ("hwndCaret", ctypes.c_void_p),
+        ("rcCaret", RECT),
+    ]
+
+
 @dataclass(frozen=True)
 class WindowInfo:
     """One visible top-level window, as the enumerator saw it.
@@ -301,6 +317,11 @@ class WindowInfo:
     #: ``exe_name`` comes from the process's own module list and is kept for display,
     #: resolution and the deny lists; an allowed-apps entry is matched against this.
     image_path: str = ""
+    #: Why the operator cannot see the window although its app holds it: ``"minimized"``
+    #: or ``"cloaked"`` (:data:`~kiro_crew.computer_use.windows_ffi_window.PARKED_MINIMIZED`,
+    #: :data:`~kiro_crew.computer_use.windows_ffi_window.PARKED_CLOAKED`). ``""`` for a
+    #: window on screen, the only kind ``window_list`` yields unless asked for parked ones.
+    parked: str = ""
 
 
 # ── Flat Win32 function table ──
@@ -365,6 +386,13 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
         [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)],
     ),
     ("user32", "GetAncestor", ctypes.c_void_p, [ctypes.c_void_p, wintypes.UINT]),
+    # Whose menu an open menu window is. See ``windows_ffi_window.window_menu_owner``.
+    (
+        "user32",
+        "GetGUIThreadInfo",
+        wintypes.BOOL,
+        [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)],
+    ),
     # The responsiveness probe; see ``windows_ffi_window.window_responds``. The result
     # out parameter is a ``PDWORD_PTR``, pointer-sized on both bitnesses.
     (

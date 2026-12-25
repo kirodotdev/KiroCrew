@@ -32,12 +32,13 @@ export interface DisclosedPermissions {
   slack?: boolean
   pods?: boolean
   pullRequests?: boolean
+  hosts?: boolean
   hostData?: string[]
 }
 
 type TrustGrants = Pick<
   TrustAppTarget,
-  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'harnessRequirements' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'crewApi' | 'awsCli' | 'workflows' | 'members' | 'unattended' | 'slack' | 'pods' | 'pullRequests' | 'hostData'
+  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'harnessRequirements' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'crewApi' | 'awsCli' | 'workflows' | 'members' | 'unattended' | 'slack' | 'pods' | 'pullRequests' | 'hosts' | 'hostData'
 >
 
 /**
@@ -71,6 +72,7 @@ export function trustGrants(permissions: DisclosedPermissions | undefined, agent
     slack: permissions?.slack === true,
     pods: permissions?.pods === true,
     pullRequests: permissions?.pullRequests === true,
+    hosts: permissions?.hosts === true,
     ...(tools.length ? { agentTools: tools } : {}),
     githubCli: permissions?.githubCli,
     crewApi: permissions?.crewApi,

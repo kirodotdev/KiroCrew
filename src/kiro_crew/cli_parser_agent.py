@@ -18,7 +18,9 @@ import argparse
 from typing import TYPE_CHECKING
 
 from kiro_crew import cli_help
+from kiro_crew.artifact_store.images import IMAGE_NEEDS_PICTURE
 from kiro_crew.cli_arg_types import interval_secs, non_negative_int, positive_int
+from kiro_crew.cron_service import approval_modes as job_modes
 from kiro_crew.cron_service.model import (
     _ALERT_AFTER_DEFAULT,
     _AUTO_PAUSE_MAX,
@@ -412,6 +414,14 @@ Examples:
         help="Keep the job's wakes out of the chat sidebar",
     )
     cron_add.add_argument(
+        "--strict-schedule",
+        dest="strict_schedule",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Fire at the exact scheduled time, with none of the jitter that spreads "
+        "hourly and daily jobs (default off)",
+    )
+    cron_add.add_argument(
         "--on-tab-close",
         dest="on_tab_close",
         choices=ON_TAB_CLOSE_VALUES,
@@ -455,9 +465,13 @@ Examples:
     cron_add.add_argument(
         "--approval-mode",
         dest="approval_mode",
-        choices=["auto"],
+        # Every accepted spelling, plus approve_for_me so the store refuses it by code.
+        choices=list(job_modes.SCHEMA_VALUES),
         default="",
-        help='Tool approval mode ("auto" to auto-approve all tools)',
+        help="Tool approval mode, as in a chat: normal (the default: read-only commands "
+        "run, other calls ask), trust_reads (also Kiro Crew's own read-only tools run), "
+        "trust (every tool runs; alias auto). "
+        "approve_for_me is refused for a job",
     )
     cron_add.add_argument(
         "--managed-by",
@@ -520,9 +534,10 @@ Examples:
     cron_update.add_argument(
         "--approval-mode",
         dest="approval_mode",
-        choices=["auto", "default"],
+        choices=list(job_modes.SCHEMA_VALUES),
         default=None,
-        help='Tool approval mode ("auto" to auto-approve, "default" to reset)',
+        help="Tool approval mode, as in a chat: normal (alias default), trust_reads, "
+        "trust (alias auto). approve_for_me is refused for a job",
     )
     cron_update.add_argument(
         "--folder",
@@ -565,6 +580,13 @@ Examples:
         help="Keep the job's wakes out of the chat sidebar, or show them again",
     )
     cron_update.add_argument(
+        "--strict-schedule",
+        dest="strict_schedule",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Fire at the exact scheduled time with no jitter, or let jitter spread it again",
+    )
+    cron_update.add_argument(
         "--on-tab-close",
         dest="on_tab_close",
         choices=ON_TAB_CLOSE_VALUES,
@@ -577,6 +599,16 @@ Examples:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Suppress auto-delivery (the agent controls notifications), or deliver again",
+    )
+    # argparse reads ``--s`` and ``--no-s`` as abbreviations of --silent and
+    # --no-silent; --strict-schedule shares that prefix, so both are spelled out
+    # here to keep that meaning.
+    cron_update.add_argument(
+        "--s",
+        dest="silent",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=argparse.SUPPRESS,
     )
     cron_update_header = cron_update.add_mutually_exclusive_group()
     cron_update_header.add_argument(
@@ -624,9 +656,10 @@ Examples:
     )
     cron_history.add_argument(
         "--status",
-        choices=("success", "failure", "timeout", "cancelled", "error"),
+        choices=("success", "failure", "timeout", "cancelled", "held", "error"),
         default=None,
-        help="Keep only runs with this status; 'error' keeps every run that did not succeed",
+        help="Keep only runs with this status; 'held' is a run that waits for your usage "
+        "limit, and 'error' keeps every run that did not succeed",
     )
     cron_history.add_argument(
         "--run",
@@ -908,6 +941,13 @@ Examples:
     skills_show.add_argument("slug", help="Pending candidate slug")
 
 
+def _save_kind(value: str) -> str:
+    """``artifact save --kind``: refuse ``image`` with the way to keep a picture."""
+    if value == "image":
+        raise argparse.ArgumentTypeError(IMAGE_NEEDS_PICTURE)
+    return value
+
+
 def register_artifact_parser(sub: _Commands) -> None:
     art_parser = cli_help.add_command(
         sub,
@@ -981,7 +1021,8 @@ Examples:
     )
     art_save.add_argument(
         "--kind",
-        choices=["widget", "html", "markdown", "svg", "json", "text", "image"],
+        type=_save_kind,
+        choices=["widget", "html", "markdown", "svg", "json", "text"],
         default=None,
         help="Artifact kind (default: inferred from content / file extension)",
     )
@@ -1500,6 +1541,9 @@ Examples:
   kirocrew app disable oncall-watchtower
   kirocrew app info oncall-watchtower
   kirocrew app uninstall oncall-watchtower
+
+The app.json keys (permissions, their consent, contributes.*):
+  https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/manifest-reference.md
 """,
         formatter_class=_examples_formatter,
     )
@@ -1623,7 +1667,18 @@ Examples:
     )
     app_startup.add_argument("name", help="App name")
     app_startup.add_argument("--revoke", action="store_true", help="Withdraw the approval")
-    app_init = app_sub.add_parser("init", help="Scaffold a new app")
+    app_init = app_sub.add_parser(
+        "init",
+        help="Scaffold a new app",
+        # Raw, so argparse does not wrap a URL at its hyphen.
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Extension points (contributes) and permissions in app.json:\n"
+            "  https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/manifest-reference.md\n"
+            "App Kit docs:\n"
+            "  https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/README.md"
+        ),
+    )
     app_init.add_argument("name", help="App name (kebab-case)")
     app_init.add_argument("--dir", default=".", help="Output directory (default: current)")
     app_init.add_argument("--backend", action="store_true", help="Include backend stub")

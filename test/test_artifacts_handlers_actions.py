@@ -425,6 +425,36 @@ class TestRelocate:
         assert resp.status == 403
         assert "traversal" in _json_body(resp)["error"].lower()
 
+    @pytest.mark.asyncio
+    async def test_the_pointer_as_given_is_judged_as_written_too(
+        self, isolated_store, patch_restricted, tmp_path, monkeypatch
+    ):
+        """Relocate stores the resolved path, so it also hands the pointer as given to the
+        as-written guard: on Windows a store under a profile folder held in its written
+        spelling is named only there (``security.as_written_refusal`` with *handed*)."""
+        from kiro_crew.dashboard.handlers.artifacts_parts import item_lifecycle
+
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr("pathlib.Path.home", classmethod(lambda cls: home))
+        target = home / "notes.md"
+        target.write_text("# hi")
+        asked = []
+
+        def refusal(path_str, base_dir=None, *, pre_resolved=False, contains=False, handed=None):
+            asked.append((path_str, pre_resolved, handed))
+            return "Blocked: access to sensitive path"
+
+        monkeypatch.setattr(item_lifecycle, "as_written_refusal", refusal)
+        isolated_store.create(name="Doc", content="x", slug="doc", kind="markdown")
+        resp = await api_artifact_relocate(
+            _request(match={"slug": "doc"}, body={"source_path": str(target)})
+        )
+        assert resp.status == 403
+        assert "sensitive" in _json_body(resp)["error"].lower()
+        assert asked == [(str(target.resolve()), True, os.path.abspath(str(target)))]
+        assert isolated_store.get("doc").source_path == ""
+
 
 # ── Teardown ────────────────────────────────────────────────────────────────
 

@@ -16,9 +16,10 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
-import time
 from dataclasses import dataclass
 from urllib.parse import unquote
+
+from kiro_crew import platform_compat
 
 #: A doc capability lives 5 minutes: long enough for the frame or download to
 #: load (one GET), short enough that a leaked URL is soon worthless.
@@ -107,7 +108,7 @@ class DocCapabilityStore:
         query: str,
         now: float | None = None,
     ) -> str:
-        now = time.monotonic() if now is None else now
+        now = platform_compat.deadline_now() if now is None else now
         self._by_hash = {h: e for h, e in self._by_hash.items() if now < e.expires_at}
         while len(self._by_hash) >= DOC_CAPABILITY_MAX:
             # Insertion order is mint order, so the first key is the oldest.
@@ -128,7 +129,7 @@ class DocCapabilityStore:
 
     def lookup(self, secret: str, *, now: float | None = None) -> DocCapability | None:
         """The live entry for *secret*, or ``None`` (unknown or lapsed alike)."""
-        now = time.monotonic() if now is None else now
+        now = platform_compat.deadline_now() if now is None else now
         digest = _digest(secret)
         entry = self._by_hash.get(digest)
         if entry is None:

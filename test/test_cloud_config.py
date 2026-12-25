@@ -558,25 +558,32 @@ class TestAConcurrentEditIsNeverLost:
 
     @pytest.mark.parametrize(
         "kind",
-        ["too_deep", "huge_integer", "not_utf8", "not_json", "wrong_shape"],
+        ["too_deep", "past_bound", "huge_integer", "not_utf8", "not_json", "wrong_shape"],
     )
     def test_a_file_that_cannot_become_a_document_reads_as_defaults(self, tmp_path, kind):
         """One answer for every way a hand-edited file fails to parse.
 
         Covers a decode error, `JSONDecodeError`, the integer-string limit (a plain
-        `ValueError` on valid JSON) and `RecursionError` on deep nesting.
+        `ValueError` on valid JSON) and deep nesting. `too_deep` is deep enough that some
+        interpreters raise `RecursionError` while parsing and others build it; `past_bound`
+        is one level past `MAX_DOCUMENT_NESTING`, which every interpreter parses, so the
+        shared bound itself is what must turn it into defaults.
 
         Parametrized on a short KEY: pytest exports the node id as an environment variable,
         and a 60,000-bracket id exceeds the Windows 32767-character cap.
         """
         from kiro_crew.cloud.config import CloudConfig
+        from kiro_crew.user_json import MAX_DOCUMENT_NESTING
 
         p = tmp_path / "cloud.json"
         if kind == "not_utf8":
             p.write_bytes(b'{"profile": "\xff\xfe"}')
         else:
+            bound = MAX_DOCUMENT_NESTING
             raw = {
                 "too_deep": '{"fargate": ' + "[" * 60000 + "]" * 60000 + "}",
+                # The object is one level, so this many lists under it is one level past.
+                "past_bound": '{"fargate": ' + "[" * bound + "]" * bound + "}",
                 "huge_integer": '{"fargate": ' + "9" * 5000 + "}",
                 "not_json": "{not json",
                 "wrong_shape": "[1, 2, 3]",

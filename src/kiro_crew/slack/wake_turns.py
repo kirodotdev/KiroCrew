@@ -1,7 +1,6 @@
 """The turn Kiro Agent (KAS) starts in a native Slack thread when a background job ends.
 
-With the ``kas_background_jobs`` Feature Preview on, a native Slack thread's KAS
-session (``slack:<thread ts>``, ``agent_sdk.background_tasks.CHAT_SLACK_THREAD``)
+A native Slack thread's KAS session (``slack:<thread ts>``, ``agent_sdk.background_tasks.CHAT_SLACK_THREAD``)
 starts with background jobs on. A long call then moves to a job, and when the job
 ends KAS starts a turn of its own on the session. A dashboard chat reads that turn
 on its slot (``dashboard.chat_turn.agent_started``); a native thread has no slot, so
@@ -142,8 +141,7 @@ def watch(
     """Read the turns *client*'s KAS session starts for its jobs in this thread.
 
     Registers nothing (False) unless *session_key* is a native thread's and the
-    session started with background jobs on, which the preview being off rules out;
-    nor when *skip* says the typed turn is a pinned answer (it posts for another
+    session started with background jobs on; nor when *skip* says the typed turn is a pinned answer (it posts for another
     conversation). A review-mode channel is watched too, so its wake is kept for the
     next message there (the runner posts nothing while review applies). Never raises.
     """

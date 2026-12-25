@@ -559,14 +559,27 @@ class TestARelativeParamsPathIsUnverifiableOnlyWhereItIsTheWholeTarget:
         assert _is_anchored("../x", pathmod=posixpath) is False
         assert _is_anchored("\\foo", require_drive=True, pathmod=posixpath) is False
 
-    def test_an_edit_diff_path_keeps_the_plain_absolute_reading(self) -> None:
+    @pytest.mark.parametrize("isabs_needs_a_drive", [False, True], ids=["3.12", "3.13"])
+    def test_an_edit_diff_path_keeps_the_plain_absolute_reading(
+        self, monkeypatch, isabs_needs_a_drive
+    ) -> None:
         """The drive check is for a delete's params target only; an edit's
-        diff-block path is read as before on Windows."""
+        diff-block path is read as before on Windows, also where ``ntpath.isabs``
+        asks for a drive or a share, as it does from Python 3.13."""
         import ntpath
 
         from kiro_crew.platform.tool_paths import _is_anchored
 
+        def isabs(path: str) -> bool:
+            drive, root, _ = ntpath.splitroot(path)
+            return bool(root and (drive or not isabs_needs_a_drive)) or drive[:2] == "\\\\"
+
+        monkeypatch.setattr(ntpath, "isabs", isabs)
         assert _is_anchored("/Users/me/notes.md", pathmod=ntpath) is True
+        assert _is_anchored("\\Users\\me\\notes.md", pathmod=ntpath) is True
+        assert _is_anchored("C:\\Users\\me\\notes.md", pathmod=ntpath) is True
+        assert _is_anchored("C:notes.md", pathmod=ntpath) is False
+        assert _is_anchored("..\\notes.md", pathmod=ntpath) is False
 
 
 class TestGovernanceClassifiesTheDiffBlockPath:

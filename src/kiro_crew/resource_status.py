@@ -1626,7 +1626,19 @@ def inject_xdist_auto_cap(env: MutableMapping[str, str]) -> None:
     available_gb = _read_available_gb()
     if available_gb < 0:
         return  # probe unavailable — fail open to xdist's default
-    env[XDIST_AUTO_ENV] = str(compute_xdist_auto_workers(available_gb, affinity_cpu_count() or 1))
+    env[XDIST_AUTO_ENV] = str(compute_xdist_auto_workers(available_gb, _agent_cpus()))
+
+
+def _agent_cpus() -> int:
+    """CPUs an agent child may use: the affinity count capped by a container's quota.
+
+    Only the quota on the cgroup namespace root counts: a container's limit binds
+    every process in it, while a quota on the gateway's own unit does not reach a
+    child the agents slice holds.
+    """
+    from kiro_crew.session_start_sizing import quota_capped_cpus
+
+    return quota_capped_cpus(affinity_cpu_count(), namespace_root=True) or 1
 
 
 @dataclass(frozen=True)

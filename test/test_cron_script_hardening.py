@@ -158,9 +158,9 @@ class TestRunScriptSandboxedErrorPaths:
         real_redact = cron_script.redact
         real_tail = cron_script._output_tail
 
-        def _spy(text: str) -> str:
+        def _spy(text: str, **kw: bool) -> str:
             (kept if in_output[0] else seen).append(len(text))
-            return real_redact(text)
+            return real_redact(text, **kw)
 
         def _tail_spy(text: str) -> str:
             in_output[0] = True
@@ -212,9 +212,9 @@ class TestRunScriptSandboxedErrorPaths:
         seen: list[int] = []
         real_redact = cron_script.redact
 
-        def _spy(text: str) -> str:
+        def _spy(text: str, **kw: bool) -> str:
             seen.append(len(text))
-            return real_redact(text)
+            return real_redact(text, **kw)
 
         monkeypatch.setattr(cron_script, "redact", _spy)
         fake_key = github_classic(seed=63)  # 40 chars, redacted by the plan
@@ -232,9 +232,9 @@ class TestRunScriptSandboxedErrorPaths:
             result = run_script_sandboxed("/f.py:run", "j1", "")
         assert result["status"] == "error"
         assert fake_key not in result["error"]
-        # The head of the replacement marker survives the slice, proving the
-        # straddling key was whole inside the window when redaction ran.
-        assert "[REDACTED:" in result["error"]
+        # No part of the straddling key survives the slice, which shows it was
+        # whole inside the window when redaction ran.
+        assert not any(fake_key[i : i + 8] in result["error"] for i in range(len(fake_key) - 7))
         assert seen, "redact was never called on the captured stdout"
         assert max(seen) <= _MAX_BAD_OUTPUT_HEAD + _REDACT_STRADDLE_MARGIN
 

@@ -848,8 +848,8 @@ def _frozen_prefix_and_foreign_appends(
     fold. Only an **id-less** disk line resolves
     through the legacy timestamp-first ladder, unchanged: it is treated as
     ours when
-    its ``ts`` matches a window entry (covers in-place edits, which keep ``ts``
-    but change content) OR — as a COUNT-BOUNDED tiebreak — its
+    its ``ts`` and role match an id-less window entry (covers in-place edits,
+    which keep ``ts`` but change content) OR — as a COUNT-BOUNDED tiebreak — its
     ``(role, content)`` matches an as-yet-unconsumed window entry (covers a
     same-process ``append_if_absent`` copy persisted with a FRESH ``ts``
     distinct from the window entry's in-memory ``ts``). The tiebreak is bounded
@@ -1054,10 +1054,10 @@ def _scan_foreign(
     #   (b) ts only — an in-place edit (same ``ts``, changed content: window wins);
     #   (c) (role, content) only — a same-content copy persisted with a FRESH
     #       ``ts`` (the ``append_if_absent`` case), routed to the archive.
-    # Tiers (a)-(c) see only id-less disk lines, but every window entry stays
-    # indexed in all of them regardless of whether it carries an id: a legacy
-    # (pre-id) disk line must still fold into its window row even though the
-    # restore minted that row a fresh id.
+    # Tiers (a)-(c) see only id-less disk lines. (a) and (c) index every window
+    # entry, so a legacy (pre-id) line folds into its row even if it got an id.
+    # (b) indexes only id-less entries, by (ts, role): a saved row keeps its id
+    # on disk, so pass 0 folds its edit, and an id-less line is another row.
     # Keying every tier by COUNT (deques of entry indices guarded by a shared
     # ``consumed`` flag) — rather than a ``ts -> entry`` dict plus a per-``ts``
     # ``set`` — is what makes this correct when several messages share one ``ts``.
@@ -1073,7 +1073,7 @@ def _scan_foreign(
         window_entries = [*window_entries, *retired_entries]
     mid_idx: dict[str, "deque[int]"] = {}
     exact_idx: dict[tuple[object, object, object], "deque[int]"] = {}
-    ts_idx: dict[object, "deque[int]"] = {}
+    ts_idx: dict[tuple[object, object], "deque[int]"] = {}
     rc_idx: dict[tuple[object, object], "deque[int]"] = {}
     for _i, e in enumerate(window_entries):
         _ets = e.get("ts")
@@ -1084,7 +1084,8 @@ def _scan_foreign(
             mid_idx.setdefault(_emid, deque()).append(_i)
         if _ets:
             exact_idx.setdefault((_ets, _erole, _econtent), deque()).append(_i)
-            ts_idx.setdefault(_ets, deque()).append(_i)
+            if not _emid:
+                ts_idx.setdefault((_ets, _erole), deque()).append(_i)
         rc_idx.setdefault((_erole, _econtent), deque()).append(_i)
     consumed = [False] * len(window_entries)
 
@@ -1242,12 +1243,12 @@ def _scan_foreign(
         # ts-match: an in-place edit keeps the ``ts`` but changes content, so the
         # window's version wins and the disk line is dropped silently — but ONLY
         # when the ``ts`` group is an unambiguous 1:1 (else a colliding foreign
-        # append could be mistaken for the edit and lost).
+        # append could be mistaken for the edit and lost); ``ts_idx`` is above.
         if (
             ts
             and w_unmatched_ts.get(ts, 0) == 1
             and d_unmatched_ts.get(ts, 0) == 1
-            and _take(ts_idx.get(ts))
+            and _take(ts_idx.get((ts, role)))
         ):
             continue
         # content tiebreak (bounded): a window entry with this exact

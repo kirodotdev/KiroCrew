@@ -302,12 +302,14 @@ def _actual_type_name(value: object) -> str:
 #:   and ``governance._confirm_tool_patterns`` reads it, or a present non-list
 #:   value, as an unknown list, so the writers and the gate withhold instead.
 #:
-#: * ``agent`` (the section): ``agent.kas_persist_mcp_sign_in`` defaults to on,
-#:   so an overlay whose ``agent`` is not an object (``{"agent": null}``) and
-#:   replaces the base file's section would, repaired to absent, drop a stored
-#:   ``false`` and start storing OAuth tokens. Preserved, ``_coerced_section``
-#:   records ``agent`` as degraded and ``kas_secret_storage.persistence_enabled``
-#:   reads it as off, so sign-ins stay in memory.
+#: * ``agent`` (the section): ``agent.kas_persist_mcp_sign_in`` and
+#:   ``agent.kas_api_key_sign_in`` default to on, so an overlay whose ``agent`` is
+#:   not an object (``{"agent": null}``) and replaces the base file's section
+#:   would, repaired to absent, drop a stored ``false`` and start storing OAuth
+#:   tokens or hand ``KIRO_API_KEY`` to the engine. Preserved, ``_coerced_section``
+#:   records ``agent`` as degraded, and ``kas_secret_storage.persistence_enabled``
+#:   and ``auth.bridge.api_key_sign_in_setting`` read it as off, so sign-ins stay
+#:   in memory and the key stays unused.
 #:
 #: * ``workspaces``: the table names WHERE the Global V1 memory workspaces
 #:   live, some possibly at absolute directories outside the data home, and the
@@ -350,6 +352,12 @@ def _actual_type_name(value: object) -> str:
 #:   never repaired to ``""``: the section builder passes it through and
 #:   ``RelaySettings.validate`` refuses it, naming the setting.
 #:
+#: * ``dashboard.feature_previews``: absent turns ``installed_app_crew_api`` on
+#:   (``FEATURE_PREVIEW_DEFAULT_ON``), so repairing a ``false`` written in place of the
+#:   map to absent would turn it ON. Preserved, the loader
+#:   (``loader_builders._feature_previews``) reads a value that is not an object as
+#:   every default-on preview off.
+#:
 #: Exact-match only: this is a per-path judgment, not a subtree rule. The
 #: registry is only half of a fix — a preserved value changes nothing unless a
 #: gate reads it: for most paths the loader RECORDS the degradation and a gate
@@ -363,6 +371,7 @@ _FAIL_CLOSED_PATHS = frozenset(
         "publish.allowed_destinations",
         "dashboard",
         "dashboard.tailscale",
+        "dashboard.feature_previews",
         "memory",
         "workspaces",
         "hooks",
@@ -925,6 +934,14 @@ def validate_config_data(data: dict) -> dict:
         for name in SHADOW_RETIRED_STAGES:
             if memory.get(name) == "shadow":
                 memory[name] = "enforce"
+    # 3g. A bare ``normal`` in ``dashboard.default_approval_mode`` is the old default
+    # every full save wrote; the loader reads it as All chats off
+    # (``_default_approval_mode_from``), so it is checked as ``off`` and loads quietly.
+    dashboard = data.get("dashboard")
+    if isinstance(dashboard, dict) and dashboard.get("default_approval_mode") == "normal":
+        from kiro_crew.config.sections_dashboard import ALL_CHATS_OFF
+
+        dashboard["default_approval_mode"] = ALL_CHATS_OFF
 
     # 4. Preserve numeric values written by older config writers.
     _coerce_legacy_numeric_values(data, JSON_SCHEMA)

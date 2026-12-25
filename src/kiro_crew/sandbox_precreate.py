@@ -246,6 +246,10 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # key files and state a later host start writes are seen. Without this entry a
     # sandboxed shell could create it before the preview's first start and plant state.
     "channel-host",
+    # The deployed-hosts record. Its reader treats an absent file as "no host deployed",
+    # so an empty directory reads the same; without this entry a sandboxed shell could
+    # create the directory before the first deploy and plant a host.
+    "deployed-hosts",
 )
 #: Read-only directory leaves whose NAME must remain the mounted name. A resolving
 #: symlink is unsafe here: the mount follows its target and leaves the lexical name
@@ -281,6 +285,7 @@ _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "config-provenance",
     "app-sources",
     "channel-host",
+    "deployed-hosts",
 )
 assert set(_CREW_NOFOLLOW_READONLY_DIR_LEAVES) <= set(_CREW_PRECREATE_READONLY_DIR_LEAVES)
 #: Read-only FILE leaves whose NAME must remain the sealed name, for the same reason
@@ -434,6 +439,10 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
     "channel-host": (
         "sealed channel host state",
         "the agent could plant a message a channel server delivers to a bot's chat",
+    ),
+    "deployed-hosts": (
+        "sealed deployed-hosts record",
+        "the agent could add a foreign host and have a webapp card frame that site",
     ),
 }
 assert set(_DELEGATED_OVERLAP_LEAF_REASONS) == set(_CREW_NOFOLLOW_READONLY_FILE_LEAVES) | set(

@@ -1,6 +1,6 @@
 """KAS-native background jobs: the setting, which sessions get it, and the frames it brings.
 
-With the ``kas_background_jobs`` Feature Preview on, a person's own dashboard chat, a
+A person's own dashboard chat, a
 dispatched worker, a conductor or a native Slack thread on Kiro Agent (KAS)
 (:data:`JOB_CHAT_KINDS`), and a Bot's own thread (:func:`is_bot_thread`), starts
 with ``universalBackgroundTool`` on and ``autoMoveToBackground`` on
@@ -9,8 +9,7 @@ the turn stops waiting for it, and when the job ends KAS starts a turn of its ow
 session (its ``job-end-wake``). A model cron run and a ``spawn_run`` sub-agent state it
 on the same way and read those turns themselves before they end, so their result
 still carries what each job did (:func:`run_reads_jobs`, ``agent_sdk.background_settle``). Every other session on the
-process states the setting off, as does every session while the preview is off, so
-off is main's behaviour.
+process states the setting off.
 
 What this module reads, before any session reader sees the frame
 (:func:`observe_frame`, called by the runtime's reader loop for each frame it routes to
@@ -36,10 +35,10 @@ from collections.abc import Mapping
 from typing import Any
 
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.agent_sdk.background_job_contract import MOVED_JOBS, JobsStated
 
 logger = logging.getLogger(__name__)
 
-PREVIEW_NAME = bt.PREVIEW_NAME
 METHOD_JOB_UPDATE = "_kiro/job/update"
 METHOD_JOB_CANCEL = bt.METHOD_JOB_CANCEL
 METHOD_JOB_OUTPUT = bt.METHOD_JOB_OUTPUT
@@ -69,14 +68,12 @@ _KAS_STATUS = {
 _KAS_STOP_REASONS = frozenset({"user", "model", "session_close", "shutdown"})
 
 
-preview_on = bt.preview_on
-
-
 def jobs_settings(enabled: bool, *, auto_move: bool = True) -> dict[str, Any]:
     """The ``_meta.kiro.settings`` entry a session's start states, on or off.
 
     *auto_move* off (:func:`auto_background_on`) keeps a long call in its turn until
-    the person moves it; KAS still moves a call the model starts in the background.
+    the person moves it. KAS's shell tool then takes no ``start_in_background`` either,
+    so the model can start no job itself.
     """
     if enabled:
         return {SETTING_KEY: {"enabled": True, "autoMoveToBackground": auto_move}}
@@ -160,13 +157,12 @@ def session_gets_jobs(
 ) -> bool:
     """Whether a KAS session's start states the setting on.
 
-    The preview, ``agent.agent_started_turns`` (off, nothing reads the turn a job's end
-    starts, so no job may start one), the engine floor, and a kind of chat jobs are for
+    ``agent.agent_started_turns`` (off, nothing reads the turn a job's end starts, so
+    no job may start one), the engine floor, and a kind of chat jobs are for
     (:func:`chat_gets_jobs`) or a run that reads its own jobs (:func:`run_reads_jobs`).
     """
     return (
-        preview_on(cfg)
-        and started_turns_on(cfg)
+        started_turns_on(cfg)
         and engine_has_jobs(agent_capabilities)
         and (chat_gets_jobs(session_key, agent) or run_reads_jobs(session_key))
     )
@@ -175,7 +171,7 @@ def session_gets_jobs(
 def started_turns_on(cfg: Any = None) -> bool:
     """Whether ``agent.agent_started_turns`` is an exact ``True``; unreadable is off.
 
-    *cfg* ``None`` reads the live snapshot, else the config file, as ``preview_on``.
+    *cfg* ``None`` reads the live snapshot, else the config file.
     """
     try:
         if cfg is None:
@@ -214,11 +210,24 @@ async def kas_jobs_on(runtime: Any, session_key: str, agent: str) -> bool:
             on = await asyncio.to_thread(session_gets_jobs, session_key, agent, caps)
         except Exception:  # noqa: BLE001 -- unread means off
             logger.debug("KAS background jobs: setting unreadable; off", exc_info=True)
-    # The operating contract says how jobs behave only where this start stated them on.
-    # It tells a chat how to tell its person about a job; a run that reads its own
-    # jobs answers when they end, so it keeps today's contract.
-    bt.record_session_jobs(session_key, on and not run_reads_jobs(session_key))
+    # The operating contract says how jobs behave only where this start stated them on
+    # with long calls moving to jobs (``background_job_contract``). The start's request
+    # reads the same record (:func:`moves_long_calls`), so both follow one read of the
+    # person's Auto background switch.
+    stated: JobsStated = on
+    if on and not await asyncio.to_thread(auto_background_on, session_key):
+        stated = MOVED_JOBS
+    bt.record_session_jobs(session_key, stated)
     return on
+
+
+def moves_long_calls(session_key: str) -> bool:
+    """Whether the last start for *session_key* stated ``autoMoveToBackground`` on.
+
+    From the start's own record (:func:`kas_jobs_on`); a missing record reads as on,
+    the default, as :func:`auto_background_on` does.
+    """
+    return bt.session_jobs_record(session_key) != MOVED_JOBS
 
 
 def starts_wake_turn(msg: Any) -> bool:
@@ -406,16 +415,15 @@ __all__ = [
     "METHOD_JOB_UPDATE",
     "ORIGIN_CHECK_IN",
     "ORIGIN_JOB_END",
-    "PREVIEW_NAME",
     "chat_gets_jobs",
     "engine_has_jobs",
     "chat_gets_jobs",
     "chat_kind",
     "is_bot_thread",
     "auto_background_on",
+    "moves_long_calls",
     "jobs_settings",
     "observe_frame",
-    "preview_on",
     "run_reads_jobs",
     "session_gets_jobs",
     "started_turns_on",

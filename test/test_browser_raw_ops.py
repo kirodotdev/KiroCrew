@@ -284,6 +284,8 @@ def test_http_get_fetches_a_public_url(fake: RawBrowser, audits: list) -> None:
     [
         ({"url": "http://127.0.0.1:8080/"}, "url_blocked"),
         ({"url": "http://169.254.169.254/latest"}, "url_blocked"),
+        # urlsplit reads host 93.184.215.14; http.client, 93.184.215.14:x.example.com.
+        ({"url": "http://93.184.215.14:x.example.com:8080/"}, "url_blocked"),
         ({"url": "file:///etc/passwd"}, "url_blocked"),
         ({"url": ""}, "bad_url"),
         ({"url": "https://example.com/", "headers": {"A": "b\r\nX: y"}}, "bad_headers"),

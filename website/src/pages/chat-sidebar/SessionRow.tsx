@@ -531,9 +531,10 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     const manualOff = !isPinned && manualReorderOff === true
     // Shown on the rows a drag can place in the manual order.
     const manualHandle = manualSort && !isPinned && dndRow && pinnedReorderEnabled && !manualOff
-    // Alt+ArrowUp/Down moves a pinned row in every sort, and an unpinned row
-    // only under Manual: in another sort the chord stays the page's (the
-    // transcript's turn step), and a keystroke never switches the sort.
+    // Alt+ArrowUp/Down moves a pinned row in every sort (outside Manual the
+    // move switches the sort to Manual, as a drop does), and an unpinned row
+    // only under Manual: in another sort its chord stays the page's (the
+    // transcript's turn step).
     const keyboardMovable = dndRow && pinnedReorderEnabled && (isPinned || manualSort) && !manualOff
     const agentName = s.agent || defaultAgent || ''
     // What the row SHOWS, kept separate from `agentName` on purpose. That value
@@ -610,11 +611,15 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     const subagentApprovalLabel = i18nT('pages.chatSidebar.sub_agent_needs_approval', { count: subagentAwaiting })
     // Children accepted but not started, with none started: the session is
     // WAITING on them, not working, so the row says so without the running
-    // pulse. A memory wait names memory; a cap wait keeps the queued count.
+    // pulse. A memory wait names memory, a hold of the per-lane memory share
+    // the others that go first (no reading held it); a cap wait keeps the
+    // queued count.
     const subagentsOnlyQueued = subagentQueuedCount > 0 && subagentStarted === 0 && subagentAwaiting === 0
-    const subagentWaitingLabel = isMemoryWait(queuedReason)
-      ? i18nT('pages.chatSidebar.waiting_for_memory')
-      : subagentLabel
+    const subagentWaitingLabel = queuedReason?.cause === 'lane_share'
+      ? i18nT('pages.chatSidebar.waiting_for_turn')
+      : isMemoryWait(queuedReason)
+        ? i18nT('pages.chatSidebar.waiting_for_memory')
+        : subagentLabel
     const subagentWaitingTitle = queuedWaitText(queuedReason) ?? subagentLabel
     // Live dynamic-workflow activity for THIS slot (slot-scoped subscription
     // above). The label mirrors what the sidebar-wide map used to precompute:
@@ -1512,7 +1517,11 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           {/* The root of the Crew Mode worker in the pane: said for readers too,
               not by the tint alone. */}
           {isCrewParent && <span className="sr-only" data-testid="crew-parent-hint">{i18nT('components.crewMode.parent_row_hint')}</span>}
-          {isPinnedDropOver && activeDraggedKey !== null && activeDraggedKey !== s.key && (
+          {/* An unpinned chat joining the pinned rows lands where it is
+              dropped only under Manual; another sort places the new pin
+              itself, so no line shows there. */}
+          {isPinnedDropOver && activeDraggedKey !== null && activeDraggedKey !== s.key
+            && (manualSort || !isPinned || activeDraggedPinnedIndex >= 0) && (
             <RowInsertionLine pinned={isPinned} joining={isPinned && activeDraggedPinnedIndex < 0}
               below={isPinned ? activeDraggedPinnedIndex < pinnedOrderIndex : activeDraggedDrawnIndex < drawnOrderIndex} />
           )}

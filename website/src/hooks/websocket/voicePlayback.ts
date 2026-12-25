@@ -95,6 +95,10 @@ export interface VoicePlayback {
   releaseVoiceOnSocketLoss(): void
   /** Re-read the auto-speak preference from the server. */
   refreshAutoSpeak(): void
+  /** The gateway adopted a `voice_reply` change made elsewhere: re-read it,
+   *  and stop a reply being read when auto-speak is now off, as turning the
+   *  switch off in this tab does. */
+  followVoiceConfig(): void
   /** After a chunk flush landed text in the on-screen slot (`storeFocusedSlot`):
    *  speak the sentences it completed. */
   speakStreamedDelta(slot: string): void
@@ -469,17 +473,28 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
     const autoSpeaks = (slot: string) => speaksRepliesOf(slot) || (autoSpeakRef.current
       && (!afterDictationRef.current || turnWasDictated(selectSlotMessages(store.getState(), slot))))
 
-    const refreshAutoSpeak = () => {
+    // Each read carries a number; a response that a later read or a local
+    // settings change has passed is dropped, so a slow older answer cannot
+    // restore an obsolete preference.
+    let voiceConfigRead = 0
+    const refreshAutoSpeak = (stopWhenOff = false) => {
+      const read = ++voiceConfigRead
       api.voiceConfig().then(c => {
+        if (read !== voiceConfigRead) return
+        const wasOn = autoSpeakRef.current
         autoSpeakRef.current = !!c.autoSpeak
         afterDictationRef.current = !!c.autoSpeakAfterDictation
         speechRateRef.current = c.rate
+        // Only the switch going from on to off ends a reading, as in this tab's
+        // own Settings: a rate change must not cut off a Read aloud.
+        if (stopWhenOff && wasOn && !autoSpeakRef.current) stopVoice()
       }).catch(() => {})
     }
 
     return {
       releaseVoiceOnSocketLoss,
-      refreshAutoSpeak,
+      refreshAutoSpeak: () => refreshAutoSpeak(),
+      followVoiceConfig: () => refreshAutoSpeak(true),
       speakStreamedDelta(slot) {
         // Auto-speak the on-screen slot's newly-streamed sentences once per
         // flush, after the batched content has landed in the store, so the scan
@@ -635,6 +650,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
           const detail = (e as CustomEvent).detail
           if (typeof detail?.rate === 'string') speechRateRef.current = detail.rate
           if (!detail || !('autoSpeak' in detail)) return
+          voiceConfigRead++
           autoSpeakRef.current = !!detail.autoSpeak
           afterDictationRef.current = !!detail.autoSpeakAfterDictation
           if (!autoSpeakRef.current) stopVoice()

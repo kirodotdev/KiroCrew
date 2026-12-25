@@ -156,6 +156,9 @@ class EventsShim:
         # Read from the store when ``run`` starts, off the event loop.
         self.cursor = "0"
         self._seen: OrderedDict[str, None] = OrderedDict()
+        #: Held while a page is delivered and its cursor saved. Whoever replaces
+        #: this shim cancels it under this lock, so never between the two.
+        self.taking = asyncio.Lock()
 
     def _remember(self, event_id: str) -> None:
         self._seen[event_id] = None
@@ -356,7 +359,9 @@ class EventsShim:
                                 client, self.event_name, self.cursor, self.timeout_ms
                             )
                         newest = next(reversed(self._seen), None)
-                        if not await self._take(out):
+                        async with self.taking:
+                            taken = await self._take(out)
+                        if not taken:
                             # A held message is tried again on a growing wait, so a
                             # long hold (a closed session, a live YOLO grant) costs
                             # little; a Stop press past it is answered
@@ -443,8 +448,10 @@ class SpecEventsShim(EventsShim):
         cursors: CursorStore,
         deliver: Deliver,
         page: SpecPage | None = None,
+        *,
+        turn: Callable[[], asyncio.Future[Any] | None] = lambda: None,
     ):
-        super().__init__(server, bot, lambda: "", "", cursors, deliver)
+        super().__init__(server, bot, lambda: "", "", cursors, deliver, turn=turn)
         self._open = connect
         self.event_name = name
         self.arguments = arguments

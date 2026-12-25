@@ -676,6 +676,15 @@ def restrict_dir_to_owner(path: str | os.PathLike) -> None:
     Fail-loud like :func:`restrict_to_owner`: any failure raises ``OSError`` so
     callers reach their warn-and-continue handlers.
 
+    A ``chmod`` the filesystem accepts without applying is not such a failure. A
+    mount that takes its modes from its mount options (FAT, exFAT) returns
+    success and keeps the mode it had, and this helper does not read the mode
+    back: many callers create a private directory and do not catch, so raising
+    here would make a data home on such a mount unusable rather than reported.
+    A caller that has to know whether the directory ended owner-only stats it
+    afterwards (``config.paths.ensure_data_home`` warns, ``hidden_leaf_staging``
+    refuses a directory others can still write).
+
     On POSIX the mode is written only when the directory is not already ``0o700``
     and owned by this user. A process the agent sandbox confines can stat the data
     home but not chmod it (the macOS Seatbelt profile write-denies the home's own

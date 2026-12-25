@@ -395,6 +395,18 @@ ignores any such event that carries no `autoSpeak`, so a speed change never
 stops the reading. Read again replays through the same synthesis path, so the
 replayed sentences use the rate saved at that moment.
 
+An open tab holds auto-speak, its after-dictation switch and the speech rate
+from its last read (socket open, or the `voice-config-changed` event of its own
+Settings). When the config watcher adopts a `voice_reply` change from any other
+writer (the CLI, a hand edit, another tab), the gateway pushes a `refresh`
+frame of kind `voice` after the live state is in force. Every tab re-reads
+`voiceConfig` (the playback owner and the `['voiceConfig']` query behind
+Settings > Voice), and one whose auto-speak went from on to off stops a reply
+it is reading, as turning the switch off in that tab does. A change that leaves
+auto-speak off, such as a speed change, never stops a Read aloud. A read that a
+newer read or a local change has passed is dropped. A change the watcher defers (an
+unparseable config.json) sends no frame.
+
 The gateway applies the rate when it synthesizes, so pitch stays natural for
 every provider that accepts a speaking rate, and reads the saved value on each
 request. Polly's neural engine is the exception: it cannot accept the prosody
@@ -690,7 +702,9 @@ the catalogue's `describe-voices`, the consent gate's probes and synthesis.
 aws-cli v1 is a Python program, so this keeps the gateway's `PYTHONPATH` /
 `PYTHONHOME` from making it import the gateway's packages, with or without a
 sandbox backend. Nothing else is dropped by it. The consent probes get it at
-`cloud.aws.run_aws`.
+`cloud.aws.run_aws`. Synthesis and the consent probes also drop the gateway-owned
+credentials the standard launcher keeps (`sandbox.scrub_agent_denied_env`);
+`describe-voices` does not.
 
 `_synthesize_polly()` runs its command through
 `wrap_argv_async(..., _prepare=wrap_argv)`. `_synthesize_system()` instead delegates

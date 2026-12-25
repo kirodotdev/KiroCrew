@@ -14,7 +14,7 @@ from __future__ import annotations
 import fnmatch
 import logging
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_discovery_parts.agent_roster import list_agents
 from kiro_crew.agent_discovery_parts.spec_fields import (
@@ -32,6 +32,9 @@ from kiro_crew.agent_discovery_parts.spec_reads import (
 from kiro_crew.agent_discovery_parts.spec_snapshot import parsed_agent_specs
 from kiro_crew.agent_files import KIROCREW_DEFAULT_AGENT_NAMES, WORKER_AGENT_FILENAME
 from kiro_crew.config.paths import project_agents_dir
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from kiro_crew.skills import SkillsLoader
 
 # Logs under the facade's name, which operators and tests filter on.
 logger = logging.getLogger("kiro_crew.agent_discovery")
@@ -188,6 +191,7 @@ def agent_skill_globs(
     inherit_defaults: bool = False,
     session_key: str = "",
     member_id: str | None = None,
+    skills: SkillsLoader | None = None,
 ) -> list[str]:
     """Return fnmatch globs for the skills mapped to *agent*, or ``[]``.
 
@@ -205,6 +209,12 @@ def agent_skill_globs(
     The crewmate conductor and worker resolve from the crewmate folder; *session_key*
     names the worker's crewmate (``mate_worker.mate_service_scope_spec``), or
     *member_id* does for a worker whose session is not opened yet.
+    *skills* is the loader whose catalog serves the session's ``skill_search``. With
+    it, the scope of a spec read from the agents directories also takes
+    ``agent_sdk.named_skill_allows.with_named_skill_allows``, which reads that
+    catalog. The session scope readers pass the loader their caller gives them.
+    The startup skill directory passes none, so the named allows add nothing to
+    that directory.
     """
     if not agent:
         return []
@@ -282,8 +292,14 @@ def agent_skill_globs(
         and data is not None
         and can_inherit_skills(data)
     ):
-        return inherited_skill_globs(project_dir)
-    return mate_conductor_scope(agent, data or {}, globs, project_dir)
+        globs = inherited_skill_globs(project_dir)
+    else:
+        globs = mate_conductor_scope(agent, data or {}, globs, project_dir)
+    if skills is not None and data is not None:
+        from kiro_crew.agent_sdk.named_skill_allows import with_named_skill_allows
+
+        return with_named_skill_allows(agent, data, globs, project_dir, skills)
+    return globs
 
 
 def served_provider_label(provider: object) -> str | None:
@@ -337,13 +353,19 @@ def session_skill_globs(
     *,
     project_dir: str | Path | None = None,
     provider_type: str | None = None,
+    skills: SkillsLoader | None = None,
 ) -> list[str] | None:
     """Use a member's bound template, not its dashboard display alias.
 
     An unmapped custom agent's inherited skill trees count only when
     *provider_type* names kiro-cli, the same rule as
     ``context._skills_injection_plan``. Callers pass the served harness
-    (:func:`served_provider_label`); ``None`` grants no inherited trees.
+    (:func:`served_provider_label`), and ``None`` grants no inherited trees.
+    Unlike that plan, the scope can also hold the skills of ``~/.kiro/skills`` and a
+    trusted workspace's ``.kiro/skills`` that a custom agent's own ``permissions``
+    allow by name (``agent_sdk.named_skill_allows.with_named_skill_allows``).
+    *skills* is the loader whose catalog serves the session's ``skill_search``. Only
+    a call that passes it adds those skills.
     """
     from kiro_crew.execution_context import read_session_execution
 
@@ -365,6 +387,7 @@ def session_skill_globs(
             strict=True,
             inherit_defaults=inherit,
             session_key=session_key,
+            skills=skills,
         )
     )
     if template in WHOLE_CATALOG_TEMPLATES and not mapped:
@@ -378,12 +401,14 @@ def child_skill_globs(
     *,
     project_dir: str | Path | None = None,
     provider_type: str | None = None,
+    skills: SkillsLoader | None = None,
 ) -> list[str] | None:
     """:func:`session_skill_globs` for a session that is not opened yet.
 
     The scope a child running *template* on *member_id*'s record will have, read by
     the same rule: a Bot's worker from that Bot's merged kit, any other template from
-    its own spec. A newborn holds no pin, so none is consulted.
+    its own spec. A newborn holds no pin, so none is consulted. *skills* adds the
+    named allows as it does there.
     """
     from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
 
@@ -393,6 +418,7 @@ def child_skill_globs(
         strict=True,
         inherit_defaults=provider_type == PROVIDER_ACP,
         member_id=member_id,
+        skills=skills,
     )
     if template in WHOLE_CATALOG_TEMPLATES and not mapped:
         return None

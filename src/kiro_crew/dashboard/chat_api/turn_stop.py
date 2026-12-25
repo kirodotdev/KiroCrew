@@ -45,7 +45,9 @@ if TYPE_CHECKING:
     )
 
 
-def _reject_pending_approvals(slot: _ChatSlot) -> None:
+def _reject_pending_approvals(
+    slot: _ChatSlot, *, open_cards_only: bool = False, keep_open_cards: bool = False
+) -> None:
     """Reject all pending approval futures so the chat runner unblocks.
 
     When a stop/interrupt is triggered while the agent is waiting for tool
@@ -58,9 +60,20 @@ def _reject_pending_approvals(slot: _ChatSlot) -> None:
     Otherwise the future is gone while the message still reads pending, so the
     bar survives a history reload and every button on it answers
     ``404 no pending approval`` — an approval card the user cannot action.
+
+    *open_cards_only* is for a Stop with no turn of the slot's own to end: it rejects just
+    the cards an earlier turn went on from (``deferred_approvals``).
+
+    *keep_open_cards* is for a session that is replaced while the conversation goes on: it
+    rejects what a turn waits on, and leaves those cards and the late answers alone.
     """
+    from kiro_crew.dashboard.deferred_approvals import drop_late_answers, is_deferred
+
+    if not keep_open_cards:
+        drop_late_answers(slot)
     for aid, fut in list(slot._approval_futures.items()):
-        if not fut.done():
+        skipped = keep_open_cards if is_deferred(slot, aid, fut) else open_cards_only
+        if not fut.done() and not skipped:
             # Mark BEFORE resolving. Resolving can wake the runner immediately,
             # and the runner reads this set where it records who decided; marking
             # after would race its own reader. The provenance is already known
@@ -773,6 +786,7 @@ async def stop_slot_turn(
                 "retryable": False,
             }
         if cron_cancelled:
+            _reject_pending_approvals(slot, open_cards_only=True)
             logger.info("Stop: cancelled the cron run on slot %s", name)
             sel().log_tool_invocation(
                 session_key=_history_key_for(name),
@@ -809,6 +823,8 @@ async def stop_slot_turn(
             name,
         )
         outcome = await state.sessions.stop_turn(cancel_key, force=hard, preserve_queue=True)
+        if outcome != "compacting":
+            _reject_pending_approvals(slot, open_cards_only=True)
         if hard:
             slot._stop_declined_at = 0.0
         elif outcome == "compacting" and escalate:
@@ -835,6 +851,9 @@ async def stop_slot_turn(
     if slot._stop_state != "idle" or not slot.running:
         if not slot.running:
             logger.info("Stop: slot %s not running, ignoring", name)
+            # The turn may have ended while the press was on its way: its open cards still
+            # belong to the work the person stops.
+            _reject_pending_approvals(slot, open_cards_only=True)
             _info = "not running"
         else:
             _info = "stop already in progress"
@@ -923,12 +942,15 @@ async def stop_slot_turn(
     _unblock_pending_waits(state, slot)
 
     preparing = getattr(slot, "_preparing_turn", None)
+    from kiro_crew.dashboard.chat_runner import compact_command_stop_wait
+
     outcome = await state.sessions.stop_turn(
         cancel_key,
         force=False,
         preserve_queue=True,
         on_soft=_on_soft,
         on_hard=_on_hard,
+        **compact_command_stop_wait(state, slot, pressed=source == "dashboard" and escalate),
     )
     # A genuine in-flight turn whose cooperative cancel does not confirm within
     # the budget answers ``stop_turn`` with a non-acked outcome, which that
@@ -1152,7 +1174,7 @@ async def stop_slot_turn_for_person(
     report hold when the stop did not take; an app's Stop holds neither.
     *cron_cancel_of*, awaited between the two holds, decides ``cron_cancel``.
     """
-    from kiro_crew.dashboard import mate_thread_wakes, stop_report_hold
+    from kiro_crew.dashboard import mate_thread_wakes, stop_report_hold, terminal_run_wake
 
     if person:
         mate_thread_wakes.hold_after_stop(state, slot)
@@ -1162,18 +1184,24 @@ async def stop_slot_turn_for_person(
     # the tab's next turn. Set with no await before the stop, so the stopped turn's
     # own end starts none either.
     held = stop_report_hold.hold(state, slot) if person else None
+    # So do the terminal commands the person ran: their ends start no turn.
+    runs_held = terminal_run_wake.hold(state, slot) if person else []
     before_stop = (slot._stop_generation, slot._stop_state)
     try:
         answer = await stop_slot_turn(state, slot, **stop_kwargs)
     except BaseException:
         # Raised before the stop moved the slot's stop state, which it does before
         # any await: nothing was stopped, so nothing is held. After that it stays.
-        if held is not None and (slot._stop_generation, slot._stop_state) == before_stop:
-            stop_report_hold.undo(slot, held)
+        if (slot._stop_generation, slot._stop_state) == before_stop:
+            if held is not None:
+                stop_report_hold.undo(slot, held)
+            terminal_run_wake.undo(runs_held)
         raise
-    if held is not None and answer.get("compacting"):
+    if answer.get("compacting"):
         # The compaction declined the stop, with no await, and the turn goes on.
-        stop_report_hold.undo(slot, held)
+        if held is not None:
+            stop_report_hold.undo(slot, held)
+        terminal_run_wake.undo(runs_held)
     if held is not None and len(slot._queue) < len(held):
         # An open dashboard still shows the reports the Stop set aside as queued.
         state.push_slots_update()

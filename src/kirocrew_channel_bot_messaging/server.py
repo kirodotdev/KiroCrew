@@ -61,13 +61,16 @@ from kirocrew_channel_bot_messaging.guard import (
     Guard,
     Keys,
     Posting,
+    only_conversation,
+    request_headers,
 )
 from kirocrew_channel_bot_messaging.posture import PostureGate, parse_gate
 from kirocrew_channel_bot_messaging.store import Store
 
 INSTRUCTIONS = (
-    "Bot messaging, Kiro Crew's own chat. A conversation is a channel id, as the message "
-    "you got names it; list_conversations shows the channels you are in. You can post, "
+    "Bot messaging, Kiro Crew's own chat. A conversation is a channel id (your home "
+    "channel is home-<you>), as the message you got names it; list_conversations shows "
+    "the channels you are in. You can post, "
     "edit your own messages, react and read history, only in channels you are a member "
     "of. A long message reaches you cut short; read_history has it whole. Inbound lines "
     "start with (reaction) or (member) when they are not a message. There are no "
@@ -128,7 +131,7 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         "kirocrew-channel-bot-messaging",
         version="0.1.0",
         instructions=INSTRUCTIONS,
-        middleware=[Guard(keys, schemas, posting)],
+        middleware=[Guard(keys, schemas, posting, store.home_of)],
     )
 
     w = Writer(store, keys, feed.wake)
@@ -136,11 +139,16 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
     # -- bot tools (action key) ---------------------------------------------
 
     @mcp.tool(
-        description="List the bot messaging channels you are a member of.", annotations=READ_ONLY
+        description="List the bot messaging channels you are a member of, your home channel too.",
+        annotations=READ_ONLY,
     )
     async def list_conversations(ctx: Context) -> dict[str, Any]:
         bot = w.caller(ctx, AUDIENCE_MODEL)
         rows = store.channels_of(bot, "bot")
+        only = only_conversation(request_headers(ctx))
+        if only:
+            # The Bot's own chat: its home channel alone, by its stored ``home_of``.
+            rows = [r for r in rows if r["id"] == only and store.home_of(only) == bot]
         if posting.conversation is not None:
             rows = [r for r in rows if await posting.conversation(r["id"])]
         return {"conversations": rows}

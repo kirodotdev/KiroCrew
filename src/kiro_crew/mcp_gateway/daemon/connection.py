@@ -664,9 +664,12 @@ async def _handle_connection(
         # Warm-pool observation: tally this accepted register so the hottest
         # PoolKeys can be prewarmed on the next startup. In-memory only here —
         # O(1), no IO — so it never slows the handshake; persistence is batched
-        # by the flush sweeper. ``None`` when prewarming is disabled.
+        # by the flush sweeper. ``None`` when prewarming is disabled. A
+        # connection served privately is not tallied: no stub attaches to a
+        # pooled backend warmed for it.
         if hot_keys is not None:
-            hot_keys.record(register)
+            if not exclusive_stub_uuid:
+                hot_keys.record(register)
             # Hit-rate metric: a warm backend already pooled for this key (from a
             # prewarm or a prior chat) is a HIT; otherwise this register will fall
             # through to a lazy spawn below — a MISS. ``get`` is a non-mutating

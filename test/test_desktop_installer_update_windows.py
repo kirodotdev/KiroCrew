@@ -10,11 +10,13 @@ from __future__ import annotations
 import base64
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew import platform_compat
 from kiro_crew.platform import desktop_installer_update as desktop
@@ -141,9 +143,10 @@ def test_the_successor_gets_the_gateways_own_module_path(ps7_module_path, monkey
 def test_a_process_left_in_the_install_dir_is_named_by_image_and_pid(tmp_path):
     # A Python child stands in for a shell left open on the install directory.
     install_dir = Path(sys.executable).parent
-    blocker = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL
-    )
+    with unblocked_signals():
+        blocker = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL
+        )
     try:
         plan = desktop.HelperPlan(
             wait_pids=(),
@@ -184,7 +187,54 @@ def test_a_process_left_in_the_install_dir_is_named_by_image_and_pid(tmp_path):
         blocker.wait(timeout=default_timeout())
     named = f"{Path(sys.executable).name} (pid {blocker.pid})"
     assert result["ok"] is False
+    # Its result replaced the start record: a helper that finished leaves none.
+    assert "phase" not in result, result
     assert named in result["error"], result["error"]
     assert "still runs from the install directory" in result["error"]
     log = (tmp_path / desktop.HELPER_LOG).read_text(encoding="utf-8-sig")
     assert named in log, log
+
+
+def test_a_helper_ended_while_it_waits_is_named_as_ended(tmp_path):
+    # A Python child stands in for the gateway the helper waits for; the helper
+    # is the real one, started by the hand-off's own detached spawn.
+    with unblocked_signals():
+        gateway = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL
+        )
+    helper = None
+    try:
+        desktop._result_path().parent.mkdir(parents=True, exist_ok=True)
+        release = desktop.FeedRelease(
+            version="0.13.1",
+            url="https://example.invalid/KiroCrew-Setup.exe",
+            sha512="A" * 86 + "==",
+            size=1,
+            channel="stable",
+        )
+        prepared = desktop.Prepared(
+            release=release,
+            installer=tmp_path / "KiroCrew-Setup.exe",
+            publishers=("Example Publisher",),
+            scope=desktop.SCOPE_CURRENT_USER,
+            root=tmp_path,
+        )
+        log = desktop._result_path().parent / desktop.HELPER_LOG
+        helper = desktop.hand_off(prepared, wait_pids=(gateway.pid,), restart=False)
+        started = wait_until(
+            desktop.read_result,
+            describe=lambda: log.read_text(encoding="utf-8-sig") if log.is_file() else "no log",
+        )
+        assert started == {"version": "0.13.1", "phase": "started", "pid": helper}
+        # Still waiting: not an ended helper yet.
+        assert desktop.ended_helper_error("0.13.1") is None
+        os.kill(helper, signal.SIGTERM)
+        wait_until(lambda: not platform_compat.pid_exists(helper))
+    finally:
+        if helper is not None and platform_compat.pid_exists(helper):
+            os.kill(helper, signal.SIGTERM)
+        gateway.kill()
+        gateway.wait(timeout=default_timeout())
+    ended = f"The installer helper (pid {helper}) ended without a result for the update to 0.13.1."
+    assert desktop.ended_helper_error("0.13.1") == ended
+    assert desktop.result_error_for("0.13.1") == ended

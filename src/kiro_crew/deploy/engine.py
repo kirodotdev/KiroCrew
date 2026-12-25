@@ -39,6 +39,7 @@ from kiro_crew.sandbox import (
     published_config_files,
     refused_by_config_save,
     run_limited,
+    scrub_agent_denied_env,
     without_python_env,
     wrap_argv,
 )
@@ -700,7 +701,8 @@ def _run_aws_once(
     # other call gets ``DEVNULL``, so no inherited handle is exposed to the CLI or to
     # anything it spawns.
     stdin_arg: Any = subprocess.DEVNULL if stdin_fd is None else stdin_fd
-    env = without_python_env(aws_spawn_env(argv[0]))
+    # The standard tier's launcher keeps the gateway-owned credentials: drop them here.
+    env = scrub_agent_denied_env(without_python_env(aws_spawn_env(argv[0])))
     mark: int | None = None
     fds: tuple[int, ...] = ()
     try:

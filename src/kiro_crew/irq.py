@@ -164,6 +164,8 @@ def _migrate_key(key: str) -> str:
     return _EPOCH_SENTINEL + key
 
 
+#: The longest label :func:`sanitize_label` returns.
+LABEL_MAX_CHARS = 120
 _SAFE_LABEL_RE = re.compile(r"[^\w .,:()\[\]/+#-]")
 _FOLD_RE = re.compile(r"[^A-Za-z0-9_-]")
 
@@ -176,10 +178,26 @@ def sanitize_label(value: object) -> str:
     into an agent turn, so strip anything that could smuggle markup or
     control characters. Non-strings fold to empty rather than raising: a
     malformed row must cost one observation, never the tick.
+
+    A credential in the label is replaced FIRST (``credential_cut.without_credentials``):
+    the fold rewrites the characters it is read by, so no later scan would find it. A label
+    over :data:`LABEL_MAX_CHARS` is then cut and ends in a digest, since a label is also a
+    key and two long ones can be cut to the same text. The digest is of the label with its
+    credentials already replaced, so it says nothing a guess could be checked against.
     """
-    if not isinstance(value, str):
+    if not isinstance(value, str) or not value:
         return ""
-    return _SAFE_LABEL_RE.sub("_", value)[:120]
+    # Imported here: every helper server loads this module, and few of them make a label.
+    from kiro_crew.credential_cut import MARK, cut_head, holds_credential, without_credentials
+
+    label = without_credentials(value)
+    digest = hashlib.sha256(label.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+    if len(label) > LABEL_MAX_CHARS:
+        label = f"{cut_head(label, LABEL_MAX_CHARS - 8).removesuffix(MARK)}#{digest}"
+    label = MARK.join(_SAFE_LABEL_RE.sub("_", part) for part in label.split(MARK))
+    # A private-key header around the mark still reads as a key, and would have the gate
+    # refuse every reading this label is in.
+    return f"{MARK}#{digest}" if holds_credential(label) else label
 
 
 class Severity(Enum):

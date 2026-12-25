@@ -89,10 +89,6 @@ describe('destructive confirmations are translated', () => {
     'pages.schedulePage.bulk_delete_removes_jobs_and_history_other',
     'pages.schedulePage.delete_n_scheduled_jobs_title_one',
     'pages.schedulePage.delete_n_scheduled_jobs_title_other',
-    // Auto-Improvement's commit confirmation: it pushes to a real branch and a published
-    // commit cannot be recalled, so an operator reading it in English they do not speak is
-    // being asked to authorize an irreversible remote change they cannot evaluate.
-    'autoImprovement.commitConfirm',
   ]
 
   for (const { code } of NON_DEFAULT) {

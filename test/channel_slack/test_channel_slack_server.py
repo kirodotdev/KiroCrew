@@ -132,7 +132,7 @@ def test_only_allowed_senders_are_visible(tmp_path: Path) -> None:
     assert last == 2
 
 
-def test_a_bot_author_is_heard_only_when_listed_by_id(tmp_path: Path) -> None:
+def test_a_bot_author_is_heard_through_the_wildcard_or_its_own_id(tmp_path: Path) -> None:
     key, msg = message_update(
         {"type": "message", "channel": "C1", "ts": "1.0", "bot_id": "B9", "text": "hi"}, "UBOT"
     ) or ("", {})
@@ -142,15 +142,47 @@ def test_a_bot_author_is_heard_only_when_listed_by_id(tmp_path: Path) -> None:
         post = {"type": "message", "channel": "C1", "ts": "2.0", "user": "alice", "text": "hi"}
         assert (message_update({**post, **mark}, "UBOT") or ("", {}))[1]["is_bot"] is True
         assert (message_update(post, "UBOT") or ("", {}))[1]["is_bot"] is False
+    # Slackbot's own post (a reminder) carries no app mark, and is no person's.
+    reminder = {"type": "message", "channel": "C1", "ts": "3.0", "user": "USLACKBOT", "text": "x"}
+    assert (message_update(reminder, "UBOT") or ("", {}))[1]["is_bot"] is True
     bot_post = _update(1, "B9")
     bot_post["message"]["is_bot"] = True
     everyone = _inbox(tmp_path, {"momo": ["*"]})
     everyone.events = [everyone._event(bot_post), everyone._event(_update(2))]
-    assert [e["data"]["user_id"] for e in everyone.visible("momo", 0)[0]] == ["alice"]
+    assert [e["data"]["user_id"] for e in everyone.visible("momo", 0)[0]] == ["B9", "alice"]
     assert everyone.events[0]["data"]["sender_is_bot"] == "true"
     listed = _inbox(tmp_path, {"momo": ["B9"]})
     listed.events = [listed._event(bot_post)]
     assert [e["data"]["user_id"] for e in listed.visible("momo", 0)[0]] == ["B9"]
+    # A bot that lists only a person does not hear the other bot.
+    person_only = _inbox(tmp_path)
+    person_only.events = [person_only._event(bot_post), person_only._event(_update(2))]
+    assert [e["data"]["user_id"] for e in person_only.visible("momo", 0)[0]] == ["alice"]
+
+
+def test_the_wildcard_never_hears_the_bot_s_own_post(tmp_path: Path) -> None:
+    """Under its user id, or under its bot id when Slack names no user."""
+    own_posts = [_update(1, "UBOT"), _update(2, "BSELF"), _update(3, "B9")]
+    for post in own_posts:
+        post["message"]["is_bot"] = True
+    pages = [own_posts]
+
+    async def fetch(offset: int) -> list[dict[str, Any]]:
+        if pages:
+            return pages.pop(0)
+        raise RuntimeError("end of the test feed")
+
+    box = Inbox(
+        "slack",
+        "main",
+        fetch,
+        {"momo": ["*"]},
+        tmp_path / "inbox.json",
+        frozenset({"UBOT", "BSELF"}),
+    )
+    with pytest.raises(RuntimeError, match="end of the test feed"):
+        anyio.run(box.run)
+    assert [e["data"]["user_id"] for e in box.events] == ["B9"]
 
 
 def test_a_flood_from_unheard_senders_does_not_evict_a_held_message(
@@ -302,7 +334,8 @@ def test_a_listed_senders_backfilled_message_is_live_and_a_journal_row_is_not(
     # so Slack returns it again: its key is known and it is not taken.
     feed.gaps[("D1", "")] = "50.0"
     # Sent while no socket was open: the sender's message, a reply in its thread, a
-    # post an app made under the sender's id, and one from a sender heard through "*".
+    # post an app made under the sender's id, and one from a sender heard through "*"
+    # (a direct message, where "*" gives no grant).
     history = [
         said("100.0"),
         said("200.0", thread_ts="200.0", reply_count=1),
@@ -349,11 +382,11 @@ def test_a_listed_senders_backfilled_message_is_live_and_a_journal_row_is_not(
         assert await host._take({**page, "vouched": lambda: True})
 
     anyio.run(poll_and_take)
-    # The host's own rule is unchanged: a person's plain message from a listed id.
+    # The host's own rule: a plain message from a listed id, whoever posted under it.
     assert handed_on == [
         ("100.0", False),
         ("200.0", True),
-        ("400.0", False),
+        ("400.0", True),
         ("500.0", False),
         ("300.0", True),
     ]
@@ -1153,6 +1186,118 @@ def test_only_a_hello_s_pass_reads_the_start_window(tmp_path: Path) -> None:
     assert feed.gaps == {} and not feed._filling
 
 
+@pytest.mark.parametrize("reconnects", [False, True])
+def test_a_listing_that_times_out_is_asked_again_from_the_hello_s_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reconnects: bool
+) -> None:
+    from kiro_crew.testing.clock import ManualClock
+    from kirocrew_channel_slack import socket_feed
+
+    logs: list[str] = []
+    feed = _feed(tmp_path, log=lambda event, /, **kw: logs.append(event))
+    feed.seed_since_s = 60
+    _roots(feed, 1)  # the bot holds a mark for D1 and none for D2
+    clock = ManualClock(start=5000.0, monotonic_start=1000.0)
+    clock.install(monkeypatch, socket_feed)
+    listed: list[float] = []
+    asked: list[tuple[str, str, int]] = []
+
+    def rest(secs: float) -> None:
+        clock.sleep(secs)
+        if reconnects:
+            # Meanwhile D2 brought a live message and the socket came back once more:
+            # that hello pins D2 from the live message.
+            key, message = message_update(
+                {"type": "message", "channel": "D2", "ts": "5200.0", "text": "live"}, "UBOT"
+            ) or ("", {})
+            feed.take(key, message)
+            feed._on_raw('{"type": "hello"}')
+
+    def conversations(**kw: Any) -> dict[str, Any]:
+        listed.append(clock.time())
+        if len(listed) == 1:
+            raise TimeoutError("timed out")
+        return {"channels": [{"id": "D1", "is_im": True}, {"id": "D2", "is_im": True}]}
+
+    def history(channel: str, oldest: str, **kw: Any) -> dict[str, Any]:
+        asked.append((channel, oldest, len(listed)))  # the last number is the pass
+        return {"messages": []}
+
+    feed._clock, feed._sleep = clock.monotonic, rest
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        users_conversations=conversations,
+        conversations_history=history,
+        conversations_replies=lambda **kw: {"messages": []},
+    )
+    feed._on_raw('{"type": "hello"}')
+    _join_backfills()
+    # The listing timed out, so the pass after the rest asked Slack again.
+    assert listed == [5000.0, 5300.0] and clock.sleeps == (300.0,)
+    assert logs == ["seed_failed", "backfill_pass", "backfill_pass"]
+    # The first pass still read D1 from its mark, and the second did not read it
+    # again for the window, only for a second hello. D2 is read from 60 s before
+    # the first hello: not before the pass that listed it 300 s later, and not
+    # from its live message.
+    again = [("D1", "100.0", 2)] if reconnects else []
+    assert asked == [("D1", "100.0", 1), *again, ("D2", "4940.000000", 2)]
+    assert feed.gaps == {} and not feed._filling
+    # Slack answered, so a later pass does not list again.
+    assert feed.backfill(pin=False, seed=False) and len(listed) == 2
+
+
+@pytest.mark.parametrize("during_listing", [False, True])
+def test_a_listing_retry_reads_a_dm_whose_empty_gap_cleared_before_a_later_hello(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during_listing: bool
+) -> None:
+    from kiro_crew.testing.clock import ManualClock
+    from kirocrew_channel_slack import socket_feed
+
+    feed = _feed(tmp_path)
+    feed.seed_since_s = 60
+    feed.gaps = {("D3", ""): "50.0"}
+    clock = ManualClock(start=5000.0, monotonic_start=1000.0)
+    clock.install(monkeypatch, socket_feed)
+    listed: list[float] = []
+    asked: list[tuple[str, str, int]] = []
+
+    def rest(secs: float) -> None:
+        clock.sleep(secs)
+        # D3 has no journaled message to pin after its empty gap was cleared.
+        if not during_listing:
+            feed._on_raw('{"type": "hello"}')
+
+    def conversations(**kw: Any) -> dict[str, Any]:
+        listed.append(clock.time())
+        if len(listed) == 1:
+            raise TimeoutError("timed out")
+        if during_listing and len(listed) == 2:
+            feed._on_raw('{"type": "hello"}')
+        return {"channels": [{"id": "D3", "is_im": True}]}
+
+    def history(channel: str, oldest: str, **kw: Any) -> dict[str, Any]:
+        asked.append((channel, oldest, len(listed)))
+        return {"messages": []}
+
+    feed._clock, feed._sleep = clock.monotonic, rest
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        users_conversations=conversations,
+        conversations_history=history,
+    )
+    feed._on_raw('{"type": "hello"}')
+    _join_backfills()
+    if during_listing:
+        assert listed == [5000.0, 5300.0, 5600.0] and clock.sleeps == (300.0, 300.0)
+        assert asked == [
+            ("D3", "50.0", 1),
+            ("D3", "4940.000000", 2),
+            ("D3", "5240.000000", 3),
+        ]
+    else:
+        assert listed == [5000.0, 5300.0] and clock.sleeps == (300.0,)
+        assert asked == [("D3", "50.0", 1), ("D3", "4940.000000", 2)]
+    assert feed.gaps == {} and not feed._filling
+
+
 @pytest.mark.parametrize(("header", "wait"), [("7", 7.0), ("99999", 3600.0), (None, 30.0)])
 def test_the_next_backfill_waits_as_long_as_slack_asked(
     tmp_path: Path, header: str | None, wait: float
@@ -1372,6 +1517,64 @@ def test_a_timed_out_gap_moves_behind_the_other_conversations(tmp_path: Path) ->
     assert asked == ["D1", "D2", "D1"] and feed.gaps == {}
 
 
+def test_a_history_read_that_always_times_out_does_not_hold_back_a_thread(
+    tmp_path: Path,
+) -> None:
+    feed = _feed(tmp_path)
+    feed.gaps = {("D1", ""): "100.0", ("D2", ""): "200.0", ("C1", "300.0"): "300.0"}
+    asked: list[str] = []
+    feed._clock = lambda: 1000.0
+    feed._sleep = lambda secs: None
+
+    def history(channel: str, **kw: Any) -> dict[str, Any]:
+        asked.append(channel)
+        if channel == "D1":
+            raise TimeoutError("timed out")
+        return {"messages": []}
+
+    def replies(ts: str, **kw: Any) -> dict[str, Any]:
+        asked.append(ts)
+        return {"messages": []}
+
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=history, conversations_replies=replies
+    )
+    with pytest.raises(TimeoutError):
+        feed.backfill(pin=False)
+    # D1 went behind the thread too, so the next pass reads the thread before it
+    # meets the same timeout.
+    assert list(feed.gaps) == [("D2", ""), ("C1", "300.0"), ("D1", "")]
+    with pytest.raises(TimeoutError):
+        feed.backfill(pin=False)
+    assert asked == ["D1", "D2", "300.0", "D1"]
+    assert feed.gaps == {("D1", ""): "100.0"} and _feed(tmp_path).gaps == feed.gaps
+
+
+def test_a_rate_limited_thread_read_does_not_hold_back_a_history_read(tmp_path: Path) -> None:
+    from slack_sdk.errors import SlackApiError
+
+    feed = _feed(tmp_path)
+    feed.gaps = {("C1", "300.0"): "300.0", ("C1", "301.0"): "301.0", ("D1", ""): "100.0"}
+    asked: list[str] = []
+    feed._clock = lambda: 1000.0
+    feed._sleep = lambda secs: None
+    feed._pass_due = 2000.0
+
+    def replies(ts: str, **kw: Any) -> dict[str, Any]:
+        asked.append(ts)
+        raise SlackApiError("limited", {"error": "ratelimited"})
+
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=lambda channel, **kw: asked.append(channel) or {"messages": []},
+        conversations_replies=replies,
+    )
+    assert not feed.backfill(pin=False)
+    assert asked == ["300.0", "D1"]
+    assert feed.gaps == {("C1", "300.0"): "300.0", ("C1", "301.0"): "301.0"}
+    assert list(_feed(tmp_path).gaps) == [("C1", "300.0"), ("C1", "301.0")]
+    assert feed._pass_due == 2000.0
+
+
 def test_the_backfill_reads_with_a_client_that_does_not_retry_a_429(tmp_path: Path) -> None:
     from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 
@@ -1519,6 +1722,48 @@ def test_a_failing_gap_stays_saved_and_only_a_deleted_thread_is_dropped(tmp_path
     assert asked == ["D9", "D1", "C1", "101.0", "100.0"]
 
 
+def test_missing_scope_keeps_gap_starts_except_for_untracked_threads(tmp_path: Path) -> None:
+    from slack_sdk.errors import SlackApiError
+
+    asked: list[tuple[str, str]] = []
+    granted = False
+
+    def read(oldest: str, ts: str = "", **kw: Any) -> dict[str, Any]:
+        asked.append((ts, oldest))
+        if not granted:
+            raise SlackApiError("no", {"error": "missing_scope"})
+        offline = {"type": "message", "ts": "150.0", "text": "<@UBOT> offline"}
+        return {"messages": [] if ts else [offline]}
+
+    logs: list[tuple[str, dict[str, Any]]] = []
+    feed = _feed(tmp_path, log=lambda event, /, **kw: logs.append((event, kw)))
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=read, conversations_replies=read
+    )
+    kept = {("G1", ""): "100.0", ("G1", "100.0"): "110.0"}
+    feed.latest_thread[("G1", "100.0")] = "110.0"
+    for where, start in kept.items():
+        feed._keep_gap(where, start)
+    feed._keep_gap(("G1", "90.0"), "95.0")
+    expected = [("", "100.0"), ("100.0", "110.0")]
+    for extra in ([("90.0", "95.0")], []):
+        asked.clear()
+        assert feed.backfill(pin=False, seed=False)
+        assert sorted(asked) == sorted(expected + extra)
+        assert feed.gaps == kept == _feed(tmp_path).gaps
+        assert [kw for event, kw in logs if event == "backfill_dropped"] == [
+            {"kind": "replies", "conversation": "G1", "error": "missing_scope"}
+        ]
+
+    feed.latest["G1"] = "200.0"
+    granted = True
+    asked.clear()
+    assert feed.backfill(seed=False)
+    assert sorted(asked) == expected
+    assert [row["key"] for row in feed._rows] == ["message:G1:150.0"]
+    assert feed.gaps == {} == _feed(tmp_path).gaps
+
+
 def test_an_error_that_is_not_slack_s_ends_the_pass_and_its_rest_is_read_later(
     tmp_path: Path,
 ) -> None:
@@ -1582,8 +1827,8 @@ def test_reply_grants_open_only_for_the_bot_that_hears_the_sender() -> None:
             "files": "[]",
         }
 
-    grants.note(msg("BCI", "C1", is_bot=True))  # an integration's post opens nothing
-    assert not grants.allows("a", "send", "C1", "")
+    grants.note(msg("BCI", "C1", is_bot=True))  # another bot's post: heard through * only
+    assert grants.allows("a", "send", "C1", "") and not grants.allows("b", "send", "C1", "")
     grants.note(msg("alice", "C2"))
     assert grants.allows("a", "send", "C2", "") and grants.allows("b", "send", "C2", "")
     grants.note(msg("carol", "C3"))  # b does not hear carol

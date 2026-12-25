@@ -8,12 +8,8 @@
  * and `background_wake_state` sets when the gateway resumes starting turns for
  * finished tasks. Nothing is polled.
  *
- * The surface is gated twice, both fail closed. The read runs only while the
- * `kas_background_jobs` Feature Preview reads on in this browser (its cache is
- * filled from the gateway config), so a gateway that has no such route never
- * receives it. And every surface renders only when the list answers
- * `enabled: true`. With either off the chat is drawn as it is without the
- * feature.
+ * Every surface renders only when the list answers `enabled: true`; off, the
+ * chat is drawn as it is without the feature.
  */
 import { useCallback, useContext, useMemo, useSyncExternalStore } from 'react'
 import { QueryClientContext, keepPreviousData, useQuery, type QueryClient } from '@tanstack/react-query'
@@ -24,11 +20,8 @@ import type {
   BackgroundTask, BackgroundTaskActions, BackgroundTaskList, BackgroundTaskOutput, BackgroundTaskStatus, BackgroundTaskStopReason,
 } from '../../../api/client/backgroundTasks'
 import { registerModuleStateReset } from '../../../lib/moduleStateReset'
-import { useBackgroundTasksPreview } from './preview'
 import type { ChatMessage } from '../../../types'
 import type { LiveWake, WakeOrigin } from './wakeRows'
-
-export { BACKGROUND_TASKS_PREVIEW_KEY, useBackgroundTasksPreview } from './preview'
 
 
 /** The most records kept per chat, as the gateway keeps. */
@@ -178,17 +171,16 @@ function subscribeWakeTurns(l: () => void) {
   return () => { wakeTurnListeners.delete(l) }
 }
 
-/** The wake turn announced for *slot* and not yet ended, while the preview is on. */
+/** The wake turn announced for *slot* and not yet ended. */
 export function useLiveWakeTurn(slot: string | null | undefined): LiveWake | null {
-  const preview = useBackgroundTasksPreview()
   const wake = useSyncExternalStore(subscribeWakeTurns, () => (slot ? wakeTurns.get(slot) ?? null : null))
   // The reason is read now, not when the message came: the chat's task list
   // may load after it, and then says whether the task still runs.
   const list = useCachedBackgroundTasks(slot)
   const reason = liveWakeOrigin(list ?? undefined, wake?.origin.taskId ?? null).reason
   return useMemo(
-    () => (preview && wake ? (wake.origin.reason === reason ? wake : { ...wake, origin: { ...wake.origin, reason } }) : null),
-    [preview, wake, reason],
+    () => (wake ? (wake.origin.reason === reason ? wake : { ...wake, origin: { ...wake.origin, reason } }) : null),
+    [wake, reason],
   )
 }
 
@@ -273,10 +265,9 @@ export function useBackgroundTasks(slot: string | null | undefined): BackgroundT
   return useBackgroundTasksRead(slot).list
 }
 
-/** The list, and whether its read failed while the preview is on: a failed
- *  read is not a feature that is off, and the side panel says which it is. */
+/** The list, and whether its read failed: a failed read is not a feature
+ *  that is off, and the side panel says which it is. */
 export function useBackgroundTasksRead(slot: string | null | undefined): { list: BackgroundTaskList | null; failed: boolean; refetch: () => void } {
-  const preview = useBackgroundTasksPreview()
   const client = useBgQueryClient()
   const { data, isError, refetch } = useQuery({
     queryKey: backgroundTasksKey(slot ?? ''),
@@ -290,13 +281,13 @@ export function useBackgroundTasksRead(slot: string | null | undefined): { list:
         throw e
       }
     },
-    enabled: preview && !!slot,
+    enabled: !!slot,
     staleTime: Infinity,
     retry: false,
   }, client)
   return {
-    list: preview && data?.enabled ? data : null,
-    failed: preview && !!slot && isError,
+    list: data?.enabled ? data : null,
+    failed: !!slot && isError,
     refetch: () => { void refetch() },
   }
 }
@@ -307,11 +298,10 @@ export function useBackgroundTasksRead(slot: string | null | undefined): { list:
  *  transcript, is what reads the list. */
 function useCachedBackgroundTasks(slot: string | null | undefined): BackgroundTaskList | null {
   const client = useBgQueryClient()
-  const preview = useBackgroundTasksPreview()
   const key = slot ?? ''
   const subscribe = useCallback((cb: () => void) => client.getQueryCache().subscribe(cb), [client])
   const data = useSyncExternalStore(subscribe, () => (key ? client.getQueryData<BackgroundTaskList>(backgroundTasksKey(key)) : undefined))
-  return preview && data?.enabled ? data : null
+  return data?.enabled ? data : null
 }
 
 /** The task a tool row started, when the feature is on for its chat. */

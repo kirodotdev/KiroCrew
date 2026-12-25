@@ -42,6 +42,7 @@ from kiro_crew.acp.harness.strands import (
     strands_venv_too_old,
 )
 from kiro_crew.browser_harness import install as harness_install
+from kiro_crew.browser_harness import venv_links
 
 #: The longest one step may run. pip on a slow mirror fetches ~100 MB of wheels.
 _STEP_TIMEOUT_S = 900
@@ -212,6 +213,19 @@ def _gateway_has_pip(cwd: str) -> bool:
         return False
 
 
+def _starts(python: str, cwd: str) -> bool:
+    """Whether *python* runs ``import sys`` and exits 0, through the shared runner."""
+    try:
+        done = harness_install._run(
+            [*_isolated(python), "-c", "import sys"],
+            harness_install._VENV_TIMEOUT_SECS,
+            cwd=Path(cwd),
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return done.returncode == 0
+
+
 def _isolated(python: str) -> list[str]:
     """*python* in isolated mode (``-I``): no working directory, script directory,
     ``PYTHON*`` variable or user site on ``sys.path``, so ``-m venv`` and ``-m pip``
@@ -244,12 +258,18 @@ def install_strands_python_env(index_url: str = "") -> str:
     python = strands_python(project_dir)
     own_pip = _gateway_has_pip(project_dir)
     too_old = strands_venv_too_old(project_dir) is not None
-    broken = strands_venv_base_missing(project_dir)
+    # On a data home without symlinks, a copied interpreter cut short by a full disk is
+    # still a file beside a valid ``pyvenv.cfg``: it counts only once it starts.
+    broken = strands_venv_base_missing(project_dir) or (
+        venv_links.copied_interpreter(Path(venv))
+        and venv_links.refuses_symlinks(Path(venv))
+        and not _starts(python, project_dir)
+    )
     if too_old or broken or not os.path.isfile(python):
-        # ``--clear`` always: an old environment (too old, an interpreter link that
-        # dangles, or a Windows launcher whose base Python was removed) is replaced,
-        # never patched.
-        argv = [*_isolated(sys.executable), "-m", "venv", "--clear"]
+        # Made anew always (``--clear``, or its linkless form on a data home without
+        # symlinks): an old environment (too old, an interpreter link that dangles, or a
+        # copied interpreter whose base Python was removed) is replaced, never patched.
+        argv = [*_isolated(sys.executable), *venv_links.fresh_venv_args(Path(venv))]
         if own_pip:
             argv.append("--without-pip")
         _run([*argv, venv], "Creating the Python environment", project_dir)

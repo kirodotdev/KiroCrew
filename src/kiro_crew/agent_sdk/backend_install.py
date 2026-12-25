@@ -16,10 +16,11 @@ at ``session/new`` -- but the answer does not belong here: reading another
 harness's token is what the credential floor exists to forbid, and a probe that
 did it would be the one reader the floor cannot fence. The sign-in answer is
 declared per harness in :mod:`kiro_crew.agent_sdk.host_auth` and reaches the
-operator as a remedy string the doctor row and the backend panel render
-verbatim. So a caller that wants "can this harness actually run" reads a
-declaration beside this state, and nothing here grows a credential probe or a
-field claiming one ran.
+operator as a remedy string the doctor row and the backend panel render as
+sent (the panel translates one whose exact English its catalog holds). So a
+caller that wants "can this harness actually run" reads a declaration beside
+this state, and nothing here grows a credential probe or a field claiming one
+ran.
 
 **The resolving itself is the driver's, not this module's.** Everything that has
 to reach the harness -- the binary resolves, the read of the spawn's own
@@ -39,6 +40,8 @@ from __future__ import annotations
 
 import functools
 import logging
+import os
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -185,6 +188,10 @@ class BackendInstallState:
     adapter is the absent component: it names the harness's own CLI, which DOES
     resolve, so the card asks for the adapter rather than for the harness. Names
     only, never a path, and nothing about which binary a session runs.
+
+    ``install_tool_missing`` is non-empty only on a ``MISSING`` verdict whose
+    ``install_command`` needs a tool this host lacks (goose's needs ``bzip2``): the
+    card says to install that tool first.
     """
 
     backend: str
@@ -196,6 +203,7 @@ class BackendInstallState:
     found_version: str = ""
     install_instructions: str = ""
     present_components: Tuple[str, ...] = ()
+    install_tool_missing: str = ""
 
 
 def _probe_kiro() -> BackendInstallState:
@@ -286,9 +294,9 @@ def _probe_claude() -> BackendInstallState:
     adapter, the verdict is ``INSTALLED`` with ``restart_required`` -- see
     ``drivers.acp.claude_adapter_cached_negative`` for why that beats both
     bypassing the cache and invalidating it. The opposite skew (a cached POSITIVE
-    for an adapter since removed) needs no special case: the fresh resolve reports
-    ``MISSING``, which is what the spawn will effectively be, since the cached
-    argv now points at a path that is gone.
+    for an adapter since removed or moved) needs no special case: the spawn resolves
+    again when a cached file is gone (``acp.launch.resolution_gone``), so it finds
+    what this fresh resolve finds.
     """
     adapter_present, claude_cli_present = acp_driver.claude_components_resolve()
 
@@ -321,6 +329,16 @@ def _probe_claude() -> BackendInstallState:
             (COMPONENT_CLAUDE_CODE_CLI,) if missing == [COMPONENT_CLAUDE_ACP_ADAPTER] else ()
         ),
     )
+
+
+def _install_tool_missing(tool: str) -> str:
+    """*tool* when this host lacks it, else ``""``. *tool* is ``""`` for no such need."""
+    if not tool:
+        return ""
+    # Lazy: the readiness facade loads its whole family, which only this probe needs.
+    from kiro_crew.kiro_prerequisite import installer_lacks_tool
+
+    return tool if installer_lacks_tool(tool, sys.platform, os.environ) else ""
 
 
 #: Backend id → its probe. A registry rather than an ``if`` chain so an id with
@@ -360,6 +378,7 @@ def _probe_self_served(backend: str) -> BackendInstallState:
                 (f"{launch.binary} {acp_driver.self_served_verified_release(backend)}",),
                 acp_driver.self_served_install_command(backend),
                 found_version=found,
+                install_tool_missing=_install_tool_missing(launch.linux_install_tool),
             )
         return BackendInstallState(
             backend,
@@ -373,6 +392,7 @@ def _probe_self_served(backend: str) -> BackendInstallState:
         MISSING,
         (launch.binary,),
         acp_driver.self_served_install_command(backend),
+        install_tool_missing=_install_tool_missing(launch.linux_install_tool),
     )
 
 

@@ -143,6 +143,7 @@ from kiro_crew.llm_helpers import (
     annotate_model_fallback,
     credential_give_up_text,
     record_interaction_event,
+    retry_refused_model,
     save_conversation_turn_off_loop,
 )
 from kiro_crew.memory_stores import UnknownMemoryStore
@@ -199,6 +200,7 @@ from kiro_crew.messaging.session_trust import (  # noqa: F401 - read by the owne
     is_session_trusted,
     trust_permitted,
 )
+from kiro_crew.messaging.switch_notice import SwitchNotice  # noqa: F401 - read by the owners
 from kiro_crew.messaging.turn_ceiling import TurnCeilingExceeded
 from kiro_crew.mrkdwn_title import slack_title_text  # noqa: F401 - read by the owners
 from kiro_crew.option_marker_scan import (  # noqa: F401 - read by the owners
@@ -373,7 +375,6 @@ from kiro_crew.slack.handler_runtime.commands import (  # noqa: F401
     _handle_spawn_command,
     _is_jobs_command,
     _is_sessions_keyword,
-    _jobs_command_on,
     _route_bang_command,
 )
 from kiro_crew.slack.handler_runtime.commands_yolo import _bang_yolo  # noqa: F401

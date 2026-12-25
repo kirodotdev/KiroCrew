@@ -1,6 +1,6 @@
 ---
 name: remote-crew-microvm
-description: "Drive the AWS Lambda MicroVM remote-crew lane: check whether it is configured, hand the operator the cloud.json block when it is not, launch a crew, reach it, and tear it down. Use for microvm, lambda microvm, remote crew, cheap cloud crew."
+description: "Use for microvm, lambda microvm, remote crew, cheap cloud crew: drive the AWS Lambda MicroVM remote-crew lane: check it is configured (else hand over cloud.json), launch, reach it, tear it down."
 always: false
 triggers: microvm, micro vm, lambda microvm, remote crew, cloud crew, cloud.json, remote provisioner, launch a crew in the cloud
 inject_on_trigger: false

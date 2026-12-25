@@ -224,6 +224,22 @@ ENGINE_RETRY_DELAY_SECS = 5.0
 #: cause is in the gateway log; the chat offers its own Resume.
 ENGINE_DID_NOT_START = "Kiro Crew's engine didn't start."
 
+#: What a chat says when the engine died because the OS denied access to the project
+#: folder (Node's ``uv_cwd`` failing with ``EPERM``, as a macOS File Provider folder
+#: such as OneDrive does once its access is lost). A second start meets the same
+#: denial, so there is no retry, and Resume does not help.
+ENGINE_FOLDER_DENIED = (
+    "Kiro Crew's engine didn't start: the operating system denied access to this "
+    "chat's project folder. Resume will not help. Restart Kiro Crew, or move the "
+    "project to a local folder."
+)
+
+
+def _folder_access_denied(exc: BaseException) -> bool:
+    """Whether the engine died because the OS denied access to its working folder."""
+    text = str(exc)
+    return "uv_cwd" in text and "EPERM" in text
+
 
 async def _retry_wait(secs: float) -> None:
     """The pause between in-place engine starts; its own seam, so a test records it."""
@@ -255,6 +271,10 @@ async def _spawn_retrying_engine_in_place(runtime: AcpRuntime) -> None:
                 raise
             if getattr(runtime, "_remote_workspace", None):
                 raise
+            if _folder_access_denied(exc):
+                logger.warning("Kiro Crew's KAS engine did not start: %s", exc)
+                await runtime._revive_after_failed_start()
+                raise AcpRuntimeError(ENGINE_FOLDER_DENIED) from exc
             logger.warning(
                 "Kiro Crew's KAS engine did not start (attempt %d of %d): %s",
                 attempt + 1,

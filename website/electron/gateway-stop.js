@@ -13,6 +13,7 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
+const { gatewaySocketPath, isStaleSocket } = require("./gateway-socket");
 const { dialTarget, listenerSecretsFor } = require("./local-token");
 
 const KIROCREW_EXE_NAMES = new Set(["kirocrew", "kirocrew-backend"]);
@@ -509,9 +510,11 @@ async function askGatewayIdle({
         } else resolve(unreadable);
       });
     };
-    const attempt = (secret) => new Promise((resolve) => {
+    const socket = gatewaySocketPath({ backendUrl, home: kirocrewHome, fsMod, pathMod });
+    const attempt = (secret, socketPath = socket) => new Promise((resolve) => {
       const req = httpMod.request(
         {
+          ...(socketPath ? { socketPath } : {}),
           hostname: u.hostname,
           port: u.port,
           path: u.pathname,
@@ -527,7 +530,7 @@ async function askGatewayIdle({
           try { read(req, res, resolve); } catch { resolve(down); }
         },
       );
-      req.on("error", () => resolve(down));
+      req.on("error", (error) => resolve(socketPath && isStaleSocket(error) ? attempt(secret, "") : down));
       req.on("timeout", () => { req.destroy(); resolve(down); });
       req.end(body);
     });

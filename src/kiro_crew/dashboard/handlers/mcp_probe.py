@@ -338,7 +338,9 @@ def _kirocrew_mcp_servers() -> dict[str, Any]:
     return servers if isinstance(servers, dict) else {}
 
 
-def _rows_for_config_key(servers: list[Any], name: str) -> list[Any]:
+def _rows_for_config_key(
+    servers: list[Any], name: str, keys: Mapping[str, Any] | None = None
+) -> list[Any]:
     """The listed row that the config key *name* is shown as, or ``[]``.
 
     The list shows a slash-named key under its alias (``rf-t4/slash`` as
@@ -346,14 +348,16 @@ def _rows_for_config_key(servers: list[Any], name: str) -> list[Any]:
     ``/api/mcp/toggle`` accepts. Only a key some scope file holds counts. The row
     must stand for that key (:func:`_config_key_for`): a row that folds several
     keys and holds none under its own name raises :class:`AmbiguousServerKey`, so
-    the probe never runs an entry other than the one named.
+    the probe never runs an entry other than the one named. Only the keys of *keys*
+    are read; the merged ``mcpServers`` map is read here when it is not given.
 
     Blocking file I/O: the handler calls it through ``asyncio.to_thread``.
     """
     from kiro_crew.mcp_discovery import _load_mcp_json
     from kiro_crew.mcp_utils import mcp_server_alias
 
-    keys = _load_mcp_json()
+    if keys is None:
+        keys = _load_mcp_json()
     if name not in keys:
         return []
     alias = mcp_server_alias(name)
@@ -1491,9 +1495,11 @@ async def _annotate_kas_chat_sign_in(rows: list[dict]) -> None:
     """Stamp ``kasChatSignIn`` on each sign-in row whose sign-in a KAS chat does not use.
 
     Only while ordinary chats run on KAS, and only on a row that asked for OAuth
-    and whose sign-in Crew does not hold. ``"chat"``: a sign-in from the row runs on
-    kiro-cli (:func:`kiro_crew.connections.mint_kas.kas_sign_in_routes`), whose cache
-    no KAS chat reads. ``"again"``: it would run on the KAS engine, but the grant the
+    and whose sign-in Crew does not hold. ``"chat"``: a sign-in from the row is not
+    saved where a KAS chat reads it
+    (:func:`kiro_crew.connections.mint_kas.kas_sign_in_routes`): it runs on kiro-cli,
+    whose cache no KAS chat reads, or on a KAS engine that keeps it in memory.
+    ``"again"``: it would be saved for KAS chats, but the grant the
     row reads as Signed in is one the KAS grant vault does not hold. Every other row
     carries no key, so a row served from a cache never keeps a stale one.
     """

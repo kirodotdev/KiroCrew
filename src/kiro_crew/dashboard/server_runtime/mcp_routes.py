@@ -252,6 +252,19 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/crew-api/turn-result",
         _deferred("crew_api_turn_result", "api_crew_api_turn_result"),
     )
+    # The desktop agent's session tools' gateway legs: strict internal, a desktop agent
+    # chat's attested session only (handlers/desktop_agent_sessions_routes.py).
+    _sessions = "desktop_agent_sessions_routes"
+    app.router.add_get(
+        "/api/desktop-agent-sessions/overview",
+        _deferred(_sessions, "api_desktop_agent_sessions_overview"),
+    )
+    app.router.add_get(
+        "/api/desktop-agent-sessions/find", _deferred(_sessions, "api_desktop_agent_sessions_find")
+    )
+    app.router.add_post(
+        "/api/desktop-agent-sessions/open", _deferred(_sessions, "api_desktop_agent_open_in_app")
+    )
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only
     # caller, so it stays on cookie auth — the same split the agent-panel surface
@@ -274,8 +287,8 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/crew-board/action",
         _deferred("work_ledger_board", "api_work_ledger_board_action"),
     )
-    # The conductor chat's worker guidance chip (``conductor_worker_guidance``
-    # preview). Cookie-authed and owner-only like the board, for the same reason.
+    # The conductor chat's worker guidance chip (``kiro_crew.worker_guidance``).
+    # Cookie-authed and owner-only like the board, for the same reason.
     app.router.add_get(
         "/api/crew-board/guidance",
         _deferred("worker_guidance_chip", "api_worker_guidance_get"),
@@ -795,7 +808,7 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post("/api/browser/handback", handlers.api_browser_handback)
     # The parked ``ask`` op's poll: an outcome word, never what the person typed.
     app.router.add_post("/api/browser/ask/poll", handlers.api_browser_ask_poll)
-    # The live-view (PiP) frame ingress. Registered alongside ``invoke`` (not in
+    # The live-view frame ingress. Registered alongside ``invoke`` (not in
     # the dashboard-only block) because the capture that produces a frame runs on
     # BOTH entrypoints — a ``--slack-only`` gateway drives the desktop too, and its
     # dashboard-less state simply has no owner sockets to deliver to.

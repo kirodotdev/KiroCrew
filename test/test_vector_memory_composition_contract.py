@@ -281,7 +281,7 @@ _STORE_SIGNATURES = {
     "_crew_stamps_missing": "(self, named_store: 'str | None') -> 'bool'",
     "_decay_rate_for": "(self, raw_tags: 'str | list[str] | None') -> 'float'",
     "_delete_episodic_row": "(self, mem_id: 'str') -> 'None'",
-    "_eligible_rows": "(self, rows, kind: 'str') -> 'list'",
+    "_eligible_rows": "(self, rows, kind: 'str', *, whole_population: 'bool' = False) -> 'list'",
     "_embed_bulk_row": "(self, text: 'str', *, pace: 'bool', should_stop: \"'Callable[[], bool] | None'\" = None) -> \"'list[float] | None'\"",
     "_embedding_config_guard": "(self, vector: 'list[float] | None')",
     "_embedding_current": "(self, vector: 'list[float] | None') -> 'bool'",
@@ -300,7 +300,7 @@ _STORE_SIGNATURES = {
     "_fts5_episodic_search": "(self, query: 'str', limit: 'int', tag_filter: 'list[str] | None' = None) -> 'list[dict]'",
     "_get_episodic": "(self, mem_id: 'str') -> 'dict | None'",
     "_get_episodic_batch": "(self, mem_ids: 'list[str]') -> 'dict[str, dict]'",
-    "_ineligible_ids": "(self, record_ids: 'list[str] | None' = None, written: 'dict[str, Any] | None' = None) -> 'set[str]'",
+    "_ineligible_ids": "(self, record_ids: 'list[str] | None' = None, written: 'dict[str, Any] | None' = None, *, whole_population: 'str | None' = None) -> 'set[str]'",
     "_infer_semantic_key": "(text: 'str') -> 'str | None'",
     "_init_database": "(self) -> 'None'",
     "_invalidate_episodic_scoring": "(self) -> 'None'",
@@ -1260,7 +1260,11 @@ class TestSeamsReachTheRuntime:
     def test_the_monotonic_clock_is_read_through_the_facade(self, store, monkeypatch) -> None:
         slept: list[float] = []
         monkeypatch.setattr(
-            vm, "time", SimpleNamespace(monotonic=lambda: 5000.0, sleep=slept.append)
+            vm,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: 5000.0, perf_counter=lambda: 5000.0, sleep=slept.append
+            ),
         )
         monkeypatch.setattr(vm, "bulk_pace_delay", lambda elapsed: 0.25)
         assert store._embed_bulk_row("pacing the sweep", pace=True) == _embed("pacing the sweep")

@@ -54,12 +54,17 @@ def grant_revision(slug: str) -> str | None:
         return None
 
 
-def note_dead_grant(slug: str) -> bool:
-    """Remember that the grant stored for *slug* now was refused; whether one is stored. Blocking."""
-    revision = grant_revision(slug)
+def note_dead_grant(slug: str, revision: str | None) -> bool:
+    """Remember that *slug*'s grant at *revision* was refused; whether it was marked. Blocking.
+
+    *revision* is the grant the refused request carried. A refusal arriving after
+    the owner stored another grant names a superseded one, and marks nothing.
+    """
     if revision is None:
         return False
     with _dead_lock:
+        if grant_revision(slug) != revision:
+            return False
         _dead[slug] = revision
     return True
 
@@ -200,13 +205,15 @@ async def raise_connect_card(app: Any, session_key: str, slug: str, *, dead: boo
         return False
 
 
-async def refusal_text(app: Any, session_key: str, slug: str, error: str, calls_tool: bool) -> str:
-    """*error* for a ``needs_auth`` refusal, after marking the grant and raising the card.
+async def refusal_text(
+    app: Any, session_key: str, slug: str, error: str, calls_tool: bool, *, dead: bool
+) -> str:
+    """*error* for a ``needs_auth`` refusal, after raising the card.
 
-    Only a refused ``tools/call`` raises a card: a session's own ``initialize`` or
+    *dead* says :func:`note_dead_grant` marked the stored grant refused. Only a
+    refused ``tools/call`` raises a card: a session's own ``initialize`` or
     ``tools/list`` is not something the person asked for.
     """
-    dead = await asyncio.to_thread(note_dead_grant, slug)
     if calls_tool and await raise_connect_card(app, session_key, slug, dead=dead):
         return f"{error}. {CARD_SHOWN_LINE}"
     return error

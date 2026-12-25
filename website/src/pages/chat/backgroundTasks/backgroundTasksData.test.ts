@@ -37,7 +37,7 @@ describe('parseBackgroundTask', () => {
 })
 
 describe('parseBackgroundTaskList', () => {
-  it('shows nothing and offers nothing while the preview is off', () => {
+  it('shows nothing and offers nothing while the gateway says off', () => {
     const list = parseBackgroundTaskList({ enabled: false, actions: { cancel: true, move: true, output: true }, tasks: [rec()] }, SLOT)
     expect(list.enabled).toBe(false)
     expect(list.tasks).toEqual([])

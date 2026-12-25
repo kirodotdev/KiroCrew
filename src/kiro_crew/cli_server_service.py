@@ -127,7 +127,8 @@ def _logs_cmd(args: argparse.Namespace) -> None:
     Order of preference:
       1. the USER journal (``journalctl --user``) when the per-user unit — the
          SELinux remedy's gateway — is the one running, or the only one installed
-      2. systemd journal (if the system service is installed on Linux)
+      2. systemd journal (if the system service is installed on Linux, or still
+         runs after its unit file was removed)
       3. launchd stdout file (macOS)
       4. ``~/.kiro/crew/gateway.log`` (foreground gateway)
     """
@@ -146,12 +147,19 @@ def _logs_cmd(args: argparse.Namespace) -> None:
         resources=f"follow={follow} lines={lines} platform={plat.value}",
     )
 
-    system_unit = plat == Platform.SYSTEMD and svc_linux.UNIT_PATH.exists()
-    user_unit = plat == Platform.SYSTEMD and svc_linux.user_unit_installed()
+    # A unit of ours the manager still runs after its file was removed and the
+    # manager reloaded (LoadState=not-found) counts in its scope, so its journal
+    # is read exactly as while the file is in place.
+    system_unit = plat == Platform.SYSTEMD and (
+        svc_linux.UNIT_PATH.exists() or svc_linux.system_unit_runs_without_unit_file()
+    )
+    user_unit = plat == Platform.SYSTEMD and (
+        svc_linux.user_unit_installed() or svc_linux.user_unit_active()
+    )
     # A gateway running as the per-user unit (what the SELinux refusal hands the
     # operator) logs to the account's OWN journal, which the system-scope arm
     # below never opens — and that arm always execs or exits once the system unit
-    # file exists, so on a host where a stopped system unit was left beside the
+    # counts, so on a host where a stopped system unit was left beside the
     # running user unit it would tail the dead unit's journal. The user journal
     # therefore goes first whenever its unit is the running one (or the only
     # one). `journalctl --user` reads it without privilege, so there is no sudo
@@ -180,10 +188,11 @@ def _logs_cmd(args: argparse.Namespace) -> None:
         # journalctl if the unprivileged probe returns no rows. Without
         # this fall-through, `kirocrew logs` would hang on hosts without
         # passwordless sudo, which is a surprising failure mode for a
-        # read-only log-viewer.
+        # read-only log-viewer. `--quiet` for the same reason as the user
+        # probe above: the `-- No entries --` notice is not a row.
         base = ["journalctl", "--no-pager", "-u", unit, "-n", str(lines)]
         probe = subprocess.run(
-            ["journalctl", "-u", unit, "-n", "1", "--no-pager"],
+            ["journalctl", "--quiet", "-u", unit, "-n", "1", "--no-pager"],
             capture_output=True,
             check=False,
             **UTF8_TEXT,
@@ -261,10 +270,18 @@ def _logs_cmd(args: argparse.Namespace) -> None:
 
 
 def _tail_log_file(path: Path, lines: int, follow: bool) -> None:
-    """Follow the log by name, allowing the writer to rotate it during reads."""
+    """Follow the log by name, allowing the writer to rotate it during reads.
+
+    Log text can quote values another process chose, so it reaches the terminal through
+    ``streamed_terminal_text``: control codes other than colour are dropped, and a code
+    the end of a read cuts off waits for the next read.
+    """
+    from kiro_crew.terminal_safe import streamed_terminal_text
+
     identity: tuple[int, int] | None = None
     offset = 0
     first = True
+    held = ""
     decoder = io.IncrementalNewlineDecoder(
         codecs.getincrementaldecoder("utf-8")(errors="replace"), translate=True
     )
@@ -282,6 +299,7 @@ def _tail_log_file(path: Path, lines: int, follow: bool) -> None:
                     if current_identity != identity or info.st_size < offset:
                         offset = 0
                         decoder.reset()
+                        held = ""
                     if first:
                         data = b"".join(deque(log, maxlen=abs(lines)))
                         first = False
@@ -292,7 +310,10 @@ def _tail_log_file(path: Path, lines: int, follow: bool) -> None:
                     identity = current_identity
                 # Close before output or sleep can block. Rotation after open
                 # is picked up by name on the next poll, without a retry loop.
-                sys.stdout.write(decoder.decode(data, final=not follow))
+                shown, held = streamed_terminal_text(
+                    held, decoder.decode(data, final=not follow), end=not follow
+                )
+                sys.stdout.write(shown)
                 sys.stdout.flush()
             if not follow:
                 return

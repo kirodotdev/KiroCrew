@@ -28,14 +28,14 @@ from pathlib import Path
 import pytest
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
-from kiro_crew import sandbox, sandbox_argv
+from kiro_crew import sandbox, sandbox_session_services
 
 pytestmark = [
     pytest.mark.skipif(not sys.platform.startswith("linux"), reason="namespace sandbox only"),
     pytest.mark.xdist_group("session_bus_real_sandbox"),
 ]
 
-_REAL_ENDPOINTS = sandbox_argv._session_service_endpoints
+_REAL_ENDPOINTS = sandbox._session_service_endpoints
 
 # argv[1] = runtime dir. Prints READY, waits for a line, then reports every probe.
 _CHILD = r"""
@@ -129,14 +129,14 @@ def runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, short_dir: Path) ->
     # The real reader, for this runtime dir and this host's own /run/user/<uid>. It
     # creates a missing service dir only inside this fixture's runtime dir, so the
     # host's real one is read and never written.
-    monkeypatch.setattr(sandbox_argv, "_session_service_endpoints", _REAL_ENDPOINTS)
-    real_precreate = sandbox_argv._precreate_service_dir
+    monkeypatch.setattr(sandbox, "_session_service_endpoints", _REAL_ENDPOINTS)
+    real_precreate = sandbox._precreate_service_dir
 
     def precreate_here(runtime_dir: str, path: str, uid: int) -> None:
         if os.path.realpath(runtime_dir) == os.path.realpath(root):
             real_precreate(runtime_dir, path, uid)
 
-    monkeypatch.setattr(sandbox_argv, "_precreate_service_dir", precreate_here)
+    monkeypatch.setattr(sandbox, "_precreate_service_dir", precreate_here)
     home = (tmp_path / "home").resolve()
     (home / ".kiro" / "crew").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
@@ -238,7 +238,7 @@ def test_the_manager_and_the_buses_refuse_every_spelling(
 
 def test_the_pod_cli_spawn_still_reaches_the_user_manager(runtime: Path) -> None:
     """The gateway's own pod CLI drives pods as user units, so its spawn keeps them."""
-    with sandbox_argv.session_services_kept(True):
+    with sandbox_session_services.session_services_kept(True):
         proc = _spawn(runtime, "standard")
     try:
         seen = _report(proc)
