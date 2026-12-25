@@ -21,7 +21,6 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, TypeVar
 
-from kiro_crew import history_archive_tail
 from kiro_crew.execution_context import MEMORY_MODES
 from kiro_crew.history_files import transcript_lock_stems
 from kiro_crew.history_locks import HistoryLockTimeout
@@ -442,6 +441,9 @@ def derive_recent(
     the rows it did read, when the archive cannot complete them: a segment it needs
     does not read, is gone, or holds fewer rows than were written to it.
     """
+    # Loaded here, not with this module: every chat's core helper imports history.
+    from kiro_crew import history_archive_tail
+
     with self.derivation_hold(transcript_lock_stems(key)):
         self._withhold_if_restricted(key)
         rows, whole = history_archive_tail.recent(
