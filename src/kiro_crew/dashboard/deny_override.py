@@ -1051,13 +1051,15 @@ def asking_senders(request: Any, state: Any) -> tuple[str, ...]:
 
 def teammate_wrote_in_slot(state: Any, slot: Any) -> bool:
     """Whether a Shared Crew teammate may have written in the chat *slot*, as its
-    participants list says (``turn_sender.may_hold_teammates``). False with the preview
-    off. Never raises."""
-    if _crew_is_owners_alone():
-        return False
+    participants list says (``turn_sender.may_hold_teammates``). With the preview off
+    only a list that names someone but the owner says so: no chat, an empty or an
+    owner-only list answer as on main. Never raises."""
     from kiro_crew.shared_crew.turn_sender import may_hold_teammates
 
-    return may_hold_teammates(slot, str(getattr(state, "owner_id", "") or ""))
+    owner = str(getattr(state, "owner_id", "") or "")
+    if _crew_is_owners_alone():
+        return slot is not None and may_hold_teammates(slot, owner, preview_off=True)
+    return may_hold_teammates(slot, owner)
 
 
 def chat_slot_of(state: Any, session_key: str) -> Any:
@@ -1081,8 +1083,6 @@ def teammate_wrote_in(state: Any, session_key: str) -> bool:
     """:func:`teammate_wrote_in_slot` for the chat showing *session_key*, a sub-agent's
     session read up through the live runs that spawned it; True for a chat not found (a
     workflow's own session, or a run this process does not hold, among them)."""
-    if _crew_is_owners_alone():
-        return False
     return teammate_wrote_in_slot(
         state, chat_slot_of(state, _live_chat_session(state, session_key))
     )
@@ -1232,8 +1232,8 @@ async def continuation_senders_known(state: Any, conv_id: str) -> bool:
     from kiro_crew.shared_crew import turn_sender
 
     manager = getattr(state, "subagents", None)
-    if manager is None or _crew_is_owners_alone():
-        return True  # no teammate exists
+    if manager is None:
+        return True  # no sub-agents here
     key = f"subagent:{conv_id}"
     kept = manager.__dict__.setdefault("_conversation_senders", {})
     # Known: it started in this process, or it was read here before. A run of it held now

@@ -943,8 +943,10 @@ Through a restart nothing new is kept:
    Trust or YOLO; its calls ask for approval as in Normal mode.
 2. The exception is a chat where only the owner ever wrote, known from the participants
    list main already saves; those continuations keep the chat's mode.
-3. Nothing changes before a restart, or with the preview off. Queued sub-agent rows and
-   queued chat text that come through a restart follow the same rule.
+3. Nothing changes before a restart. With the preview off, only a chat whose list names
+   a teammate asks (main keeps the mode there); an empty or owner-only list is as on
+   main. Queued sub-agent rows and queued chat text that come through a restart follow
+   the same rule.
 
 The chat is the one that started the run's spawn tree, and its conversation's first run's,
 read up the run records (`deny_override.continuation_senders_known`); the list is read by

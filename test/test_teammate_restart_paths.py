@@ -261,10 +261,39 @@ async def test_what_cannot_be_read_asks(records, setup, _floor_monkeypatch) -> N
 
 
 @pytest.mark.asyncio
-async def test_with_the_preview_off_nothing_is_read(records, _floor_monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("setup", "keeps"),
+    [
+        ("owner-only", True),
+        ("empty", True),
+        ("no-chat", True),
+        ("unreadable-record", True),
+        ("teammate-listed", False),
+    ],
+)
+async def test_with_the_preview_off_only_a_list_naming_a_teammate_asks(
+    records, _floor_monkeypatch, setup, keeps
+) -> None:
+    """Saved work keeps who wrote in it whatever the preview says now: with the preview
+    off, a chat whose list names a teammate asks after a restart (main keeps the mode
+    there; this is stricter), and everyone who never used Shared Crew sees main's answer."""
     _floor_monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: True)
-    records("r0", raw="{not json")
-    assert await _continued(_state()) is True
+    chat = _chat(creator=owner_principal())
+    if setup == "owner-only":
+        _wrote(chat, owner_principal())
+    elif setup == "teammate-listed":
+        _wrote(chat, owner_principal())
+        _wrote(chat, TEAMMATE)
+    if setup == "unreadable-record":
+        records("r0", raw="{not json")
+    else:
+        records("r0", parent_session=KEY, conversation_key="")
+    _restarted(chat)
+    state = _state() if setup == "no-chat" else _state(chat)
+    assert await _continued(state) is keeps
+    queued = admission_surface._take_spawn_senders(state.subagents, "q", True, "", KEY)
+    assert queued == (() if keeps else turn_sender.UNNAMED)
+    assert deny_override.teammate_wrote_in_slot(state, chat) is (setup == "teammate-listed")
 
 
 # --- records a build without this change wrote ------------------------------------

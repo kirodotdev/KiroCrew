@@ -530,13 +530,16 @@ def _made_by_a_person(slot: Any) -> bool | None:
     return None
 
 
-def may_hold_teammates(slot: Any, owner_id: str = "") -> bool:
+def may_hold_teammates(slot: Any, owner_id: str = "", *, preview_off: bool = False) -> bool:
     """Whether a teammate's words may be in work the chat *slot* started, as its
     participants list says: anyone there who is not the owner, a dropped entry, no chat, a
     list that cannot be read, or an empty list in a chat a person, or nobody known,
     created. False for a chat known to be the owner's alone, and for one Crew's automation
     or a channel opened that no person wrote in: there a teammate's rows and steers are
     noted by name (:func:`note_teammate`), and a channel sender is no teammate.
+
+    With the Shared Crew preview off (*preview_off*) an empty list is the owner's alone,
+    as on main: only a list that names someone else, or that cannot be read, says so.
 
     The list is a display record an agent can edit, so it only ever withholds: read
     wrong, it leaves work as it is on main."""
@@ -551,7 +554,7 @@ def may_hold_teammates(slot: Any, owner_id: str = "") -> bool:
         if ids or more:
             return True
         if not people:
-            return _made_by_a_person(slot) is not False
+            return not preview_off and _made_by_a_person(slot) is not False
         owner = owner_principal_ids(owner_id)
         return any(person.get("id") not in owner for person in people)
     except Exception:  # noqa: BLE001 -- unreadable may be a teammate's
