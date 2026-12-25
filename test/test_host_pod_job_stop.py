@@ -46,6 +46,7 @@ def test_stopping_a_detached_job_ends_the_command_it_left_running(
         [sys.executable, "-c", _JOB, str(ready)],
         stdout=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
         start_new_session=True,
     )
     # Reaped at once when it ends, as the host's init reaps a job whose launcher is gone.
