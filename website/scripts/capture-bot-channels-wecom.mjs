@@ -1,0 +1,116 @@
+/**
+ * A Bot's WeCom connection and the WeCom v2 Settings row (#51563): evidence frames.
+ *
+ *   00-connect-row-<theme>      the Channels group before any connection: Connect WeCom
+ *   01-connect-form-<theme>     the Connect WeCom dialog: Bot ID, Secret, the WeCom
+ *                               hints for senders, groups and the owner id
+ *   02-running-<theme>          a connected WeCom row with its restart button
+ *   03-builtin-same-bot-<theme> held back: the built-in WeCom uses this AI bot
+ *   04-taken-over-<theme>       stopped: another connection took the bot over
+ *   06-credentials-rejected-<theme> WeCom refused the Bot ID or Secret
+ *   05-settings-row-<theme>     Feature previews: the WeCom v2 row (MCP events off)
+ *
+ * Real BotChannelsSection and FeaturePreviewsSection against a stubbed /api
+ * (Vite + Playwright).
+ *
+ * Usage:
+ *   cd website && npx vite --host 127.0.0.1 --port 6932 --strictPort   # in another shell
+ *   node scripts/capture-bot-channels-wecom.mjs http://127.0.0.1:6932 ../temp-screenshots/wecom-v2
+ */
+import { chromium } from 'playwright'
+import { mkdirSync } from 'node:fs'
+
+const BASE = process.argv[2] || 'http://127.0.0.1:6932'
+const OUT = process.argv[3] || '../temp-screenshots/wecom-v2'
+mkdirSync(OUT, { recursive: true })
+
+const ROW = {
+  entry: 'wecom-momo', server: 'wecom-momo', channel_type: 'wecom', managed: true, valid: true,
+  allow_senders: ['zhangsan'], allow_conversations: ['wrkSFfCgAA'], restart_needed: false,
+  has_bot_id: true, has_secret: true, held: '', taken_over: false,
+}
+const read = (connections) => ({ preview: true, live: true, channel_types: ['wecom'], connections })
+
+const browser = await chromium.launch()
+let failed = false
+function check(name, ok) {
+  console.log(`${name}: ${ok ? 'OK' : 'MISMATCH'}`)
+  if (!ok) failed = true
+}
+
+async function botPage(theme, body) {
+  const page = await browser.newPage({ viewport: { width: 520, height: 900 }, deviceScaleFactor: 1 })
+  await page.route(u => new URL(u).pathname.startsWith('/api/'), route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.startsWith('/api/members/momo/channels')) {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' })
+  })
+  await page.goto(`${BASE}/capture/bot-channels-wecom.html?theme=${theme}`)
+  return page
+}
+
+const shot = async (page, name) => {
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: `${OUT}/${name}.png`, fullPage: true })
+}
+
+for (const theme of ['dark', 'light']) {
+  let page = await botPage(theme, read([]))
+  await page.getByTestId('bot-channel-connect-wecom').waitFor()
+  await shot(page, `00-connect-row-${theme}`)
+  await page.getByTestId('bot-channel-connect-wecom').click()
+  await page.getByTestId('bot-channel-dialog').waitFor()
+  check(`${theme} form: Bot ID`, (await page.getByTestId('bot-channel-bot_id').count()) === 1)
+  check(`${theme} form: Secret`, (await page.getByTestId('bot-channel-secret').count()) === 1)
+  await shot(page, `01-connect-form-${theme}`)
+  await page.close()
+
+  page = await botPage(theme, read([ROW]))
+  await page.getByTestId('bot-channel-wecom').waitFor()
+  check(`${theme} running: restart button`, (await page.getByTestId('bot-channel-restart-wecom').count()) === 1)
+  await shot(page, `02-running-${theme}`)
+  await page.close()
+
+  page = await botPage(theme, read([{ ...ROW, held: 'builtin_same_bot' }]))
+  const held = page.getByTestId('bot-channel-wecom')
+  await held.waitFor()
+  check(`${theme} held: says built-in`, /built-in WeCom/.test(await held.textContent()))
+  check(`${theme} held: offers the restart`, (await page.getByTestId('bot-channels-restart').count()) === 1)
+  await shot(page, `03-builtin-same-bot-${theme}`)
+  await page.close()
+
+  page = await botPage(theme, read([{ ...ROW, taken_over: true }]))
+  const taken = page.getByTestId('bot-channel-wecom')
+  await taken.waitFor()
+  check(`${theme} taken over: says so`, /took this WeCom AI bot over/.test(await taken.textContent()))
+  await shot(page, `04-taken-over-${theme}`)
+  await page.close()
+
+  page = await botPage(theme, read([{ ...ROW, credentials_rejected: true }]))
+  const refused = page.getByTestId('bot-channel-wecom')
+  await refused.waitFor()
+  check(`${theme} credentials: says so`, /refused this Bot ID or Secret/.test(await refused.textContent()))
+  await shot(page, `06-credentials-rejected-${theme}`)
+  await page.close()
+
+  page = await browser.newPage({ viewport: { width: 900, height: 1400 }, deviceScaleFactor: 1 })
+  await page.route(u => new URL(u).pathname.startsWith('/api/'), route =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }))
+  await page.goto(`${BASE}/capture/feature-previews-bot-messaging.html?theme=${theme}`)
+  const row = page.getByText('Give each bot its own WeCom AI bot and full WeCom tools')
+  await row.waitFor()
+  await row.scrollIntoViewIfNeeded()
+  check(`${theme} settings: needs MCP events`, (await page.getByTestId('wecom-v2-needs-mcp-events').count()) === 1)
+  await page.waitForTimeout(400)
+  const box = await page.getByTestId('wecom-v2-needs-mcp-events').boundingBox()
+  await page.screenshot({
+    path: `${OUT}/05-settings-row-${theme}.png`,
+    clip: { x: 0, y: Math.max(0, box.y - 160), width: 900, height: 260 },
+  })
+  await page.close()
+}
+
+await browser.close()
+if (failed) process.exit(1)

@@ -3048,6 +3048,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.give-each-bot-its-own-wecom-ai-bot-and-full-wecom-tools",
+    "label": "Give each bot its own WeCom AI bot and full WeCom tools",
+    "labelKey": "pages.developer.featurePreviewsTab.wecom_v2",
+    "hint": "WeCom under Messaging Channels is one AI bot all bots share; this gives each bot its own.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.jev-api-key",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_api_key_label",
     "tab": "developer",

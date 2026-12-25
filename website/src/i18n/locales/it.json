@@ -13856,7 +13856,9 @@
         "ask_kiro_crew_desc": "Apre un piccolo pannello sopra l’app che stai usando, dove dici a {{productName}} cosa farci.",
         "ask_kiro_crew_mac_app": "Solo nell’app desktop per Mac",
         "ask_kiro_crew_mac_app_on": "Attivo nell’app desktop per Mac",
-        "ask_kiro_crew_setup": "Apri Computer Use"
+        "ask_kiro_crew_setup": "Apri Computer Use",
+        "wecom_v2": "Dare a ogni bot il proprio bot IA WeCom e tutti gli strumenti WeCom",
+        "wecom_v2_desc": "WeCom in Canali di messaggistica è un bot IA condiviso da tutti i bot; qui ogni bot ha il suo."
       },
       "kasBundleCard": {
         "installed": "Motore integrato {{version}}",
@@ -22090,7 +22092,25 @@
       "bots_pause_action_other": "Metti in pausa {{count}} Bot",
       "bots_resume_action_one": "Riprendi {{count}} Bot",
       "bots_resume_action_many": "Riprendi {{count}} Bot",
-      "bots_resume_action_other": "Riprendi {{count}} Bot"
+      "bots_resume_action_other": "Riprendi {{count}} Bot",
+      "bot_channels_wecom": "WeCom",
+      "bot_channels_wecom_bot_id": "Bot ID",
+      "bot_channels_wecom_secret": "Secret",
+      "bot_channels_wecom_bot_id_where": "Nella console di amministrazione di WeCom, vai in «安全与管理 > 管理工具 > 智能机器人», apri il bot, attiva «API 模式» con «长连接» (connessione lunga) e copia il suo Bot ID.",
+      "bot_channels_wecom_secret_where": "Nella stessa pagina, copia il Secret. Lì puoi anche reimpostarlo.",
+      "bot_channels_wecom_senders_hint": "ID utente WeCom, separati da virgole. Metti solo il tuo ID perché ascolti solo te. WeCom invia l’ID utente reale solo se il bot IA l’ha creato il super amministratore; altrimenti invia ID cifrati, e il log del canale nomina ognuno di quelli scartati.",
+      "bot_channels_wecom_conversations_hint": "ID delle chat di gruppo, separati da virgole. Vuoto vuol dire nessun gruppo: arrivano solo le chat uno a uno. In un gruppo il bot sente solo i messaggi che lo @menzionano. Il log nomina un gruppo scartato, quindi @menziona lì il bot una volta per sapere il suo ID.",
+      "bot_channels_wecom_owner": "ID WeCom del proprietario",
+      "bot_channels_wecom_owner_hint": "Il tuo ID utente WeCom, come WeCom lo invia a questo bot IA. Mettilo anche tra quelli che ascolta.",
+      "bot_channels_wecom_err_ids": "Un ID WeCom contiene solo lettere, cifre e . _ @ -.",
+      "bot_channels_status_builtin_same_bot": "Non connesso: il WeCom integrato (Impostazioni > Canali di messaggistica) usa questo bot IA WeCom. Dai a questo Bot un altro bot IA WeCom, oppure spegni lì il WeCom integrato e poi riavvia.",
+      "bot_channels_status_preview_off": "Non connesso: attiva l’anteprima di questa app di chat e riavvia.",
+      "bot_channels_status_taken_over": "Fermato: un altro programma ha preso questo bot IA WeCom, come il WeCom integrato o un altro {{productName}} con lo stesso bot. Fermalo, poi riavvia questa connessione.",
+      "bot_channels_wecom_conversations": "In quali gruppi ascolta",
+      "bot_channels_wecom_senders_trust_hint": "Con {{trust}}, una persona che metti qui può eseguire strumenti senza chiedere. * lascia fare lo stesso a tutti nei gruppi qui sotto, mai in una chat uno a uno.",
+      "bot_channels_status_credentials_rejected": "Non connesso: WeCom ha rifiutato questo Bot ID o questo Secret. Controlla entrambi, poi salva.",
+      "bot_channels_live_list_caption": "Una modifica vale appena viene salvata.",
+      "profile_permissions_channels_hint_wecom": "Con {{trust}}, un messaggio WeCom dal vivo di chiunque sia in Chi ascolta per {{name}} può eseguire strumenti senza chiederti. Con *, anche chiunque nei suoi gruppi. Gli altri messaggi WeCom no."
     },
     "tasksCapacityCard": {
       "title": "Attività e capacità",

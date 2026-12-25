@@ -1,7 +1,8 @@
 """A Bot's channel connections: ``/api/members/{slug}/channels``.
 
-The Bots page's Channels section reads and writes these while the
-``slack_v2`` Feature Preview is on (with ``mcp_events``, which it requires). One writer for what it shows: the PUT and
+The Bots page's Channels section reads and writes these while a chat app's
+channel-server Feature Preview is on (``slack_v2``, or ``wecom_v2`` for WeCom; each
+with ``mcp_events``, which it requires); a chat app is offered only under its own. One writer for what it shows: the PUT and
 DELETE here are the only code that writes a Bots-page entry under
 ``channel_servers.servers`` (:mod:`kiro_crew.bot_channels` builds it) and its tokens
 in the vault.
@@ -79,11 +80,13 @@ def _resolve_bot(cfg: KiroCrewConfig, slug: str, member: object) -> tuple[str, w
     return member, None
 
 
-def _preview_on(cfg: KiroCrewConfig) -> bool:
+def _preview_on(cfg: KiroCrewConfig, kind: str) -> bool:
+    """Whether *kind*'s servers' Feature Preview is on (``app_previews.preview_for``)."""
+    from kiro_crew.channel_host.app_previews import preview_for
     from kiro_crew.channel_host.boot import PREVIEW_NAME
     from kiro_crew.edition_locks import preview_on
 
-    return preview_on(PREVIEW_NAME, cfg)
+    return preview_on(preview_for(kind, PREVIEW_NAME), cfg)
 
 
 def _slack_relay(cfg: KiroCrewConfig) -> bool:
@@ -98,6 +101,7 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         STATE_DIRNAME,
         config_applied,
         config_denied,
+        config_held,
         config_shared,
         host_running,
         server_listening,
@@ -115,16 +119,18 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         config_denied(),
         config_shared(),
         server_listening,
+        config_held(),
     )
     for row in connections:
         if row["channel_type"] == "slack":
             row["senders"] = bot_sender_views(row["allow_senders"], row.get("owner_id") or "")
     return {
-        "preview": _preview_on(cfg),
+        "preview": any(_preview_on(cfg, kind) for kind in bot_channels.CHANNEL_TYPES),
         # Whether a host runs: a save and a connection restart apply at once then.
         # Without one only a restart of Kiro Crew starts a connection.
         "live": host_running(),
-        "channel_types": sorted(bot_channels.CHANNEL_TYPES),
+        # Only the chat apps whose own preview is on.
+        "channel_types": sorted(k for k in bot_channels.CHANNEL_TYPES if _preview_on(cfg, k)),
         "connections": connections,
         # "relay" or "socket": the Slack form asks for tokens only over Socket Mode.
         "slack_transport": "relay" if _slack_relay(cfg) else "socket",
@@ -342,9 +348,11 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
     bot, refused = _resolve_bot(cfg, slug, body.get("member", ""))
     if refused is not None:
         return refused
-    if not _preview_on(cfg):
+    if not _preview_on(cfg, request.match_info["kind"]):
         return _refuse(
-            "preview_off", "turn on MCP events and Slack v2 in Feature previews first", 409
+            "preview_off",
+            "turn on MCP events and this chat app's preview in Feature previews first",
+            409,
         )
     creating = body.get("create") is True
     # A new connection only: an existing one stays editable (a token rotated, the

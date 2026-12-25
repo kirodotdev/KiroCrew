@@ -2,7 +2,9 @@
 
 Called once the built-in channel transports have started, and again at exit.
 With the ``slack_v2`` Feature Preview off (the default), or with ``mcp_events``,
-which it requires, off, the configured servers do not start. ``bot_messaging``
+which it requires, off, the configured servers do not start. A chat app with a
+preview of its own (``app_previews.APP_PREVIEWS``: WeCom's ``wecom_v2``) runs its
+servers by that one instead, and the host starts for either. ``bot_messaging``
 alone runs bot messaging on a host of its own
 (:mod:`kiro_crew.channel_host.bot_messaging_boot`), with no server entry: that
 host polls its own server's events, so it needs no other preview. With
@@ -35,6 +37,9 @@ PREVIEW_NAME = "slack_v2"
 #: The host's name among :mod:`kiro_crew.pre_exec_stops`.
 PRE_EXEC_NAME = "channel-host"
 
+#: Every channel-server preview on at start (``app_previews.previews_on``):
+#: ``/api/status`` reports WeCom's from it.
+started_previews: frozenset[str] = frozenset()
 #: The switch as this gateway process read it at start (``/api/status`` reports it),
 #: so Settings can tell a saved but unapplied change from an applied one, a browser
 #: reload included. Process-wide: one gateway, one start.
@@ -47,6 +52,10 @@ host_entries: dict[str, str] = {}
 #: The server names that read found denied by the ``channels`` policy: nothing
 #: starts them while the policy stands, so the Bots page says why.
 host_denied: frozenset[str] = frozenset()
+#: ``{entry name: why}`` for the entries that read held back
+#: (``app_previews.held_back``): their app's preview is off, or the built-in WeCom
+#: uses the same bot. The Bots page says which.
+host_held: dict[str, str] = {}
 #: ``{Bot name: {alias: facade entry}}`` for the grants the running host serves
 #: (``bot_grant.grant_facades``), empty while none runs: a Bot chat mounts these,
 #: so its tools and its inbound messages change together, in that same read.
@@ -58,6 +67,8 @@ host_shared: dict[str, dict[str, Any]] = {}
 _apply: Callable[[Collection[str]], Awaitable[list[str]]] | None = None
 #: Set while a host runs: whether its server of that name listens now.
 _listens: Callable[[str], bool] | None = None
+#: The most distinct unlisted conversations one host logs a drop for.
+_UNLISTED_LOG_MAX = 1000
 #: How long :func:`apply_config` waits for a server it touched to listen: a little
 #: over one start's own wait (``host.START_WAIT_SECS``). A start that fails ends it sooner.
 APPLY_WAIT_SECS = 35.0
@@ -118,6 +129,11 @@ def preview_at_start() -> bool:
 def config_applied() -> dict[str, str]:
     """The fingerprints of the entries the running host runs (:data:`host_entries`)."""
     return host_entries
+
+
+def config_held() -> dict[str, str]:
+    """The entries the running host holds back, and why (:data:`host_held`)."""
+    return host_held
 
 
 def config_denied() -> frozenset[str]:
@@ -291,12 +307,15 @@ async def _start_channel_host(
     task = getattr(orch, "_channel_host_task", None)
     if task is not None and not task.done():
         return
-    from kiro_crew.edition_locks import preview_gate
+    from kiro_crew.channel_host.app_previews import held_back, previews_on
 
-    global started_with_preview
+    global started_with_preview, started_previews
     root = getattr(orch, "_cfg", None)
     cfg = getattr(root, "channel_servers", None)
-    started_with_preview = root is not None and preview_gate(PREVIEW_NAME, root, logger)
+    #: The channel-server previews on at start: Slack's and each app's own.
+    on = previews_on(root, PREVIEW_NAME) if root is not None else frozenset()
+    started_with_preview = PREVIEW_NAME in on
+    started_previews = on
     from kiro_crew.channel_host.bot_messaging_boot import start_bot_messaging
 
     await start_bot_messaging(orch, permitted)
@@ -304,7 +323,7 @@ async def _start_channel_host(
     # (its Settings row says so); a live start/stop needs the dashboard to reach the
     # orchestrator, which config_watch cannot today. The entries of a host that runs
     # are applied without one (apply_config).
-    if cfg is None or not started_with_preview:
+    if cfg is None or not on:
         return
     from kiro_crew.channel_host.bot_grant import grant_facades, resolve_grants
     from kiro_crew.channel_host.deliver import (
@@ -341,6 +360,8 @@ async def _start_channel_host(
     suppressed: set[str] = set()
     #: Per entry that shares a server, what the Bots page reads, from the last read.
     shared_read: dict[str, dict[str, Any]] = {}
+    #: The entries the last read held back, and why (``app_previews.held_back``).
+    held: dict[str, str] = {}
 
     def regroup_once() -> None:
         nonlocal regroup
@@ -450,6 +471,9 @@ async def _start_channel_host(
                     ", ".join(tokenless),
                 )
                 specs = [s for s in specs if s.name not in tokenless]
+        nonlocal held
+        held = await asyncio.to_thread(held_back, specs, on, PREVIEW_NAME, orch)
+        specs = [s for s in specs if s.name not in held]
         denied = await asyncio.to_thread(
             lambda: {s.name for s in specs if not permitted(s.policy_member)}
         )
@@ -487,8 +511,8 @@ async def _start_channel_host(
         specs: Collection[ServerSpec], denied: frozenset[str], entries: dict[str, str]
     ) -> None:
         """Say what the host runs, for the Bots page and for a Bot chat's facades."""
-        global host_entries, host_denied, host_grants, host_shared
-        host_entries, host_denied = entries, denied
+        global host_entries, host_denied, host_grants, host_shared, host_held
+        host_entries, host_denied, host_held = entries, denied, held
         host_grants = grant_facades(list(specs), str(home))
         host_shared = shared_read
 
@@ -620,6 +644,9 @@ async def _start_channel_host(
     #: Per shared server, the last direct message no bot of it took: logged once,
     #: however many of its bots were handed it.
     unclaimed: dict[str, str] = {}
+    #: The (server, conversation) pairs a "not listed" drop was logged for, once
+    #: each: the log is how an owner learns a group's id to list it.
+    unlisted_logged: set[tuple[str, str]] = set()
     #: Per bot and thread, the turns in a row that bots heard only through ``*``
     #: started (``deliver``). Kept in memory: a restart starts each count again.
     wild_bot_turns = TrustedBotTurnLedger()
@@ -644,6 +671,22 @@ async def _start_channel_host(
                 "channel host: %s: no Bot takes direct messages on this shared connection; "
                 "dropped",
                 server,
+            )
+        elif (
+            event_id
+            and not is_direct_message(conversation, members[server])
+            # Taken by another Bot of this shared server: nothing to add.
+            and not any(spec.takes(b, conversation) for b in spec.bots)
+            and (server, conversation) not in unlisted_logged
+            and len(unlisted_logged) < _UNLISTED_LOG_MAX
+        ):
+            unlisted_logged.add((server, conversation))
+            logger.info(
+                "channel host: %s: a message in conversation %s, which Bot %s does not list, "
+                "was dropped; add it to the Bot's conversation list to take it",
+                server,
+                conversation,
+                bot,
             )
         return False
 
@@ -942,7 +985,7 @@ async def stop_channel_host(orch: Any) -> None:
     """Stop the host and its servers, bot messaging's too; safe to call again (the pre-exec stops may)."""
     from kiro_crew.channel_host.bot_messaging_boot import stop_bot_messaging
 
-    global host_entries, host_denied, host_grants, host_shared, _apply, _listens
+    global host_entries, host_denied, host_grants, host_shared, host_held, _apply, _listens
     _apply = None
     _listens = None
     await stop_bot_messaging(orch)
@@ -959,6 +1002,7 @@ async def stop_channel_host(orch: Any) -> None:
     host_denied = frozenset()
     host_grants = {}
     host_shared = {}
+    host_held = {}
     unregister = getattr(orch, "_channel_host_unregister", None)
     if unregister is not None:
         orch._channel_host_unregister = None

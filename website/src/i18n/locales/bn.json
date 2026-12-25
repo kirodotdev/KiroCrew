@@ -13514,7 +13514,9 @@
         "ask_kiro_crew_desc": "তুমি যে অ্যাপ ব্যবহার করছ তার ওপর একটি ছোট প্যানেল খোলে, যেখানে তুমি {{productName}}-কে বলো সেই অ্যাপে কী করতে হবে।",
         "ask_kiro_crew_mac_app": "শুধু Mac ডেস্কটপ অ্যাপে",
         "ask_kiro_crew_mac_app_on": "Mac ডেস্কটপ অ্যাপে চালু",
-        "ask_kiro_crew_setup": "Computer Use খোলো"
+        "ask_kiro_crew_setup": "Computer Use খোলো",
+        "wecom_v2": "প্রতিটি বটকে নিজের WeCom AI বট আর পুরো WeCom টুল দাও",
+        "wecom_v2_desc": "মেসেজিং চ্যানেলের WeCom একটি AI বট, যা সব বট ভাগ করে; এটি প্রতিটি বটকে নিজেরটা দেয়।"
       },
       "kasBundleCard": {
         "installed": "বিল্ট-ইন ইঞ্জিন {{version}}",
@@ -21582,7 +21584,25 @@
       "bots_pause_result_finishing": "থামানো হয়েছে, টার্ন এখনো শেষ হচ্ছে: {{names}}",
       "bots_pause_result_failed": "থামানো গেল না: {{names}}",
       "bots_resume_result_done": "আবার চালু হয়েছে: {{names}}",
-      "bots_resume_result_failed": "আবার চালু করা গেল না: {{names}}"
+      "bots_resume_result_failed": "আবার চালু করা গেল না: {{names}}",
+      "bot_channels_wecom": "WeCom",
+      "bot_channels_wecom_bot_id": "Bot ID",
+      "bot_channels_wecom_secret": "Secret",
+      "bot_channels_wecom_bot_id_where": "WeCom অ্যাডমিন কনসোলে “安全与管理 > 管理工具 > 智能机器人”-এ যাও, বটটি খোলো, “API 模式”-এ “长连接” (দীর্ঘ সংযোগ) চালু করো আর এর Bot ID কপি করো।",
+      "bot_channels_wecom_secret_where": "একই পেজে Secret কপি করো। সেখানে এটি রিসেটও করা যায়।",
+      "bot_channels_wecom_senders_hint": "WeCom ইউজার ID, কমা দিয়ে আলাদা। শুধু তোমার কথা শুনতে শুধু নিজের ID দাও। AI বটটি সুপার অ্যাডমিন বানালে তবেই WeCom আসল ইউজার ID পাঠায়; নইলে কোড করা ID পাঠায়, আর চ্যানেলের লগ বাদ দেওয়া প্রতিটি ID লেখে।",
+      "bot_channels_wecom_conversations_hint": "গ্রুপ চ্যাট ID, কমা দিয়ে আলাদা। ফাঁকা মানে কোনো গ্রুপ নয়: শুধু একান্ত চ্যাট আসে। গ্রুপে বট শুধু সেই মেসেজ শোনে যেখানে তাকে @মেনশন করা হয়। লগ বাদ দেওয়া গ্রুপ লেখে, তাই ID জানতে সেখানে বটকে একবার @মেনশন করো।",
+      "bot_channels_wecom_owner": "মালিকের WeCom ID",
+      "bot_channels_wecom_owner_hint": "তোমার নিজের WeCom ইউজার ID, যেভাবে WeCom এই AI বটকে পাঠায়। যাদের কথা শোনে, সেখানেও এটি দাও।",
+      "bot_channels_wecom_err_ids": "WeCom ID-তে শুধু অক্ষর, অঙ্ক আর . _ @ - থাকে।",
+      "bot_channels_status_builtin_same_bot": "সংযুক্ত নয়: বিল্ট-ইন WeCom (সেটিংস > মেসেজিং চ্যানেল) এই WeCom AI বটটি ব্যবহার করছে। এই Bot-কে অন্য WeCom AI বট দাও, অথবা সেখানে বিল্ট-ইন WeCom বন্ধ করে রিস্টার্ট করো।",
+      "bot_channels_status_preview_off": "সংযুক্ত নয়: এই চ্যাট অ্যাপের ফিচার প্রিভিউ চালু করে রিস্টার্ট করো।",
+      "bot_channels_status_taken_over": "থেমে আছে: অন্য একটি প্রোগ্রাম এই WeCom AI বটটি নিয়ে নিয়েছে, যেমন বিল্ট-ইন WeCom বা একই বট ব্যবহার করা আরেকটি {{productName}}। সেটি থামাও, তারপর এই সংযোগ রিস্টার্ট করো।",
+      "bot_channels_wecom_conversations": "কোন গ্রুপে এটি শোনে",
+      "bot_channels_wecom_senders_trust_hint": "{{trust}}-এ এখানে লেখা একজন মানুষ না জিজ্ঞেস করেই টুল চালাতে পারে। * নিচের গ্রুপের সবাইকে একই কাজ করতে দেয়, একান্ত চ্যাটে কখনো নয়।",
+      "bot_channels_status_credentials_rejected": "সংযুক্ত নয়: WeCom এই Bot ID বা Secret মানেনি। দুটোই দেখে নিয়ে সেভ করো।",
+      "bot_channels_live_list_caption": "পরিবর্তন সেভ হওয়ামাত্র কার্যকর হয়।",
+      "profile_permissions_channels_hint_wecom": "{{trust}}-এ {{name}}-এর “এটি কার কথা শোনে”-তে লেখা যে কারো লাইভ WeCom মেসেজ তোমাকে না জিজ্ঞেস করেই টুল চালাতে পারে। * দিলে এর গ্রুপের যে কেউ পারে। অন্য WeCom মেসেজ পারে না।"
     },
     "tasksCapacityCard": {
       "title": "কাজ ও সামর্থ্য",

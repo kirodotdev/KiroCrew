@@ -34,7 +34,7 @@ from typing import Any, BinaryIO
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.channel_host.routing import Delivery, Routes
-from kiro_crew.channel_host.settings import BotSpec, ServerSpec
+from kiro_crew.channel_host.settings import GROUPS_NEED_LIST, BotSpec, ServerSpec
 from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim
 
 logger = logging.getLogger(__name__)
@@ -50,6 +50,19 @@ _INHERITED_ENV = (
     "TEMP",
     "TMP",
     "TMPDIR",
+)
+#: Chat apps whose server reaches its platform through the gateway's own proxy
+#: setting: the WeCom server runs the built-in WeCom client, which reads it.
+_PROXY_MEMBERS = frozenset({"wecom"})
+_PROXY_ENV = (
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
 )
 #: Extra environment the upload gate (``file_gate``) gets on top of the server's.
 #: ``KIROCREW_WORKSPACE`` too: without it the gate judges against the default workspace
@@ -369,6 +382,8 @@ class ServerProcess:
         from kiro_crew.config.loader import _session_work_dir
 
         env = {k: os.environ[k] for k in _INHERITED_ENV if k in os.environ}
+        if self.spec.policy_member in _PROXY_MEMBERS:
+            env.update({k: os.environ[k] for k in _PROXY_ENV if k in os.environ})
         env.update(self.resolve_env(self.spec.env))
         gate_env = _gate_env()
         env.update(
@@ -427,6 +442,12 @@ class ServerProcess:
         )
         if self.spec.shared:
             env["CHANNEL_CONVERSATIONS"] = json.dumps(
+                {b.name: list(b.allow_conversations) for b in self.spec.bots}
+            )
+        if self.spec.policy_member in GROUPS_NEED_LIST:
+            # Each bot's group list, so the server fetches a file only from a group
+            # some bot takes (``settings.GROUPS_NEED_LIST``; one-to-one chats pass).
+            env["CHANNEL_GROUP_LISTS"] = json.dumps(
                 {b.name: list(b.allow_conversations) for b in self.spec.bots}
             )
         env.update(self.host_env)

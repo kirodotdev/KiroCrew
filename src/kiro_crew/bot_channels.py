@@ -123,6 +123,23 @@ CHANNEL_TYPES: dict[str, ChannelType] = {
         owner_id=re.compile(r"^[UW][A-Z0-9]{1,19}$"),
         fixed_env=(("CHANNEL_REAL", "1"),),
     ),
+    # Under the wecom_v2 Feature Preview (``channel_host.app_previews``).
+    "wecom": ChannelType(
+        name="wecom",
+        module="kirocrew_channel_wecom",
+        secrets=(
+            # The AI bot's id is no secret, but it is kept beside its secret, so a
+            # read never shows which bot the entry signs in as either.
+            SecretField("bot_id", "WECOM_BOT_ID", ""),
+            SecretField("secret", "WECOM_BOT_SECRET", ""),
+        ),
+        # A WeCom user id (the account name the admin console shows).
+        user_id=re.compile(r"^[A-Za-z0-9_.@-]{1,64}$"),
+        # A group's chat id; a single chat (``u:<user id>``) always passes.
+        conversation_id=re.compile(r"^[A-Za-z0-9_-]{1,64}$"),
+        owner_id=re.compile(r"^[A-Za-z0-9_.@-]{1,64}$"),
+        fixed_env=(("CHANNEL_REAL", "1"),),
+    ),
 }
 
 
@@ -454,6 +471,7 @@ def connections_for(
     denied: frozenset[str] = frozenset(),
     shared: dict[str, dict[str, Any]] | None = None,
     listening: Callable[[str], bool] = lambda server: True,
+    held: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """What the Bots page shows for Bot *bot*: every entry given to it. Blocking.
 
@@ -478,7 +496,15 @@ def connections_for(
     none). One the host did not start reads ``refused`` (why), ``refused_bot`` and
     ``refused_conversation``; ``refused_second`` also names the second participant
     when this entry holds neither. It needs no restart until it is saved again.
+
+    ``held`` is why the host held the entry back at that read (*held*,
+    ``boot.config_held``): its app's preview is off, or the built-in WeCom uses the
+    same bot. ``taken_over`` is true when the entry's server stopped because another
+    connection took its WeCom bot over, ``credentials_rejected`` when WeCom refused
+    its Bot ID or Secret (its ``status.json``); a restart clears either.
     """
+    from kiro_crew.channel_host.host import server_dir
+
     out: list[dict[str, Any]] = []
     for name, raw in sorted(servers.items()):
         if not isinstance(raw, dict):
@@ -501,6 +527,7 @@ def connections_for(
             group = (shared or {}).get(name)
             refused = str(group["refused"]) if group else ""
             current = applied.get(name) == entry_fingerprint(raw)
+            held_why = (held or {}).get(name, "") if current else ""
             if not current:
                 # Written since the host read it: what the host said is the old entry's.
                 group, refused = None, ""
@@ -519,9 +546,11 @@ def connections_for(
                 # The owner's own id on the app, "" when unset or not a string.
                 "owner_id": b.get("owner_id") if isinstance(b.get("owner_id"), str) else "",
                 "denied": name in denied,
+                "held": held_why,
                 # A refused entry waits for a save, not a restart: the same entries
-                # are refused again.
+                # are refused again. So does a held one: its reason outlives a restart.
                 "restart_needed": name not in denied
+                and not held_why
                 and (
                     not current
                     or not (
@@ -532,6 +561,9 @@ def connections_for(
                     )
                 ),
             }
+            stopped = _stopped(server_dir(state_dir, row["server"]))
+            row["taken_over"] = stopped == "taken_over"
+            row["credentials_rejected"] = stopped == "credentials_rejected"
             if group:
                 row["shared_with"] = list(group["with"])
                 row["direct_messages"] = str(group["direct"])
@@ -546,6 +578,16 @@ def connections_for(
             row["needs_tokens"] = managed and spec is not None and lacks_own_app(spec)
             out.append(row)
     return out
+
+
+def _stopped(folder: Path) -> str:
+    """Why the server in *folder* stopped talking to its chat app, "" when it did not:
+    ``taken_over`` or ``credentials_rejected`` (``kirocrew_channel_wecom``'s status)."""
+    try:
+        raw = json.loads((folder / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    return str(raw.get("state") or "") if isinstance(raw, dict) else ""
 
 
 def _safe_server(kind: str, slug: str) -> str:

@@ -17,6 +17,7 @@ import { SETTINGS_REGISTRY } from '../../components/commandPalette/settingsRegis
 import { PREVIEW_BOT_MESSAGING, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing } from '../../utils/previewFlags'
 
 const SLACK = 'Give each bot its own Slack app and full Slack tools'
+const WECOM = 'Give each bot its own WeCom AI bot and full WeCom tools'
 const BOT_MESSAGING = 'Bot messaging'
 const BASE = 'MCP events'
 
@@ -55,18 +56,21 @@ afterEach(() => {
 })
 
 describe('Feature previews: MCP events and its dependents', () => {
-  it('with MCP events off, Slack v2 is disabled and says what it needs', async () => {
+  it('with MCP events off, Slack v2 and WeCom v2 are disabled and say what they need', async () => {
     renderSection()
     const slack = await screen.findByRole('switch', { name: SLACK })
     expect(slack).toHaveAttribute('aria-disabled', 'true')
     expect(slack).toHaveAttribute('aria-checked', 'false')
     const line = screen.getByTestId('slack-v2-needs-mcp-events')
     expect(line).toHaveTextContent('Needs MCP events. Turn that on first.')
+    const wecom = screen.getByRole('switch', { name: WECOM })
+    expect(wecom).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByTestId('wecom-v2-needs-mcp-events')).toHaveTextContent('Needs MCP events. Turn that on first.')
     // Bot messaging needs no other preview: it stays a plain switch.
     const bm = screen.getByRole('switch', { name: BOT_MESSAGING })
     expect(bm).not.toHaveAttribute('aria-disabled', 'true')
     expect(screen.queryByTestId('bot-messaging-needs-mcp-events')).toBeNull()
-    expect(screen.getAllByRole('link', { name: 'Go to MCP events' })).toHaveLength(1)
+    expect(screen.getAllByRole('link', { name: 'Go to MCP events' })).toHaveLength(2)
     // The base is a normal switch: it says nothing about its dependents.
     expect(screen.getByRole('switch', { name: BASE })).not.toHaveAttribute('aria-disabled', 'true')
   })

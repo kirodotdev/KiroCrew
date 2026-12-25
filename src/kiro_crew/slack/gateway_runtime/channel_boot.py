@@ -436,6 +436,10 @@ async def _start_channel_transports(
         from kiro_crew.slack import shared_access
         from kiro_crew.slack.enterprise import validated_workspace
 
+        if member == "wecom":
+            from kiro_crew.channel_host.app_previews import wecom_owner
+
+            return wecom_owner(user_id, workspace, entry_owner)
         if member != "slack" or not workspace:
             return False
         own_workspace = validated_workspace()

@@ -161,6 +161,46 @@ or `enabled` is `false`; a missing `channel started` line means a credential is
 unset; if it connects and then goes quiet, the bot may have been removed from
 the WeCom console — re-add it and restart.
 
+## Each Bot its own AI bot (WeCom v2, preview)
+
+The channel above is one AI bot all your Bots share. With the **WeCom v2** Feature
+Preview, each Bot can have its own AI bot instead, with group chats. It is off by
+default, and the built-in channel above does not change.
+
+1. Turn on **Settings → Developer → Feature previews → MCP events**, then **Give
+   each bot its own WeCom AI bot and full WeCom tools**, and restart.
+2. Make a new AI bot in the WeCom admin console (**安全与管理 → 管理工具 →
+   智能机器人**), turn on **API 模式** with **长连接**, and copy its **Bot ID** and
+   **Secret**. Use a bot the built-in channel does not use: WeCom keeps one
+   connection per bot, so Kiro Crew does not start a second one on the built-in's
+   bot, and the Bots page says so.
+3. On the Bots page, open the Bot's Profile card → **Channels → Connect WeCom**.
+   Paste the Bot ID and Secret, and the WeCom user IDs it listens to. The values go
+   to Settings → Secrets, never into `config.json`.
+
+How it behaves:
+
+- **One-to-one chats** go to the Bot's own chat. **Groups** go only to a Bot whose
+  list names them, each group to a chat of its own; a Bot with no list takes no
+  group. In a group the bot hears only messages that @mention it. To learn a
+  group's ID, @mention the bot there once: the gateway log names the group it
+  dropped.
+- **User IDs.** WeCom sends plain user IDs only when your company's super admin
+  made the AI bot; otherwise it sends coded ones. The channel's log names each
+  sender it dropped, so you can list the ID it really sends.
+- **Strangers** (anyone not on the list) and unlisted groups are dropped.
+- **Files.** A file someone on the list sends is kept as the message arrives, so
+  the Bot can open it later even though WeCom's link dies after about 5 minutes. It
+  is deleted 24 hours later. A file that is too large (20 MB by default) or cannot
+  be fetched does not stop the message: the Bot reads which file is missing and
+  why. Each file the Bot sends arrives as its own message. WeCom takes pictures and
+  files in one-to-one chats only.
+- **Approvals** are answered in the dashboard; WeCom shows none.
+- **Taken over.** If another program connects to the same AI bot, WeCom moves the
+  bot to it. Kiro Crew then stops this connection and does not fight back; the
+  Bots page shows it. Stop the other program, then press the connection's restart
+  button.
+
 ## Related docs
 
 - [Channel capabilities](channel-capabilities.md): the ten-channel matrix — streaming, buttons, uploads, reply length, approval timeout

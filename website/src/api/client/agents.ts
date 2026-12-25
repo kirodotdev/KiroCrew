@@ -85,6 +85,13 @@ export interface BotChannelConnection {
   denied?: boolean
   /** The host does not run this entry as it is now. */
   restart_needed: boolean
+  /** Why the host held this entry back: its chat app's preview is off, or the
+   *  built-in WeCom uses the same bot. '' when it did not. */
+  held?: '' | 'preview_off' | 'builtin_same_bot'
+  /** WeCom: another connection took the bot over, so this one stopped until a restart. */
+  taken_over?: boolean
+  /** WeCom: WeCom refused the saved Bot ID or Secret; a save with the right ones fixes it. */
+  credentials_rejected?: boolean
   /** The other Bots on this chat app's one connection; absent when the Bot has its own. */
   shared_with?: string[]
   /** On a shared connection: the Bot that takes direct messages, '' when none does. */
@@ -98,6 +105,8 @@ export interface BotChannelConnection {
   refused_conversation?: string
   has_bot_token?: boolean
   has_app_token?: boolean
+  has_bot_id?: boolean
+  has_secret?: boolean
   /** A Bots-page entry the host does not start on Socket Mode: no tokens and no credentials file. */
   needs_tokens?: boolean
   /** Slack only: each listed sender's owner-given name, the role a Bot turn reads, and why. */

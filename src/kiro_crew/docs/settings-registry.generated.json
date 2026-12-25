@@ -2048,6 +2048,14 @@
       "guidable": true
     },
     {
+      "id": "developer.give-each-bot-its-own-wecom-ai-bot-and-full-wecom-tools",
+      "label": "Give each bot its own WeCom AI bot and full WeCom tools",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.give-each-bot-its-own-wecom-ai-bot-and-full-wecom-tools",
+      "hint": "WeCom under Messaging Channels is one AI bot all bots share; this gives each bot its own.",
+      "guidable": true
+    },
+    {
       "id": "developer.jev-api-key",
       "label": "Jev API key",
       "tab": "developer",

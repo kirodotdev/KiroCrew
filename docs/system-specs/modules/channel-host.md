@@ -17,10 +17,92 @@ check and the Stop side query), `guard.py` (`Keys`, `Guard`, `Posting`),
 `owner.py` (no-follow state opens, the state-directory lock, the host secret,
 exit with the host), `posture.py` (`PostureGate`) and `files.py` (`gated_read`,
 the rows and line a message lists its files with, the `received/` folder writes,
-`work_dirs`, `file_gate`). The Slack server's own upload and download stay in
-`kirocrew_channel_slack/files.py`. A top-level package beside the servers; like
-them it imports nothing from `kiro_crew` at import time. Bot messaging keeps its
-own `guard.py` and `posture.py` for now.
+`work_dirs`, `file_gate`, `write_received`). The Slack server's own upload and
+download stay in `kirocrew_channel_slack/files.py`. `harness.py` holds what only
+Kiro Crew calls: `events_poll` and `set_posting` (`add_harness_tools`), the
+Guard's schema fill, the model-caller check, the server's JSON log line, the
+owner-only env file read and the text scrub. `push_queue.py` is the inbox's
+`fetch` for a chat app that pushes over a socket (WeCom). A top-level package
+beside the servers; like them it imports nothing from `kiro_crew` at import time.
+Bot messaging keeps its own `guard.py` and `posture.py` for now.
+
+## The WeCom server (`kirocrew_channel_wecom`)
+
+Issue [#51563](https://github.com/kirodotdev/KiroCrew/issues/51563). One process per
+WeCom AI bot (智能机器人), on the kit, under its own Feature Preview `wecom_v2`
+(off by default; needs `mcp_events`). The built-in WeCom channel is unchanged.
+
+- **Connection.** The built-in channel's own client (`kiro_crew.wecom.client.WeComClient`):
+  subscribe with the Bot ID and Secret, ping, back off 1 to 30 s on a drop, media
+  upload and decrypt. The server imports it lazily, as the Slack server imports
+  the scrub. `send_proactive` and `send_file_proactive` take `chat_type` (default 1,
+  a single chat, as the built-in sends) so a group gets 2.
+- **Conversations.** A single chat is `u:<user id>`, a group its chat id
+  (`settings._DM_PREFIX["wecom"]`), so a direct message is told by its id alone and
+  a push knows its `chat_type` after a restart. WeCom sends a group message to an
+  AI bot only when it is @mentioned, so every event reads `is_mention: true`.
+  `GROUPS_NEED_LIST`: a WeCom Bot with no conversation list takes single chats
+  only; a group must be listed. The host logs an unlisted conversation's id once,
+  which is how an owner learns a group's id.
+- **Senders.** WeCom sends a plain user id only when the company's super admin
+  created the AI bot; otherwise a coded one. The server logs each sender no Bot
+  hears once (`dropped_sender`, with the id), capped at 200.
+- **Replies.** `reply_to_message` sends one finished stream bubble on the
+  message's own `req_id` for 23 hours (WeCom takes replies for 24); after that, or
+  for a message from before a restart, it is a push (`aibot_send_msg`) to the same
+  chat. WeCom answers a refused frame and not an accepted one, so a reply waits 2 s
+  for a refusal, and a refused one is sent as a push. Only the first reply to a
+  message goes on its `req_id`; a later one is a push, since WeCom's answer names
+  only the `req_id` and a late refusal of the first could read as the second's.
+  The messages kept for a reply are the last 5,000 within the window. `send_message` is a push, which WeCom delivers only into a chat that wrote
+  to the bot first.
+- **Files.** An allowed sender's file is fetched and decrypted as its message
+  arrives (WeCom's link lives about 5 minutes; a Bot is often busy longer) into the
+  server's own store (`kirocrew_channel_wecom/store.py`, `<state>/media/`, named by
+  a hash of the id): each file at most `CHANNEL_FILE_MAX_BYTES`, the store at most
+  `WECOM_MEDIA_TOTAL_MAX_BYTES` (500 MB), each deleted 24 hours after it arrived
+  (the tool's help says so). The fetch is the built-in `download_media`: https on
+  443, every resolved address public, the connection pinned, no redirect, the size
+  capped while reading. A fetch that fails or is too large keeps the message: its
+  text gets `(file not fetched) <name>: <why>`. A stranger's file is never fetched,
+  nor one from a group no Bot that hears the sender lists (the host hands the
+  server each Bot's list as `CHANNEL_GROUP_LISTS`).
+  `download_file` copies the stored file into `received/`
+  (`kit.files.write_received`), under a `safe_name`. One lock holds the store's writes, sweeps and
+  reads; the server sweeps at start and every hour, and a sweep also removes what a
+  crash left. Messages of one chat reach the inbox in the order they arrived, so a
+  slow file never lets the next message overtake it. The event's size is the one
+  kept.
+- **Proxy.** The host hands the WeCom server (and no other) the gateway's
+  `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY` (`host._PROXY_MEMBERS`),
+  which the built-in client and the file fetch read. `upload_file` passes the file gate, then the
+  upload handshake, then one push: each file is its own message.
+- **Takeover.** WeCom keeps one connection per bot; a new one gets the bot and the
+  old one is told `disconnected_event`. The client then stops for good and the
+  server writes `status.json` (`{"state": "taken_over"}`) in its state folder; the
+  Bots page row says so and offers its restart button. A start clears it. Nothing
+  reconnects in a loop. A Bot ID or Secret WeCom refuses writes
+  `credentials_rejected` the same way, so the row does not read "Connected".
+- **Owner.** The owner id on the Bot's card names the owner's messages
+  (`app_previews.wecom_owner`, asked from `channel_boot._channel_owner`): the
+  sender id as written, on a message whose server proved the bot it signed in as.
+- **The built-in on the same bot.** `channel_host/app_previews.held_back` does not
+  start a WeCom entry whose Bot ID (a `secret://` reference is read) is the one the
+  built-in WeCom runs on while it is enabled: the two would take the bot from each
+  other. The Bots page row names the two ways out.
+- **Approvals.** On the dashboard card only; WeCom gets no card.
+- **Posture.** `channels.posture.wecom.allowed_bot_ids` pins the bots it may sign
+  in as; `allowed_channel_ids` every conversation a tool names.
+
+### Each chat app's own preview
+
+`app_previews.APP_PREVIEWS` maps a `channel_type` to its servers' preview
+(`wecom` -> `wecom_v2`); any other follows the host's own `slack_v2`. The host
+starts when either is on at gateway start (`previews_on`), and each read holds
+back the entries whose preview is off (`held_back`, `boot.config_held`, read by
+the Bots page as `held: "preview_off"`). The Bots page offers a chat app only
+while its preview is on, and a save for one whose preview is off answers 409
+`preview_off`.
 
 ## The Slack server (`kirocrew_channel_slack`)
 
@@ -1571,7 +1653,7 @@ to Slack on the Bot's behalf.
 ## Feature preview prerequisites
 
 `mcp_events` is the base: it runs the auto events shim above and knows no chat
-app. Each native MCP integration (`slack_v2`; `bot_messaging` in #54437) declares
+app. Each native MCP integration (`slack_v2`, `wecom_v2`; `bot_messaging` in #54437) declares
 it as a prerequisite in `config/sections_dashboard.py::FEATURE_PREVIEW_REQUIRES`,
 mirrored by `PREVIEW_REQUIRES` in `website/src/utils/previewFlags.ts` and pinned
 equal by `test/test_feature_previews_config.py`. Either dependent works alone with
@@ -1642,7 +1724,12 @@ entries form one server, the refusals, no token in a log, the stale state, what
 the Bots page reads) and `test/test_channel_host_auto_events.py` (the
 auto events shim: both detections, the decision table, the spec shim's cursor, the
 supervisor); `test/channel_slack/` for the Slack server, and the crate's own
-`cargo test` for its Rust build. Kiro bot messaging: `test/channel_bot_messaging/`
+`cargo test` for its Rust build. `test/channel_wecom/test_channel_wecom_states.py`
+runs the WeCom server's state table (a DM, a group, a stranger, an unlisted group,
+a dropped connection, an expired bubble, a file in, a file out, a takeover)
+against `test/channel_wecom/fake_wecom.py`, a loopback WeCom;
+`test/test_channel_host_app_previews.py` covers each app's preview, the built-in
+on the same bot, what the Bots page reads and WeCom's group rule. Kiro bot messaging: `test/channel_bot_messaging/`
 (the store and feed, and the server over real HTTP: two bots and a person, a
 removed bot refused, `set_posting`, a second process on one store),
 `test/test_channel_host_bot_messaging.py` (the previews, routing and queues, the channel
