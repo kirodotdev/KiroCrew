@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -23,6 +24,8 @@ from test_cloud_host_pod_job import (  # noqa: F401 - the fixtures are used by n
 )
 
 from kiro_crew.cloud import host_pod_job as job_mod
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the host job runs on POSIX")
 
 # ── an up that retries, a host's kirocrew ──
 

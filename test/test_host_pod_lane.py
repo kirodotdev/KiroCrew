@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +26,10 @@ from kiro_crew.cloud import launch_job as lj
 from kiro_crew.platform.interfaces import RemoteProvisioner
 from kiro_crew.platform.interfaces_pods import PodRunResult, PodTransportError, pod_parts
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
+
+# A Windows gateway runs no lane that needs a POSIX host (``hosts_sdk.runs_here``), so it
+# offers no pods on one.
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="pod lanes need a POSIX gateway")
 
 APP = "host-app"
 POD = "fix-login"

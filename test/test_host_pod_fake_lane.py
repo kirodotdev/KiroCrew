@@ -449,7 +449,9 @@ def test_the_clean_keeps_the_owners_own_override_beside_the_pods_drop_in(tmp_pat
     assert sorted(p.name for p in dropins.iterdir()) == ["override.conf"]
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root removes files from a read-only folder")
+@pytest.mark.skipif(
+    getattr(os, "geteuid", lambda: -1)() == 0, reason="root removes files from a read-only folder"
+)
 def test_a_unit_file_the_clean_cannot_remove_fails_it_and_keeps_the_folder(tmp_path) -> None:
     from kiro_crew.cloud import host_pod_scripts as hps
 

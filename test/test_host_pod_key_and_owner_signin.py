@@ -26,6 +26,7 @@ import logging
 import re
 import shlex
 import stat
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -253,7 +254,7 @@ def test_the_pod_key_rides_the_same_sealed_payload_and_lands_as_the_route_saves_
     assert result == (True, "", True, False)
     env = (host_home / ".env").read_text(encoding="utf-8")
     assert f"KIRO_API_KEY={KEY}" in env and f"{POD_KEY_NAME}={POD_KEY}" in env
-    assert stat.S_IMODE((host_home / ".env").stat().st_mode) == 0o600
+    assert sys.platform == "win32" or stat.S_IMODE((host_home / ".env").stat().st_mode) == 0o600
     assert pods.mode == "api_key"
     assert pods.rows == [("cloud_launch", "save", "success", "mode=api_key key=replaced")]
     # Everything AWS keeps: both scripts and both outputs.
@@ -502,7 +503,7 @@ def test_the_real_pod_sign_in_seam_reads_and_saves_as_the_route_does(
     assert got["host_login_allowed"] is True
     saved = json.loads((host_home / "config.json").read_text())["pods"]
     assert saved == {"sign_in": "api_key", "host_login_allowed": True}
-    assert stat.S_IMODE((host_home / ".env").stat().st_mode) == 0o600
+    assert sys.platform == "win32" or stat.S_IMODE((host_home / ".env").stat().st_mode) == 0o600
     _no_secret(json.dumps(rows, default=str))
     import os
 
