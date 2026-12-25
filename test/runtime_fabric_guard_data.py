@@ -503,7 +503,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.subprocess_pool.executor", "_Child.request"),
         ("kiro_crew.subprocess_pool.executor", "_read_exactly"),
         # L5b-1, from its hand-over and its tip's switch reads (Guard 4 rows beside).
-        ("kiro_crew.acp.client_claude_session", "_claude_session_meta"),
         ("kiro_crew.acp.client_mcp_array", "_begin_session_report"),
         ("kiro_crew.acp.client_mcp_array", "_guard_unresolved_mcp_refs"),
         ("kiro_crew.acp.client_mcp_array", "_pooled_broker_stubs"),
