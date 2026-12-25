@@ -8,6 +8,7 @@ of a session Crew must keep are untouched.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -167,6 +168,108 @@ def test_the_store_follows_home_when_no_data_home_is_set(tmp_path: Path, monkeyp
             tmp_path / "run-home" / ".local" / "share" / "opencode" / "opencode.db"
         )
         assert opencode_db_path({"HOME": "relative"}) is None
+
+
+def test_the_store_follows_a_userprofile_override_on_windows(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("OPENCODE_DB", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "gw-home"))
+    run_store = tmp_path / "run-home" / ".local" / "share" / "opencode" / "opencode.db"
+    assert opencode_db_path({"USERPROFILE": str(tmp_path / "run-home")}) == run_store
+    assert opencode_db_path({"USERPROFILE": "relative"}) is None
+    both = {"HOME": str(tmp_path / "other-home"), "USERPROFILE": str(tmp_path / "run-home")}
+    assert opencode_db_path(both) == run_store
+    assert opencode_db_path({"USERPROFILE": ""}) is None
+    data_wins = {"XDG_DATA_HOME": str(tmp_path / "data"), "USERPROFILE": str(tmp_path / "run-home")}
+    assert opencode_db_path(data_wins) == tmp_path / "data" / "opencode" / "opencode.db"
+    assert opencode_db_path({"HOME": str(tmp_path / "run-home")}) == (
+        tmp_path / "gw-home" / ".local" / "share" / "opencode" / "opencode.db"
+    )
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    assert opencode_db_path({"USERPROFILE": str(tmp_path / "run-home")}) == (
+        tmp_path / "gw-home" / ".local" / "share" / "opencode" / "opencode.db"
+    )
+    both = {"HOME": str(tmp_path / "run-home"), "USERPROFILE": str(tmp_path / "other-home")}
+    assert opencode_db_path(both) == run_store
+
+
+def test_a_windows_userprofile_on_a_share_is_never_touched(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("OPENCODE_DB", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "gw-home"))
+    real_lstat = os.lstat
+    looked: list[str] = []
+
+    def lstat(path, *args, **kwargs):
+        if "evil-host" in str(path).casefold():
+            looked.append(str(path))
+            raise AssertionError(f"lstat reached the share: {path}")
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    shares = (
+        "//evil-host/share/profile",
+        r"\\evil-host\share\profile",
+        r"\\?\UNC\evil-host\share",
+        "//?/UNC/evil-host/share",
+        r"\\.\UNC\evil-host\share",
+    )
+    for share in shares:
+        assert opencode_transcripts._names_a_share(share)
+        assert opencode_db_path({"USERPROFILE": share}) is None
+        assert delete_opencode_session_rows(_GONE, {"USERPROFILE": share}) is False
+    assert looked == []
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    assert opencode_db_path({"HOME": "//evil-host/share/profile"}) == Path(
+        "//evil-host/share/profile/.local/share/opencode/opencode.db"
+    )
+
+
+def test_a_windows_cleanup_deletes_from_the_userprofile_store(
+    store: Path, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("OPENCODE_DB", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "gw-home"))
+    run_home = tmp_path / "run-home"
+    run_store = run_home / ".local" / "share" / "opencode" / "opencode.db"
+    run_store.parent.mkdir(parents=True)
+    store.rename(run_store)
+    assert delete_opencode_session_rows(_GONE, {"USERPROFILE": str(run_home)}) is True
+    assert _rows(run_store, _GONE) == 0
+    assert _rows(run_store, _KEPT) == 6
+
+
+def _cleanup_lines(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == opencode_transcripts.__name__]
+
+
+def test_a_cleanup_that_finds_nothing_says_so(store: Path, tmp_path: Path, caplog) -> None:
+    caplog.set_level("INFO", logger=opencode_transcripts.__name__)
+    assert delete_opencode_session_rows(_GONE, {"XDG_DATA_HOME": str(tmp_path / "none")}) is True
+    assert _cleanup_lines(caplog) == [
+        "opencode session cleanup: no store at the resolved path, nothing to delete"
+    ]
+    caplog.clear()
+    assert delete_opencode_session_rows("ses_absent", _env(store)) is True
+    assert _cleanup_lines(caplog) == [
+        "opencode session cleanup: the store holds no rows for the session"
+    ]
+    assert str(store) not in caplog.text
+    caplog.clear()
+    assert delete_opencode_session_rows(_GONE, _env(store)) is True
+    assert _cleanup_lines(caplog) == []
+    assert str(store) not in caplog.text
+
+
+def test_a_cleanup_that_leaves_rows_does_not_claim_none(store: Path, monkeypatch, caplog) -> None:
+    caplog.set_level("INFO", logger=opencode_transcripts.__name__)
+    monkeypatch.setattr(opencode_transcripts, "_delete_rows", lambda conn, session_id: (False, 0))
+    assert delete_opencode_session_rows(_GONE, _env(store)) is False
+    assert _cleanup_lines(caplog) == []
 
 
 def test_an_in_memory_or_unresolved_store_deletes_nothing() -> None:

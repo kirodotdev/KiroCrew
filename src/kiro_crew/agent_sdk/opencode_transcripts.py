@@ -51,6 +51,7 @@ _TABLE_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _DB_ENV = "OPENCODE_DB"
 _DATA_HOME_ENV = "XDG_DATA_HOME"
 _HOME_ENV = "HOME"
+_WINDOWS_HOME_ENV = "USERPROFILE"
 _IN_MEMORY = ":memory:"
 _DB_NAME = "opencode.db"
 #: How long to wait for another OpenCode process to release its write lock.
@@ -64,15 +65,26 @@ def _env(name: str, overrides: Mapping[str, str]) -> str | None:
     return os.environ.get(name)
 
 
+def _names_a_share(raw: str) -> bool:
+    if not platform_compat.IS_WINDOWS:
+        return False
+    from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
+
+    return is_unc_shape(raw) and not unc_probe_allowed(raw)
+
+
 def opencode_db_path(env_overrides: Mapping[str, str] | None = None) -> Path | str | None:
     """The store a Crew OpenCode session writes, ``":memory:"``, or ``None``.
 
     *env_overrides* is the session's ``extra_env``, merged over the gateway's
     environment at spawn, so a name in it wins. ``None`` when no home resolves or a
     directory is relative: OpenCode resolves that from its own working directory,
-    which this side cannot name.
+    which this side cannot name. ``None`` too when a Windows home override names a
+    network share outside the roots the gateway writes to, which the gateway would
+    reach under its own identity.
     """
     overrides = env_overrides if isinstance(env_overrides, Mapping) else {}
+    home_env = _WINDOWS_HOME_ENV if platform_compat.IS_WINDOWS else _HOME_ENV
     db = _env(_DB_ENV, overrides)
     if db == _IN_MEMORY:
         return _IN_MEMORY
@@ -83,9 +95,9 @@ def opencode_db_path(env_overrides: Mapping[str, str] | None = None) -> Path | s
         base = Path(data_home)
         if not base.is_absolute():
             return None
-    elif _HOME_ENV in overrides and not platform_compat.IS_WINDOWS:
-        home = Path(overrides[_HOME_ENV])
-        if not home.is_absolute():
+    elif home_env in overrides:
+        home = Path(overrides[home_env])
+        if not home.is_absolute() or _names_a_share(overrides[home_env]):
             return None
         base = home / ".local" / "share"
     else:
@@ -152,7 +164,7 @@ def _count_left(conn: sqlite3.Connection, keyed: list[tuple[str, str]], ids: lis
     )
 
 
-def _delete_rows(conn: sqlite3.Connection, session_id: str) -> bool:
+def _delete_rows(conn: sqlite3.Connection, session_id: str) -> tuple[bool, int]:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA secure_delete = ON")
     conn.execute("BEGIN IMMEDIATE")
@@ -160,15 +172,17 @@ def _delete_rows(conn: sqlite3.Connection, session_id: str) -> bool:
         ids = _session_tree(conn, session_id)
         keyed = _keyed_tables(conn)
         marks = ",".join("?" * len(ids))
+        deleted = 0
         for table, column in keyed:
-            conn.execute(f'DELETE FROM "{table}" WHERE "{column}" IN ({marks})', ids)
+            cursor = conn.execute(f'DELETE FROM "{table}" WHERE "{column}" IN ({marks})', ids)
+            deleted += max(cursor.rowcount, 0)
         left = _count_left(conn, keyed, ids)
         conn.execute("COMMIT")
     except BaseException:
         with suppress(sqlite3.Error):
             conn.execute("ROLLBACK")
         raise
-    return left == 0
+    return left == 0, deleted
 
 
 def delete_opencode_session_rows(
@@ -191,6 +205,7 @@ def delete_opencode_session_rows(
     try:
         mode = os.lstat(target).st_mode
     except FileNotFoundError:
+        logger.info("opencode session cleanup: no store at the resolved path, nothing to delete")
         return True
     except OSError as exc:
         logger.warning("opencode session cleanup: cannot inspect the store (%s)", exc.strerror)
@@ -209,8 +224,10 @@ def delete_opencode_session_rows(
     # the -wal it writes through, and the checkpoint takes the old pages out of it.
     kept = keep_wal_on_close(conn)
     try:
-        done = _delete_rows(conn, session_id)
+        done, deleted = _delete_rows(conn, session_id)
         truncate_wal_before_close(conn)
+        if done and not deleted:
+            logger.info("opencode session cleanup: the store holds no rows for the session")
         return done
     except sqlite3.Error as exc:
         # Logged by type only: the message can carry the path, which names the user.
