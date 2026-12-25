@@ -254,3 +254,39 @@ def test_a_channel_server_entry_that_takes_its_name_is_still_held() -> None:
     _install(ALLOW_SLACK)
     assert _channel_transport_permitted(bot_messaging.SERVER) is False
     assert _channel_transport_permitted("slack") is True
+
+
+def test_only_the_built_in_servers_gate_lets_every_conversation_through() -> None:
+    # The same server package can run as an outside channel_servers entry: its
+    # gate keeps the pinned conversation list. The built-in instance's gate, told
+    # so on its command by the host that starts it, never by its name, does not.
+    import io
+    import json
+
+    from kiro_crew.channel_host import posture_gate
+
+    _install(_policy({"mode": "deny", "deny": []}, _pinned(bot_messaging.SERVER)))
+
+    def answer(conversation: str, builtin: bool) -> bool:
+        out = io.BytesIO()
+        line = json.dumps({"ids": {"allowed_channel_ids": conversation}}).encode()
+        posture_gate.run(bot_messaging.SERVER, io.BytesIO(line), out, builtin)
+        return bool(json.loads(out.getvalue())["ok"])
+
+    assert (answer("C1", False), answer("C9", False)) == (True, False)
+    assert (answer("C1", True), answer("C9", True)) == (True, True)
+
+
+@pytest.mark.parametrize("builtin", [True, False])
+def test_the_host_marks_the_gate_built_in_only_on_its_own_server(
+    builtin: bool, tmp_path: Any
+) -> None:
+    import json
+
+    from kiro_crew.channel_host.host import ServerProcess
+    from kiro_crew.channel_host.settings import ServerSpec
+
+    spec = ServerSpec(bot_messaging.SERVER, ("python",), {}, "default", ())
+    proc = ServerProcess(spec, tmp_path, dict, builtin=builtin)
+    argv = json.loads(proc._child_env()["CHANNEL_POSTURE_GATE"])["argv"]
+    assert ("--builtin" in argv) is builtin

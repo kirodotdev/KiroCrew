@@ -204,8 +204,12 @@ class ServerProcess:
         permitted: Callable[[str], Awaitable[bool]] | None = None,
         bot_permitted: Callable[[str, str], Awaitable[bool]] | None = None,
         host_env: dict[str, str] | None = None,
+        builtin: bool = False,
     ):
         self.spec = spec
+        #: Kiro bot messaging's own server: no ``channels`` rule, its posture's
+        #: conversation list included, governs it, so its gate is told so.
+        self.builtin = builtin
         #: ``CHANNEL_*`` values the gateway sets for this server beside the host's own
         #: (the relay door's address and key, ``channel_host.slack_relay``).
         self.host_env = dict(host_env or {})
@@ -420,6 +424,7 @@ class ServerProcess:
                             "posture",
                             "--member",
                             self.spec.policy_member,
+                            *(["--builtin"] if self.builtin else []),
                         ],
                         "env": gate_env,
                     }
@@ -733,6 +738,7 @@ class ChannelHost:
         pre_route: Callable[[str, dict[str, Any]], Awaitable[bool | str]] | None = None,
         turn: Callable[[str], asyncio.Future[Any] | None] | None = None,
         host_env: dict[str, dict[str, str]] | None = None,
+        builtin: bool = False,
     ):
         """*routed* names the servers whose events are routed per session, each with its routes.
 
@@ -745,6 +751,9 @@ class ChannelHost:
         again when that turn ends.
 
         *host_env* is ``{server name: CHANNEL_* values}`` set for that server too.
+
+        *builtin*: this host runs Kiro bot messaging's own server, which no
+        ``channels`` rule governs (:class:`ServerProcess`'s ``builtin``).
         """
         self.state_root = state_root
         self.deliver = deliver
@@ -753,7 +762,13 @@ class ChannelHost:
         #: Cancels the turn running in a session, for a chat app's Stop press.
         self.stop = stop
         self._server = lambda spec: ServerProcess(
-            spec, state_root, resolve_env, permitted, bot_permitted, (host_env or {}).get(spec.name)
+            spec,
+            state_root,
+            resolve_env,
+            permitted,
+            bot_permitted,
+            (host_env or {}).get(spec.name),
+            builtin,
         )
         self.servers = [self._server(s) for s in specs]
         #: ``{(server, bot): its shim's ``taking`` lock}``, held while it delivers a page.

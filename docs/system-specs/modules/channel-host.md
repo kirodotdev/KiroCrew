@@ -301,9 +301,12 @@ longer its parent.
 - **Channels policy.** Kiro bot messaging is a built-in feature that supports
   Bots, not a chat app, so the `channels` scope does not govern it: its start,
   its events (no `boot.admit`), each Bot's posting (`bot_messaging_boot.bot_posts_permitted`,
-  the facade's `connect._serve` under `--builtin`) and its own server (no
-  conversation is asked of its posture gate) ask no `channels` rule, its pinned
-  conversation list (`allowed_channel_ids`) included. Only its
+  the facade's `connect._serve` under `--builtin`) and its own server ask no
+  `channels` rule, its pinned conversation list (`allowed_channel_ids`)
+  included: the host that starts it (`ChannelHost(builtin=True)`) runs its
+  posture gate as `posture --builtin`, which permits every conversation, so the
+  exemption follows what the server is, never its name. The same server package
+  run as a `channel_servers` entry gets the plain gate and keeps the list. Only its
   Feature Preview turns it on or off (an LTS build reads every preview off), and
   each Bot's posting still asks the Bot session's `capabilities.messaging` grant.
   On by default, it starts on a fresh boot, so the host's state directories are

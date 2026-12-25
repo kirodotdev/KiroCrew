@@ -562,24 +562,25 @@ def test_adding_a_member_twice_succeeds_and_writes_once(server: tuple[str, Path]
     assert [r["event"] for r in rows if r["system"]] == ["channel.created"] + ["member.added"] * 3
 
 
-def test_a_channels_posture_list_does_not_keep_a_bot_out_of_a_conversation(
+def test_the_posture_gate_keeps_a_bot_out_of_a_conversation_it_refuses(
     server: tuple[str, Path],
 ) -> None:
-    # Bot messaging is a built-in feature, not a chat app: no channels rule governs
-    # it, the pinned conversation list (allowed_channel_ids) included. The gate
-    # refuses closed-* conversations, and membership alone decides here.
     url, _ = server
     ui = Mcp(url, "ui-key")
     for conv in ("posture-open", "closed-room"):
         ui.invoke("create_channel", conversation=conv, title="Room")
         ui.invoke("add_member", conversation=conv, member="quill", kind="bot")
     quill = FakeBot(url, "quill")
-    assert _ids(quill.tools) == ["closed-room", "posture-open"]
+    # A member of both, but the policy's posture allows only one.
+    assert _ids(quill.tools) == ["posture-open"]
     assert quill.tools.invoke("send_message", conversation="posture-open", text="hi")["message_id"]
-    assert quill.tools.invoke("send_message", conversation="closed-room", text="hi")["message_id"]
-    assert quill.tools.invoke("read_history", conversation="closed-room")
+    with pytest.raises(ToolFailed, match="does not let this chat use closed-room"):
+        quill.tools.invoke("send_message", conversation="closed-room", text="hi")
+    with pytest.raises(ToolFailed, match="does not let this chat use closed-room"):
+        quill.tools.invoke("read_history", conversation="closed-room")
+    # Nothing was written there.
     status = ui.invoke("channel_status", conversation="closed-room")
-    assert [m["text"] for m in status["messages"]] == ["hi"]
+    assert status["messages"] == []
 
 
 def test_a_channel_is_made_with_its_roster_and_a_post_returns_its_message(

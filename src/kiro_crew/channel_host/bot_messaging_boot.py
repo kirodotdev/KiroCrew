@@ -426,6 +426,7 @@ async def _run_bot_messaging(orch: Any, chat: Any) -> None:
         bot_posts_permitted,
         routed={bot_messaging.SERVER: chat.routes},
         pre_route=admitted,
+        builtin=True,
         turn=lambda session_key: running_turn(orch, session_key),
     )
     chat.host = host
