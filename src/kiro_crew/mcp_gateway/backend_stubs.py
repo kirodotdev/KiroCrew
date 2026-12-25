@@ -65,10 +65,6 @@ if TYPE_CHECKING:
 # it reads as "could not establish", never as agreement.
 _TOOL_SURFACE_PROBE_TIMEOUT_SECS = 10.0
 
-#: ``forward_from_stub(call_meta=...)`` default: the forward looks the edition's
-#: call meta up itself.
-LOOK_UP_CALL_META: Any = object()
-
 
 # Upper bound on a single stub's pending-delivery inbox. Backend->stub frames
 # are enqueued by the stdout pump without awaiting the stub's socket drain, so
@@ -324,7 +320,6 @@ async def forward_from_stub(
     caller: Optional[CallerContext] = None,
     tenant_nonce: str = "",
     admitted: Optional[Callable[[], bool]] = None,
-    call_meta: Any = LOOK_UP_CALL_META,
 ) -> None:
     """Forward one JSON-RPC message from ``stub_uuid`` to the backend.
 
@@ -354,12 +349,6 @@ async def forward_from_stub(
     :class:`~kiro_crew.mcp_gateway.backend_wire.ForwardWithdrawn` with nothing
     written and the request's pending entry dropped. Every other method, the
     subscription lease paths above included, ignores it.
-
-    ``call_meta`` is the edition's answer for a ``tools/call`` to this backend
-    (:func:`~kiro_crew.mcp_gateway.backend_wire._edition_call_meta` with
-    ``self.launch_hash``), looked up by a caller that runs its routing checks after
-    the lookup's await, so none of them is stale when the frame is written. Left as
-    :data:`LOOK_UP_CALL_META`, the forward looks it up itself.
     """
     from kiro_crew.mcp_gateway import (
         backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
@@ -391,23 +380,6 @@ async def forward_from_stub(
         msg = _scope_hooks.scope_forward(self, stub_uuid, msg, caller)
         if await _scope_hooks.answer_discover(self, stub_uuid, msg):
             return
-
-    # A caller that did not look the edition's call meta up does it HERE, before the
-    # call is registered as pending, so no await sits between that registration and
-    # the write; the checks above are taken again after it. The hook is given the
-    # launch this process was spawned from (``Backend.launch_hash``), not the one
-    # the stub asked for: a name-only mapping can serve another launch.
-    if method == "tools/call" and call_meta is LOOK_UP_CALL_META:
-        call_meta = await _edition_call_meta(
-            self.pool_key.server_name,
-            caller.session_key if caller is not None else "",
-            self.launch_hash,
-        )
-        if self._gone_broadcast:
-            raise _scope_hooks.gone_before_send(self._dead_reason or "backend is not alive")
-        refused = _scope_hooks.refusal(self, stub_uuid, msg)
-        if refused:
-            raise _scope_hooks.gone_before_send(refused)
 
     if method == "initialize":
         await self._handle_initialize(stub_uuid, msg)
@@ -561,8 +533,20 @@ async def forward_from_stub(
         # inject the authoritative caller block when known.
         msg = _strip_caller_meta(msg)
         # After the strip: the keys the edition names are the gateway's alone, set
-        # for this caller (``McpToolingProvider.mcp_call_meta``), whatever the stub sent.
-        msg = _apply_edition_call_meta(msg, call_meta)
+        # for this caller (``McpToolingProvider.mcp_call_meta``), whatever the stub
+        # sent. Looked up here, synchronously, with the same ``caller`` as the block
+        # below and the launch this process was spawned from (``launch_hash``,
+        # ``launch_env_hash``), so no await separates the two.
+        if method == "tools/call":
+            msg = _apply_edition_call_meta(
+                msg,
+                _edition_call_meta(
+                    self.pool_key.server_name,
+                    caller.session_key if caller is not None else "",
+                    self.launch_hash,
+                    self.launch_env_hash,
+                ),
+            )
         if self.supports_caller_identity and caller is not None:
             # Carry the harness ACP toolCallId (kiro-cli sends it as the
             # ``tools/call`` progressToken) through the gateway-authored caller

@@ -175,6 +175,10 @@ class Backend:
     # name-only target mapping may serve with another. Empty for a backend no
     # spawn made (a test double).
     launch_hash: str = ""
+    # ``launch_approval.env_fingerprint`` of the declared env that spawn applied:
+    # one command run with two declared envs is two launches. Set by gatewayd's
+    # spawn from the same read that supplied the env; empty for a test double.
+    launch_env_hash: str = ""
     _shutdown_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # --- Sharing boundary state (Milestone 2) -------------------------------
     # Each attached stub appears in ``_stub_inboxes`` keyed by stub_uuid; the

@@ -405,7 +405,7 @@ class DefaultMcpToolingProvider:
         return token
 
     def mcp_call_meta(
-        self, server: str, session_key: str, command_args_hash: str
+        self, server: str, session_key: str, command_args_hash: str, env_hash: str
     ) -> Dict[str, Optional[str]]:
         return {}
 

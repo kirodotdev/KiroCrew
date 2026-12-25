@@ -223,65 +223,64 @@ def _strip_caller_meta(msg: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-#: The edition's MCP tooling provider for ``mcp_call_meta``, composed once per process
-#: off the event loop (:func:`_call_meta_provider`); ``None`` until then.
+#: The edition's MCP tooling provider for ``mcp_call_meta``, composed once by
+#: :func:`compose_call_meta_provider` at gatewayd start, before it serves a stub;
+#: ``None`` in a process that never composed it.
 _CALL_META_PROVIDER: Any = None
-_CALL_META_LOCK: Optional[asyncio.Lock] = None
-#: A lookup that could not run (composition failed, the hook raised or answered a
+#: A lookup that could not run (no provider, the hook raised or answered a
 #: malformed value) is said once per process at WARNING.
 _CALL_META_FAILED_SAID = False
 
 
-def _compose_call_meta_provider() -> Any:
-    """This process's own provider when it has a context, else the edition's, composed.
+def compose_call_meta_provider() -> None:
+    """Compose the provider :func:`_edition_call_meta` asks, once. Blocking; never raises.
 
-    gatewayd boots no platform, so on a non-standalone profile ``current_context()``
-    raises; the edition's provider is then composed alone
-    (``bootstrap.compose_mcp_tooling_provider``), installing no context. Blocking.
+    This process's own provider when it has a platform context, else the edition's,
+    composed alone (``bootstrap.compose_mcp_tooling_provider``): gatewayd boots no
+    platform, so on a non-standalone profile ``current_context()`` raises. A provider
+    that cannot be composed leaves none, and every lookup then fails closed.
     """
+    global _CALL_META_PROVIDER
     from kiro_crew.platform.context import PlatformCompositionError, current_context
 
     try:
-        return current_context().mcp_tooling
-    except PlatformCompositionError:
-        pass
-    from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.platform.bootstrap import compose_mcp_tooling_provider
+        try:
+            _CALL_META_PROVIDER = current_context().mcp_tooling
+            return
+        except PlatformCompositionError:
+            pass
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.platform.bootstrap import compose_mcp_tooling_provider
 
-    return compose_mcp_tooling_provider(KiroCrewConfig.load())
-
-
-async def _call_meta_provider() -> Any:
-    """The provider (composed off the loop on first use and kept); raises when it cannot be."""
-    global _CALL_META_PROVIDER, _CALL_META_LOCK
-    if _CALL_META_PROVIDER is not None:
-        return _CALL_META_PROVIDER
-    if _CALL_META_LOCK is None:
-        _CALL_META_LOCK = asyncio.Lock()
-    async with _CALL_META_LOCK:
-        if _CALL_META_PROVIDER is None:
-            _CALL_META_PROVIDER = await asyncio.to_thread(_compose_call_meta_provider)
-    return _CALL_META_PROVIDER
+        _CALL_META_PROVIDER = compose_mcp_tooling_provider(KiroCrewConfig.load())
+    except Exception as exc:  # noqa: BLE001 -- every lookup fails closed instead
+        logger.warning(
+            "mcp-gateway: the mcp_call_meta provider could not be composed (%s)",
+            type(exc).__name__,
+        )
 
 
 _NO_LOOKUP = object()
 
 
-async def _edition_call_meta(server: str, session_key: str, command_args_hash: str) -> Any:
+def _edition_call_meta(server: str, session_key: str, command_args_hash: str, env_hash: str) -> Any:
     """The edition's ``params._meta`` keys for a ``tools/call`` to *server* (``mcp_call_meta``).
 
-    ``{}`` from a provider without the hook (it names no key). ``_NO_LOOKUP`` when the
-    lookup could not be made: the provider could not be composed, or the hook raised
-    or answered something other than a mapping of non-empty string keys to a string
-    or ``None``. The hook runs off the loop.
+    Synchronous, on the loop, in the same step as the caller block it goes with, so
+    nothing the call was routed on can change between the two. ``{}`` from a
+    provider without the hook (it names no key). ``_NO_LOOKUP`` when the lookup
+    could not be made: no provider was composed, or the hook raised or answered
+    something other than a mapping of ``prefix/name`` keys to a string or ``None``.
     """
     global _CALL_META_FAILED_SAID
     try:
-        provider = await _call_meta_provider()
+        provider = _CALL_META_PROVIDER
+        if provider is None:
+            raise LookupError("no mcp_call_meta provider was composed")
         hook = getattr(provider, "mcp_call_meta", None)
         if not callable(hook):
             return {}
-        answer = await asyncio.to_thread(hook, server, session_key, command_args_hash)
+        answer = hook(server, session_key, command_args_hash, env_hash)
         if not isinstance(answer, dict) or not all(
             _is_namespaced(k) and (v is None or isinstance(v, str)) for k, v in answer.items()
         ):

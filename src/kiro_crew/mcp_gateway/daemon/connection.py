@@ -30,7 +30,7 @@ from kiro_crew.mcp_gateway.backend import (
     has_recyclable_in_flight,
 )
 from kiro_crew.mcp_gateway.backend_stubs import _relabel_stub
-from kiro_crew.mcp_gateway.backend_wire import ForwardWithdrawn, _edition_call_meta
+from kiro_crew.mcp_gateway.backend_wire import ForwardWithdrawn
 from kiro_crew.mcp_gateway.daemon import logger, session_describe
 from kiro_crew.mcp_gateway.daemon.admission_protocol import (
     _LEGACY_SPAWN_WAIT_SECS,
@@ -77,7 +77,6 @@ from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
 from kiro_crew.start_priority import priority_from_wire
 
 if TYPE_CHECKING:
-    from kiro_crew.mcp_caller import CallerContext
     from kiro_crew.mcp_gateway import gatewayd as facade
 else:
     from kiro_crew.mcp_gateway.daemon import facade
@@ -292,21 +291,6 @@ async def _attest_control_plane(
 def _admission(conn: _StubConn, backend: Optional[Backend]) -> Callable[[], bool]:
     """The write-time check a forward hands *backend* (``forward_from_stub(admitted=...)``)."""
     return lambda: not _barred(conn, backend)
-
-
-async def _call_meta_for(backend: Backend, msg: Any, caller: Optional[CallerContext]) -> Any:
-    """The edition's call meta for *msg* to *backend*, or ``None`` for a frame not a ``tools/call``.
-
-    Looked up before the routing checks of the forward it goes with, so the lookup's
-    await leaves none of them stale (``forward_from_stub(call_meta=...)``).
-    """
-    if not isinstance(msg, dict) or msg.get("method") != "tools/call":
-        return None
-    return await _edition_call_meta(
-        backend.pool_key.server_name,
-        caller.session_key if caller is not None else "",
-        backend.launch_hash,
-    )
 
 
 def _drop_if_confined(conn: _StubConn, backend: Optional[Backend]) -> bool:
@@ -1031,8 +1015,6 @@ async def _handle_connection(
             # A write that failed may still have delivered the call.
             unsent = True
             try:
-                # Before every routing check below, so its await leaves none stale.
-                call_meta = await _call_meta_for(backend, msg, caller)
                 if restart_for_agent:
                     restart_for_agent = False
                     agent_rebind_initialize = msg.get("method") == "initialize"
@@ -1069,7 +1051,6 @@ async def _handle_connection(
                     caller=forward_caller,
                     tenant_nonce=conn.tenant_nonce,
                     admitted=_admission(conn, backend),
-                    call_meta=call_meta,
                 )
             except ForwardWithdrawn:
                 # Never written: confinement landed while the call waited.
