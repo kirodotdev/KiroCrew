@@ -250,9 +250,10 @@ class _State:
 class _Request:
     """The two claims the owner gates read: the app scope and the caller."""
 
-    def __init__(self, user: str) -> None:
+    def __init__(self, user: str, headers: dict[str, str] | None = None) -> None:
         self.app = {"state": _State()}
         self.path = "/api/kas-login/kiro-cli"
+        self.headers = headers or {}
         self._items = {"app": "", "user": user}
 
     def __getitem__(self, key):
@@ -332,8 +333,46 @@ def test_the_bundle_status_offers_the_copy_only_to_the_machine_owner(
     monkeypatch.setattr(kas_bundle, "_chat_needs_sign_in", lambda: True)
     monkeypatch.setattr(kas_bundle, "_status_payload", lambda app: {})
 
-    owner = kas_bundle._reply_fields({}, owner=True, host_owner=True)
+    owner = kas_bundle._reply_fields({}, owner=True, host_owner=True, notice_owner=True)
     teammate = kas_bundle._reply_fields({}, owner=True, host_owner=False)
+    # A pane the relay forwards carries the owner's session, but not the offer.
+    relayed = kas_bundle._reply_fields({}, owner=True, host_owner=True, notice_owner=False)
 
     assert owner["kiro_cli_sign_in_offered"] is True
     assert teammate["kiro_cli_sign_in_offered"] is False
+    assert relayed["kiro_cli_sign_in_offered"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_relayed_pane_cannot_copy_it(route, vault, kiro_cli) -> None:
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
+
+    module, _rows = route
+    kiro_cli()
+
+    resp = await module.api_kas_login_kiro_cli(_Request("local-app", {PANE_RELAY_MARKER: "1"}))
+
+    assert resp.status == 403
+    assert vault.load("identity_center") is None
+
+
+def test_the_pane_relay_denies_the_copy_route() -> None:
+    from kiro_crew.dashboard.instance_pane_route_class import _DENY_CREDENTIAL
+
+    assert ("POST", "/api/kas-login/kiro-cli") in _DENY_CREDENTIAL
+
+
+def test_a_sign_out_during_the_copy_is_never_undone(vault, kiro_cli, monkeypatch) -> None:
+    kiro_cli()
+    real_read = adopt.read_kiro_cli_sign_in
+
+    def read_then_sign_out():
+        token = real_read()
+        # ``kirocrew kas logout`` lands while kiro-cli's store is being read.
+        vault.bump_signout_generation()
+        return token
+
+    monkeypatch.setattr(adopt, "read_kiro_cli_sign_in", read_then_sign_out)
+
+    assert adopt.adopt(vault) == adopt.SIGNED_OUT
+    assert vault.holds_no_identity()

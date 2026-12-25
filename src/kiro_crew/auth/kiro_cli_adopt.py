@@ -73,6 +73,7 @@ ADOPTED = "adopted"
 NOT_OFFERED = "not_offered"
 ALREADY_SIGNED_IN = "already_signed_in"
 STORE_FAILED = "token_store_failed"
+SIGNED_OUT = "signed_out"
 
 
 def _flow(value: object) -> str:
@@ -202,6 +203,9 @@ def read_kiro_cli_sign_in() -> Optional[KasToken]:
     now = datetime.now(timezone.utc)
     try:
         with contextlib.closing(con):
+            # One read transaction: the token, the registration and the profile
+            # come from the same state of the store, never across an account switch.
+            con.execute("BEGIN")
             found = None
             for prefix in KEY_PREFIXES:
                 found = _token_from(con, prefix, now)
@@ -255,7 +259,8 @@ def adopt(store: TokenStore) -> str:
 
     Answers :data:`ADOPTED`, :data:`NOT_OFFERED` (nothing to copy, or a host whose
     engine does not take the vault), :data:`ALREADY_SIGNED_IN` (the vault holds a
-    sign-in, lapsed or not, or one landed while this ran) or :data:`STORE_FAILED`.
+    sign-in, lapsed or not, or one landed while this ran), :data:`SIGNED_OUT` (a
+    sign-out landed while this ran) or :data:`STORE_FAILED`.
     The emptiness check and the save run under the vault's sign-out lock, the lock
     every sign-in save and sign-out holds, so a sign-in that lands at the same time
     is never overwritten.
@@ -267,12 +272,19 @@ def adopt(store: TokenStore) -> str:
             return NOT_OFFERED
     except Exception:  # noqa: BLE001
         return NOT_OFFERED
+    # Read before kiro-cli's store, compared under the lock: a sign-out that lands
+    # in between (any process, ``kirocrew kas logout`` included) is never undone,
+    # as for every login (``TokenStore.signout_generation``).
+    began = store.signout_generation()
     token = read_kiro_cli_sign_in()
     if token is None:
         return NOT_OFFERED
     answer = [ADOPTED]
 
     def _save_if_empty() -> None:
+        if store.signout_generation() != began:
+            answer[0] = SIGNED_OUT
+            return
         if not _vault_is_empty(store):
             answer[0] = ALREADY_SIGNED_IN
             return

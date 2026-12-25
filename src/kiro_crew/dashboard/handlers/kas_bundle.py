@@ -158,12 +158,13 @@ def _reply_fields(
         # (``kas_login._require_machine_owner``), so the dashboard offers a
         # teammate no sign-in for it.
         payload["chat_needs_sign_in"] = owner and _chat_needs_sign_in()
-        # Only beside that sign-in, and only for the machine owner, who alone may
-        # sign the Crew in: whether kiro-cli keeps a sign-in the strip's "Use my
-        # Kiro CLI sign-in" can copy (``auth.kiro_cli_adopt``). Read only then, so
-        # the poll of a signed-in Crew never opens kiro-cli's store for it.
+        # Only beside that sign-in, and only for the machine owner's own request,
+        # who alone may sign the Crew in (never a pane the relay forwards, whose
+        # copy would outlive the pane): whether kiro-cli keeps a sign-in the strip's
+        # "Use my Kiro CLI sign-in" can copy (``auth.kiro_cli_adopt``). Read only
+        # then, so the poll of a signed-in Crew never opens kiro-cli's store for it.
         payload["kiro_cli_sign_in_offered"] = False
-        if payload["chat_needs_sign_in"] and host_owner:
+        if payload["chat_needs_sign_in"] and notice_owner:
             from kiro_crew.dashboard.handlers.kas_login_kiro_cli import kiro_cli_sign_in_offered
 
             payload["kiro_cli_sign_in_offered"] = kiro_cli_sign_in_offered()

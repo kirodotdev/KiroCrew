@@ -282,6 +282,8 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/kas-login/device"),
         ("POST", "/api/kas-login/loopback"),
         ("POST", "/api/kas-login/poll"),
+        # Copying kiro-cli's sign-in persists it in the remote's vault too.
+        ("POST", "/api/kas-login/kiro-cli"),
         # Saving a KIRO_API_KEY persists a credential the remote signs in with.
         ("POST", "/api/kas-login/api-key"),
         # Saving the Kiro API key the remote's pods sign in with persists one too.
