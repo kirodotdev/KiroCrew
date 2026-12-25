@@ -22,7 +22,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from teammate_caller import enable_teammates
 
-from kiro_crew.dashboard import answering_mode, chat_delivery, deny_override
+from kiro_crew.dashboard import answering_mode, archived_prefix, chat_delivery, deny_override
+from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
 from kiro_crew.shared_crew import ssm_invites, turn_sender
 from kiro_crew.subagent_manager.continuation import QueuedFollowUp
 from kiro_crew.subagent_parts import admission_surface
@@ -31,6 +32,8 @@ OWNER = "owner"
 _INVITES = {"A": "a11ce0000001", "B": "b0b000000002"}
 KEY = {name: f"ssm:{invite}" for name, invite in _INVITES.items()}
 PEOPLE = (OWNER, "A", "B")
+#: Whose words a restart left unnamed (``turn_sender.UNNAMED``): never admitted.
+UNKNOWN = "?"
 SEEDS = range(int(os.environ.get("TEAMMATE_SEQUENCE_SEEDS", "300")))
 STEPS = 20
 
@@ -38,9 +41,28 @@ STEPS = 20
 @pytest.fixture(autouse=True)
 def _both_admitted(_floor_monkeypatch):
     enable_teammates(_floor_monkeypatch)
+    # Both teammates write in this chat, so text read back after a restart is unnamed.
+    _floor_monkeypatch.setattr(deny_override, "teammate_wrote_in_slot", lambda *_a: True)
     _floor_monkeypatch.setattr(
         ssm_invites, "_cache", {invite: {"secret_sha256": "x"} for invite in _INVITES.values()}
     )
+
+
+@pytest.fixture
+def records(tmp_path, monkeypatch):
+    """Run records (``state.json``) under *tmp_path*, which a restart keeps."""
+    import json
+
+    from kiro_crew import subagent_persistence_layout
+
+    monkeypatch.setattr(subagent_persistence_layout, "_SUBAGENTS_DIR", tmp_path)
+
+    def write(agent_id: str, **fields) -> None:
+        folder = tmp_path / agent_id
+        folder.mkdir(exist_ok=True)
+        (folder / "state.json").write_text(json.dumps(fields), encoding="utf-8")
+
+    return write
 
 
 def _sender(person: str) -> tuple[str, ...]:
@@ -49,7 +71,12 @@ def _sender(person: str) -> tuple[str, ...]:
 
 @dataclass
 class _Model:
-    """The rule over sets: who each piece of work rests on, and who is admitted."""
+    """The rule over sets: who each piece of work rests on, and who is admitted.
+
+    A restart keeps no memory: work that rested on a teammate then rests on words nobody
+    can name (:data:`UNKNOWN`, never admitted), and a sub-agent conversation is known by
+    its runs' records alone.
+    """
 
     admitted: dict[str, bool] = field(default_factory=lambda: {"A": True, "B": True})
     turn: set[str] | None = None
@@ -58,18 +85,23 @@ class _Model:
     run: set[str] | None = None
     run_off: bool = False
     follow_ups: list[tuple[set[str], bool]] = field(default_factory=list)
+    #: Everyone the runs of the current sub-agent conversation rested on.
+    conversation: set[str] | None = None
 
     def holds(self, people: set[str]) -> bool:
-        return all(self.admitted[p] for p in people)
+        return all(self.admitted.get(p, False) for p in people)
+
+    def turn_holds(self) -> bool:
+        return self.turn is not None and self.holds(self.turn)
 
     def run_follows(self) -> bool:
         return self.run is not None and not self.run_off and self.holds(self.run)
 
 
 class _World:
-    """The real slot, run and queue the steps act on."""
+    """The real slot, runs, queue and run records the steps act on."""
 
-    def __init__(self) -> None:
+    def __init__(self, records) -> None:
         from kiro_crew.dashboard.state import _ChatSlot
 
         self.slot = _ChatSlot("chat-1")
@@ -79,14 +111,22 @@ class _World:
         self.run: SimpleNamespace | None = None
         self.follow_ups: list[QueuedFollowUp] = []
         self.agents: dict[str, SimpleNamespace] = {}
-        self.state = SimpleNamespace(subagents=SimpleNamespace(_agents=self.agents))
+        self.manager = SimpleNamespace(_agents=self.agents)
+        self.state = SimpleNamespace(
+            subagents=self.manager, owner_id="", get_slot=lambda _k: self.slot
+        )
+        self.records = records
         self.texts = 0
+        self.runs = 0
+        self.conversation = ""
 
     def text(self) -> str:
         self.texts += 1
         return f"words {self.texts}"
 
-    def start(self, owner: bool, teammate: tuple[str, ...], entries: list[dict]) -> None:
+    def start(
+        self, owner: bool, teammate: tuple[str, ...], entries: list[dict], *, outside=False
+    ) -> None:
         """A turn opens as ``turn_entry`` opens it: its marks, then who it rests on."""
         slot = self.slot
         slot._turn_user_sent = True
@@ -95,19 +135,24 @@ class _World:
             bool(teammate) and not owner and deny_override.is_teammate_session(slot)
         )
         turn_sender.start_turn(slot, teammate, entries)
-        row = slot.append("user", self.text(), "msg msg-u", broadcast=False)
+        # A turn that takes no chat mode says so on its row (``outside_text.note_row``).
+        meta = {OUTSIDE_TEXT_META_KEY: True} if outside else None
+        row = slot.append("user", self.text(), "msg msg-u", broadcast=False, meta=meta)
         slot._turn_row = row
         turn_sender.note_row(slot, row, turn_sender.of_turn(slot))
 
-    def end(self) -> None:
-        """A turn ends as ``queue_cycle`` ends it."""
+    def clear_turn(self) -> None:
         slot = self.slot
-        turn_sender.row_noted_at_end(slot)
         slot._turn_row = None
         slot._turn_owner_sent = slot._turn_teammate_sent = slot._turn_user_sent = False
         slot._turn_teammate_who = slot._turn_contributors = ()
         slot._turn_foreign_steered = False
         slot._pending_steers.clear()
+
+    def end(self) -> None:
+        """A turn ends as ``queue_cycle`` ends it."""
+        turn_sender.row_noted_at_end(self.slot)
+        self.clear_turn()
 
     def drain(self, entries: list[dict]) -> None:
         """The queue drain's reduction of a batch (``queue_drain``), then the turn."""
@@ -121,7 +166,56 @@ class _World:
             )
             else ()
         )
-        self.start(owner, teammate, entries)
+        outside = any(e.get("restored") or e.get("outside") for e in entries)
+        if any(e.get("restored") for e in entries):
+            # ``turn_entry``: text read back from disk rests on words nobody can name.
+            teammate = turn_sender.merge(teammate, turn_sender.UNNAMED)
+        self.start(owner and not outside, teammate, entries, outside=outside)
+
+    def new_run(self, follows: bool, senders: tuple[str, ...], conversation: str) -> None:
+        """A run starts, and its session record names who it rests on."""
+        self.runs += 1
+        run_id = f"r{self.runs}"
+        if not conversation:
+            self.conversation = f"subagent:{run_id}"
+        self.run = SimpleNamespace(
+            id=run_id,
+            conversation_key=conversation,
+            app="",
+            done=False,
+            _deny_follows_chat_mode=follows,
+            _spawn_senders=senders,
+        )
+        self.agents[run_id] = self.run
+        self.follow_ups = []
+        self.save(self.run)
+
+    def save(self, run) -> None:
+        """What ``turn_session``'s session record or a steer's write keeps."""
+        self.records(
+            run.id,
+            conversation_key=run.conversation_key,
+            **{turn_sender.RECORD_SENDERS_KEY: list(run._spawn_senders)},
+        )
+
+    def continue_conversation(self, follows: bool, asking: tuple[str, ...]) -> None:
+        with deny_override.spawn_mode(None, follows, asking):
+            senders = admission_surface._take_spawn_senders(
+                self.manager, f"r{self.runs + 1}", False, self.conversation
+            )
+        if self.run is not None:
+            self.run.done = True
+        self.new_run(follows, senders, self.conversation)
+
+    def restart(self) -> None:
+        """Nothing in memory survives: rows, queue and records on disk do."""
+        self.clear_turn()
+        self.slot._row_senders.clear()
+        # A queue read back from disk keeps no origin marks (``slot_queue_repository``).
+        self.queue = [{"restored": True} for _ in self.queue]
+        self.agents.clear()
+        self.manager.__dict__.pop("_conversation_senders", None)
+        self.run, self.follow_ups = None, []
 
 
 def _entry(person: str) -> dict:
@@ -136,24 +230,29 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
     # Only someone admitted can send anything: a removed teammate's request is refused.
     person = rng.choice([p for p in PEOPLE if p == OWNER or model.admitted[p]])
     teammate = rng.choice(("A", "B"))
-    ops = ["revoke", "readmit"]
+    ops = ["revoke", "readmit", "restart"]
     if model.turn is None:
         ops += ["send"] + (["continue"] if model.last is not None else [])
     else:
         ops += ["send", "steer", "end", "retry"] + (["spawn"] if model.run is None else [])
+        if model.conversation is not None:
+            ops += ["continue-run"]
     if model.run is not None:
         # Twice as likely as the chat's steps: a run's orders need more of them.
-        ops += 2 * (["run-steer", "follow-up"] + (["dispatch"] if model.follow_ups else []))
+        ops += 2 * (
+            ["run-steer", "follow-up", "dismiss"] + (["dispatch"] if model.follow_ups else [])
+        )
     op = rng.choice(ops)
     accepted = rng.random() < 0.5
     log.append(f"{op}({person if op not in ('revoke', 'readmit') else teammate}, {accepted})")
+    me = {person} - {OWNER}
 
     if op == "send" and model.turn is None:
         world.start(person == OWNER, _sender(person), [])
-        model.turn = {person} - {OWNER}
+        model.turn = set(me)
     elif op == "send":
         world.queue.append(_entry(person))
-        model.queue.append({person} - {OWNER})
+        model.queue.append(set(me))
     elif op == "steer":
         world.client.steer = AsyncMock(return_value=accepted)
         outcome = await chat_delivery.steer_into_running_turn(
@@ -167,10 +266,10 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
         if outcome == chat_delivery.STEER_UNAVAILABLE:
             # The route queues a steer the turn refused: it runs as its own turn.
             world.queue.append(_entry(person))
-            model.queue.append({person} - {OWNER})
+            model.queue.append(set(me))
         else:
             assert accepted, outcome
-            model.turn |= {person} - {OWNER}
+            model.turn |= me
     elif op == "end":
         world.end()
         model.last, model.turn = model.turn, None
@@ -184,75 +283,88 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
         entry = {
             "_directive_owner_origin": slot._turn_owner_sent is True,
             "_directive_teammate_origin": turn_sender.of_retry(slot, True),
+            "outside": UNKNOWN in model.turn,
         }
         world.end()
         world.drain([entry])
         model.last = None
     elif op == "continue":
-        # ``continue_turn``: the entry names everyone the continued turn ran.
-        reached = turn_sender.of_rows(slot, slot.messages)
-        assert reached is not None, "this process saw every row"
-        world.drain(
-            [
-                {
-                    "_directive_owner_origin": person == OWNER,
-                    "_directive_teammate_origin": turn_sender.merge(_sender(person), reached),
-                }
-            ]
+        # ``continue_turn``: the entry names everyone the continued turn ran, read from the
+        # rows down to its request (``archived_prefix.request_marks``).
+        marks = archived_prefix.request_marks(reversed(slot.messages), "", slot._row_senders)
+        outside = marks.unnamed or marks.is_outside()
+        origin = (
+            turn_sender.UNNAMED
+            if marks.unnamed
+            else turn_sender.merge(_sender(person), marks.senders) if not outside else ()
         )
-        model.turn = model.last | ({person} - {OWNER})
+        entry = {
+            "_directive_owner_origin": person == OWNER and not outside,
+            "_directive_teammate_origin": origin,
+            "outside": outside,
+        }
+        if outside and not marks.unnamed:
+            entry[turn_sender.RESTS_ON_KEY] = turn_sender.merge(_sender(person), marks.senders)
+        world.drain([entry])
+        model.turn = model.last | me
     elif op == "spawn":
         follows = deny_override.turn_follows_chat_mode(slot)
-        world.run = SimpleNamespace(
-            id="r0",
-            conversation_key="",
-            app="",
-            done=False,
-            _deny_follows_chat_mode=follows,
-            _spawn_senders=turn_sender.of_turn(slot),
-        )
         world.agents.clear()
-        world.agents["r0"] = world.run
-        world.follow_ups = []
+        world.new_run(follows, turn_sender.of_turn(slot), "")
         model.run, model.run_off, model.follow_ups = set(model.turn), not follows, []
+        model.conversation = set(model.turn)
+    elif op == "continue-run":
+        # ``spawn_continue`` from the chat's running turn, after a restart too.
+        follows = deny_override.turn_follows_chat_mode(slot)
+        known = await deny_override.continuation_senders_known(
+            world.state, world.conversation.partition(":")[2], "dashboard:chat-1"
+        )
+        assert known, "every record here names its senders"
+        world.continue_conversation(follows, turn_sender.of_turn(slot))
+        model.conversation |= model.turn
+        model.run, model.run_off = set(model.conversation), not model.turn_holds()
+        model.follow_ups = []
     elif op == "run-steer":
         # ``run_control``: the run rests on the steerer once the text may reach it.
         token = turn_sender.run_steered(world.run, _sender(person))
         if not accepted:
             turn_sender.run_steer_refused(world.run, token)
         else:
-            model.run |= {person} - {OWNER}
+            if turn_sender.run_steer_added(world.run, token):
+                world.save(world.run)
+            model.run |= me
+            model.conversation |= me
     elif op == "follow-up":
         # ``run_control``: the message names its asker; the dispatch adds the run's.
         follows = answering_mode.run_follows(world.run)
         with deny_override.spawn_mode(None, follows, _sender(person)):
             world.follow_ups.append(QueuedFollowUp.asked_now(world.text()))
-        model.follow_ups.append((model.run | ({person} - {OWNER}), model.run_follows()))
+        model.follow_ups.append((model.run | me, model.run_follows()))
     elif op == "dispatch":
         # The run ended; its follow-ups start one continuation of its conversation.
-        old = world.run
-        new_id = f"r{len(world.agents)}"
         follows = all(m.follows_chat_mode for m in world.follow_ups)
-        with deny_override.spawn_mode(
-            None, follows, turn_sender.of_follow_ups(old, world.follow_ups)
-        ):
-            senders = admission_surface._take_spawn_senders(
-                SimpleNamespace(_agents=world.agents), new_id, False, "subagent:r0"
-            )
-        old.done = True
-        world.run = SimpleNamespace(
-            id=new_id,
-            conversation_key="subagent:r0",
-            app="",
-            done=False,
-            _deny_follows_chat_mode=follows,
-            _spawn_senders=senders,
-        )
-        world.agents[new_id] = world.run
-        world.follow_ups = []
+        world.continue_conversation(follows, turn_sender.of_follow_ups(world.run, world.follow_ups))
         model.run = model.run.union(*(people for people, _ in model.follow_ups))
+        model.conversation |= model.run
         model.run_off = not all(f for _, f in model.follow_ups)
         model.follow_ups = []
+    elif op == "dismiss":
+        # ``terminal_surface``: the record leaves memory; its senders stay by conversation.
+        turn_sender.keep_conversation(
+            world.manager.__dict__.setdefault("_conversation_senders", {}), world.run
+        )
+        world.agents.pop(world.run.id)
+        world.run, world.follow_ups = None, []
+        model.run, model.follow_ups = None, []
+    elif op == "restart":
+        world.restart()
+        if model.turn is not None:
+            model.last, model.turn = model.turn, None
+        # Rows that rested on a teammate name nobody now, nor does queued text.
+        if model.last:
+            model.last = model.last | {UNKNOWN}
+        model.queue = [{UNKNOWN} for _ in model.queue]
+        model.run, model.follow_ups = None, []
     elif op == "revoke":
         ssm_invites._cache.pop(_INVITES[teammate], None)  # type: ignore[union-attr]
         # A revoke inside Crew also ends the chat mode of every run they started for good
@@ -269,8 +381,8 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
 def _check(world: _World, model: _Model, log: list[str]) -> None:
     where = " -> ".join(log)
     if model.turn is not None:
-        assert deny_override.turn_is_owners(world.slot) is model.holds(
-            model.turn
+        assert (
+            deny_override.turn_is_owners(world.slot) is model.turn_holds()
         ), f"turn resting on {sorted(model.turn)}: {where}"
     if model.run is not None:
         assert (
@@ -280,9 +392,9 @@ def _check(world: _World, model: _Model, log: list[str]) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("seed", SEEDS)
-async def test_every_order_rests_on_whose_words_reached_it(seed: int) -> None:
+async def test_every_order_rests_on_whose_words_reached_it(seed: int, records) -> None:
     rng = random.Random(seed)
-    world, model, log = _World(), _Model(), []
+    world, model, log = _World(records), _Model(), []
     for _ in range(STEPS):
         await _step(rng, world, model, log)
         _check(world, model, log)
@@ -341,8 +453,8 @@ _FOUND = {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", sorted(_FOUND))
-async def test_each_found_order_rests_on_whose_words_reached_it(name: str) -> None:
-    world, model, log = _World(), _Model(), []
+async def test_each_found_order_rests_on_whose_words_reached_it(name: str, records) -> None:
+    world, model, log = _World(records), _Model(), []
     for step in _FOUND[name]:
         await _step(_Script(step), world, model, log)  # type: ignore[arg-type]
         _check(world, model, log)
@@ -470,10 +582,10 @@ def test_only_a_steer_the_run_never_saw_is_taken_back(detail: str, undone: bool)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("unresolved", [False, True])
 async def test_a_steer_the_client_still_holds_unresolved_keeps_its_sender(
-    unresolved: bool,
+    unresolved: bool, records
 ) -> None:
     """A False with the text still held (a late ``injected`` may run it) is no refusal."""
-    world = _World()
+    world = _World(records)
     world.start(True, (), [])
     world.client.steer = AsyncMock(return_value=False)
     world.client.held_steers_possibly_delivered = frozenset({"go on"} if unresolved else ())

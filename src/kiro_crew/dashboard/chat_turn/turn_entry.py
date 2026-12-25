@@ -416,7 +416,16 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # Every teammate whose words this turn runs, whatever gave it its mode: a
         # batch whose other entries are not the owner's or a teammate's, or a retry
         # of a turn someone else opened. Each is checked again at every call.
-        turn_sender.start_turn(slot, turn._directive_teammate_origin, turn._queued_entries)
+        # Text read back from disk names nobody: where a teammate may have written, the
+        # turn rests on words nobody here can name (``turn_sender.UNNAMED``).
+        _unnamed = bool(_turn_provenance_restored) and _rights.teammate_wrote_in_slot(state, slot)
+        turn_sender.start_turn(
+            slot,
+            turn_sender.merge(
+                turn._directive_teammate_origin, turn_sender.UNNAMED if _unnamed else ()
+            ),
+            turn._queued_entries,
+        )
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
         _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)

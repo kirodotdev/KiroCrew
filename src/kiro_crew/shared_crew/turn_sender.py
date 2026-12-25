@@ -43,10 +43,12 @@ from typing import Any
 __all__ = [
     "NO_SENDER",
     "RECORD_SENDERS_KEY",
+    "RESTS_ON_KEY",
     "ROW_SENDERS_KEPT",
     "RUN_STEER_NOT_DELIVERED",
     "Senders",
     "TEAMMATE_WORDS_META_KEY",
+    "UNNAMED",
     "merge",
     "keep_conversation",
     "note_row",
@@ -76,6 +78,10 @@ logger = logging.getLogger(__name__)
 #: The people whose words a teammate's turn runs, each ``<provider>:<subject>``.
 Senders = tuple[str, ...]
 NO_SENDER: Senders = ()
+#: Words whose sender nobody here can name now (a row or a queued text read back after a
+#: restart, where a teammate may have written): never admitted, so work resting on them,
+#: and every run and continuation that carries them on, holds no rights.
+UNNAMED: Senders = ("unnamed:words",)
 
 
 def sender_of(request: Any) -> Senders:
@@ -172,6 +178,12 @@ def of_turn(slot: Any) -> Senders:
     )
 
 
+#: Queue-entry key: teammates whose words the entry's text runs again, for a turn that
+#: takes no chat mode (a Continue of such a turn). Only rests the turn on them: unlike
+#: ``_directive_teammate_origin`` it never makes the turn a teammate's. Kept in memory.
+RESTS_ON_KEY = "_directive_rests_on"
+
+
 def start_turn(slot: Any, opener: object, entries: Any = ()) -> None:
     """Name who *slot*'s starting turn rests on: the teammate who sent it (*opener*, kept
     as ``_turn_teammate_who`` when ``_turn_teammate_sent`` was set) and everyone whose
@@ -179,7 +191,9 @@ def start_turn(slot: Any, opener: object, entries: Any = ()) -> None:
     teammate = getattr(slot, "_turn_teammate_sent", False) is True
     slot._turn_teammate_who = merge(opener) if teammate else NO_SENDER
     slot._turn_contributors = merge(
-        opener, *(entry.get("_directive_teammate_origin") for entry in entries or ())
+        opener,
+        *(entry.get("_directive_teammate_origin") for entry in entries or ()),
+        *(entry.get(RESTS_ON_KEY) for entry in entries or ()),
     )
     slot._turn_steer_holds = {}
     slot._turn_pre_steer = None

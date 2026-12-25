@@ -510,7 +510,9 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 _message_is_typed=False,
                 _directive_owner_origin=_owner_sent,
                 _directive_teammate_origin=(
-                    () if _reached is None else turn_sender.merge(sender_of(request), _reached)
+                    turn_sender.UNNAMED
+                    if _reached is None
+                    else turn_sender.merge(sender_of(request), _reached)
                 ),
                 # See ``api_chat``: an observed app must be NAMED, because the
                 # actor resolver's fallback is ``user``. ``""`` is the parameter's

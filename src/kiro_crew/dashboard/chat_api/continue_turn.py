@@ -543,7 +543,7 @@ async def continue_slot_turn(
             # A Continue ends a Stop's hold: the reports it kept follow this turn.
             stop_report_hold.release(state, slot)
             if not put_back:
-                slot.queue_insert(
+                _queue_id = slot.queue_insert(
                     0,
                     resume,
                     kind=SYNTHETIC_RECOVERY_KIND,
@@ -554,12 +554,24 @@ async def continue_slot_turn(
                         directive_owner_origin is True and not (_card_meta or _outside)
                     ),
                     directive_teammate_origin=(
-                        _senders.merge(directive_teammate_origin if _teammate else (), _reached)
-                        if not (_card_meta or _outside)
-                        else ()
+                        _senders.UNNAMED
+                        if _reached is None
+                        else (
+                            _senders.merge(directive_teammate_origin if _teammate else (), _reached)
+                            if not (_card_meta or _outside)
+                            else ()
+                        )
                     ),
                     directive_channel_origin=directive_channel_origin,
                 )
+                if (_outside or _card_meta) and _reached:
+                    # A turn that takes no mode still runs their words: whatever it
+                    # starts rests on them too (``turn_sender.RESTS_ON_KEY``).
+                    for _item in slot._queue:
+                        if _item.get("id") == _queue_id:
+                            _item[_senders.RESTS_ON_KEY] = _senders.merge(
+                                directive_teammate_origin if _teammate else (), _reached
+                            )
 
     # The queue entry is already committed; audit failure must not strand it.
     try:

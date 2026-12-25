@@ -1050,24 +1050,34 @@ def asking_senders(request: Any, state: Any) -> tuple[str, ...]:
 
 
 def _teammate_wrote_in(state: Any, session_key: str) -> bool:
-    """Whether a Shared Crew teammate may have written in the chat *session_key*: one of
-    its participants is not the owner. True when that cannot be told (no such chat, or a
-    sub-agent's or workflow's session), and False with the preview off. Never raises."""
+    """Whether a Shared Crew teammate may have written in the chat *session_key*
+    (:func:`teammate_wrote_in_slot`). True for a sub-agent's or workflow's session, or a
+    chat not found."""
+    if _crew_is_owners_alone():
+        return False
+    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+
+    get_slot = getattr(state, "get_slot", None)
+    slot = get_slot(dashboard_slot_key(session_key)) if callable(get_slot) else None
+    if not session_key.startswith("dashboard:") or slot is None:
+        return True
+    return teammate_wrote_in_slot(state, slot)
+
+
+def teammate_wrote_in_slot(state: Any, slot: Any) -> bool:
+    """Whether a Shared Crew teammate may have written in the chat *slot*: one of its
+    participants is not the owner. False with the preview off; True when it cannot be
+    read. Never raises."""
     if _crew_is_owners_alone():
         return False
     try:
-        from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
         from kiro_crew.shared_crew.owner import owner_principal_ids
         from kiro_crew.shared_crew.participants import ordered
 
-        get_slot = getattr(state, "get_slot", None)
-        slot = get_slot(dashboard_slot_key(session_key)) if callable(get_slot) else None
-        if not session_key.startswith("dashboard:") or slot is None:
-            return True
         owner = owner_principal_ids(str(getattr(state, "owner_id", "") or ""))
         return any(person.get("id") not in owner for person in ordered(slot))
     except Exception:  # noqa: BLE001 -- unreadable may be a teammate's
-        logger.warning("could not read who wrote in %s", session_key, exc_info=True)
+        logger.warning("could not read who wrote in %s", getattr(slot, "key", ""), exc_info=True)
         return True
 
 
