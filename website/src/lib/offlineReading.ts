@@ -36,10 +36,19 @@ export function useOfflineNow(): boolean {
   const store = useContext(ReactReduxContext)?.store as AppStore | undefined
   return useSyncExternalStore(store ? store.subscribe : noStore, () => {
     const d = store?.getState().dashboard
-    return !!d && !d.connected && !d.firstSocketPending
+    return !!d && isOfflineIn(d)
   })
 }
 const noStore = () => () => {}
+
+/** The same test outside React, for a handler that reads the store when it
+ *  runs (a keyboard shortcut). False in a page that does not read offline. */
+export function readsOfflineNow(d: { connected: boolean; firstSocketPending: boolean }): boolean {
+  return READS_OFFLINE && isOfflineIn(d)
+}
+function isOfflineIn(d: { connected: boolean; firstSocketPending: boolean }): boolean {
+  return !d.connected && !d.firstSocketPending
+}
 
 // When the socket came back from an outage. Module state, so every consumer
 // reads the same moment.

@@ -30,6 +30,7 @@ import { modelSupportsEffort } from '../../lib/effort'
 import { useAgents } from '../../hooks/useAgents'
 import { PREVIOUS_PROJECT_UNAVAILABLE, SESSION_FOLDER_UNAVAILABLE_EVENT } from '../../lib/sessionFolderNotice'
 import { DEFAULT_MODE_REFUSED_EVENT } from '../../lib/defaultModeNotice'
+import { readsOfflineNow } from '../../lib/offlineReading'
 
 const REASONING_EFFORT_LEVELS = ['', 'low', 'medium', 'high', 'xhigh', 'max']
 
@@ -195,6 +196,9 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
     : undefined
   useKeyboardShortcuts({ onToggleShortcutsModal: toggleShortcutsModal, onNewChat: () => {
     const s = appStore.getState()
+    // Offline the New Chat button is refused, so the shortcut is too: a
+    // create started now would pause and run on reconnect.
+    if (readsOfflineNow(s.dashboard)) return
     newChatMutation.mutate(newChatShortcutArgs(s.dashboard.slots, s.chat.activeSlot, queryClient.getQueryData<ChatFolder[]>(['chat-folders'])))
   }, disabled: shortcutsOpen, off: chordsOff,
     onToggleFocusMode: toggleFocusMode,

@@ -21,12 +21,13 @@ function useEnter() {
 
 /** A key that would change a held text field. Moving, selecting and copying
  *  (Ctrl/Cmd+C or A) stay native; cut, paste, undo and typing are refused.
- *  A number or range field steps its value on the arrow and page keys, so
- *  there those keys are refused too. */
+ *  A number, range, date or time field steps its value on the arrow and page
+ *  keys, so there those keys are refused too. */
 const FIELD_NAV_KEY = /^(?:Tab|Escape|Arrow(?:Left|Right|Up|Down)|Home|End|Page(?:Up|Down)|Shift|Control|Meta|Alt)$/
+const STEP_TYPES = new Set(['number', 'range', 'date', 'time', 'datetime-local', 'month', 'week'])
 const STEP_KEY = /^(?:Arrow(?:Left|Right|Up|Down)|Home|End|Page(?:Up|Down))$/
 function editsField(e: KeyboardEvent, el: Element): boolean {
-  const steps = el instanceof HTMLInputElement && (el.type === 'number' || el.type === 'range')
+  const steps = el instanceof HTMLInputElement && STEP_TYPES.has(el.type)
   if (steps && STEP_KEY.test(e.key)) return el.type === 'range' || !/^Arrow(?:Left|Right)$|^(?:Home|End)$/.test(e.key)
   if (FIELD_NAV_KEY.test(e.key)) return false
   if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.toLowerCase() === 'c' || e.key.toLowerCase() === 'a')) return false

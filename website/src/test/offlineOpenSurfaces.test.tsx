@@ -14,6 +14,7 @@ import { OfflineWatcher } from '../components/OfflineReading'
 import { OfflineInert } from '../components/OfflineInert'
 import { MicButton, HoldToTalkBar } from '../components/chat-input/VoiceControls'
 import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
+import { readsOfflineNow } from '../lib/offlineReading'
 import type { ChatMessage } from '../types'
 
 vi.mock('../lib/embedded', () => ({ isEmbeddedPane: vi.fn(() => true) }))
@@ -72,6 +73,23 @@ describe('surfaces open when the pane goes offline', () => {
     field.dispatchEvent(up); field.dispatchEvent(left)
     expect(up.defaultPrevented).toBe(true)
     expect(left.defaultPrevented).toBe(false)
+  })
+
+  it('refuses ArrowUp in a held date field and keeps moving between its parts', () => {
+    const { store } = renderWithProviders(<><OfflineWatcher /><OfflineInert><input aria-label="day" type="date" defaultValue="2026-12-25" /></OfflineInert></>)
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    const field = screen.getByLabelText('day')
+    const up = new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })
+    const right = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+    field.dispatchEvent(up); field.dispatchEvent(right)
+    expect(up.defaultPrevented).toBe(true)
+    expect(right.defaultPrevented).toBe(false)
+  })
+
+  it('reads a dropped socket as offline for a shortcut, and the first connect as online', () => {
+    expect(readsOfflineNow({ connected: false, firstSocketPending: false })).toBe(true)
+    expect(readsOfflineNow({ connected: false, firstSocketPending: true })).toBe(false)
+    expect(readsOfflineNow({ connected: true, firstSocketPending: false })).toBe(false)
   })
 
   it('keeps the hold-to-talk switch back to typing local and marks the hold bar offline', () => {
