@@ -56,6 +56,7 @@ import {
 } from '../api/crewBoard'
 import { artifactEntries, partitionBoardRows, rowKindLabelKey } from './crewBoardRows'
 import { prFactTags } from '../components/crew/prFactTags'
+import { ItemGuidanceChip } from '../components/crew/WorkerGuidanceChip'
 
 /** Theme tokens only. A literal hex or a palette class fails `no-raw-colors`,
  *  and more to the point a fixed palette would ignore the user's theme. */
@@ -339,6 +340,7 @@ function ItemRow({
             <span ref={titleRef} tabIndex={-1} className="text-[12px] font-medium" style={{ color: C.text }}>
               {item.title || item.item_id}
             </span>
+            <ItemGuidanceChip guidance={item.guidance} />
 
             {/* status (worker) and state (conductor) stay TWO chips. They are
                 different parties' claims about the same item and can legitimately
@@ -692,7 +694,7 @@ export default function CrewBoardPage() {
       <PageHeader title={i18nT('pages.crewBoard.page_title')} />
       <div className="px-4 pb-8 overflow-y-auto flex-1 min-h-0">
         {conductor ? (
-          <div className="pb-2">
+          <div className="pb-2 pl-rail-offset-0 pr-rail-offset-0">
             <Link
               to={`/chat?sid=${encodeURIComponent(conductor)}`}
               className="text-[11px] underline-offset-2 hover:underline"

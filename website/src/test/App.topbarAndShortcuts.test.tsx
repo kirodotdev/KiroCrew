@@ -4,14 +4,15 @@
 // the single import-outcome notice mount, the single agent-switch notice mount). App.test.tsx covers routing; the
 // module mocks and the matchMedia / ResizeObserver stubs below are copied from it
 // word for word.
-import { describe, it, expect, vi, onTestFinished } from 'vitest'
+import { describe, it, expect, vi, onTestFinished, beforeEach } from 'vitest'
+import { captureMockDefaults } from './mockDefaults'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { screen, act, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { namedCeiling } from './namedCeiling'
 import App from '../App'
-import { ApiError } from '../api/client'
+import { ApiError, api } from '../api/client'
 import { focusModeEnabled, __resetFocusMode } from '../hooks/useFocusMode'
 import { i18nT } from '../i18n/t'
 import { IS_MAC } from '../hooks/useKeyboardShortcuts'
@@ -138,6 +139,11 @@ async function mountShell() {
   return rendered
 }
 
+// Each test starts from these mocks' own answers: a cleared mock keeps the answer
+// an earlier test set, and the next test would read it.
+const restoreApiDefaults = captureMockDefaults(api)
+beforeEach(restoreApiDefaults)
+
 describe('mobile nav drawer insets', () => {
   /** The drawer's className, read from source: it only renders below 768px and
    *  jsdom applies no CSS, so a rendered assertion here would either need the
@@ -248,18 +254,23 @@ describe('Show search in the top bar setting', () => {
     }
   })
 
-  it('still opens Search everywhere from the shortcut when the trigger is hidden', () => {
+  it('still opens Search everywhere from the shortcut when the trigger is hidden', async () => {
+    // Command Bar off: the palette loads on the first open, after the setting is read.
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ dashboard: { command_bar_enabled: false } } as never)
     localStorage.setItem('mc-topbar-search', '0')
     try {
       renderWithProviders(<App />, { route: '/chat' })
       act(() => { fireEvent.keyDown(window, { key: 'k', ctrlKey: true }) })
-      expect(screen.getByRole('dialog', { name: 'Search everywhere' })).toBeInTheDocument()
+      // Waits across QuickSearchSurface's lazyRetry import of CommandPalette.
+      expect(await screen.findByRole('dialog', { name: 'Search everywhere' }, { timeout: 5000 })).toBeInTheDocument()
     } finally {
       localStorage.removeItem('mc-topbar-search')
     }
   })
 
-  it('keeps the trigger while keyboard shortcuts are off, since nothing else opens search', () => {
+  it('keeps the trigger while keyboard shortcuts are off, since nothing else opens search', async () => {
+    // Command Bar off: the palette loads on the first open, after the setting is read.
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ dashboard: { command_bar_enabled: false } } as never)
     localStorage.setItem('mc-topbar-search', '0')
     localStorage.setItem('mc-keyboard-shortcuts', '0')
     try {
@@ -268,7 +279,8 @@ describe('Show search in the top bar setting', () => {
       expect(trigger.parentElement!.parentElement).toHaveAttribute('data-topbar-overlay')
       expect(document.querySelector('header.topbar')).not.toHaveClass('topbar-no-search')
       fireEvent.click(trigger)
-      expect(screen.getByRole('dialog', { name: 'Search everywhere' })).toBeInTheDocument()
+      // Waits across QuickSearchSurface's lazyRetry import of CommandPalette.
+      expect(await screen.findByRole('dialog', { name: 'Search everywhere' }, { timeout: 5000 })).toBeInTheDocument()
     } finally {
       localStorage.removeItem('mc-keyboard-shortcuts')
       localStorage.removeItem('mc-topbar-search')
@@ -664,10 +676,10 @@ describe('onCycleReasoningEffort follows the session\'s harness', () => {
     expect(store.getState().chat.agentSwitchNotice?.message).toMatch(/takes no reasoning effort/)
 
     // An app-owned slot with no pin runs what the composer resolved its crew to, under the
-    // composer's own key (app included): a crew resolved to a no-effort model does not cycle.
+    // composer's own key (app and stamped kind included): a crew resolved to a no-effort model does not cycle.
     ;(api.chatSlotReasoningEffort as ReturnType<typeof vi.fn>).mockClear()
     store.dispatch({ type: 'chat/setAgentSwitchNotice', payload: null })
-    queryClient.setQueryData(['resolved-model', 'kirocrew', 'acp', 'my-app'], 'claude-haiku-4.5')
+    queryClient.setQueryData(['resolved-model', 'kirocrew', 'acp', 'my-app', ''], 'claude-haiku-4.5')
     store.dispatch({ type: 'dashboard/sseSlots', payload: [{ key: 'slot-1', messages: 0, running: false, agent: 'kirocrew', app: 'my-app', model: '', reasoning_effort: 'low' }] })
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'D', code: 'KeyD', altKey: true, shiftKey: true, bubbles: true }))
@@ -734,6 +746,95 @@ describe('onCycleApprovalMode and onCyclePrevApprovalMode no-slot cases', () => 
   })
 })
 
+describe('the approval cycle while YOLO is on for the whole gateway', () => {
+  beforeEach(async () => {
+    const { store } = await import('../store')
+    const before = store.getState().dashboard.status
+    const mode = store.getState().dashboard.approvalMode
+    onTestFinished(() => {
+      store.dispatch({ type: 'dashboard/sseStatus', payload: { ...(before ?? {}), yolo_scope: before?.yolo_scope ?? 'off' } })
+      store.dispatch({ type: 'dashboard/changeApprovalMode/fulfilled', payload: mode })
+    })
+  })
+
+  it.each([
+    ['forward', 'F', 'KeyF'],
+    ['backward', 'V', 'KeyV'],
+  ])('sends nothing on the %s step, as the locked picker does', async (_dir, key, code) => {
+    const { api } = await import('../api/client')
+    const { store } = await import('../store')
+    ;(api.chatMode as ReturnType<typeof vi.fn>).mockClear()
+    store.dispatch({ type: 'dashboard/changeApprovalMode/fulfilled', payload: 'yolo' })
+    store.dispatch({ type: 'dashboard/sseStatus', payload: { yolo_scope: 'gateway' } })
+    store.dispatch({ type: 'dashboard/sseSlots', payload: [{ key: 'slot-1', messages: 0, running: false }] })
+    store.dispatch({ type: 'chat/setActiveSlot', payload: 'slot-1' })
+    renderWithProviders(<App />, { route: '/chat' })
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key, code, altKey: true, shiftKey: true, bubbles: true }))
+    })
+    expect(api.chatMode).not.toHaveBeenCalled()
+  })
+
+  it('refuses a one-chat pick before it can turn the gateway YOLO off', async () => {
+    const { api } = await import('../api/client')
+    const { store } = await import('../store')
+    const { changeApprovalMode } = await import('../store/dashboardSlice')
+    ;(api.chatMode as ReturnType<typeof vi.fn>).mockClear()
+    store.dispatch({ type: 'dashboard/changeApprovalMode/fulfilled', payload: 'yolo' })
+    store.dispatch({ type: 'dashboard/sseStatus', payload: { yolo_scope: 'gateway' } })
+    const r = await store.dispatch(changeApprovalMode({ mode: 'trust', slot: 'slot-1' }))
+    expect(r.meta.requestStatus).toBe('rejected')
+    expect((r.payload as { code: string }).code).toBe('gateway_yolo_on')
+    expect(api.chatMode).not.toHaveBeenCalled()
+  })
+})
+
+describe('the approval cycle steps from the active chat', () => {
+  beforeEach(async () => {
+    const { store } = await import('../store')
+    const mode = store.getState().dashboard.approvalMode
+    onTestFinished(() => { store.dispatch({ type: 'dashboard/changeApprovalMode/fulfilled', payload: mode }) })
+  })
+
+  it.each([
+    ['backward', 'V', 'KeyV', 'trust'],
+    ['forward', 'F', 'KeyF', 'normal'],
+  ])('steps %s from the chat\'s own YOLO, not the dashboard-wide mode', async (_dir, key, code, expected) => {
+    const { api } = await import('../api/client')
+    const { store } = await import('../store')
+    ;(api.chatMode as ReturnType<typeof vi.fn>).mockClear()
+    // The dashboard-wide value is Reads; this chat holds its own YOLO.
+    store.dispatch({ type: 'dashboard/changeApprovalMode/fulfilled', payload: 'trust_reads' })
+    store.dispatch({ type: 'dashboard/sseSlots', payload: [{ key: 'slot-1', messages: 0, running: false, chat_yolo_remaining_secs: 600 }] })
+    store.dispatch({ type: 'chat/setActiveSlot', payload: 'slot-1' })
+    renderWithProviders(<App />, { route: '/chat' })
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key, code, altKey: true, shiftKey: true, bubbles: true }))
+    })
+    expect(api.chatMode).toHaveBeenLastCalledWith(expected, 'slot-1')
+  })
+
+  it('says so when the gateway could not save the mode the cycle picked', async () => {
+    const { api } = await import('../api/client')
+    const { ApiError } = await import('../api/apiError')
+    const { store } = await import('../store')
+    ;(api.chatMode as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new ApiError(503, 'refused', JSON.stringify({ code: 'mode_not_saved' })),
+    )
+    store.dispatch({ type: 'chat/setAgentSwitchNotice', payload: null })
+    store.dispatch({ type: 'dashboard/changeApprovalMode/fulfilled', payload: 'normal' })
+    store.dispatch({ type: 'dashboard/sseSlots', payload: [{ key: 'slot-1', messages: 0, running: false }] })
+    store.dispatch({ type: 'chat/setActiveSlot', payload: 'slot-1' })
+    renderWithProviders(<App />, { route: '/chat' })
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', code: 'KeyF', altKey: true, shiftKey: true, bubbles: true }))
+    })
+    await waitFor(() => {
+      expect(store.getState().chat.agentSwitchNotice?.message).toMatch(/could not be saved/i)
+    })
+  })
+})
+
 describe('onCycleReasoningEffort no-slot cases', () => {
   it('does not cycle reasoning effort when no active slot', async () => {
     const { api } = await import('../api/client')
@@ -786,6 +887,20 @@ describe('onCycleApprovalMode and onCyclePrevAgent shortcuts', () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Z', code: 'KeyZ', altKey: true, shiftKey: true, bubbles: true }))
     })
     expect(api.chatSlotAgent).toHaveBeenCalledWith('slot-1', 'kirocrew')
+  })
+
+  it('never cycles forward into YOLO, which Settings turns on', async () => {
+    const { api } = await import('../api/client')
+    const { store } = await import('../store')
+    ;(api.chatMode as ReturnType<typeof vi.fn>).mockClear()
+    // The chat is on Trust, its own mode.
+    store.dispatch({ type: 'dashboard/sseSlots', payload: [{ key: 'slot-1', messages: 0, running: false, trust: true }] })
+    store.dispatch({ type: 'chat/setActiveSlot', payload: 'slot-1' })
+    renderWithProviders(<App />, { route: '/chat' })
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', code: 'KeyF', altKey: true, shiftKey: true, bubbles: true }))
+    })
+    expect(api.chatMode).toHaveBeenCalledWith('normal', 'slot-1')
   })
 
   it('cycles approval mode backward on Alt+Shift+V', async () => {
@@ -897,8 +1012,8 @@ describe('Alt+Shift+S/X model cycling via React Query cache', () => {
     store.dispatch({ type: 'dashboard/sseSlots', payload: [{ key: 'slot-1', messages: 0, running: false, agent: 'kirocrew', model: '' }] })
     store.dispatch({ type: 'chat/setActiveSlot', payload: 'slot-1' })
     const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
-    queryClient.setQueryData(['resolved-model', 'kirocrew', 'acp', ''], 'claude-haiku-4.5')
-    queryClient.setQueryData(['resolved-model', agent, 'acp', ''], 'claude-opus-4.6')
+    queryClient.setQueryData(['resolved-model', 'kirocrew', 'acp', '', ''], 'claude-haiku-4.5')
+    queryClient.setQueryData(['resolved-model', agent, 'acp', '', ''], 'claude-opus-4.6')
     queryClient.setQueryData(['slot-selection-capabilities', 'slot-1'], { known: false, effort_supported: false, effort_levels: [] })
     queryClient.setQueryData(['slot-selection-capabilities', 'slot-2'], { known: false, effort_supported: false, effort_levels: [] })
     try {

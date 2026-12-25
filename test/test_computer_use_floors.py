@@ -61,7 +61,7 @@ class _Stub(UnsupportedBackend):
     def window_bounds(self, app):  # type: ignore[no-untyped-def]
         return self.bounds
 
-    def click(self, app, rec, req):  # type: ignore[no-untyped-def]
+    def click(self, app, rec, req, *, budget=None):  # type: ignore[no-untyped-def]
         self.calls.append("click")
         return DriverResult(ok=True, text="clicked")
 
@@ -69,11 +69,11 @@ class _Stub(UnsupportedBackend):
         self.calls.append("drag")
         return DriverResult(ok=True, text="dragged")
 
-    def type_text(self, app, rec, text):  # type: ignore[no-untyped-def]
+    def type_text(self, app, rec, text, *, budget=None):  # type: ignore[no-untyped-def]
         self.calls.append("type_text")
         return DriverResult(ok=True, text="typed")
 
-    def press_key(self, app, rec, key):  # type: ignore[no-untyped-def]
+    def press_key(self, app, rec, key, *, budget=None):  # type: ignore[no-untyped-def]
         self.calls.append("press_key")
         return DriverResult(ok=True, text="pressed")
 
@@ -193,37 +193,47 @@ class TestCaptureFloor:
 class TestPointerConfinement:
     def test_inside_point_reaches_the_backend(self) -> None:
         stub = _Stub(_snap())
-        _service(stub).click(APP, None, ClickRequest(method="app_post", point=(10.0, 10.0)))
+        _service(stub).click(
+            APP, None, ClickRequest(method="app_post", point=(10.0, 10.0)), session_key=None
+        )
         assert stub.calls == ["click"]
 
     def test_outside_point_is_refused_before_the_backend(self) -> None:
         stub = _Stub(_snap())
         with pytest.raises(ComputerUseError, match="outside"):
-            _service(stub).click(APP, None, ClickRequest(method="app_post", point=(500.0, 10.0)))
+            _service(stub).click(
+                APP, None, ClickRequest(method="app_post", point=(500.0, 10.0)), session_key=None
+            )
         assert stub.calls == []
 
     def test_drag_end_outside_is_refused(self) -> None:
         stub = _Stub(_snap())
         with pytest.raises(ComputerUseError, match="outside"):
-            _service(stub).drag(APP, DragRequest(start=(1.0, 1.0), end=(150.0, 1.0)))
+            _service(stub).drag(
+                APP, DragRequest(start=(1.0, 1.0), end=(150.0, 1.0)), session_key=None
+            )
         assert stub.calls == []
 
     def test_unknown_bounds_fail_closed(self) -> None:
         stub = _Stub(_snap(), bounds=None)
         with pytest.raises(ComputerUseError, match="unknown"):
-            _service(stub).click(APP, None, ClickRequest(method="app_post", point=(1.0, 1.0)))
+            _service(stub).click(
+                APP, None, ClickRequest(method="app_post", point=(1.0, 1.0)), session_key=None
+            )
         assert stub.calls == []
 
     def test_element_click_needs_no_bounds(self) -> None:
         stub = _Stub(_snap(), bounds=None)
         rec = ElementRec(index=0, role="button")
-        _service(stub).click(APP, rec, ClickRequest(method="accessibility"))
+        _service(stub).click(APP, rec, ClickRequest(method="accessibility"), session_key=None)
         assert stub.calls == ["click"]
 
     def test_native_confinement_is_left_to_the_native_driver(self) -> None:
         stub = _Stub(_snap(), bounds=None)
         stub.confines_points_natively = True
-        _service(stub).click(APP, None, ClickRequest(method="app_post", point=(999.0, 999.0)))
+        _service(stub).click(
+            APP, None, ClickRequest(method="app_post", point=(999.0, 999.0)), session_key=None
+        )
         assert stub.calls == ["click"]
 
     @pytest.mark.parametrize(
@@ -249,6 +259,18 @@ class TestSelfWindowAndLaunch:
         own = AppRef(name="Firefox", pid=9, window_id=2, window_title="Settings — Atlas - Firefox")
         assert floors.representative_window([plain, own]) is own
 
+    def test_a_passed_bot_name_is_used_without_reading_the_config(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def unread() -> str:
+            raise AssertionError("the dashboard name was read although the caller passed it")
+
+        monkeypatch.setattr(enable_state, "dashboard_bot_name", unread)
+        plain = AppRef(name="Firefox", pid=9, window_id=1, window_title="News")
+        own = AppRef(name="Firefox", pid=9, window_id=2, window_title="Atlas - Firefox")
+        assert floors.representative_window([plain, own], bot_name="Atlas") is own
+        assert floors.representative_window([plain, own], bot_name="") is plain
+
     @pytest.mark.parametrize(
         "query",
         [
@@ -256,17 +278,27 @@ class TestSelfWindowAndLaunch:
             "..\\evil",
             "C:\\Windows\\cmd.exe",
             "https://x",
-            "sh -c 'id'; x",
+            "sh -c /bin/id",
             "-e",
             "~/bin/x",
-            "a|b",
+            "a\nb",
         ],
     )
     def test_launch_query_must_be_a_name(self, query: str) -> None:
         assert floors.check_launch_query(query)
+        assert floors.check_launch_query(query, shell_syntax=True)
 
     @pytest.mark.parametrize(
         "query", ["Calculator", "gnome-calculator", "Snipping Tool", "Visual Studio Code"]
     )
     def test_plain_names_pass(self, query: str) -> None:
         assert floors.check_launch_query(query) is None
+        assert floors.check_launch_query(query, shell_syntax=True) is None
+
+    @pytest.mark.parametrize(
+        "query", ["sh -c 'id'; x", "a|b", "Brother iPrint&Scan", "$HOME", "%APPDATA%", "x`y`"]
+    )
+    def test_shell_syntax_is_refused_only_when_asked(self, query: str) -> None:
+        """A native catalog name can hold ``&``; the downloaded driver asks for this."""
+        assert floors.check_launch_query(query) is None
+        assert floors.check_launch_query(query, shell_syntax=True)

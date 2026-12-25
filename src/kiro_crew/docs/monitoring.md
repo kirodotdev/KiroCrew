@@ -23,6 +23,16 @@ anonymously from a channel, while private Bitbucket pull requests and Azure DevO
 pull requests that need operator authentication must be started from a dashboard
 conversation.
 
+For a private Bitbucket Cloud pull request, put one of these in the operator's
+`.env`:
+
+| Credential | Sent as |
+|---|---|
+| `BITBUCKET_ACCESS_TOKEN`, a workspace or repository access token | `Authorization: Bearer` |
+| `BITBUCKET_EMAIL` with `BITBUCKET_API_TOKEN`, a personal Atlassian API token | `Authorization: Basic` |
+
+When both are set, the access token is used.
+
 Use a finite legacy loop instead when the decision depends on generic comments,
 advisory findings, another forge, a deployment, a ticket, or a custom objective.
 

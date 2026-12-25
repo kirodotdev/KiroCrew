@@ -1,4 +1,4 @@
-import { useMutation, useQuery, type QueryClient } from '@tanstack/react-query'
+import { useMutation, type QueryClient } from '@tanstack/react-query'
 
 import { api } from '../../../api/client'
 import type { KiroCrewAgent } from '../../../components/AgentSelector'
@@ -6,6 +6,7 @@ import { filterInteractiveModels, legacyCodexEffort, modelWithoutEffort } from '
 import { useDefaultEffort } from '../../../hooks/useDefaultEffort'
 import { useProjectGit } from '../../../hooks/useProjectGit'
 import { useSettingsDefaultModel } from '../../../hooks/useSettingsDefaultModel'
+import { useSlotInheritedModel } from '../../../hooks/useSlotInheritedModel'
 import { i18nT } from '../../../i18n/t'
 import { effortInForce, effortOffOnAuto, modelSupportsEffort, selectionCapabilitiesFailed } from '../../../lib/effort'
 import { displayModel, modelChipMarker } from '../../../lib/model'
@@ -33,7 +34,7 @@ interface ComposerChipsOptions {
   selectionCapabilitiesQ: {
     isError: boolean
     error?: unknown
-    data?: { models_backend?: string; effort_supported?: boolean | null; effort_levels?: string[]; effort_unapplied?: string; effort_running?: string; effort_inherited?: boolean }
+    data?: { models_backend?: string; effort_supported?: boolean | null; effort_levels?: string[]; effort_unapplied?: string; effort_running?: string; effort_inherited?: boolean; pin_row?: { pin: string; row: string } }
   }
   dispatch: AppDispatch
   queryClient: QueryClient
@@ -60,15 +61,11 @@ export function useComposerChips({
   queryClient,
   showActionError,
 }: ComposerChipsOptions) {
-  // Resolve model for existing slots that don't have one stored. A slot an app
-  // owns also asks for that app's own model setting, which its session starts on.
+  // Resolve model for existing slots that don't have one stored (see
+  // useSlotInheritedModel, which the split pane reads too).
   const _slotAgentName = (currentSlot && !currentSlot.model) ? (currentSlot.agent || defaultAgent || 'default') : ''
-  const _slotApp = (_slotAgentName && currentSlot?.app) || ''
-  const { data: _slotResolvedModel } = useQuery({
-    queryKey: ['resolved-model', _slotAgentName, provider.id, _slotApp],
-    queryFn: () => provider.resolveModel(_slotAgentName, _slotApp || undefined),
-    enabled: !!_slotAgentName,
-  })
+  const _slotKind = (_slotAgentName && currentSlot?.agent_kind) || ''
+  const _slotResolvedModel = useSlotInheritedModel(currentSlot, defaultAgent, provider)
   // The agent the composer's "set as default" row acts on: the active slot's
   // agent, else whichever agent a new session would open on.
   //
@@ -116,7 +113,7 @@ export function useComposerChips({
   // Derived, not mirrored into state via an effect: the effect form cost an extra
   // render pass every time the query settled, for a value that is a pure function
   // of the query result.
-  const resolvedModel = _slotResolvedModel || ''
+  const resolvedModel = _slotResolvedModel
   // The model to DISPLAY for this slot. A slot can stay pinned to a model the
   // account can no longer run (a plan downgrade leaves the pin behind): the
   // backend withholds it at spawn and runs the session on its own default, so
@@ -139,6 +136,10 @@ export function useComposerChips({
   // A slot with no pick names the model an engine promotion moved its session
   // onto while the session still serves it, else the model it inherits.
   const promoted = !!currentSlot?.served_model && currentSlot?.served_model === currentSlot?.engine_promoted_model
+  // The list row the chat's own pick is a spelling of, while it answers for that pick.
+  const _pinAnswer = selectionCapabilitiesQ.data?.pin_row
+  const _pinRowRaw = _pinAnswer && currentSlot?.model && _pinAnswer.pin === currentSlot.model ? _pinAnswer.row : ''
+  const pinRow = codexPairModels ? modelWithoutEffort(_pinRowRaw) : _pinRowRaw
   const shownModel = displayModel(
     (!currentSlot?.model && promoted && servedModel) || displayPin,
     displayModels,
@@ -147,6 +148,7 @@ export function useComposerChips({
     // Names the backend's own choice when the slot inherits, so the chip is not
     // a bare `auto` for a session running one specific model.
     servedModel,
+    pinRow,
   )
   // An unknown effort verdict leaves the currently shown model to answer.
   const effortCaps = selectionCapabilities ?? selectionCapabilitiesQ.data
@@ -171,10 +173,12 @@ export function useComposerChips({
     displayModels,
     _modelsUnconfirmed,
     currentSlot?.model_withheld,
+    '',
+    pinRow,
   )
   // The chip says `default` only for the Settings default; a model picked for
   // the user (Auto router, withheld pin's fallback) is marked `auto` instead.
-  const chipDefault = useSettingsDefaultModel(_slotAgentName, codexPairModels)
+  const chipDefault = useSettingsDefaultModel(_slotAgentName, codexPairModels, _slotKind)
   const modelMarker = modelChipMarker(
     currentSlot?.model || '',
     shownModel,

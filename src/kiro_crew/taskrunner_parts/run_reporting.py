@@ -14,7 +14,6 @@ Instance fields read: ``_consolidator``, ``_conversation_log``, ``_ctx``, ``_les
 from __future__ import annotations
 
 import asyncio
-import logging
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,18 +27,17 @@ from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.learn import Lesson
 from kiro_crew.llm_helpers import stream_and_collect_json
 from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
-from kiro_crew.session import BACKGROUND_KEY
+from kiro_crew.session import BACKGROUND_AGENT, BACKGROUND_KEY
 from kiro_crew.task_models import Project, Task
 from kiro_crew.task_reporter import notify
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
 from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
+    from kiro_crew.vector_memory import LessonWriteResult
 
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 #: ``(task_id, run.error, refusal text)`` of the last planning sandbox refusal in the
 #: running task's context. A context value, not a module cache: a task starts from a copy
@@ -140,6 +138,21 @@ def _log_task(self: TaskRunner, history_key: str, run: Project, task: Task) -> N
     loop.run_in_executor(None, _do).add_done_callback(_report)
 
 
+def _log_refused_lesson(task_index: int, reason: str | None) -> None:
+    """One line naming why a store refused a task's lesson; never the rule text."""
+    logger.info("Lesson from task %d refused: %s", task_index, reason or "refused")
+
+
+def _log_declined_lesson(task_index: int, result: LessonWriteResult) -> None:
+    """One line naming why the store kept a task's lesson out; never the rule text.
+
+    A write that did not store the lesson (``deduped``: a stored lesson covers the
+    rule or outranks it) is neither listed as learned nor announced.
+    """
+    reason = result.reason or result.outcome.value
+    logger.info("Lesson from task %d not stored: %s", task_index, reason)
+
+
 async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = None) -> None:
     # Global persistence switch (memory.persistence_enabled), plus
     # memory.writes_enabled and memory.lesson_extraction_enabled:
@@ -169,6 +182,8 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
             if run is not None:
                 await self._bind_run_execution(run, runtime_key)
             private_vectors = await context.ensure_store(private_store)
+        from kiro_crew.constants import MAX_SHORT_STRING
+
         prompt = (
             "A task failed after multiple attempts.\n\n"
             f'Task: "{task.title}"\n'
@@ -177,6 +192,8 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
             '{"rule": "what to always do", '
             '"negative": "what to never do", '
             '"category": "tool"}\n\n'
+            f'"rule" and "negative" are each at most {MAX_SHORT_STRING} characters: '
+            "a longer lesson is refused whole, so state it briefly.\n\n"
             "Respond with ONLY valid JSON."
         )
         agent = run.agent if run else ""
@@ -219,6 +236,10 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
                 private_vectors.write_lesson, rule, category, negative, "task_runner"
             )
             if write_result.outcome.value == "refused":
+                _log_refused_lesson(task.index, write_result.reason)
+                return
+            if not write_result.stored:
+                _log_declined_lesson(task.index, write_result)
                 return
         elif self._consolidator and self._consolidator._vector_store:
             # write_lesson embeds via blocking urllib (Ollama); offload to
@@ -232,16 +253,20 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
                 "task_runner",
             )
             if write_result.outcome.value == "refused":
+                _log_refused_lesson(task.index, write_result.reason)
+                return
+            if not write_result.stored:
+                _log_declined_lesson(task.index, write_result)
                 return
         else:
             if lesson_store is None:
                 return
-            # Offloaded for the same reason as write_lesson above, and now
+            # Offloaded for the same reason as write_lesson above, and
             # necessarily so: LessonStore locks per PATH, so instances in
             # different components share one lock. A dashboard writer holding
             # it across its read-and-rewrite would stall this loop if save()
-            # ran here. The lock is what makes the write atomic, so the fix is
-            # to move the caller off the loop rather than to weaken it.
+            # ran here. The lock is what makes the write atomic, so the save
+            # runs off the loop rather than under a weaker lock.
             outcome = await asyncio.to_thread(
                 lesson_store.save,
                 Lesson(
@@ -252,6 +277,7 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
                 ),
             )
             if outcome == "refused":
+                _log_refused_lesson(task.index, None)
                 return
         logger.info("Lesson extracted from task %d: %s", task.index, rule)
         if run:
@@ -281,15 +307,24 @@ async def _call_llm_for_lesson(
             )
         # Not a person's turn: a person-only directive is refused and audited;
         # the JSON text is left as it is, so the refusal lives in its SEL row.
+        from kiro_crew.dashboard.handlers.usage import turn_usage_row
         from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
 
-        # The agent spec's own PreToolUse hooks first, as on a step's turn.
-        return await stream_and_collect_json(
+        # The background session runs its own agent, whatever the run's is.
+        async with turn_usage_row(
+            session_key,
             client,
-            prompt,
-            on_event=person_only_directive_refuser(session_key, []),
-            spec_hooks=SessionSpecGate(client, session_key),
-        )
+            surface="bg:task_lesson",
+            trigger="workflow",
+            agent=agent if runtime_key else BACKGROUND_AGENT,
+        ):
+            # The agent spec's own PreToolUse hooks first, as on a step's turn.
+            return await stream_and_collect_json(
+                client,
+                prompt,
+                on_event=person_only_directive_refuser(session_key, []),
+                spec_hooks=SessionSpecGate(client, session_key),
+            )
     except Exception:
         logger.debug("LLM lesson extraction call failed", exc_info=True)
         return None

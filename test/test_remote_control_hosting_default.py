@@ -328,6 +328,89 @@ def test_status_says_when_it_is_on_only_by_default(tmp_path, monkeypatch, capsys
     assert capsys.readouterr().out == f"Remote Control: on\n   {BY_DEFAULT_NOTICE}\n"
 
 
+def _status(tmp_path, monkeypatch, capsys, tunnel: dict, as_json: bool) -> str:
+    from kiro_crew.remote_control.cli import run
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"tunnel": tunnel}), encoding="utf-8")
+    monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: path)
+    monkeypatch.setattr("kiro_crew.config.loader.config_local_path", lambda: tmp_path / "l.json")
+    with pytest.raises(SystemExit):
+        run(argparse.Namespace(remote_control_action="status", json=as_json))
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+def test_status_of_an_empty_config_with_no_sign_in_is_not_on(
+    tmp_path, monkeypatch, capsys, as_json: bool
+) -> None:
+    # A new install, nobody signed in: the test's own empty sign-in vault is read.
+    from kiro_crew.remote_control.cli import NO_HOSTING_SIGN_IN_NOTICE
+
+    # A key in the environment never stands in for the sign-in.
+    monkeypatch.setenv("KIRO_API_KEY", "stand-in-key")
+    out = _status(tmp_path, monkeypatch, capsys, {}, as_json)
+    if as_json:
+        assert json.loads(out) == {
+            "requested": True,
+            "locked": False,
+            "by_default": True,
+            "hosting_sign_in_found": False,
+        }
+    else:
+        assert out == f"Remote Control: no hosting sign-in found\n   {NO_HOSTING_SIGN_IN_NOTICE}\n"
+        assert "company SSO sign-in" in out and "remote-control off" in out
+        assert "Remote Control: on" not in out
+        assert "not connected" not in out
+
+
+_PROFILE = "arn:aws:codewhisperer:us-east-1:000000000000:profile/STANDINPROFILE"
+_TEAM_KEY = {"relay_lease_credential": KEY_FILE, "relay_lease_token_type": "API_KEY"}
+
+
+@pytest.mark.parametrize(
+    ("identity", "profile", "tunnel", "lts", "headline"),
+    [
+        # On only by default: "on" only for a stored sign-in that can own a personal Crew.
+        ("builder_id", "", {}, False, "no hosting sign-in found"),
+        ("social", _PROFILE, {}, False, "no hosting sign-in found"),
+        ("identity_center", "", {}, False, "no hosting sign-in found"),
+        ("identity_center", _PROFILE, {}, False, "on"),
+        ("external_idp", _PROFILE, {}, False, "on"),
+        # Someone ran `on`, a team key, an LTS build: as before, whatever the sign-in.
+        (None, "", {"relay_enabled": True}, False, "on"),
+        (None, "", _TEAM_KEY, False, "on"),
+        (None, "", {}, True, "off"),
+    ],
+    ids=[
+        "builder-id",
+        "social",
+        "no-profile",
+        "identity-center",
+        "external-idp",
+        "turned-on",
+        "team-key",
+        "lts",
+    ],
+)
+def test_status_says_no_hosting_sign_in_only_for_a_default_personal_crew_without_one(
+    tmp_path, monkeypatch, capsys, identity, profile: str, tunnel: dict, lts: bool, headline: str
+) -> None:
+    from kiro_crew import edition
+
+    token = None if identity is None else SimpleNamespace(identity=identity, profile_arn=profile)
+    vault = SimpleNamespace(resolve=lambda: token)
+    monkeypatch.setattr("kiro_crew.auth.bridge.default_token_store", lambda: vault)
+    monkeypatch.setattr(edition, "is_lts", lambda: lts)
+    text = _status(tmp_path, monkeypatch, capsys, tunnel, False)
+    assert text.splitlines()[0] == f"Remote Control: {headline}"
+    state = json.loads(_status(tmp_path, monkeypatch, capsys, tunnel, True))
+    if headline == "no hosting sign-in found":
+        assert state["hosting_sign_in_found"] is False
+    else:
+        assert "hosting_sign_in_found" not in state
+
+
 def _workload_host(monkeypatch: pytest.MonkeyPatch, region: str) -> None:
     monkeypatch.setenv("KIROCREW_WORKLOAD_IDENTITY", "spiffe")
     monkeypatch.setenv("KIROCREW_WORKLOAD_IDENTITY_SVID_FILE", "/run/stand-in/svid")
@@ -648,6 +731,38 @@ async def test_the_default_notice_is_said_once(tmp_path, monkeypatch, caplog) ->
     assert any("reachable through the Kiro relay" in r.getMessage() for r in caplog.records)
     # A restart, a later connect, or a deleted note: never again.
     assert not await default_notice.announce(state)
+    assert len(state.notification_bus.notes) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("personal", [True, False], ids=["personal", "team"])
+async def test_a_personal_crews_notice_says_only_its_owner_gets_in(
+    tmp_path, monkeypatch, personal: bool
+) -> None:
+    from kiro_crew.remote_control import default_notice, setting
+
+    monkeypatch.setattr(default_notice, "record_path", lambda: tmp_path / "notice.json")
+    monkeypatch.setattr(setting, "by_default", lambda: True)
+    state = SimpleNamespace(notification_bus=_Bus())
+
+    assert await default_notice.announce(state, personal=personal)
+    (note,) = state.notification_bus.notes
+    if personal:
+        assert "Only your own Kiro account can reach this Crew" in note.body
+        assert "from your other devices" in note.body
+        assert "your chats and settings" in note.body
+        assert "kirocrew remote-control off" in note.body
+        assert "Turn off in Settings → Remote Crew" in note.body
+        assert "People the Kiro relay lets open this Crew" not in note.body
+    else:
+        # A team or workload Crew keeps its text, word for word.
+        assert note.body == (
+            "Remote Control is on by default for this Crew's personal sign-in, team key or "
+            "workload identity. People the Kiro relay lets open this Crew can now reach it. "
+            "To turn it off: kirocrew remote-control off"
+        )
+    # Either text is said once.
+    assert not await default_notice.announce(state, personal=personal)
     assert len(state.notification_bus.notes) == 1
 
 

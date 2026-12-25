@@ -22,9 +22,7 @@ def _ledger_home(tmp_path, monkeypatch):
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "kirocrew-home"))
 
 
-# ---------------------------------------------------------------------------
 # Unit tests
-# ---------------------------------------------------------------------------
 
 class TestLedgerCRUD:
     def test_record_and_get(self):
@@ -129,9 +127,7 @@ class TestLedgerEntry:
         assert restored.type == entry.type
 
 
-# ---------------------------------------------------------------------------
 # Property tests
-# ---------------------------------------------------------------------------
 
 _app_name = st.from_regex(r"[a-z][a-z0-9\-]{0,15}", fullmatch=True)
 _dep_key = st.from_regex(r"capability/(mcp|skills|agents)/[a-z][a-z0-9\-]{0,20}", fullmatch=True)
@@ -204,9 +200,7 @@ class TestLedgerProperties:
             assert dep in user_ids
 
 
-# ---------------------------------------------------------------------------
 # Legacy key compatibility (pre-rename ledgers)
-# ---------------------------------------------------------------------------
 
 
 def _write_raw_ledger(entries: dict) -> None:

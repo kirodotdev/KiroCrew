@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useImeGuard } from '../../hooks/useImeGuard'
 // By path, not from the app-sdk barrel: that barrel is published to third-party
 // apps through the vendor stub, and a host-namespaced cache client is not part
 // of that contract.
@@ -353,6 +354,7 @@ function archiveAttribution(f: BackupArchive, remote: RemoteBackup | null): stri
 }
 
 export function BackupSection({ account }: { account: string }) {
+  const ime = useImeGuard()
   const qc = useQueryClient()
   const appKey = useAppQueryKey()
   const [showRemote, setShowRemote] = useState(false)
@@ -738,10 +740,10 @@ export function BackupSection({ account }: { account: string }) {
                     // Same keys as the three rename editors on this page. A reader
                     // habituated by those presses Enter here, and losing the name to
                     // a key that works everywhere else is the worst version of it.
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') submitLabel()
-                      if (e.key === 'Escape') { labelSaveClaimed.current = false; setEditingLabel(false); labelMut.reset() }
-                    }}
+                    {...ime.bindEnter({
+                      onEnter: submitLabel,
+                      onEscape: () => { labelSaveClaimed.current = false; setEditingLabel(false); labelMut.reset() },
+                    })}
                     autoFocus
                     disabled={labelMut.isPending}
                     data-testid="backup-install-name"

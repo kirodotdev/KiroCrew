@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.context")
 
 # Per-message lessons (``memory.inject_lessons_per_turn``): at most this many
-# lessons and characters on one follow-up message. Every block stays in the
+# lessons and characters on one message. Every block stays in the
 # conversation, so the bound is per message; `_ShownLessons` keeps a lesson from
 # being sent again.
 _TURN_LESSONS_MAX = 3
@@ -71,7 +71,12 @@ class _ShownLessons:
     def shown(self, text: str) -> bool:
         # Blocks render one "- <text>" line per lesson, so matching the whole
         # line keeps a short lesson inside a longer one from reading as shown.
-        return hash(text) in self.sent or f"- {text}\n" in self.startup_block
+        if hash(text) in self.sent or f"- {text}\n" in self.startup_block:
+            return True
+        # The startup block places a lesson that carries a marker scrubbed.
+        from kiro_crew.vector_memory_runtime.lessons import startup_lesson_text
+
+        return f"- {startup_lesson_text(text)}\n" in self.startup_block
 
     def add(self, texts: Iterator[str]) -> None:
         for text in texts:
@@ -83,6 +88,63 @@ class _ShownLessons:
         duplicate = _ShownLessons(self.startup_block)
         duplicate.sent = dict(self.sent)
         return duplicate
+
+
+def lesson_query(
+    builder: ContextBuilder,
+    session_key: str | None,
+    text: str,
+    *,
+    request: str,
+    matches_skills: bool,
+    person_sent: bool,
+    fresh: bool,
+) -> str:
+    """The text this turn ranks preferences and lessons by.
+
+    Read by a resume's re-send, a re-send after a compaction and the per-message read,
+    and by the session start on a turn that matches no skill.
+
+    *text* on a turn that *matches_skills*; when a person also sent it, *request* (the
+    person's request: the hook's output on a hook rewrite, otherwise what session start
+    ranks by, so an ``@prompt`` turn's prompt body) is kept as *session_key*'s last
+    request, up to ``MAX_LONG_STRING`` characters; a longer one is cut and logged.
+    A turn that matches no skill ranks by that request, or by nothing when there is
+    none: the first turn of a *fresh* conversation (not a resume) starts the record
+    again, so a new conversation on the same key never ranks by the one before. No
+    *session_key*, no record. Each request the session bound drops is counted and logged.
+    """
+    if not session_key:
+        return text if matches_skills else ""
+    # Imported at call time, like every Kiro Crew name an owner reads. The re-send ranks
+    # the kept request by its words, as session start ranks the whole request, so the
+    # bound is the cap on one message; across the sessions kept, memory stays bounded.
+    from kiro_crew.validation import MAX_LONG_STRING
+
+    keep = matches_skills and person_sent
+    if keep and len(request) > MAX_LONG_STRING:
+        logger.info(
+            "Kept requests for continuation lessons: kept the first %d of a %d-character request",
+            MAX_LONG_STRING,
+            len(request),
+        )
+    key = builder._cap_memo_key(session_key)
+    with builder._lessons_shown_lock:
+        if keep:
+            builder._lesson_queries[key] = request[:MAX_LONG_STRING]
+            builder._lesson_queries.move_to_end(key)
+            while len(builder._lesson_queries) > _LESSONS_SHOWN_SESSIONS:
+                builder._lesson_queries.popitem(last=False)
+                builder._lesson_queries_dropped += 1
+                logger.info(
+                    "Kept requests for continuation lessons: dropped the oldest session's"
+                    " request (%d dropped since start, %d sessions kept)",
+                    builder._lesson_queries_dropped,
+                    _LESSONS_SHOWN_SESSIONS,
+                )
+        elif fresh:
+            builder._lesson_queries.pop(key, None)
+        return text if matches_skills else builder._lesson_queries.get(key, "")
 
 
 def turn_lessons_block(
@@ -97,7 +159,7 @@ def turn_lessons_block(
     execution_context: Any,
     context_groups: frozenset[str] | None,
 ) -> str:
-    """The ``memory.inject_lessons_per_turn`` block for one follow-up message, or ``""``.
+    """The ``memory.inject_lessons_per_turn`` block for one message, or ``""``.
 
     Reads the same store the session-start lessons block reads -- a private
     member's own prepared store, otherwise the workspace's vector store --
@@ -115,8 +177,9 @@ def turn_lessons_block(
     builds, and the real record is never touched.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.config import load_memo
 
-    cfg = ctx.KiroCrewConfig.load()
+    cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
     mode = cfg.memory.inject_lessons_per_turn
     if mode == "off":
         return ""
@@ -180,7 +243,7 @@ def turn_lessons_block(
     from kiro_crew import injection_receipts
 
     # A shadow turn records even when nothing matches, so the report can count
-    # the follow-up turns checked as well as the lessons chosen.
+    # the turns checked as well as the lessons chosen.
     if shadow:
         injection_receipts.record_stage(
             injection_receipts.INJECT_LESSONS_PER_TURN,
@@ -761,12 +824,14 @@ def _lessons_renderer(
     project: str | None,
     caps: _budgets._ResolvedCaps,
     query_text: str,
+    exclude_keys: frozenset[str] = frozenset(),
 ) -> Callable[[int], str]:
     """The lessons renderer for whichever store answers: member, vector, named or global JSONL.
 
     Shared by the session-start block and its post-compaction copy, so both read
     the same store under the same population rule. The renderer takes the hard
-    character cap it may fill.
+    character cap it may fill. *exclude_keys* are lessons already sent whole ahead
+    of the block (pinned memory); only a vector store can hold a pin.
     """
     # V1 only: the JSONL store answers when the vector store is absent OR not yet
     # populated, and stays silent once it holds lessons.
@@ -813,6 +878,7 @@ def _lessons_renderer(
                 hard_cap=hard_cap,
                 directive_budget=caps.lessons_startup,
                 experience_budget=caps.lesson_experience,
+                exclude_keys=exclude_keys,
                 **order,
             )
 
@@ -836,6 +902,7 @@ def _lessons_renderer(
                 hard_cap=hard_cap,
                 directive_budget=caps.lessons_startup,
                 experience_budget=caps.lesson_experience,
+                exclude_keys=exclude_keys,
                 **order,
             )
 
@@ -876,12 +943,29 @@ def _fit_preferences(memory_ctx: str, memory: MemoryStore, room: int) -> str:
     """
     if len(memory_ctx) <= room:
         return memory_ctx
-    omitted_chars = len(memory_ctx) - max(0, room)
-    notice = (
-        f"\n[Context budget: omitted {omitted_chars} chars of "
-        "preferences above the model-safe protected-content ceiling; "
-        f"read {memory._preferences_file} for the complete file.]\n"
-    )
+
+    def _notice(omitted: int | None) -> str:
+        what = "the preferences" if omitted is None else f"{omitted} chars of preferences"
+        return (
+            f"\n[Context budget: omitted {what} "
+            "above the model-safe protected-content ceiling; "
+            f"read {memory._preferences_file} for the complete file.]\n"
+        )
+
+    total = len(memory_ctx)
+    # Reserve the longest numbered notice (every char omitted), then take back the
+    # chars a count with fewer digits frees, so the head is as long as still fits.
+    keep = max(0, room - len(_notice(total)))
+    while keep < total and keep + 1 + len(_notice(total - keep - 1)) <= room:
+        keep += 1
+    head = memory_ctx[:keep]
+    omitted_chars = total - keep
+    notice = _notice(omitted_chars)
+    if not head and len(notice) > max(room, len(_notice(total - max(0, room)))):
+        # Nothing fits, and the true notice is longer than both the room and a notice
+        # that counts only the chars past room: the bare notice drops its count, so it
+        # stays true and fits wherever that one does.
+        notice = _notice(None)
     logger.warning(
         "Preferences exceed model-safe ceiling: chars=%d room=%d; keeping the head",
         len(memory_ctx),
@@ -896,7 +980,7 @@ def _fit_preferences(memory_ctx: str, memory: MemoryStore, room: int) -> str:
         omitted_chars=omitted_chars,
         budget_chars=max(0, room),
     )
-    return memory_ctx[: max(0, room - len(notice))] + notice
+    return head + notice
 
 
 def compaction_preferences_block(
@@ -964,6 +1048,9 @@ def compaction_lessons_block(
     essentials: str,
     query_text: str,
     session_key: str | None = None,
+    reserved: int = 0,
+    exclude_keys: frozenset[str] = frozenset(),
+    hard_cap: int | None = None,
 ) -> str:
     """The session-start lessons block again, for the first turn after a compaction.
 
@@ -975,7 +1062,11 @@ def compaction_lessons_block(
     lessons, and nothing for a private member whose own store is not prepared --
     Global lessons never stand in for it. The startup budgets apply, ranked
     against *query_text*. A store that cannot be read costs the block, never the
-    turn.
+    turn. *reserved* is the characters already placed ahead of it in the protected
+    context (the session's pinned memory), so the two together stay under it.
+    *exclude_keys* are the lessons that pinned memory sent whole: they are left out
+    here, so their share of the budgets goes to the next lessons. *hard_cap*, when
+    given, is the room :func:`refit_lessons` left the block, and replaces that one.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -1019,8 +1110,11 @@ def compaction_lessons_block(
             project=project,
             caps=caps,
             query_text=query_text,
+            exclude_keys=exclude_keys,
         )
-        return renderer(max(1, caps.protected_context - len(essentials)))
+        if hard_cap is None:
+            hard_cap = caps.protected_context - len(essentials) - reserved
+        return renderer(max(1, hard_cap))
     # Both libraries: the stores use the compat module (pysqlite3 where installed),
     # and a store on the stdlib one raises its own Error class, which the compat
     # module's does not catch (see sqlite_wal._OPERATIONAL_ERRORS).
@@ -1319,6 +1413,11 @@ def session_start_store_preview(
     return families
 
 
+def _added_by_sending(text: str) -> int:
+    """How much longer *text* is in the sent message, which spells an em dash ``--``."""
+    return len(text.translate(_markers._MULTIBYTE_TABLE)) - len(text)
+
+
 def refit_lessons(
     blocks: _budgets.ContextParts,
     *,
@@ -1329,7 +1428,9 @@ def refit_lessons(
 ) -> int:
     """Re-render lessons when protected content passed the model-safe ceiling.
 
-    Returns the protected character count after any re-render.
+    Returns the protected character count after any re-render. Only the ceiling counts the
+    text as it is sent (:func:`_added_by_sending`); background admission, which reads the
+    returned count, sizes every block as it was built.
     """
     parts = blocks.parts
     protected_parts = blocks.protected
@@ -1341,18 +1442,21 @@ def refit_lessons(
     protected_chars = (
         len(essentials) + blocks.held_chars + sum(len(parts[i]) for i in protected_parts)
     )
+    sent_chars = protected_chars + sum(
+        _added_by_sending(text) for text in (essentials, *(parts[i] for i in protected_parts))
+    )
     if (
-        protected_chars > caps.protected_context
+        sent_chars > caps.protected_context
         and lessons_renderer is not None
         and lessons_part_index is not None
     ):
         logger.warning(
             "Protected context exceeds model-safe ceiling: chars=%d ceiling=%d; "
             "trimming lessons first",
-            protected_chars,
+            sent_chars,
             caps.protected_context,
         )
-        protected_without_lessons = protected_chars - len(parts[lessons_part_index])
+        protected_without_lessons = sent_chars - len(parts[lessons_part_index])
         parts[lessons_part_index] = lessons_renderer(
             max(1, caps.protected_context - protected_without_lessons)
         )

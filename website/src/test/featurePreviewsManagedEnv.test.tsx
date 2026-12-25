@@ -57,13 +57,13 @@ afterEach(() => {
 describe('Feature previews: Kiro Managed Environments', () => {
   it('is hidden when the sign-in values are not set', async () => {
     renderSection(false)
-    await waitFor(() => expect(screen.getByRole('switch', { name: 'KAS sub-agents' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Kiro Agent sub-agents' })).toBeInTheDocument())
     expect(screen.queryByRole('switch', { name: NAME })).toBeNull()
   })
 
   it('is hidden on a gateway that does not report it', async () => {
     renderSection(undefined)
-    await waitFor(() => expect(screen.getByRole('switch', { name: 'KAS sub-agents' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Kiro Agent sub-agents' })).toBeInTheDocument())
     expect(screen.queryByRole('switch', { name: NAME })).toBeNull()
   })
 
@@ -71,7 +71,8 @@ describe('Feature previews: Kiro Managed Environments', () => {
     renderSection(true)
     const toggle = await screen.findByRole('switch', { name: NAME })
     expect(toggle).toHaveAttribute('aria-checked', 'false')
-    expect(screen.getByText('Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew. Turning this on opens none until you launch one.')).toBeInTheDocument()
+    const tip = toggle.closest('[data-setting-label]')?.querySelector('[data-settings-hint] [title]')?.getAttribute('title')
+    expect(tip).toMatch(/^Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew\./)
   })
 
   it('shows on a plain install while the stored switch is on, and turning it off hides it', async () => {

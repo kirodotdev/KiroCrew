@@ -204,6 +204,17 @@ describe('command bar — artifacts view', () => {
     expect(artifacts).toHaveBeenCalledWith({ q: undefined })
   })
 
+  it('keeps focus in the search field when the view is entered by click', async () => {
+    mount()
+    await waitFor(() => expect(hasRow('Search Artifacts')).toBe(true))
+    const row = rowByText('Search Artifacts')
+    // A press that is not cancelled moves focus to the clicked row in a browser,
+    // taking it off the field the reader is about to type the name into.
+    expect(pressMouse(row)).toBe(false)
+    await waitFor(() => expect(screen.getByRole('button', { name: /Back to all commands/ })).toBeTruthy())
+    expect(document.activeElement).toBe(screen.getByRole('combobox'))
+  })
+
   it('searches by NAME only — no content scan and no snippet', async () => {
     artifacts.mockResolvedValue({ artifacts: [ARTIFACTS[0]] })
     mount()

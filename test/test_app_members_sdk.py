@@ -60,8 +60,8 @@ class _Rows:
         self.rows.append(kwargs)
 
 
-@pytest.fixture(autouse=True)
-def _isolated_home(tmp_path, _floor_monkeypatch):
+@pytest.fixture(autouse=True, name="_isolated_home")
+def isolated_home_fixture(tmp_path, _floor_monkeypatch):
     """Every test writes into its own data home, never the live one."""
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     (tmp_path / "home").mkdir()
@@ -73,15 +73,15 @@ def _isolated_home(tmp_path, _floor_monkeypatch):
     reset_degraded_observations()
 
 
-@pytest.fixture()
-def rows(monkeypatch) -> list[dict[str, Any]]:
+@pytest.fixture(name="rows")
+def rows_fixture(monkeypatch) -> list[dict[str, Any]]:
     sink = _Rows()
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: sink)
     return sink.rows
 
 
-@pytest.fixture()
-def granted(monkeypatch) -> dict[str, Any]:
+@pytest.fixture(name="granted")
+def granted_fixture(monkeypatch) -> dict[str, Any]:
     """Both apps declare the grant and stand enabled; each switchable."""
     state: dict[str, Any] = {"declares": True, "enabled": True}
 
@@ -137,7 +137,7 @@ class _Manager:
         self.agents[key] = agent or ""
         self.live.add(key)
         if self.on_open is not None:
-            self.on_open(key)
+            await asyncio.to_thread(self.on_open, key)
         return _Provider(), True, False
 
     def get_agent(self, key: str) -> str:
@@ -268,8 +268,12 @@ def test_no_method_takes_an_app_name() -> None:
         AppMembersSDK.retire,
     ):
         assert "app" not in inspect.signature(method).parameters
+    # Only a create names an agent, one of the app's own (level 63,
+    # ``test_app_members_agent``): a turn runs the Bot's worker and a list or a retire
+    # reads no agent. No method takes a template: the Bot runs the conductor and its
+    # worker as every Bot does, on its own file.
+    for method in (AppMembersSDK.list, AppMembersSDK.run, AppMembersSDK.retire):
         assert "agent" not in inspect.signature(method).parameters
-    # Nor a template: the Bot runs the conductor and its worker as every Bot does.
     assert "template" not in inspect.signature(AppMembersSDK.create).parameters
 
 
@@ -567,6 +571,24 @@ def test_the_apps_bots_are_counted_from_the_roster(granted, monkeypatch) -> None
     assert _create(name="Second").name == "Second"
 
 
+def test_a_retry_at_the_limit_is_told_the_name_is_taken(granted, monkeypatch) -> None:
+    from kiro_crew.config.paths import kiro_agents_dir
+
+    monkeypatch.setattr(members_sdk, "MAX_OWNED_MEMBERS", 2)
+    _create(name="First")
+    last = _create(name="Last")
+    made = _made()
+    # The create that took the last place went through and its answer was lost.
+    assert _refused(_sdk().create("Last")) == members_sdk.NAME_TAKEN
+    kiro_agents_dir().mkdir(parents=True, exist_ok=True)
+    (kiro_agents_dir() / "helper.json").write_text(
+        json.dumps({"name": "helper", "description": "an operator agent"}), encoding="utf-8"
+    )
+    assert _refused(_sdk().create("helper")) == members_sdk.NAME_IS_AN_AGENT
+    assert _refused(_sdk().create("New")) == members_sdk.TOO_MANY_MEMBERS
+    assert _made() == made and last.name in _roster()
+
+
 def test_a_persons_bot_is_never_taken_over_by_name(granted, rows) -> None:
     _person_bot("alice")
     before = _roster()["alice"]
@@ -676,6 +698,29 @@ def test_the_roster_record_alone_names_a_bots_app(granted) -> None:
     assert [m.member_id for m in _run(_sdk().list())] == [mine.member_id, "left-behind"]
     assert _run(_sdk().retire("left-behind")) is True
     assert "left-behind" not in _roster()
+
+
+def test_the_list_masks_free_text_as_the_roster_does(granted) -> None:
+    # ``config.json`` is writable outside the create rule (an owner edit, an agents sync),
+    # so a credential-shaped value read back is masked whole, as ``/v1/crew/bots`` masks it.
+    from kiro_crew.dashboard.handlers.agents import _roster_mask
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    mine = _create()
+    # Benign text passes through unchanged.
+    assert _run(_sdk().list()) == (mine,)
+    assert mine.description == "finds work"
+    token = f"token {github_classic(seed=33)}"
+
+    def mutate(doc: dict) -> dict:
+        doc["agents"][mine.name]["display_name"] = token
+        doc["agents"][mine.name]["description"] = token
+        return doc
+
+    update_config_locked(mutate=mutate)
+    (listed,) = _run(_sdk().list())
+    assert token not in (listed.display_name, listed.description)
+    assert listed.display_name == listed.description == _roster_mask(token)
 
 
 def test_a_bot_that_no_longer_names_the_app_is_left_out(granted) -> None:
@@ -952,6 +997,80 @@ def test_each_turn_starts_a_fresh_session_on_the_same_key(granted, turning) -> N
     assert _run(_sdk(manager_=sessions).run(listed.member_id, "two")) == "done"
     assert sessions.destroyed == [_turn_key(member)] * 4
     assert [m["message"] for m in turning["streams"]] == ["one", "two"]
+
+
+def test_a_turns_reply_is_text_that_names_the_turn_in_its_audit_row(granted, rows, turning) -> None:
+    member = _create()
+    got = _run(_sdk(manager_=_Manager()).run(member.member_id, "go"))
+    # Still the reply text for a caller that treats it as one.
+    assert isinstance(got, str) and got == "done" and got.upper() == "DONE"
+    assert isinstance(got, members_sdk.MemberTurnReply)
+    prefix, _, digits = got.response_id.partition("_")
+    assert prefix == "resp" and len(digits) == 32 and int(digits, 16) >= 0
+    # The engine reported nothing for this turn, so there is no usage.
+    assert got.usage is None
+    (allowed,) = [r for r in rows if r["operation"] == "app_member_turn"]
+    assert f"response={got.response_id}" in allowed["resources"]
+    again = _run(_sdk(manager_=_Manager()).run(member.member_id, "go"))
+    assert again.response_id != got.response_id
+
+
+def test_a_turns_reply_copies_with_its_id_and_usage() -> None:
+    import copy
+
+    reply = members_sdk.MemberTurnReply(
+        "done", response_id="resp_" + "a" * 32, usage={"credits": 2.0}
+    )
+    for again in (copy.copy(reply), copy.deepcopy(reply)):
+        assert isinstance(again, members_sdk.MemberTurnReply) and again == "done"
+        assert (again.response_id, again.usage) == (reply.response_id, reply.usage)
+
+
+@pytest.mark.parametrize(
+    ("billed", "usage"),
+    [
+        ({"credits": 1.5}, {"credits": 1.5}),
+        (
+            {"input_tokens": 10, "output_tokens": 5},
+            {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+        ),
+        (
+            {
+                "input_tokens": 3,
+                "cache_read_tokens": 40,
+                "cache_creation_tokens": 7,
+                "output_tokens": 5,
+            },
+            {"input_tokens": 50, "output_tokens": 5, "total_tokens": 55},
+        ),
+        ({"cost_usd": 0.25}, {"cost_usd": 0.25}),
+        # A bad dollar cost is left out on its own.
+        ({"cost_usd": float("nan"), "credits": 1.5}, {"credits": 1.5}),
+        (
+            {"cost_usd": True, "output_tokens": 5},
+            {"input_tokens": 0, "output_tokens": 5, "total_tokens": 5},
+        ),
+        ({"cost_usd": -0.25}, None),
+        ({}, None),
+    ],
+)
+def test_a_turns_reply_carries_what_the_engine_billed_for_it(
+    granted, turning, monkeypatch, billed: dict[str, Any], usage: Any
+) -> None:
+    from kiro_crew import llm_helpers
+    from kiro_crew.acp.types import TurnUsage
+
+    read: list[Any] = []
+
+    def _billed(provider: Any, **_kw: Any) -> TurnUsage:
+        read.append(provider)
+        return TurnUsage(**billed)
+
+    monkeypatch.setattr(llm_helpers, "provider_last_turn_usage", _billed)
+    member = _create()
+    got = _run(_sdk(manager_=_Manager()).run(member.member_id, "go"))
+    assert got == "done" and got.usage == usage
+    assert len(read) == 1, "the turn's billing is read once, from its own session"
 
 
 def test_a_turn_a_crash_cut_off_is_never_resumed(granted, turning) -> None:

@@ -18,20 +18,27 @@ export interface DisclosedPermissions {
   desktopCapabilities?: string[]
   browser?: string[]
   kiroOperations?: string[]
+  harnessRequirements?: string[]
   browserRecipes?: unknown[]
   webhookSource?: boolean
   mcpInventory?: boolean
   sandboxedChildren?: boolean
   githubCli?: string[]
+  crewApi?: string[]
   awsCli?: string[]
   workflows?: string[]
   members?: boolean
+  unattended?: boolean
+  slack?: boolean
+  pods?: boolean
+  pullRequests?: boolean
+  hosts?: boolean
   hostData?: string[]
 }
 
 type TrustGrants = Pick<
   TrustAppTarget,
-  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'awsCli' | 'workflows' | 'members' | 'hostData'
+  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'harnessRequirements' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'crewApi' | 'awsCli' | 'workflows' | 'members' | 'unattended' | 'slack' | 'pods' | 'pullRequests' | 'hosts' | 'hostData'
 >
 
 /**
@@ -54,14 +61,21 @@ export function trustGrants(permissions: DisclosedPermissions | undefined, agent
     desktopCapabilities: permissions?.desktopCapabilities,
     browser: permissions?.browser,
     kiroOperations: permissions?.kiroOperations,
+    harnessRequirements: permissions?.harnessRequirements,
     browserRecipes: permissions?.browserRecipes,
     api: permissions?.api,
     webhookSource: permissions?.webhookSource === true,
     mcpInventory: permissions?.mcpInventory === true,
     sandboxedChildren: permissions?.sandboxedChildren === true,
     members: permissions?.members === true,
+    unattended: permissions?.unattended === true,
+    slack: permissions?.slack === true,
+    pods: permissions?.pods === true,
+    pullRequests: permissions?.pullRequests === true,
+    hosts: permissions?.hosts === true,
     ...(tools.length ? { agentTools: tools } : {}),
     githubCli: permissions?.githubCli,
+    crewApi: permissions?.crewApi,
     awsCli: permissions?.awsCli,
     workflows: permissions?.workflows,
     hostData: permissions?.hostData,

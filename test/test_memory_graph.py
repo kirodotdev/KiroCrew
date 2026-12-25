@@ -76,25 +76,20 @@ class TestMemoryGraphNodeExtraction:
         assert any("vim" in n["title"] for n in pref_nodes)
 
     @pytest.mark.asyncio
-    async def test_short_preferences_skipped(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "prefs",
+        [
+            # only "Prefers concise output" is over 5 chars
+            pytest.param("- OK\n- Yes\n- Prefers concise output", id="short_preferences"),
+            pytest.param(
+                "# User Preferences\n<!-- comment -->\n- Prefers dark mode",
+                id="comments_and_headings",
+            ),
+        ],
+    )
+    async def test_skipped_in_prefs(self, tmp_path, monkeypatch, prefs):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = self._make_state(tmp_path, prefs="- OK\n- Yes\n- Prefers concise output")
-        request = MagicMock()
-        request.app = {"state": state}
-
-        resp = await _get_handler()(request)
-        data = json.loads(resp.body)
-
-        pref_nodes = [n for n in data["nodes"] if n["group"] == "preference"]
-        assert len(pref_nodes) == 1  # Only "Prefers concise output" (>5 chars)
-
-    @pytest.mark.asyncio
-    async def test_comments_and_headings_skipped_in_prefs(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = self._make_state(
-            tmp_path,
-            prefs="# User Preferences\n<!-- comment -->\n- Prefers dark mode",
-        )
+        state = self._make_state(tmp_path, prefs=prefs)
         request = MagicMock()
         request.app = {"state": state}
 

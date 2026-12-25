@@ -36,6 +36,14 @@ _PP = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _cloud_deployment_admitted(_floor_monkeypatch):
+    """These pin the provider list, not the platform gate, which withholds AWS on native Windows."""
+    from kiro_crew.dashboard.handlers import _shared
+
+    _floor_monkeypatch.setattr(_shared, "admits_cloud_deployment", lambda _t="aws": True)
+
+
 # --- manifest parse / round-trip / propagation -----------------------------
 
 

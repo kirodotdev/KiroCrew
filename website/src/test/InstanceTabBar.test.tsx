@@ -1,7 +1,16 @@
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { act, screen, waitFor, within } from '@testing-library/react'
+import { useQuery } from '@tanstack/react-query'
 import { relayPaneOpened } from '../store/instancesSlice'
-import { setGatewayConnected } from '../utils/errorReport'
+import {
+  __resetErrorJournalForTests,
+  __resetNavSeamForTests,
+  attachReport,
+  consumeChatHandoff,
+  installSoftNavigate,
+  recordError,
+  setGatewayConnected,
+} from '../utils/errorReport'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders, createTestStore } from './helpers'
 import InstanceTabBar, {
@@ -580,6 +589,28 @@ describe('InstanceTabBar', () => {
     expect(msg.className).not.toMatch(/break-all/)
   })
 
+  it("hands the agent the list read's own report, not the newest one with the same text", async () => {
+    // A proxy answers every request it gives up on with one body, so a message
+    // match would name whichever request timed out last.
+    __resetErrorJournalForTests()
+    __resetNavSeamForTests()
+    sessionStorage.clear()
+    installSoftNavigate(() => {})
+    onTestFinished(() => { __resetNavSeamForTests(); __resetErrorJournalForTests(); sessionStorage.clear() })
+    const text = 'The gateway took too long to answer (HTTP 524)'
+    const own = recordError({ source: 'api', message: text, status: 524, endpoint: '/api/instances' })
+    recordError({ source: 'api', message: text, status: 524, endpoint: '/api/system' })
+    vi.mocked(api.listInstances).mockRejectedValue(attachReport(new Error(text), own))
+    const u = userEvent.setup()
+    renderWithProviders(<InstanceTabBar />)
+
+    const notice = await screen.findByTestId('instance-tab-bar-list-error')
+    await u.click(within(notice).getByRole('button', { name: /Ask the agent/i }))
+    const prompt = consumeChatHandoff()
+    expect(prompt).toContain('/api/instances')
+    expect(prompt).not.toContain('/api/system')
+  })
+
   it("stays quiet when the relay answers that the Crew's host is offline", async () => {
     // The relay window's reconnecting cover says it; the bar must not add the
     // relay's raw sentence in red beside the crew pill.
@@ -645,14 +676,21 @@ describe('InstanceTabBar', () => {
     expect(screen.queryByTestId('instance-tab-bar-list-error')).toBeNull()
   })
 
-  it('reports an owner-only 403, which is a real authorization failure and not the feature being off', async () => {
-    const denied = Object.assign(new ApiError(403, 'owner only'), {
-      body: JSON.stringify({ error: 'owner only', code: 'owner_only' }),
+  it('stays hidden on an owner-only 403, since the list is not this person\'s to read (a Shared Crew teammate)', async () => {
+    const denied = Object.assign(new ApiError(403, 'owner authorization required'), {
+      body: JSON.stringify({ error: 'owner authorization required', code: 'owner_only' }),
     })
     vi.mocked(api.listInstances).mockRejectedValue(denied)
-    renderWithProviders(<InstanceTabBar variant="inline" />)
-    const notice = await screen.findByTestId('instance-tab-bar-list-error')
-    expect(within(notice).getByText('owner only')).toBeInTheDocument()
+    // The bar is empty while the list loads too, so a second reader of the key says
+    // when the refusal has landed; both render in the same commit.
+    function ListStatus() {
+      const { status } = useQuery({ queryKey: ['instances'], queryFn: () => api.listInstances() })
+      return <output data-testid="list-status">{status}</output>
+    }
+    renderWithProviders(<><InstanceTabBar variant="inline" /><ListStatus /></>)
+    await waitFor(() => expect(screen.getByTestId('list-status')).toHaveTextContent('error'))
+    expect(screen.queryByRole('group')).toBeNull()
+    expect(screen.queryByTestId('instance-tab-bar-list-error')).toBeNull()
   })
 
 })

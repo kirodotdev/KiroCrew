@@ -302,6 +302,18 @@ async def test_without_verify_a_malformed_or_owner_id_is_still_refused(_gateway)
 
 
 @pytest.mark.asyncio
+async def test_only_the_leading_u_or_w_may_differ_from_the_owners_id() -> None:
+    # One member under Slack's two prefixes: only the first letter differs.
+    assert shared_access.is_owner_id("W01AU23", "U01AU23")
+    assert shared_access.is_owner_id("U01AU23", "W01AU23")
+    # A U or W further in names another member, who is listed like anyone else.
+    for user_id, owner_id in (("U01AW23", "U01AU23"), ("W01AU23", "W01AW23")):
+        assert not shared_access.is_owner_id(user_id, owner_id), user_id
+        verdict = await shared_access.lookup(None, user_id, owner_id=owner_id, verify=False)
+        assert verdict.ok and verdict.reason == shared_access.REASON_LISTED, user_id
+
+
+@pytest.mark.asyncio
 async def test_flipping_verify_asks_again_instead_of_reusing_the_old_answer(
     _gateway, _floor_monkeypatch
 ) -> None:
@@ -1390,7 +1402,7 @@ def _linked_thread_turn(text: str, user_id: str) -> SimpleNamespace:
     names = (
         "sessions thread_ts msg_ts context_builder cron_service conversation_log "
         "subagent_manager task_runner channel_agent target_slot_name route_pinned "
-        "asker_key spool_text user_meta action_context"
+        "asker_key spool_text user_meta action_context team_id"
     ).split()
     return SimpleNamespace(
         slack=SimpleNamespace(post_message=AsyncMock()),
@@ -1583,7 +1595,10 @@ async def test_a_shared_users_kill_now_keeps_the_threads_queue(
 
     await _confirmed_friend()
     stop_turn = AsyncMock(return_value="hard")
-    orch = SimpleNamespace(slack=SimpleNamespace(), sessions=SimpleNamespace(stop_turn=stop_turn))
+    sessions = SimpleNamespace(
+        stop_turn=stop_turn, detach_queue=lambda _key: (), restore_queue=lambda _key, _q: None
+    )
+    orch = SimpleNamespace(slack=SimpleNamespace(), sessions=sessions)
     _floor_monkeypatch.setattr(interactions, "_orch", orch)
     _floor_monkeypatch.setattr(interactions, "sel", lambda: MagicMock())
     payload = {
@@ -1671,11 +1686,13 @@ async def test_a_shared_users_revision_is_judged_on_their_feedback(
 
     await _confirmed_friend()
     ran = AsyncMock()
-    sessions = SimpleNamespace(get_session_for_thread=lambda ts: None)
+    sessions = SimpleNamespace(get_session_for_thread=lambda ts: None, dequeue=lambda key: None)
     orch = SimpleNamespace(
         slack=SimpleNamespace(post_message=AsyncMock(), post_ephemeral=AsyncMock()),
         sessions=sessions,
         _handler_tasks=set(),
+        _session_tasks={},
+        _pending_queue={},
         _approval_mode=None,
         _cfg=SimpleNamespace(agent=SimpleNamespace(approval_mode="interactive")),
         ctx_builder=None,

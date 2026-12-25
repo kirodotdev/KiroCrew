@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from apps_registry_helpers import _install_script_runs_on_this_host  # noqa: F401 - fixture
+from apps_registry_helpers import CommunicatedProc
 from external_registry_helpers import _catalog_absent  # noqa: F401
 from external_registry_helpers import _explicit_registry_execution_admission  # noqa: F401
 
@@ -52,7 +53,7 @@ class TestBuildFailureRestoresOldCheckout:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _SuccessProc:
+        class _SuccessProc(CommunicatedProc):
             returncode = 0
 
             async def communicate(self):
@@ -130,7 +131,7 @@ class TestBuildFailureRestoresOldCheckout:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _SuccessProc:
+        class _SuccessProc(CommunicatedProc):
             returncode = 0
 
             async def communicate(self):
@@ -206,7 +207,7 @@ class TestRestoreCollision:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _FailProc:
+        class _FailProc(CommunicatedProc):
             returncode = 128
 
             async def communicate(self):
@@ -221,8 +222,9 @@ class TestRestoreCollision:
         def _stubborn_rmtree(path, ignore_errors=False, **kwargs):
             nonlocal rmtree_call_count
             rmtree_call_count += 1
-            # ALL rmtree calls on dest silently fail (simulating locked files).
-            if Path(str(path)) == dest:
+            # ALL rmtree calls on dest silently fail (simulating locked files),
+            # also in the extended-length spelling rmtree_force uses on Windows.
+            if Path(str(path).removeprefix("\\\\?\\")) == dest:
                 return  # silently fail — dest remains
             original_rmtree(path, ignore_errors=ignore_errors)
 
@@ -301,7 +303,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _SuccessProc:
+        class _SuccessProc(CommunicatedProc):
             returncode = 0
 
             async def communicate(self):

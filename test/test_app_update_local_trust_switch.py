@@ -32,9 +32,9 @@ from kiro_crew.apps.routes import register_app_routes
 from kiro_crew.config.loader import _invalidate_config_cache
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 
-#: The clone URL the registry row names, and its normalized consent form.
+#: The clone URL the registry row names, and the form a grant records for it.
 CLONE_URL = "https://clone.example.test/Owner/cov-test-app.git"
-REPOSITORY = "https://clone.example.test/Owner/cov-test-app"
+REPOSITORY = "https://clone.example.test/Owner/cov-test-app.git"
 
 
 def _write_agent(home: Path, agent: dict[str, Any]) -> None:

@@ -411,7 +411,7 @@ describe('the provider gallery', () => {
     mount()
 
     const github = await waitFor(() => byId('connection-github', '[data-state="needs-configuration"]'))
-    const setup = /GitHub needs a one-time setup\. Set up GitHub opens it on this card/
+    const setup = /Register an app with GitHub, then enter its client ID and secret/
 
     // Nothing but the badge, the value prop, Documentation and the action row
     // renders inline: the explanation is not in the document until asked for.
@@ -473,7 +473,7 @@ describe('the provider gallery', () => {
 
     fireEvent.mouseEnter(within(linear).getByRole('button', { name: 'Linear prerequisites' }))
     expect(screen.getByRole('tooltip')).toHaveTextContent(
-      "You're already signed in to Linear on this machine, but Kiro Crew isn't set up to use it yet, which is why it isn't connected. Connect sets it up and uses that saved sign-in when it can, so it may still ask you to sign in again.",
+      "Connect sets up Kiro Crew to use the Linear sign-in on this machine. It may still ask you to sign in again.",
     )
   })
 

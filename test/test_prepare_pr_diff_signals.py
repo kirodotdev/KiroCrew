@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script, skill_text
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -316,7 +318,14 @@ def _git_env() -> dict[str, str]:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=_git_env())
+    subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        env=_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 @pytest.fixture
@@ -419,6 +428,31 @@ def test_every_read_of_the_base_names_the_remote_ref_in_full(
     assert {arg.split(":")[0].split("..")[0] for arg in named} == {"refs/remotes/origin/main"}
     assert sum(argv[1:2] == ["show"] for argv in reads) == 3
     assert any(argv[1:2] == ["merge-base"] for argv in reads)
+
+
+def test_branch_title_is_the_subject_of_a_signed_commit_under_show_signature(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under ``log.showSignature`` git prints a signed commit's verification lines
+    before its ``--pretty=oneline`` line, where the subject is read."""
+    ssh_keygen = shutil.which("ssh-keygen")
+    if ssh_keygen is None:
+        pytest.skip("ssh-keygen is not installed, so no commit can be signed")
+    key = tmp_path / "signing-key"
+    subprocess.run(
+        [ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
+        check=True,
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,  # flake-ok: backstop for a hung binary
+    )
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "config", "gpg.format", "ssh")
+    _git(repo, "config", "user.signingkey", str(key))
+    _git(repo, "commit", "-q", "-S", "--allow-empty", "-m", "fix: the subject")
+    _git(repo, "config", "log.showSignature", "true")
+    monkeypatch.chdir(repo)
+
+    assert ds.branch_title("main") == "fix: the subject"
 
 
 def _body(repo: Path) -> Path:
@@ -574,7 +608,8 @@ TEMPLATE_CHECK = ROOT / ".github" / "scripts" / "pr-description-check.sh"
 TEMPLATE_BODY = (
     "## Problem / Motivation\n\n**Goal:** send once.\n\n## Why it matters\n\nx\n\n"
     "## Not a goal\n\nx\n\n## What changed\n\nchat/send.py sends once. security.py "
-    "allows it. .github is weakened.\n\n## Tests\n\nx\n"
+    "allows it. .github is weakened.\n\n## Tests\n\nx\n\n"
+    "## Real-machine verification\n\nN/A -- the diff runs nothing.\n"
 )
 
 
@@ -641,13 +676,54 @@ def test_end_to_end_base_without_the_template_check_skips_it(repo: Path) -> None
     assert "PR template" not in out
 
 
-@pytest.mark.parametrize("git_bash", [r"C:\Program Files\Git\bin\bash.exe", None])
-def test_windows_template_check_never_runs_the_wsl_launcher(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], git_bash: str | None
+@needs_bash
+def test_template_check_does_not_resolve_bash_from_the_checkout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """On Windows, ``bash`` in System32 is the WSL launcher: it never writes the
-    output file, so running it skipped the check. Git bash is used instead, and
-    with only the launcher the skip line names WSL."""
+    bash_marker = tmp_path / "checkout-bash-ran"
+    trusted_bash = ds._tool_argv().which("bash")
+    assert trusted_bash
+    fake = tmp_path / "bash"
+    fake.write_text(
+        '#!/bin/sh\n: > {}\nexec {} "$@"\n'.format(
+            shlex.quote(os.fspath(bash_marker)), shlex.quote(trusted_bash)
+        ),
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", "." + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setattr(
+        ds,
+        "run",
+        lambda argv: (
+            0,
+            '#!/bin/bash\nprintf "%s\\n" "conclusion=success" >> "$GITHUB_OUTPUT"\n',
+            "",
+        ),
+    )
+
+    rc = ds.template_check("body", "main")
+    out = capsys.readouterr().out
+
+    assert rc == 0
+    assert "PR template: required sections present" in out
+    assert not bash_marker.exists()
+
+
+@pytest.mark.parametrize(
+    ("git_bash", "wsl_bash"),
+    [(r"C:\Program Files\Git\bin\bash.exe", True), (None, True), (None, False)],
+)
+def test_windows_template_check_never_runs_the_wsl_launcher(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_bash: str | None,
+    wsl_bash: bool,
+) -> None:
+    """The WSL launcher is never run; each safe-bash absence names its actual cause."""
     launcher = r"C:\Windows\System32\bash.exe"
     monkeypatch.setattr(ds, "IS_WINDOWS", True, raising=False)
     monkeypatch.setenv("SystemRoot", r"C:\Windows")
@@ -657,10 +733,16 @@ def test_windows_template_check_never_runs_the_wsl_launcher(
         r"C:\WINDOWS\system32;C:\Users\u\AppData\Local\Microsoft\WindowsApps;C:\Program Files\Git\bin",
     )
 
+    checked: list[str] = []
+
     def which(name: str, path: str | None = None) -> str | None:
-        if path is None or "system32" in path.lower() or "windowsapps" in path.lower():
+        assert path is None
+        checked.append(name)
+        if wsl_bash and name.lower() == launcher.lower():
             return launcher
-        return git_bash
+        if name.lower() == r"C:\Program Files\Git\bin\bash.exe".lower():
+            return git_bash
+        return None
 
     ran: list[str] = []
 
@@ -676,10 +758,14 @@ def test_windows_template_check_never_runs_the_wsl_launcher(
     monkeypatch.setattr(ds, "run", lambda argv: (0, "#!/bin/bash\n", ""))
     rc = ds.template_check("body", "main")
     out = capsys.readouterr().out
+    assert any(path.lower() == launcher.lower() for path in checked)
     assert launcher not in ran
     if git_bash:
         assert (rc, ran) == (22, [git_bash])
         assert "TEMPLATE: missing" in out
-    else:
+    elif wsl_bash:
         assert (rc, ran) == (0, [])
         assert "only the WSL bash launcher is on PATH - template check skipped" in out
+    else:
+        assert (rc, ran) == (0, [])
+        assert "bash not found - template check skipped" in out

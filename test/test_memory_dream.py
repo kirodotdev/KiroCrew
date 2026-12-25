@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
+import stat
 import struct
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -143,18 +145,42 @@ def test_the_flag_defaults_off_and_unknown_reads_off(raw, want) -> None:
 # off
 
 
-def test_off_reads_nothing_and_schedules_nothing(monkeypatch) -> None:
+def test_off_reads_nothing_and_schedules_nothing(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(md, "configured_mode", lambda: "off")
 
     def boom(*_a, **_k):
         raise AssertionError("off must not read anything")
 
-    monkeypatch.setattr(md, "_data_home", boom)
+    # The only data-home touch while off is removing the observation stamp.
+    monkeypatch.setattr(md, "_data_home", lambda: tmp_path)
+    (tmp_path / md.OBSERVING_FILE).write_text("2026-01-01T00:00:00+00:00", encoding="utf-8")
+    md.request_manual_run(tmp_path)
     monkeypatch.setattr(md, "open_stores", boom)
     monkeypatch.setattr(md, "person_turn_running", lambda _o: False)
     orchestrator = SimpleNamespace()
     assert asyncio.run(md.gateway_visit(orchestrator)) == 0
     assert not hasattr(orchestrator, "_dream_checked_at")
+    assert not (tmp_path / md.OBSERVING_FILE).exists()
+    assert (tmp_path / md.REQUEST_FILE).exists()
+
+
+def test_propose_stamps_the_observation_start_once(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(md, "configured_mode", lambda: "propose")
+    monkeypatch.setattr(md, "_data_home", lambda: tmp_path)
+    monkeypatch.setattr(md._dedup, "automatic_writes_off", lambda: True)
+    monkeypatch.setattr(md._kind_log, "_utcnow", lambda: _T0)
+    stamp = tmp_path / md.OBSERVING_FILE
+    assert md._visit_wanted(SimpleNamespace()) is None
+    assert stamp.read_text(encoding="utf-8") == _T0.isoformat()
+    if os.name != "nt":
+        assert stat.S_IMODE(stamp.stat().st_mode) == 0o600
+    older = (_T0 - timedelta(days=40)).isoformat()
+    stamp.write_text(older, encoding="utf-8")
+    md._visit_wanted(SimpleNamespace())
+    assert stamp.read_text(encoding="utf-8") == older
+    stamp.write_text("garbage", encoding="utf-8")
+    md._visit_wanted(SimpleNamespace())
+    assert stamp.read_text(encoding="utf-8") == _T0.isoformat()
 
 
 # trigger
@@ -810,24 +836,189 @@ def test_work_state_keys_are_proposed(store) -> None:
         ("project.kirocrew.pr_review.override_rule", False),
         ("project.kirocrew.issue_triage_convention", False),
         ("project.kirocrew.branch_naming_pattern", False),
+        # A durable word anywhere in the key, not only last, even with a number.
+        ("project.kirocrew.mood_music_app_pr_10_design_decision_final", False),
+        ("project.kirocrew.ci.coverage_gate_fix", False),
+        ("project.kirocrew.review_round3_decision", False),
         # Real status: still proposed.
         ("project.kirocrew.ci.flaky_windows_test", True),
         ("project.kirocrew.ci.preexisting_failures_20260823", True),
         ("project.kirocrew.pr40085.status", True),
-        ("project.kirocrew.apply_patch_gate_issue_number", True),
-        ("project.kirocrew.security_a_owner_gate_branch", True),
-        ("project.kirocrew.pr5387_auto_update_gate.split_recommendation", True),
-        # A status word or a number outranks a durable last word.
+        # A status word outranks a durable word.
         ("project.kirocrew.ci_gate_status", True),
         ("project.kirocrew.pr_approval_pending", True),
-        ("project.kirocrew.review_round3_decision", True),
         ("project.kirocrew.release.next_step_decision", True),
+        ("project.kirocrew.f150_fixer_awaiting_decision", True),
+        ("project.kirocrew.work_item_fcabe109_waiting_for_user", True),
         # No topic word: never work state, durable last word or not.
         ("project.kirocrew.frontend_build_rule", False),
     ],
 )
 def test_work_state_key_spares_durable_decisions(key, want) -> None:
-    assert md.is_work_state_key(key) is want
+    assert md.is_work_state(key, None) is want
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "want"),
+    [
+        # Owner spot-check: a PR key whose value is a lasting conclusion.
+        (
+            "project.kirocrew.bot_trust_after_restart_pr_changes",
+            "No code change made trust reset; the reminder UI surfaced pre-existing "
+            "in-memory-only behavior; governance policy can override trust",
+            False,
+        ),
+        (
+            "project.kirocrew.conductor_mode_turoff_pr_39568_docs_updated_patrol",
+            "Decision doc and session.md spec both updated: turn-off retires patrol loop.",
+            False,
+        ),
+        (
+            "project.kirocrew.mood_music_app_pr_10_design_decision_final",
+            "Backend opens hidden chat session via ctx.chat_slots(hidden=True) from core "
+            "PR interface; session stays hidden from sidebar",
+            False,
+        ),
+        ("project.kirocrew.issue_19952_root_cause", "Burst uses a fake clock; race", False),
+        (
+            "project.kirocrew.manual_session_order_branch_rule_stale_review",
+            "any_push_invalidates_approval",
+            False,
+        ),
+        (
+            "project.kirocrew.vp_crew_pr_19932_animation_decision",
+            "Keep animation, but in simpler form.",
+            False,
+        ),
+        # A durable key whose value says it is still open: work state.
+        (
+            "project.kirocrew.review_round3_decision",
+            "pending owner sign-off",
+            True,
+        ),
+        (
+            "project.kirocrew.ci_retry_budget_decision",
+            "still open question: keep shadow or make off default",
+            True,
+        ),
+        # A durable word that only names the feature, value recording one PR's progress.
+        (
+            "project.kirocrew.memory_origin_gate_pr_34049_rebase",
+            "PR #34049 rebased onto main; new head 5d0b39a862; CI re-running",
+            True,
+        ),
+        (
+            "project.kirocrew.apply_patch_gate_worktree",
+            "/local/home/u/workspace/kirocrew-wt-applypatch",
+            True,
+        ),
+        (
+            "project.kirocrew.security_fix_e2_hooks_gate_pr_url",
+            "https://github.com/o/r/pull/22708",
+            True,
+        ),
+        ("project.kirocrew.explore_rfc_pr_26637_final_design_complete", True, True),
+        # A standing rule whose text names an approval or a merge is not one item's state.
+        (
+            "project.kirocrew.ci.fork_pr_workflow_approval",
+            "Approval is required for every fork PR",
+            False,
+        ),
+        (
+            "project.kirocrew.ci.fork_pr_workflow_approval",
+            "By design, fork PRs may be merged only after maintainer approval.",
+            False,
+        ),
+        (
+            "project.kirocrew.ci.fork_pr_workflow_approval",
+            "Every fork PR needs a maintainer approval before merge.",
+            False,
+        ),
+        ("project.kirocrew.ci.error_code_contract_gate", "Contract: exit 0 means success", False),
+        (
+            "project.kirocrew.ci.merge_queue_policy",
+            "Policy: every PR must pass 2 checks before merge",
+            False,
+        ),
+        (
+            "project.kirocrew.ci.fork_pr",
+            "By design, fork PRs may be merged only after maintainer approval.",
+            False,
+        ),
+        (
+            "project.kirocrew.ci.merge_queue_policy",
+            "Policy: never merge a PR with pending checks.",
+            False,
+        ),
+        (
+            "project.kirocrew.ci.merge_queue_policy",
+            "Policy: every PR must pass 2 checks before merge (adopted in PR #34049)",
+            False,
+        ),
+        ("project.kirocrew.ci.minimum_checks_policy", 2, False),
+        ("project.kirocrew.ci.cache_limit_policy", 536870912, False),
+        ("project.kirocrew.ci.fork_pr_workflow_approval", True, False),
+        (
+            "project.kirocrew.ci.merge_queue_policy",
+            "Never merge while a review thread is open",
+            False,
+        ),
+        ("project.kirocrew.review_round3_decision", "Pending owner decision on PR #34049", True),
+        ("project.kirocrew.review_round3_decision", "Decision pending owner sign-off", True),
+        (
+            "project.kirocrew.ci.fork_pr_workflow_approval",
+            "Every fork PR must be merged only after maintainer approval.",
+            False,
+        ),
+        # One item named outright: an issue number, a path on any OS, a branch.
+        ("project.kirocrew.apply_patch_gate_worktree_path", r"D:\data\shared work\wt", True),
+        ("project.kirocrew.security_a_owner_gate_branch", "fix/security-a-owner-gate", True),
+        ("project.kirocrew.apply_patch_gate_worktree", r"D:\data\shared work\worktree", True),
+        ("project.kirocrew.apply_patch_gate_issue_number", "48321", True),
+        ("project.kirocrew.apply_patch_gate_worktree", r"D:\data\applypatch", True),
+        ("project.kirocrew.apply_patch_gate_worktree", "/mnt/work/applypatch", True),
+        (
+            "project.kirocrew.memory_source_gate_pr_planned_dispatched",
+            "Worker dispatched to measure the agent-origin share",
+            True,
+        ),
+        # A PR key whose value states a decision but also a pending step.
+        (
+            "project.kirocrew.conductor_mode_turoff_pr_39568_maintainer_action_unchanged",
+            "Joe still needs to post the decision comment with head SHA 2d21cf1ba8b0",
+            True,
+        ),
+        (
+            "project.kirocrew.memory_injection_r1_pr_35222_monitor_armed_cycle_6",
+            "watch armed; stops when green or a person decision is needed",
+            True,
+        ),
+    ],
+)
+def test_work_state_reads_the_value(key, value, want) -> None:
+    assert md.is_work_state(key, value) is want
+
+
+def test_a_durable_pr_fact_is_not_proposed_and_an_open_decision_is(store) -> None:
+    _put(
+        store,
+        "project.kirocrew.mood_music_app_pr_10_design_decision_final",
+        "Backend opens a hidden chat session; it stays hidden from the sidebar",
+    )
+    _put(store, "project.kirocrew.ci.coverage_gate_fix", None)
+    _put(
+        store,
+        "project.kirocrew.bot_trust_after_restart_pr_changes",
+        "No code change made trust reset; governance policy can override trust",
+    )
+    _put(store, "project.kirocrew.f150_fixer_awaiting_decision", "awaiting human yes/no")
+    _put(store, "project.kirocrew.mesh_4198_fix_pr_41071_opened", "PR #41071 opened")
+    _run(store)
+    keys = sorted(k for ks in _kinds(store).get(md.KIND_STATE, []) for k in ks)
+    assert keys == [
+        "project.kirocrew.f150_fixer_awaiting_decision",
+        "project.kirocrew.mesh_4198_fix_pr_41071_opened",
+    ]
 
 
 def test_numbered_key_families_are_grouped_for_review(store) -> None:
@@ -1314,3 +1505,268 @@ def test_a_failed_model_call_keeps_the_watermark_and_the_next_run_asks_again(sto
     _run(store, merge=merge)
     assert len(prompts) == 2 and prompts[0] == prompts[1]
     assert md.KIND_UNCERTAIN in _kinds(store)
+
+
+# topic clusters
+
+_WIDE = 8
+
+
+@pytest.fixture
+def wide(tmp_path):
+    """A store with 8-d vectors, room for seven rows at one equal pairwise cosine."""
+    opened = VectorMemoryStore(db_path=tmp_path / "memory.db", embedding_dim=_WIDE)
+    opened.init()
+    opened.reconcile_embedding_space(_SIG)
+    yield opened
+    opened.close()
+
+
+def _spoke(i: int, cos: float) -> list[float]:
+    """Spoke *i* of a star: any two spokes have cosine *cos*."""
+    vec = [0.0] * _WIDE
+    vec[0], vec[i] = math.sqrt(cos), math.sqrt(1 - cos)
+    return vec
+
+
+def _wide_lesson(
+    store, key: str, rule: str, vec: list[float], source="consolidation", **extra
+) -> None:
+    stamp = (_T0 - timedelta(days=100) + timedelta(seconds=next(_tick))).isoformat()
+    value = {"rule": rule, "applies": "on_topic", **extra}
+    with store._db_lock:
+        store.db.execute(
+            "INSERT INTO semantic_memory (key, value_json, confidence, source, created_at, "
+            "updated_at, is_deleted, embedding) VALUES (?, ?, 0.5, ?, ?, ?, 0, ?)",
+            (
+                f"lesson.{key}",
+                json.dumps(value),
+                source,
+                stamp,
+                stamp,
+                struct.pack(f"{_WIDE}f", *vec),
+            ),
+        )
+        store.db.commit()
+
+
+_TITLES = (
+    "Keep pull request titles short",
+    "Short titles suit a pull request",
+    "Write a short title for each pull request",
+    "Pull request titles stay short and plain",
+)
+
+
+def _clusters(store) -> list[dict]:
+    return [p for p in _listing(store)["proposals"] if p["kind"] in md.CLUSTER_KINDS]
+
+
+def test_average_linkage_does_not_chain_a_row_to_the_next() -> None:
+    # Single linkage at 0.8 joins all four through the 0.9 links; the mean does not.
+    sims = [
+        [1.0, 0.9, 0.5, 0.5],
+        [0.9, 1.0, 0.9, 0.5],
+        [0.5, 0.9, 1.0, 0.9],
+        [0.5, 0.5, 0.9, 1.0],
+    ]
+    assert md.average_linkage(sims, 0.8) == [[0, 1], [2, 3]]
+
+
+def test_a_topic_cluster_lists_every_row_and_changes_no_memory_row(wide) -> None:
+    for n, rule in enumerate(_TITLES, 1):
+        _wide_lesson(wide, f"t{n}", rule, _spoke(n, 0.89))
+    _wide_lesson(
+        wide, "taught", "Pull request titles must be short", _spoke(5, 0.89), "user_explicit"
+    )
+    _wide_lesson(wide, "far", "Deploy only on weekdays", _spoke(6, 0.0))
+    before = _dump(wide)
+    receipt = _run(wide)
+    assert _dump(wide) == before
+    (cluster,) = _clusters(wide)
+    assert cluster["kind"] == md.KIND_CLUSTER and cluster["checked"] == "code"
+    assert set(cluster["keys"]) == {f"lesson.t{n}" for n in range(1, 5)} | {"lesson.taught"}
+    assert cluster["owner_approval"] == ["lesson.taught"]
+    assert "lesson.taught" not in cluster["changes"] and len(cluster["changes"]) == 4
+    assert cluster["size"] == 5 and cluster["cohesion"] == pytest.approx(0.89, abs=1e-3)
+    assert cluster["text"] in (*_TITLES, "Pull request titles must be short")
+    assert receipt.model_calls == 0 and receipt.proposed == {md.KIND_CLUSTER: 1}
+    # Its rows are claimed: no pair kind takes them and a second run lists nothing new.
+    assert set(_kinds(wide)) == {md.KIND_CLUSTER}
+    assert _run(wide).proposed == {}
+    assert _dump(wide) == before
+
+
+def test_a_cluster_of_procedure_rules_is_proposed_as_skillify(wide) -> None:
+    steps = (
+        "Run `gh pr create` alone, then read the PR number from its output",
+        "Send gh pr create alone and read the number before any write",
+        "After `gh pr create`, wait for its output before gh pr merge",
+        "Run gh pr create in one step, then gh pr view in the next",
+        "First run `gh pr create` alone; only then read its number",
+    )
+    for n, rule in enumerate(steps, 1):
+        _wide_lesson(wide, f"s{n}", rule, _spoke(n, 0.9))
+    before = _dump(wide)
+    _run(wide)
+    (cluster,) = _clusters(wide)
+    assert cluster["kind"] == md.KIND_SKILLIFY and len(cluster["changes"]) == 5
+    assert _dump(wide) == before
+
+
+def _uncertain_cluster(store) -> None:
+    for n, rule in enumerate(_TITLES[:3], 1):
+        _wide_lesson(store, f"t{n}", rule, _spoke(n, 0.84))
+
+
+def test_an_uncertain_cluster_goes_to_the_model_within_the_cap(wide) -> None:
+    _uncertain_cluster(wide)
+    prompts: list[str] = []
+
+    async def merge(prompt: str) -> object:
+        prompts.append(prompt)
+        return {"same": True, "merged": "Keep pull request titles short"}
+
+    before = _dump(wide)
+    receipt = _run(wide, merge=merge)
+    assert len(prompts) == 1 and "Rule 3:" in prompts[0] and "Rule 4:" not in prompts[0]
+    assert 0 < receipt.model_tokens <= md.MODEL_INPUT_TOKENS
+    (cluster,) = _clusters(wide)
+    assert cluster["checked"] == "model" and cluster["text"] == "Keep pull request titles short"
+    assert _dump(wide) == before
+
+
+def test_an_uncertain_cluster_waits_without_a_model_or_tokens(wide, monkeypatch) -> None:
+    _uncertain_cluster(wide)
+    receipt = _run(wide, merge=None)
+    assert receipt.clusters_deferred == 1 and _clusters(wide) == []
+    monkeypatch.setattr(md, "MODEL_INPUT_TOKENS", 10)
+
+    async def merge(_prompt: str) -> object:
+        raise AssertionError("over the cap")
+
+    receipt = _run(wide, merge=merge)
+    assert receipt.clusters_deferred == 1 and receipt.model_tokens == 0
+    assert _clusters(wide) == []
+
+
+def test_a_cluster_the_model_declines_is_not_asked_again(wide) -> None:
+    _uncertain_cluster(wide)
+    prompts: list[str] = []
+
+    async def merge(prompt: str) -> object:
+        prompts.append(prompt)
+        return {"same": False}
+
+    assert _run(wide, merge=merge).model_declined == 1
+    _run(wide, merge=merge)
+    assert len(prompts) == 1 and _clusters(wide) == []
+    with wide._db_lock:
+        assert len(md.read_state(wide.db)["declined_clusters"]) == 1
+
+
+@pytest.mark.parametrize("answer", [None, [], {"same": True}, {"same": True, "merged": " \n "}])
+def test_a_cluster_with_a_failed_model_answer_is_asked_again(wide, answer) -> None:
+    _uncertain_cluster(wide)
+    prompts: list[str] = []
+
+    async def merge(prompt: str) -> object:
+        prompts.append(prompt)
+        return answer
+
+    receipts = [_run(wide, merge=merge), _run(wide, merge=merge)]
+    assert len(prompts) == 2 and _clusters(wide) == []
+    for receipt in receipts:
+        assert receipt.model_failed == 1
+        assert receipt.clusters_deferred == 1
+        assert receipt.model_declined == 0
+    with wide._db_lock:
+        assert md.read_state(wide.db).get("declined_clusters", []) == []
+
+
+def test_the_gate_flags_every_owner_row_of_a_cluster() -> None:
+    a, b = _row("lesson.a", "keep titles short"), _row("lesson.b", "short titles")
+    taught = _row("lesson.t", "titles short", source="user_explicit")
+    live = {r.key: r for r in (a, b, taught)}
+    keys = list(live)
+
+    def check(
+        changes: list[str], flagged: list[str], text: str = "keep titles short"
+    ) -> str | None:
+        proposal = md.Proposal(
+            md.KIND_CLUSTER, keys, changes, text=text, owner_approval=flagged, checked="code"
+        )
+        return md.gate(proposal, read=set(keys), live=live, claimed=set())
+
+    assert check(["lesson.a", "lesson.b"], ["lesson.t"]) is None
+    assert check(keys, ["lesson.t"]) == md.REFUSE_PROTECTED
+    assert check(["lesson.a", "lesson.b"], []) == md.REFUSE_PROTECTED
+    assert check(["lesson.a", "lesson.b"], ["lesson.t"], "keep titles long") == md.REFUSE_NEW_WORDS
+    live["lesson.b"] = _row("lesson.b", "short titles", negative="long ones")
+    assert check(["lesson.a", "lesson.b"], ["lesson.t"]) == md.REFUSE_PROTECTED
+
+
+def test_the_recheck_drops_a_cluster_that_no_longer_holds(wide) -> None:
+    for n, rule in enumerate(_TITLES[:3], 1):
+        _wide_lesson(wide, f"t{n}", rule, _spoke(n, 0.89))
+    _run(wide)
+    listed = _clusters(wide)
+    assert len(listed) == 1
+    with wide._db_lock:
+        # A re-embed moves one row away without touching its text or stamp.
+        wide.db.execute(
+            "UPDATE semantic_memory SET embedding = ? WHERE key = 'lesson.t3'",
+            (struct.pack(f"{_WIDE}f", *_spoke(3, 0.0)),),
+        )
+        wide.db.commit()
+        kept, dropped = md.recheck(wide, listed)
+    assert kept == [] and dropped == {md.DROP_RULES: 1}
+
+
+def test_a_cluster_keeps_a_not_clause_row_and_leaves_out_another_tier(wide) -> None:
+    for n, rule in enumerate(_TITLES[:3], 1):
+        _wide_lesson(wide, f"t{n}", rule, _spoke(n, 0.89))
+    _wide_lesson(wide, "clause", _TITLES[3], _spoke(4, 0.89), negative="a long title")
+    _wide_lesson(
+        wide, "always", "Pull request titles must be short", _spoke(5, 0.89), applies="always"
+    )
+    _run(wide)
+    (cluster,) = _clusters(wide)
+    assert set(cluster["keys"]) == {"lesson.t1", "lesson.t2", "lesson.t3", "lesson.clause"}
+    assert cluster["keeps_clause"] == ["lesson.clause"]
+    assert set(cluster["changes"]) == {"lesson.t1", "lesson.t2", "lesson.t3"}
+
+
+def test_a_cluster_prompt_never_quotes_an_owner_row_and_is_capped(wide, monkeypatch) -> None:
+    _uncertain_cluster(wide)
+    _wide_lesson(
+        wide, "taught", "Titles of pull requests are short", _spoke(4, 0.84), "user_explicit"
+    )
+    monkeypatch.setattr(md, "CLUSTER_PROMPT_ROWS", 2)
+    prompts: list[str] = []
+
+    async def merge(prompt: str) -> object:
+        prompts.append(prompt)
+        return {"same": True, "merged": "Keep pull request titles short"}
+
+    _run(wide, merge=merge)
+    (prompt,) = prompts
+    assert "Titles of pull requests" not in prompt
+    assert "Rule 2:" in prompt and "Rule 3:" not in prompt
+    (cluster,) = _clusters(wide)
+    assert cluster["owner_approval"] == ["lesson.taught"] and len(cluster["keys"]) == 4
+    # Only the rows the model was shown may change.
+    assert len(cluster["changes"]) == 2
+
+
+def test_a_model_sentence_the_gate_refuses_is_not_asked_again(wide) -> None:
+    _uncertain_cluster(wide)
+    prompts: list[str] = []
+
+    async def merge(prompt: str) -> object:
+        prompts.append(prompt)
+        return {"same": True, "merged": "Keep pull request titles tiny"}
+
+    assert _run(wide, merge=merge).refused == {md.REFUSE_NEW_WORDS: 1}
+    _run(wide, merge=merge)
+    assert len(prompts) == 1 and _clusters(wide) == []

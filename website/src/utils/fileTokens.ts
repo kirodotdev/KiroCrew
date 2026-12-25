@@ -531,12 +531,23 @@ export interface SendPayload {
  *  the gateway's trusted attachment roots server-side. */
 const WIN_PRODUCER_PATH_RE = WINDOWS_SHAPED_PATH_RE
 
-/** Forward-slash form of a Windows-shaped absolute path (drive letter / UNC).
+/** Windows' extended-length prefix on a drive path (`\\?\C:\…`).
+ *  `Path.resolve()` keeps a prefix its input had, so a data home spelled with
+ *  one hands back prefixed upload paths. Only the drive form is folded, as the
+ *  server's own `_fold_extended_length_local` does: a share keeps its
+ *  `\\?\UNC\` spelling (`//?/UNC/host/…`), because the server's UNC gate
+ *  compares it by text against the data home, which keeps that spelling too. */
+const EXTENDED_DRIVE_PREFIX_RE = /^\\\\\?\\(?=[A-Za-z]:\\)/
+
+/** Forward-slash form of a Windows-shaped absolute path (drive letter / UNC),
+ *  written without an extended-length drive prefix: kept, the prefix would read
+ *  as a share whose host is `?` (`//?/C:/…`), which names no file.
  *  A path that is not Windows-shaped is returned untouched: on POSIX `\` is a
  *  legal filename character, so a blanket backslash rewrite would corrupt a
  *  real name (`weird\name.txt`) into a nonexistent nested path. */
 export function normalizeWindowsPath(p: string): string {
-  return WIN_PRODUCER_PATH_RE.test(p) ? p.replace(/\\/g, '/') : p
+  const plain = p.replace(EXTENDED_DRIVE_PREFIX_RE, '')
+  return WIN_PRODUCER_PATH_RE.test(plain) ? plain.replace(/\\/g, '/') : p
 }
 
 /** Whether `p` carries a drive-letter or UNC prefix, checked directly against

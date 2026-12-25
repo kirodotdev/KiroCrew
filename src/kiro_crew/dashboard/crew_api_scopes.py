@@ -8,8 +8,9 @@ and ``test/test_crew_api_scopes.py`` holds the whole table equal to those two fi
 
 :func:`refusal_for` is the one decision: it answers why an app credential may not call a
 route, or ``None`` when the route's row admits it. It never admits by default. A
-route with no row, an Owner route, a route that names an entitlement and the route
-only an embed credential may call are each refused, whatever the scopes.
+route with no row, an Owner route and the route only an embed credential may call are
+each refused, whatever the scopes; a route that names an entitlement is refused to a
+caller that lacks it.
 
 This is not :mod:`kiro_crew.dashboard.route_access`. That table labels every gateway
 route with an action name and a *stability* tier, and no request reads it. This one
@@ -26,6 +27,7 @@ from typing import Final
 
 from aiohttp import web
 
+from kiro_crew.dashboard import crew_api_chat_names
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 
 __all__ = [
@@ -33,6 +35,7 @@ __all__ = [
     "APP_REFUSED",
     "CREDENTIAL_KEY",
     "EMBED",
+    "NONE",
     "OWNER",
     "PUBLIC",
     "ROUTES",
@@ -50,9 +53,19 @@ OWNER: Final = "owner"
 ANY: Final = frozenset({"any"})
 #: ``x-crew-scope: embed``: only an embed credential may call the route.
 EMBED: Final = frozenset({"embed"})
+#: ``x-crew-scope: none``: the route takes no credential, so no credential's scope admits it.
+NONE: Final = frozenset({"none"})
 
 #: Where token auth puts the verified app credential on the request.
 CREDENTIAL_KEY: Final = "crew_api_credential"
+#: Where ``crew_api_owner.owner_route`` leaves the judgement of an app's request by its
+#: route's own row, for the work below the handler that waits before a change.
+JUDGE_AGAIN_KEY: Final = "crew_api_judge_again"
+#: Where a handler leaves what its route needs beyond that row, a Bot, a folder, a
+#: switch or an entitlement of the grant: a call that gives the refusal the request gets
+#: now, or ``None``.
+#: ``crew_api_owner.judged_answer`` asks it of every answer it judges, last of all.
+LAST_CHECK_KEY: Final = "crew_api_last_check"
 
 APP_REFUSED = "an app credential may not call this endpoint"
 _NO_CALLER = "this caller may not call this endpoint"
@@ -107,7 +120,10 @@ _WORKFLOWS: Final = _pub("workflows:run", needs=("workflows.run",))
 # Keyed by (METHOD, path pattern), the pattern being the route's canonical path.
 ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("POST", "/v1/responses"): _pub("responses:write"),
-    ("GET", "/v1/responses/{response_id}"): _pub("conversations:read", "responses:write"),
+    # schedules:manage reads only its own grant's schedule runs (crew_api_response_reads).
+    ("GET", "/v1/responses/{response_id}"): _pub(
+        "conversations:read", "responses:write", "schedules:manage"
+    ),
     ("POST", "/v1/responses/{response_id}/cancel"): _pub("responses:write"),
     ("GET", "/v1/responses/{response_id}/input_items"): _pub("conversations:read"),
     ("POST", "/v1/files"): _pub("responses:write"),
@@ -122,7 +138,10 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/capabilities"): _PUBLIC_ANY,
     ("GET", "/v1/crew/info"): _PUBLIC_ANY,
     ("GET", "/v1/crew/grant"): _PUBLIC_ANY,
-    ("GET", "/v1/crew/events"): _pub("conversations:read", "instance:read", "bots:wake"),
+    ("POST", "/v1/crew/token"): RouteScope(PUBLIC, NONE),
+    ("GET", "/v1/crew/events"): _pub(
+        "conversations:read", "instance:read", "bots:wake", crew_api_chat_names.SCOPE
+    ),
     ("GET", "/v1/crew/approvals"): _pub("conversations:read"),
     ("GET", "/v1/crew/approvals/{approval_id}"): _pub("conversations:read"),
     ("POST", "/v1/crew/approvals/{approval_id}/decision"): RouteScope(PUBLIC, EMBED),
@@ -131,6 +150,43 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/bots/{bot_id}/goals"): _pub("bots:read"),
     ("GET", "/v1/crew/bots/{bot_id}/reports"): _pub("bots:read"),
     ("POST", "/v1/crew/bots/{bot_id}/wake"): _pub("bots:wake"),
+    ("GET", crew_api_chat_names.PATH): _pub(crew_api_chat_names.SCOPE),
+    # No scope yet: the machine owner alone creates a chat.
+    ("POST", crew_api_chat_names.PATH): _pub(),
+    # No scope yet: the machine owner alone reads a chat's items.
+    ("GET", crew_api_chat_names.ITEMS_PATH): _pub(),
+    # No scope: the machine owner alone changes a chat.
+    ("PATCH", crew_api_chat_names.CHAT_PATH): _pub(),
+    # No scope yet: the machine owner alone follows a chat's running turn.
+    ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"): _pub(),
+    # No scope yet: the machine owner alone sends a message to a chat.
+    ("POST", crew_api_chat_names.MESSAGES_PATH): _pub(),
+    # Bot messaging (crew_api_bot_messaging): owner only today, so no app reaches these.
+    ("GET", "/v1/crew/bot-messaging/users"): _pub("bots:chat"),
+    ("GET", "/v1/crew/bot-messaging/conversations"): _pub("bots:chat"),
+    ("GET", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages"): _pub("bots:chat"),
+    ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages"): _pub("bots:chat"),
+    ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/read"): _pub("bots:chat"),
+    (
+        "PUT",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}",
+    ): _pub("bots:chat"),
+    (
+        "DELETE",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}",
+    ): _pub("bots:chat"),
+    ("POST", "/v1/crew/bot-messaging/channels"): _pub("bots:chat"),
+    ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"): _pub(
+        "bots:chat"
+    ),
+    ("DELETE", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"): _pub(
+        "bots:chat"
+    ),
+    ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen"): _pub(
+        "bots:chat"
+    ),
+    ("GET", "/v1/crew/bot-messaging/status"): _pub("bots:chat"),
+    ("PUT", "/v1/crew/bot-messaging/bots/{bot}/home"): _pub("bots:chat"),
     ("GET", "/v1/crew/artifacts"): _pub("artifacts:read"),
     ("POST", "/v1/crew/artifacts"): _pub("artifacts:write"),
     ("GET", "/v1/crew/artifacts/{artifact_id}"): _pub("artifacts:read"),
@@ -139,6 +195,7 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/artifacts/{artifact_id}/versions"): _pub("artifacts:read"),
     ("GET", "/v1/crew/artifacts/{artifact_id}/comments"): _pub("artifacts:read"),
     ("POST", "/v1/crew/artifacts/{artifact_id}/comments"): _pub("artifacts:write"),
+    ("POST", "/v1/crew/github/commands/{command_id}"): _pub("github:run", needs=("github.run",)),
     ("POST", "/v1/crew/notifications"): _pub("notifications:send", needs=("notifications.send",)),
     ("GET", "/v1/crew/schedules"): _SCHEDULES,
     ("POST", "/v1/crew/schedules"): _SCHEDULES,
@@ -154,8 +211,46 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/webhooks"): _pub("webhooks:manage"),
     ("POST", "/v1/crew/webhooks"): _pub("webhooks:manage"),
     ("DELETE", "/v1/crew/webhooks/{webhook_id}"): _pub("webhooks:manage"),
+    # Planned (channels and work-ledger boards): no route serves these yet.
+    ("GET", "/v1/crew/channels"): _pub("channels:read"),
+    ("POST", "/v1/crew/channels"): _pub("channels:write"),
+    ("GET", "/v1/crew/channels/{channel_id}"): _pub("channels:read"),
+    ("PATCH", "/v1/crew/channels/{channel_id}"): _pub("channels:write"),
+    ("POST", "/v1/crew/channels/{channel_id}/close"): _pub("channels:write"),
+    ("GET", "/v1/crew/channels/{channel_id}/members"): _pub("channels:read"),
+    ("POST", "/v1/crew/channels/{channel_id}/members"): _pub("channels:write"),
+    ("PATCH", "/v1/crew/channels/{channel_id}/members/{member_id}"): _pub("channels:write"),
+    ("DELETE", "/v1/crew/channels/{channel_id}/members/{member_id}"): _pub("channels:write"),
+    ("POST", "/v1/crew/channels/{channel_id}/members/{member_id}/read"): _pub("channels:write"),
+    ("POST", "/v1/crew/channels/{channel_id}/messages"): _pub("channels:write"),
+    ("GET", "/v1/crew/channels/{channel_id}/messages"): _pub("channels:read"),
+    ("GET", "/v1/crew/channels/{channel_id}/messages/{message_id}"): _pub("channels:read"),
+    (
+        "POST",
+        "/v1/crew/channels/{channel_id}/messages/{message_id}/reactions",
+    ): _pub("channels:write"),
+    (
+        "DELETE",
+        "/v1/crew/channels/{channel_id}/messages/{message_id}/reactions/{emoji}",
+    ): _pub("channels:write"),
+    ("GET", "/v1/crew/channels/{channel_id}/events"): _pub("channels:read"),
+    ("POST", "/v1/crew/channels/{channel_id}/pause"): _pub("channels:manage"),
+    ("POST", "/v1/crew/channels/{channel_id}/members/{member_id}/pause"): _pub("channels:manage"),
+    ("GET", "/v1/crew/boards"): _pub("work:read"),
+    ("GET", "/v1/crew/boards/{board_id}"): _pub("work:read"),
+    ("PATCH", "/v1/crew/boards/{board_id}"): _pub("work:write"),
+    ("GET", "/v1/crew/boards/{board_id}/items"): _pub("work:read"),
+    ("POST", "/v1/crew/boards/{board_id}/items"): _pub("work:write"),
+    ("GET", "/v1/crew/boards/{board_id}/items/{item_id}"): _pub("work:read"),
+    ("POST", "/v1/crew/boards/{board_id}/items/{item_id}/bind"): _pub(),
+    ("POST", "/v1/crew/boards/{board_id}/items/{item_id}/reports"): _pub(),
+    ("POST", "/v1/crew/boards/{board_id}/items/{item_id}/decision"): _pub(),
+    ("POST", "/v1/crew/boards/{board_id}/items/{item_id}/verdict"): _pub(),
+    ("POST", "/v1/crew/boards/{board_id}/items/{item_id}/close"): _pub(),
+    ("GET", "/v1/crew/boards/{board_id}/events"): _pub("work:read"),
     ("GET", "/v1/crew/owner/bots"): _own("bots:manage"),
     ("GET", "/v1/crew/owner/grants"): _own("grants:manage"),
+    ("POST", "/v1/crew/owner/grants"): _own("grants:manage"),
     ("PATCH", "/v1/crew/owner/grants/{grant_id}"): _own("grants:manage"),
     ("DELETE", "/v1/crew/owner/grants/{grant_id}"): _own("grants:manage"),
     ("POST", "/v1/crew/owner/grants/{grant_id}/resume"): _own("grants:manage"),
@@ -163,6 +258,23 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/owner/grant-requests"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/grant-requests/{request_id}"): _own("grants:manage"),
     ("POST", "/v1/crew/owner/grant-requests/{request_id}/decision"): _own("grants:manage"),
+    ("GET", "/v1/crew/owner/artifacts"): _own("instance:manage"),
+    ("GET", "/v1/crew/owner/artifacts/{artifact_id}/versions"): _own("instance:manage"),
+    ("GET", "/v1/crew/owner/artifacts/{artifact_id}/comments"): _own("instance:manage"),
+    ("GET", "/v1/crew/owner/bots/{slug}"): _own("bots:manage"),
+    ("PUT", "/v1/crew/owner/bots/{slug}"): _own("bots:manage"),
+    ("PATCH", "/v1/crew/owner/bots/{slug}"): _own("bots:manage"),
+    ("DELETE", "/v1/crew/owner/bots/{slug}"): _own("bots:manage"),
+    ("POST", "/v1/crew/owner/bots/{slug}/avatar"): _own("bots:manage"),
+    ("GET", "/v1/crew/owner/bots/{slug}/goals"): _own("bots:manage"),
+    ("PUT", "/v1/crew/owner/bots/{slug}/goals/long-term"): _own("bots:manage"),
+    ("DELETE", "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}"): _own("bots:manage"),
+    ("POST", "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore"): _own("bots:manage"),
+    ("PUT", "/v1/crew/owner/bots/{slug}/goals/key-results"): _own("bots:manage"),
+    ("DELETE", "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}"): _own("bots:manage"),
+    ("POST", "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore"): _own("bots:manage"),
+    ("GET", "/v1/crew/owner/cards"): _own("cards:answer"),
+    ("POST", "/v1/crew/owner/cards/{card_id}/decision"): _own("cards:answer"),
     ("GET", "/v1/crew/owner/approvals"): _own("approvals:answer"),
     ("GET", "/v1/crew/owner/approvals/{approval_id}"): _own("approvals:answer"),
     ("POST", "/v1/crew/owner/approvals/{approval_id}/decision"): _own("approvals:answer"),
@@ -172,6 +284,20 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/owner/bundles/{bundle_id}"): _own("grants:manage"),
     ("PATCH", "/v1/crew/owner/bundles/{bundle_id}"): _own("grants:manage"),
     ("DELETE", "/v1/crew/owner/bundles/{bundle_id}"): _own("grants:manage"),
+    # Planned (channels and work-ledger boards): no route serves these yet.
+    ("POST", "/v1/crew/owner/channels/pause-all"): _own("instance:manage"),
+    ("POST", "/v1/crew/owner/channels/{channel_id}/resume"): _own("instance:manage"),
+    (
+        "POST",
+        "/v1/crew/owner/channels/{channel_id}/members/{member_id}/resume",
+    ): _own("instance:manage"),
+    (
+        "PATCH",
+        "/v1/crew/owner/channels/{channel_id}/members/{member_id}/budget",
+    ): _own("instance:manage"),
+    ("GET", "/v1/crew/owner/channel-invitations"): _own("grants:manage"),
+    ("POST", "/v1/crew/owner/channel-invitations/{invitation_id}/decision"): _own("grants:manage"),
+    ("POST", "/v1/crew/owner/boards/{board_id}/items/{item_id}/steer"): _own("instance:manage"),
 }
 
 
@@ -186,12 +312,17 @@ def route_key(request: web.Request) -> tuple[str, str]:
 
 
 def refusal_for(
-    key: tuple[str, str], held: Collection[str], owner_only_today: Collection[str]
+    key: tuple[str, str],
+    held: Collection[str],
+    owner_only_today: Collection[str],
+    entitlements: Collection[str] = (),
 ) -> Refusal | None:
-    """Why an app credential holding the scopes *held* may not call route *key*.
+    """Why an app credential holding the scopes *held* and the *entitlements* may not
+    call route *key*.
 
     ``None`` when the route's row admits it. The order is the contract's: the tier,
-    then the entitlement, then the scope. *owner_only_today* names the Public
+    then the entitlement, then the scope. Where a row names several entitlements, the
+    refusal names the first one the caller lacks, in the spec's order. *owner_only_today* names the Public
     patterns that serve the owner alone for now. It is read before the table, so
     such a route is refused by tier even where its row would admit the caller.
     """
@@ -202,11 +333,11 @@ def refusal_for(
         return Refusal("owner_only", APP_REFUSED, "no-row")
     if row.api_tier != PUBLIC:
         return Refusal("owner_only", APP_REFUSED, "owner_only")
-    if row.entitlements:
-        # shortcut: no app credential carries an entitlement yet, so a route that
-        # names one is refused outright. Replace this branch when entitlement
-        # checks exist.
-        missing = row.entitlements[0]
+    if row.scopes == NONE:
+        # A route that takes no credential is never one an app credential calls.
+        return Refusal("owner_only", APP_REFUSED, "takes-no-credential")
+    missing = next((e for e in row.entitlements if e not in entitlements), "")
+    if missing:
         return Refusal("entitlement_required", f"needs {missing}", "entitlement_required", missing)
     if row.scopes == EMBED:
         return Refusal(
@@ -214,6 +345,9 @@ def refusal_for(
             "an app credential may not answer an approval",
             "approval_requires_first_party",
         )
+    if not row.scopes:
+        # The owner alone, on a path another method of which serves an app.
+        return Refusal("owner_only", APP_REFUSED, "no-scope")
     if row.scopes == ANY or not row.scopes.isdisjoint(held):
         return None
     wanted = " or ".join(sorted(row.scopes))
@@ -239,7 +373,9 @@ def require_scope(
     """
     credential = request.get(CREDENTIAL_KEY)
     if credential is not None:
-        refusal = refusal_for(key, credential.scopes, owner_only_today)
+        refusal = refusal_for(
+            key, credential.scopes, owner_only_today, getattr(credential, "entitlements", ())
+        )
     elif request.get("is_dashboard_user") is True and request.get("app") == "":
         refusal = None
     else:

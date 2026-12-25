@@ -12,8 +12,9 @@ import InfoTip from '../../components/InfoTip'
 import { api, type TailnetStatusData } from '../../api/client'
 import { Trans } from 'react-i18next'
 import { i18nT } from '../../i18n/t'
-import { fmtTimeNumeric } from '../../i18n/format'
+import { fmtTimeNumeric, joinSentences } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
+import TruncatedText from '../../components/TruncatedText'
 import { copyToClipboard } from '../../utils/clipboard'
 import { CODE_BASE, StatusChip } from './SecurityPanelPosture'
 
@@ -84,7 +85,7 @@ export function TailnetOriginCard() {
   })
   const [copied, setCopied] = useState(false)
   // Separate from `!copied`: idle and failed both read as not-copied, but only
-  // the failure needs a notice (same split as MobileLoginCard).
+  // the failure needs a notice.
   const [copyFailed, setCopyFailed] = useState(false)
 
   useEffect(() => {
@@ -131,11 +132,8 @@ export function TailnetOriginCard() {
           <div className="flex items-center gap-1.5 flex-wrap">
             <Network size={14} className="lucide-inline text-muted shrink-0" />
             <span className="text-[13px] font-semibold text-text">{i18nT('pages.settings.securityPanel.tailnet_title')}</span>
-            <InfoTip text={i18nT('pages.settings.securityPanel.tailnet_tip')} />
+            <InfoTip text={joinSentences([i18nT('pages.settings.securityPanel.tailnet_desc'), i18nT('pages.settings.securityPanel.tailnet_tip')])} />
             {state && <Badge variant={TAILNET_STATE_VARIANT[state]}>{i18nT(TAILNET_STATE_KEY[state])}</Badge>}
-          </div>
-          <div className="text-[12px] text-muted mt-1 leading-relaxed">
-            {i18nT('pages.settings.securityPanel.tailnet_desc')}
           </div>
         </div>
         <span className="shrink-0 flex items-center gap-1.5">
@@ -189,8 +187,8 @@ export function TailnetOriginCard() {
             {i18nT('pages.settings.securityPanel.tailnet_origin_label')}
           </div>
           <div className="flex items-center gap-2 mt-1 flex-wrap">
-            <code className="flex-1 min-w-0 truncate text-[13px] font-mono text-text-strong select-all" title={data.origin}>
-              {data.origin}
+            <code className="flex min-w-0 flex-1">
+              <TruncatedText full={data.origin} className="min-w-0 text-[13px] font-mono text-text-strong select-all" />
             </code>
             <Btn
               // Acknowledge only on RESOLUTION. Setting "Copied" synchronously

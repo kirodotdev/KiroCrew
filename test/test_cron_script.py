@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import threading
 from functools import partial
 from pathlib import Path
@@ -238,6 +239,63 @@ class TestMcpToolClient:
         # An exited server answers the bounded wait at once, so no kill follows.
         client._proc.wait.assert_called_once_with(timeout=5)
         client._proc.kill.assert_not_called()
+
+    def _spawn_patches(self, popen):
+        return (
+            patch(
+                "kiro_crew.cron_script._resolve_mcp_server",
+                return_value=(("some-mcp",), {}),
+            ),
+            patch("kiro_crew.cron_script.wrap_argv", return_value=(["some-mcp"], None)),
+            patch("kiro_crew.cron_script.cgroup_scope_argv", side_effect=lambda argv: argv),
+            patch("kiro_crew.cron_script.popen_limited", popen),
+        )
+
+    def test_server_starts_in_an_empty_directory_of_its_own(self, tmp_path, monkeypatch):
+        """A server must not start in the script's directory, which is the gateway's home.
+
+        A server that indexes its working directory at start walked the whole home tree
+        on every run. Each server gets a fresh empty directory, removed with it.
+        """
+        from kiro_crew.cron_script import McpToolClient, _resolve_mcp_server
+
+        _resolve_mcp_server.cache_clear()
+        script_dir = tmp_path / "home"
+        script_dir.mkdir()
+        (script_dir / "big-tree").mkdir()
+        monkeypatch.chdir(script_dir)
+        seen = {}
+
+        def popen(*args, **kwargs):
+            seen["cwd"] = kwargs.get("cwd")
+            seen["entries"] = os.listdir(kwargs["cwd"]) if kwargs.get("cwd") else None
+            return self._mock_handshake_proc()
+
+        a, b, c, d = self._spawn_patches(popen)
+        with a, b, c, d:
+            client = McpToolClient("cwd-server")
+            client.close()
+
+        assert seen["cwd"] is not None
+        assert Path(seen["cwd"]).resolve() != script_dir.resolve()
+        assert seen["entries"] == []
+        assert not os.path.exists(seen["cwd"])
+
+    def test_server_directory_is_removed_when_the_spawn_fails(self, monkeypatch):
+        from kiro_crew.cron_script import McpToolClient, _resolve_mcp_server
+
+        _resolve_mcp_server.cache_clear()
+        seen = {}
+
+        def popen(*args, **kwargs):
+            seen["cwd"] = kwargs["cwd"]
+            raise OSError("no such launcher")
+
+        a, b, c, d = self._spawn_patches(popen)
+        with a, b, c, d, pytest.raises(OSError):
+            McpToolClient("cwd-server")
+
+        assert not os.path.exists(seen["cwd"])
 
     def test_init_passes_spec_env_to_popen_and_scrubs_secrets(self, monkeypatch):
         """Regression: McpToolClient must hand the spawned MCP subprocess the
@@ -547,6 +605,93 @@ class TestMcpToolClient:
         assert "rc=1" in msg
         assert "version 20 or higher is required" in msg
 
+    def test_rpc_initialize_sandbox_refusal_is_typed(self, tmp_path):
+        """rc 71 + a sandbox-init refusal on initialize is a SandboxUnavailableError."""
+        from kiro_crew.cron_script import McpToolClient
+        from kiro_crew.sandbox import SandboxUnavailableError
+        stderr_path = tmp_path / "stderr.log"
+        stderr_path.write_text("sandbox-exec: sandbox_apply: Operation not permitted\n")
+        client = object.__new__(McpToolClient)
+        client._server_name = "srv"
+        client._req_id = 0
+        client._stderr_file = SimpleNamespace(name=str(stderr_path))
+        client._proc = MagicMock()
+        client._proc.poll.return_value = 71
+        with (
+            patch.object(McpToolClient, "_recv", return_value=None),
+            patch("kiro_crew.sandbox._inside_macos_sandbox", return_value=True),
+        ):
+            with pytest.raises(SandboxUnavailableError) as excinfo:
+                client._rpc("initialize")
+        assert excinfo.value.kind == "foreign_sandbox"
+        assert "sandbox_apply" in excinfo.value.detail
+        assert "rc=71" in str(excinfo.value)
+
+    def test_rpc_sandbox_refusal_after_initialize_stays_runtime_error(self, tmp_path):
+        from kiro_crew.cron_script import McpToolClient
+        from kiro_crew.sandbox import SandboxUnavailableError
+        stderr_path = tmp_path / "stderr.log"
+        stderr_path.write_text("sandbox-exec: sandbox_apply: Operation not permitted\n")
+        client = object.__new__(McpToolClient)
+        client._server_name = "srv"
+        client._req_id = 0
+        client._stderr_file = SimpleNamespace(name=str(stderr_path))
+        client._proc = MagicMock()
+        client._proc.poll.return_value = 71
+        with patch.object(McpToolClient, "_recv", return_value=None):
+            with pytest.raises(RuntimeError) as excinfo:
+                client._rpc("tools/call")
+        assert not isinstance(excinfo.value, SandboxUnavailableError)
+
+    def test_rpc_initialize_missing_binary_stays_runtime_error(self, tmp_path):
+        """A sandbox-exec exec failure is not a sandbox refusal."""
+        from kiro_crew.cron_script import McpToolClient
+        from kiro_crew.sandbox import SandboxUnavailableError
+        stderr_path = tmp_path / "stderr.log"
+        stderr_path.write_text(
+            "sandbox-exec: execvp() of '/opt/sandbox_apply/mcp' failed: No such file\n"
+        )
+        client = object.__new__(McpToolClient)
+        client._server_name = "srv"
+        client._req_id = 0
+        client._stderr_file = SimpleNamespace(name=str(stderr_path))
+        client._proc = MagicMock()
+        client._proc.poll.return_value = 71
+        with patch.object(McpToolClient, "_recv", return_value=None):
+            with pytest.raises(RuntimeError) as excinfo:
+                client._rpc("initialize")
+        assert not isinstance(excinfo.value, SandboxUnavailableError)
+
+    def test_send_broken_pipe_with_sandbox_refusal_is_typed(self, tmp_path):
+        """The launcher can exit before initialize is written; stderr still names why."""
+        from kiro_crew.cron_script import McpToolClient
+        from kiro_crew.sandbox import SandboxUnavailableError
+        stderr_path = tmp_path / "stderr.log"
+        stderr_path.write_text("sandbox-exec: sandbox_apply: Operation not permitted\n")
+        client = object.__new__(McpToolClient)
+        client._server_name = "srv"
+        client._bridge = None
+        client._stderr_file = SimpleNamespace(name=str(stderr_path))
+        client._capture_lock = threading.Lock()
+        client._proc = MagicMock()
+        client._proc.stdin.write.side_effect = BrokenPipeError()
+        with patch("kiro_crew.sandbox._inside_macos_sandbox", return_value=True):
+            with pytest.raises(SandboxUnavailableError) as excinfo:
+                client._send({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+        assert excinfo.value.kind == "foreign_sandbox"
+
+    def test_send_broken_pipe_without_refusal_keeps_the_original_error(self, tmp_path):
+        from kiro_crew.cron_script import McpToolClient
+        client = object.__new__(McpToolClient)
+        client._server_name = "srv"
+        client._bridge = None
+        client._stderr_file = SimpleNamespace(name=str(tmp_path / "missing.log"))
+        client._capture_lock = threading.Lock()
+        client._proc = MagicMock()
+        client._proc.stdin.write.side_effect = BrokenPipeError()
+        with pytest.raises(BrokenPipeError):
+            client._send({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+
     def test_rpc_disconnect_empty_stderr(self, tmp_path):
         from kiro_crew.cron_script import McpToolClient
         client = object.__new__(McpToolClient)
@@ -808,7 +953,7 @@ class TestScriptContextCallTool:
         sent = []
 
         class FakeClient:
-            def __init__(self, server, session_key=""):
+            def __init__(self, server, session_key="", answer_by=None):
                 pass
 
             def call_tool(self, name, arguments):
@@ -847,7 +992,7 @@ class TestScriptContextKeepsServers:
         started = []
 
         class FakeClient:
-            def __init__(self, server, session_key=""):
+            def __init__(self, server, session_key="", answer_by=None):
                 self.server, self.calls, self.closed = server, [], 0
                 self.running, self.fail_next = True, None
                 started.append(self)

@@ -56,6 +56,7 @@ class _Client(FakeClient):
         parse_mode: Any = None,
         reply_markup: Any = None,
         retry_plain: bool = True,
+        max_retry_after: float = 5.0,
     ) -> bool:
         self.edits.append((message_id, text, reply_markup))
         return not self.edit_fails
@@ -96,6 +97,7 @@ class _Sessions:
         channel_id: str | None = None,
         model: str | None = None,
         start_priority=None,
+        crew_agent: str | None = None,
     ) -> tuple[FakeProvider, bool, bool]:
         self.last_key = key
         self.last_agent = agent

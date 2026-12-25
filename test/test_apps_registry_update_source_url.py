@@ -159,9 +159,7 @@ async def test_an_update_listed_at_another_spelling_runs_no_fetch_and_no_hook(
             {
                 "agent": {
                     "apps_trusted": ["demo"],
-                    "apps_trusted_repositories": {
-                        "demo": registry._normalize_git_target(first_url)
-                    },
+                    "apps_trusted_repositories": {"demo": registry._grant_repository(first_url)},
                 }
             }
         ),

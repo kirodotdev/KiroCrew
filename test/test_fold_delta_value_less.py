@@ -58,9 +58,7 @@ def _read() -> "dict[str, Any]":
     return dict(crew_log.read_slot_projection(WORK_SLOT, "work").value)
 
 
-# --------------------------------------------------------------------------- #
 # 1. the publisher
-# --------------------------------------------------------------------------- #
 
 
 def test_every_work_publish_is_value_less_and_other_folds_keep_their_value():
@@ -105,9 +103,7 @@ def test_published_value_is_only_ever_the_render_of_that_revision():
     assert eager.published_value("dashboard:nobody", "work", second) is None
 
 
-# --------------------------------------------------------------------------- #
 # 2. the exporter: an old tab still gets the whole value
-# --------------------------------------------------------------------------- #
 
 
 class _Hub:
@@ -191,9 +187,7 @@ def test_a_publish_with_no_recorded_render_goes_to_an_old_tab_bare():
     assert sent.calls[0][1] == {"slot": WORK_SLOT, "fold": "work", "revision": older.revision}
 
 
-# --------------------------------------------------------------------------- #
 # 3. the hub: the whole frame is serialized only for a socket that reads it
-# --------------------------------------------------------------------------- #
 
 
 def _counting_dumps(monkeypatch) -> "list[str]":
@@ -287,9 +281,7 @@ def test_a_watch_only_tab_on_another_board_costs_no_serialization(tmp_path, monk
     assert elsewhere.sent == [] and kinds == []
 
 
-# --------------------------------------------------------------------------- #
 # 4. in-process receivers recover by read on value-less events
-# --------------------------------------------------------------------------- #
 
 
 def test_a_baseline_subscriber_on_a_gap_gets_a_value_less_snapshot_needed():

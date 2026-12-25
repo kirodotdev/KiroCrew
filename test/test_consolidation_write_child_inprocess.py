@@ -12,6 +12,8 @@ import io
 import json
 import random
 import sys
+from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -44,10 +46,17 @@ class _Gateway:
     gets the next scripted job (or ``exit`` when none is left).
     """
 
-    def __init__(self, jobs: list[dict[str, Any]], *, embed_vectors: bool = True) -> None:
+    def __init__(
+        self,
+        jobs: list[dict[str, Any]],
+        *,
+        embed_vectors: bool = True,
+        on_embed: Callable[[str], object] | None = None,
+    ) -> None:
         self.jobs = [dict(job, op="job", id=n) for n, job in enumerate(jobs, start=1)]
         self.out = io.BytesIO()
         self.embed_vectors = embed_vectors
+        self.on_embed = on_embed
         self.started = False
 
     def frames(self) -> list[dict[str, Any]]:
@@ -60,6 +69,8 @@ class _Gateway:
             self.started = True
             return self._line(self.jobs.pop(0))
         if last.get("op") == "embed":
+            if self.on_embed is not None:
+                self.on_embed(last["text"])
             if not self.embed_vectors:
                 return self._line({"op": "embed_result", "vector": None, "generation": 0})
             return self._line(
@@ -331,6 +342,93 @@ def test_a_store_error_is_relayed_for_the_gateway_to_rerun(world, monkeypatch) -
         "message": "ValueError: boom",
         "committed": False,
     }
+
+
+def test_a_store_error_after_a_lesson_was_retired_still_reports_it(world, monkeypatch) -> None:
+    from kiro_crew.lesson_validation import LESSON_APPLIES_ON_TOPIC
+    from kiro_crew.vector_memory import _lesson_key
+
+    rule = "in repo foo the flaky timing test needs a wider bound"
+    assert world.store.write_lesson(
+        rule, "knowledge", source="consolidation", applies=LESSON_APPLIES_ON_TOPIC
+    )
+
+    def full_disk(self, *args, **kwargs):
+        raise RuntimeError("database or disk is full")
+
+    monkeypatch.setattr(VectorMemoryStore, "write_episodic", full_disk)
+    result = {
+        "semantic": [{"key": _lesson_key(rule), "delete": True}],
+        "episodic": [{"text": "an episode the pass saw", "importance": 0.5}],
+    }
+    gateway = _Gateway([world.job("structured", {"result": result})])
+
+    _serve(gateway)
+
+    (frame,) = _results(gateway)
+    assert frame["kind"] == "error" and frame["committed"] is True
+    assert frame["lesson_changes"] == {"removed": 1}
+    assert world.store.get_semantic(_lesson_key(rule)) is None
+
+
+def _retirable_lesson(world) -> str:
+    from kiro_crew.lesson_validation import LESSON_APPLIES_ON_TOPIC
+    from kiro_crew.vector_memory import _lesson_key
+
+    rule = "in repo foo the flaky timing test needs a wider bound"
+    assert world.store.write_lesson(
+        rule, "knowledge", source="consolidation", applies=LESSON_APPLIES_ON_TOPIC
+    )
+    return _lesson_key(rule)
+
+
+def _retire_then_record(lesson: str) -> dict[str, Any]:
+    """A structured result that retires ``lesson``, then records an episode."""
+    return {
+        "semantic": [{"key": lesson, "delete": True}],
+        "episodic": [{"text": "an episode the pass saw", "importance": 0.5}],
+    }
+
+
+def _retire_then_set(lesson: str) -> dict[str, Any]:
+    """A structured result that retires ``lesson``, then sets a fact in the same list."""
+    return {
+        "semantic": [
+            {"key": lesson, "delete": True},
+            {"key": "user.editor", "value": "emacs", "confidence": 0.9},
+        ]
+    }
+
+
+# What the pass writes after the retirement, where the lease is lost.
+_STOPPED_ON = pytest.mark.parametrize(
+    "then", [_retire_then_record, _retire_then_set], ids=["episode", "fact"]
+)
+
+
+def _hold_the_lease(world) -> Callable[..., object]:
+    """Name "mine" as the span's lease holder; the returned call hands it to a peer."""
+    from kiro_crew.history_consolidation import _LEASE_TOKEN
+
+    world.log.update_metadata_if(_KEY, {_LEASE_TOKEN: "mine"}, lambda _meta: True)
+    return lambda *_: world.log.update_metadata_if(
+        _KEY, {_LEASE_TOKEN: "a-peer"}, lambda _meta: True
+    )
+
+
+@_STOPPED_ON
+def test_a_job_that_loses_the_lease_after_retiring_a_lesson_still_reports_it(world, then) -> None:
+    lesson = _retirable_lesson(world)
+    job = world.job("structured", {"result": then(lesson)}, lease_token="mine")
+    # The next write's embedding is the job's first: a peer takes the span over then.
+    gateway = _Gateway([job], on_embed=_hold_the_lease(world))
+
+    _serve(gateway)
+
+    (frame,) = _results(gateway)
+    assert frame["kind"] == "lease_lost" and frame["committed"] is True
+    assert frame.get("lesson_changes") == {"removed": 1}
+    assert world.store.get_semantic(lesson) is None
 
 
 def test_the_committed_latch_is_only_announced_once(world) -> None:
@@ -628,6 +726,75 @@ def test_a_busy_frame_is_raised_as_the_transcript_busy_error(world, client, monk
             world.store,
             commit_state=_RunCommitState(),
         )
+
+
+@pytest.mark.parametrize("kind", ["error", "lease_lost"])
+def test_a_stopped_child_job_announces_what_it_retired_once(
+    world, client, monkeypatch, kind
+) -> None:
+    from kiro_crew import lesson_events
+    from kiro_crew.history_consolidation_span import _LeaseLostMidRun
+    from kiro_crew.vector_memory import _lesson_key
+
+    # The child retired the lesson before the job stopped: the row is already gone.
+    result = {"semantic": [{"key": _lesson_key("a retired rule"), "delete": True}]}
+    frame = {"op": "result", "ok": False, "kind": kind, "message": "m", "committed": True}
+    frame["lesson_changes"] = {"removed": 1}
+    monkeypatch.setattr(client, "run_job", lambda job, **kw: frame)
+    consolidator = _consolidator(world)
+    real = consolidator._write_structured_memory
+    reran: list[int] = []
+
+    def rerun(*a, **k):
+        reran.append(1)
+        return real(*a, **k)
+
+    consolidator._write_structured_memory = rerun
+    stops = pytest.raises(_LeaseLostMidRun) if kind == "lease_lost" else nullcontext()
+    seen: list[dict] = []
+    lesson_events.set_lessons_changed_hook(seen.append)
+    try:
+        with stops:
+            offload.write_structured_memory(
+                consolidator, result, _KEY, world.store, commit_state=_RunCommitState()
+            )
+    finally:
+        lesson_events.set_lessons_changed_hook(None)
+
+    # Once: the gateway's own run of an errored job finds nothing left to retire.
+    assert seen == [{"action": "removed", "source": "consolidation", "count": 1}]
+    assert reran == ([1] if kind == "error" else [])
+
+
+@_STOPPED_ON
+def test_a_pass_here_that_loses_the_lease_after_retiring_a_lesson_announces_it(world, then) -> None:
+    from kiro_crew import lesson_events
+    from kiro_crew.history_consolidation_span import _LeaseLostMidRun
+
+    lesson = _retirable_lesson(world)
+    peer_takes_over = _hold_the_lease(world)
+
+    def embed(text: str) -> list[float]:
+        peer_takes_over()
+        return _vector(text)
+
+    world.store.embed_fn = embed
+    seen: list[dict] = []
+    lesson_events.set_lessons_changed_hook(seen.append)
+    try:
+        with pytest.raises(_LeaseLostMidRun):
+            offload.write_structured_memory(
+                _consolidator(world),
+                then(lesson),
+                _KEY,
+                world.store,
+                commit_state=_RunCommitState(lease_token="mine"),
+            )
+    finally:
+        lesson_events.set_lessons_changed_hook(None)
+
+    assert world.store.get_semantic(lesson) is None
+    assert seen == [{"action": "removed", "source": "consolidation", "count": 1}]
 
 
 def test_a_committed_flag_on_the_result_reaches_the_run_state(world, client, monkeypatch) -> None:

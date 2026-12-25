@@ -214,6 +214,13 @@ METRIC_OUTCOMES = frozenset(
 )
 
 
+#: The recorded-run outcomes in which the agent ran: these count ``webhook`` in
+#: ``kirocrew.feature.used``.
+FEATURE_DAY_OUTCOMES = frozenset(
+    {OUTCOME_COMPLETED, OUTCOME_DEGRADED, OUTCOME_TIMEOUT, OUTCOME_ERROR}
+)
+
+
 def metric_outcome(outcome: object) -> str:
     """Fold *outcome* onto :data:`METRIC_OUTCOMES`; never raises.
 
@@ -235,11 +242,18 @@ def count_request(outcome: str) -> None:
 
     An in-memory add behind the ``telemetry.enabled`` consent gate: no disk
     write, no network call and no log line, which is what makes it safe on a
-    refusal path whose whole purpose is to stop doing work.
+    refusal path whose whole purpose is to stop doing work. A run that reached
+    the agent (:data:`FEATURE_DAY_OUTCOMES`) also counts ``webhook`` in
+    ``kirocrew.feature.used``, at most one queued write a day; a refusal never does.
     """
     from kiro_crew.metrics.events import WEBHOOK_REQUESTS, emit_counter
 
-    emit_counter(WEBHOOK_REQUESTS, {"outcome": metric_outcome(outcome)})
+    label = metric_outcome(outcome)
+    emit_counter(WEBHOOK_REQUESTS, {"outcome": label})
+    if label in FEATURE_DAY_OUTCOMES:
+        from kiro_crew.feature_days import record_feature
+
+        record_feature("webhook")
 
 
 # ── Context registrations (hooks.json) ──
@@ -418,6 +432,45 @@ def hash_token(raw: str) -> str:
 # ── Token store ──
 
 
+def token_rows(raw: Any, name: str) -> list[dict[str, Any]]:
+    """The token rows of a decoded token store, or refuse if the shape is not the
+    one we wrote (:meth:`WebhookTokenStore._load` explains why refusing matters).
+
+    *raw* is what :func:`_read_json` returned for the file named *name*. Public so
+    a read-only view (``automations_inventory``) validates a store exactly as
+    intake does, from its own single read.
+    """
+    if isinstance(raw, dict) and "tokens" not in raw:
+        # No store yet, or a store that only carries the kill switch. Absent
+        # is not malformed: there is nothing to lose by treating it as empty.
+        return []
+    entries = raw.get("tokens") if isinstance(raw, dict) else raw
+    if not isinstance(entries, list):
+        raise WebhookStoreUnreadable(
+            f"webhook store at {name} holds a "
+            f"{type(entries).__name__} where a list of tokens belongs; "
+            "refusing to overwrite it"
+        )
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("token_hash"):
+            raise WebhookStoreUnreadable(
+                f"webhook store at {name} holds a token row "
+                "without a usable hash; refusing to overwrite it"
+            )
+    return list(entries)
+
+
+def stored_switch(raw: Any) -> bool:
+    """The kill switch a decoded token store holds; on when the key is absent.
+
+    The stored value only: :meth:`WebhookTokenStore.is_switch_on` also applies
+    the ``webhooks`` governance scope.
+    """
+    if not isinstance(raw, dict):
+        return True
+    return raw.get("enabled", True) is not False
+
+
 class WebhookTokenStore:
     """Multi-token store for inbound webhook bearer tokens (hashes only)."""
 
@@ -444,25 +497,7 @@ class WebhookTokenStore:
         the bytes on disk for an operator to inspect, at the cost of erroring the
         surface until they do.
         """
-        raw = _read_json(self.path, {})
-        if isinstance(raw, dict) and "tokens" not in raw:
-            # No store yet, or a store that only carries the kill switch. Absent
-            # is not malformed: there is nothing to lose by treating it as empty.
-            return []
-        entries = raw.get("tokens") if isinstance(raw, dict) else raw
-        if not isinstance(entries, list):
-            raise WebhookStoreUnreadable(
-                f"webhook store at {self.path.name} holds a "
-                f"{type(entries).__name__} where a list of tokens belongs; "
-                "refusing to overwrite it"
-            )
-        for entry in entries:
-            if not isinstance(entry, dict) or not entry.get("token_hash"):
-                raise WebhookStoreUnreadable(
-                    f"webhook store at {self.path.name} holds a token row "
-                    "without a usable hash; refusing to overwrite it"
-                )
-        return list(entries)
+        return token_rows(_read_json(self.path, {}), self.path.name)
 
     def list_entries(self) -> list[dict[str, Any]]:
         """All stored entries, oldest first. Includes ``token_hash``."""
@@ -484,10 +519,7 @@ class WebhookTokenStore:
         # policy names it -- RFC LTS edition, Red "Webhooks by source").
         if source_refusal(SOURCE_AGENT):
             return False
-        raw = _read_json(self.path, {})
-        if not isinstance(raw, dict):
-            return True
-        return raw.get("enabled", True) is not False
+        return stored_switch(_read_json(self.path, {}))
 
     def set_switch(self, enabled: bool) -> bool:
         """Persist the kill switch. Returns the switch as it now reads.

@@ -171,6 +171,10 @@ describe('ChatInput reasoning effort on the model chip', () => {
     expect(modelSupportsEffort('glm-5')).toBe(false)
   })
 
+  it('modelSupportsEffort offers Ergo, which no registry row lists', () => {
+    expect(modelSupportsEffort('amazon-ergo')).toBe(true)
+  })
+
   it('modelSupportsEffort offers Haiku 5.5 and later, never older Haiku (#26173)', () => {
     // kiro-cli accepts /effort on claude-haiku-5.5 and refuses it on 4.5.
     expect(modelSupportsEffort('claude-haiku-5.5')).toBe(true)
@@ -493,6 +497,27 @@ describe('ReasoningEffortDropdown', () => {
     await vi.waitFor(() => expect(slider.getAttribute('aria-valuemax')).toBe('4'))
     expect(slider).toHaveAttribute('aria-valuenow', '0')
     expect(slider).toHaveAttribute('aria-valuetext', 'Low')
+  })
+
+  // With no configured default the model picks its own level, which no notch
+  // names, so the locked slider must not read as its middle notch ("High").
+  it('names no level on the locked slider while the model decides', () => {
+    const levels = ['low', 'medium', 'high', 'xhigh', 'max']
+    const view = renderDropdown({ currentEffort: '', levelsOverride: levels })
+    const slider = screen.getByRole('slider', { name: 'Reasoning effort' })
+    const knob = () => slider.querySelector('.bg-white')?.parentElement
+    expect(screen.getByText('Default')).toBeInTheDocument()
+    expect(slider).toHaveAttribute('aria-valuetext', 'Model decides')
+    expect(knob()).toHaveClass('opacity-0')
+    view.rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <Provider store={view.store}>
+          <ReasoningEffortDropdown slot="s1" currentEffort="" defaultEffort="medium" onClose={vi.fn()} levelsOverride={levels} />
+        </Provider>
+      </QueryClientProvider>,
+    )
+    expect(slider).toHaveAttribute('aria-valuetext', 'Medium')
+    expect(knob()).not.toHaveClass('opacity-0')
   })
 
   it('toggling default off pins the configured default, not the middle notch', async () => {

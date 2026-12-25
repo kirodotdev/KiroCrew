@@ -18,16 +18,23 @@ from __future__ import annotations
 import hashlib
 import hmac as _hmac
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
+from kiro_crew import artifacts_source_link as _source_link
 from kiro_crew import milestones
 from kiro_crew.artifact_store import dashboard_package as _dashboard
 from kiro_crew.artifact_store import records as _records
 from kiro_crew.artifact_store import rules as _rules
-from kiro_crew.artifact_store.images import _IMAGE_MIME_EXT, _sniff_image_dimensions
+from kiro_crew.artifact_store.images import (
+    _IMAGE_MIME_EXT,
+    IMAGE_NEEDS_PICTURE,
+    _sniff_image_dimensions,
+)
 from kiro_crew.artifact_store.model import (
     Artifact,
     ArtifactConflictError,
+    ArtifactReplacedError,
     ArtifactValidationError,
     ImageMetadata,
 )
@@ -59,6 +66,97 @@ if TYPE_CHECKING:
 #: capture keyed on that name sees this code's records.
 logger = logging.getLogger("kiro_crew.artifacts")
 
+#: The newest ``created_at`` each artifact root holds, keyed by the resolved root as
+#: the store lock is, and read and written only under that lock. Seeded from the
+#: records on disk the first time a root creates in this process, and moved on only
+#: once a create's record is written.
+#: shortcut: one process's view; a create by another process on the same root
+#: is not seen until this one restarts. Upgrade to a stored mark if one appears.
+_created_high_water: dict[str, datetime] = {}
+
+#: The mark of a root whose records carry no stamp: every clock reading is after it.
+_NO_STAMP = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _instant(stamp: str) -> datetime | None:
+    """*stamp* as an aware UTC instant (a naive one is read as UTC), or ``None``."""
+    try:
+        when = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def _mark_key(store: ArtifactStore) -> str:
+    return str(store._root.resolve(strict=False))
+
+
+def _newest_created_at(store: ArtifactStore) -> tuple[datetime, bool]:
+    """The newest ``created_at`` among *store*'s records, and whether every record
+    was read. Caller holds its lock."""
+    newest, complete = _NO_STAMP, True
+    # Each folder's record is read, never probed first: a probe such as
+    # ``Path.exists`` answers ``False`` for a folder it may not enter on some
+    # Pythons, which would make a scan that missed a record look complete.
+    try:
+        children = list(store._root.iterdir())
+    except FileNotFoundError:
+        return newest, True
+    except OSError:  # a root it may not list: the clock stands, as with no mark
+        return newest, False
+    for child in children:
+        try:
+            art = store._read_meta_file(child / "meta.json")
+        except (FileNotFoundError, NotADirectoryError):  # not an artifact folder
+            continue
+        except OSError:  # denied, held open or unreadable for now: it may be the newest
+            complete = False
+            continue
+        except Exception:  # a malformed record has no stamp to keep ahead of
+            continue
+        when = _instant(art.created_at)
+        if when is not None and when > newest:
+            newest = when
+    return newest, complete
+
+
+def _creation_stamp(store: ArtifactStore) -> str:
+    """The ``created_at`` of a new artifact: the clock, kept after every earlier one.
+
+    The lists sort by ``created_at`` and page after an id, so a stamp at or before a
+    row a caller already holds would land behind its cursor and never be returned.
+    When the clock does not read later than the newest stamp (a tie, or a backward
+    step), the new one is that stamp plus one microsecond. Caller holds *store*'s
+    lock, and calls :func:`_note_created` once the record is written.
+    """
+    now = _now_iso()
+    key = _mark_key(store)
+    mark = _created_high_water.get(key)
+    if mark is None:
+        mark, complete = _newest_created_at(store)
+        if complete:
+            _created_high_water[key] = mark
+    when = _instant(now)
+    if when is None or when > mark:
+        return now
+    try:
+        stepped = mark + timedelta(microseconds=1)
+    except OverflowError:  # a stamp at the last instant has no later one: the clock stands
+        return now
+    return stepped.isoformat(timespec="microseconds")
+
+
+def _note_created(store: ArtifactStore, stamp: str) -> None:
+    """Make *stamp*, the ``created_at`` of a record now on disk, its root's newest.
+
+    A root whose first scan missed a record keeps no mark, so its next create scans
+    again. Caller holds *store*'s lock.
+    """
+    key = _mark_key(store)
+    mark, when = _created_high_water.get(key), _instant(stamp)
+    if mark is not None and when is not None and when > mark:
+        _created_high_water[key] = when
+
 
 def _checked_fields(
     name: str,
@@ -75,6 +173,10 @@ def _checked_fields(
     Returns ``(name, content, kind, kind_auto, source, description, tags,
     source_path, source_root)``.
     """
+    # Text stored under this kind is a record whose picture never loads: only
+    # :func:`create_image` writes the bytes the page asks for.
+    if kind == "image":
+        raise ArtifactValidationError(IMAGE_NEEDS_PICTURE)
     name = _validate_name(name)
     content = _validate_content(content)
     source_path = _validate_source_path(source_path)
@@ -156,6 +258,8 @@ def create(
     webapp_metadata: "WebAppMetadata | None" = None,
     auto_registered: bool = False,
     goal_report: bool = False,
+    created_by_grant: str = "",
+    created_by_app: str = "",
 ) -> Artifact:
     """Persist a new artifact and return it.
 
@@ -185,15 +289,27 @@ def create(
     ``goal_report=True`` marks a crewmate's weekly report or monthly review
     (:attr:`Artifact.goal_report`). Only
     :func:`kiro_crew.dashboard.goal_reminder.save_report` should set it.
+
+    ``created_by_grant`` names the Crew API grant whose app credential creates the
+    artifact (:attr:`Artifact.created_by_grant`). Only
+    :mod:`kiro_crew.dashboard.crew_api_artifacts` should set it.
+
+    ``created_by_app`` names the installed app whose own app token creates the
+    artifact (:attr:`Artifact.created_by_app`). Only ``POST /api/artifacts``
+    (:func:`kiro_crew.dashboard.handlers.artifacts.creating_app`) should set it.
     """
     name, content, kind, kind_auto, source, description, tags_list, source_path, source_root = (
         _checked_fields(name, content, kind, source, description, tags, source_path, source_root)
     )
+    if not isinstance(created_by_grant, str):
+        raise ArtifactValidationError("created_by_grant must be str")
+    if not isinstance(created_by_app, str):
+        raise ArtifactValidationError("created_by_app must be str")
 
     with self._lock:
         slug, collided_with = self._claim_slug(slug, name)
 
-        now = _now_iso()
+        now = _creation_stamp(self)
         art = Artifact(
             slug=slug,
             name=name,
@@ -213,6 +329,8 @@ def create(
             session_key=session_key[:256] if session_key else "",
             auto_registered=bool(auto_registered),
             goal_report=bool(goal_report),
+            created_by_grant=created_by_grant,
+            created_by_app=created_by_app,
             version_kinds={"1": kind},
             webapp_metadata=webapp_metadata,
             slug_collided_with=collided_with,
@@ -227,6 +345,7 @@ def create(
         )
         art.events_backfilled = True
         self._write_artifact(art, content)
+        _note_created(self, now)
         if self._is_live_pointer(art):
             art.content_token = None
         logger.info("artifact created: slug=%s name=%s kind=%s", slug, name, kind)
@@ -311,7 +430,7 @@ def create_image(
     with self._lock:
         slug, collided_with = self._claim_slug(slug, name)
 
-        now = _now_iso()
+        now = _creation_stamp(self)
         art = Artifact(
             slug=slug,
             name=name,
@@ -348,6 +467,7 @@ def create_image(
             except Exception:  # pragma: no cover — cleanup is best-effort
                 logger.warning("could not clean up partial image artifact %s", slug)
             raise
+        _note_created(self, now)
         logger.info(
             "image artifact created: slug=%s name=%s mime=%s bytes=%d",
             slug,
@@ -376,6 +496,8 @@ def update(
     snapshot: bool = False,
     expected_token: str | None = None,
     snapshot_token: str | None = None,
+    expect_created_at: str | None = None,
+    refuse_if_linked: bool = False,
 ) -> Artifact:
     """Update an artifact in place. Content writes always update the live
     state (source_path on disk for file-backed artifacts, current.html
@@ -409,6 +531,15 @@ def update(
     the ones it classified. It exists because a dashboard package may never be
     written against a snapshot that has moved on, and that is decided here --
     against the record as this lock finds it -- not by what the caller saw.
+
+    ``expect_created_at`` names the artifact GENERATION the caller decided to
+    change, as it does for :meth:`ArtifactStore.delete`: when the slug now holds
+    another one (deleted and made again meanwhile), this raises
+    :class:`ArtifactReplacedError` and writes nothing.
+
+    ``refuse_if_linked`` raises :class:`ArtifactConflictError` and writes nothing
+    when the artifact is a live file-backed one, where ``expected_token`` is
+    ignored: for a caller whose token must never lead to a write of the file.
     """
     slug = _validate_slug(slug)
     for label, value in (
@@ -421,6 +552,12 @@ def update(
             )
     with self._lock:
         art = self._load_meta(slug)
+        if expect_created_at is not None and art.created_at != expect_created_at:
+            raise ArtifactReplacedError(
+                f"artifact {slug} was created at {art.created_at!r}, not "
+                f"{expect_created_at!r}: the artifact under this slug was replaced, "
+                "so nothing was written"
+            )
         # CONTENT IS NOT THE ONLY THING WORTH FENCING, for one kind.
         #
         # A content write is guarded because it replaces bytes. A metadata-only
@@ -461,6 +598,10 @@ def update(
         # deploy route writes `webapp_metadata`, neither can move a page to another
         # owner, and neither reads the record first.
         live_pointer = self._is_live_pointer(art)
+        if refuse_if_linked and live_pointer:
+            raise ArtifactConflictError(
+                f"artifact {slug!r} is linked to a file; nothing was written", current_token=""
+            )
         dashboard_fence = (
             not live_pointer
             and art.kind == _dashboard.DASHBOARD_KIND
@@ -502,6 +643,7 @@ def update(
         snapshot_derived = False
         name_changed = False
         kind_changed = False
+        rotate_for_kind = False
         if content is not None:
             content = _validate_content(content)
             changed_content = True
@@ -520,6 +662,12 @@ def update(
             # bump the version; the snapshot branch records the per-version kind.
             new_kind = _validate_kind(kind)
             kind_changed = new_kind != art.kind
+            # A masked canvas autosave made before the change must not land on the
+            # new kind unmerged: a kind-only change away from a canvas rotates the
+            # token (after validation, below) so that save answers 409. Other kinds
+            # keep theirs, so an editor that changes its own document's type still
+            # saves with its token.
+            rotate_for_kind = kind_changed and content is None and art.kind == "canvas"
             art.kind = new_kind
             # An explicit kind stops re-detection from content on later saves.
             art.kind_auto = False
@@ -611,6 +759,8 @@ def update(
             raise ArtifactValidationError(
                 f"from_version must be an integer from 1 to {art.version}; got {got}"
             )
+        if rotate_for_kind:
+            art.content_token = self._rotate_content_token_locked(slug)
         art.updated_at = _now_iso()
 
         # Snapshot with no new content: capture the live state (after silent saves,
@@ -620,23 +770,33 @@ def update(
         if snapshot and not changed_content:
             # A copy owns its bytes: re-reading the original here would
             # overwrite the user's edits with the source file's content.
-            if art.source_path and not art.source_copy_only:
+            # A pending mirror means the file still holds the text this save
+            # replaced: snapshot the store's copy and retry the mirror with it.
+            mirror_pending = art.source_mirror_pending and not art.source_copy_only
+            if art.source_path and not art.source_copy_only and not mirror_pending:
                 live = self._try_read_source_path(art.source_path, art.source_root)
                 if live is not None:
                     art.content = live
+                    # The file's text replaces the store's copy below. Without a new
+                    # token, one read before the link would match again once the link
+                    # is cleared, and its save would overwrite this text.
+                    art.content_token = self._rotate_content_token_locked(slug)
                 else:
                     # Same dead-pointer flag as get(): a snapshot taken off
                     # the fallback must not look like it captured live state.
                     art.source_missing = True
                     art.content = self._read_text(self._artifact_dir(slug) / "current.html")
+            elif mirror_pending:
+                art.content = _source_link.pending_save_text(self, art)
             else:
                 art.content = self._read_text(self._artifact_dir(slug) / "current.html")
             changed_content = True  # treat as a change for the snapshot path
             # This content came FROM disk, so never mirror it back: the live read
             # is bounded at MAX_CONTENT_BYTES, so a larger source yields a PREFIX,
             # and writing that back would truncate the user's file.
-            snapshot_derived = True
+            snapshot_derived = not mirror_pending
 
+        old_form = False  # the save is stored in an earlier store's form (write_save_text)
         if changed_content:
             # Update the live state: current.html, plus source_path for file-backed
             # artifacts (so MarkdownPanel and the artifact viewer stay in sync).
@@ -661,33 +821,15 @@ def update(
             prev = self._artifact_dir(slug) / "current.html"
             if content is not None:
                 art.content_token = self._rotate_content_token_locked(slug)
-            self._write_text(prev, live_content)
+            prior = _source_link.pending_save_text(self, art) if art.source_mirror_pending else None
+            old_form = _source_link.write_save_text(self, art, live_content)
             # Never mirror back for a copy — editing it must not rewrite
             # the user's original file — and never for content this call
             # just READ off that same file (see snapshot_derived above).
+            # The outcome (written, pending on a busy file, or demoted to a copy
+            # on a refusal) is persisted below with the rest of the metadata.
             if art.source_path and not art.source_copy_only and not snapshot_derived:
-                if not self._try_write_source_path(art.source_path, live_content, art.source_root):
-                    # The mirror was REFUSED (read-only file, a concurrent save
-                    # that would have been clobbered, ownership we may not
-                    # reassign, a source too large to roll back, a path no
-                    # longer inside its authorizing root...). The user's edit is
-                    # already in current.html, but while this artifact still
-                    # claims to be a live pointer the next read prefers the
-                    # SOURCE -- which would serve the old text back and report
-                    # itself clean, silently discarding the edit.
-                    #
-                    # So the artifact takes ownership of its own copy. It keeps
-                    # source_path as provenance and stops pretending the file
-                    # tracks it. Persisted below with the rest of the metadata,
-                    # so the demotion survives a restart rather than being
-                    # re-attempted and re-lost on every save.
-                    logger.warning(
-                        "artifact %s could not mirror to %s; keeping the artifact's own "
-                        "copy authoritative (source_copy_only)",
-                        slug,
-                        art.source_path,
-                    )
-                    art.source_copy_only = True
+                _source_link.mirror_to_source(self, art, live_content, prior)
             # Re-validate comment anchors: a thread whose quoted text is gone is
             # flagged orphaned, and restored if the text comes back (e.g. a revert).
             # Every content write passes through here.
@@ -696,7 +838,16 @@ def update(
             if snapshot:
                 # ``event_type`` was validated before this write's first side effect.
                 art.version += 1
-                self._snapshot_version(slug, art.version, prev)
+                if old_form:
+                    # current.html in the earlier store's form reads back with each CRLF
+                    # break twice, so this version is written from the text as given:
+                    # the bytes a copy of current.html holds when it is not in that form.
+                    self._write_text(
+                        self._artifact_dir(slug) / "versions" / f"v{art.version}.html",
+                        live_content,
+                    )
+                else:
+                    self._snapshot_version(slug, art.version, prev)
                 # The per-version render kind lets a revert restore widget vs html.
                 # A ``reverted`` save carries no ``kind``, so restore the one
                 # recorded for ``from_version``. A dashboard or webapp kind is
@@ -734,9 +885,14 @@ def update(
         if len(art.version_kinds) > MAX_VERSIONS:
             cutoff = art.version - MAX_VERSIONS
             art.version_kinds = {
-                k: v for k, v in art.version_kinds.items() if k.isdigit() and int(k) > cutoff
+                k: v
+                for k, v in art.version_kinds.items()
+                if k.isascii() and k.isdigit() and len(k) <= 12 and int(k) > cutoff
             }
         self._write_meta(art)
+        if old_form:
+            # Once the record above has no stamp, the copy can hold the save as given.
+            _source_link.rewrite_ended_hold(self, art, art.content or "")
         if self._is_live_pointer(art):
             art.content_token = None
         self._prune_versions(slug)
@@ -853,7 +1009,7 @@ def _write_settled_draft(self: ArtifactStore, art: Artifact, draft: str) -> None
     document before typing, and this is a content write, not a reset.
     """
     art.content_token = self._rotate_content_token_locked(art.slug)
-    self._write_text(self._artifact_dir(art.slug) / "current.html", draft)
+    _source_link.write_save_text(self, art, draft)
     art.content = draft
     # A settled draft is the first content, so it gets an ordinary save's kind
     # detection (JSON typed into a blank must not render as markdown). Gated on

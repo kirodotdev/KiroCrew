@@ -24,7 +24,13 @@ import pytest_asyncio
 from aiohttp import web
 
 from kiro_crew.browser_harness import relay as relay_mod
-from kiro_crew.browser_harness.relay import RELAY_ID_BASE, CdpError, CdpRelay, RelayClosed
+from kiro_crew.browser_harness.relay import (
+    CREATE_REFUSED_TEXT,
+    RELAY_ID_BASE,
+    CdpError,
+    CdpRelay,
+    RelayClosed,
+)
 from kiro_crew.testing.wait import async_wait_until, await_until, finished, until_parked
 
 #: A hang ceiling only: every wait below awaits a signal the relay emits.
@@ -38,11 +44,19 @@ class FakeBrowser:
         self.seen: list[dict[str, Any]] = []
         self.focus_calls: list[str] = []
         self.sessions = 0
+        self.attached: set[str] = set()
+        #: Set to hold each attach reply until the event is set.
+        self.hold_attach: asyncio.Event | None = None
         self.created = 0
         self.context_ids: Iterator[str] = iter(())
         self.ws: web.WebSocketResponse | None = None
         self.connected = asyncio.Event()
         self.focus_seen = asyncio.Event()
+        #: Set to hold each ``Target.createTarget`` reply until the event is set.
+        self.hold_create: asyncio.Event | None = None
+        #: What a ``Runtime.evaluate`` answers: whether the page plays audible media.
+        self.playing = False
+        self.create_held = asyncio.Event()
         self.ws_url = ""
         self._runner: web.AppRunner | None = None
 
@@ -77,6 +91,11 @@ class FakeBrowser:
                 continue
             msg = json.loads(raw.data)
             self.seen.append(msg)
+            if msg.get("method") == "Target.createTarget" and self.hold_create is not None:
+                self.create_held.set()
+                await self.hold_create.wait()
+            if msg.get("method") == "Target.attachToTarget" and self.hold_attach is not None:
+                await self.hold_attach.wait()
             await ws.send_str(json.dumps(self._reply(msg)))
         return ws
 
@@ -86,6 +105,9 @@ class FakeBrowser:
         if method == "Target.attachToTarget":
             self.sessions += 1
             result["sessionId"] = f"S{self.sessions}"
+            self.attached.add(result["sessionId"])
+        elif method == "Target.detachFromTarget":
+            self.attached.discard(msg["params"]["sessionId"])
         elif method == "Target.createTarget":
             self.created += 1
             result["targetId"] = "T-agent" if self.created == 1 else f"T-agent{self.created}"
@@ -94,6 +116,8 @@ class FakeBrowser:
             self.focus_seen.set()
         elif method == "Target.createBrowserContext":
             result["browserContextId"] = next(self.context_ids)
+        elif method == "Runtime.evaluate":
+            result = {"result": {"type": "boolean", "value": self.playing}}
         elif method == "Fail.me":
             return {"id": msg["id"], "error": {"code": -32000, "message": "nope"}}
         reply: dict[str, Any] = {"id": msg["id"], "result": result}
@@ -335,6 +359,39 @@ async def test_relay_owned_session_events_never_reach_a_client(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answered", [True, False])
+async def test_a_call_whose_worker_was_stopped_leaves_no_session_behind(
+    browser: FakeBrowser, relay: CdpRelay, answered: bool
+) -> None:
+    """Ten times: after the browser answered the attach, and while it still does not."""
+    async with Client(relay) as client:
+        attach = {"method": "Target.attachToTarget"}
+        await client.send({"id": 1, **attach, "params": {"targetId": "F", "kcCall": 99}})
+        kept = (await client.recv())["result"]["sessionId"]
+        for call in range(10):
+            browser.hold_attach = None if answered else asyncio.Event()
+            params = {"targetId": "F", "flatten": True, "kcCall": call}
+            await client.send({"id": 2, **attach, "params": params})
+            if answered:
+                await client.recv()
+                relay.end_call(call)
+            else:
+                await _until(lambda n=call: n in relay._attached_for.values())
+                relay.end_call(call)
+                assert browser.hold_attach is not None
+                browser.hold_attach.set()
+                await client.recv()
+            await _until(lambda: browser.attached == {kept})
+        # The mark is the relay's: the browser never saw it.
+        sent = [m["params"] for m in browser.seen if m.get("method") == "Target.attachToTarget"]
+        assert all("kcCall" not in params for params in sent)
+        # A session the worker let go of itself is not the relay's to detach.
+        gone = {"method": "Target.detachedFromTarget", "params": {"sessionId": kept}}
+        await browser.emit(gone)
+        await _until(lambda: not relay._attached_for)
+
+
+@pytest.mark.asyncio
 async def test_the_tab_ledger_records_at_the_create_reply_and_turns_focus_emulation_on(
     relay: CdpRelay, browser: FakeBrowser
 ) -> None:
@@ -344,60 +401,84 @@ async def test_the_tab_ledger_records_at_the_create_reply_and_turns_focus_emulat
         await created.put(target_id)
 
     relay.on_target_created = on_created
-    async with Client(relay) as client:
-        await client.send(
-            {"id": 7, "method": "Target.createTarget", "params": {"url": "about:blank"}}
-        )
-        reply = await client.recv()
-        assert reply["id"] == 7 and reply["result"]["targetId"] == "T-agent"
-        assert await asyncio.wait_for(created.get(), _WAIT) == "T-agent"
-        assert relay.agent_targets() == ["T-agent"]
-        # Adoption is a task: wait for the focus call to land upstream.
-        await asyncio.wait_for(browser.focus_seen.wait(), _WAIT)
-        assert browser.focus_calls == ["S1"]
-        await browser.emit({"method": "Target.targetDestroyed", "params": {"targetId": "T-agent"}})
-        await _until(lambda: relay.agent_targets() == [])
+    assert await relay.open_agent_tab() == "T-agent"
+    assert await asyncio.wait_for(created.get(), _WAIT) == "T-agent"
+    assert relay.agent_targets() == ["T-agent"]
+    # The open returns once the relay's own session holds the tab: focus is on.
+    assert browser.focus_calls == ["S1"]
+    await browser.emit({"method": "Target.targetDestroyed", "params": {"targetId": "T-agent"}})
+    await _until(lambda: relay.agent_targets() == [])
 
 
 @pytest.mark.asyncio
-async def test_a_create_context_opens_the_daemon_s_tab_in_that_context_only(
+async def test_a_tab_the_browser_detaches_leaves_no_relay_session_behind(
     relay: CdpRelay, browser: FakeBrowser
 ) -> None:
-    # browser.isolation: per_session -- the tab a chat's op opens lands in its context;
-    # one the daemon names a context for keeps it; with none set nothing is added.
+    # Chrome sends ``Target.detachedFromTarget`` (then ``targetDestroyed``) when an
+    # adopted tab closes. The session's callback goes with it, so a gateway that
+    # browses for days holds no dead entry per tab it ever opened.
     async with Client(relay) as client:
-        relay.create_context = "CTX-a"
-        await client.send({"id": 1, "method": "Target.createTarget", "params": {"url": "x"}})
-        await client.recv()
-        await client.send({"id": 2, "method": "Target.createTarget"})
-        await client.recv()
-        await client.send(
-            {"id": 3, "method": "Target.createTarget", "params": {"browserContextId": "CTX-x"}}
-        )
-        await client.recv()
-        await client.send({"id": 4, "method": "Page.navigate", "params": {"url": "x"}})
-        await client.recv()
-        relay.create_context = ""
-        await client.send({"id": 5, "method": "Target.createTarget", "params": {"url": "x"}})
-        await client.recv()
-    # The relay's own discovery request at start is not one of the daemon's sends.
+        for n in range(1, 4):
+            tid = f"T-agent{n}" if n > 1 else "T-agent"
+            assert await relay.open_agent_tab() == tid
+            assert tid in relay.adopted_sessions()
+        assert [relay.owns_session(sid) for sid in ("S1", "S2", "S3")] == [True] * 3
+        await browser.emit({"method": "Target.detachedFromTarget", "params": {"sessionId": "S2"}})
+        await browser.emit({"method": "Target.targetDestroyed", "params": {"targetId": "T-agent2"}})
+        await _until(lambda: relay.agent_targets() == ["T-agent", "T-agent3"])
+        assert [relay.owns_session(sid) for sid in ("S1", "S2", "S3")] == [True, False, True]
+        # A daemon client still hears of the detach.
+        assert (await client.recv())["method"] == "Target.detachedFromTarget"
+        # A detach naming a session the relay never owned changes nothing.
+        await browser.emit({"method": "Target.detachedFromTarget", "params": {"sessionId": "S9"}})
+        assert (await client.recv())["params"] == {"sessionId": "S9"}
+        assert [relay.owns_session(sid) for sid in ("S1", "S2", "S3", "S9")] == [
+            True,
+            False,
+            True,
+            False,
+        ]
+
+
+@pytest.mark.asyncio
+async def test_the_daemon_cannot_open_a_tab_and_the_gateway_opens_each_in_its_context(
+    relay: CdpRelay, browser: FakeBrowser
+) -> None:
+    # Chats browse at once: a create the daemon sends cannot say which chat it is for,
+    # so it is answered with an error and reaches no browser, whatever it names.
+    async with Client(relay) as client:
+        for n, params in enumerate(({"url": "x"}, {"browserContextId": "CTX-x"}), start=1):
+            await client.send({"id": n, "method": "Target.createTarget", "params": params})
+            reply = await client.recv()
+            assert reply["id"] == n and reply["error"]["message"] == CREATE_REFUSED_TEXT
+        await client.send({"id": 3, "method": "Page.navigate", "params": {"url": "x"}})
+        assert (await client.recv())["id"] == 3
+    # The gateway opens each chat's tab itself, in its context and a window of its own.
+    assert await relay.open_agent_tab("CTX-a") == "T-agent"
+    assert await relay.open_agent_tab("") == "T-agent2"
     skip = (
         "Target.attachToTarget",
         "Emulation.setFocusEmulationEnabled",
         "Network.enable",
         "Target.setDiscoverTargets",
     )
-    sent = [m.get("params") for m in browser.seen if m["method"] not in skip]
+    sent = [(m["method"], m.get("params")) for m in browser.seen if m["method"] not in skip]
     assert sent == [
-        {"url": "x", "browserContextId": "CTX-a"},
-        {"browserContextId": "CTX-a"},
-        {"browserContextId": "CTX-x"},
-        {"url": "x"},
-        {"url": "x"},
+        ("Page.navigate", {"url": "x"}),
+        (
+            "Target.createTarget",
+            {
+                "url": "about:blank",
+                "newWindow": True,
+                "background": True,
+                "browserContextId": "CTX-a",
+            },
+        ),
+        ("Target.createTarget", {"url": "about:blank", "newWindow": True, "background": True}),
     ]
     # The ledger remembers each tab's context, so a chat is shown only the tabs of
     # the context it browses in; a destroyed tab is forgotten with it.
-    assert [relay.context_of(t) for t in relay.agent_targets()] == ["CTX-a", "CTX-a", "CTX-x", ""]
+    assert [relay.context_of(t) for t in relay.agent_targets()] == ["CTX-a", ""]
     relay.forget_target("T-agent")
     assert relay.context_of("T-agent") == "" and relay._target_contexts.get("T-agent") is None
 
@@ -431,9 +512,7 @@ async def test_a_session_context_is_made_once_disposed_on_detach_and_disposed_on
 async def test_close_agent_targets_closes_only_ledgered_tabs(
     relay: CdpRelay, browser: FakeBrowser
 ) -> None:
-    async with Client(relay) as client:
-        await client.send({"id": 1, "method": "Target.createTarget", "params": {}})
-        await client.recv()
+    await relay.open_agent_tab()
     await relay.close_agent_targets()
     closed = [m["params"]["targetId"] for m in browser.seen if m["method"] == "Target.closeTarget"]
     assert closed == ["T-agent"]
@@ -507,8 +586,8 @@ async def test_start_turns_target_discovery_on_for_the_relay(
 
 
 async def _create_agent_tab(client: Client) -> None:
-    await client.send({"id": 1, "method": "Target.createTarget", "params": {}})
-    await client.recv()
+    # The gateway opens agent tabs; the daemon's own creates are refused.
+    await client.relay.open_agent_tab()
 
 
 def _created(target_id: str, opener: str | None, kind: str = "page") -> dict[str, Any]:
@@ -917,9 +996,8 @@ async def test_the_sign_in_guard_hears_the_tabs_session_before_the_daemon_hears_
 
     relay.on_tab_adopted, relay.on_tab_event = on_adopted, on_event
     async with Client(relay) as client:
-        await client.send({"id": 1, "method": "Target.createTarget", "params": {}})
-        await client.recv()
-        # The reply was held until the guard had the tab's session.
+        assert await relay.open_agent_tab() == "T-agent"
+        # The open returned only once the guard had the tab's session.
         assert adopted == [("T-agent", "S1")]
         paused = {"sessionId": "S1", "method": "Fetch.requestPaused", "params": {"requestId": "R"}}
         await browser.emit(paused)
@@ -1019,3 +1097,314 @@ def test_every_relay_start_mints_its_own_secret() -> None:
 def test_constants_pin_the_contract() -> None:
     assert relay_mod.RELAY_ID_BASE == 1_000_000_000
     assert relay_mod.LOOPBACK_HOST == "127.0.0.1"
+
+
+# ── callback tasks: held until done, logged once, cancelled by close ──
+
+
+class _Parker:
+    """A callback that parks on a future nothing else references, until cancelled."""
+
+    def __init__(self) -> None:
+        self.parked = asyncio.Event()
+        self.cancelled = False
+
+    async def __call__(self, *_args: Any) -> None:
+        self.parked.set()
+        try:
+            await asyncio.get_running_loop().create_future()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+
+
+@pytest_asyncio.fixture
+async def unretrieved() -> AsyncIterator[list[dict[str, Any]]]:
+    """Every exception the loop reports through its handler ("never retrieved")."""
+    loop = asyncio.get_running_loop()
+    seen: list[dict[str, Any]] = []
+    previous = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, ctx: seen.append(ctx))
+    try:
+        yield seen
+    finally:
+        loop.set_exception_handler(previous)
+
+
+async def _own_session_event(relay: CdpRelay, browser: FakeBrowser, on_event: Any) -> None:
+    sid = await relay.attach("T-user", on_event)
+    await browser.emit({"method": "Page.x", "sessionId": sid, "params": {}})
+
+
+async def _browser_pause(relay: CdpRelay, browser: FakeBrowser, on_paused: Any) -> None:
+    relay.on_browser_paused = on_paused
+    await browser.emit({"method": "Fetch.requestPaused", "params": {"requestId": "R"}})
+
+
+def _relay_failures(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        r for r in caplog.records if r.name == relay_mod.__name__ and "failed" in r.getMessage()
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start", [_own_session_event, _browser_pause], ids=["session", "paused"])
+async def test_a_callback_that_raises_is_logged_once_and_never_left_unretrieved(
+    relay: CdpRelay,
+    browser: FakeBrowser,
+    caplog: pytest.LogCaptureFixture,
+    unretrieved: list[dict[str, Any]],
+    start: Any,
+) -> None:
+    async def boom(*_args: Any) -> None:
+        raise ValueError("boom")
+
+    with caplog.at_level(logging.WARNING, logger=relay_mod.__name__):
+        await start(relay, browser, boom)
+        await _until(lambda: _relay_failures(caplog))
+    assert relay._callbacks == set()
+    failed = _relay_failures(caplog)
+    assert len(failed) == 1 and isinstance(failed[0].exc_info[1], ValueError)  # type: ignore[index]
+    gc.collect()
+    assert unretrieved == []
+
+
+@pytest.mark.asyncio
+async def test_a_callback_ending_on_a_closed_relay_logs_no_warning(
+    relay: CdpRelay, browser: FakeBrowser, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def closed(*_args: Any) -> None:
+        raise RelayClosed("relay closed")
+
+    with caplog.at_level(logging.DEBUG, logger=relay_mod.__name__):
+        await _browser_pause(relay, browser, closed)
+        await _until(lambda: any("relay closed" in r.getMessage() for r in caplog.records))
+    warned = [
+        r for r in caplog.records if r.name == relay_mod.__name__ and r.levelno >= logging.WARNING
+    ]
+    assert warned == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start", [_own_session_event, _browser_pause], ids=["session", "paused"])
+async def test_a_callback_still_running_survives_gc_and_close_cancels_it(
+    browser: FakeBrowser, start: Any
+) -> None:
+    relay = CdpRelay()
+    await relay.start(browser.ws_url)
+    parker = _Parker()
+    await start(relay, browser, parker)
+    await asyncio.wait_for(parker.parked.wait(), _WAIT)
+    gc.collect()
+    assert len(relay._callbacks) == 1, "the callback task was garbage-collected mid-run"
+    await relay.close()
+    assert parker.cancelled and relay._callbacks == set()
+    await relay.close()  # a second close is a no-op
+
+
+@pytest.mark.asyncio
+async def test_close_cancels_an_open_waiting_for_an_adoption_still_running(
+    browser: FakeBrowser,
+) -> None:
+    relay = CdpRelay()
+    await relay.start(browser.ws_url)
+    parker = _Parker()
+    relay.on_tab_adopted = parker
+    opening = asyncio.create_task(relay.open_agent_tab())
+    await asyncio.wait_for(parker.parked.wait(), _WAIT)
+    adopting = list(relay._adopting.values())
+    assert len(adopting) == 1 and not opening.done()
+    await relay.close()
+    assert parker.cancelled and relay._callbacks == set()
+    assert adopting[0].cancelled()
+    # The open that waited on it ends with the relay instead of hanging.
+    await asyncio.wait_for(opening, _WAIT)
+
+
+@pytest.mark.asyncio
+async def test_an_open_cancelled_during_its_adoption_has_already_named_its_tab(
+    browser: FakeBrowser,
+) -> None:
+    relay = CdpRelay()
+    await relay.start(browser.ws_url)
+    parker = _Parker()
+    relay.on_tab_adopted = parker
+    owned: list[str] = []
+    opening = asyncio.create_task(relay.open_agent_tab(on_open=owned.append))
+    await asyncio.wait_for(parker.parked.wait(), _WAIT)
+    # The caller's own deadline cancels the open while the tab is being adopted.
+    opening.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await opening
+    # Its caller already owns the tab, so the caller's window close still closes it.
+    assert owned == relay.agent_targets() and len(owned) == 1
+    await relay.close()
+
+
+@pytest.mark.asyncio
+async def test_an_open_cancelled_before_the_browser_names_its_tab_still_names_it(
+    browser: FakeBrowser,
+) -> None:
+    relay = CdpRelay()
+    await relay.start(browser.ws_url)
+    browser.hold_create = asyncio.Event()
+    owned: list[str] = []
+    opening = asyncio.create_task(relay.open_agent_tab(on_open=owned.append))
+    await asyncio.wait_for(browser.create_held.wait(), _WAIT)
+    # Cancelled with the create already sent: Chrome makes the window all the same.
+    opening.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await opening
+    browser.hold_create.set()
+    await _until(lambda: owned == ["T-agent"] and relay.agent_targets() == ["T-agent"])
+    await relay.close()
+
+
+@pytest.mark.asyncio
+async def test_a_create_answered_after_its_wait_timed_out_is_closed(
+    browser: FakeBrowser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relay = CdpRelay()
+    await relay.start(browser.ws_url)
+    browser.hold_create = asyncio.Event()
+    monkeypatch.setattr(relay_mod, "SEND_TIMEOUT_SECS", 0.05)  # flake-ok: the reply is held
+    owned: list[str] = []
+    with pytest.raises(asyncio.TimeoutError):
+        await relay.open_agent_tab(on_open=owned.append)
+    browser.hold_create.set()
+    # Nobody owns the tab the late reply names, so the relay closes it.
+    await _until(lambda: any(m.get("method") == "Target.closeTarget" for m in browser.seen))
+    closes = [m for m in browser.seen if m.get("method") == "Target.closeTarget"]
+    assert closes[0]["params"] == {"targetId": "T-agent"} and owned == []
+    await relay.close()
+
+
+@pytest.mark.asyncio
+async def test_a_tab_its_owner_no_longer_claims_is_closed_not_ledgered(
+    browser: FakeBrowser,
+) -> None:
+    relay = CdpRelay()
+    await relay.start(browser.ws_url)
+    # The owner's window closed while the create was in flight: it claims nothing.
+    with pytest.raises(CdpError, match="its window closed"):
+        await relay.open_agent_tab(on_open=lambda _target: False)
+    await _until(lambda: any(m.get("method") == "Target.closeTarget" for m in browser.seen))
+    assert relay.agent_targets() == []
+    await relay.close()
+
+
+@pytest.mark.asyncio
+async def test_a_reply_landing_as_its_wait_times_out_reaches_the_late_handler(
+    relay: CdpRelay,
+) -> None:
+    got: list[dict[str, Any]] = []
+    fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+    fut.cancel()  # the wait timed out; ``send`` has not yet run its cleanup
+    relay._pending[relay_mod.RELAY_ID_BASE + 9_999] = fut
+    relay._late[relay_mod.RELAY_ID_BASE + 9_999] = got.append
+    reply = {"id": relay_mod.RELAY_ID_BASE + 9_999, "result": {"targetId": "T-late"}}
+    await relay._dispatch_upstream(json.dumps(reply))
+    assert got == [reply] and relay._late == {}
+    relay._pending.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_reply_set_as_the_wait_times_out_still_reaches_the_late_handler(
+    browser: FakeBrowser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relay = CdpRelay()
+    await relay.start(browser.ws_url)
+    browser.hold_create = asyncio.Event()
+    real_wait_for = asyncio.wait_for
+
+    async def _times_out_with_the_reply_set(aw: Any, timeout: Any) -> Any:
+        if isinstance(aw, asyncio.Future) and not aw.done():
+            # The reader set the reply in the same loop turn the wait's timer fired.
+            aw.set_result({"result": {"targetId": "T-race"}})
+            raise asyncio.TimeoutError
+        return await real_wait_for(aw, timeout)
+
+    monkeypatch.setattr(relay_mod.asyncio, "wait_for", _times_out_with_the_reply_set)
+    with pytest.raises(asyncio.TimeoutError):
+        await relay.open_agent_tab()
+    monkeypatch.setattr(relay_mod.asyncio, "wait_for", real_wait_for)
+    browser.hold_create.set()
+    await _until(lambda: any(m.get("method") == "Target.closeTarget" for m in browser.seen))
+    closes = [m for m in browser.seen if m.get("method") == "Target.closeTarget"]
+    assert closes[0]["params"] == {"targetId": "T-race"} and relay._late == {}
+    await relay.close()
+
+
+@pytest.mark.asyncio
+async def test_media_playing_reads_an_agent_tab_on_the_relays_own_session(
+    relay: CdpRelay, browser: FakeBrowser
+) -> None:
+    target = await relay.open_agent_tab()
+    assert await relay.media_playing(target) is False
+    browser.playing = True
+    assert await relay.media_playing(target) is True
+    evaluates = [m for m in browser.seen if m.get("method") == "Runtime.evaluate"]
+    assert evaluates and all(m.get("sessionId") for m in evaluates)
+    assert {m["params"]["expression"] for m in evaluates} == {relay_mod._MEDIA_PLAYING_JS}
+    # A tab the agent did not open is never read.
+    assert await relay.media_playing("T-person") is False
+    assert len([m for m in browser.seen if m.get("method") == "Runtime.evaluate"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_emulate_waiting_on_an_adoption_the_close_cancels_raises_relay_closed(
+    browser: FakeBrowser,
+) -> None:
+    relay = CdpRelay()
+    await relay.start(browser.ws_url)
+    parker = _Parker()
+    relay.on_tab_adopted = parker
+    await relay._record_agent_target("T-agent")
+    waiting = asyncio.create_task(
+        relay.emulate("T-agent", "Emulation.setEmulatedMedia", {"media": "print"})
+    )
+    await asyncio.wait_for(parker.parked.wait(), _WAIT)
+    await relay.close()
+    with pytest.raises(RelayClosed):
+        await asyncio.wait_for(waiting, _WAIT)
+
+
+@pytest.mark.asyncio
+async def test_a_callback_that_finishes_is_dropped_from_the_held_set(
+    relay: CdpRelay, browser: FakeBrowser
+) -> None:
+    heard: list[str] = []
+
+    async def on_paused(msg: dict[str, Any]) -> None:
+        heard.append(str((msg.get("params") or {}).get("requestId")))
+
+    await _browser_pause(relay, browser, on_paused)
+    await _until(lambda: heard == ["R"] and not relay._callbacks)
+
+
+@pytest.mark.asyncio
+async def test_a_close_cut_while_a_callback_unwinds_still_releases_the_connection(
+    browser: FakeBrowser,
+) -> None:
+    relay = CdpRelay()
+    await relay.start(browser.ws_url)
+    parked, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_to_unwind(_msg: dict[str, Any]) -> None:
+        parked.set()
+        try:
+            await asyncio.get_running_loop().create_future()
+        except asyncio.CancelledError:
+            await release.wait()
+            raise
+
+    await _browser_pause(relay, browser, slow_to_unwind)
+    await asyncio.wait_for(parked.wait(), _WAIT)
+    closing = asyncio.create_task(relay.close())
+    await until_parked(release)  # close cancelled the callback and waits on it
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    assert relay._up is None and relay._runner is None
+    release.set()
+    await _until(lambda: not relay._callbacks)

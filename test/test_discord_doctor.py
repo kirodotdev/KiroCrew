@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import cli_doctor
+from kiro_crew import cli_doctor, loopback_http
 from kiro_crew.config.loader import DiscordConfig, KiroCrewConfig
 from kiro_crew.discord import intent_probe
 
@@ -762,7 +762,7 @@ class TestDoctorLiveStateReader:
             attempts.append(req)
             raise urllib.error.URLError("unreachable")
 
-        monkeypatch.setattr(cli_doctor.urllib.request, "urlopen", record)
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", record)
 
         assert cli_doctor._discord_live_state(None) is None
         assert attempts == []
@@ -781,10 +781,10 @@ class TestDoctorLiveStateReader:
                 return None
 
         def fake_urlopen(req: Any, timeout: float | None = None) -> "_Resp":
-            seen.append(req.full_url)
+            seen.append(str(getattr(req, "full_url", req)))
             return _Resp()
 
-        monkeypatch.setattr(cli_doctor.urllib.request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", fake_urlopen)
 
         assert cli_doctor._discord_live_state(8765) == {"connected": True}
         assert seen == ["http://127.0.0.1:8765/api/discord/config"]
@@ -801,7 +801,7 @@ class TestDoctorLiveStateReader:
         def fake_urlopen(req: Any, timeout: float | None = None) -> None:
             raise failure
 
-        monkeypatch.setattr(cli_doctor.urllib.request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", fake_urlopen)
 
         assert cli_doctor._discord_live_state(8765) is None
 
@@ -816,7 +816,7 @@ class TestDoctorLiveStateReader:
             def __exit__(self, *exc: object) -> None:
                 return None
 
-        monkeypatch.setattr(cli_doctor.urllib.request, "urlopen", lambda req, timeout=None: _Resp())
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", lambda req, timeout=None: _Resp())
 
         assert cli_doctor._discord_live_state(8765) is None
 

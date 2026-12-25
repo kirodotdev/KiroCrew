@@ -21,10 +21,8 @@ from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard import chat_runner  # noqa: F401  (composes tool_approval's names)
 from kiro_crew.dashboard.chat_turn import tool_approval
-from kiro_crew.dashboard.chat_turn.tool_approval import (
-    _conductor_own_child_call,
-    _conductor_own_child_verbs_enabled,
-)
+from kiro_crew.dashboard.chat_turn.own_child_lineage import _conductor_own_child_verbs_enabled
+from kiro_crew.dashboard.chat_turn.tool_approval import _conductor_own_child_call
 from kiro_crew.hook_runtime.hook_types import HooksConfig
 
 _RULE_NS = _conductor_own_child_call.__globals__
@@ -476,6 +474,19 @@ def test_a_native_sub_agent_call_still_asks() -> None:
 def test_the_claude_backend_still_asks() -> None:
     # Its permission requests do not say which session sent them.
     assert _decide(backend="claude") == (False, [])
+
+
+def test_the_switch_help_says_it_is_inert_on_claude() -> None:
+    """The help must not promise a prompt-free send the claude backend never gives,
+    and names the operator list that does pre-approve there."""
+    from dataclasses import fields
+
+    from kiro_crew.config.sections_agent import AgentConfig
+
+    (field,) = [f for f in fields(AgentConfig) if f.name == "conductor_own_child_verbs"]
+    help_text = " ".join(str(v) for v in field.metadata.values())
+    assert "Inert on the claude backend" in help_text
+    assert "hooks.auto_approve_tools" in help_text
 
 
 def test_the_decider_approves_a_conducting_workers_own_child(conducting_bot_worker) -> None:

@@ -10,10 +10,8 @@ import type { AcpBackendProbe } from '../../api/client'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Badge, Btn } from '../../components/ui'
-import {
-  AgentDetailActions,
-  AgentStatusBadge,
-} from '../../components/agentHarness'
+import InfoTip from '../../components/InfoTip'
+import { AgentDetailActions, AgentStatusBadge, localizedServerCopy } from '../../components/agentHarness'
 import { SettingsCard } from '../../components/settings'
 import { useConfigSchema } from '../../components/settingRef/useConfigSchema'
 import { i18nT } from '../../i18n/t'
@@ -22,9 +20,11 @@ import { KiroAccountStatusLine } from './KiroAccountStatusLine'
 import { CrewmateHarnessLine } from './CrewmateHarnessLine'
 import { KasBundleCard, KasEngineDeepLink } from './KasBundleCard'
 import { OrchestratorMemoryDeepLink, OrchestratorMemoryToggle } from './OrchestratorMemoryToggle'
-import { StrandsSetupCard } from './StrandsSetupCard'
+import { STRANDS_PYTHON_ENV_QUERY_KEY, StrandsPythonEnvCard } from './StrandsPythonEnvCard'
+import { StrandsSetupCard, StrandsSetupDeepLink } from './StrandsSetupCard'
 import { DeepSeekKeyCard } from './DeepSeekKeyCard'
 import { MCP_SERVERS_HREF } from '../connections/connectionsLinks'
+import { AGENT_SANDBOX_PATH } from '../overview/agentSandboxLink'
 import { KIRO_SIGN_IN_BACKEND } from './kiroSignInLink'
 import { HarnessLogo } from '../../components/HarnessLogo'
 import { harnessList, stable } from '../../components/agentHarness/harnessList'
@@ -327,8 +327,6 @@ export function AgentBackendTab() {
    * there once the real value arrived. Resolved every render by `shown` instead.
    */
   const [highlighted, setHighlighted] = useState<string | null>(null)
-  /** The Kiro CLI → Kiro Agent callout's own save, so only that click shows its confirmation. */
-  const [savedKiroAgent, setSavedKiroAgent] = useState(false)
   /**
    * A failure of one of the STRIP's own controls -- the re-check, or the copy.
    *
@@ -371,7 +369,7 @@ export function AgentBackendTab() {
    * cheaper than the answer it re-reads, and the endpoint is a resolver read behind
    * that TTL cache rather than a fresh shell-out per request.
    */
-  const probeQ = useQuery<{ backends: AcpBackendProbe[]; kiro_selection_runs_on_kas?: boolean; kiro_cli_runs_on_kas?: boolean; crewmate_harness?: CrewmateHarnessReadout }>({
+  const probeQ = useQuery<{ backends: AcpBackendProbe[]; kiro_selection_runs_on_kas?: boolean; crewmate_harness?: CrewmateHarnessReadout }>({
     queryKey: ['acpBackends'],
     queryFn: () => api.acpBackends(),
     retry: false,
@@ -415,11 +413,6 @@ export function AgentBackendTab() {
 
   const patchMut = useMutation({
     mutationFn: (value: string) => api.patchConfig(CONFIG_KEY, value),
-    // A later save of anything but Kiro Agent ends the callout's "saved" state,
-    // so a Kiro CLI pick made after it brings the callout and row marker back.
-    onMutate: (value: string) => {
-      if (value !== KAS) setSavedKiroAgent(false)
-    },
     onSuccess: () => {
       setActionError('')
       applyBackendSwitchSideEffects()
@@ -455,7 +448,7 @@ export function AgentBackendTab() {
    * survives inside the poll's TTL window.
    */
   const spliceProbeRow = (row: AcpBackendProbe) =>
-    qc.setQueryData<{ backends: AcpBackendProbe[]; kiro_selection_runs_on_kas?: boolean; kiro_cli_runs_on_kas?: boolean; crewmate_harness?: CrewmateHarnessReadout }>(['acpBackends'], prev =>
+    qc.setQueryData<{ backends: AcpBackendProbe[]; kiro_selection_runs_on_kas?: boolean; crewmate_harness?: CrewmateHarnessReadout }>(['acpBackends'], prev =>
       prev
         ? {
             // The response's other fields (the Kiro CLI → Kiro Agent flag) are
@@ -498,6 +491,9 @@ export function AgentBackendTab() {
       // row's unread error is not this request's to discard.
       setStripError(prev => (prev && prev.backend === backend.id ? null : prev))
       spliceProbeRow(backend)
+      // The Python environment card reads its own status; a re-check after a
+      // terminal setup must refresh it too.
+      if (backend.id === STRANDS) void qc.invalidateQueries({ queryKey: STRANDS_PYTHON_ENV_QUERY_KEY })
     },
     // Surfaced, unlike a failed probe GET. A failed poll is absent information the
     // user did not ask for; a failed re-check is a button they pressed, and silence
@@ -563,9 +559,8 @@ export function AgentBackendTab() {
   }
 
   const current = cfgQ.data ? configuredAcpBackend(cfgQ.data) : DEFAULT_ACP_BACKEND
-  /** A stored Kiro CLI pick that sessions run on KAS, until this panel saves KAS. */
-  const kiroPickRunsOnKas =
-    probeQ.data?.kiro_selection_runs_on_kas === true && !(savedKiroAgent && patchMut.isSuccess)
+  /** A stored Kiro CLI pick that sessions run on KAS. */
+  const kiroPickRunsOnKas = probeQ.data?.kiro_selection_runs_on_kas === true
 
   /**
    * `undefined` while the schema is in flight — the switch stays enabled rather
@@ -630,18 +625,19 @@ export function AgentBackendTab() {
    *
    * ## Signing in, which the SERVER states
    *
-   * `auth.sign_in_remedy` arrives as a finished sentence and is rendered verbatim;
+   * `auth.sign_in_remedy` arrives as a finished sentence and is rendered as sent;
    * `auth.signs_in_separately` decides whether it is rendered at all, because a
    * harness that authenticates through Crew's own identity store has no separate
    * sign-in to finish. Absent `auth` says nothing, like every other absent probe
    * field.
    *
-   * It is NOT translated, and that is the trade rather than an oversight. A
-   * translated per-harness sentence is, by construction, a per-harness edit to
-   * thirteen locale files, so the harness that needs the sentence most -- one an
-   * edition registered and this frontend has never heard of -- is exactly the one
-   * that would get no sentence at all. An untranslated remedy that is CORRECT beats
-   * a translated one nobody adds.
+   * It is translated only when the catalog holds its exact English
+   * (`localizedServerCopy`); every other remedy renders as sent, and that fallback
+   * is the trade rather than an oversight. A translated sentence is, by
+   * construction, a per-harness edit to thirteen locale files, so the harness that
+   * needs the sentence most -- one an edition registered and this frontend has never
+   * heard of -- would otherwise get no sentence at all. An untranslated remedy that
+   * is CORRECT beats a translated one nobody adds.
    *
    * This also finishes the pattern the row list already follows: `candidates` is
    * a union of server answers rather than ids written here, and `nameOf` falls back
@@ -662,7 +658,7 @@ export function AgentBackendTab() {
     if (value === CLAUDE)
       lines.push(i18nT('pages.developer.agentBackendTab.claude_uses_its_own_permissions'))
     const auth = probe(value)?.auth
-    if (auth?.signs_in_separately) lines.push(auth.sign_in_remedy)
+    if (auth?.signs_in_separately) lines.push(localizedServerCopy(auth.sign_in_remedy))
     return lines
   }
 
@@ -671,7 +667,7 @@ export function AgentBackendTab() {
    *
    * Per capability and never per agent: that is what makes a new agent cost no
    * locale edit, and it is the difference from `auth.sign_in_remedy`, which is
-   * per-agent prose and therefore stays untranslated. An id absent here is SKIPPED
+   * per-agent prose, translated only by its exact English. An id absent here is SKIPPED
    * — a raw `private_memory_mcp` in front of a reader is worse than one line fewer
    * — which is the opposite of `nameOf`'s fallback, because a row with no text at
    * all is worse than a policy id.
@@ -1017,8 +1013,27 @@ export function AgentBackendTab() {
           {i18nT('pages.developer.agentBackendTab.not_offered_by_this_build')}
         </p>
       )
+    if (row?.policy_denied === true)
+      return (
+        <p className="text-[13px] leading-relaxed text-text" data-testid="agent-policy-denied">
+          {row.policy_refusal || i18nT('components.kiroPrerequisiteGate.agent_policy_denied')}
+        </p>
+      )
     if (row?.sandbox_refusal)
-      return <p className="text-[13px] leading-relaxed text-text">{sandboxRefusalLine(value)}</p>
+      return (
+        <p className="text-[13px] leading-relaxed text-text">
+          {sandboxRefusalLine(value)}
+          {/* A setting is the cause, so the sentence links to its control. */}
+          {inRouter && row.sandbox_refusal === 'setting' && (
+            <>
+              {' '}
+              <Link to={AGENT_SANDBOX_PATH} className="text-accent hover:underline">
+                {i18nT('pages.settings.securityPanel.ssh_agent_sandbox_link')}
+              </Link>
+            </>
+          )}
+        </p>
+      )
     if (row?.installed === 'missing')
       return (
         <>
@@ -1341,11 +1356,12 @@ export function AgentBackendTab() {
           and captures, where there is no URL to read. */}
       {inRouter && <OrchestratorMemoryDeepLink onOpen={() => highlightRow(KAS)} />}
       {inRouter && <KasEngineDeepLink onOpen={() => highlightRow(KAS)} />}
-      {/* A stored Kiro CLI pick that sessions run on KAS: kiro-cli now serves its
-          v3 (KAS) engine, and the server resolves the pick there
+      {inRouter && <StrandsSetupDeepLink onOpen={() => highlightRow(STRANDS)} />}
+      {/* A stored Kiro CLI pick that sessions run on KAS: the Kiro CLI harness is
+          removed, and the server resolves the pick there
           (`agent_sdk.backends.KIRO_SELECTION_BACKEND`). The list below already
-          marks KAS as in use; this is the one click that makes the setting say so,
-          and where the once-only bell note about it lands. */}
+          marks KAS as in use. The callout only explains: it offers no one-click
+          save: the setting is left as written. */}
       {kiroPickRunsOnKas && (
         <SettingsCard>
           <div data-testid="kiro-runs-on-kas" className="flex flex-wrap items-center gap-3">
@@ -1360,21 +1376,8 @@ export function AgentBackendTab() {
                   running: nameOf(KAS),
                 })}
               </p>
-              <p className="m-0 text-[13px] leading-relaxed text-text">
-                {i18nT('pages.developer.agentBackendTab.kiro_runs_on_kas')}
-              </p>
             </div>
-            <Btn
-              primary
-              type="button"
-              disabled={patchMut.isPending}
-              onClick={() => {
-                setSavedKiroAgent(true)
-                patchMut.mutate(ACP_BACKEND_KAS)
-              }}
-            >
-              {i18nT('pages.developer.agentBackendTab.kiro_runs_on_kas_save')}
-            </Btn>
+            <InfoTip text={i18nT('pages.developer.agentBackendTab.kiro_runs_on_kas')} placement="top" />
           </div>
         </SettingsCard>
       )}
@@ -1384,17 +1387,6 @@ export function AgentBackendTab() {
           It also names the Bots kept on KAS and says when Bots there cannot start for want of a sign-in. */}
       {probeQ.data?.crewmate_harness && (
         <CrewmateHarnessLine readout={probeQ.data.crewmate_harness} nameOf={nameOf} />
-      )}
-      {/* Where the callout was, so the click visibly landed: the list below
-          already showed Kiro Agent in use and does not change. */}
-      {savedKiroAgent && patchMut.isSuccess && patchMut.variables === ACP_BACKEND_KAS && (
-        <p
-          role="status"
-          data-testid="kiro-runs-on-kas-saved"
-          className="m-0 text-[13px] leading-relaxed text-text"
-        >
-          {i18nT('pages.developer.agentBackendTab.kiro_runs_on_kas_saved')}
-        </p>
       )}
       {/* The picker rows are framed choices of their own, so the list sits on the
           page directly rather than inside a group box (no card inside a card). */}
@@ -1416,10 +1408,6 @@ export function AgentBackendTab() {
           row={(value, selected) => {
             const row = probe(value)
             const isCurrent = value === current
-            // New sessions run on Kiro Agent, and a Kiro CLI pick would run there
-            // too, so Use on this row would change nothing new sessions run.
-            const kiroRowRunsOnKas =
-              value === KIRO && current === KAS && probeQ.data?.kiro_cli_runs_on_kas === true
             return {
                 icon: (
                   <span className="flex shrink-0 items-center text-muted" aria-hidden="true">
@@ -1440,16 +1428,6 @@ export function AgentBackendTab() {
                         title={i18nT('pages.developer.agentBackendTab.use_button_in_use')}
                       >
                         {i18nT('pages.developer.agentBackendTab.use_button_in_use')}
-                      </span>
-                    )}
-                    {/* The stored pick, when it is not what runs: the callout above
-                        names both, and this row is the one its first half means. */}
-                    {value === KIRO && kiroPickRunsOnKas && (
-                      <span
-                        data-testid="kiro-row-your-setting"
-                        className="text-[11px] font-medium text-muted"
-                      >
-                        {i18nT('pages.developer.agentBackendTab.kiro_runs_on_kas_your_setting')}
                       </span>
                     )}
                     {/* No verdict is not a verdict: a probe that did not answer gets
@@ -1479,33 +1457,6 @@ export function AgentBackendTab() {
                     <div id={STRIP_ID} className="space-y-3">
                       {lead(value)}
                     </div>
-                    {/* What Use DOES, on the one row where the question arises. A
-                        checked row is the one being READ, `aria-current` is the one
-                        RUNNING, and the two coincide by default — so a reader who
-                        checked another row has a radio that says "chosen" and a
-                        button that says "Use", with nothing stating that neither has
-                        switched anything yet. One sentence, directly above the
-                        button, names the from and the to. Absent on the running row
-                        (there is no button), on a harness this build never
-                        offers (same), on one this host refuses (no switch), and on
-                        the Kiro CLI row while new sessions run on Kiro Agent and a
-                        Kiro CLI pick would too, which says that instead. */}
-                    {kiroRowRunsOnKas && (
-                      <p
-                        data-testid="kiro-row-runs-on-kas"
-                        className="text-[12px] leading-relaxed text-muted"
-                      >
-                        {i18nT('pages.developer.agentBackendTab.kiro_row_runs_on_kas')}
-                      </p>
-                    )}
-                    {!buildExcluded(value) && !row?.sandbox_refusal && !isCurrent && !kiroRowRunsOnKas && (
-                      <p className="mb-0 text-[12px] leading-relaxed text-muted">
-                        {i18nT('pages.developer.agentBackendTab.use_switches_new_sessions', {
-                          current: nameOf(current),
-                          name: nameOf(value),
-                        })}
-                      </p>
-                    )}
                     {/* The only control that switches anything. ABSENT rather than
                         dead for the harness already in use (the row says so) and for
                         a harness this build never offers. A harness this host refuses
@@ -1515,7 +1466,7 @@ export function AgentBackendTab() {
                     <AgentDetailActions
                       name={nameOf(value)}
                       onUse={
-                        !buildExcluded(value) && !isCurrent && !kiroRowRunsOnKas
+                        !buildExcluded(value) && !isCurrent
                           ? () => {
                               // A PATCH writing the value already stored still
                               // resolves, which would run `onSuccess` and reset the
@@ -1528,18 +1479,25 @@ export function AgentBackendTab() {
                       }
                       useDisabled={cannotUse(value)}
                       useDescribedBy={STRIP_ID}
+                      useHint={!row?.sandbox_refusal
+                        ? i18nT('pages.developer.agentBackendTab.use_switches_new_sessions', {
+                          current: nameOf(current),
+                          name: nameOf(value),
+                        })
+                        : undefined}
                       busy={busy}
                       switching={patchMut.isPending && patchMut.variables === value}
                       onRecheck={canRecheck ? () => recheckMut.mutate(value) : undefined}
                       rechecking={recheckMut.isPending}
+                      stillMissing={recheckMut.isSuccess && recheckMut.variables === value && row?.installed === 'missing'}
                     />
                     {/* The switch, in words. The row in use carries no Use button
                         and no switch line, and the in-use word alone reads as
                         "nothing happened". Only for a save this panel made that the
                         config read confirms (`isCurrent`), so never on first load,
                         after a refused save, or for a pick that loads as another
-                        harness. The callout's save has its own line above. */}
-                    {isCurrent && patchMut.isSuccess && patchMut.variables === value && !savedKiroAgent && (
+                        harness. */}
+                    {isCurrent && patchMut.isSuccess && patchMut.variables === value && (
                       <p
                         role="status"
                         data-testid="agent-harness-saved"
@@ -1575,6 +1533,11 @@ export function AgentBackendTab() {
                     {value === KIRO_SIGN_IN_BACKEND && offered.includes(KIRO_SIGN_IN_BACKEND) && (
                       <ErrorBoundary scope="developer-kiro-account-status" fallback={null}>
                         <KiroAccountStatusLine />
+                      </ErrorBoundary>
+                    )}
+                    {value === STRANDS && (
+                      <ErrorBoundary scope="developer-strands-python-env" fallback={null}>
+                        <StrandsPythonEnvCard />
                       </ErrorBoundary>
                     )}
                     {value === STRANDS && (

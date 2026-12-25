@@ -354,6 +354,44 @@ class TestFormatAnchor:
         assert out.count("a" * 100) == 1
         assert out.count("b" * 100) == 1
 
+    def test_offsets_and_context_are_shown_together(self):
+        out = _format_anchor(
+            {"quote": "hi", "start_offset": 3, "end_offset": 5, "prefix": "say ", "suffix": " now"}
+        )
+        assert out == ' [on: "hi", chars 3:5, before "say ", after " now"]'
+
+    def test_non_string_or_empty_context_is_left_out(self):
+        assert _format_anchor({"quote": "hi", "prefix": 3, "suffix": ""}) == ' [on: "hi"]'
+
+    def test_prefix_only_is_shown_as_before(self):
+        assert _format_anchor({"quote": "hi", "prefix": "say "}) == ' [on: "hi", before "say "]'
+
+    def test_context_is_json_quoted_and_trimmed_to_the_quote_side(self):
+        prefix = "x" * 50 + 'end of "row"\nThe '
+        suffix = " is linked" + "y" * 50
+        out = _format_anchor({"quote": "hi", "prefix": prefix, "suffix": suffix})
+        shown_before = prefix[-mcp_core._ANCHOR_CONTEXT_SHOWN :]
+        shown_after = suffix[: mcp_core._ANCHOR_CONTEXT_SHOWN]
+        expected = (
+            f' [on: "hi", before {json.dumps(shown_before)}, after {json.dumps(shown_after)}]'
+        )
+        assert out == expected
+        assert "\\n" in out  # a newline in the context stays on one output line
+
+    def test_repeated_quote_comments_read_differently(self):
+        first = _format_anchor({"quote": "alpha page", "prefix": "| ", "suffix": " | team-a"})
+        second = _format_anchor({"quote": "alpha page", "prefix": "The ", "suffix": " is linked"})
+        assert first != second
+        assert '"The "' in second and '" is linked"' in second
+
+    def test_long_quote_keeps_truncation_and_adds_context(self):
+        quote = "a" * 200 + "b" * 200
+        out = _format_anchor(
+            {"quote": quote, "start_offset": 0, "end_offset": 400, "prefix": "p", "suffix": "s"}
+        )
+        assert "TRUNCATED: 200 chars omitted, chars 0:400]" in out
+        assert out.endswith('"' + "b" * 100 + '", before "p", after "s"]')
+
 
 # ── select_crew ───────────────────────────────────────────────────────────
 
@@ -949,8 +987,13 @@ class TestWorkflowListCancelRerun:
         assert m.call_args[0][0] == "/api/workflows/runs/r1/cancel"
         assert "cancelled" in out
 
-        with patch.object(mcp_core, "_post", return_value={"cancelled": False}):
+        ended = {"run_id": "r1", "status": "finished"}
+        with (
+            patch.object(mcp_core, "_post", return_value={"cancelled": False}),
+            patch.object(mcp_core, "_get", return_value=ended) as read,
+        ):
             assert "not cancellable" in _call_tool("workflow_cancel", {"run_id": "r1"})
+        assert read.call_args[0][0] == "/api/workflows/runs/r1"
 
         with patch.object(mcp_core, "_post", return_value={"error": "unknown run"}):
             assert _call_tool("workflow_cancel", {"run_id": "r1"}) == "workflow_cancel: unknown run"
@@ -1088,6 +1131,7 @@ class TestSkillSearch:
         self._gateway(monkeypatch, [], scoped=True)
         out = _call_tool("skill_search", {"query": "babysit"})
         assert "No skills matched 'babysit'. Search covers only this agent's skill://" in out
+        assert "for a custom agent, the skills in ~/.kiro/skills and a trusted" in out
         assert "not found" in out
 
     def test_pid_walked_identity_never_selects_a_project(self, monkeypatch: pytest.MonkeyPatch):
@@ -1294,10 +1338,16 @@ class TestKnowledgeDedup:
         monkeypatch.setattr(
             mcp_core,
             "KnowledgeStore",
-            lambda _p: SimpleNamespace(db=SimpleNamespace(close=lambda: None)),
+            # ``execute`` answers the audience read: no source is for one bot.
+            lambda _p: SimpleNamespace(
+                close=lambda: None,
+                db=SimpleNamespace(
+                    execute=lambda *_a: SimpleNamespace(fetchall=lambda: [], fetchone=lambda: None),
+                ),
+            ),
         )
 
-        def _sweep(_store: object, apply: bool) -> list[dict]:
+        def _sweep(_store: object, apply: bool, **_scope: object) -> list[dict]:
             applied.append(apply)
             return results
 
@@ -1325,6 +1375,10 @@ class TestKnowledgeDedup:
         applied = self._patch_store(
             monkeypatch,
             [{"loser": "a.md", "winner": "b.md", "items_deleted": 1, "reason": "same hash"}],
+        )
+        # The gateway says this caller may change the library.
+        monkeypatch.setattr(
+            mcp_core, "_get", lambda *_a, **_k: {"member": None, "may_change": True}
         )
         out = _call_tool("knowledge_dedup", {"apply": True})
         assert applied == [True]

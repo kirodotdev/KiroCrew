@@ -9,7 +9,11 @@ request. The other files of this split are described in ``test_cron_script.py``.
 
 from __future__ import annotations
 
+import logging
 import os
+import shutil
+import sys
+import tempfile
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -17,9 +21,12 @@ from cron_script_helpers import (  # noqa: F401 -- the autouse fixtures register
     _cron_caller_is_named,
     _crons_dir_tracks_patched_home,
 )
+from own_thread_patch_helpers import patch_on_this_thread
 from redaction_structured_cases import github_classic
 
+from kiro_crew import cron_script as cron_facade
 from kiro_crew import platform_compat as pc
+from kiro_crew import sandbox_windows_launcher as launcher
 from kiro_crew.cron_script import (
     _MAX_BAD_OUTPUT_HEAD,
     _MAX_SCRIPT_OUTPUT_TAIL,
@@ -42,11 +49,19 @@ class TestRunScriptSandboxedErrorPaths:
         script.write_text(code)
         return str(script)
 
-    def test_nonzero_exit_no_stdout(self, tmp_path):
-        """Line 333: subprocess fails with no stdout."""
+    @pytest.mark.parametrize(
+        "returncode, stdout, stderr, error",
+        [
+            # the subprocess fails with no stdout
+            pytest.param(1, "", "segfault", "segfault", id="nonzero_exit_no_stdout"),
+            # stdout is not valid JSON
+            pytest.param(0, "not json at all\n", "", "Bad output", id="bad_json_output"),
+        ],
+    )
+    def test_a_failed_run_is_an_error(self, tmp_path, returncode, stdout, stderr, error):
         mock_proc = MagicMock()
-        mock_proc.returncode = 1
-        mock_proc.communicate.return_value = ("", "segfault")
+        mock_proc.returncode = returncode
+        mock_proc.communicate.return_value = (stdout, stderr)
         with (
             patch("kiro_crew.cron_script.resolve_script_path", return_value=("/f.py", "run")),
             patch("kiro_crew.cron_script.wrap_argv", return_value=(["true"], None)),
@@ -54,7 +69,7 @@ class TestRunScriptSandboxedErrorPaths:
         ):
             result = run_script_sandboxed("/f.py:run", "j1", "")
         assert result["status"] == "error"
-        assert "segfault" in result.get("error", "")
+        assert error in result.get("error", "")
 
     @staticmethod
     def _exit_2(stderr_text):
@@ -88,20 +103,6 @@ class TestRunScriptSandboxedErrorPaths:
         error = self._exit_2(before + "START" + "L" * 1000)
         assert error.startswith("Script exited with code 2. The end of its error output:\nSTARTLLL")
         assert "LLL...\n\nNext: " in error
-
-    def test_bad_json_output(self, tmp_path):
-        """Lines 337-338: stdout is not valid JSON."""
-        mock_proc = MagicMock()
-        mock_proc.returncode = 0
-        mock_proc.communicate.return_value = ("not json at all\n", "")
-        with (
-            patch("kiro_crew.cron_script.resolve_script_path", return_value=("/f.py", "run")),
-            patch("kiro_crew.cron_script.wrap_argv", return_value=(["true"], None)),
-            patch("subprocess.Popen", return_value=mock_proc),
-        ):
-            result = run_script_sandboxed("/f.py:run", "j1", "")
-        assert result["status"] == "error"
-        assert "Bad output" in result.get("error", "")
 
     def test_bad_json_output_redacts_before_truncating(self, tmp_path):
         """A credential straddling the 200-char boundary must not leak its head.
@@ -157,9 +158,9 @@ class TestRunScriptSandboxedErrorPaths:
         real_redact = cron_script.redact
         real_tail = cron_script._output_tail
 
-        def _spy(text: str) -> str:
+        def _spy(text: str, **kw: bool) -> str:
             (kept if in_output[0] else seen).append(len(text))
-            return real_redact(text)
+            return real_redact(text, **kw)
 
         def _tail_spy(text: str) -> str:
             in_output[0] = True
@@ -211,9 +212,9 @@ class TestRunScriptSandboxedErrorPaths:
         seen: list[int] = []
         real_redact = cron_script.redact
 
-        def _spy(text: str) -> str:
+        def _spy(text: str, **kw: bool) -> str:
             seen.append(len(text))
-            return real_redact(text)
+            return real_redact(text, **kw)
 
         monkeypatch.setattr(cron_script, "redact", _spy)
         fake_key = github_classic(seed=63)  # 40 chars, redacted by the plan
@@ -231,9 +232,9 @@ class TestRunScriptSandboxedErrorPaths:
             result = run_script_sandboxed("/f.py:run", "j1", "")
         assert result["status"] == "error"
         assert fake_key not in result["error"]
-        # The head of the replacement marker survives the slice, proving the
-        # straddling key was whole inside the window when redaction ran.
-        assert "[REDACTED:" in result["error"]
+        # No part of the straddling key survives the slice, which shows it was
+        # whole inside the window when redaction ran.
+        assert not any(fake_key[i : i + 8] in result["error"] for i in range(len(fake_key) - 7))
         assert seen, "redact was never called on the captured stdout"
         assert max(seen) <= _MAX_BAD_OUTPUT_HEAD + _REDACT_STRADDLE_MARGIN
 
@@ -288,8 +289,8 @@ class TestRunScriptSandboxedErrorPaths:
         """A PEM block spanning the whole tail window must not leak body lines.
 
         A PEM block has no length ceiling, so its ``-----BEGIN `` anchor can fall
-        before the window. ``_pem_safe_tail_window`` tracks open-block state across
-        the discarded prefix and masks the retained bytes through the END line.
+        before the window. ``_pem_state_before`` finds the block still open across
+        the discarded prefix, so the retained bytes are masked through the END line.
         """
         label = "OPENSSH PRIVATE" + " KEY"
         # Body lines deliberately lowercase-only: they trip neither the
@@ -644,7 +645,7 @@ class TestKillBroadcastGuard:
 
         proc = MagicMock()  # bare mock pid — the original footgun
         with (
-            patch("os.killpg", create=True) as mock_killpg,
+            patch_on_this_thread("os.killpg", create=True) as mock_killpg,
             patch(
                 # Windows: _kill_proc_group reaps via taskkill before the
                 # single-process fallback. Stub it so the test never shells out.
@@ -666,7 +667,10 @@ class TestKillBroadcastGuard:
 
         from kiro_crew import platform_compat
 
-        with patch("os.killpg") as mock_killpg, patch("os.kill") as mock_kill:
+        with (
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.kill") as mock_kill,
+        ):
             with _pytest.raises(ValueError):
                 platform_compat.kill_process_tree(MagicMock(), platform_compat.SIGKILL)
         mock_killpg.assert_not_called()
@@ -682,9 +686,9 @@ class TestKillBroadcastGuard:
 
         target = 2**22 + 31337
         with (
-            patch("os.getpgid", return_value=1),
-            patch("os.killpg") as mock_killpg,
-            patch("os.kill") as mock_kill,
+            patch_on_this_thread("os.getpgid", return_value=1),
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.kill") as mock_kill,
         ):
             assert platform_compat.kill_process_tree(target, platform_compat.SIGKILL) is True
         mock_killpg.assert_not_called()
@@ -799,6 +803,70 @@ class TestResolveInternalSecret:
         ):
             run_script_sandboxed("/f.py:run", "j1", "", timeout=30)
         assert captured["secret"] == "realsecret"
+
+
+def _secret_file_seen_by_the_child(tmp_path) -> dict:
+    """Run a script cron and report the secret file as the child finds it at spawn."""
+    (tmp_path / ".local_secret").write_text("realsecret\n")
+    seen: dict = {}
+
+    def fake_popen(argv, **kwargs):
+        seen["path"] = kwargs["env"]["_KIROCREW_SECRET_FILE"]
+        seen["secret"] = open(seen["path"]).read()
+        if sys.platform == "win32":
+            advapi32, kernel32 = launcher._win()
+            handle, _is_dir = launcher.open_entry(kernel32, seen["path"])
+            try:
+                seen["label"] = launcher.read_label(advapi32, handle)
+            finally:
+                launcher.close_entry(kernel32, handle)
+        proc = MagicMock()
+        proc.returncode = 0
+        proc.communicate.return_value = ('{"status": "ok"}', "")
+        return proc
+
+    env = {k: v for k, v in os.environ.items() if k != "KIROCREW_INTERNAL_SECRET"}
+    with (
+        patch.dict(os.environ, env, clear=True),
+        patch("kiro_crew.config.loader.config_dir", return_value=tmp_path),
+        patch("kiro_crew.cron_script.resolve_script_path", return_value=("/f.py", "run")),
+        patch("kiro_crew.cron_script.wrap_argv", return_value=(["true"], None)),
+        patch("subprocess.Popen", side_effect=fake_popen),
+    ):
+        run_script_sandboxed("/f.py:run", "j1", "")
+    return seen
+
+
+class TestTheSecretFileIsOutOfLowIntegrityReach:
+    """On Windows a Low-integrity process of the same account cannot read the secret file."""
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="integrity labels are Windows only")
+    def test_the_file_is_born_under_the_harness_mask_s_hide_label(self, tmp_path):
+        seen = _secret_file_seen_by_the_child(tmp_path)
+        assert seen["secret"] == "realsecret"
+        assert launcher.label_matches(seen["label"], launcher.HIDE, False)
+        assert not os.path.exists(os.path.dirname(seen["path"]))
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="the path every other platform keeps")
+    def test_elsewhere_the_file_stays_in_the_temp_dir(self, tmp_path):
+        seen = _secret_file_seen_by_the_child(tmp_path)
+        assert os.path.dirname(seen["path"]) == tempfile.gettempdir()
+        assert not os.path.exists(seen["path"])
+
+    def test_a_folder_that_cannot_be_labelled_is_used_as_it_is(self, monkeypatch, caplog):
+        def refuse():
+            raise OSError(5, "the Win32 calls are not available")
+
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(launcher, "_win", refuse)
+        with caplog.at_level(logging.WARNING, logger=cron_facade.logger.name):
+            folder = cron_facade._secret_file_dir()
+        assert folder is not None
+        try:
+            assert os.path.isdir(folder)
+            assert "could not label the script cron's secret folder" in caplog.text
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 class TestPostKillDrainTimeoutHardening:

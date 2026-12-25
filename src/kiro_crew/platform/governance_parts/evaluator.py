@@ -236,7 +236,7 @@ def resolve(
     if not profile_dec.permitted:
         return Decision(
             False,
-            f"profile denies: {profile_dec.reason}",
+            f"profile denies: {(profile and profile.fallback_reason) or profile_dec.reason}",
             rule=profile_dec.rule,
             layer="profile",
             explicit_deny=profile_dec.explicit_deny,

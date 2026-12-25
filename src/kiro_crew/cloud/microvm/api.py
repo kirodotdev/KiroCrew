@@ -465,7 +465,8 @@ def terminate_microvm(
 
     The platform delivers no ``SIGTERM`` at teardown and the call returns before
     the guest's own terminate hook fires, so nothing inside the VM can be relied
-    on to run after this. That is why the pack sequence terminates LAST.
+    on to run after this. That is why the teardown releases the crew's activation,
+    node and secret from the host rather than leaving them to the guest.
     """
     checked_json(
         _argv("terminate-microvm", ["--microvm-identifier", microvm_id], endpoint_url=endpoint_url),
@@ -710,7 +711,7 @@ def create_microvm_image(
     """Ask Lambda to build an image from the recipe zip at *code_artifact_uri*.
 
     Returns as soon as the service accepts the build, with the image in
-    ``CREATING``. Waiting for it is :func:`wait_image_active`'s job, because a
+    ``CREATING``. Waiting for it is :meth:`ImageResolver.wait_active`'s job, because a
     build takes minutes and a single blocking call for that dies to any timeout --
     the same reason ``RunMicrovm`` answers ``PENDING`` rather than provisioning
     inside the request.

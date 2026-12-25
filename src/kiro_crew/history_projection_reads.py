@@ -16,9 +16,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet
 
+from kiro_crew.context_assembly.replay import is_steered_wake
 from kiro_crew.history_cache import (
+    _TRANSCRIPT_CACHE_IDLE_TTL,
     FileStamp,
     _FileChangeCacheEntry,
+    _LRUCache,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
 )
@@ -79,7 +82,12 @@ class TranscriptReadProjection:
         *,
         exclude_last_n: int = 0,
     ) -> list[dict]:
-        """Return the newest messages projected to role and content."""
+        """Return the newest messages projected to role and content.
+
+        A *roles* filter also leaves out a sub-agent report or wake steered into a
+        running turn (``is_steered_wake``): it opened no turn, and the projection
+        drops the ``meta`` that marks it.
+        """
         if exclude_last_n == 0 and self._log._tail_reads:
             tail = self._log._recent_via_tail(key, max_messages, roles)
             if tail is not None:
@@ -89,7 +97,11 @@ class TranscriptReadProjection:
             messages = messages[:-exclude_last_n]
         messages = [message for message in messages if not is_warm_task_brief_message(message)]
         if roles:
-            messages = [message for message in messages if message.get("role") in roles]
+            messages = [
+                message
+                for message in messages
+                if message.get("role") in roles and not is_steered_wake(message)
+            ]
         return [
             {"role": message.get("role"), "content": message.get("content", "")}
             for message in messages[-max_messages:]
@@ -109,7 +121,11 @@ class TranscriptReadProjection:
             messages = messages[:-exclude_last_n]
         messages = [message for message in messages if not is_warm_task_brief_message(message)]
         if roles:
-            messages = [message for message in messages if message.get("role") in roles]
+            messages = [
+                message
+                for message in messages
+                if message.get("role") in roles and not is_steered_wake(message)
+            ]
         return [
             {"role": message.get("role"), "content": message.get("content", "")}
             for message in messages[-max_messages:]
@@ -128,19 +144,30 @@ class TranscriptReadProjection:
         channel turn also records its tool steps with the turn's provenance, and
         a step's title in one of these few slots would push the question it
         answered out of the next session's context.
+
+        Read newest first and only until *max_messages* are found: every turn's
+        context build calls this, and a long transcript is not parsed whole.
         """
-        messages = self._log._read_messages(key)
-        if exclude_last_n > 0:
-            messages = messages[:-exclude_last_n]
+        from itertools import islice
+
+        def _newest_cited(rows: Iterator[dict]) -> list[dict]:
+            found: list[dict] = []
+            if max_messages <= 0:
+                return found
+            for item in islice(rows, max(0, exclude_last_n), None):
+                if (
+                    item.get("source_thread")
+                    and item.get("role") in ("user", "assistant")
+                    and not is_warm_task_brief_message(item)
+                ):
+                    found.append(item)
+                    if len(found) >= max_messages:
+                        break
+            found.reverse()
+            return found
+
         result: list[dict] = []
-        cited = [
-            item
-            for item in messages
-            if item.get("source_thread")
-            and item.get("role") in ("user", "assistant")
-            and not is_warm_task_brief_message(item)
-        ]
-        for message in cited[-max_messages:]:
+        for message in self.read_newest_first(key, _newest_cited):
             content = message.get("content") or ""
             snippet = content[:150] + "…" if len(content) > 150 else content
             result.append(
@@ -491,13 +518,13 @@ class TranscriptReadProjection:
         the corpus once per page and archives change only on a rotation, so the
         multi-MB parse must not repeat per scroll step.
         """
-        from kiro_crew.history_archive_text import rotated_segment_paths
+        from kiro_crew.history_archive_text import page_row_count, rotated_segment_paths
 
         # Raises when the archive DIRECTORY cannot be listed: `return []` there is
         # indistinguishable from "this session never rotated", and an unreadable
         # archive hides an unknown number of rows, so every index above them would
         # move. The handlers answer that with the retryable 503 they already have.
-        segs = rotated_segment_paths(self._log._dir, key)
+        segs = rotated_segment_paths(self._log._dir, self._log._path(key).stem)
         if not segs:
             return []
         sig: list[tuple[str, int, int]] = []
@@ -510,17 +537,23 @@ class TranscriptReadProjection:
                 # archive would hit a stale entry and serve the wrong corpus.
                 raise OSError(f"rotated segment {p.name} could not be stat'd") from exc
             sig.append((p.name, st.st_size, st.st_mtime_ns))
-        cache: dict[str, tuple[list[tuple[str, int, int]], list[dict]]] | None = getattr(
-            self, "_rotated_cache", None
-        )
+        cache: (
+            _LRUCache[tuple[list[tuple[str, int, int]], list[dict], list[tuple[Path, int]] | None]]
+            | None
+        ) = getattr(self, "_rotated_cache", None)
         if cache is None:
-            cache = {}
+            # Eight keys at most, and an entry unread for the transcript caches' idle
+            # time is dropped: its rows are a whole archive, tens of MB for a long chat.
+            cache = _LRUCache(8, idle_ttl=_TRANSCRIPT_CACHE_IDLE_TTL)
             self._rotated_cache = cache
         hit = cache.get(key)
         if hit is not None and hit[0] == sig:
             return hit[1]
         rows: list[dict] = []
         prev_seg_rows: list[dict] = []
+        # Each ``rotate`` segment's row count, for ``record_full_read``; ``None``
+        # once a segment repeats rows of another, when no per-segment count adds up.
+        seg_counts: list[tuple[Path, int]] | None = []
         # A transient segment read failure is neither cached nor served. A
         # finished rotation's stat signature never changes, so a cached empty
         # entry would hide the transcript's head until restart. Serving it
@@ -615,6 +648,11 @@ class TranscriptReadProjection:
                     p.name,
                     dropped,
                 )
+            seg_count = page_row_count(seg_rows)
+            if dropped or seg_count is None:
+                seg_counts = None
+            elif seg_counts is not None:
+                seg_counts.append((p, seg_count))
             rows.extend(merged)
             prev_seg_rows = seg_rows
         if complete:
@@ -627,10 +665,7 @@ class TranscriptReadProjection:
                     key,
                     len(segs),
                 )
-            cache[key] = (sig, rows)
-            # One entry per key is enough; a stale key's rows would pin MBs forever.
-            if len(cache) > 8:
-                cache.pop(next(iter(cache)))
+            cache[key] = (sig, rows, seg_counts)
             return rows
         raise OSError(
             f"rotated archive for {key} is incomplete: at least one segment could not be read"
@@ -673,9 +708,18 @@ class TranscriptReadProjection:
             # Rotation archives first and rewrites the live head second, so it
             # never loses the only copy; a crash in between leaves rows in both
             # files. A duplicate would shift every cursor and fork index above it.
-            live = drop_persisted_tail_prefix(rotated, live)
+            deduped = drop_persisted_tail_prefix(rotated, live)
+            # No row in two files: the segments' row counts add up to `rotated`
+            # and all of it comes before the live file's first row, which is what
+            # a page read from the live file alone needs (`rotated_row_count`).
+            # Only the counts of the list this read checked are recorded.
+            hit = getattr(self, "_rotated_cache", {}).get(chained_key)
+            if deduped is live and live and hit and hit[1] is rotated and hit[2]:
+                from kiro_crew.history_archive_text import record_full_read
+
+                record_full_read(self._log._dir, self._log._path(chained_key).stem, hit[2], live[0])
             messages.extend(rotated)
-            messages.extend(live)
+            messages.extend(deduped)
         return messages
 
     def read_rotated_messages_chained(self, key: str) -> list[dict]:
@@ -722,7 +766,7 @@ class TranscriptReadProjection:
         adir = facade._archive_dir(self._log._dir)
         for chained_key in keys[1:]:
             try:
-                if facade.archive_segments_of(adir, facade._safe_key(chained_key)):
+                if facade.archive_segments_listed(adir, self._log._path(chained_key).stem):
                     return True
             except OSError as exc:
                 # NOT `continue`. This predicate is consumed as a decision, not a
@@ -1004,6 +1048,64 @@ class TranscriptReadProjection:
         except (UnreadableRecord, UnicodeDecodeError, OSError):
             return None
 
+    def read_rows_window(
+        self,
+        key: str,
+        plan: Callable[[int], tuple[int, Callable[[list[dict]], bool] | None]],
+        *,
+        step: int = 256,
+    ) -> tuple[list[dict], int, int] | None:
+        """``(rows[start:end], row_count, start)``, decoding only as far as *plan* needs.
+
+        ``plan(row_count)`` returns ``(start, enough)``. With ``enough`` None every
+        row from *start* is returned, as :meth:`read_rows_from` does. Otherwise rows
+        are read *step* at a time and reading stops at the first batch after which
+        ``enough(rows)`` is true, so a long tail is not decoded for a caller that
+        uses its head. Same cache, index and ``None`` contract as
+        :meth:`read_rows_from`; the caller holds the transcript lock.
+        """
+        from kiro_crew.jsonl_util import UnreadableRecord
+
+        path = self._log._path(key)
+        try:
+            identity = self._log._cache_identity(path.stat())
+        except OSError:
+            return None
+        cached = self._log._msg_cache.get(key)
+        if cached and cached[0] == identity and cached[1] == self._log._cache_gen(key):
+            rows_all = cached[2]
+            total = len(rows_all)
+            start, enough = plan(total)
+            start = max(0, min(start, total))
+            if enough is None:
+                return list(rows_all[start:]), total, start
+            end = start
+            out: list[dict] = []
+            while end < total:
+                end = min(total, end + step)
+                out = list(rows_all[start:end])
+                if enough(out):
+                    break
+            return out, total, start
+        try:
+            index = self._row_index(key)
+            total = index.row_count
+            start, enough = plan(total)
+            start = max(0, min(start, total))
+            if enough is None:
+                return self._read_message_range(key, start, total, index), total, start
+            out = []
+            pos = start
+            while pos < total:
+                end = min(total, pos + step)
+                out.extend(self._read_message_range(key, pos, end, index))
+                pos = end
+                if enough(out):
+                    break
+            return out, total, start
+        except (UnreadableRecord, UnicodeDecodeError, OSError):
+            return None
+
     def _read_messages_chained_page_once(
         self,
         key: str,
@@ -1121,9 +1223,10 @@ class TranscriptReadProjection:
                 tab_id = cached[1]
             else:
                 generation = self._log._tab_id_generation
-                self._log._meta_cache.pop(key, None)
                 try:
-                    metadata, readable = self._log._read_metadata_status(key)
+                    # By stem, the spelling the listing caches under, so the listing
+                    # and this index share one read of the line.
+                    metadata, readable = self._log._read_metadata_status(path.stem)
                 except Exception:
                     # A read that raises skips the key, as one reporting unreadable does below.
                     continue
@@ -1346,14 +1449,16 @@ class TranscriptReadProjection:
         if recent is not None and recent[0] == identity and recent[1] == self._log._cache_gen(key):
             return [dict(message) for message in recent[2]]
         # Brief rows are dropped before the window is cut, as on the full-read
-        # path, so each one in the tail asks the reader for one more row.
+        # path, so a tail short of rows after them asks the reader for at least
+        # twice as many: a tail read that reaches the whole file repeats only a
+        # few times however many brief rows the transcript holds.
         wanted = max_messages
         while True:
             tail = self._log._read_tail_messages(path, wanted, roles)
             kept = [message for message in tail if not is_warm_task_brief_message(message)]
             if len(kept) >= max_messages or len(tail) < wanted:
                 break
-            wanted += max_messages - len(kept)
+            wanted = max(wanted + max_messages - len(kept), wanted * 2)
         formatted = [
             {"role": message.get("role"), "content": message.get("content", "")}
             for message in kept[-max_messages:]
@@ -1394,9 +1499,15 @@ class TranscriptReadProjection:
             self._log._TAIL_MIN_BYTES,
             max_messages * self._log._TAIL_AVG_MSG_BYTES * 2,
         )
+        # The last read takes the whole file when it is within the rotation
+        # budget: a window cut short there would answer fewer rows than the
+        # file holds when a role filter skips a long run of tool rows. A file
+        # past the budget (one row rotation cannot split) keeps the bounded read.
+        whole_last = size <= _history_facade()._SESSION_MAX_BYTES
         messages: list[dict] = []
-        for _ in range(self._log._TAIL_MAX_GROWTHS):
-            covered = size <= window
+        for growth in range(self._log._TAIL_MAX_GROWTHS):
+            last = growth == self._log._TAIL_MAX_GROWTHS - 1
+            covered = size <= window or (last and whole_last)
             try:
                 with open(path, "rb") as handle:
                     if not covered:
@@ -1418,7 +1529,7 @@ class TranscriptReadProjection:
                     continue
                 if data.get("_type") == "metadata":
                     continue
-                if roles and data.get("role") not in roles:
+                if roles and (data.get("role") not in roles or is_steered_wake(data)):
                     continue
                 messages.append(data)
             if covered or len(messages) >= max_messages:
@@ -1538,7 +1649,7 @@ class TranscriptReadProjection:
         # cycle. By preview time the dashboard module is long since loaded.
         from kiro_crew.dashboard.host_sandbox_refusal import is_refusal_row
         from kiro_crew.dashboard.state import is_stop_event_row
-        from kiro_crew.dashboard.system_notices import is_speech_row
+        from kiro_crew.dashboard.system_notices import is_restart_notice, is_speech_row
         from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 
         path = self._log._path(key)
@@ -1594,6 +1705,10 @@ class TranscriptReadProjection:
                 if not isinstance(data, dict):
                     continue
                 if data.get("_type") == "metadata":
+                    continue
+                # A boot's row about the thread's Trust is nobody's: neither recency
+                # nor the newest real row, as the live roster writer treats it.
+                if is_restart_notice(data.get("role"), data.get("meta")):
                     continue
                 # A Stop press's card is a `system` row whose content IS the
                 # JSON stop payload (see the is_stop_event_row docstring), so
@@ -1721,16 +1836,17 @@ class TranscriptReadProjection:
                 # damaged line no retry will ever read, not a read in flight.
                 with open(path, "rb") as handle:
                     raw_first = handle.readline()
-            except OSError:
+            except OSError as exc:
                 if attempt + 1 < attempts:
                     self._log._pause_for_transient_retry()
                     continue
+                # Neither the key nor the traceback, whose text holds the file's name: a
+                # request can ask for any name before it is judged (`chat_names.usable`).
                 _HISTORY_LOGGER.warning(
-                    "history: could not read metadata for %s after %d attempts; "
+                    "history: could not read metadata after %d attempts (%s); "
                     "reporting no metadata",
-                    key,
                     attempts,
-                    exc_info=True,
+                    exc.strerror or type(exc).__name__,
                 )
                 return {}, METADATA_LINE_TRANSIENT
             # Damaged bytes are reported CORRUPT, never TRANSIENT: reporting them

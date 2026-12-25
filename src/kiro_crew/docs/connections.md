@@ -31,7 +31,7 @@ Of those, the entries in the first two rows below render a card today:
 | Launch gate passed | **Connect** | A human has walked the whole flow on this provider and recorded its revoke surface. Seven entries: Notion, Linear, Atlassian, Stripe, Vercel, GitLab, TickTick |
 | Needs an operator-registered OAuth app | **Set up <provider>** (e.g. **Set up GitHub**) | The vendor refuses runtime client registration, so the card is an instruction rather than an offer. One Google OAuth client can serve all six Google cards; paste it into each. Slack needs both its Client ID and its Client Secret, and its card connects only when Kiro Crew does the sign-in itself (the Crew-owned sign-in preview on, chats on Kiro Agent); otherwise the card links to that setting. Nine entries: GitHub, Asana, Gmail, Google Drive, Google Calendar, Google Sheets, Google Docs, Google Slides and Slack |
 | Launch gate not yet walked | hidden | The entry exists so the nightly metadata check covers it; nothing about it is claimed to you yet |
-| Vendor admits clients by allowlist or waitlist | hidden | No per-install app can satisfy it, which is a dead end rather than an instruction. Four entries: Figma, Canva, Dropbox, Square |
+| Vendor admits clients by allowlist or waitlist | hidden | No per-install app can satisfy it, which is a dead end rather than an instruction. Three entries: Canva, Dropbox, Square |
 
 Every entry also carries a `category` — eight buckets, from `developer-tools` to
 `payments-finance` — and a `tier`. Both are catalogue metadata. **Tier is not
@@ -43,8 +43,35 @@ has no card, you can still add its MCP endpoint by hand as an ordinary remote se
 — you give up the curated scopes, the revoke link and the **Sign in** control, and
 you keep the tools. A vendor that admits clients by allowlist or waitlist (the last
 row above) is the exception on the Kiro Agent harness: until it admits Kiro, a row at
-its url reads **Sign-in unavailable**, unless its `oauth` block names a public client
-of your own.
+its url reads **Sign-in unavailable**, unless its `oauth` block names a `clientId`
+of your own. A confidential client's secret goes on that server's row on the
+**MCP Servers** page.
+
+### Connecting from a chat
+
+You do not have to open this page first. Ask for something in a service that is
+not connected, such as "what is in my Gmail inbox?", and the agent puts a
+**Connect** card in the chat. Press **Connect**, sign in on the provider's own page,
+and the agent carries on with what you asked.
+
+For a provider in the second row above, the card shows the OAuth app form the first
+time: enter the Client ID and Client secret there and press **Save**, then
+**Connect** on the same card. One Google app serves all six Google products, and a
+Save on any Google card sets up the others. The agent never sees what you type
+into the form.
+
+When a sign-in Kiro Crew holds for a provider shown in the Connections catalogue stops working and a tool call is refused for it (the call needs a new
+sign-in, or the provider answers 401 to a fresh token), Kiro Crew puts the connect
+card in the chat itself: it offers **Reconnect** while the broken sign-in is
+still stored, and **Connect** when none is left. It does so only in a turn you
+sent in the dashboard, not in a sub-agent, a scheduled job, an app's session or
+a channel turn, and only once per chat and provider while that card waits.
+A refresh that fails because the provider did not answer raises no card: the
+call fails with an error asking you to try again. A sign-in that fails while
+the chat is still loading the provider's tools, before any tool call, raises no
+card either: sign it in again under **Settings → Connections**.
+A server you added by hand gets no such card: sign it in again on the **MCP
+Servers** page.
 
 ## Adding your own MCP server
 
@@ -95,7 +122,7 @@ provider's own card. Minting is deliberately fenced to catalogue providers, so a
 hand-added row — even one pointing at a vendor that *is* in the catalogue — is sent
 to chat instead. That is accurate routing, not a missing button. On the Kiro Agent
 harness, a row at the url of a vendor that admits clients by allowlist or waitlist
-reads **Sign-in unavailable** instead, unless its `oauth` block names a public client
+reads **Sign-in unavailable** instead, unless its `oauth` block names a `clientId`
 of your own (see [The vendor catalogue](#the-vendor-catalogue)).
 
 Two other ways to authorize a remote server:
@@ -315,8 +342,20 @@ containers and CI. Only the gateway reads that environment secret: agent process
 and scheduled jobs start without it. The registered redirect URI is fixed and cannot be renumbered —
 every operator who followed the runbook registered that exact string.
 
+The GitHub card asks for `repo`, `read:org` and `read:user`. GitHub's MCP server
+answers HTTP 403 to most repository tools, `list_issues` included, without `repo`,
+and `repo` also grants read and write on private repositories. A GitHub connection
+made before the card asked for `repo` keeps its old grant: press **Disconnect**,
+then **Connect**, so GitHub asks for the new access. **Reconnect** alone can ask
+for the old access again, because it keeps the scopes stored with the entry.
+
 Do not hand-write a client secret into a server entry instead. A secret there sits in
-plaintext in a file the agent can read. See [Secrets vault](secrets-vault.md) for what
+plaintext in a file the agent can read. For a remote server you added yourself whose
+`oauth` block names a `clientId`, enter the secret on its row on the **MCP Servers**
+page (the **Client secret** line): Kiro Crew keeps it in its encrypted MCP sign-in
+vault, never in `mcp.json`, and hands it to new Kiro Agent chats and Bot sessions.
+The line works only while MCP sign-in saving is on (`agent.kas_persist_mcp_sign_in`);
+a `clientSecret` still written in the entry wins over a saved one. See [Secrets vault](secrets-vault.md) for what
 the vault refuses the agent, and [Blocked commands](blocked-commands.md) for what
 happens when the agent tries to read one anyway.
 
@@ -494,6 +533,13 @@ mounted, and nothing writes `disabled` on your behalf — that key is your choic
 a counter that flipped it would be indistinguishable from you having switched the
 server off by hand.
 
+A row with a failure on record also shows when the server last failed and the error
+that check saved (left out when the row already shows the same error). When the error
+has a shape Kiro Crew knows, a one-line fix hint follows: install the command or fix
+its `PATH`, check the key or token the server was refused with (HTTP 401 or 403), add
+the environment variable it names, or check that it starts on this computer after a
+timeout. One successful check clears the record, and these lines go with it.
+
 To clear one: fix the underlying problem. If the fix changes how the server starts
 (its command, arguments, environment or URL, as an update to a new version path
 does), nothing else is needed: the next check tries the new setup, and one success
@@ -561,7 +607,7 @@ changes, Details names the folders added and removed. A row's state is one of:
 | State | Meaning |
 |---|---|
 | **shared** | All new chats use one copy |
-| **direct** | Each chat launches its own MCP server. A row with Share on also reads **direct** while the switch at the top is off, when its env names a vault secret, or when it needs a setting each chat keeps. The server's [MCP Apps](mcp-apps.md) need Share on, whatever the switch at the top says; with Share off they show as plain text |
+| **direct** | Each chat launches its own MCP server. A row with Share on also reads **direct** while the switch at the top is off, when its env names a vault secret, or when it needs a setting each chat keeps. On kiro-cli the server's [MCP Apps](mcp-apps.md) need Share on, whatever the switch at the top says; with Share off they show as plain text. On KAS the engine renders them with Share off too |
 | **Can't share** | It has no stdio pipe, it hands out credentials, or its command cannot be approved here, such as when too many agents start it with different settings (the row names the limit and the way back) |
 | **Paused · command changed** | Its command or settings changed since you approved it, so it runs inside each chat until you press **Approve update** |
 | **Paused · not approved yet** | It was added in a config file and never approved here; **Share across chats** shares it |

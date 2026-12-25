@@ -19,7 +19,7 @@ import { i18next } from '../i18n/all'
 
 const K = 'pages.webhooksPage.'
 const SRC = path.resolve(__dirname, '..')
-const LANGS = ['de', 'es', 'fr', 'it', 'pt', 'ru', 'ja', 'ko', 'zh-CN', 'hi', 'bn']
+const LANGS = ['de', 'es', 'fr', 'it', 'pt', 'ru', 'ja', 'tr', 'ko', 'zh-CN', 'hi', 'bn']
 const t = (lng: string, key: string, opts?: Record<string, string>) => i18next.getFixedT(lng)(K + key, opts) as string
 
 describe('webhooks page whole messages', () => {

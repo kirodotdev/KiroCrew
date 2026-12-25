@@ -322,8 +322,11 @@ class Bridge:
                 {"jsonrpc": "2.0", "id": rid, "error": {"code": _BRIDGE_ERROR, "message": message}}
             )
 
-    def _http_error_reason(self, exc: urllib.error.HTTPError) -> str:
-        """The reason an HTTP error answer is reported with; never a header value."""
+    def _http_error_reason(self, exc: urllib.error.HTTPError, sent: bytes | None = None) -> str:
+        """The reason an HTTP error answer is reported with; never a header value.
+
+        *sent* is the request body the error answered, for a subclass that reads it.
+        """
         hint = " (check its headers)" if exc.code in (401, 403) else ""
         if exc.code in (301, 302, 303, 307, 308):
             hint = " (a redirect, which the bridge does not follow)"
@@ -341,7 +344,8 @@ class Bridge:
         try:
             return self._opener.open(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
-            reason = self._http_error_reason(exc)
+            sent = request.data if isinstance(request.data, bytes) else None
+            reason = self._http_error_reason(exc, sent)
             exc.close()
             raise _NoAnswer(reason, exc.code) from None
         except http.client.HTTPException as exc:

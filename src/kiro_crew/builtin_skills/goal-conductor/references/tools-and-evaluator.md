@@ -51,5 +51,10 @@ that session's own turn and you ingest external content by design.
 `session_stop` (it discards the target's in-flight work), `execute_bash` and
 every other core tool prompt, including `task_run`, `workflow_run` and the
 `spawn_*` family, which you never route an item to. A governance ceiling or an operator `hooks.confirm_tools` pattern can
-make even a granted verb prompt. A prompt is a tool approval, never a reason to
+make even a granted verb prompt. On the claude backend none of this holds: it
+reads no spec grant and its requests do not say which session sent them, so
+every verb above prompts, own-child sends included, unless session trust, YOLO
+or the operator's `hooks.auto_approve_tools` covers it (for one,
+`@kirocrew-work/work_ledger_record`).
+A prompt is a tool approval, never a reason to
 hand a worker's choice to the person: decide it as Patrol step 2 says.

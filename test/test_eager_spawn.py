@@ -23,6 +23,8 @@ from eager_spawn_helpers import (  # noqa: F401 -- fixtures are used by name
     _stub_factory,
 )
 
+from kiro_crew.acp.provider_labels import PROVIDER_LABEL_PI
+from kiro_crew.acp.types import ACP_BACKEND_PI
 from kiro_crew.config.loader import (
     KiroCrewAgentConfig,
     KiroCrewConfig,
@@ -465,7 +467,7 @@ class TestEagerSpawn:
             await _eager_spawn(state, slot)
         assert chat_runner._armed_prefetches == {}
         key = state.sessions.get_or_create.await_args.args[0]
-        state.sessions.remove.assert_awaited_once_with(key)
+        state.sessions.remove.assert_awaited_once_with(key, forget_unused_start=True)
         # The permit is left to ``remove``, which releases it in the hold that pops it.
         state.sessions.release.assert_not_called()
 
@@ -491,9 +493,34 @@ class TestEagerSpawn:
             await _eager_spawn(state, slot)
         assert chat_runner._armed_prefetches == {}
         key = state.sessions.get_or_create.await_args.args[0]
-        state.sessions.remove.assert_awaited_once_with(key)
+        state.sessions.remove.assert_awaited_once_with(key, forget_unused_start=True)
         # The permit is left to ``remove``, which releases it in the hold that pops it.
         state.sessions.release.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("before", "after"), [("default", ""), ("", "default")])
+    async def test_keeps_session_when_the_global_store_is_respelled_mid_handshake(
+        self, before, after
+    ):
+        """The agent switch commits the global store as ``"default"`` and the first
+        turn's admission writes it back as ``""``. A message sent while the switched
+        chat's session is still starting changes only that spelling, so the session
+        it is about to use must stay registered, not be torn down and cold-started
+        again for the same store."""
+        slot = _ChatSlot("t1")
+        slot.memory_store = before
+        state = _mock_state(slot)
+
+        async def _create_then_respell(*a, **kw):
+            slot.memory_store = after
+            return (MagicMock(), True, False)
+
+        state.sessions.get_or_create = AsyncMock(side_effect=_create_then_respell)
+        with patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)):
+            await _eager_spawn(state, slot)
+        key = state.sessions.get_or_create.await_args.args[0]
+        state.sessions.remove.assert_not_awaited()
+        state.sessions.release.assert_called_once_with(key)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("arm", ["vanished", "bindings", "pending_reset"])
@@ -592,6 +619,56 @@ class TestEagerSpawn:
             stale["provider"].shutdown.assert_awaited()
             assert mgr._sessions[key].provider is provider
             mgr.release(key)
+        finally:
+            for claim in claims:
+                claim.cancel()
+            await asyncio.gather(*claims, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("arm", ["vanished", "bindings"])
+    async def test_a_stale_start_no_turn_prompted_is_not_resumed(self, arm):
+        """A model pick landing mid-handshake makes the eager start stale. The turn
+        parked on it must start fresh, not ``session/load`` the start's empty native
+        session: on pi that load succeeds and the turn goes out as a resumed one,
+        without the agent prompt."""
+        cfg = KiroCrewConfig()
+        cfg.agent.provider = "acp"
+        cfg.agent.acp_backend = ACP_BACKEND_PI
+        cfg.session.pool_size = 0
+        mgr = SessionManager(cfg, provider_factory=_stub_factory())
+        slot = _ChatSlot("t1")
+        state = _mock_state(slot)
+        state.sessions.release = mgr.release
+        state.sessions.remove = mgr.remove
+        claims: list[asyncio.Future] = []
+
+        async def _start_park_then_pick(key, *_a, **_kw):
+            result = await mgr.get_or_create(key, speculative=True)
+            mgr._session_map.set(key, "sid-of-the-eager-start", provider=PROVIDER_LABEL_PI)
+            claims.append(asyncio.ensure_future(mgr.get_or_create(key)))
+            await until_parked(mgr._sessions[key].semaphore)
+            if arm == "vanished":
+                state.get_slot.return_value = None
+            else:
+                slot.model = "picked-model"
+            return result
+
+        state.sessions.get_or_create = AsyncMock(side_effect=_start_park_then_pick)
+        lookup = mgr._session_map.get
+        resume_sids: list[str | None] = []
+        try:
+            with (
+                patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)),
+                patch.object(
+                    mgr._session_map,
+                    "get",
+                    lambda key: resume_sids.append(lookup(key)) or resume_sids[-1],
+                ),
+            ):
+                await _eager_spawn(state, slot)
+                await await_until(claims[0], what="the parked claim")
+            assert "sid-of-the-eager-start" not in resume_sids
+            mgr.release(state.sessions.get_or_create.await_args.args[0])
         finally:
             for claim in claims:
                 claim.cancel()

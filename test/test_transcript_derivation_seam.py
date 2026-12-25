@@ -84,8 +84,15 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/context.py", "read_newest_first"),
         ("kiro_crew/context.py", "read_oldest_first"),
         ("kiro_crew/context.py", "recent"),
-        ("kiro_crew/context_assembly/turn_message.py", "recent"),
+        ("kiro_crew/context_assembly/turn_message_skills.py", "recent"),
+        # Resume's cursor: counts slot detail's full-reader corpus, renders nothing;
+        # and the chat's own history search pages that corpus, as slot detail does.
+        ("kiro_crew/dashboard/archived_prefix.py", "read_messages_chained_full"),
         ("kiro_crew/dashboard/channel_slots.py", "read_messages"),
+        # The conductor mode lock: a yes/no "has a user message" over the chat's
+        # own transcript, so a switch through any of its tabs is judged alike; no
+        # rows leave.
+        ("kiro_crew/dashboard/chat_api/agent_switch.py", "read_oldest_first"),
         # The chat handlers' resume, resume-window and slot-detail owners, composed
         # into chat_handlers: the same resume, reconcile and render reads it made.
         ("kiro_crew/dashboard/chat_api/resume.py", "read_messages_chained"),
@@ -104,6 +111,9 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         # The decisions hooks composed into chat_runner: the same read it made.
         ("kiro_crew/dashboard/chat_turn/decisions_hooks.py", "recent"),
         ("kiro_crew/dashboard/chat_threads.py", "read_messages_chained"),
+        # A retried send: a yes/no "does the owner's chat hold this message id"; no
+        # rows leave.
+        ("kiro_crew/dashboard/crew_api_chat_send.py", "read_newest_first"),
         ("kiro_crew/dashboard/cron_inject.py", "read_messages"),
         # A job tab's fresh reopen copying the rows it hides to their History chat,
         # as a fork copies them, under the same memory mode.
@@ -169,6 +179,9 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/history_projection_reads.py", "_read_messages_locked"),
         ("kiro_crew/history_projection_reads.py", "_recent_via_tail"),
         ("kiro_crew/history_projection_reads.py", "read_messages_chained"),
+        # recent_with_provenance: the live session's OWN cited rows into its OWN
+        # prompt, read newest first (it read them with _read_messages before).
+        ("kiro_crew/history_projection_reads.py", "read_newest_first"),
         # SEL audit log `recent` (the class binds sel_reader's), not a transcript.
         ("kiro_crew/sel.py", "recent"),
         ("kiro_crew/slack/gateway_runtime/nudge_wiring.py", "read_messages"),
@@ -262,12 +275,14 @@ _PUBLISH_MODULES = frozenset(
         "kiro_crew/dashboard/handlers/sessions_parts/app_scope.py",
         "kiro_crew/dashboard/handlers/sessions_parts/delete_claim.py",
         "kiro_crew/dashboard/handlers/sessions_parts/delete_routes.py",
+        "kiro_crew/dashboard/handlers/sessions_parts/health.py",
         "kiro_crew/dashboard/handlers/sessions_parts/history_reads.py",
         "kiro_crew/dashboard/handlers/sessions_parts/live_turn.py",
         "kiro_crew/dashboard/handlers/sessions_parts/restart.py",
         "kiro_crew/dashboard/handlers/sessions_parts/slot_teardown.py",
         "kiro_crew/dashboard/handlers/sessions_parts/summaries.py",
         "kiro_crew/dashboard/handlers/sessions_parts/tool_policy.py",
+        "kiro_crew/dashboard/handlers/sessions_parts/usage_refresh.py",
         "kiro_crew/dashboard/handlers/sessions_parts/usage_scrape.py",
         "kiro_crew/dashboard/session_export.py",
         "kiro_crew/dashboard/handlers_instances.py",

@@ -48,7 +48,6 @@ from kiro_crew.taskq.dependency import (
     OUTCOME_UNPERSISTED,
     OUTCOME_WAIT,
     PARK_STATE,
-    PHASE_PROBE,
     PHASE_RAMP,
     WAIT_STATE,
     DependencyCoordinator,
@@ -611,24 +610,42 @@ class TestATerminalSignalTakesTheTaskOffEveryScope:
 
 
 class TestAnUncountedReportLeavesTheWakeWave:
-    """``report``'s unconditional ``sched.in_flight.discard(task_id)`` after joining.
+    """``report``'s unconditional ``sched.in_flight.pop(task_id, None)`` after joining.
 
     A woken task whose wave was already counted (another member reported first and
     set the scope back to ``waiting``) rejoins as a plain waiter. It must leave
-    ``in_flight`` too: a waiter still marked woken is read as the probe by
-    ``forget``, so cancelling it while the real probe is out moves the scope to
-    ``ramp`` and wakes the rest before the probe has answered.
+    ``in_flight`` too: a scope is kept while a task it woke is still out, so a
+    waiter still marked woken holds a schedule its give-up already ended, and the
+    next task to report on that scope joins the spent budget and fails at once.
 
-    - deleted: cancelling that waiter during the next probe ramps the scope at once;
-    - loosened: none weaker than the deletion; it is one unconditional discard, and
-      every condition a reader might put on it (the phase, the count) is the branch
-      above that already discarded;
-    - healthy: the probe's own success is what ramps the scope.
+    - deleted: after the give-up has failed every waiter the scope is kept, and a
+      new report is failed on arrival;
+    - loosened: a guard on the phase alone or on the wave alone leaves a rejoined
+      member marked woken: the first test (a counted wave's member rejoining while
+      the scope waits) reds a phase guard, the second (an earlier wave's member
+      joining during the next probe) reds a wave guard;
+    - healthy: the scope is dropped, and a new report starts a fresh schedule.
     """
 
-    def test_cancelling_a_rejoined_waiter_is_not_the_probe_succeeding(self, clock: Clock) -> None:
-        coord = _coord(None, clock, wake_per_tick=2)
-        for tid in ("t1", "t2", "t3", "t4"):
+    def test_a_rejoined_waiter_does_not_keep_a_given_up_scope(self, clock: Clock) -> None:
+        coord = _coord(None, clock, max_attempts=1, wake_per_tick=2)
+        for tid in ("t1", "t2", "t3"):
+            assert coord.report(tid, _signal()).outcome == OUTCOME_WAIT
+        clock.advance(2.0)
+        assert coord.tick() == ["t1"]
+        coord.forget("t1")
+        assert coord.tick() == ["t2", "t3"]
+
+        assert coord.report("t2", _signal()).outcome == OUTCOME_DEADLINE
+        assert coord.report("t3", _signal()).outcome == OUTCOME_DEADLINE
+        assert coord.scopes() == []
+
+        fresh = coord.report("t9", _signal())
+        assert (fresh.outcome, fresh.attempts) == (OUTCOME_WAIT, 1)
+
+    def test_an_earlier_waves_member_does_not_keep_a_given_up_scope(self, clock: Clock) -> None:
+        coord = _coord(None, clock, max_attempts=2, wake_per_tick=2)
+        for tid in ("t1", "t2", "t3"):
             assert coord.report(tid, _signal()).outcome == OUTCOME_WAIT
         clock.advance(2.0)
         assert coord.tick() == ["t1"]
@@ -636,17 +653,18 @@ class TestAnUncountedReportLeavesTheWakeWave:
         assert coord.tick() == ["t2", "t3"]
 
         assert coord.report("t2", _signal()).attempts == 2
-        assert coord.report("t3", _signal()).attempts == 2
-        clock.advance(4.0)
-        assert coord.tick() == ["t4"]
-
-        coord.forget("t3")
         sched = coord.schedule(GH)
-        assert sched is not None and sched.phase == PHASE_PROBE
-        assert coord.tick() == []
-
-        coord.forget("t4")
+        assert sched is not None
+        clock.t = sched.retry_at
         assert coord.tick() == ["t2"]
+
+        joined = coord.report("t3", _signal())
+        assert (joined.outcome, joined.attempts) == (OUTCOME_WAIT, 2)
+        assert coord.report("t2", _signal()).outcome == OUTCOME_DEADLINE
+        assert coord.scopes() == []
+
+        fresh = coord.report("t9", _signal())
+        assert (fresh.outcome, fresh.attempts) == (OUTCOME_WAIT, 1)
 
 
 class TestAProbingScopePastItsDeadlineFinishesItsWake:

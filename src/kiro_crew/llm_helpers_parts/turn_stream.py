@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk import CONTEXT_EVENT_COMPACTION
@@ -30,6 +30,14 @@ from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
     TurnUsage,
 )
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    EVENT_ELICITATION_REQUEST,
+    EVENT_SUBAGENT_ACTIVITY,
+    EVENT_THINKING_CHUNK,
+    EVENT_TODO_UPDATE,
+    EVENT_TOOL_CALL_FACTS,
+    EVENT_TOOL_CALL_UPDATE,
+    PROMPT_ANSWER_EVENTS,
+    STOP_REASON_CANCELLED,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TIMEOUT,
     STOP_RECOVERY_MAX_RETRIES,
@@ -60,11 +68,14 @@ from kiro_crew.llm_helpers_parts.model_fallback import (
     advance_fallback_candidate,
     probe_fallback_restore,
     reactive_model_candidate,
+    refused_model_notice,
+    swap_refused_model,
 )
 from kiro_crew.llm_helpers_parts.tool_approval import ToolApprovalPolicy, _resolve_permission
 from kiro_crew.llm_helpers_parts.turn_results import parse_llm_json
 from kiro_crew.llm_helpers_parts.turn_usage import (
     _TURN_BILLED_ATTR,
+    _TURN_BILLED_SO_FAR_ATTR,
     _attempt_usage,
     _billing_stats,
     _sum_usage,
@@ -74,6 +85,7 @@ from kiro_crew.sel import sel as _sel
 
 if TYPE_CHECKING:
     from kiro_crew.hooks import HookManager
+    from kiro_crew.messaging.switch_notice import SwitchNotice
 
 logger = logging.getLogger("kiro_crew.llm_helpers")
 
@@ -86,8 +98,14 @@ logger = logging.getLogger("kiro_crew.llm_helpers")
 _UNFINISHED_TURN_STOP_REASONS = frozenset({STOP_REASON_TIMEOUT, STOP_REASON_STALE_RECOVER})
 
 
-def unfinished_turn_error(event: LLMEvent, partial_output: str) -> AcpTimeoutError | None:
+def unfinished_turn_error(
+    event: LLMEvent, partial_output: str, *, limits_fail: bool = False
+) -> AcpTimeoutError | None:
     """The prompt-timeout error for a turn the backend never finished, else ``None``.
+
+    With *limits_fail*, a turn cut at its token or request cap
+    (``LIMIT_STOP_REASONS``) is unfinished too: for a caller that needs the whole
+    reply (JSON, a spec). Without it such a turn's text is returned as it is.
 
     Raised, not returned as an answer, so the caller's failure path runs: the text
     collected so far is not a result. It is the same error the per-process
@@ -97,13 +115,17 @@ def unfinished_turn_error(event: LLMEvent, partial_output: str) -> AcpTimeoutErr
     ``EVENT_COMPLETE`` asks this function rather than listing the unfinished
     stop reasons itself.
     """
+    # Function-local: a module-level name here would join the facade's served surface.
+    from kiro_crew.agent_sdk.drivers.acp_vocab import LIMIT_STOP_REASONS
+
     stop_reason = str(getattr(event, "stop_reason", "") or "")
-    if stop_reason not in _UNFINISHED_TURN_STOP_REASONS:
+    if stop_reason in _UNFINISHED_TURN_STOP_REASONS:
+        message = f"ACP prompt timed out: the backend did not finish the turn ({stop_reason})"
+    elif limits_fail and stop_reason in LIMIT_STOP_REASONS:
+        message = f"The turn was cut at a limit before it finished ({stop_reason})"
+    else:
         return None
-    error = AcpTimeoutError(
-        partial_output,
-        message=f"ACP prompt timed out: the backend did not finish the turn ({stop_reason})",
-    )
+    error = AcpTimeoutError(partial_output, message=message)
     error.transient = False
     return error
 
@@ -134,8 +156,8 @@ def _call_fingerprint(event: LLMEvent) -> str:
 
 
 def _without_retried_stalls(
-    decisions: list[tuple[str, bool, bool, str, bool, str]],
-) -> list[tuple[str, bool, bool, str, bool]]:
+    decisions: list[tuple[str, bool, bool, str, bool, str, bool]],
+) -> list[tuple[tuple[str, bool, bool, str, bool], bool]]:
     """The attempt's gate decisions minus each resolver stall a later identical
     call retried and got approved.
 
@@ -143,13 +165,14 @@ def _without_retried_stalls(
     tells the model to retry the same call. When that retry is approved the work
     happened, so reporting the stall would count a call the turn did not lose.
     One approval retires one stall. A stall with no approved identical call after
-    it is reported as before.
+    it is reported as before. Each kept decision comes paired with its last
+    field, whether the batch guard deferred it.
     """
     from kiro_crew.security import is_unverifiable_path_refusal
 
     stalls: set[int] = set()
     retries: set[int] = set()
-    for i, (_title, approved, blocked, reason, _hook_refused, fingerprint) in enumerate(decisions):
+    for i, (_title, approved, blocked, reason, _hook, fingerprint, _) in enumerate(decisions):
         if approved or not blocked or not is_unverifiable_path_refusal(reason.lstrip()):
             continue
         for j in range(i + 1, len(decisions)):
@@ -157,12 +180,118 @@ def _without_retried_stalls(
                 stalls.add(i)
                 retries.add(j)
                 break
-    return [entry[:5] for k, entry in enumerate(decisions) if k not in stalls]
+    return [(entry[:5], entry[6]) for k, entry in enumerate(decisions) if k not in stalls]
 
 
 def _join_continued(before: str, after: str) -> str:
     """A timed-out prompt's text and its continuation's, as one reply."""
     return f"{before}\n\n{after}" if before and after else before + after
+
+
+async def _discard_failed_prompt(provider: LLMProvider, who: str = "stream_and_collect") -> bool:
+    """Drop a prompt that failed before any output from the backend's history before
+    it is re-sent, as the dashboard's retry does, so the model does not read every
+    attempt as another request. Never raises; False when the backend still holds the
+    prompt. *who* names the retrying turn in the log line.
+    """
+    try:
+        discarded = await provider.discard_unanswered_prompt() is True
+    except Exception:
+        logger.info("%s: could not drop the failed prompt", who, exc_info=True)
+        return False
+    if discarded:
+        logger.info("%s: dropped the failed prompt before re-sending it", who)
+    return True
+
+
+#: Events after which a turn is never sent again: the ones that answer its prompt, which is
+#: also when the session forgets the row a rewind needs, and the ones that showed the chat
+#: something, asked it something or came from a tool.
+_TURN_ACTED_KINDS = PROMPT_ANSWER_EVENTS | {
+    EVENT_ELICITATION_REQUEST,
+    EVENT_PERMISSION_REQUEST,
+    EVENT_STEER_CONSUMED,
+    EVENT_THINKING_CHUNK,
+    EVENT_TODO_UPDATE,
+    EVENT_TOOL_CALL_FACTS,
+    EVENT_TOOL_CALL_UPDATE,
+    EVENT_TOOL_RESULT,
+}
+
+
+async def retry_refused_model(
+    open_turn: Callable[[str], AsyncIterator[Any]],
+    provider: Any,
+    message: str,
+    *,
+    session_key: str,
+    switched: SwitchNotice,
+    stopped: Callable[[], bool] | None = None,
+    gate: Callable[[], None] | None = None,
+) -> AsyncIterator[Any]:
+    """Yield a channel turn's events, sending *message* once more when its model is refused.
+
+    The channels' counterpart of the dashboard's ``_on_acp_model_access``: the session
+    moves to another model and *open_turn* runs again, once, and only before the turn
+    showed or did anything. Otherwise the refusal raises as before. A replacement refused
+    too raises the first refusal, which names the model the person set; once it did
+    something, its own error stands.
+
+    Nothing is posted here. *switched* gets the line that names both models, and the caller
+    puts it in front of its first answer text that shows. A Stop (*stopped*) ends the turn
+    as cancelled. *gate*, the caller's pre-stream gate, is asked again right before the
+    second prompt, with no await in between.
+    """
+    acted = False
+    candidate = rejected = ""
+    refusal: AcpError | None = None
+    line = ActiveModelLine(message, provider)
+    steer_stamp = getattr(provider, "last_steer_monotonic", None)
+
+    def was_stopped() -> bool:
+        return stopped is not None and stopped()
+
+    def steered() -> bool:
+        # A steer is not in *message*, so a second send would answer without it.
+        return getattr(provider, "last_steer_monotonic", None) != steer_stamp
+
+    try:
+        async for event in open_turn(message):
+            acted = acted or event.kind in _TURN_ACTED_KINDS
+            yield event
+        return
+    except AcpError as exc:
+        refusal, rejected = exc, exc.rejected_model or ""
+        if acted or not rejected or steered():
+            raise
+        if not was_stopped():
+            candidate = await swap_refused_model(provider, exc, session_key) or ""
+            if not candidate or steered():
+                raise
+    if candidate and not was_stopped():
+        if gate is not None:
+            gate()
+        # A message taken out of the backend's history is sent again, whatever was steered
+        # meanwhile. Only a Stop, or the gate refusing (shutdown, a sender without
+        # access), still ends the turn after this. One the backend holds is not sent
+        # twice: the first refusal stands.
+        removed = await _discard_failed_prompt(provider, "model access retry")
+        if not removed and refusal is not None and not was_stopped():
+            raise refusal
+    if not candidate or was_stopped():
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)
+        return
+    if gate is not None:
+        gate()
+    switched.arm(refused_model_notice(rejected, candidate))
+    try:
+        async for event in open_turn(line.current()):
+            acted = acted or event.kind in _TURN_ACTED_KINDS
+            yield event
+    except AcpError as exc:
+        if acted or not exc.rejected_model or refusal is None:
+            raise
+        raise refusal from exc
 
 
 async def stream_and_collect(
@@ -176,7 +305,7 @@ async def stream_and_collect(
     on_steer_consumed: Callable[[str], None] | None = None,
     on_complete: Callable[[LLMEvent], None] | None = None,
     on_compaction: Callable[[LLMEvent], None] | None = None,
-    on_tool_gate: Callable[[str, bool, bool, str, bool], None] | None = None,
+    on_tool_gate: Callable[..., None] | None = None,
     retry_transient: bool = True,
     max_turns: int | None = None,
     session_key: str = "",
@@ -186,11 +315,19 @@ async def stream_and_collect(
     unattended: bool = False,
     model_fallback: bool = False,
     fallback_models: Sequence[str] = (),
+    probe_restore: bool = True,
     allow_image: bool = True,
     undelivered_watch_key: str = "",
     on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
     spec_hooks: Any = None,
     also_agent: str = "",
+    turn_floor: Callable[[LLMEvent], Awaitable[tuple[str, str] | None]] | None = None,
+    turn_withdrawal: Callable[[], tuple[str, str] | None] | None = None,
+    refused_text: str = "",
+    deny_waivers: frozenset[str] = frozenset(),
+    trust_reads: Callable[[], bool] | None = None,
+    on_deny_hit: Callable[[str, str, bool], None] | None = None,
+    agent_started: bool = False,
 ) -> str:
     """Stream a message through an LLM provider and collect the full response.
 
@@ -255,7 +392,9 @@ async def stream_and_collect(
             from an abandoned retry attempt are discarded: they describe work
             the final turn never did. A resolver-stall refusal whose identical
             call is approved later in the attempt is discarded too, since that
-            work did happen. ``tool_title`` and ``reason`` can echo
+            work did happen. A batch-guard deferral also gets ``deferred=True``:
+            the guard asks for that call again, and a caller cannot tell its
+            resend from the request. ``tool_title`` and ``reason`` can echo
             LLM-authored text: redact them before display or persistence. Raising
             from the callback is swallowed; observing a gate decision must never
             fail the turn.
@@ -294,6 +433,12 @@ async def stream_and_collect(
             Every swap is logged at warning and published on the provider via
             :data:`TURN_FALLBACK_ATTR`; the swap is sticky for the session and
             a later call on the same provider probes one primary restore.
+        probe_restore: ``False`` skips that start-of-call restore probe. For a
+            call that continues the SAME turn on a session the caller has just
+            moved off a throttled primary (cron's post-token continue): probing
+            the primary there would send the continuation straight back to the
+            model that failed moments ago. ``True`` (the default) keeps the
+            probe for every call that starts a turn.
         allow_image: ``False`` sends every attempt text-only (see
             ``LLMProvider.stream``), for a prompt that is text ABOUT a session.
         undelivered_watch_key: The session key the caller authenticated for this
@@ -316,10 +461,43 @@ async def stream_and_collect(
         also_agent: A second name the hook gate judges each call under, beside
             *agent*, the stricter verdict holding (``_resolve_permission``). Empty
             (default) judges under *agent* alone.
+        turn_floor: The turn's own refusals, asked of every permission request
+            before any other check (``_resolve_permission``): a ``(reason,
+            mechanism)`` refuses the call. ``None`` (default) asks nothing.
+        turn_withdrawal: The turn's own authorization ending before an approval
+            without a person is sent (``_resolve_permission``): a ``(reason,
+            mechanism)`` refuses the call. ``None`` (default) withdraws nothing.
+        refused_text: What a refusal hop cut, with nothing answered after it, in an
+            earlier prompt of the same turn that this call continues (cron's post-token
+            resume). Put back when this prompt ends ``refusal`` with no text, as one
+            prompt would. Empty (default) carries nothing.
+        deny_waivers: Deny-rule keys the turn's owner allowed, handed to each
+            permission request (``_resolve_permission``). Empty (default) waives none.
+        trust_reads: Whether the turn's Reads approval mode holds, asked on each
+            permission request and handed to the hook gate as ``trust_reads`` (a
+            scheduled job's Reads). None (default) is Reads off.
+        on_deny_hit: Called with ``(what, reason, waivable)`` for each refused
+            permission request, where *what* is the shell command it would run
+            (``soft_confirm.event_command``), or its title for any other call, and
+            *waivable* says a waiver could reach that
+            request at all: the agent's own call, on a provider that carries
+            waivers to its floor. ``None`` (default) calls nothing.
+        agent_started: Read the turn the provider's agent started on its own
+            (``stream_unsolicited``, a KAS background job's wake) instead of sending
+            *message*; its tool gate, approvals and callbacks are the same. Such a
+            turn cannot be sent again, so no transient retry or fallback replays it;
+            a timed-out continuation is still sent as a prompt. ``False`` (default)
+            sends *message*.
 
     Returns:
         The complete response text.
     """
+    if agent_started:
+        # Nothing to send again: a retry would read no turn and replay nothing.
+        retry_transient = False
+    # Tool calls a native sub-agent made this turn (read with *deny_waivers* or
+    # *on_deny_hit*, so a child's refusal is never offered as the agent's own).
+    _child_calls: set[str] = set()
     _undelivered_watch = None
     if undelivered_watch_key:
         from kiro_crew.undelivered_call_watch import UndeliveredCallWatch
@@ -348,7 +526,7 @@ async def stream_and_collect(
     # provider fell back, try ONCE to move back to the primary before this
     # turn streams. Quiet on success (log only); a still-throttled primary
     # keeps the fallback for this turn.
-    if getattr(provider, TURN_FALLBACK_ATTR, None) is not None:
+    if probe_restore and getattr(provider, TURN_FALLBACK_ATTR, None) is not None:
         await probe_fallback_restore(provider, surface="stream_and_collect")
     # Accumulates across attempts, so it lives OUTSIDE the retry loop: a turn that
     # was billed and then retried must report the sum, not the last attempt.
@@ -358,6 +536,11 @@ async def stream_and_collect(
     timed_out_sent = 0
     continued_text = ""
     continuation = ""
+    # What a refusal hop in an earlier prompt of this turn (a timed-out one, or the one
+    # *refused_text* comes from) cut with no answer after it yet: the continuation is
+    # the same turn, so a reply that then ends ``refusal`` with no text keeps the
+    # provider's words, as one prompt would.
+    refused_kept = refused_text
     # One prompt's text and its held opening: reset at the top of each pass below,
     # bound here so ``settle_echo_hold`` can rebind them.
     result_text = ""
@@ -369,6 +552,10 @@ async def stream_and_collect(
         nonlocal result_text, echo_held
         held, echo_held = echo_held, ""
         if held and not is_echo(held):
+            # A placeholder and the start of another that never ended: the start
+            # is the text.
+            cut = echo_prefix_len(held)
+            held = held[cut:].lstrip() if cut else held
             result_text += held
             if on_chunk:
                 on_chunk(held)
@@ -377,7 +564,7 @@ async def stream_and_collect(
         result_text = ""
         # A refusal hop's cut in this prompt's text. What it cut still streamed, so
         # a guard below that replays only an attempt with no text counts it.
-        refusal = RefusalHopText()
+        refusal = RefusalHopText(kept=refused_kept)
         # The prompt's first text, held while it could still be the backend's
         # alternation placeholder (``messaging.alternation_echo``): the model
         # repeats it at the start of a turn after one that ended on a tool result.
@@ -399,8 +586,9 @@ async def stream_and_collect(
         # would let a refusal from a discarded attempt outvote a clean retry and fail
         # a healthy job.
         # Each entry also carries the request's fingerprint, read only to drop a
-        # resolver stall its identical retry got through (``_without_retried_stalls``).
-        gate_this_attempt: list[tuple[str, bool, bool, str, bool, str]] = []
+        # resolver stall its identical retry got through (``_without_retried_stalls``),
+        # and whether the batch guard deferred it.
+        gate_this_attempt: list[tuple[str, bool, bool, str, bool, str, bool]] = []
         # Tool calls that reached the gate, and tool calls that actually ran.
         # A tool auto-approved upstream never raises a permission request, so it
         # executes without a gate decision: correlating the two by
@@ -414,11 +602,14 @@ async def stream_and_collect(
         attempt_stats_before = _billing_stats(provider)
         try:
             message = continuation or _active_line.current()
-            events = (
-                provider.stream(message)
-                if allow_image
-                else provider.stream(message, allow_image=False)
-            )
+            if agent_started and not continuation:
+                # The turn the engine started on its own: read, nothing sent.
+                started: Any = provider
+                events = started.stream_unsolicited()
+            elif allow_image:
+                events = provider.stream(message)
+            else:
+                events = provider.stream(message, allow_image=False)
             async for event in events:
                 if continuing:
                     # Past a completion the continuation follows: the rest of
@@ -430,6 +621,15 @@ async def stream_and_collect(
                         _undelivered_watch.on_call(event)
                     elif event.kind == EVENT_TOOL_RESULT:
                         await _undelivered_watch.on_result(event)
+                if (
+                    (deny_waivers or on_deny_hit is not None)
+                    and event.kind == EVENT_SUBAGENT_ACTIVITY
+                    and event.sub_session_id
+                    and event.tool_call_id
+                ):
+                    # A native sub-agent's call, named before its permission
+                    # request: that request gets none of the turn's waivers.
+                    _child_calls.add(event.tool_call_id)
                 if on_event is not None:
                     try:
                         await on_event(event)
@@ -444,22 +644,67 @@ async def stream_and_collect(
                     text = event.text
                     if not result_text:
                         held = echo_held + text
+                        # Whole placeholders before the last one are done with: the
+                        # hold stays at the size of one, however many it opens with.
+                        start, cut = 0, echo_prefix_len(held)
+                        while cut and (more := echo_prefix_len(held, start + cut)):
+                            start, cut = start + cut, more
+                        held = held[start:]
                         if could_be_echo(held):
                             echo_held = held
                             continue
-                        echo_held = ""
                         # The placeholder, then the model's own words after it.
-                        cut = echo_prefix_len(held)
                         text = held[cut:].lstrip() if cut else held
+                        if cut and text and could_be_echo(text):
+                            # The placeholder, then the start of another one: held
+                            # until it ends or stops matching.
+                            echo_held = held
+                            continue
+                        echo_held = ""
                     result_text += text
                     if on_chunk:
                         on_chunk(text)
                 elif event.kind == EVENT_PERMISSION_REQUEST:
+                    if event.tool_call_id and event.tool_call_id in _child_calls:
+                        event.native_child_call = True
                     # Captures this decision's outcome and mechanism, so a hard
                     # security block is distinguishable from a governance denial
                     # or an unattended-approval timeout. Only the former says
                     # anything about the job itself.
                     _decision: list[tuple[str, str, str]] = []
+
+                    def _note_decision(
+                        outcome: str, mech: str, why: str, tier: str = "", _event: Any = event
+                    ) -> None:
+                        _decision.append((outcome, mech, why))
+                        # Told here, before the refusal goes on the wire: a deadline
+                        # that cancels the reject must not lose it. Only a refusal
+                        # carries a reason, and the callee keeps deny-rule ones.
+                        if why and on_deny_hit is not None:
+                            from kiro_crew.dashboard.deny_override import (
+                                DENY_OVERRIDE_TIER,
+                                request_takes_waivers,
+                            )
+                            from kiro_crew.security.soft_confirm import event_command
+
+                            try:
+                                # The command itself, so the owner sees what an allow
+                                # lets through; a title only for a call with none.
+                                on_deny_hit(
+                                    event_command(_event) or _event.title or "",
+                                    why,
+                                    request_takes_waivers(provider, _event)
+                                    # A hook-gate refusal is waivable only from the
+                                    # deny-rules tier; another tier (an MCP auto-deny,
+                                    # say) never reads the waivers.
+                                    and (
+                                        mech not in ("always_deny_hook", "policy_deny")
+                                        or tier == DENY_OVERRIDE_TIER
+                                    ),
+                                )
+                            except Exception:
+                                logger.debug("on_deny_hit callback failed", exc_info=True)
+
                     with unattended_turn(unattended):
                         approved = await _resolve_permission(
                             provider,
@@ -472,9 +717,11 @@ async def stream_and_collect(
                             app=app,
                             app_run=app_run,
                             also_agent=also_agent,
-                            on_decision=lambda outcome, mech, why: _decision.append(
-                                (outcome, mech, why)
-                            ),
+                            turn_floor=turn_floor,
+                            turn_withdrawal=turn_withdrawal,
+                            deny_waivers=deny_waivers,
+                            trust_reads=trust_reads,
+                            on_decision=_note_decision,
                             **(
                                 {"spec_floor": spec_hooks.refusal}
                                 if spec_hooks is not None and spec_hooks.gated
@@ -491,6 +738,7 @@ async def stream_and_collect(
                                 _why,
                                 _mech == "spec_hook_refused",
                                 _call_fingerprint(event),
+                                _mech == "batch_write_guard",
                             )
                         )
                         if event.tool_call_id:
@@ -521,18 +769,24 @@ async def stream_and_collect(
                             metadata={"max_turns": max_turns, "count": tool_call_count},
                         )
                         break
-                    # Fire PreToolUse hooks for auto-approved tools (informational only)
+                    # The call as issued, not a verdict: this frame comes before
+                    # the call's permission request, whose decision row
+                    # _resolve_permission writes.
                     _sel().log_tool_invocation(
                         session_key="",
                         source="llm_helpers",
                         tool_name=event.title,
                         tool_kind=event.tool_kind,
-                        outcome="auto_approved",
+                        outcome="invoked",
                     )
+                    # The turn's own session names the caller, so a bot- or
+                    # folder-scoped hook is judged for this turn (a cron job's
+                    # turn gets no other PreToolUse fire).
                     await fire_tool_hooks(
                         get_global_hook_store(),
                         event.title,
                         event.tool_input,
+                        session_key=session_key or None,
                         raw_tool_params=getattr(event, "raw_tool_params", None),
                     )
                 elif event.kind == EVENT_STEER_CONSUMED:
@@ -572,6 +826,7 @@ async def stream_and_collect(
             settle_echo_hold()
             if continuing:
                 continued_text = _join_continued(continued_text, result_text)
+                refused_kept = refusal.kept
                 continue
             # kiro-cli's [STEERING steer-…] ack is protocol, not the answer.
             from kiro_crew.messaging.driver import strip_steering_markers
@@ -660,6 +915,7 @@ async def stream_and_collect(
                     exc,
                 )
                 await asyncio.sleep(delay)
+                await _discard_failed_prompt(provider)
                 retrying = True
                 continue
 
@@ -704,6 +960,7 @@ async def stream_and_collect(
                         exc,
                     )
                     await asyncio.sleep(delay)
+                    await _discard_failed_prompt(provider)
                     retrying = True
                     continue
                 # Advance to the next usable candidate via the shared walk
@@ -714,6 +971,7 @@ async def stream_and_collect(
                 )
                 if _cand is not None:
                     await asyncio.sleep(transient_retry_delay(1))
+                    await _discard_failed_prompt(provider)
                     retrying = True
                     continue
                 _story = _fb_state.exhaustion_story()
@@ -786,13 +1044,18 @@ async def stream_and_collect(
             #
             # Billing is folded in on EVERY attempt, including the ones abandoned by a
             # retry: an attempt whose metering frame landed before the error was billed,
-            # and the retry replaces the stats object that carried it. The total is
-            # published on the attempt that is terminal -- the same `not retrying`
-            # condition the callbacks below use -- so one logical turn publishes once,
-            # whether it returns or raises.
+            # and the retry replaces the stats object that carried it. The sum so far is
+            # published as every attempt ends, for a reader during the turn
+            # (`turn_usage_so_far`). The total is published on the attempt that is
+            # terminal -- the same `not retrying` condition the callbacks below use -- so
+            # one logical turn publishes it once, whether it returns or raises.
             turn_billed = _sum_usage(
                 turn_billed, _attempt_usage(provider, since=attempt_stats_before)
             )
+            try:
+                setattr(provider, _TURN_BILLED_SO_FAR_ATTR, (_billing_stats(provider), turn_billed))
+            except Exception:
+                logger.debug("publishing the turn's usage so far failed", exc_info=True)
             if not retrying and not continuing:
                 try:
                     setattr(
@@ -808,9 +1071,12 @@ async def stream_and_collect(
                 for consumed_text in consumed_this_attempt:
                     on_steer_consumed(consumed_text)
             if not retrying and on_tool_gate:
-                for gate_decision in _without_retried_stalls(gate_this_attempt):
+                for gate_decision, deferred in _without_retried_stalls(gate_this_attempt):
                     try:
-                        on_tool_gate(*gate_decision)
+                        if deferred:
+                            on_tool_gate(*gate_decision, deferred=True)
+                        else:
+                            on_tool_gate(*gate_decision)
                     except Exception:
                         # A caller's bookkeeping must never abort the turn.
                         logger.debug("on_tool_gate callback failed", exc_info=True)
@@ -839,13 +1105,18 @@ async def stream_and_collect_json(
     allow_image: bool = True,
     on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
     spec_hooks: Any = None,
+    parse: Callable[[str], dict | None] | None = None,
 ) -> dict | None:
     """Stream a message and parse the response as JSON.
 
-    Combines ``stream_and_collect`` with ``parse_llm_json``.
+    Combines ``stream_and_collect`` with ``parse_llm_json``, or with *parse*
+    when the caller reads the reply itself.
     Returns parsed dict or None on failure. *on_event* and *spec_hooks* are
-    handed to ``stream_and_collect`` unchanged.
+    handed to ``stream_and_collect`` unchanged. A turn cut at its token or request
+    cap raises ``unfinished_turn_error``: a complete record nested in the cut
+    object would otherwise parse as the answer.
     """
+    ended: list[LLMEvent] = []
     text = await stream_and_collect(
         provider,
         message,
@@ -856,5 +1127,9 @@ async def stream_and_collect_json(
         allow_image=allow_image,
         on_event=on_event,
         spec_hooks=spec_hooks,
+        on_complete=ended.append,
     )
-    return parse_llm_json(text)
+    cut = unfinished_turn_error(ended[-1], text, limits_fail=True) if ended else None
+    if cut is not None:
+        raise cut
+    return (parse or parse_llm_json)(text)

@@ -8,12 +8,14 @@ import { SLOW_FRAME_LOG_KEYS } from '../dev/slowFrameLog'
 import { useConfigSchema } from '../components/settingRef/useConfigSchema'
 import type { SchemaEntry } from '../components/settingRef/resolveSettingRef'
 import { LOCKED_DEBUG_TOOLS, LOCKED_FEATURE_PREVIEWS, applyLockedControls, controlLocked, noteFeaturePreviewLockKnown } from '../utils/editionLocks'
+import { rereadDesktopAgentConfig } from './useDesktopAgent'
 import {
-  PREVIEW_FLAGS, PREVIEW_FLAG_EVENT, PREVIEW_INSTANCE_SESSIONS, cachePreviewFlag,
+  PREVIEW_ASK_KIRO_CREW, PREVIEW_FLAGS, PREVIEW_FLAG_EVENT, PREVIEW_INSTANCE_SESSIONS, cachePreviewFlag,
   previewFlagConfigPath, previewFlagName, previewFlagsLocked, readPreviewFlag, setPreviewFlagPersister,
   type PreviewFlagChange,
 } from '../utils/previewFlags'
 import { safeGetItem, safeRemoveItem } from '../utils/safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** The slice of the `['kirocrewConfig']` body this sync reads. */
 export type PreviewFlagsConfigBody = { dashboard?: { feature_previews?: unknown }; locked_controls?: unknown }
@@ -94,6 +96,7 @@ export function __resetPreviewFlagServerSyncForTests(): void {
   tails.clear()
   baselines.clear()
 }
+registerModuleStateReset(__resetPreviewFlagServerSyncForTests)
 
 /** The server's `{name: bool}` map, or `null` when the body has none to trust. */
 function serverFlags(body: PreviewFlagsConfigBody | undefined): Record<string, unknown> | null {
@@ -259,6 +262,13 @@ export function usePreviewFlagServerSync(): void {
     })
     return () => setPreviewFlagPersister(null)
   }, [qc])
+  // The desktop app holds the Ask Kiro Crew shortcut and menu bar item itself, so it
+  // re-reads the switch whenever the gateway's saved value is first seen or changes.
+  const saved = serverFlags(data)
+  const askPreview = saved ? saved[previewFlagName(PREVIEW_ASK_KIRO_CREW)] === true : undefined
+  useEffect(() => {
+    if (askPreview !== undefined) rereadDesktopAgentConfig(qc)
+  }, [qc, askPreview])
   const schema = useConfigSchema()
   useEffect(() => {
     applyConfigLocks(data, schema)

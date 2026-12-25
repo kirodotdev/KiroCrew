@@ -868,40 +868,23 @@ class TestSshUrlParity:
     """Verify both userless and user@ ssh:// URLs are accepted end-to-end."""
 
     @pytest.mark.asyncio
-    async def test_accepts_userless_ssh_url(self, tmp_path, monkeypatch):
-        # ssh://git.example.com/team/Name — userless form, canonical on SSH-key-only forges.
+    @pytest.mark.parametrize(
+        "repo",
+        [
+            # userless form, canonical on SSH-key-only forges
+            pytest.param("ssh://git.example.com/team/MyApps", id="userless"),
+            # explicit userinfo form
+            pytest.param("ssh://dev@git.example.com/team/MyApps", id="user_at"),
+        ],
+    )
+    async def test_accepts_ssh_url(self, tmp_path, monkeypatch, repo):
         _setup_env(tmp_path, monkeypatch)
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.put(
-                "/api/apps/registries",
-                json={
-                    "registries": [
-                        {"repo": "ssh://git.example.com/team/MyApps"},
-                    ]
-                },
-            )
+            resp = await client.put("/api/apps/registries", json={"registries": [{"repo": repo}]})
             assert resp.status == 200
             data = await resp.json()
             assert data["ok"] is True
-            assert data["registries"][0]["repo"] == "ssh://git.example.com/team/MyApps"
-
-    @pytest.mark.asyncio
-    async def test_accepts_user_at_ssh_url(self, tmp_path, monkeypatch):
-        # ssh://dev@git.example.com/team/Name — explicit userinfo form.
-        _setup_env(tmp_path, monkeypatch)
-        async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.put(
-                "/api/apps/registries",
-                json={
-                    "registries": [
-                        {"repo": "ssh://dev@git.example.com/team/MyApps"},
-                    ]
-                },
-            )
-            assert resp.status == 200
-            data = await resp.json()
-            assert data["ok"] is True
-            assert data["registries"][0]["repo"] == "ssh://dev@git.example.com/team/MyApps"
+            assert data["registries"][0]["repo"] == repo
 
     @pytest.mark.asyncio
     async def test_colon_bearing_ssh_userinfo_is_never_returned_or_persisted(

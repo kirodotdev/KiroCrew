@@ -97,6 +97,13 @@ describe('Task Runner — workspace shell', () => {
     expect(screen.getByText('Task Runner')).toBeInTheDocument()
   })
 
+  it('leaves the main landmark to the app shell', async () => {
+    // The shell's own <main> already wraps every routed page, so a second one inside it
+    // is a nested main landmark (axe landmark-main-is-top-level, landmark-no-duplicate-main).
+    const { container } = await renderShell()
+    expect(container.querySelector('main')).toBeNull()
+  })
+
   it('shows the rail before any run exists', async () => {
     // The rail appears before any run exists, so the main column does not jump
     // sideways the moment the first run lands.

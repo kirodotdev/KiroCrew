@@ -22,8 +22,10 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import conductor_patrol, ledger_wake, mcp_core, mcp_work, work_verify
+from kiro_crew import conductor_patrol, ledger_wake, mcp_core, mcp_work, mcp_work_once, work_verify
 from kiro_crew.validation import ValidationError
+
+_RESEND_FIELDS = (mcp_work_once.REQUEST_ID_FIELD, mcp_work_once.ATTEMPT_FIELD)
 
 ITEM_A = "it_0000000a"
 ITEM_B = "it_0000000b"
@@ -114,6 +116,21 @@ def test_a_closed_item_is_not_selected_again():
     board = _board(_row(ITEM_A, state="accepted"), _row(ITEM_B))
     entries, skipped = work_verify.select_done(board)
     assert _ids(entries) == [ITEM_B] and skipped == []
+
+
+@pytest.mark.parametrize(
+    "board",
+    [
+        _board(_row(ITEM_A, verdict="fail")),
+        _board(_row(ITEM_A, verdict="fail", acceptance={"kind": "human_approval"})),
+        _board(_row(ITEM_A, verdict="fail"), not_concrete=(ITEM_A,)),
+    ],
+    ids=["concrete", "human-approval", "not-concrete"],
+)
+def test_a_done_ruled_fail_is_named_as_handed_back_whatever_its_bar(board):
+    """The retry is its worker's move, whichever bar it carries."""
+    entries, skipped = work_verify.select_done(board)
+    assert entries == [] and skipped == [{"id": ITEM_A, "why": work_verify.HANDED_BACK}]
 
 
 def test_naming_an_item_selects_only_that_item():
@@ -328,6 +345,21 @@ def test_a_reply_made_large_by_stored_bars_is_fitted_and_stays_whole_json(ledger
         assert "acceptance" not in entry
         assert entry["why"] == work_verify.NOT_CONCRETE
         assert entry["reported"] == {"summary": "opened", "pr": 7}
+
+
+def test_a_reply_is_fitted_to_the_smaller_budget_the_read_names(ledger):
+    """A read for a caller on KAS names a budget under that engine's cut, and the
+    reply that read feeds is fitted to it rather than to kiro-cli's."""
+    board, _reads = ledger
+    ids = [f"it_0000001{n}" for n in range(4)]
+    bar = {"kind": "pr_checks", "pr": "TBD", "note": "n" * 9_000}
+    board["items"] = [_row(i, acceptance=bar, pr=7, summary="opened") for i in ids]
+    board["accept_batch"] = {"items": []}
+    board["read_budget"] = 29_000
+    text = _call("accept_eval", {})
+    assert len(text) <= 29_000
+    out = json.loads(text)
+    assert out["truncated"] is True and out["elided_acceptance_for"] == ids
 
 
 def test_a_reply_made_large_by_many_items_keeps_every_answer(ledger, tmp_path):
@@ -570,10 +602,12 @@ def writes(monkeypatch):
     seen: list[tuple[str, dict[str, Any], str]] = []
     refuse: dict[str, dict[str, Any]] = {}
 
-    def _post(path: str, payload: dict[str, Any], *, session_key: str) -> dict[str, Any]:
+    def _post(path: str, payload: dict[str, Any], *, session_key: str, **_: Any) -> dict[str, Any]:
         refusal = refuse.get(payload["action"])
         if refusal is not None:
             return refusal
+        # The per-write resend id is ``test_work_report_lost_reply``'s subject.
+        payload = {k: v for k, v in payload.items() if k not in _RESEND_FIELDS}
         seen.append((path, dict(payload), session_key))
         state = payload.get("state", "open")
         return {"action": payload["action"], "item": {"item_id": ITEM_A, "state": state}}

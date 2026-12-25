@@ -28,7 +28,7 @@ import React from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, within } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
-import { sseConnected } from '../store/dashboardSlice'
+import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import { i18nT } from '../i18n/t'
 
 // Only the prose of a bubble goes through the renderer; the path chips are its
@@ -205,7 +205,9 @@ describe('folder-move menu items read out their nesting path', () => {
   })
 
   it('keeps the path in the name once the gateway drops and the label takes over', () => {
-    mount()
+    const dropped = createTestStore()
+    dropped.dispatch(sseDisconnected())
+    mount(dropped)
     for (const path of [WORK_NOTES, HOME_NOTES]) {
       const row = screen.getByRole('menuitem', {
         name: i18nT('utils.offline.disabled_gateway_offline', { label: path }),

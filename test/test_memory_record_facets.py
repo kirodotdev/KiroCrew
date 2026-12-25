@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
+from pathlib import Path
 
 import pytest
 from test_memory_edit import store  # noqa: F401  (the v1 / v2 store fixture)
@@ -329,7 +331,7 @@ def test_box_counts_follow_the_ids_the_box_holds_now():
         }
         for n in range(3)
     ]
-    box = {"box": [0.0, 0.0, 1.0, 1.0]}
+    box = {"box": [[0, 0.0, 0.0, 1.0, 1.0]]}
     before = {**box, memory_record_facets.BOX_IDS: frozenset({"f0"})}
     after = {**box, memory_record_facets.BOX_IDS: frozenset({"f0", "f1", "f2"})}
 
@@ -599,3 +601,14 @@ def test_counts_are_reused_until_the_store_changes(store, monkeypatch):  # noqa:
     # The counts of the list the write replaced went with it.
     live = {id(entry[1]) for entry in memory_edit._SUMMARY_CACHE.values()}
     assert all(id(held) in live for held, _counts in memory_edit._FACET_CACHE.values())
+
+
+def test_the_pages_hand_pick_limit_is_the_servers():
+    """The memory page's MANUAL_LIMIT (the list's hand selection, the graph's Select all) is the
+    server's cap on picks in one copy and on refs in one list filter, so no button offers more."""
+    source = (
+        Path(__file__).resolve().parents[1] / "website/src/pages/overview/useMemoryRecordEdit.tsx"
+    )
+    found = re.search(r"export const MANUAL_LIMIT = (\d+)", source.read_text(encoding="utf-8"))
+    assert found is not None
+    assert int(found.group(1)) == memory_edit.MAX_EXPLICIT_ROWS == memory_record_facets._MAX_REFS

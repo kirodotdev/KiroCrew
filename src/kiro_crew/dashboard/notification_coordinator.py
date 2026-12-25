@@ -10,7 +10,9 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import Executor
 from typing import Any
 
+from kiro_crew.notifications.bridge import BELL_ONLY_CHANNELS
 from kiro_crew.notifications.bus import PRIORITIES
+from kiro_crew.notifications.dnd import DoNotDisturb
 from kiro_crew.notifications.settings import PROTECTED_CHANNELS
 
 # Byte cap on a native-notification tag, counted in serialized bytes (the UTF-8
@@ -110,6 +112,32 @@ def session_is_muted(state: Any, session_key: str) -> bool:
     return False
 
 
+def names_restricted_chat(state: Any, note: dict[str, Any]) -> bool:
+    """Whether an Incognito or Temporary chat published *note*, or *note* names one.
+
+    Such a note is marked ``restricted`` on delivery: the bell shows it like any other,
+    and an export or a snapshot leaves it out (``bus.without_restricted_notes``), as it
+    leaves out that chat's transcript.
+    """
+    from kiro_crew.dashboard.handlers._shared import is_restricted_session_key
+
+    for field in ("publisher_session", "session_key", "slot", "history_key"):
+        name = note.get(field)
+        if isinstance(name, str) and is_restricted_session_key(state, name):
+            return True
+    return False
+
+
+def dnd_suppresses(state: Any) -> bool:
+    """Whether the gateway's Do Not Disturb is on, timed or manual (``notifications/dnd.py``).
+
+    A state with no Do Not Disturb store (a bare or mocked test state) never
+    suppresses.
+    """
+    dnd = getattr(state, "notification_dnd", None)
+    return isinstance(dnd, DoNotDisturb) and dnd.suppresses()
+
+
 def unread_count(notes: Iterable[dict[str, Any]]) -> int:
     """How many of *notes* still need the user: not read, and not passive.
 
@@ -193,6 +221,8 @@ class NotificationCoordinator:
         self._full_rewrite_lock: asyncio.Lock | None = None
         self._full_rewrite_loop: asyncio.AbstractEventLoop | None = None
         self._keyed_write_in_flight = False
+        # The snapshot rewrite still waiting for the lock, which a later caller joins.
+        self._queued_rewrite: asyncio.Task[bool] | None = None
 
     def _rewrite_lock(self) -> asyncio.Lock:
         """Return this state's lock, bound lazily to the running loop."""
@@ -216,6 +246,7 @@ class NotificationCoordinator:
         member: dict[str, str] | None = None,
         publisher_session: str | None = None,
         i18n: dict[str, Any] | None = None,
+        dnd_exempt: bool = False,
     ) -> None:
         """Validate a legacy notification and deliver it through the bus."""
         try:
@@ -230,6 +261,7 @@ class NotificationCoordinator:
                 member=member,
                 publisher_session=publisher_session,
                 i18n=i18n,
+                dnd_exempt=dnd_exempt,
             )
             state.notification_bus.push(payload)
         except self._validation_error:
@@ -247,8 +279,11 @@ class NotificationCoordinator:
             loop = None
         if loop is None and self._handed_to_serving_loop(state, note):
             return
+        if names_restricted_chat(state, note):
+            note["restricted"] = True
         # Delivery-only metadata: read here, so it is never redacted, stored or sent.
         publisher = note.pop("publisher_session", None)
+        dnd_exempt = note.pop("dnd_exempt", None) is True
         # Urgency is what the producer asked for, read before the user's channel
         # settings reshape it: a blanket channel override must not exempt a mute.
         urgent = note.get("priority") == "critical" or note.get("channel") in PROTECTED_CHANNELS
@@ -259,8 +294,13 @@ class NotificationCoordinator:
         # Stamped after redaction so every surface (the WebSocket note the tab
         # toasts from, the stored row, the Web Push payload) carries one tag.
         note["tag"] = native_notification_tag(note)
-        # Applied last, so a channel priority override cannot undo the mute.
-        if publisher and not urgent and session_is_muted(state, publisher):
+        # Applied last, so a channel priority override cannot undo either rule. Do Not
+        # Disturb also spares a dnd_exempt note and one that override made critical;
+        # a session mute spares neither.
+        dnd_holds = not (urgent or dnd_exempt or note.get("priority") == "critical")
+        if (dnd_holds and dnd_suppresses(state)) or (
+            not urgent and publisher and session_is_muted(state, publisher)
+        ):
             note["silenced"] = True
             note["priority"] = "passive"
         self._sweep_expired(state._notification_log)
@@ -350,6 +390,8 @@ class NotificationCoordinator:
             return
         if note.get("silenced") or note.get("priority") == "passive" or note.get("quiet"):
             return
+        if note.get("channel") in BELL_ONLY_CHANNELS:
+            return
         from kiro_crew.dashboard.ws_event_scope import owner_only_note
 
         if owner_only_note(note):
@@ -394,9 +436,11 @@ class NotificationCoordinator:
     ) -> None:
         _remove_keyed_notes(state, note.get("source"), note.get("key"))
 
+        # Matched by identity: the snapshot keeps these rows alive, so their ids are unique.
+        snapshot_ids = {id(snapshot_row) for snapshot_row in held_snapshot}
         insert_at = 0
         for index, held in enumerate(state._notification_log):
-            if any(held is snapshot_row for snapshot_row in held_snapshot):
+            if id(held) in snapshot_ids:
                 insert_at = index + 1
         state._notification_log.insert(insert_at, note)
 
@@ -427,8 +471,31 @@ class NotificationCoordinator:
             pass
 
     async def rewrite(self, state: Any) -> bool:
-        """Durably rewrite a snapshot after all earlier FIFO append jobs."""
+        """Durably rewrite a snapshot after all earlier FIFO append jobs.
+
+        A caller that arrives while another rewrite still waits for the lock joins
+        that one: its snapshot is taken once the lock is held, after this caller's
+        change, so one write carries both. A burst of single-note changes (a day's
+        clear, the acks of a chat's unread notes) then costs a few rewrites, not one
+        per note.
+        """
+        loop = asyncio.get_running_loop()
+        queued = self._queued_rewrite
+        if queued is None or queued.done() or queued.get_loop() is not loop:
+            queued = asyncio.create_task(self._rewrite_once_locked(state))
+            self._queued_rewrite = queued
+            # As for dismissal: the set keeps the shared write alive when the caller
+            # that started it is cancelled, so the callers that joined it still land.
+            state._background_tasks.add(queued)
+            queued.add_done_callback(state._background_tasks.discard)
+        return await asyncio.shield(queued)
+
+    async def _rewrite_once_locked(self, state: Any) -> bool:
         async with self._rewrite_lock():
+            # A change made from here on may miss this snapshot, so its caller
+            # starts the next rewrite rather than joining this one.
+            if self._queued_rewrite is asyncio.current_task():
+                self._queued_rewrite = None
             snapshot = [dict(note) for note in state._notification_log]
             return await asyncio.get_running_loop().run_in_executor(
                 self._executor_provider(), self._rewrite_all, snapshot

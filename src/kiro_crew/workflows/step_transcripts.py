@@ -46,6 +46,8 @@ class StepTranscript:
         self._cut_title = cut_title
         self._joined = False
         self._settled = False
+        #: An attempt ended (:meth:`close`): the next chunk opens an entry of its own.
+        self._attempt_ended = False
         self.entries: list[dict[str, str]] = []
         self.dropped = False
         self._chars = 0
@@ -58,11 +60,16 @@ class StepTranscript:
         A chunk opens its entry when it arrives, even while its redactor holds all of
         it. A *tail*, what a redactor still held when another kind's frame came or
         the call settled, joins the newest entry of its own kind, which need not be
-        the last one.
+        the last one. The first chunk after an attempt ended (:meth:`close`) opens a
+        new entry, so a re-ask's reply never reads as the end of the reply before it.
         """
         if tail and not text:
             return
-        mine = [e for e in self.entries if e["kind"] == kind] if tail else self.entries[-1:]
+        if tail:
+            mine = [e for e in self.entries if e["kind"] == kind]
+        else:
+            mine = [] if self._attempt_ended else self.entries[-1:]
+            self._attempt_ended = False
         if mine and mine[-1]["kind"] == kind:
             mine[-1]["text"] += text
             self._grow(len(text))
@@ -95,9 +102,10 @@ class StepTranscript:
         return {"entries": entries, "dropped": self.dropped}
 
     def close(self) -> None:
-        """Run :attr:`on_close`, if the executor set one."""
+        """Run :attr:`on_close`, if the executor set one, and end the attempt."""
         if self.on_close is not None:
             self.on_close()
+        self._attempt_ended = True
 
     def settle(self) -> None:
         """Mark the call over, so the table lets this go before a running one, and close."""

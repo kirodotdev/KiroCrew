@@ -35,6 +35,7 @@ class TestApiChatDrainOnDisconnect:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _current_message=None,
         ):
             assert _directive_user_origin is True
@@ -90,6 +91,7 @@ class TestApiChatMemoryModeForwarding:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _current_message=None,
         ):
             assert _directive_user_origin is True
@@ -132,6 +134,7 @@ class TestApiChatMemoryModeForwarding:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _current_message=None,
         ):
             assert _directive_user_origin is True
@@ -170,6 +173,7 @@ class TestApiChatMemoryModeForwarding:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _current_message=None,
         ):
             assert _directive_user_origin is True
@@ -252,6 +256,7 @@ class TestApiChatModeForwarding:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _current_message=None,
         ):
             assert _directive_user_origin is True
@@ -289,29 +294,23 @@ class TestApiChatModeForwarding:
         # "" surface — the recreated worker must not serialize it.
         assert slot.mode != ""
 
-    async def test_bogus_mode_is_dropped(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        ("slot_key", "mode"),
+        [
+            pytest.param("bogus-mode-slot", "not-a-mode", id="bogus_mode"),
+            pytest.param("nonstring-mode-slot", 42, id="non_string_mode"),
+        ],
+    )
+    async def test_invalid_mode_is_dropped(self, tmp_path, monkeypatch, slot_key, mode):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
 
         await self._post_chat(
             state,
-            {"message": "hello", "slot": "bogus-mode-slot", "mode": "not-a-mode"},
+            {"message": "hello", "slot": slot_key, "mode": mode},
         )
 
-        slot = state._slots.get("bogus-mode-slot")
-        assert slot is not None
-        assert slot.mode == ""
-
-    async def test_non_string_mode_is_dropped(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = _make_state(tmp_path)
-
-        await self._post_chat(
-            state,
-            {"message": "hello", "slot": "nonstring-mode-slot", "mode": 42},
-        )
-
-        slot = state._slots.get("nonstring-mode-slot")
+        slot = state._slots.get(slot_key)
         assert slot is not None
         assert slot.mode == ""
 
@@ -373,6 +372,7 @@ class TestApiChatNoBrowseMarker:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _current_message=None,
         ):
             assert _directive_user_origin is True
@@ -585,6 +585,7 @@ class TestApiChatSendReceiptMid:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _current_message=None,
         ):
             # The frontend can see this turn's first chunk before the HTTP
@@ -627,6 +628,7 @@ class TestApiChatSendReceiptMid:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _current_message=None,
         ):
             sl.append("chunk", "ack", "chunk")
@@ -680,7 +682,14 @@ def _long_turn(n_chunks: int, finished: asyncio.Event):
     """A turn that streams *n_chunks* rows of about 1 KB through the real ``append``."""
 
     async def fake_run_chat(
-        st, sl, msg, *, _directive_user_origin, _directive_owner_origin=False, _current_message=None
+        st,
+        sl,
+        msg,
+        *,
+        _directive_user_origin,
+        _directive_owner_origin=False,
+        _from_composer=False,
+        _current_message=None,
     ):
         for i in range(n_chunks):
             sl.append("chunk", f"{i:06d}" + "x" * 1024, "chunk")

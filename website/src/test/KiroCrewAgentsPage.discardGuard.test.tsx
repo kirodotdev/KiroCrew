@@ -90,11 +90,21 @@ import KiroCrewAgentsPage from '../pages/KiroCrewAgentsPage'
  *  outlast RTL's 1s default on a loaded runner. An explicit deadline. */
 const EDITOR_OPEN_TIMEOUT_MS = 5000
 
+/** The open edit sheet, once it holds the crew record. An effect copies the
+ *  record into the form after the dialog mounts; until it lands the form
+ *  differs from the crew and shows the unsaved note, and a dismissal sent then
+ *  asks to discard edits nobody made. */
+async function seededSheet(): Promise<HTMLElement> {
+  const sheet = await screen.findByTestId('crew-editor-next-dialog', {}, { timeout: EDITOR_OPEN_TIMEOUT_MS })
+  await waitFor(() => expect(within(sheet).queryByTestId('next-unsaved-note')).toBeNull(), { timeout: EDITOR_OPEN_TIMEOUT_MS })
+  return sheet
+}
+
 /** Open the seeded crew's edit sheet. */
 async function openEditor(): Promise<HTMLElement> {
   renderWithProviders(<KiroCrewAgentsPage />)
   fireEvent.click(await screen.findByTestId('crew-card'))
-  return screen.findByTestId('crew-editor-next-dialog', {}, { timeout: EDITOR_OPEN_TIMEOUT_MS })
+  return seededSheet()
 }
 
 /** Rename the crewmate so `dirtyPanes` is non-empty. The display name lives
@@ -181,7 +191,7 @@ describe('crew editor — Customize opens the Bot profile', () => {
     )
     fireEvent.click(await screen.findByTestId('crew-card'))
     // Wait for the lazy CrewEditorModal chunk and its fresh roster read.
-    const sheet = await screen.findByTestId('crew-editor-next-dialog', {}, { timeout: EDITOR_OPEN_TIMEOUT_MS })
+    const sheet = await seededSheet()
     if (dirty) makeDirty(sheet)
     fireEvent.click(await within(sheet).findByRole('button', { name: 'Open profile' }))
     if (dirty) {
@@ -281,7 +291,7 @@ describe('crew editor — dirty dismissal is guarded on every pane', () => {
     })
     renderWithProviders(<KiroCrewAgentsPage />)
     fireEvent.click(await screen.findByTestId('crew-card'))
-    const sheet = await screen.findByTestId('crew-editor-next-dialog', {}, { timeout: EDITOR_OPEN_TIMEOUT_MS })
+    const sheet = await seededSheet()
     fireEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }))
 
     await waitFor(() =>
@@ -475,7 +485,7 @@ async function openEditorUnderShell(): Promise<HTMLElement> {
     </NavigationLeaveGuardProvider>,
   )
   fireEvent.click(await screen.findByTestId('crew-card'))
-  return screen.findByTestId('crew-editor-next-dialog', {}, { timeout: EDITOR_OPEN_TIMEOUT_MS })
+  return seededSheet()
 }
 
 /** Dispatch a cancelable `beforeunload`; true when a listener asked the

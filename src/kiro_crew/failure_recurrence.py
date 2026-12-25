@@ -36,7 +36,7 @@ _IGNORED_ERRORS = frozenset({"feature disabled"})
 
 #: Errors that name a failure class on their own; the tool that happened to be
 #: running when it fired would split one class into many.
-_CLASS_ERRORS = frozenset({"turn_limit", "child_escalation_limit"})
+_CLASS_ERRORS = frozenset({"turn_limit", "credit_limit", "child_escalation_limit"})
 
 _MAX_ERROR_CHARS = 120
 #: Punctuation that may wrap a path, id or number inside an error message.

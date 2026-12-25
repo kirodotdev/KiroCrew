@@ -25,6 +25,7 @@ from kiro_crew.subagent_persistence_layout import (
     _CLEANUP_IDENTITY_LOCK,
     _LIVE_CLEANUP_HINTS,
     _LIVE_CLEANUP_IDENTITIES,
+    SUBAGENT_CONVERSATION_PREFIX,
     _agent_dir,
     _atomic_write,
     _delete_cleanup_identities_file,
@@ -73,6 +74,7 @@ def write_finished_result(
     *,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    fields: dict[str, object] | None = None,
 ) -> bool:
     """Leave ``result.txt`` as a run's ending reads it, then record ``result_complete``.
 
@@ -87,7 +89,9 @@ def write_finished_result(
     whatever refused the rename. A flag write a Windows reader holding
     ``state.json`` refuses is retried for a few seconds; one that still fails
     returns False (WARNING, with the run folder). A transient run records the
-    flag and touches no disk.
+    flag and touches no disk. *fields* are merged in the same write as the flag
+    (the watchdog's ``stale_idle_secs``), so a restart never reads one without
+    the other.
     """
     from kiro_crew import platform_compat
     from kiro_crew.atomic_write import on_event_loop
@@ -128,7 +132,7 @@ def write_finished_result(
     started = clock()
     while True:
         try:
-            return bool(state_writer(agent_id, result_complete=whole))
+            return bool(state_writer(agent_id, result_complete=whole, **(fields or {})))
         except PermissionError as exc:
             if platform_compat.IS_WINDOWS and not on_event_loop() and clock() - started < 5.0:
                 logger.debug("state.json held while recording result_complete for %s", agent_id)
@@ -422,6 +426,13 @@ def _write_tombstone_file(
                 carried["outcome"] = prior["outcome"]
             if "died" not in extra and _finite_time(prior.get("died")):
                 carried["died"] = prior["died"]
+            # The run's terminal usage is carried too, so a restart replacing a
+            # cleared ending keeps the runtime the panel and ``spawn_status`` show.
+            # Only from the same run: a row claimed again starts a new one.
+            if prior.get("started") == state.get("started"):
+                for usage in ("elapsed", "credits"):
+                    if usage not in extra and _finite_time(prior.get(usage)):
+                        carried[usage] = prior[usage]
             # A process the kill left standing is still standing after a later
             # bookkeeping write (a delivery acknowledgement), so the record of
             # it is carried the same way rather than erased by that write.
@@ -683,6 +694,22 @@ def forget_live_run_state(agent_id: str) -> None:
     _LIVE_RUN_STATES.pop(_live_run_key(agent_id), None)
 
 
+def _forget_inherited_session_record(agent_id: str) -> None:
+    """Delete the session record the run inherited its parent's memory choice into.
+
+    Called once the run folder is gone. Only that record goes: one holding anything
+    more is kept, and its lock sentinel is the sessions janitor's
+    (``session_staging_sweep``). Blocking; never raises.
+    """
+    # Deferred: the persistence modules load without the memory-provider package.
+    from kiro_crew.memory_provider.resolver import forget_inherited_snapshot
+
+    try:
+        forget_inherited_snapshot(SUBAGENT_CONVERSATION_PREFIX + agent_id)
+    except Exception:  # noqa: BLE001 - a kept record is the state before this sweep
+        logger.debug("inherited session record of %s not removed", agent_id, exc_info=True)
+
+
 def delete_agent_folder(agent_id: str) -> None:
     """Remove the entire agent directory and its in-process identity fallback."""
     d = _agent_dir(agent_id)
@@ -694,6 +721,8 @@ def delete_agent_folder(agent_id: str) -> None:
             _delete_panel_dismissal(agent_id)
             _LIVE_CLEANUP_IDENTITIES.pop(agent_id, None)
             _LIVE_CLEANUP_HINTS.discard(agent_id)
+    if not d.exists():
+        _forget_inherited_session_record(agent_id)
 
 
 # ── list orphans ─────────────────────────────────────────────────────

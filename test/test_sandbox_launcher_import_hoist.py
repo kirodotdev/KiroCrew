@@ -21,8 +21,8 @@ source with one plan line substituted. These tests run it:
 * to each refusal its classifier keys on, so the probe's launcher-failure prefixes
   are prefixes of lines the launcher really emits.
 
-One structural rule stays read from the parsed source: every ``import`` is
-MODULE-LEVEL. Module scope runs before ``main`` forks, so a module-level import can
+One structural rule stays read from the parsed source: every ``import`` and every
+``class`` is MODULE-LEVEL. Module scope runs before ``main`` forks, so a module-level import can
 never hit the post-isolation denial; a run covers only the branches its tree takes,
 and the rule is what keeps a lazy import out of the others.
 """
@@ -83,6 +83,22 @@ def test_every_launcher_import_is_module_level() -> None:
         "after unshare()+mount isolation is denied on LSM-restricted hosts -- hoist them "
         "to module level:\n" + "\n".join(offenders)
     )
+
+
+def test_every_launcher_class_is_module_level() -> None:
+    """A class statement can import too, so it keeps to the rule above.
+
+    From Python 3.14 the first ``ctypes.Structure`` with ``_fields_`` imports
+    ``ctypes._layout``. The run below sees that on 3.14 only; this sees it on any version.
+    """
+    tree = ast.parse(sandbox_launcher.launcher_program_source())
+    module_level = {id(node) for node in tree.body}
+    nested = [
+        f"line {node.lineno}: class {node.name}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ClassDef) and id(node) not in module_level
+    ]
+    assert nested == []
 
 
 #: Loads the rendered launcher under a name other than ``__main__`` (so it defines its

@@ -105,6 +105,18 @@ def _load_spec(member: str) -> tuple[Any, dict]:
     spec = _read_spec_capped(path)
     if not isinstance(spec, dict):
         raise CapabilityError("invalid_spec")
+    if "systemPrompt" in spec:
+        # kiro-cli's other spelling of ``prompt``, which the Bot's worker reads
+        # (``prompt`` wins). The rows show and edit that one value, so a saved
+        # edit or Remove writes it as ``prompt`` and leaves no second copy behind.
+        # A value that is not text is left as written, as the rows read it before.
+        from kiro_crew.agent_sdk import agent_specs
+
+        prompt = agent_specs.spec_prompt(spec)
+        if prompt is None or isinstance(prompt, str):
+            del spec["systemPrompt"]
+            if prompt is not None:
+                spec["prompt"] = prompt
     return path, spec
 
 

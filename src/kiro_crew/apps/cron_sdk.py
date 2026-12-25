@@ -43,8 +43,10 @@ event loop.
   cross-process safety is handled by its ``fcntl.flock`` store lock.
 * Timer (re)arming after a mutation is owned by CronService itself (via
   ``_arm_timer`` / ``call_soon_threadsafe``): no caller has to drain an arm.
-* If a cron job is executing when ``remove_all()`` is called (e.g. on disable),
-  the running job completes its current iteration but won't be scheduled again.
+* If a cron job is executing when ``remove_all_async()`` or ``remove_job_async()``
+  removes it, that run is ended and delivers nothing. The synchronous
+  ``remove_all()`` and ``remove_job()`` run off the gateway loop and leave a run in
+  flight to finish; it is not scheduled again.
 """
 from __future__ import annotations
 
@@ -54,6 +56,7 @@ from pathlib import Path
 from typing import Any, Callable, TypeVar
 
 from kiro_crew.cron_script import resolve_script_path
+from kiro_crew.cron_service.removed_runs import end_removed_runs
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -381,6 +384,8 @@ class CronSDK:
         strict_schedule: bool = False,
         folder_id: str = "",
         app_manifest_digest: str = "",
+        auto_pause_after_failures: int | None = None,
+        alert_after_failures: int | None = None,
     ) -> dict[str, Any]:
         """Build the kwargs common to the sync/async ``CronService.add_job``.
 
@@ -457,6 +462,11 @@ class CronSDK:
         # that asks for an exact start time.
         if strict_schedule:
             kwargs["strict_schedule"] = True
+        # Only when set, like the two above: a manifest entry's own failure limit.
+        if auto_pause_after_failures is not None:
+            kwargs["auto_pause_after_failures"] = auto_pause_after_failures
+        if alert_after_failures is not None:
+            kwargs["alert_after_failures"] = alert_after_failures
         return kwargs
 
     # ── Create ──
@@ -496,8 +506,10 @@ class CronSDK:
         ``ValueError`` at create time instead of silently resolving to UTC when
         the job fires.
 
-        ``approval_mode`` is ``""`` (hook-based approval, the default) or
-        ``"auto"``, which auto-approves the job's tool calls. An unattended
+        ``approval_mode`` is ``""`` (Normal, hook-based approval, the default),
+        ``"trust_reads"`` (Reads: read-only calls run) or ``"auto"`` (Trust),
+        which auto-approves the job's tool calls; the spellings
+        ``cron_service.approval_modes`` lists are accepted too. An unattended
         agent job needs ``"auto"`` AT CREATE: with hook-based approval every
         tool call waits on a prompt nobody is present to answer, so the run
         stalls and repeated failures eventually auto-pause the job. Any other
@@ -617,6 +629,8 @@ class CronSDK:
         strict_schedule: bool = False,
         folder_id: str = "",
         app_manifest_digest: str = "",
+        auto_pause_after_failures: int | None = None,
+        alert_after_failures: int | None = None,
     ) -> Any:
         """Atomic add-if-absent by job name; returns None when already present.
 
@@ -663,6 +677,8 @@ class CronSDK:
                 strict_schedule=strict_schedule,
                 folder_id=folder_id,
                 app_manifest_digest=app_manifest_digest,
+                auto_pause_after_failures=auto_pause_after_failures,
+                alert_after_failures=alert_after_failures,
             ),
         )
         if job is not None:
@@ -744,6 +760,8 @@ class CronSDK:
         result = await self._cron.remove_job_async(
             job_id, actor=self._owner_prefix, source="cron_sdk"
         )
+        if result:
+            await end_removed_runs(self._cron, [job_id])
         self._audit_remove(job_id)
         return result
 
@@ -845,7 +863,8 @@ class CronSDK:
         """Run a job this app owns now, off schedule, leaving its schedule as it is.
 
         ``True`` means the run was dispatched, as by the dashboard's Run button (a
-        paused job runs too); ``False`` means a run of it is already in flight.
+        paused job runs too); ``False`` means a run of it is already in flight, or
+        the gateway is restarting.
         Raises ``PermissionError`` (SEL-audited) for a job this app does not own.
         Async only: the run starts as a task on the running loop.
         """
@@ -894,6 +913,7 @@ class CronSDK:
         the cross-process orphan window), with the same all-or-nothing
         guarantee and ``CronStoreBusy`` propagation."""
         removed = await self._cron.remove_jobs_by_owner(self._owner_prefix)
+        await end_removed_runs(self._cron, removed)
         self._audit_remove_all(removed)
         return len(removed)
 

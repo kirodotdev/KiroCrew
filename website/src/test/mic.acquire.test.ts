@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
-import { acquireMicStream, setPreferredMicId } from '../hooks/mic'
+import { acquireMicStream, CAPTURE_PROCESSING, setPreferredMicId } from '../hooks/mic'
 
 /** Install a getUserMedia mock; returns the spy for constraint assertions. */
 function mockGetUserMedia(impl: (c: MediaStreamConstraints) => Promise<unknown>) {
@@ -31,13 +31,27 @@ describe('acquireMicStream', () => {
     setPreferredMicId('airpods')
     const gum = mockGetUserMedia(() => Promise.resolve(STREAM))
     await acquireMicStream()
-    expect(gum).toHaveBeenCalledWith({ audio: { deviceId: { exact: 'airpods' } } })
+    expect(gum).toHaveBeenCalledWith({ audio: { ...CAPTURE_PROCESSING, deviceId: { exact: 'airpods' } } })
+  })
+
+  it('asks for the echo canceller, noise suppression and gain on every capture', async () => {
+    // The desktop agent listens while a reply plays: without the canceller the
+    // reply comes back as the person's words.
+    expect(CAPTURE_PROCESSING).toEqual({ echoCancellation: true, noiseSuppression: true, autoGainControl: true })
+    const gum = mockGetUserMedia(() => Promise.resolve(STREAM))
+    await acquireMicStream()
+    setPreferredMicId('airpods')
+    await acquireMicStream()
+    for (const [constraints] of gum.mock.calls) {
+      expect(constraints.audio).toMatchObject({ echoCancellation: true, noiseSuppression: true, autoGainControl: true })
+    }
+    expect(gum).toHaveBeenCalledTimes(2)
   })
 
   it('asks for the plain default when no device is saved', async () => {
     const gum = mockGetUserMedia(() => Promise.resolve(STREAM))
     await acquireMicStream()
-    expect(gum).toHaveBeenCalledWith({ audio: true })
+    expect(gum).toHaveBeenCalledWith({ audio: { ...CAPTURE_PROCESSING } })
   })
 
   it.each(['OverconstrainedError', 'NotFoundError', 'NotReadableError', 'AbortError'])(
@@ -52,7 +66,7 @@ describe('acquireMicStream', () => {
         JSON.stringify(c).includes('exact') ? Promise.reject(namedError(name)) : Promise.resolve(STREAM),
       )
       await expect(acquireMicStream()).resolves.toBe(STREAM)
-      expect(gum).toHaveBeenLastCalledWith({ audio: true })
+      expect(gum).toHaveBeenLastCalledWith({ audio: { ...CAPTURE_PROCESSING } })
     },
   )
 
@@ -95,13 +109,13 @@ describe('acquireMicStream', () => {
     const gum = mockGetUserMedia(() => Promise.reject(namedError('NotReadableError')))
     await expect(acquireMicStream('busy-device')).rejects.toMatchObject({ name: 'NotReadableError' })
     expect(gum).toHaveBeenCalledTimes(1)
-    expect(gum).toHaveBeenCalledWith({ audio: { deviceId: { exact: 'busy-device' } } })
+    expect(gum).toHaveBeenCalledWith({ audio: { ...CAPTURE_PROCESSING, deviceId: { exact: 'busy-device' } } })
   })
 
   it("an explicit '' means the system default", async () => {
     setPreferredMicId('airpods') // must be ignored: the explicit pick wins
     const gum = mockGetUserMedia(() => Promise.resolve(STREAM))
     await acquireMicStream('')
-    expect(gum).toHaveBeenCalledWith({ audio: true })
+    expect(gum).toHaveBeenCalledWith({ audio: { ...CAPTURE_PROCESSING } })
   })
 })

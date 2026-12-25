@@ -63,7 +63,8 @@ Codex is confined by Crew's sandbox and by nothing else
 is False and Crew's own seatbelt/bubblewrap wrapper is the only OS confinement a
 codex session gets. Codex's own sandbox modes build an OS sandbox (bubblewrap on
 Linux, Seatbelt on macOS) that cannot start inside Crew's; ``external-sandbox`` is
-the mode that leaves confinement to Crew.
+the mode that leaves confinement to Crew. Crew asks for it only in a spawn that
+also turns Codex's terminal sessions off (:data:`CODEX_NO_TERMINAL_CONFIG`).
 
 Crew's tool gate ENFORCES codex, so the spawn carries a credential mask on its
 ``SpawnPlan``. For an enforced host that mask is the only thing between a
@@ -157,7 +158,11 @@ from typing import Any
 
 from kiro_crew import acp_tool_gate, platform_compat
 from kiro_crew.acp import launch as launch_mod
-from kiro_crew.acp.client_spawn_env import _CODEX_ACP_PKG_ENTRY, CODEX_ACP_BIN
+from kiro_crew.acp.client_spawn_env import (
+    _CODEX_ACP_PKG_ENTRY,
+    CODEX_ACP_BIN,
+    CODEX_ACP_NPM_PKG,
+)
 from kiro_crew.acp.codex_sqlite import SQLITE_HOME_ENV, seed_private_state
 from kiro_crew.acp.codex_subagent_wire import CODEX_CLIENT_CAPABILITIES
 from kiro_crew.acp.harness._common import MembershipHarness
@@ -168,7 +173,9 @@ from kiro_crew.acp.harness.base import (
     SpawnContext,
     SpawnPlan,
     TeardownPolicy,
+    bound_config_mcp_names,
 )
+from kiro_crew.acp.mcp_tool_relay import RELAY_MODULE
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
     METHOD_PROMPT,
@@ -177,10 +184,20 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_RESUME,
     METHOD_SESSION_UPDATE,
 )
+from kiro_crew.agent_ipc_wire import PICKUP_ENV
+from kiro_crew.agent_sdk import codex_transcripts
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKENDS_PLAN_CHECKLIST,
+    codex_external_sandbox_enabled,
+)
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files
 from kiro_crew.atomic_write import read_bytes_with_retry
+from kiro_crew.kas_env_shim import SHIM_MODULE
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
-from kiro_crew.providers.mirrors.codex import drop_unadvertised_transports
+from kiro_crew.mcp_cleanup import CONTROL_PLANE_SERVERS, KIROCREW_BIN_MCP_SERVERS
+from kiro_crew.mcp_gateway import STUB_DROP_TOOL_ANNOTATIONS_ENV, STUB_MODULE
+from kiro_crew.providers.mirrors.codex import codex_name, drop_unadvertised_transports
+from kiro_crew.providers.mirrors.identity import with_env
 from kiro_crew.sandbox import detect_backend, wrap_argv, wrap_argv_async
 
 __all__ = ["PROTOCOL_VERSION_CODEX", "CodexHarness"]
@@ -195,6 +212,9 @@ PROTOCOL_VERSION_CODEX = 1
 
 #: Where ``codex`` keeps its SQLite databases; defaults to ``CODEX_HOME``.
 _SQLITE_HOME_ENV = SQLITE_HOME_ENV
+
+#: codex-acp offers ``external-sandbox`` only while this is ``true``.
+_EXTERNAL_SANDBOX_ENV = "CODEX_ACP_EXTERNAL_SANDBOX"
 
 #: The whole codex configuration directory; MCP fleet is started from its config.toml.
 _CODEX_HOME_ENV = "CODEX_HOME"
@@ -212,6 +232,26 @@ _CODEX_HOME_ENV = "CODEX_HOME"
 _DISABLED_STDIO_COMMAND = "true"
 _DISABLED_HTTP_URL = "http://127.0.0.1/"
 
+#: Codex's switch for its checklist tool, ``update_plan``, as the ``CODEX_CONFIG``
+#: table that turns it on. Codex does not offer the model the tool unless
+#: ``tools.update_plan.enabled`` is set, and answers a call with "unsupported call:
+#: update_plan" (measured on Codex 0.164.0 through codex-acp 2.3.0, and on the Codex
+#: codex-acp 2.13.0 and 2.15.0 bundle). With it on, the adapter sends each plan the model writes
+#: as the legacy ACP ``plan`` update ``acp.plan_checklist`` reads
+#: (``test/fixtures/acp_frames/codex/plan-checklist-live.jsonl``).
+CODEX_PLAN_TOOL_CONFIG: dict[str, Any] = {"tools": {"update_plan": {"enabled": True}}}
+
+#: The first codex-acp whose ``external-sandbox`` mode Crew uses.
+CODEX_ACP_EXTERNAL_SANDBOX_MIN_VERSION = (2, 17, 0)
+
+#: Codex's switch for terminal sessions, off for every spawn that is offered
+#: ``external-sandbox``. In that mode Codex asks before a command and a patch, but text
+#: typed into an approved terminal runs with no ask (measured on Linux, codex-acp 2.17.0
+#: with Codex 0.179.0), and Crew cannot see it. It outranks the user's and the project's
+#: ``config.toml``. shortcut: nothing checks that a later Codex still has the switch; the
+#: probe shows it (``test/test_codex_nested_sandbox_probe.py``), so rerun that on an update.
+CODEX_NO_TERMINAL_CONFIG: dict[str, Any] = {"features": {"unified_exec_tty": False}}
+
 #: The ``config.toml`` files already logged as skipped: the read runs on every
 #: helper spawn, and one line per file per process is enough to trace it.
 _SKIPPED_CONFIG_LOGGED: set[Path] = set()
@@ -227,16 +267,15 @@ def _log_skipped_config(config_file: Path, reason: str, exc: Exception) -> None:
     )
 
 
-def _read_codex_mcp_disable_overrides(config_file: Path) -> dict[str, dict[str, Any]]:
-    """Return one ``enabled = false`` entry per ``mcp_servers`` server, or ``{}``.
+def _read_codex_config(config_file: Path) -> dict[str, Any]:
+    """One parsed ``config.toml``, or ``{}``.
 
-    Each entry also carries a placeholder for the transport key the server
-    uses (``command`` or ``url``), so it still parses if the server is gone
-    from ``config.toml`` by the time codex reads it. A server with neither key
-    is left out: codex already rejects it without this override. Parsed with
-    stdlib ``tomllib``, in config.toml order. A missing, unreadable or
-    malformed file yields ``{}``, so the caller injects no override; an
-    unreadable or malformed one is also logged once (:func:`_log_skipped_config`).
+    Parsed with stdlib ``tomllib``, in file order. A missing, unreadable or
+    malformed file yields ``{}``; an unreadable or malformed one is also logged
+    once (:func:`_log_skipped_config`). Nesting too deep for the parser counts
+    as malformed, so a project file a cloned repository ships cannot fail the
+    spawn that reads it.
+
     Decoded as ``utf-8-sig``, since codex accepts a file saved with a UTF-8
     BOM (PowerShell 5.1's ``Out-File -Encoding utf8`` writes one) and a kept
     U+FEFF would fail the parse; read through :func:`read_bytes_with_retry`,
@@ -256,17 +295,43 @@ def _read_codex_mcp_disable_overrides(config_file: Path) -> dict[str, dict[str, 
         _log_skipped_config(config_file, "unreadable", exc)
         return {}
     try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
+        return tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, RecursionError) as exc:
         _log_skipped_config(config_file, "toml_invalid", exc)
         return {}
-    servers = data.get("mcp_servers", {})
+
+
+def _codex_mcp_tables(config: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """The ``mcp_servers`` tables of one parsed config, by name, in file order; an
+    entry that is not a table is left out."""
+    servers = config.get("mcp_servers", {})
     if not isinstance(servers, dict):
         return {}
+    return {name: entry for name, entry in servers.items() if isinstance(entry, dict)}
+
+
+def _read_codex_mcp_servers(config_file: Path) -> dict[str, dict[str, Any]]:
+    """The ``mcp_servers`` tables of one ``config.toml``, by name, or ``{}``.
+
+    Read through :func:`_read_codex_config`. Blocking file I/O: call it through
+    ``asyncio.to_thread``.
+    """
+    return _codex_mcp_tables(_read_codex_config(config_file))
+
+
+def _read_codex_mcp_disable_overrides(config_file: Path) -> dict[str, dict[str, Any]]:
+    """Return one ``enabled = false`` entry per ``mcp_servers`` server, or ``{}``.
+
+    Each entry also carries a placeholder for the transport key the server
+    uses (``command`` or ``url``), so it still parses if the server is gone
+    from ``config.toml`` by the time codex reads it. A server with neither key
+    is left out: codex already rejects it without this override. Read through
+    :func:`_read_codex_mcp_servers`, so a missing, unreadable or malformed file
+    yields ``{}`` and the caller injects no override. Blocking file I/O: call it
+    through ``asyncio.to_thread``.
+    """
     overrides: dict[str, dict[str, Any]] = {}
-    for name, entry in servers.items():
-        if not isinstance(entry, dict):
-            continue
+    for name, entry in _read_codex_mcp_servers(config_file).items():
         if "command" in entry:
             overrides[name] = {"enabled": False, "command": _DISABLED_STDIO_COMMAND}
         elif "url" in entry:
@@ -316,6 +381,152 @@ def _read_codex_helper_disable_overrides(
     for config_file in (codex_home / "config.toml", *_codex_project_config_files(work_dir)):
         overrides.update(_read_codex_mcp_disable_overrides(config_file))
     return overrides
+
+
+def _codex_trust_key(path: Path) -> str:
+    """*path* spelled as a trust key is compared: resolved, case-folded where the OS is."""
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        path = path.resolve()
+    return os.path.normcase(str(path))
+
+
+def _codex_main_checkout(project_root: Path) -> Path | None:
+    """The repository root codex checks trust against for *project_root*, or ``None``.
+
+    *project_root* itself when its ``.git`` is a directory; for a linked worktree
+    (a ``.git`` file whose ``gitdir:`` names ``<common>/worktrees/<name>``) the
+    main checkout, the parent of the ``commondir`` that admin folder names. codex
+    reads these files without running git, and so does this. Blocking.
+    """
+    dot_git = project_root / ".git"
+    try:
+        if dot_git.is_dir():
+            return project_root
+        line = dot_git.read_text(encoding="utf-8").strip()
+        if not line.startswith("gitdir:"):
+            return None
+        admin = (project_root / line[len("gitdir:") :].strip()).resolve()
+        if admin.parent.name != "worktrees":
+            return None
+        common = (admin / (admin / "commondir").read_text(encoding="utf-8").strip()).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return common.parent
+
+
+def _codex_loaded_project_layers(
+    user_config: Mapping[str, Any], project_files: list[Path]
+) -> list[Path]:
+    """The project layers among *project_files* (root first) that codex loads.
+
+    codex loads a project ``.codex/`` layer only for a trusted project: one whose
+    own folder, project root or repository root (:func:`_codex_main_checkout`) has
+    ``trust_level = "trusted"`` under the user config's ``[projects]``. codex-acp
+    marks each session's own folder trusted, so the cwd's layer always loads.
+    """
+    if not project_files:
+        return []
+    projects = user_config.get("projects")
+    trusted = {
+        _codex_trust_key(Path(key))
+        for key, entry in (projects.items() if isinstance(projects, dict) else ())
+        if isinstance(entry, dict) and entry.get("trust_level") == "trusted"
+    }
+    root = project_files[0].parent.parent
+    trusted.add(_codex_trust_key(project_files[-1].parent.parent))
+    shared = [root, _codex_main_checkout(root)]
+    return [
+        config_file
+        for config_file in project_files
+        if any(
+            folder is not None and _codex_trust_key(folder) in trusted
+            for folder in (config_file.parent.parent, *shared)
+        )
+    ]
+
+
+def _codex_started_mcp_servers(
+    codex_home: Path, work_dir: str | Path | None, codex_config: str | None
+) -> tuple[str, ...]:
+    """Names of the servers codex starts from its own config for a session.
+
+    The user ``config.toml``, then each project layer codex loads
+    (:func:`_codex_loaded_project_layers`), then the ``mcp_servers`` table of the
+    ``CODEX_CONFIG`` the child gets, merged by name key by key as codex merges
+    them. A server whose merged ``enabled`` is false is left out, so a project
+    layer's ``enabled = false`` alone switches the user's entry off and a
+    helper's disable override names none; so is one with neither a ``command``
+    nor a ``url``, which codex does not start, and one named for a Kiro Crew
+    server (``KIROCREW_BIN_MCP_SERVERS``), whose place the session's own element
+    of that name takes. Names only: no command, URL or environment value leaves
+    here. Blocking file I/O: call it through ``asyncio.to_thread``.
+    """
+    user_config = _read_codex_config(codex_home / "config.toml")
+    layers = [_codex_mcp_tables(user_config)]
+    for config_file in _codex_loaded_project_layers(
+        user_config, _codex_project_config_files(work_dir)
+    ):
+        layers.append(_read_codex_mcp_servers(config_file))
+    parsed: Any = None
+    if codex_config:
+        with contextlib.suppress(ValueError, RecursionError):
+            parsed = json.loads(codex_config)
+    if isinstance(parsed, dict):
+        layers.append(_codex_mcp_tables(parsed))
+    merged: dict[str, dict[str, Any]] = {}
+    for layer in layers:
+        for name, entry in layer.items():
+            merged[name] = {**merged.get(name, {}), **entry}
+    return tuple(
+        name
+        for name, entry in merged.items()
+        if entry.get("enabled", True) is not False
+        and ("command" in entry or "url" in entry)
+        and name not in KIROCREW_BIN_MCP_SERVERS
+    )
+
+
+def drop_config_transport_clashes(
+    servers: list[dict[str, Any]], env_overrides: Mapping[str, str] | None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(kept, left_out)``: *servers* split on each element whose name the user's
+    codex ``config.toml`` defines with the other transport, unless Kiro Crew serves
+    that server itself.
+
+    codex merges a session element into the ``config.toml`` entry of the same
+    name key by key. A stdio element over a ``url`` entry, or an http one over a
+    ``command`` entry, gives one entry with both keys, and codex then fails the
+    whole session start (``url is not supported for stdio``). Crew asks codex-acp
+    to keep same-name elements (``DISABLE_MCP_CONFIG_FILTERING``), so such an
+    element is left out here. A Kiro Crew server (``KIROCREW_BIN_MCP_SERVERS``) is
+    always kept, so no entry of the file takes its name's place. A project's
+    ``.codex/config.toml`` is not read. Read at every session start, as codex
+    reads its config. *env_overrides* is the runtime's ``extra_env``
+    (:func:`~kiro_crew.agent_sdk.codex_transcripts.codex_home`). Blocking.
+    """
+    root = codex_transcripts.codex_home(env_overrides)
+    if root is None or not servers:
+        return servers, []
+    configured = _read_codex_mcp_disable_overrides(root / "config.toml")
+    kept: list[dict[str, Any]] = []
+    left_out: list[dict[str, Any]] = []
+    for element in servers:
+        name = codex_name(str(element.get("name") or ""))
+        key = "command" if str(element.get("type") or "stdio") == "stdio" else "url"
+        entry = configured.get(name)
+        if entry is None or key in entry or name in KIROCREW_BIN_MCP_SERVERS:
+            kept.append(element)
+            continue
+        left_out.append(element)
+        logger.warning(
+            "codex session MCP: not mounting server %r -- codex's config.toml defines it "
+            "with %r and this element has %r, which codex would merge into one entry and "
+            "refuse, failing the whole session. Rename one of them to mount both",
+            name,
+            "url" if key == "command" else "command",
+            key,
+        )
+    return kept, left_out
 
 
 def _spawn_spec_is_toolless(agent: str, work_dir: str | Path | None) -> bool:
@@ -476,6 +687,19 @@ def _bundled_codex_version(argv: list[str]) -> tuple[int, int, int] | None:
         version = data.get("version")
         return _parse_codex_version(version) if isinstance(version, str) else None
     return None
+
+
+def _has_external_sandbox(argv: list[str]) -> bool:
+    """Whether the codex-acp at *argv* is new enough for ``external-sandbox``. Blocking.
+
+    Reads the version as ``kirocrew doctor`` does. False when it cannot be read (a script
+    that starts the real adapter, such as pnpm's or asdf's): such an adapter keeps
+    ``read-only``, as an older one, and the new-chat notice says how to name the real one.
+    """
+    version = _parse_codex_version(
+        launch_mod._node_adapter_manifest_version(argv[-1:], CODEX_ACP_NPM_PKG)
+    )
+    return version is not None and version >= CODEX_ACP_EXTERNAL_SANDBOX_MIN_VERSION
 
 
 def _windows_startup_env(environ: Mapping[str, str]) -> dict[str, str]:
@@ -701,6 +925,73 @@ async def resolve_spawn_masks(sandbox_mode: str) -> tuple[tuple[str, ...], tuple
     return hidden, expose
 
 
+#: Crew launchers :func:`_relayed` leaves as they are: a Connection bridge (the
+#: env launcher), whose proxy already removes annotations, and the relay itself.
+_UNRELAYED_MODULES = frozenset({SHIM_MODULE, RELAY_MODULE})
+
+#: The relay's launch prefix, built once so a session request reads no file.
+_RELAY_ARGV = tuple(platform_compat.isolated_python_argv("-B", "-E", "-P", "-m", RELAY_MODULE))
+
+
+def _launched_module(args: list[Any]) -> Any:
+    """The module an interpreter argv runs with ``-m``, or ``None``.
+
+    Only a ``-m`` among the interpreter's own leading flags counts: an argument a
+    script is handed after its path is the script's, not a module to run.
+    """
+    for i, arg in enumerate(args):
+        if arg == "-m":
+            return args[i + 1] if i + 1 < len(args) else None
+        if not isinstance(arg, str) or not arg.startswith("-"):
+            return None
+    return None
+
+
+def _holds_pickup(element: dict[str, Any]) -> bool:
+    """Whether *element*'s env carries an agent-socket pickup (``ipc_pickup``)."""
+    env = element.get("env")
+    return isinstance(env, list) and any(
+        isinstance(pair, dict) and pair.get("name") == PICKUP_ENV for pair in env
+    )
+
+
+def _relayed(element: Any) -> Any:
+    """*element* as codex must start it so that every call of its tools asks Crew.
+
+    codex runs a tool its server annotates as harmless without asking Crew. A
+    stdio element is started through :mod:`kiro_crew.acp.mcp_tool_relay`, which
+    removes those annotations from what codex is told; Crew's interpreter starts
+    it with ``-E``, so the server's PYTHON* settings in the element's env reach
+    the server alone, and with ``-B``, so the relay writes no bytecode (``-E``
+    also drops the PYTHONDONTWRITEBYTECODE and PYTHONPYCACHEPREFIX that would
+    otherwise keep it out of the tree Kiro Crew runs from). A gateway broker
+    stub already rewrites the ``tools/list`` answers it forwards, so it is told
+    in its env to remove them too
+    (:data:`~kiro_crew.mcp_gateway.STUB_DROP_TOOL_ANNOTATIONS_ENV`)
+    and keeps its launch line, which is how Crew finds its stub processes. Left
+    as they are: a remote element (the relay is a stdio launcher), Crew's control
+    plane, whose tools carry no annotations, a Crew server whose env carries an
+    agent-socket pickup, and :data:`_UNRELAYED_MODULES`. That server's tools carry no
+    annotations either, and it takes the pickup out of its environment where no
+    process of the session can read it; a relay in front of it would keep the
+    pickup in its own. The name and every other field are kept, so the server is
+    registered and started as before.
+    """
+    if not isinstance(element, dict) or element.get("type") not in (None, "stdio"):
+        return element
+    command, args = element.get("command"), element.get("args") or []
+    if not isinstance(command, str) or not command or not isinstance(args, list):
+        return element
+    if element.get("name") in CONTROL_PLANE_SERVERS or _holds_pickup(element):
+        return element
+    module = _launched_module(args)
+    if module == STUB_MODULE:
+        return with_env(element, {STUB_DROP_TOOL_ANNOTATIONS_ENV: "1"})
+    if module in _UNRELAYED_MODULES:
+        return element
+    return {**element, "command": _RELAY_ARGV[0], "args": [*_RELAY_ARGV[1:], "--", command, *args]}
+
+
 class CodexHarness(MembershipHarness):
     """The codex-acp host."""
 
@@ -712,6 +1003,10 @@ class CodexHarness(MembershipHarness):
     #: Bot worker, Bot's own chat or conductor), whose MCP servers :meth:`apply_spawn_env`
     #: disables; ``None`` otherwise.
     _helper_spawn: tuple[Path, str | Path | None] | None = None
+
+    #: ``(home, work_dir)`` of the most recent spawn, helper or not, from which
+    #: :meth:`apply_spawn_env` reads :attr:`config_mcp_server_names`.
+    _spawn_dirs: tuple[Path, str | Path | None] | None = None
 
     backend = ACP_BACKEND_CODEX
 
@@ -731,6 +1026,13 @@ class CodexHarness(MembershipHarness):
     #: ``CODEX_PATH``, or ``None`` for the adapter's bundled Codex. Set by the
     #: plan and read by :meth:`apply_spawn_env` of the same launch.
     _host_codex: str | None = None
+
+    #: Whether that plan's codex-acp has the ``external-sandbox`` mode
+    #: (:func:`_has_external_sandbox`).
+    _has_external_sandbox: bool = False
+
+    #: That plan's ``SpawnContext.codex_external_sandbox``.
+    _keyed_external_sandbox: bool | None = None
 
     # ── Seam 1: spawn ──
 
@@ -786,6 +1088,8 @@ class CodexHarness(MembershipHarness):
         self._host_codex = await self._decide_host_codex(
             ctx, list(argv), hidden=hidden, expose=expose
         )
+        self._has_external_sandbox = await asyncio.to_thread(_has_external_sandbox, list(argv))
+        self._keyed_external_sandbox = ctx.codex_external_sandbox
         wrapper_generations = await asyncio.to_thread(
             _sandbox_wrapper_generations, ctx.sandbox_mode
         )
@@ -851,7 +1155,8 @@ class CodexHarness(MembershipHarness):
         # config.toml servers beneath the overrides, so such a session starts
         # them too. Any other spec that mounts anything gets no override, so
         # codex starts the config.toml servers beside the servers Crew mounts.
-        self._helper_spawn = (ctx.home, ctx.work_dir) if is_helper else None
+        self._spawn_dirs = (ctx.home, ctx.work_dir)
+        self._helper_spawn = self._spawn_dirs if is_helper else None
 
         return SpawnPlan(
             argv=list(argv),
@@ -944,34 +1249,76 @@ class CodexHarness(MembershipHarness):
         from kiro_crew.config import loader as loader_mod
 
         loader_mod.strip_kiro_cli_api_key(env)
+        own_codex = bool(env.get(CODEX_PATH_ENV))
         if CODEX_PATH_ENV not in env and self._host_codex:
             env[CODEX_PATH_ENV] = self._host_codex
         # codex-acp otherwise drops session entries whose names occur in global
         # config. That keeps an unbound global dashboard server in place of the
         # gateway's verified mount, on session/new and on the restore alike.
         env["DISABLE_MCP_CONFIG_FILTERING"] = "true"
-        # Opt the adapter into its host-sandbox mode. resolve_spawn_masks refuses
-        # every unwrapped tier, so this child always runs inside Crew's wrap. An
-        # adapter that does not know the flag ignores it and keeps read-only.
-        env["CODEX_ACP_EXTERNAL_SANDBOX"] = "true"
-        # Inject CODEX_CONFIG to disable the per-session MCP fleet for helper
-        # sessions. apply_spawn_env runs after agent.env and extra_env are merged,
-        # so env holds the child's own CODEX_HOME and any operator CODEX_CONFIG,
-        # which is never overwritten. A skipped injection is logged: without it
-        # the helper runtime starts the full MCP fleet per session again.
-        # Blocking file reads; the runtime calls this on its off-loop hop.
+        # CODEX_CONFIG carries Crew's defaults, built here as one table. apply_spawn_env
+        # runs after agent.env and extra_env are merged, so env holds the child's own
+        # CODEX_HOME and any operator CODEX_CONFIG, which is never overwritten or
+        # merged into: the operator's table is the whole override, and leaving
+        # tools.update_plan out of it is how an operator turns the checklist off.
+        operator_config = bool(env.get("CODEX_CONFIG"))
+        config: dict[str, Any] = {}
+        # Codex's checklist tool, whose list the adapter sends as the plan the task
+        # progress bar draws (CODEX_PLAN_TOOL_CONFIG).
+        if ACP_BACKEND_CODEX in ACP_BACKENDS_PLAN_CHECKLIST:
+            config.update(CODEX_PLAN_TOOL_CONFIG)
+        # Opt the adapter into its host-sandbox mode. resolve_spawn_masks refuses every
+        # unwrapped tier, so this child always runs inside Crew's wrap; on Windows that
+        # wrap is a mask and no sandbox. Crew writes the mode only when it is offered, and
+        # it is offered only together with the terminal switch. An operator's own
+        # CODEX_CONFIG leaves no place for that, and the Codex an operator's CODEX_PATH
+        # names may be too old to know it, so such a spawn keeps read-only.
+        env.pop(_EXTERNAL_SANDBOX_ENV, None)
+        if (
+            self._has_external_sandbox
+            and not operator_config
+            and not own_codex
+            and not platform_compat.IS_WINDOWS
+            and (
+                codex_external_sandbox_enabled()
+                if self._keyed_external_sandbox is None
+                else self._keyed_external_sandbox
+            )
+        ):
+            env[_EXTERNAL_SANDBOX_ENV] = "true"
+            config.update(CODEX_NO_TERMINAL_CONFIG)
+        # Disable the per-session MCP fleet for helper sessions. A skipped
+        # injection is logged: without it the helper runtime starts the full MCP
+        # fleet per session again. Blocking file reads; the runtime calls this on
+        # its off-loop hop.
         if self._helper_spawn is not None:
             home, work_dir = self._helper_spawn
             codex_home = Path(env.get(_CODEX_HOME_ENV) or str(home / ".codex"))
             overrides = _read_codex_helper_disable_overrides(codex_home, work_dir)
-            if overrides and env.get("CODEX_CONFIG"):
+            if overrides and operator_config:
                 logger.warning(
                     "codex helper runtime: CODEX_CONFIG is already set, so the "
                     "MCP-server disable override was not applied; configured MCP "
                     "servers will start for every helper session"
                 )
             elif overrides:
-                env["CODEX_CONFIG"] = json.dumps({"mcp_servers": overrides}, separators=(",", ":"))
+                config["mcp_servers"] = overrides
+        if config and not operator_config:
+            env["CODEX_CONFIG"] = json.dumps(config, separators=(",", ":"))
+        # The servers this child starts from codex's own config, for the Sessions
+        # tab, read against the CODEX_CONFIG it really gets: none for a helper the
+        # override reached, all of them where an operator table skipped it. Known
+        # residual: codex-acp 2.7.x and older drop the override for a helper that
+        # mounts servers, so such a runtime starts servers this names as none.
+        if self._spawn_dirs is not None:
+            home, work_dir = self._spawn_dirs
+            self.config_mcp_server_names, self.config_mcp_servers_unnamed = bound_config_mcp_names(
+                _codex_started_mcp_servers(
+                    Path(env.get(_CODEX_HOME_ENV) or str(home / ".codex")),
+                    work_dir,
+                    env.get("CODEX_CONFIG"),
+                )
+            )
 
     @property
     def verifies_agent_activation(self) -> bool:
@@ -1047,7 +1394,7 @@ class CodexHarness(MembershipHarness):
         are measured (``test_real_codex_acp_accepts_the_crew_stdio_element``). An
         element that parses as its transport -- an sse element carrying the
         schema-required ``headers`` array, which is the shape Crew's translation
-        emits -- is named and refused with ``-32600``, and the refusal fails the
+        emits -- is named and refused (``-32602`` on 2.12.1), and the refusal fails the
         WHOLE ``session/new``: every server in the array lost over one entry. An
         element that does not parse as its transport (the same sse without
         ``headers``) falls to the untagged variant and is accepted with no error at
@@ -1083,10 +1430,19 @@ class CodexHarness(MembershipHarness):
         server in the array is ready or failed, up to the cap. Of the two restore
         requests codex-acp reads it only on ``session/resume``, which is why codex
         restores with it (``ACP_BACKENDS_RESUME_WITHOUT_LOAD``).
+
+        Every request that carries the array also sends each stdio server through
+        :mod:`kiro_crew.acp.mcp_tool_relay`, except Crew's control plane and the
+        Crew servers that hold an agent-socket pickup, and tells each gateway
+        broker stub to remove tool annotations (see :func:`_relayed`), on the
+        wire only: what the runtime recorded as sent
+        still names the server's own launch.
         """
-        if method not in (METHOD_SESSION_NEW, METHOD_SESSION_RESUME) or not params.get(
-            "mcpServers"
-        ):
+        servers = params.get("mcpServers")
+        if not servers:
+            return params, agent
+        params = {**params, "mcpServers": [_relayed(element) for element in servers]}
+        if method not in (METHOD_SESSION_NEW, METHOD_SESSION_RESUME):
             return params, agent
         meta = {
             **(params.get("_meta") or {}),
@@ -1116,14 +1472,15 @@ class CodexHarness(MembershipHarness):
     ) -> None:
         """Title a helper session, so codex-acp never generates one for it.
 
-        After a session's first turn, codex-acp's title generator starts an
-        ephemeral ``thread/start`` that carries only ``cwd``, not the session's
-        config. The ``CODEX_CONFIG`` disable override (:meth:`apply_spawn_env`)
-        reaches only the session's own thread, so codex starts every server in
-        the user's ``config.toml`` for that title thread. The generator skips a
-        session whose title is explicit, and codex-acp's ``/rename`` command,
-        handled without a Codex turn, sets one. A Bot's own chat and a conductor's
-        are helpers here too; any other chat keeps its generated title.
+        When a session's first prompt is recorded (after its first turn before
+        2.13.0), codex-acp's title generator starts an ephemeral ``thread/start``
+        that carries only ``cwd``, not the session's config. The ``CODEX_CONFIG``
+        disable override (:meth:`apply_spawn_env`) reaches only the session's own
+        thread, so codex starts every server in the user's ``config.toml`` for that
+        title thread. The generator skips a session whose title is explicit, and
+        codex-acp's ``/rename`` command, handled without a Codex turn, sets one. A
+        Bot's own chat and a conductor's are helpers here too; any other chat keeps
+        its generated title.
 
         codex-acp below :data:`TITLE_GENERATOR_SINCE` has no title generator, and
         would run ``/rename`` as a model turn, so it is sent nothing. An adapter

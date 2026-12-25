@@ -625,7 +625,7 @@ class TestContributedCommands:
         monkeypatch.setattr(
             manager,
             "_read_installed",
-            lambda name: (
+            lambda name, **_kw: (
                 manager.InstalledApp(name=name, lifecycle="app") if name == "selfapp" else None
             ),
         )
@@ -663,7 +663,7 @@ class TestContributedCommands:
         monkeypatch.setattr(
             manager,
             "_read_installed",
-            lambda name: (
+            lambda name, **_kw: (
                 manager.InstalledApp(name=name, lifecycle="app") if name == "selfapp" else None
             ),
         )

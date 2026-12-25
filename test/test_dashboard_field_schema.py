@@ -49,9 +49,7 @@ def _refusal(tid: str, field: str, value: Any) -> dashboard_agentic.WriteRefused
     return caught.value
 
 
-# -------------------------------------------------------------------------- #
 # the manifest declares a shape and the loader checks it
-# -------------------------------------------------------------------------- #
 
 
 class TestTheManifestShape:
@@ -141,9 +139,7 @@ class TestTheManifestShape:
             parse_manifest(raw)
 
 
-# -------------------------------------------------------------------------- #
 # the write is checked against the shape
-# -------------------------------------------------------------------------- #
 
 
 class TestTheWriteChecksTheShape:
@@ -235,9 +231,7 @@ class TestTheWriteChecksTheShape:
         assert entry["value"] == {"v": "ok"}
 
 
-# -------------------------------------------------------------------------- #
 # dashboard_fields: the shape, the current value, a summary per fold field
-# -------------------------------------------------------------------------- #
 
 
 class TestWhatDashboardFieldsReturns:
@@ -299,9 +293,7 @@ class TestWhatDashboardFieldsReturns:
         assert "Your mistake book" in text
 
 
-# -------------------------------------------------------------------------- #
 # the [DASHBOARD] block on the crewmate's turn
-# -------------------------------------------------------------------------- #
 
 
 class TestTheTurnBlock:

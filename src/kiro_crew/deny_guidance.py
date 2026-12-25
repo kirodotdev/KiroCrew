@@ -67,6 +67,7 @@ from kiro_crew import platform_compat, security
 from kiro_crew.platform import context as platform_context
 from kiro_crew.platform.capability_bound import bind_capability_manager
 from kiro_crew.platform.defaults import DefaultCapabilityManager
+from kiro_crew.security import denied_rules
 from kiro_crew.security import s3_direction as _s3_direction
 from kiro_crew.security.diagnostics import refusal_rule_id
 
@@ -120,7 +121,7 @@ DENY_CLASS_S3_UNREAD_DOWNLOAD = "s3_unread_download"
 #: Chosen only for the exfil GATE's refusal, by the rule id on its own diagnostic
 #: line. The regex tier's row for the same id matches ``curl`` with a ``--data @``
 #: form; it applies the SAME inert-line carve-out as the substring tier
-#: (``deny_gate._file_body_narrows``), so on POSIX an inert search this prose says
+#: (``deny_gate_narrowing._file_body_narrows``), so on POSIX an inert search this prose says
 #: passes passes both tiers. On Windows that narrower returns False, so the regex
 #: tier stays fail-closed there.
 DENY_CLASS_FILE_BODY_TEXT = "file_body_text"
@@ -315,8 +316,8 @@ _RULE_CLASSES: dict[str, str] = {
     "credential-exfil-python-botocore-credentials": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-export-aws-access": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-export-aws-secret": DENY_CLASS_AWS_CREDENTIAL,
-    # Three commands whose output IS a credential: nothing leaves the host, so the
-    # credential-read prose answers them too.
+    # Commands whose output IS a credential: nothing leaves the host, so the
+    # credential-read prose answers them too, including a pin-only rule.
     "credential-exfil-aws-configure-export-credentials": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-aws-configure-get-secret": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-ada-credentials-print": DENY_CLASS_AWS_CREDENTIAL,
@@ -404,7 +405,7 @@ def _rule_indexes() -> "tuple[Mapping[str, str], Mapping[str, str], Mapping[str,
         and _rule_note_state is not None
     ):
         return _rule_class_state, _rule_id_state, _rule_note_state
-    rules = list(security.BUILTIN_DENIED_RULES)
+    rules = [*security.BUILTIN_DENIED_RULES, *denied_rules.PIN_ONLY_DENIED_RULES]
     edition_resolved = True
     try:
         rules += security.edition_denied_rules()
@@ -567,10 +568,27 @@ AWS_HIDDEN_LINE = (
 AWS_HANDOUT_LINE = (
     "Kiro Crew's own route then is its `aws_access` tool. Call it once, with a "
     "profile name the owner gave you or with nothing for the default setup. A "
-    "person confirms the account and role, and the tool's answer gives the words "
-    "to put in front of each `aws` command in this chat. If the tool refuses, or "
-    "nobody confirms, say once which command you ran and what the tool said. "
-    "Where its answer names no next step, this chat has no AWS access."
+    "person, or this chat's Trust or YOLO, confirms the account and role, and the "
+    "tool's answer gives the words to put in front of each `aws` command in this "
+    "chat. If the tool refuses, or nobody confirms, say once which command you ran "
+    "and what the tool said. A refusal gives no AWS access through that call; it "
+    "does not mean the host has no AWS access."
+)
+
+#: The sign-in of an AWS project (a profile ``aws login`` made) is the owner's own
+#: step. It can ask for a code, which is typed into the owner's terminal and never
+#: into a chat, so the agent hands the command over and asks for nothing. It names
+#: the profile flag in words: :data:`AWS_PROFILE_LINE` spells it, and precedes this
+#: line wherever both are quoted. The flag follows the profile whose sign-in ran
+#: out, not how many projects there are: the owner's terminal has no ``AWS_PROFILE``
+#: of the chat's, so a bare ``aws login`` would sign the default profile in.
+AWS_PROJECT_LOGIN_LINE = (
+    "When the owner must sign in to an AWS project (a profile made with `aws "
+    "login`), the sign-in is theirs to run: hand them `aws login` in a code block "
+    "opened with ```run-yourself, with the profile flag naming the profile that "
+    "needs the sign-in unless it is the default one, and with `--remote` when this "
+    "host has no browser. The sign-in code goes into their own terminal: never ask "
+    "for it in a chat."
 )
 
 #: agent, in the present tense, naming the sanctioned path concretely enough to
@@ -1048,8 +1066,8 @@ def credential_tool_hint(rows: Iterable[Mapping[str, Any]]) -> str:
     return (
         "This host is set up in a way that commonly hides the owner's AWS files "
         "from a chat, so expect a plain `aws` to find no credentials at first. "
-        "That is not a missing capability: for AWS, Kiro Crew's `aws_access` tool "
-        "is the route."
+        "That is not a missing capability: for AWS, call Kiro Crew's `aws_access` "
+        "tool once."
     )
 
 

@@ -314,26 +314,22 @@ def setup(ctx):
         with pytest.raises(ImportError, match="not found"):
             load_app_module("my-app", app_dir, "nonexistent:func")
 
-    def test_missing_callable_raises(self, tmp_path: Path) -> None:
-        """Module without the specified callable raises ImportError."""
-        _create_app_module(tmp_path, "mymod:missing_func", """
-def other_func():
-    pass
-""")
+    @pytest.mark.parametrize(
+        "entry, source, match",
+        [
+            pytest.param(
+                "mymod:missing_func", "\ndef other_func():\n    pass\n", "no attribute",
+                id="missing_callable",
+            ),
+            pytest.param("mymod:MY_CONST", "\nMY_CONST = 42\n", "not callable", id="non_callable"),
+        ],
+    )
+    def test_bad_entry_raises(self, tmp_path: Path, entry, source, match) -> None:
+        """A module without the named callable, or with a non-callable, raises ImportError."""
+        _create_app_module(tmp_path, entry, source)
 
-        with pytest.raises(ImportError, match="no attribute"):
-            load_app_module("test-app", tmp_path, "mymod:missing_func")
-
-        unload_app_modules("test-app")
-
-    def test_non_callable_raises(self, tmp_path: Path) -> None:
-        """Non-callable attribute raises ImportError."""
-        _create_app_module(tmp_path, "mymod:MY_CONST", """
-MY_CONST = 42
-""")
-
-        with pytest.raises(ImportError, match="not callable"):
-            load_app_module("test-app", tmp_path, "mymod:MY_CONST")
+        with pytest.raises(ImportError, match=match):
+            load_app_module("test-app", tmp_path, entry)
 
         unload_app_modules("test-app")
 
@@ -549,22 +545,31 @@ def register(ctx):
 
         assert not is_app_module_loaded("escape-app")
 
+    @pytest.mark.parametrize(
+        "failing_line, reason",
+        [
+            pytest.param('raise RuntimeError("boom")', "RuntimeError: boom", id="raises"),
+            pytest.param("import sys\nsys.exit()", "SystemExit", id="exits"),
+        ],
+    )
     def test_failed_load_leaves_no_synthetic_packages_behind(
-        self, tmp_path: Path
+        self, tmp_path: Path, failing_line: str, reason: str
     ) -> None:
-        """A module whose body raises leaves sys.modules exactly as it was."""
+        """A module whose body raises or exits fails its load and leaves sys.modules as it was."""
         app_dir = tmp_path / "broken-app"
-        _create_app_module(app_dir, "backend.routes:register", """
-raise RuntimeError("boom")
+        _create_app_module(app_dir, "backend.routes:register", f"""
+{failing_line}
 
 
 def register(ctx):
     return None
 """)
 
-        with pytest.raises(ImportError):
+        with pytest.raises(BaseException) as raised:
             load_app_module("broken-app", app_dir, "backend.routes:register")
 
+        assert raised.type is ImportError, f"{raised.type.__name__} left the loader"
+        assert reason in str(raised.value)
         assert "_kirocrew_app_broken-app" not in sys.modules
         assert "_kirocrew_app_broken-app.backend" not in sys.modules
         assert not is_app_module_loaded("broken-app")

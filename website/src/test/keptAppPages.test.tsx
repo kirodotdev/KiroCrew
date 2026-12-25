@@ -88,6 +88,9 @@ vi.mock('../components/AppHost', async () => {
   return { default: MockAppHost }
 })
 
+// The pages mount AppHost through its lazy wrapper; here it is the mock above, at once.
+vi.mock('../components/LazyAppHost', async () => ({ default: (await import('../components/AppHost')).default }))
+
 function ProbeApp({ name, active }: { name: string; active: boolean }) {
   const [busy, setBusy] = useState(false)
   const status = useKeepAlive(busy)
@@ -537,6 +540,22 @@ describe('kept app pages', () => {
     expect(lifecycle.unmounts).toEqual(['a'])
     expect(screen.queryByTestId('kept-app-indicator')).toBeNull()
     expect(screen.getByTestId('chat-page')).toBeInTheDocument()
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('keeps a busy hidden page running when an automatic update replaced its files', () => {
+    const reload = spyOnWindowReload()
+    renderShell()
+    click('toggle-a')
+    click('go-chat')
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('mc:app-reload', { detail: { app: 'a', unattended: true } }))
+    })
+    expect(screen.getByTestId('probe-a').dataset.status).toBe('on')
+    expect(screen.getByTestId('probe-a').closest('[data-testid="kept-app-park"]')).not.toBeNull()
+    expect(lifecycle.unmounts).toEqual([])
+    expect(screen.getByTestId('kept-app-indicator').textContent).toContain('components.keptAppPages.running:a')
     expect(reload).not.toHaveBeenCalled()
   })
 

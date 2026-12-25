@@ -1,7 +1,7 @@
 """A pinned adapter's live fixtures must have been captured at the pinned release.
 
 ``test/real_adapters/package.json`` pins the adapters the Real Adapter Contract
-lane installs, and Dependabot bumps it weekly; goose, a release binary, is pinned
+lane installs, and an upgrade pull request moves it; goose, a release binary, is pinned
 by ``test/real_adapters/goose.json`` instead. The lane's own contract tests
 re-measure the handshake on a bump, but the live captures under
 ``test/fixtures/acp_frames/<backend>/`` do not re-run: a feature that rests on one
@@ -236,7 +236,7 @@ def test_a_pi_bump_of_either_half_reds(monkeypatch, bumped) -> None:
 
 
 def test_the_gate_runs_in_the_real_adapter_lane() -> None:
-    """The lane a Dependabot bump runs is where this must go red."""
+    """The lane a bump runs is where this must go red."""
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     lane = re.split(
         r"\n  [a-z][\w-]*:\n", ci.split("\n  real-adapter-contract:\n", 1)[1], maxsplit=1
@@ -519,8 +519,6 @@ _NOTE_LABELS: dict[str, dict[str, str]] = {
 #: ``<dir>/<file>:<header key>`` -> (release it names, or "", bar it is behind).
 #: Shrink-only: rewrite or re-capture the fixture, never add to this.
 _SYNTHESIZED_BEHIND: dict[str, tuple[str, str]] = {
-    "codex/mcp-elicitation.jsonl:agent_version": ("", "2.3.0"),
-    "codex/session.jsonl:agent_version": ("1.11.0", "2.3.0"),
     "kiro/notifications.jsonl:agent_version": ("2.21.1", "2.27.0"),
 }
 
@@ -534,7 +532,7 @@ _SYNTHESIZED_BEHIND_START: dict[str, tuple[str, str]] = {
 
 #: ``_SYNTHESIZED_BEHIND`` holds exactly this many entries. It only moves down, and
 #: with the list: a ceiling above the list's size is room for the next offender.
-SYNTHESIZED_BEHIND_CEILING = 3
+SYNTHESIZED_BEHIND_CEILING = 1
 
 
 def _named_release(meta: dict, header: str, label: str | None, bar: str) -> str:
@@ -679,9 +677,9 @@ def test_a_kas_note_is_held_on_both_headers(tmp_path) -> None:
 
 def test_dropping_an_entry_while_the_fixture_is_still_behind_reds() -> None:
     allowed = dict(_SYNTHESIZED_BEHIND)
-    allowed.pop("codex/session.jsonl:agent_version")
+    allowed.pop("kiro/notifications.jsonl:agent_version")
     problems = synthesized_behind(_synthesized_versions(), allowed)
-    assert [p.split(" ", 1)[0] for p in problems] == ["codex/session.jsonl:agent_version"]
+    assert [p.split(" ", 1)[0] for p in problems] == ["kiro/notifications.jsonl:agent_version"]
 
 
 def test_a_raised_ceiling_or_an_added_entry_reds() -> None:
@@ -692,9 +690,9 @@ def test_a_raised_ceiling_or_an_added_entry_reds() -> None:
 
 def test_a_repinned_or_reused_entry_reds() -> None:
     """Swapping a key or moving an entry's bar keeps the count but widens the list."""
-    key = "codex/session.jsonl:agent_version"
-    repinned = dict(_SYNTHESIZED_BEHIND, **{key: ("1.11.0", "2.4.0")})
+    key = "kiro/notifications.jsonl:agent_version"
+    repinned = dict(_SYNTHESIZED_BEHIND, **{key: ("2.21.1", "2.28.0")})
     assert synthesized_ceiling(repinned, SYNTHESIZED_BEHIND_CEILING)
     reused = {k: v for k, v in _SYNTHESIZED_BEHIND.items() if k != key}
-    reused["codex/other.jsonl:agent_version"] = ("1.11.0", "2.3.0")
+    reused["kiro/other.jsonl:agent_version"] = ("2.21.1", "2.27.0")
     assert synthesized_ceiling(reused, SYNTHESIZED_BEHIND_CEILING)

@@ -99,9 +99,12 @@ def _auto_remedy(available_models: Sequence[str] | None) -> str:
     numbering of the remaining step shifts so the list still reads (1)(2)(3)
     or (1)(2).
     """
+    from kiro_crew.config.paths import data_home_display
+
     if model_is_unusable(DEFAULT_MODEL, available_models):
         return "or (2) "
-    return f"(2) set agent.model to '{DEFAULT_MODEL}' in ~/.kiro/crew/config.json, or (3) "
+    config_file = data_home_display("config.json")
+    return f"(2) set agent.model to '{DEFAULT_MODEL}' in {config_file}, or (3) "
 
 
 def _rejected_model_from_error(error: object) -> str | None:

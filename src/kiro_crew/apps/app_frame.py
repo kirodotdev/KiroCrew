@@ -438,7 +438,9 @@ async function loadInline() {
   const res = await relayFetch(ENTRY_PATH, { method: 'GET' });
   if (!res.ok) throw new Error('module not served (' + res.status + ')');
   const code = await res.text();
-  const done = '__kirocrewModuleDone' + Math.random().toString(36).slice(2);
+  // A fixed name and suffix: the text run inline is then the module's bytes plus a
+  // constant, so the gateway can publish its hash (`INLINE_MODULE_SUFFIX`).
+  const done = '__kirocrewModuleDone';
   return new Promise((resolve, reject) => {
     const cleanup = () => { accepting = false; window.removeEventListener('error', onError); try { delete globalThis[done]; } catch (_) {} };
     const onError = (e) => { cleanup(); reject(e.error || new Error(String(e.message || 'module error'))); };
@@ -448,7 +450,7 @@ async function loadInline() {
     const s = document.createElement('script');
     s.type = 'module';
     s.nonce = CFG.nonce;
-    s.textContent = code + '\n;globalThis[' + JSON.stringify(done) + ']();\n';
+    s.textContent = code + '\n;globalThis.__kirocrewModuleDone();\n';
     document.head.appendChild(s);
   });
 }
@@ -644,6 +646,22 @@ function invocationControls(invocationId) {
 #: origin with no URL of its own, so ``'self'`` there would match nothing.
 SRCDOC_SELF = "__kirocrew_frame_self__"
 
+#: What the runtime appends to an app module it runs inline (the relay fallback,
+#: ``loadInline`` in :data:`_RUNTIME`, which spells the same text). Fixed, so the
+#: script the browser runs is a function of the module's bytes alone and its hash can
+#: be published (``apps/frame_script_hashes.py``).
+INLINE_MODULE_SUFFIX = "\n;globalThis.__kirocrewModuleDone();\n"
+
+
+def frame_module_text(script: str) -> str:
+    """The text of a frame document's nonce'd module for a point's *script*."""
+    return f"{_RUNTIME}{_INVOCATION}{script}"
+
+
+def inline_module_text(code: str) -> str:
+    """The text of the inline module the runtime makes from an app module's *code*."""
+    return code + INLINE_MODULE_SUFFIX
+
 
 def _frame_html(name: str, entry: str, nonce: str, script: str, *, srcdoc: bool = False) -> str:
     config: dict[str, object] = {
@@ -671,7 +689,7 @@ def _frame_html(name: str, entry: str, nonce: str, script: str, *, srcdoc: bool 
         '<meta name="referrer" content="no-referrer">'
         "<style>html,body{margin:0;padding:0;background:transparent;}</style>"
         f'<script type="application/json" id="frame-config">{island}</script>'
-        f'<script type="module" nonce="{nonce}">{_RUNTIME}{_INVOCATION}{script}</script>'
+        f'<script type="module" nonce="{nonce}">{frame_module_text(script)}</script>'
         "</head><body></body></html>"
     )
 
@@ -829,15 +847,14 @@ async def add_app_frame_cors(request: web.Request, response: web.StreamResponse)
     # the page's own credentials (`appFrame/frameRelay.ts`), so a `Set-Cookie` here
     # would land on the dashboard's origin (overwrite or expire its session), and a
     # `Clear-Site-Data` would wipe its cookies and storage.
+    # The proxy already drops them from a process backend's answer; this also covers
+    # an app's registered routes, which the fetch route dispatches without the proxy.
     if request.path.startswith(FETCH_PREFIX):
-        for header in _APP_RESPONSE_HEADERS_DROPPED:
+        # Through the route facade, the one import path of the proxy.
+        from kiro_crew.apps import routes as _routes
+
+        for header in _routes.APP_RESPONSE_HEADERS_DROPPED:
             response.headers.popall(header, None)
-
-
-#: Response headers an app's backend may not send through the fetch route: each acts
-#: on the dashboard's origin when the dashboard relays the request with its own
-#: credentials.
-_APP_RESPONSE_HEADERS_DROPPED = ("Set-Cookie", "Clear-Site-Data")
 
 
 def _unauthorized(name: str, why: str, point: str = "") -> web.Response:
@@ -1124,9 +1141,11 @@ __all__: list[str] = [
     "add_app_frame_cors",
     "clean_entry",
     "frame_csp",
+    "frame_module_text",
     "handle_app_frame",
     "handle_app_frame_fetch",
     "handle_app_frame_mint",
+    "inline_module_text",
     "process_backed",
     "register_app_frame_routes",
     "register_frame_point",

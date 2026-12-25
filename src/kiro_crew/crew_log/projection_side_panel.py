@@ -79,6 +79,7 @@ def _status_start() -> dict[str, Any]:
         "opened_at": None,
         "closed_at": None,
         "close_reason": None,
+        "close_by_self": False,
         "resumed": False,
         "previous": None,
         "seeded": False,
@@ -134,11 +135,15 @@ def _status_step(state: dict[str, Any], entry: Entry) -> None:
         # seen before it describes a life this entry has ended.
         state["closed_at"] = None
         state["close_reason"] = None
+        state["close_by_self"] = False
     elif kind == "session/seeded":
         state["seeded"] = True
     elif kind == "session/closed":
         state["closed_at"] = entry.time
         state["close_reason"] = _as_text_or_none(data.get("reason"))
+        # The session closed its own tab: the turn this close cancels is the one
+        # that asked for it (``session_status._lifecycle_is_closed``).
+        state["close_by_self"] = data.get("by") == "self"
         # The open turn is left ALONE. A close is not a turn ending: a session cut
         # off mid-turn has no ``turn/completed``, so clearing here would assert
         # that the turn finished when nothing recorded it doing so, and the one
@@ -194,6 +199,7 @@ def _status_render(state: dict[str, Any]) -> dict[str, Any]:
         "opened_at": state["opened_at"],
         "closed_at": state["closed_at"],
         "close_reason": state["close_reason"],
+        "close_by_self": state["close_by_self"],
         "resumed": state["resumed"],
         # The previous crew log of this SLOT, or null when this is its first one (or
         # when retention removed the segment that carried the edge). A reader

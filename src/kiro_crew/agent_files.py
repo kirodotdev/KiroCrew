@@ -1,9 +1,8 @@
 """Canonical filenames of the agent configs KiroCrew generates.
 
 Single source of truth for the names Kiro Crew writes into ``~/.kiro/agents/``.
-A **leaf module** (no intra-package imports): ``agent.py`` imports
-``converge_playwright_servers`` from ``browser/setup.py``, so ``browser/setup.py``
-cannot import ``agent.py`` and reads the names from here instead.
+A **leaf module** (no intra-package imports), so a module that cannot import
+``agent.py`` without a cycle still reads the names from here.
 
 A new managed spec is added to ``OWNED_KIRO_AGENT_FILES`` and every consumer
 (including the boot-time self-heal sweep) picks it up.
@@ -66,6 +65,20 @@ RESEARCH_AGENT_FILENAME = "kirocrew-research.json"
 # agent like research: same ceiling, same install sequence, overwritten on every
 # boot, so a customized copy needs a different name.
 TEAM_LEAD_AGENT_FILENAME = "kirocrew-team-lead.json"
+#: The shipped conductors whose charter says they never do a work item's work
+#: themselves, so their AWS work goes to a worker (the ``[AWS ACCESS]`` line in
+#: ``context_assembly.aws_access``). The team lead does a small item itself and is
+#: not here; the ledger conductor is the goal conductor's deprecated alias and
+#: emits its spec. Pinned to the charters by test.
+DISPATCH_ONLY_CONDUCTORS = frozenset(
+    f[: -len(".json")]
+    for f in (
+        CONDUCTOR_AGENT_FILENAME,
+        LEDGER_CONDUCTOR_AGENT_FILENAME,
+        PIPELINE_CONDUCTOR_AGENT_FILENAME,
+        SECURITY_CONDUCTOR_AGENT_FILENAME,
+    )
+)
 HEARTBEAT_AGENT_FILENAME = "kirocrew-heartbeat.json"
 DASHBOARD_MANAGER_AGENT_FILENAME = "kirocrew-dashboard-manager.json"
 

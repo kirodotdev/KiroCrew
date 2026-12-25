@@ -45,6 +45,7 @@ from kiro_crew.dashboard.refresh_tokens import (  # noqa: F401  # REFRESH_COOKIE
     cookie_jar_needs_pruning,
     foreign_port_cookies,
     generate_refresh_token,
+    prunable_foreign_port_cookies,
     refresh_cookie_name,
     refresh_cookie_path,
 )
@@ -92,8 +93,13 @@ from kiro_crew.dashboard.token_auth_paths import (
     _is_spa_shell_request,
     _log_auth,
     _log_query_token_refused,
+    is_pane_relay_bypass,
 )
-from kiro_crew.dashboard.token_auth_sessionless import sessionless_internal_call_refused
+from kiro_crew.dashboard.token_auth_sessionless import (
+    UNPLACED_CALLER_ERROR,
+    app_backend_refusal,
+    sessionless_internal_call_verdict,
+)
 from kiro_crew.dashboard.token_auth_tokens import (  # noqa: F401  # re-export through this facade
     ANCESTORS_CLAIM,
     APP_IAT_CLAIM,
@@ -703,6 +709,28 @@ def token_auth_middleware(
                     # loopback caller (kiro-cli / MCP) authenticated" from "no
                     # auth ran at all".
                     request["internal_auth"] = True
+                    # A call that names NO session reads as the person, which an app
+                    # backend and a sandboxed process are not. Asked before any other
+                    # check, so nothing else answers for one: an app backend reaches its
+                    # own app's paths only, as that app; a caller whose process cannot be
+                    # identified is refused; a sandboxed one is logged, or refused when
+                    # enforced.
+                    _refused, _backend_app = await sessionless_internal_call_verdict(
+                        request, path, capability_granted=_ipc_granted
+                    )
+                    if _refused:
+                        _log_auth(request, "internal", "denied", "sessionless caller not admitted")
+                        if _backend_app:
+                            return app_backend_refusal(_backend_app)
+                        return _deny(request, UNPLACED_CALLER_ERROR, "session_required")
+                    if _backend_app:
+                        request["app"] = _backend_app
+                        # POSITIVE non-dashboard-user signal for the WS scope gate (CWE-269).
+                        request["is_dashboard_user"] = False
+                        await _prime_app_api_allowlist(_backend_app)
+                        _scope_deny = _enforce_app_scope(request, _backend_app, path)
+                        if _scope_deny is not None:
+                            return _scope_deny
                     if path == "/api/chat" or path.startswith("/api/chat/"):
                         from kiro_crew.dashboard.handlers._shared import private_chat_route_refusal
 
@@ -757,7 +785,9 @@ def token_auth_middleware(
                         # Records a TCP caller whose declared key nothing attests.
                         # In the default "log" mode the request goes on exactly as
                         # before; in "enforce" (opt-in) the unattested key is refused.
+                        # Kept on the request: the ledger routes refuse it in either mode.
                         _unattested = await _note_unattested_tcp_session_key(request)
+                        request["unattested_session_key"] = _unattested is True
                         if _unattested and unattested_session_key_mode() == "enforce":
                             _sel = _sel_fn()
                             _sel.log_api_access(
@@ -771,14 +801,6 @@ def token_auth_middleware(
                             )
                             _log_auth(request, "internal", "denied", "unattested session key")
                             return _deny(request, "Forbidden", "session_required")
-                    # A call that names NO session reads as the person, which a
-                    # sandboxed process is not: logged, or refused when enforced. The
-                    # note above covers a DECLARED key; this covers the absent one.
-                    if await sessionless_internal_call_refused(
-                        request, path, capability_granted=_ipc_granted
-                    ):
-                        _log_auth(request, "internal", "denied", "sessionless sandboxed caller")
-                        return _deny(request, "Forbidden", "session_required")
                     await publish_actor(
                         request, trust=tailnet_trust, serve_peer=None, internal=True
                     )
@@ -1032,10 +1054,16 @@ def token_auth_middleware(
         # Bypass static assets
         if any(path.startswith(p) for p in _BYPASS_PREFIXES):
             return await handler(request)  # type: ignore[operator]
+        # The pane relay carries no hub credential; the capability in the path is
+        # its proof, and the relay route validates it. Matched on the RAW path so
+        # an encoded slash cannot widen the exemption to a path that is not under
+        # the prefix (RFC rfc-remote-crew-pane-relay, Phase 1a).
+        if is_pane_relay_bypass(request):
+            return await handler(request)  # type: ignore[operator]
         if path in _BYPASS_EXACT:
             return await handler(request)  # type: ignore[operator]
         # Method-scoped exact bypasses; other methods meet the ordinary token gate.
-        if _exact_method_bypass(path, request.method):
+        if _exact_method_bypass(path, request.method, request):
             return await handler(request)  # type: ignore[operator]
         # Icon files: anchored regex with bounded digit count to prevent
         # ReDoS and ensure only legitimate PWA icon paths bypass auth.
@@ -1052,7 +1080,7 @@ def token_auth_middleware(
 
         # Bypass app token exchange (App Kit §5.1) — app authenticates
         # via X-App-Secret header, not a token cookie.
-        if re.match(r"^/api/apps/[a-z0-9][a-z0-9_-]*/token$", path) and request.method == "POST":
+        if re.fullmatch(r"/api/apps/[a-z0-9][a-z0-9_-]*/token", path) and request.method == "POST":
             return await handler(request)  # type: ignore[operator]
 
         # Bypass /api/auth/refresh — the handler authenticates via the
@@ -1486,18 +1514,18 @@ def token_auth_middleware(
 
             # Trim other-port auth cookies from the shared 127.0.0.1 jar so it
             # can't grow past aiohttp's header limit (see
-            # refresh_tokens.foreign_port_cookies). Gated on jar size so live
-            # co-existing gateways keep their sessions until accumulation
-            # genuinely threatens overflow. This page request only carries
-            # other-port ACCESS cookies (path "/"); other-port refresh cookies
-            # (path "<prefix>/api/auth") are trimmed on the next refresh call.
-            if cookie_jar_needs_pruning(request.cookies):
-                for _stale_name, _stale_path in foreign_port_cookies(
-                    request.cookies,
-                    _cookie_port_from_host(request, port),
-                    refresh_cookie_path(request),
-                ):
-                    resp.set_cookie(_stale_name, "", max_age=0, path=_stale_path)
+            # refresh_tokens.prunable_foreign_port_cookies). Gated on jar size,
+            # longest-unissued ports first, so live co-existing gateways keep
+            # their sessions while dead ports are trimmed. This page request
+            # only carries other-port ACCESS cookies (path "/"); other-port
+            # refresh cookies (path "<prefix>/api/auth") are trimmed on the next
+            # refresh call.
+            for _stale_name, _stale_path in prunable_foreign_port_cookies(
+                request.cookies,
+                _cookie_port_from_host(request, port),
+                refresh_cookie_path(request),
+            ):
+                resp.set_cookie(_stale_name, "", max_age=0, path=_stale_path)
 
             # Initial mint via token URL: also attach a refresh cookie so
             # the user does not have to re-mint via URL every ~20h. Inlined
@@ -1712,16 +1740,25 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _APP_WINDOW_EXCLUDED_PATHS,
         _APPS_SPA_EXCLUDED_RE,
         _BYPASS_EXACT_METHODS,
+        _EMBED_DECISION_RE,
+        _PANE_CAPABILITY_REDACTED,
+        _PANE_DOC_PREFIX,
+        _PANE_PREFIXES,
+        _PANE_RELAY_PREFIX,
         _SELF_AUTH_WEBHOOK_METHODS,
         AGENT_HOOK_PATH,
         AGENT_HOOK_STATUS_PATH,
         CONNECTOR_CONNECT_PATH,
         CREW_OAUTH_CALLBACK_PATH,
         CSRF_EXEMPT_EXACT_METHODS,
+        EMBED_CREDENTIAL_HEADER,
+        EMBED_OPEN_METHODS,
+        ENTRY_TOKEN_PATH,
         LOCAL_AUTH_AUTHORIZE_PATH,
         LOCAL_AUTH_METADATA_PATH,
         LOCAL_AUTH_REVOKE_PATH,
         LOCAL_AUTH_TOKEN_PATH,
+        POD_HOST_SIGN_IN_PATHS,
         RELAY_VIEWER_TOKEN_PATH,
         SPA_FALLBACK_EXCLUDED_PREFIXES,
         TEAMS_WEBHOOK_PATH,
@@ -1729,24 +1766,25 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _403_csp,
         _credential_fingerprint,
         is_csrf_exempt,
+        is_embed_decision_request,
+        is_spa_shell_path,
+        redact_capability_in_path,
         register_app_window_paths,
     )
     from kiro_crew.dashboard.token_auth_sessionless import (  # noqa: F401
-        _MAX_LOG_LOOKUPS_IN_FLIGHT,
         _MAX_TRACKED,
         _NO_SESSION_KEYS,
         _SESSIONLESS_COUNTS,
-        _SESSIONLESS_UNCHECKED,
         LOG_WINDOW_SECS,
         SESSIONLESS_INTERNAL_CALL_MODES,
         _audit,
         _caller_on_host,
-        _log_lookups_in_flight,
+        _caller_placement,
         _names_no_session,
         _platform_has_sandbox,
         _row_due,
         _sessionless_log_last,
-        _sessionless_unchecked_last,
+        _still_running,
         sessionless_internal_call_mode,
     )
     from kiro_crew.dashboard.token_auth_tokens import (  # noqa: F401
@@ -1772,6 +1810,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _sign,
         _signed_app_claim,
         _token_pin_key,
+        app_token_mintable,
         bind_token_ip,
         check_token_ip,
         extract_claims_from_token,
@@ -1780,6 +1819,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         generate_app_secret,
         is_consumed,
         issue_in_process_app_token,
+        issued_after_cutoff,
         mark_consumed,
         owner_mint_extra,
         parse_duration,
@@ -1801,7 +1841,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import platform_compat  # noqa: F401
-    from kiro_crew.atomic_write import retry_read_sharing_window  # noqa: F401
+    from kiro_crew.atomic_write import fsync_dir, retry_read_sharing_window  # noqa: F401
     from kiro_crew.dashboard.app_scope_refusal import (  # noqa: F401
         GrantFacts,
         ScopeRefusal,
@@ -1809,6 +1849,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         scope_refusal,
     )
     from kiro_crew.dashboard.boot_id import current_boot_id  # noqa: F401
+    from kiro_crew.dashboard.crew_api_app_turn import gone_grant_claim  # noqa: F401
     from kiro_crew.dashboard.origin import request_is_unix_socket  # noqa: F401
     from kiro_crew.dashboard.revocation_gen import (  # noqa: F401
         persist_next_revocation_gen,
@@ -1816,8 +1857,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.executors import subprocess_executor  # noqa: F401
     from kiro_crew.internal_caller_pool import (  # noqa: F401
-        MAX_INTERNAL_CALLER_WORKERS,
         internal_caller_executor,
+        peer_identity_executor,
     )
     from kiro_crew.mcp_gateway.socketsec import (  # noqa: F401
         PeerCredResult,

@@ -21,9 +21,11 @@ from typing import Any, Sequence, cast
 
 from aiohttp import web
 
+from kiro_crew.dashboard.crew_api_app_turn import gone_grant_claim
 from kiro_crew.dashboard.origin import is_proxied_request, request_is_unix_socket
 from kiro_crew.dashboard.token_auth_paths import _deny, _log_auth
-from kiro_crew.executors import subprocess_executor
+from kiro_crew.executors import subprocess_executor  # noqa: F401  # served by the token_auth facade
+from kiro_crew.internal_caller_pool import peer_identity_executor
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self, get_peer_pid
 from kiro_crew.member_memory_auth import session_key_is_attested
 from kiro_crew.messaging.link import is_channel_session_key
@@ -188,8 +190,10 @@ async def _verify_unix_peer(
       one of them could declare a sibling's recorded key — and the key admitted
       here is what ``derive_caller_app`` derives app confinement from. So a
       shared pid additionally requires an ``X-Session-Token`` that verifies to
-      the declared key: it is MAC'd under the agent-unreadable SEL trust root,
-      names ONE session, and every caller that declares a key already sends it.
+      the declared key: it is MAC'd under the SEL trust root (refused to the
+      file tools; ``VISIBLE`` to a sandboxed shell, the residual ``AGENTS.md``
+      carries), names ONE session, and every caller that declares a key
+      already sends it.
       Admitted here the call is SEL-recorded rather than debug-logged, because
       this is the arm where a cross-session declaration would have landed.
       The token is required on EVERY shared-pid arm, including the one whose
@@ -208,8 +212,8 @@ async def _verify_unix_peer(
       sharing, so it takes the token arm above.
 
     Returns a deny response, or ``None`` to proceed. The /proc ancestry walk
-    is blocking I/O and runs on the subprocess executor (mirroring gatewayd's
-    register-path offload).
+    and the token check are blocking work and run on the peer-check pool,
+    :func:`kiro_crew.internal_caller_pool.peer_identity_executor`.
     """
     declared = request.headers.get("X-Session-Key", "")
     if not declared:
@@ -247,12 +251,13 @@ async def _verify_unix_peer(
     try:
         # signed_only: authorization decisions must not trust the bare
         # same-uid-writable .txt mapping — require the HMAC sidecar (pid
-        # bound into the MAC, keyed by the agent-unreadable SEL trust root),
+        # bound into the MAC, keyed by the SEL trust root: refused to the file
+        # tools, VISIBLE to a sandboxed shell, the residual AGENTS.md carries),
         # or the walk yields nothing and this check degrades to status quo.
         # That covers the tenant list too: without the MAC an agent could add
         # its declared key to a pid's membership and be admitted by it.
         tenancy = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(),
+            peer_identity_executor(),
             partial(resolve_peer_tenancy, peer_pid, signed_only=True),
         )
     except Exception:
@@ -270,8 +275,8 @@ async def _verify_unix_peer(
         is not even available when the size bound truncated the roster. Both
         arms hold the same two facts — the pid hosts several sessions, and the
         kernel cannot say which one holds this socket — so both need the token,
-        which is MAC'd under the agent-unreadable SEL trust root and names ONE
-        session.
+        which is MAC'd under the SEL trust root (refused to the file tools,
+        ``VISIBLE`` to a sandboxed shell) and names ONE session.
 
         *shape* describes the roster the decision was made against and is
         recorded on both outcomes, so an investigation can tell a declaration
@@ -303,7 +308,7 @@ async def _verify_unix_peer(
         Returns a deny response, or ``None`` having marked the request verified.
         """
         attested = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(),
+            peer_identity_executor(),
             partial(verify_session_token, request.headers.get("X-Session-Token", "")),
         )
         if attested != declared:
@@ -462,9 +467,10 @@ async def _verify_unix_peer(
                 # is never registered with the manager, so a legitimate caller's
                 # key can be absent from a set that names its parent. Denying on
                 # absence would 403 exactly that caller in the window this arm
-                # exists for. A token names ONE session under the agent-unreadable
-                # trust root, so the legitimate holder passes and the unlinker --
-                # which has the sibling key but not its token -- does not.
+                # exists for. A token names ONE session under the SEL trust root,
+                # so the legitimate holder passes and an unlinker holding the
+                # sibling key but not its token does not; a shell that reads the
+                # VISIBLE root key is the residual AGENTS.md carries.
                 return await _attest_shared(
                     "mapping absent, manager hosts a different session", hosts=live_sessions
                 )
@@ -523,6 +529,15 @@ async def _verify_unix_peer(
             f"peer identity mismatch (peer_pid={peer_pid})",
         )
         return _deny(request, "Forbidden", "peer_session_mismatch")
+    if tenancy.unverifiable:
+        # The declared key was admitted by an ANCESTOR's mapping, and a closer
+        # pid on the walk holds a mapping that would not verify. That closer pid
+        # may be a runtime of its own, hosting other sessions, with its record
+        # mid-republication -- so the ancestor's 1:1 answer does not say who is
+        # speaking on this socket. The token decides, as on the arm above.
+        return await _attest_shared(
+            "admitted by an ancestor past an unverifiable mapping", hosts=None
+        )
     if tenancy.shared:
         # Membership is NECESSARY but not SUFFICIENT here. The tenant list is
         # MAC-covered, so it cannot be forged — but it is published in a file
@@ -617,6 +632,10 @@ def derive_caller_app(
         owner = str(getattr(linked, "_app", "") or "") if linked is not None else ""
         if owner:
             return owner
+        # A local grant's turn whose slot is gone: the key still says it was a
+        # grant's, so the caller is never read as the person.
+        if slot is None and linked is None and (gone := gone_grant_claim(sk)):
+            return gone
     # Third lookup, for a cron key, in the CRON registry. A cron created by an
     # app is tagged ``created_by="app:<name>"`` (``CronSDK``), so the owner is a
     # matter of record rather than a guess -- and a cron often has no dashboard

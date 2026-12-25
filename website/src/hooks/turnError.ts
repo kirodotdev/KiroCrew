@@ -17,8 +17,10 @@
  */
 import type { ChatMessage } from '../types'
 import { isRetryNotice } from '../lib/retryNotice'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
-const erroredTurns = new Set<string>()
+// Each errored slot's first terminal error row `ts` ('' for a row without one).
+const erroredTurns = new Map<string, string>()
 
 /** Whether a live `chat_message` row is a terminal turn error: role `error`
  *  without the transient-retry tag (on `kind` live, or `meta.kind`). */
@@ -27,8 +29,15 @@ export function isTerminalErrorRow(row: { role?: string; kind?: string; meta?: u
 }
 
 /** Record that *slotKey*'s running turn produced a terminal error row. */
-export function noteTurnErrorRow(slotKey: string, row: { role?: string; kind?: string; meta?: unknown }): void {
-  if (isTerminalErrorRow(row)) erroredTurns.add(slotKey)
+export function noteTurnErrorRow(slotKey: string, row: { role?: string; kind?: string; meta?: unknown; ts?: string }): void {
+  if (isTerminalErrorRow(row) && !erroredTurns.has(slotKey)) erroredTurns.set(slotKey, row.ts || '')
+}
+
+/** The gateway `ts` of *slotKey*'s first terminal error row in its running
+ *  turn, or undefined when it has none or the row carried none. Does not clear
+ *  the record; read it before `takeTurnErrored`. */
+export function turnErrorRowTs(slotKey: string): string | undefined {
+  return erroredTurns.get(slotKey) || undefined
 }
 
 /** Whether *slotKey*'s finishing turn produced a terminal error row; clears
@@ -40,3 +49,4 @@ export function takeTurnErrored(slotKey: string): boolean {
 export function _resetTurnErrorsForTest(): void {
   erroredTurns.clear()
 }
+registerModuleStateReset(_resetTurnErrorsForTest)

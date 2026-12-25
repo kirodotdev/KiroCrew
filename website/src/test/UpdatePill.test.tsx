@@ -48,6 +48,20 @@ describe('UpdatePill', () => {
     expect(pill()).toBeInTheDocument()
   })
 
+  it('a container below its minimum version lights it when a pullable image reaches the floor', async () => {
+    const required = { update_available: null, update_required: true, update_image_version: '2.0.0', update_image_command: 'docker pull x:2.0.0', update_min_version: '1.5.0' }
+    await mount({ status: required })
+    expect(pill()).toBeInTheDocument()
+  })
+
+  it('a container image below the floor, or with no pull command, does not light it', async () => {
+    const r = await mount({ status: { update_available: null, update_required: true, update_image_version: '1.0.0', update_image_command: 'docker pull x:1.0.0', update_min_version: '1.5.0' } })
+    expect(pill()).not.toBeInTheDocument()
+    r.unmount()
+    await mount({ status: { update_available: null, update_required: true, update_image_version: '2.0.0' } })
+    expect(pill()).not.toBeInTheDocument()
+  })
+
   it('a gateway that only waits for a restart lights it, even with no newer build on offer', async () => {
     await mount({ status: { update_available: false, update_restart_ready: true } })
     expect(pill()).toBeInTheDocument()
@@ -89,6 +103,12 @@ describe('UpdatePill', () => {
   it('appears on a desktop update', async () => {
     await mount({ desktop: true })
     expect(pill()).toBeInTheDocument()
+  })
+
+  it('reads "Installing update…" while the desktop app installs on its quit', async () => {
+    // It used to fall through to "Update available" for the whole install.
+    await mount({ desktop: true, state: { state: 'installing', version: '9.9.9', stage: 'preparing', reopens: true } })
+    await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.installing')))
   })
 
   it('shows live percent while the desktop build downloads', async () => {

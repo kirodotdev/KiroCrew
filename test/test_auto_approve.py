@@ -32,6 +32,9 @@ from kiro_crew.safety_override import reset_singleton, safety_override
 from kiro_crew.task_models import Project
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner, _auto_approve_scope
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 
 @pytest.fixture(autouse=True)
 def _reset_safety_override():
@@ -503,7 +506,7 @@ class TestAutoApproveProvenanceGating:
     human-at-the-dashboard signal.
     """
 
-    async def _auto_approve_passed(self, tmp_path: Path, source: str, auto_approve: bool, request_app: str = ""):
+    async def _auto_approve_passed(self, tmp_path: Path, source: str, auto_approve: bool, request_app: str = "", internal_auth: bool = False):
         from kiro_crew.execution_context import execution_for_store
 
         runner = MagicMock()
@@ -523,6 +526,8 @@ class TestAutoApproveProvenanceGating:
             payload=BodyStreamPayload(json.dumps(start_body).encode()),
         )
         req["app"] = request_app  # set by token_auth_middleware; "" == dashboard itself
+        if internal_auth:
+            req["internal_auth"] = True
         req["user"] = "local-app"  # owner subject: no owner_id configured
         # Kept alive: ``api_taskrunner_start`` reads uncapped (``max_bytes=None``)
         # and consumes ``request.json()``.
@@ -536,6 +541,11 @@ class TestAutoApproveProvenanceGating:
         assert await self._auto_approve_passed(tmp_path, "dashboard", True, request_app="someapp") is False
 
     @pytest.mark.asyncio
+    async def test_internal_secret_caller_ignored(self, tmp_path: Path) -> None:
+        # An internal-secret caller has no ``app`` claim but is not the dashboard.
+        assert await self._auto_approve_passed(tmp_path, "dashboard", True, internal_auth=True) is False
+
+    @pytest.mark.asyncio
     async def test_dashboard_source_allows_trust(self, tmp_path: Path) -> None:
         assert await self._auto_approve_passed(tmp_path, "dashboard", True) is True
 
@@ -547,7 +557,9 @@ class TestAutoApproveProvenanceGating:
     async def test_mcp_source_ignores_trust(self, tmp_path: Path) -> None:
         assert await self._auto_approve_passed(tmp_path, "mcp", True) is False
 
-    async def _execute_auto_approve_passed(self, request_app: str, auto_approve: bool = True):
+    async def _execute_auto_approve_passed(
+        self, request_app: str, auto_approve: bool = True, internal_auth: bool = False
+    ):
         runner = MagicMock()
         runner.execute_plan = AsyncMock(return_value=None)
         app = web.Application()
@@ -560,6 +572,8 @@ class TestAutoApproveProvenanceGating:
             payload=BodyStreamPayload(raw),
         )
         req["app"] = request_app
+        if internal_auth:
+            req["internal_auth"] = True
         req["user"] = "local-app"  # owner subject: no owner_id configured
         await api_taskrunner_execute_plan(req)
         return runner.execute_plan.call_args.kwargs["auto_approve"]
@@ -567,6 +581,10 @@ class TestAutoApproveProvenanceGating:
     @pytest.mark.asyncio
     async def test_execute_dashboard_context_allows_trust(self) -> None:
         assert await self._execute_auto_approve_passed(request_app="") is True
+
+    @pytest.mark.asyncio
+    async def test_execute_internal_secret_caller_ignored(self) -> None:
+        assert await self._execute_auto_approve_passed(request_app="", internal_auth=True) is False
 
     @pytest.mark.asyncio
     async def test_execute_app_embedded_ignored(self) -> None:

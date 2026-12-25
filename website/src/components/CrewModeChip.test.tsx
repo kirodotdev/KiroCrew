@@ -154,6 +154,45 @@ describe('CrewModeChip', () => {
     render(<CrewModeChip onTurnOn={vi.fn()} disabled />)
     expect(screen.getByTestId('crew-mode-chip')).toHaveClass('disabled:opacity-60')
   })
+
+  describe('as the bolt alone, beside the permission button', () => {
+    it('shows the bolt and no text, and keeps its name, state and hint', () => {
+      render(<CrewModeChip iconOnly onTurnOn={vi.fn()} />)
+      const sw = screen.getByRole('button', { name: 'Conductor mode', pressed: false })
+      expect(sw.textContent).toBe('')
+      expect(sw.querySelector('.lucide-zap')).not.toBeNull()
+      expect(sw).toHaveAttribute('title', 'Turn on conductor mode: each task runs in its own chat and reports back here.')
+    })
+
+    it('wears the permission button\'s box, not the glass chip', () => {
+      render(<CrewModeChip iconOnly onTurnOn={vi.fn()} />)
+      const sw = screen.getByTestId('crew-mode-chip')
+      expect(sw).toHaveClass('h-7', 'px-2', 'rounded-lg', 'bg-transparent', 'border-none', 'shrink-0', 'enabled:hover:bg-bg-hover')
+      expect(sw).not.toHaveClass('crew-chip')
+      expect(sw).not.toHaveClass('liquid-glass')
+    })
+
+    it('fills the bolt in the accent while on', () => {
+      render(<CrewModeChip iconOnly onTurnOn={vi.fn()} onTurnOff={vi.fn()} pressed />)
+      const bolt = screen.getByRole('button', { name: 'Conductor mode', pressed: true }).querySelector('.lucide-zap')
+      expect(bolt).toHaveAttribute('fill', 'currentColor')
+      expect(bolt).toHaveClass('conductor-mode-accent')
+    })
+
+    it('dims, drops its hover and ignores clicks while a reply runs', () => {
+      const onTurnOn = vi.fn()
+      render(<><CrewModeChip iconOnly onTurnOn={onTurnOn} busy describedBy="note" /><span id="note">Available after the reply.</span></>)
+      const sw = screen.getByTestId('crew-mode-chip')
+      expect(sw).not.toBeDisabled()
+      expect(sw).toHaveAttribute('aria-disabled', 'true')
+      expect(sw).toHaveClass('aria-disabled:opacity-60')
+      expect(sw).not.toHaveClass('enabled:hover:bg-bg-hover')
+      expect(sw).toHaveAttribute('title', 'Available after the reply.')
+      expect(sw).toHaveAccessibleDescription('Available after the reply.')
+      fireEvent.click(sw)
+      expect(onTurnOn).not.toHaveBeenCalled()
+    })
+  })
 })
 
 describe('CrewModeWelcome', () => {
@@ -227,8 +266,7 @@ describe('CrewModeWelcome', () => {
   })
 
   it('plays for a different chat', () => {
-    // Keys of its own: the played-once memory is module state, so sharing a key with
-    // the test above would make the outcome depend on the order they run in.
+    // Two keys, so this test shows a second chat still plays after the first did.
     render(<CrewModeWelcome chatKey="chat-different-a" />).unmount()
     render(<CrewModeWelcome chatKey="chat-different-b" />)
     expect(screen.getByTestId('crew-mode-welcome')).toHaveAttribute('data-motion', 'playing')

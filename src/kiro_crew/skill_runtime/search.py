@@ -85,6 +85,7 @@ def _body_matches(
     Returns the hits and whether this call left bodies unread.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
+    from kiro_crew.skills_body_reads import reads_are_not_loads
 
     terms = tuple(terms)
     hits: dict[str, set[str]] = {}
@@ -140,12 +141,14 @@ def _body_matches(
         cap = sk.PROJECT_SKILL_BODY_CAP if skill.get("confine_root") else None
         if cap is not None and int(skill.get("size_bytes", 0)) > cap:
             continue
-        if skill.get("mapping_root") is not None:
-            body = loader._read_global_skill_text(
-                Path(skill["path"]), cap, canonical_root=skill.get("mapping_root")
-            )
-        else:
-            body = loader.load_skill(str(skill["key"]), project_dir, max_bytes=cap)
+        # Read to match the terms; no skill is loaded for anyone.
+        with reads_are_not_loads():
+            if skill.get("mapping_root") is not None:
+                body = loader._read_global_skill_text(
+                    Path(skill["path"]), cap, canonical_root=skill.get("mapping_root")
+                )
+            else:
+                body = loader.load_skill(str(skill["key"]), project_dir, max_bytes=cap)
         content = (body or "").lower()
         matched = {term for term in terms if _body_term_hits(content, [term])}
         if matched:
@@ -193,6 +196,10 @@ def _exact_read_while_building(
         # Only the first root's copy is served here, because the body below is
         # read by key and a key read returns that copy. A mapping that names a
         # lower root's copy is refused until the walk can serve it by path.
+        if only is None and loader._agent_owned_path(candidate):
+            # A session that maps nothing does not take another agent's own skills;
+            # a copy elsewhere is served once the walk can tell (``_agent_owned_keys``).
+            return None
         if only is not None:
             globs = _catalog._with_canonical_globs(only, project_dir)
             if not (

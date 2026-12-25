@@ -23,8 +23,10 @@ where "in progress" does not.
 
 ## What it is not
 
-The ledger has **no dashboard page**. It is storage the agent reads and writes,
-not a view you browse. To see it, ask the session about it.
+The ledger has **no page of its own** in the dashboard. It is storage the agent
+reads and writes, not a view you browse. To see it, ask the session about it. A
+Bot can also show its own ledger on its Dashboard tab by applying the built-in
+**Session ledger** page (`dashboard_templates/builtin/session-ledger`).
 
 It is also only for genuinely long-horizon work — a babysit loop, a multi-wake
 task, a goal that spans hours. A single-turn request does not get one, and
@@ -37,8 +39,9 @@ worker sessions it dispatched, keyed by work item rather than by session.
 ## Finishing
 
 While a ledger is open, a short snapshot of it is added to each monitor loop
-cycle and to the first turn after a context compaction, so the session sees its
-goal and next step again without being asked.
+cycle, to the first turn after a context compaction, and to the new session a
+goal conductor starts when its context cap trims a long chat, so the session
+sees its goal and next step again without being asked.
 
 A ledger is marked finished when its work is done or abandoned, which stops it
 being re-injected into later cycles and compactions. A stale ledger quietly steering a session

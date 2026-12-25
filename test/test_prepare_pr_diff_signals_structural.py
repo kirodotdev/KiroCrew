@@ -19,6 +19,8 @@ import pytest
 from skill_script_helpers import load_skill_script
 from test_prepare_pr_diff_signals import _git, _git_env
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
 SCRIPT = PREPARE_PR / "scripts" / "diff_signals.py"
@@ -102,6 +104,7 @@ def _git_out(repo: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         env=_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
 
 

@@ -63,6 +63,8 @@ vi.mock('../api/client', () => ({
     chatSlotModel: vi.fn().mockResolvedValue({}),
     chatMode: vi.fn().mockResolvedValue({}),
     listInstances: vi.fn().mockResolvedValue({ instances: [], warm_set_cap: 5 }),
+    // Task Runner's rail row shows only once the config says it is on.
+    kirocrewConfig: vi.fn().mockResolvedValue({ taskrunner: { enabled: true } }),
   },
   isAuthBannerShown: vi.fn(() => false),
   ApiError: class ApiError extends Error {
@@ -264,7 +266,10 @@ describe('App nav rail — rows declare and display their chord', () => {
 
   it('declares the chord on the row via aria-keyshortcuts', async () => {
     renderWithProviders(<App />, { route: '/chat' })
-    await waitFor(() => expect(screen.getByRole('button', { name: RAIL_ROWS[0].name })).toBeInTheDocument())
+    // Every row, not just the first: Task Runner's appears only once the config loads.
+    for (const { name } of RAIL_ROWS) {
+      await waitFor(() => expect(screen.getByRole('button', { name })).toBeInTheDocument())
+    }
     for (const { name, aria } of RAIL_ROWS) {
       expect(screen.getByRole('button', { name }), `${name} row`).toHaveAttribute('aria-keyshortcuts', aria)
     }
@@ -280,7 +285,9 @@ describe('App nav rail — rows declare and display their chord', () => {
 
   it('shows the display chord as decoration, located by row identity rather than by the value asserted', async () => {
     renderWithProviders(<App />, { route: '/chat' })
-    await waitFor(() => expect(screen.getByTestId('nav-shortcut-chat')).toBeInTheDocument())
+    for (const { navId } of RAIL_ROWS) {
+      await waitFor(() => expect(screen.getByTestId(`nav-shortcut-${navId}`)).toBeInTheDocument())
+    }
     for (const { navId, display } of RAIL_ROWS) {
       const badge = screen.getByTestId(`nav-shortcut-${navId}`)
       expect(badge, `${navId} badge`).toHaveTextContent(display)
@@ -300,7 +307,9 @@ describe('App nav rail — rows declare and display their chord', () => {
 
   it('keeps the chord out of the row accessible name', async () => {
     renderWithProviders(<App />, { route: '/chat' })
-    await waitFor(() => expect(screen.getByTestId('nav-shortcut-chat')).toBeInTheDocument())
+    for (const { navId } of RAIL_ROWS) {
+      await waitFor(() => expect(screen.getByTestId(`nav-shortcut-${navId}`)).toBeInTheDocument())
+    }
     // The badge is rendered (asserted above), so fetching each row by its EXACT
     // name is the assertion: were the badge announced, the name would be
     // "Sessions Alt + C" and these queries would fail.

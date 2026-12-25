@@ -32,6 +32,8 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
 from kiro_crew.skills import SkillHasNestedSkills
+from kiro_crew.skills_uninstalled import UninstallNotRecorded
+from kiro_crew.user_json import NOT_UTF8_REASON, wide_bom_reason
 
 from ._shared import (
     _capability_manager,
@@ -289,6 +291,75 @@ def _match_package_row(
     return None
 
 
+async def api_skills_uninstalled(request: web.Request) -> web.Response:
+    """GET /api/skills/-/uninstalled — shipped skills the user deleted.
+
+    A shipped skill deleted from the dashboard is recorded so the gateway's
+    builtin sync stops reinstalling it; this lists that record (filtered to
+    names the package still ships) so the dashboard can offer a restore.
+    """
+    state: DashboardState = request.app["state"]
+    skills = _get_skills(state)
+    names = await asyncio.get_running_loop().run_in_executor(
+        discovery_executor(), skills.uninstalled_builtins
+    )
+    return web.json_response({"uninstalled": names})
+
+
+async def api_skill_restore_builtin(request: web.Request) -> web.Response:
+    """POST /api/skills/-/restore-builtin — body {name}. Reinstall a deleted shipped skill."""
+    denied = _deny_non_owner_skill_operation(request, "skill_restore_builtin")
+    if denied is not None:
+        return denied
+    state: DashboardState = request.app["state"]
+    skills = _get_skills(state)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    name = str(body.get("name", "")).strip()
+    if not name:
+        return web.json_response({"error": "name required", "code": "name_required"}, status=400)
+    try:
+        ok = await asyncio.get_running_loop().run_in_executor(
+            discovery_executor(), _under_skill_write_lock, skills.restore_builtin, name
+        )
+    except Exception:
+        logger.exception("Restoring shipped skill %s failed", name)
+        ok = None
+    try:
+        _sel().log_tool_invocation(
+            session_key="",
+            agent="api",
+            source="dashboard",
+            tool_name="api_skill_restore_builtin",
+            tool_kind="skill",
+            outcome="ok" if ok else ("error" if ok is None else "rejected"),
+            metadata={"name": name},
+        )
+    except Exception:  # noqa: BLE001 — never 500 on an audit write
+        logger.debug("Could not audit skill restore outcome", exc_info=True)
+    if ok is None:
+        return web.json_response({"error": "internal error", "code": "internal_error"}, status=500)
+    if not ok:
+        return web.json_response(
+            {"error": f"'{name}' is not an uninstalled shipped skill", "code": "not_uninstalled"},
+            status=404,
+        )
+    return web.json_response({"ok": True})
+
+
+def _skill_not_utf8(raw: bytes) -> web.Response:
+    """The 404 a skill the loader cannot read answers, for a SKILL.md that is not UTF-8
+    text (a UTF-16 save on Windows), with the repair the prompt routes name."""
+    reason = wide_bom_reason(raw) or NOT_UTF8_REASON
+    return web.json_response(
+        {"error": f"SKILL.md cannot be read: {reason}", "code": "skill_not_found"}, status=404
+    )
+
+
 async def api_skill_detail(request: web.Request) -> web.Response:
     """GET/PUT/DELETE /api/skills/{name} — get, update, or delete a skill.
 
@@ -365,13 +436,23 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
         # both go to a thread the way discover.py already routes the same two calls.
         nested: list[str] = []
         refusal = ""
+        not_recorded = ""
         try:
-            ok = await asyncio.to_thread(skills.delete_skill, name)
+            # Under the write lock: deleting a built-in also records it as
+            # uninstalled, and restore re-runs the builtin sync under this same
+            # lock. Without it a restore's sync could read the record before this
+            # delete lands and then reinstall the skill this request just removed.
+            ok = await asyncio.to_thread(_under_skill_write_lock, skills.delete_skill, name)
         except SkillHasNestedSkills as exc:
             ok, nested, refusal = False, exc.nested, str(exc)
+        except UninstallNotRecorded as exc:
+            logger.warning("Skill delete was not recorded: %s", exc)
+            ok, not_recorded = False, str(exc)
         metadata: dict[str, object] = {"name": name}
         if nested:
             metadata.update(reason="has_nested_skills", nested=nested)
+        if not_recorded:
+            metadata.update(reason="uninstall_not_recorded")
         try:
             _sel().log_tool_invocation(
                 session_key="",
@@ -379,11 +460,17 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
                 source="dashboard",
                 tool_name="api_skill_delete",
                 tool_kind="skill",
-                outcome="ok" if ok else "rejected",
+                outcome="ok" if ok else ("error" if not_recorded else "rejected"),
                 metadata=metadata,
             )
         except Exception:  # noqa: BLE001 — the mutation is committed; never 500 on an audit write
             logger.debug("Could not audit skill delete outcome", exc_info=True)
+        if not_recorded:
+            # The directory is gone but the record is not, so the next start
+            # reinstalls the skill: the delete did not finish.
+            return web.json_response(
+                {"error": not_recorded, "code": "skill_uninstall_not_recorded"}, status=500
+            )
         if nested:
             # A delete removes exactly the skill it names: the nested skills live
             # inside this one's directory, so they go first, each by its own name.
@@ -439,6 +526,8 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
             )
         base_hash: str | None = raw_hash
 
+        unreadable: list[bytes] = []
+
         def _compare_and_update() -> str:
             # Serialized so two dashboard saves cannot both verify the same
             # base before either writes. A writer outside this process takes
@@ -446,7 +535,11 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
             # to one thread hop rather than closed.
             with _SKILL_WRITE_LOCK:
                 if base_hash is not None:
-                    current = skills.load_skill(name)
+                    try:
+                        current = skills.load_skill(name)
+                    except UnicodeDecodeError as exc:
+                        unreadable.append(bytes(exc.object))  # not UTF-8 text: not readable
+                        current = None
                     if current is None:
                         # An unreadable or refused file cannot be verified
                         # against the base, so it is not written.
@@ -490,6 +583,8 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
         except Exception:  # noqa: BLE001 — the mutation is committed; never 500 on an audit write
             logger.debug("Could not audit skill update outcome", exc_info=True)
         if not ok:
+            if unreadable:
+                return _skill_not_utf8(unreadable[0])
             return web.json_response({"error": "not found", "code": "skill_not_found"}, status=404)
         return web.json_response({"ok": True})
 
@@ -499,7 +594,13 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
         denied = _deny_foreign_app_skill_slot(request, state, session_key, "skill_detail")
         if denied is not None:
             return denied
-    content = skills.load_skill(name)
+    # The text comes back newline-folded; ``crlf`` records whether the file on
+    # disk is all CRLF, so the editor can save it with the ending it has.
+    crlf: list[bool] = []
+    try:
+        content = skills.load_skill(name, crlf_out=crlf)
+    except UnicodeDecodeError as exc:
+        return _skill_not_utf8(exc.object)
     package_row_missed = name.startswith("package/")
     if content is None and name.startswith("package/"):
         pkg_name = name[len("package/") :]  # strip "package/" prefix
@@ -587,6 +688,7 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
             "name": name,
             "content": content,
             "hash": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            "eol": "crlf" if crlf and crlf[0] else "lf",
         }
     )
 

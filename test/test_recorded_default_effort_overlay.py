@@ -336,12 +336,17 @@ class TestTheSpawnClear:
                 "_prewarm_allowance",
                 return_value=chat_runner._RESUME_PREFETCH_MAX_LIVE,
             ),
+            patch.object(
+                chat_runner,
+                "_prewarm_start_allowance",
+                return_value=chat_runner._RESUME_PREFETCH_MAX_LIVE,
+            ),
             patch.dict(chat_runner._armed_prefetches, {}, clear=True),
         ):
             await _eager_spawn(state, slot, debounce=0)
 
         assert state.sessions.get_or_create.await_args.kwargs["clear_effort_overlay"] is True
-        state.sessions.remove.assert_awaited_once_with("dashboard:test")
+        state.sessions.remove.assert_awaited_once_with("dashboard:test", forget_unused_start=True)
         assert slot._effort_overlay_clear is True
 
     @pytest.mark.asyncio
@@ -358,6 +363,11 @@ class TestTheSpawnClear:
             patch.object(
                 chat_runner,
                 "_prewarm_allowance",
+                return_value=chat_runner._RESUME_PREFETCH_MAX_LIVE,
+            ),
+            patch.object(
+                chat_runner,
+                "_prewarm_start_allowance",
                 return_value=chat_runner._RESUME_PREFETCH_MAX_LIVE,
             ),
             patch.dict(chat_runner._armed_prefetches, {}, clear=True),

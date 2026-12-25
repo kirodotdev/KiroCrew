@@ -35,6 +35,12 @@ describe('ImportPanel', () => {
     expect(event.detail?.continueOnboarding).toBeFalsy()
   })
 
+  it('keeps what the import brings in behind the info button beside it', () => {
+    render(<ImportPanel />)
+    const tip = screen.getByRole('button', { name: 'More information' })
+    expect(tip).toHaveAttribute('title', expect.stringContaining('sessions, memories, workspaces'))
+  })
+
   it('hosts the configuration backup section (moved from Overview > Import/Export)', () => {
     render(<ImportPanel />)
     expect(screen.getByText('Back up & restore configuration')).toBeInTheDocument()

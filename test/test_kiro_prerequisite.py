@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from kiro_prerequisite_helpers import _agents_dir_never_the_real_home  # noqa: F401
 from kiro_prerequisite_helpers import _isolate_agent_specs  # noqa: F401
+from kiro_prerequisite_helpers import _kiro_cli_runs_here  # noqa: F401
 from kiro_prerequisite_helpers import _make_executable, _no_audit
 from named_cases_helpers import named_cases
 
@@ -88,6 +89,28 @@ class TestHostSandboxReadiness:
         assert ("opencode" in status["sandbox_blocked_backends"]) is blocked
         # The floor is per harness: an enforced harness with no entry stays held back.
         assert "codex" in status["sandbox_blocked_backends"]
+
+    @pytest.mark.asyncio
+    async def test_native_windows_holds_back_only_what_a_session_start_refuses(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A harness the Windows harness mask runs is not shown as blocked in first-run setup."""
+        from kiro_crew import sandbox, sandbox_windows
+        from kiro_crew.agent_sdk.tool_gate import WINDOWS_MASK_STATE_FOLDERS
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(sandbox_windows, "mask_refusal", lambda mode: "")
+        monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "auto")
+        monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
+        monkeypatch.setattr(sandbox, "_inside_kirocrew_sandbox", lambda: False)
+        monkeypatch.setattr(sandbox, "detect_backend", lambda **kwargs: "none")
+        monkeypatch.setattr(
+            prerequisite_module, "find_kiro_cli_candidates", lambda *args, **kwargs: []
+        )
+        service = KiroPrerequisiteService(home=tmp_path, environ={}, audit_writer=_no_audit)
+        status = await service.snapshot(force=True)
+        assert not set(WINDOWS_MASK_STATE_FOLDERS) & set(status["sandbox_blocked_backends"])
+        assert "goose" in status["sandbox_blocked_backends"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

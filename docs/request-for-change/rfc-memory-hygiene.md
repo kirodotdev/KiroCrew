@@ -1,12 +1,12 @@
 ---
 title: Keep semantic memory small enough for consolidation to dedupe against
-status: draft
+status: accepted
 author: iamwhatever
 created: 2026-10-22
-last-audited: 2026-11-20
-audited-at: 0c5d8bd5f3
+last-audited: 2026-12-15
+audited-at: 36fa527291
 doc-pr: null
-implementation-prs: [24511]
+implementation-prs: [24511, 23591]
 tracking-issues: [16354]
 supersedes: []
 superseded-by: []
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Keep semantic memory small enough for consolidation to dedupe against
 
-- Status: draft (no acceptance recorded, so the First Principles lane does not read parts 2 to 4 as decided). Part 1, as amended on 2026-10-26, is on main from [#24511](https://github.com/kirodotdev/KiroCrew/pull/24511): `memory.kind_routing` and the `SemanticRejectCode.WORK_STATE` refusal; since 2026-11-20 `memory.kind_routing` defaults to `enforce` by the owner's decision on early shadow data, with `off` as the rollback; its `shadow` mode has since been removed (a stored `shadow` reads as `enforce`). Parts 2 to 4 are not built: `_bounded_semantic_table` still keeps the newest rows, and no daily sweep or fact restore exists.
+- Status: accepted. Maintainer bolichen97 accepted part 2 on 2026-12-15 as a default-off experiment, in [the design sign-off on #23591](https://github.com/kirodotdev/KiroCrew/pull/23591#issuecomment-7752265136): the default `memory.consolidation_selection: newest` stays byte for byte as main, and only an owner who opts in to `relevance` gets the five-pool selection that part 2 now describes, and the deletes it can reach. Part 2 is built in [#23591](https://github.com/kirodotdev/KiroCrew/pull/23591) and takes effect when it merges. Part 1, as amended on 2026-10-26, is on main from [#24511](https://github.com/kirodotdev/KiroCrew/pull/24511): `memory.kind_routing` and the `SemanticRejectCode.WORK_STATE` refusal; since 2026-11-20 `memory.kind_routing` defaults to `enforce` by the owner's decision on early shadow data, with `off` as the rollback; its `shadow` mode has since been removed (a stored `shadow` reads as `enforce`). Parts 3 and 4 are not built: no daily sweep or fact restore exists. Code references were read at `36fa527291`.
 - Author: iamwhatever
 - Created: 2026-10-22
 - Tracks [#16354](https://github.com/kirodotdev/KiroCrew/issues/16354) and answers its "Direction to decide".
@@ -129,34 +129,63 @@ default, `shadow` was removed: the setting takes `off` or `enforce`, and a store
 
 ### 2. Pick the table by relevance (the hybrid in #16354)
 
-Answer to #16354: **hybrid**. Over the cap, fill the same 64 KiB budget in two
-slices:
+Answer to #16354: **hybrid**, behind a setting. As first proposed, the same 64 KiB
+budget held two slices: about three quarters rows nearest the span, a quarter the
+newest. The design accepted on 2026-12-15 and built in #23591 differs: it fills the
+budget from five pools, because two slices still leave two kinds of row unshown for
+good. Old rows nothing in the span matches are never shown, so they can never be
+deleted. A lesson can only be deleted once it is shown, and lessons compete with
+facts on recency.
 
-1. Rows nearest the span being consolidated, ranked by the existing V1 hybrid
-   scorer (`semantic_candidates_v1`, which scores with `_hybrid_score`). The span
-   text is the query. This is one embed per job.
-2. The newest rows, as today, in the space left.
+`memory.consolidation_selection` picks the cut of an over-cap table:
 
-A default split of about three quarters relevance and one quarter recency is a
-starting point to tune, not a fixed rule.
+- `newest` (the default) is the newest-first cut that main has today, word for word
+  (`_newest_semantic_table`). No row is scored and nothing new is stored.
+- `relevance` (opt-in) fills the block from five pools, in order. Each row is taken
+  once and priced at what it adds to the rendered block
+  (`history_consolidation_selection._bounded_semantic_table`):
+  1. **Rotation**, up to 8 KiB (`_SEMANTIC_ROTATION_CHARS_PER_CONSOLIDATION`): the
+     rows after the last key the previous pass's slice reached, in key order and
+     wrapping. Its first row only has to fit the block, so every slice reaches at
+     least one row past the cursor. This is the pool that makes every row
+     deletable in turn.
+  2. **Lessons**, up to 8 KiB (`_SEMANTIC_LESSON_CHARS_PER_CONSOLIDATION`):
+     `lesson.*` rows, newest first. Not ranked by relevance: `write_lesson` already
+     dedups a new lesson against its whole scope.
+  3. **Recency**, up to 8 KiB (`_SEMANTIC_RECENCY_CHARS_PER_CONSOLIDATION`): the
+     newest facts, including rows whose vector is still deferred.
+  4. **Relevance**, the rest: facts that score above zero against the span's user
+     rows, best first.
+  5. **Backfill**: whatever still fits, newest first, lessons last.
 
-Recency-only cannot surface the original that a new row would duplicate.
-Relevance-only would hide the rows most recently written, which are the likeliest
-to be touched again. The hybrid keeps both.
+  The three allowances cap their pools and reserve nothing. A row wider than the
+  room is passed over, never cut.
+
+Relevance is `score_consolidation_rows`
+(`vector_memory_runtime/consolidation_relevance.py`). It is the V1 chat path's row
+score (`text_scoring._semantic_row_score`): key words count 3, value words 1, blended
+with the cosine of one `PRIORITY_BULK` embed of the span against the stored row
+vectors. A span is many messages, so a word that more than a tenth of the rows hold
+does not count. The embed has a 20 s deadline and the scan stops waiting 10 s later.
+Any failure falls back to rotation and recency, so a pass never raises on it.
+
+The rotation's position is one `memory_meta` key,
+`consolidation.semantic_rotation_after`. It moves by compare-and-set only after the
+model's answer is applied, under the same write hold as the pass's other writes. Two
+passes can show a slice twice but never skip one.
 
 What stays the same:
 
 - The visible set is exactly the rows rendered. `_withhold_unseen_deletes`
   reads that set and is unchanged.
-- `_SEMANTIC_OMISSION_NOTICE` still tells the model the table is partial.
+- The omission notice still tells the model the table is partial. Under
+  `relevance` it says relevance chose the rows only when some row scored above zero.
 - Rows render in key order, whole or not at all, as now.
-- A store under the cap renders whole and byte-identical to today.
+- A store under the cap renders whole and byte-identical to today, under either
+  setting, and costs no embed.
 
-Lessons need no relevance slice for dedup, because `write_lesson` already checks
-the whole scope. They keep their recency slice.
-
-The spec paragraph on the bounded table in
-`docs/system-specs/modules/memory-skills-hooks.md` changes in the same PR as the code.
+The spec section on the bounded table in
+`docs/system-specs/modules/memory-skills-hooks.md` describes the built design.
 
 ### 3. A deterministic daily sweep, no LLM
 
@@ -253,7 +282,8 @@ a time. Turning a flag off stops new retirements and leaves earlier ones restora
 
 1. Part 1 behind a flag, on by default for new installs after one release of
    report-only logging.
-2. Part 2 behind a flag. Compare duplicate creates per job with it on and off.
+2. Part 2 behind `memory.consolidation_selection`, default `newest`. Compare
+   duplicate creates per job with it on and off before the default changes.
 3. Part 3 in dry-run for at least a week. Read the reports, then enable apply with
    the per-run bound.
 4. Part 4's fact restore lands before part 3 can apply.
@@ -273,7 +303,8 @@ Read daily, per store:
 
 1. Should a screened write be refused, or rewritten as an episodic event? Refusal
    is simpler; rewriting keeps the event.
-2. Is 3/4 relevance and 1/4 recency a sound default split?
+2. Is 3/4 relevance and 1/4 recency a sound default split? Answered on
+   2026-12-15: the accepted design uses the five pools in part 2 instead.
 3. Should the aged rule wait for a fact recall stamp, or ship on `updated_at`?
 4. Once the store fits under the cap, should the table budget drop below 64 KiB?
 5. Should the sweep report surface in the dashboard as the start of #19830's

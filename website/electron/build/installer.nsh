@@ -10,8 +10,9 @@
 ; thread. Fresh installs retain the native finish page. Updates skip every
 ; decision page, keep that progress page visible, then relaunch and close.
 ;
-; SCOPE: exactly one directory -- the electron-updater cache under $LOCALAPPDATA,
-; which the generated uninstaller cannot reach (it only ever clears $APPDATA).
+; SCOPE: outside the install directory, exactly one directory -- the
+; electron-updater cache under $LOCALAPPDATA, which the generated uninstaller
+; cannot reach (it only ever clears $APPDATA).
 ;
 ; DELETING A DIRECTORY ANOTHER INSTALL MIGHT OWN IS THE HAZARD HERE, so the only
 ; path removed is one derived from THIS build's own package name. Nothing is
@@ -46,7 +47,7 @@
 ; less its terminating NUL), and the longest directory it can create there
 ; (CreateDirectoryW also reserves 12 characters for an 8.3 file name). Without the
 ; long-path opt-in, which its manifest does not carry, neither limit lifts.
-; packaging/check_windows_path_budget.py turns the first into a build budget.
+; packaging/check_windows_path_budget.py turns both into build budgets.
 !define KIRO_MAX_MOVE_PATH 259
 !define KIRO_MAX_MOVE_DIR 247
 
@@ -112,63 +113,6 @@ LangString KiroUnmovableFile 1055 "${PRODUCT_NAME} güncellenmedi ve yüklü sü
 LangString KiroUnmovableFile 1054 "ไม่ได้อัปเดต ${PRODUCT_NAME} และเวอร์ชันที่ติดตั้งยังใช้งานได้ หากต้องการอัปเดต ให้ถอนการติดตั้ง ${PRODUCT_NAME} แล้วเรียกใช้ตัวติดตั้งนี้อีกครั้ง เซสชันและการตั้งค่าของคุณจะยังคงอยู่$\r$\n$\r$\nเส้นทางของไฟล์ที่ติดตั้งนี้ยาวเกินกว่าที่การอัปเดตจะย้ายได้:"
 LangString KiroUnmovableFile 1066 "${PRODUCT_NAME} chưa được cập nhật và phiên bản đã cài đặt vẫn hoạt động. Để cập nhật, hãy gỡ cài đặt ${PRODUCT_NAME}, rồi chạy lại trình cài đặt này. Phiên làm việc và cài đặt của bạn được giữ lại.$\r$\n$\r$\nĐường dẫn của tệp đã cài đặt này quá dài nên bản cập nhật không thể di chuyển tệp:"
 
-; A fresh install can finish before the default agent is usable. Keep this
-; handoff on the native Finish page: the shell must never download Kiro CLI or
-; start its login flow, but users should learn about both before first launch.
-LangString KiroCliPrerequisiteText 1033 "${PRODUCT_NAME} is installed. The default Kiro agent requires Kiro CLI, installed separately, and the command kiro-cli login. Use the official setup guide below."
-LangString KiroCliPrerequisiteText 1031 "${PRODUCT_NAME} ist installiert. Der standardmäßige Kiro-Agent benötigt die separat installierte Kiro CLI und den Befehl kiro-cli login. Verwenden Sie die offizielle Anleitung unten."
-LangString KiroCliPrerequisiteText 1036 "${PRODUCT_NAME} est installé. L'agent Kiro par défaut nécessite Kiro CLI, installé séparément, puis la commande kiro-cli login. Consultez le guide officiel ci-dessous."
-LangString KiroCliPrerequisiteText 3082 "${PRODUCT_NAME} está instalado. El agente Kiro predeterminado requiere instalar Kiro CLI por separado y ejecutar kiro-cli login. Consulta la guía oficial de abajo."
-LangString KiroCliPrerequisiteText 2052 "${PRODUCT_NAME} 已安装。默认 Kiro 代理需要单独安装 Kiro CLI，并运行 kiro-cli login。请使用下方的官方设置指南。"
-LangString KiroCliPrerequisiteText 1028 "${PRODUCT_NAME} 已安裝。預設 Kiro 代理需要另外安裝 Kiro CLI，並執行 kiro-cli login。請使用下方的官方設定指南。"
-LangString KiroCliPrerequisiteText 1041 "${PRODUCT_NAME} がインストールされました。既定の Kiro エージェントには、Kiro CLI の別途インストールと kiro-cli login の実行が必要です。以下の公式ガイドをご覧ください。"
-LangString KiroCliPrerequisiteText 1042 "${PRODUCT_NAME}이(가) 설치되었습니다. 기본 Kiro 에이전트를 사용하려면 Kiro CLI를 별도로 설치하고 kiro-cli login을 실행해야 합니다. 아래 공식 설정 가이드를 이용하세요."
-LangString KiroCliPrerequisiteText 1040 "${PRODUCT_NAME} è installato. L'agente Kiro predefinito richiede Kiro CLI, installato separatamente, e il comando kiro-cli login. Consulta la guida ufficiale qui sotto."
-LangString KiroCliPrerequisiteText 1043 "${PRODUCT_NAME} is geïnstalleerd. De standaard Kiro-agent vereist een apart geïnstalleerde Kiro CLI en de opdracht kiro-cli login. Gebruik de officiële handleiding hieronder."
-LangString KiroCliPrerequisiteText 1030 "${PRODUCT_NAME} er installeret. Standardagenten Kiro kræver, at Kiro CLI installeres separat, og at kiro-cli login køres. Brug den officielle vejledning nedenfor."
-LangString KiroCliPrerequisiteText 1053 "${PRODUCT_NAME} är installerat. Kiro-standardagenten kräver att Kiro CLI installeras separat och att kiro-cli login körs. Använd den officiella guiden nedan."
-LangString KiroCliPrerequisiteText 1044 "${PRODUCT_NAME} er installert. Standardagenten Kiro krever at Kiro CLI installeres separat, og at kiro-cli login kjøres. Bruk den offisielle veiledningen nedenfor."
-LangString KiroCliPrerequisiteText 1035 "${PRODUCT_NAME} on asennettu. Kiro-oletusagentti edellyttää, että Kiro CLI asennetaan erikseen ja komento kiro-cli login suoritetaan. Käytä alla olevaa virallista opasta."
-LangString KiroCliPrerequisiteText 1049 "${PRODUCT_NAME} установлено. Для агента Kiro по умолчанию нужно отдельно установить Kiro CLI и выполнить kiro-cli login. Используйте официальное руководство ниже."
-LangString KiroCliPrerequisiteText 2070 "O ${PRODUCT_NAME} está instalado. O agente Kiro padrão requer a instalação separada do Kiro CLI e o comando kiro-cli login. Use o guia oficial abaixo."
-LangString KiroCliPrerequisiteText 1046 "O ${PRODUCT_NAME} está instalado. O agente Kiro predefinido requer a instalação separada do Kiro CLI e o comando kiro-cli login. Use o guia oficial abaixo."
-LangString KiroCliPrerequisiteText 1045 "${PRODUCT_NAME} jest zainstalowany. Domyślny agent Kiro wymaga osobnej instalacji Kiro CLI i uruchomienia kiro-cli login. Skorzystaj z oficjalnego przewodnika poniżej."
-LangString KiroCliPrerequisiteText 1058 "${PRODUCT_NAME} установлено. Для стандартного агента Kiro потрібно окремо встановити Kiro CLI та виконати kiro-cli login. Скористайтеся офіційним посібником нижче."
-LangString KiroCliPrerequisiteText 1029 "${PRODUCT_NAME} je nainstalován. Výchozí agent Kiro vyžaduje samostatnou instalaci Kiro CLI a spuštění kiro-cli login. Použijte oficiální návod níže."
-LangString KiroCliPrerequisiteText 1051 "${PRODUCT_NAME} je nainštalovaný. Predvolený agent Kiro vyžaduje samostatnú inštaláciu Kiro CLI a spustenie kiro-cli login. Použite oficiálny návod nižšie."
-LangString KiroCliPrerequisiteText 1038 "A(z) ${PRODUCT_NAME} telepítve van. Az alapértelmezett Kiro-ügynökhöz külön kell telepíteni a Kiro CLI-t, majd futtatni a kiro-cli login parancsot. Használja az alábbi hivatalos útmutatót."
-LangString KiroCliPrerequisiteText 1025 "تم تثبيت ${PRODUCT_NAME}. يتطلب وكيل Kiro الافتراضي تثبيت Kiro CLI بشكل منفصل وتشغيل الأمر kiro-cli login. استخدم دليل الإعداد الرسمي أدناه."
-LangString KiroCliPrerequisiteText 1055 "${PRODUCT_NAME} yüklendi. Varsayılan Kiro aracısı için Kiro CLI'ın ayrıca yüklenmesi ve kiro-cli login komutunun çalıştırılması gerekir. Aşağıdaki resmi kılavuzu kullanın."
-LangString KiroCliPrerequisiteText 1054 "ติดตั้ง ${PRODUCT_NAME} แล้ว เอเจนต์ Kiro เริ่มต้นต้องติดตั้ง Kiro CLI แยกต่างหากและเรียกใช้ kiro-cli login โปรดใช้คู่มืออย่างเป็นทางการด้านล่าง"
-LangString KiroCliPrerequisiteText 1066 "Đã cài đặt ${PRODUCT_NAME}. Tác nhân Kiro mặc định yêu cầu cài riêng Kiro CLI và chạy kiro-cli login. Hãy dùng hướng dẫn chính thức bên dưới."
-
-LangString KiroCliPrerequisiteLink 1033 "Open the Kiro CLI setup guide"
-LangString KiroCliPrerequisiteLink 1031 "Kiro CLI-Einrichtungsanleitung öffnen"
-LangString KiroCliPrerequisiteLink 1036 "Ouvrir le guide de configuration de Kiro CLI"
-LangString KiroCliPrerequisiteLink 3082 "Abrir la guía de configuración de Kiro CLI"
-LangString KiroCliPrerequisiteLink 2052 "打开 Kiro CLI 设置指南"
-LangString KiroCliPrerequisiteLink 1028 "開啟 Kiro CLI 設定指南"
-LangString KiroCliPrerequisiteLink 1041 "Kiro CLI セットアップガイドを開く"
-LangString KiroCliPrerequisiteLink 1042 "Kiro CLI 설정 가이드 열기"
-LangString KiroCliPrerequisiteLink 1040 "Apri la guida di configurazione di Kiro CLI"
-LangString KiroCliPrerequisiteLink 1043 "Installatiehandleiding voor Kiro CLI openen"
-LangString KiroCliPrerequisiteLink 1030 "Åbn opsætningsvejledningen til Kiro CLI"
-LangString KiroCliPrerequisiteLink 1053 "Öppna installationsguiden för Kiro CLI"
-LangString KiroCliPrerequisiteLink 1044 "Åpne oppsettsveiledningen for Kiro CLI"
-LangString KiroCliPrerequisiteLink 1035 "Avaa Kiro CLI:n määritysopas"
-LangString KiroCliPrerequisiteLink 1049 "Открыть руководство по настройке Kiro CLI"
-LangString KiroCliPrerequisiteLink 2070 "Abrir o guia de configuração do Kiro CLI"
-LangString KiroCliPrerequisiteLink 1046 "Abrir o guia de configuração do Kiro CLI"
-LangString KiroCliPrerequisiteLink 1045 "Otwórz przewodnik konfiguracji Kiro CLI"
-LangString KiroCliPrerequisiteLink 1058 "Відкрити посібник із налаштування Kiro CLI"
-LangString KiroCliPrerequisiteLink 1029 "Otevřít návod k nastavení Kiro CLI"
-LangString KiroCliPrerequisiteLink 1051 "Otvoriť návod na nastavenie Kiro CLI"
-LangString KiroCliPrerequisiteLink 1038 "A Kiro CLI beállítási útmutatójának megnyitása"
-LangString KiroCliPrerequisiteLink 1025 "فتح دليل إعداد Kiro CLI"
-LangString KiroCliPrerequisiteLink 1055 "Kiro CLI kurulum kılavuzunu aç"
-LangString KiroCliPrerequisiteLink 1054 "เปิดคู่มือการตั้งค่า Kiro CLI"
-LangString KiroCliPrerequisiteLink 1066 "Mở hướng dẫn thiết lập Kiro CLI"
-
 !ifndef BUILD_UNINSTALLER
 
 Var KiroInstallDir
@@ -195,10 +139,11 @@ Var KiroAppExeName
 ; physically exists beside the root this update writes.
 Var KiroStaleSibling
 Var KiroStaleSiblingProbe
-; KiroClearUnmovableFiles: the install root being walked, the length of the
-; previous uninstaller's move root, and the first installed file that cannot be
-; moved there ("" when none).
+; KiroClearUnmovableFiles: the install root being walked, the prefix its file
+; operations put before it, the length of the previous uninstaller's move root,
+; and the first installed file that cannot be moved there ("" when none).
 Var KiroWalkRoot
+Var KiroWalkPrefix
 Var KiroMoveRootLength
 Var KiroUnmovable
 
@@ -269,9 +214,10 @@ Function .onGUIEnd
 FunctionEnd
 
 ; electron-builder's generated uninstaller removes $INSTDIR recursively. A
-; fresh install must therefore own a directory that did not exist beforehand.
-; Normalize a /D override to a product-name leaf and keep nesting past any
-; collision. Registered updates retain their existing install root.
+; fresh install must therefore own a directory that did not exist beforehand,
+; or one that already holds this app's executable. Normalize a /D override to a
+; product-name leaf and keep nesting past any other collision. Registered
+; updates retain their existing install root.
 ;
 ; AN UPDATE NEVER RELOCATES THE INSTALL, and that is checked FIRST -- before the
 ; registry-derived guards below, not through them. electron-updater re-runs this
@@ -389,6 +335,14 @@ Function KiroEnsureAppInstallDir
   ${EndIf}
 
   KiroCheckFreshInstallDir:
+  ; A product-name folder holding this app's executable is one of our install
+  ; roots (the update bypass's proof), not a collision: an update interrupted
+  ; after the old uninstaller removed the registration leaves one, and
+  ; installing over it repairs it instead of nesting a second copy below it.
+  ${If} $KiroAppExeName != ""
+  ${AndIf} ${FileExists} "$KiroInstallDir\$KiroAppExeName"
+    Goto KiroFreshInstallDirReady
+  ${EndIf}
   IfFileExists "$KiroInstallDir\*.*" KiroFreshInstallDirExists 0
   IfFileExists "$KiroInstallDir" KiroFreshInstallDirExists KiroFreshInstallDirReady
 
@@ -414,14 +368,27 @@ FunctionEnd
 ; ${KIRO_MAX_MOVE_PATH} characters or sits in a directory past
 ; ${KIRO_MAX_MOVE_DIR}, and the target is about 11 characters longer than the
 ; installed path, so a file Windows installed can still be one it cannot move.
+; It also fails when the installed path itself passes ${KIRO_MAX_MOVE_PATH}:
+; the move names the file by that path, and in an install folder nested a few
+; levels deep the installed path is the longer of the two.
 ; If the moves back are interrupted (a restart, a killed installer), the files
 ; already moved stay in %TEMP% and the install is left without them.
 ;
-; So every file is measured against the same move root first. An over-limit
+; So every file is measured by the longer of the two first. The walk lists and
+; tells directories from files by plain paths, as the uninstaller does, so a
+; directory it renames whole is measured whole; it tests and deletes a file
+; through $KiroWalkPrefix, the extended-length form, because past MAX_PATH a
+; plain-path Delete does nothing and sets no error flag. An over-limit
 ; bytecode cache (a .pyc in __pycache__) is deleted: Python compiles the module
 ; from its source instead, and earlier releases shipped such caches (the bundled
-; runtime also writes new ones beside its sources). Any other over-limit file
-; cannot be helped, so the caller stops before the uninstaller has moved a thing.
+; runtime also writes new ones beside its sources). An over-limit file of the
+; bundled engine's Node distribution (\resources\backend-dist\kas\<version>\node
+; or below) is deleted too: the engine runs only the distribution's node.exe,
+; and earlier Windows releases shipped the whole distribution, npm included.
+; node.exe and the LICENSE beside it are never deleted, so an over-limit one
+; stops the update like any other file and a refused update leaves the old
+; version's engine whole. Any other over-limit file cannot be helped, so the
+; caller stops before the uninstaller has moved a thing.
 ;
 ; The uninstaller's $PLUGINSDIR is a GetTempFileName name directly under the
 ; same user's $TEMP: a three-letter prefix, the hex form of a 16-bit number and
@@ -429,8 +396,9 @@ FunctionEnd
 ; this passes moves whatever number the uninstaller draws.
 ;
 ; Deleting from the install is safe because KiroClearUnmovableRoot walks only a
-; root holding this app's executable, and the uninstaller that follows deletes
-; every file in it anyway.
+; root holding this app's executable, and every file it deletes is a bytecode
+; cache Python rebuilds from source or a Node distribution file the engine never
+; runs.
 ;
 ; $R0 = the directory to measure, relative to $KiroWalkRoot ("" or "\a\b").
 Function KiroClearUnmovableFiles
@@ -440,6 +408,7 @@ Function KiroClearUnmovableFiles
   Push $R3
   Push $R4
   Push $R5
+  Push $R6
 
   ; $R5 = 1 when the uninstaller could not create this directory, so it cannot
   ; move any file inside it either.
@@ -456,6 +425,22 @@ Function KiroClearUnmovableFiles
   ${Else}
     StrCpy $R4 0
   ${EndIf}
+  ; $R6 = 1 when this directory is the bundled engine's Node distribution or
+  ; below it: the segment after \resources\backend-dist\kas\<version> is node.
+  ; The appended "\" stops the scan for the version's end on the last segment.
+  StrCpy $R6 0
+  StrCpy $R3 $R0 28
+  ${If} $R3 == "\resources\backend-dist\kas\"
+    StrCpy $R3 27
+    ${Do}
+      IntOp $R3 $R3 + 1
+      StrCpy $R2 "$R0\" 1 $R3
+    ${LoopUntil} $R2 == "\"
+    StrCpy $R2 "$R0\" 6 $R3
+    ${If} $R2 == "\node\"
+      StrCpy $R6 1
+    ${EndIf}
+  ${EndIf}
 
   FindFirst $R1 $R2 "$KiroWalkRoot$R0\*.*"
   ${DoWhile} $R2 != ""
@@ -465,16 +450,28 @@ Function KiroClearUnmovableFiles
         Push "$R0\$R2"
         Call KiroClearUnmovableFiles
       ${Else}
-        StrLen $R3 "$R0\$R2"
-        IntOp $R3 $R3 + $KiroMoveRootLength
+        ; $R3 = the longer of the installed path and the move target.
+        StrLen $R3 "$KiroWalkRoot$R0\$R2"
+        ${If} $R3 <= ${KIRO_MAX_MOVE_PATH}
+          StrLen $R3 "$R0\$R2"
+          IntOp $R3 $R3 + $KiroMoveRootLength
+        ${EndIf}
         ${If} $R3 > ${KIRO_MAX_MOVE_PATH}
         ${OrIf} $R5 == 1
           StrCpy $R3 $R2 "" -4
           ${If} $R4 == 1
           ${AndIf} $R3 == ".pyc"
-            Delete "$KiroWalkRoot$R0\$R2"
+            Delete "$KiroWalkPrefix$KiroWalkRoot$R0\$R2"
           ${EndIf}
-          ${If} ${FileExists} "$KiroWalkRoot$R0\$R2"
+          ; Never node.exe, nor the LICENSE in the directory holding it.
+          ${If} $R6 == 1
+          ${AndIf} $R2 != "node.exe"
+            ${IfNot} ${FileExists} "$KiroWalkPrefix$KiroWalkRoot$R0\node.exe"
+            ${OrIf} $R2 != "LICENSE"
+              Delete "$KiroWalkPrefix$KiroWalkRoot$R0\$R2"
+            ${EndIf}
+          ${EndIf}
+          ${If} ${FileExists} "$KiroWalkPrefix$KiroWalkRoot$R0\$R2"
           ${AndIf} $KiroUnmovable == ""
             StrCpy $KiroUnmovable "$KiroWalkRoot$R0\$R2"
           ${EndIf}
@@ -485,6 +482,7 @@ Function KiroClearUnmovableFiles
   ${Loop}
   FindClose $R1
 
+  Pop $R6
   Pop $R5
   Pop $R4
   Pop $R3
@@ -502,6 +500,12 @@ Function KiroClearUnmovableRoot
   ${If} $KiroWalkRoot != ""
   ${AndIf} $KiroAppExeName != ""
   ${AndIf} ${FileExists} "$KiroWalkRoot\$KiroAppExeName"
+    ; \\?\ before the root works only for a normalized drive-letter path; a
+    ; root it does not resolve (a UNC path, say) keeps the plain form.
+    StrCpy $KiroWalkPrefix ""
+    ${If} ${FileExists} "\\?\$KiroWalkRoot\$KiroAppExeName"
+      StrCpy $KiroWalkPrefix "\\?\"
+    ${EndIf}
     Push ""
     Call KiroClearUnmovableFiles
   ${EndIf}
@@ -644,9 +648,6 @@ FunctionEnd
 
     !define MUI_FINISHPAGE_RUN
     !define MUI_FINISHPAGE_RUN_FUNCTION "StartApp"
-    !define MUI_FINISHPAGE_TEXT "$(KiroCliPrerequisiteText)"
-    !define MUI_FINISHPAGE_LINK "$(KiroCliPrerequisiteLink)"
-    !define MUI_FINISHPAGE_LINK_LOCATION "https://kiro.dev/cli/"
 
     ; The extraction page is the entire update UI. Once it reaches 100%, start
     ; the updated app through electron-builder's locked launch contract and
@@ -988,5 +989,17 @@ FunctionEnd
     DeleteRegValue SHELL_CONTEXT "${KIRO_RUN_KEY}" "${PRODUCT_NAME}"
     DetailPrint "Removing update cache: $LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"
     RMDir /r "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"
+    ; The template deletes $INSTDIR in one `RMDir /r` pass right after this
+    ; macro and retries nothing. A desktop shell reading the executable's icon
+    ; for the shortcuts that still point at it can hold the file without delete
+    ; sharing, so that pass can leave it, and $INSTDIR, behind. Delete it here
+    ; first, retrying for up to 10 seconds while something holds it.
+    ${For} $R0 1 20
+      Delete "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      ${IfNot} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+        ${ExitFor}
+      ${EndIf}
+      Sleep 500
+    ${Next}
   ${endIf}
 !macroend

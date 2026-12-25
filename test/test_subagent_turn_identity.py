@@ -119,7 +119,7 @@ async def test_stream_publishes_each_dedicated_attempt_not_shared(tmp_path, monk
             persist_member_config(cfg, "parent-member", create=True)
             from kiro_crew.history import ConversationLog
 
-            bind_private_session_store("dashboard:parent", store)
+            await asyncio.to_thread(bind_private_session_store, "dashboard:parent", store)
             await asyncio.to_thread(
                 ConversationLog().update_metadata, "dashboard:parent", {"memory_store": store}
             )
@@ -143,8 +143,10 @@ async def test_member_turn_publishes_ordinary_signed_pid_and_keeps_execution(tmp
     """Process replacement changes transport identity, not the member snapshot."""
     from kiro_crew.config.loader import KiroCrewAgentConfig
     from kiro_crew.memory_stores import persist_member_config, provision_member_memory
+    from kiro_crew.sel import sel
     from kiro_crew.subagent_persistence import create_agent_folder
 
+    sel()  # Normal gateway trust-root initialization in the fixture-owned directory.
     cfg = KiroCrewConfig.load()
     cfg.agents["identity-member"] = KiroCrewAgentConfig(kiro_agent="kirocrew")
     store = provision_member_memory(cfg, "identity-member")

@@ -53,18 +53,57 @@ def _refused_spawn_pin(info: SubagentInfo, client: object) -> str:
     own pin (``info.model``) counts: a configured role pin or a routed tier is
     the operator's default choice, and a session that stays on the backend
     default in its place keeps working as before. A refusal of another model
-    (the default a foreign pin fell back to) is not this pin's either. Never raises.
+    (the default a foreign pin fell back to) is not this pin's either.
+
+    A pin another harness's model list owns is reported too: a start that scoped
+    it out before the session listed its models records it in
+    ``model_pin_scoped_out`` (the factory's selection on the shared cache, a
+    shared runtime's selection, a Strands launch), and one judged against the
+    session's own list is asked again here (:func:`_spawn_pin_out_of_scope`).
+    Never raises.
     """
     pinned = str(info.model or "").strip()
     if not pinned or pinned == DEFAULT_MODEL:
         return ""
+    for record in ("model_pin_refused", "model_pin_scoped_out"):
+        try:
+            dropped = getattr(client, record, "")
+        except Exception:
+            return ""
+        if isinstance(dropped, str) and _names_one_model(dropped, pinned):
+            return dropped
+    return pinned if _spawn_pin_out_of_scope(pinned, client) else ""
+
+
+def _spawn_pin_out_of_scope(pinned: str, client: object) -> bool:
+    """Whether the harness *client* runs on scopes *pinned* out as another harness's model.
+
+    The same judgement every start path makes before it drops a pin to the harness
+    default: the dedicated client's startup model, the shared runtime's configured
+    model and the warm-pool claim all ask :func:`model_scope.pin_applies` with the
+    session's advertised list, and none of them records the drop in
+    ``model_pin_refused``, because for a configured pin inheriting is the intended
+    outcome. A harness that takes the model as a launch argument (Strands) advertises
+    no model list, so ``pin_applies`` has no evidence against its pin here; its
+    launch records a pin it leaves off in ``model_pin_scoped_out`` instead.
+    An unreadable backend is no evidence. Never raises.
+    """
+    from kiro_crew import model_scope
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.agent_sdk.drivers.acp import advertised_model_ids
+
     try:
-        refused = getattr(client, "model_pin_refused", "")
+        backend = getattr(getattr(client, "client", client), "backend", "")
     except Exception:
-        return ""
-    if not isinstance(refused, str) or not _names_one_model(refused, pinned):
-        return ""
-    return refused
+        return False
+    if not isinstance(backend, str) or not backend:
+        return False
+    try:
+        advertised = advertised_model_ids(getattr(client, "available_models")())
+    except Exception:
+        advertised = []
+    namespace = capabilities_for(backend).model_id_namespace
+    return not model_scope.pin_applies(pinned, namespace, advertised=advertised)
 
 
 def _names_one_model(a: str, b: str) -> bool:
@@ -92,9 +131,14 @@ def _subagent_default_model(cfg: Any = None) -> str:
     caller holding one does not load it again here.
     """
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig, normalize_agent_model
 
-        cfg = cfg if cfg is not None else KiroCrewConfig.load()
+        cfg = (
+            cfg
+            if cfg is not None
+            else load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
+        )
         model = normalize_agent_model(cfg.agent.role_models.get("subagent", ""))
         return model if isinstance(model, str) else ""
     except Exception:
@@ -109,13 +153,47 @@ def _subagent_default_effort(cfg: Any = None) -> str:
     Never raises. *cfg* as for :func:`_subagent_default_model`.
     """
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        cfg = cfg if cfg is not None else KiroCrewConfig.load()
+        cfg = (
+            cfg
+            if cfg is not None
+            else load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
+        )
         val = cfg.agent.role_efforts.get("subagent", "")
         return val if isinstance(val, str) else ""
     except Exception:
         return ""
+
+
+def _kind_role_pins(cfg: Any, task_kind: str | None, backend: str | None = None) -> tuple[str, str]:
+    """The owner's pins for the kind of work a spawn names: ``(model, effort)``.
+
+    A spawn that names a kind (``spawn_run`` ``task_kind``) takes that kind's role,
+    ``subagent_<kind>`` in ``agent.role_models`` / ``agent.role_efforts``, the way a
+    ``light`` spawn takes ``subagent_light``. It is the narrower role, so each field
+    it pins displaces the plain ``subagent`` pin for that field, and each reaches the
+    provider factory the way that pin does. A model the start's backend (*backend*,
+    ``None`` for the configured one) does not serve reads as unset, so the plain
+    role pin keeps its place. ``("", "")`` for no kind or an unpinned one. Never
+    raises: a config it cannot read pins nothing.
+    """
+    from kiro_crew.config.sections import task_kind_role
+
+    role = task_kind_role(task_kind)
+    if not role:
+        return "", ""
+    try:
+        from kiro_crew.config.loader import _model_scope_filter, normalize_agent_model
+
+        agent_cfg = cfg.agent
+        model = normalize_agent_model(agent_cfg.role_models.get(role, ""))
+        model = _model_scope_filter(cfg, backend)(model) if isinstance(model, str) else ""
+        effort = agent_cfg.role_efforts.get(role, "")
+        return model or "", effort if isinstance(effort, str) else ""
+    except Exception:
+        return "", ""
 
 
 def _pinned_model_shares(sessions: Any, info: "SubagentInfo", cfg: Any = None) -> bool:
@@ -152,13 +230,16 @@ def _pinned_model_shares(sessions: Any, info: "SubagentInfo", cfg: Any = None) -
 async def _apply_shared_start_model(info: "SubagentInfo", handle: Any, runtime: Any) -> None:
     """Put a run's session on its parent's runtime on the model the run started on.
 
-    ``info.requested_model`` is that model: the per-call model, else the
-    sub-agent role model, else a routed tier, the same value a dedicated start
-    hands the provider factory. It goes through the factory's own selection
-    (``acp_effective_model``: pin scope, then the id spelling of the backend
+    ``info.requested_model`` is that model: the per-call model, else the role
+    model for the kind of work the spawn names, else the sub-agent role model,
+    else a routed tier, the same value a dedicated start hands the provider
+    factory. It goes through the factory's own selection
+    (``acp_model_selection``: pin scope, then the id spelling of the backend
     *runtime* serves) and then through the one function that applies a start's
     model (``apply_configured_model``), so a pin is judged the same on either
-    arm. An unpinned run sends nothing and keeps the model the harness picked.
+    arm. A pin the selection scopes out is recorded on *handle*
+    (``model_pin_scoped_out``), as the factory records it on a dedicated start.
+    An unpinned run sends nothing and keeps the model the harness picked.
 
     Never raises: the session is live and owned by now, so a model that cannot
     be resolved or sent leaves it on the model it has, as a failed write does on
@@ -168,12 +249,12 @@ async def _apply_shared_start_model(info: "SubagentInfo", handle: Any, runtime: 
     if not pin or pin == DEFAULT_MODEL:
         return
 
-    def _resolve() -> str:
+    def _resolve() -> tuple[str, str]:
         from kiro_crew.agent_sdk.capabilities import capabilities_for
         from kiro_crew.config.loader import KiroCrewConfig
 
         template = info.agent or getattr(info.execution_context, "template_id", "")
-        return KiroCrewConfig.load().acp_effective_model(
+        return KiroCrewConfig.load().acp_model_selection(
             template or None,
             pin,
             namespace=capabilities_for(runtime.acp_backend).model_id_namespace,
@@ -183,7 +264,7 @@ async def _apply_shared_start_model(info: "SubagentInfo", handle: Any, runtime: 
 
     try:
         # Off the loop: the selection reads the named agent's file.
-        model = await asyncio.to_thread(_resolve)
+        model, handle.model_pin_scoped_out = await asyncio.to_thread(_resolve)
         await apply_configured_model(handle, model, backend=runtime.acp_backend)
     except Exception:
         logger.warning(
@@ -192,6 +273,16 @@ async def _apply_shared_start_model(info: "SubagentInfo", handle: Any, runtime: 
             pin,
             exc_info=True,
         )
+
+
+def _task_kind_pins_model(task_kind: str) -> bool:
+    """Whether the owner pins a model for *task_kind*'s role (``subagent_<kind>``)."""
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        return bool(_kind_role_pins(KiroCrewConfig.load(), task_kind)[0])
+    except Exception:
+        return False
 
 
 async def _route_unpinned_start(info: "SubagentInfo", kind: str, sessions: Any) -> None:
@@ -234,6 +325,10 @@ async def _route_unpinned_start(info: "SubagentInfo", kind: str, sessions: Any) 
             return
         if await asyncio.to_thread(_subagent_default_model):
             return
+        if bool(info.task_kind) and await asyncio.to_thread(_task_kind_pins_model, info.task_kind):
+            # A kind's role pin is a chosen model, like the plain role pin above:
+            # it is never routed. A kind left unpinned decides nothing.
+            return
         provider = sessions.get_provider(info.parent_session_key)
         if provider is None:
             return
@@ -262,7 +357,12 @@ async def _route_unpinned_start(info: "SubagentInfo", kind: str, sessions: Any) 
 
 
 def _spawn_effective_model(
-    model: str, agent: str, *, crew_agent: str | None = None, backend: str | None = None
+    model: str,
+    agent: str,
+    *,
+    crew_agent: str | None = None,
+    backend: str | None = None,
+    task_kind: str | None = None,
 ) -> str | None:
     """Resolve the factory's model; ``""`` means auto, ``None`` means unavailable.
 
@@ -271,9 +371,10 @@ def _spawn_effective_model(
     calls, so this verdict cannot drift from the gate it reports on. What this
     wrapper reproduces is only the CALLER side of the chain, exactly as the
     spawn path drives ``get_or_create``: the kwarg the spawn passes (explicit
-    per-spawn *model*, else the subagent role pin — see ``_run_inner``, which
-    forwards raw ``info.model`` including an explicit ``"auto"``), and, when no
-    kwarg is passed, ``session._session_model`` for *agent* (the session's own
+    per-spawn *model*, else the role pin of the named *task_kind*
+    (:func:`_kind_role_pins`), else the subagent role pin — see ``_run_inner``,
+    which forwards raw ``info.model`` including an explicit ``"auto"``), and, when
+    no kwarg is passed, ``session._session_model`` for *agent* (the session's own
     ladder: crew pin, template pin, global, installed agent file).
     An explicit empty ``crew_agent`` retains the template namespace; a member
     claim retains that member's pin and bound template. Omitted claims keep the
@@ -287,9 +388,11 @@ def _spawn_effective_model(
 
         # The kwarg the spawn path actually passes (see _run_inner): raw
         # info.model — an explicit "auto" flows through VERBATIM and the
-        # factory treats it as a truthy override — else the role pin.
-        override: str | None = model or _subagent_default_model() or None
+        # factory treats it as a truthy override — else the kind's role pin,
+        # else the plain role pin.
         cfg = KiroCrewConfig.load()
+        kind_model, _kind_effort = _kind_role_pins(cfg, task_kind, backend)
+        override: str | None = model or kind_model or _subagent_default_model() or None
         claim = resolve_crew_identity(cfg, agent or None, crew_agent)
         if claim:
             member = cfg.agents.get(claim)
@@ -323,9 +426,11 @@ def _effort_channel(backend: str | None) -> str | None:
     ``cli.json`` at spawn (kiro-cli), ``"config_option"`` for a harness that takes
     it as a live ``set_config_option`` push (KAS among them). Both answers are
     opt-in MEMBERSHIP in the sets the provider itself gates on, never "not one of
-    the others": a harness in neither set never receives the level. ``None`` (no
-    per-spawn backend) is the gateway default, which the verdict has always
-    described as the Kiro family.
+    the others": a harness in neither set receives no level on the wire. A harness
+    that takes the level as a launch argument (Strands) is the receipts' own check
+    (:func:`_launch_effort_note`), asked before this one. ``None`` (no per-spawn
+    backend) is the gateway default, which the verdict has always described as the
+    Kiro family.
     """
     from kiro_crew.acp_backends import (
         ACP_BACKENDS_EFFORT_OVERLAY,
@@ -337,6 +442,25 @@ def _effort_channel(backend: str | None) -> str | None:
     if backend in ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION:
         return "config_option"
     return None
+
+
+def _launch_effort_note(backend: str | None, reasoning_effort: str) -> str:
+    """The launch argument a per-spawn *backend* carries *reasoning_effort* as, or ``""``.
+
+    Non-empty where the harness's CLI takes the level on its argv whatever model
+    runs: the provider factory carries such a level by this same check
+    (``launch_effort_supported``) and the launch passes it, so the receipt says it
+    is applied rather than judging the model.
+    """
+    if not backend:
+        return ""
+    from kiro_crew.agent_sdk.backends import launch_effort_supported
+
+    if not launch_effort_supported(backend, reasoning_effort):
+        return ""
+    # shortcut: the flag ``strands_effort_args`` passes, as Strands is the one
+    # launch-effort harness; a second one with another flag names its own here.
+    return f"{backend} → --effort {reasoning_effort}"
 
 
 def _effort_judged_at_session_start(backend: str | None) -> bool:
@@ -361,6 +485,7 @@ def effort_drop_reason(
     *,
     crew_agent: str | None = None,
     backend: str | None = None,
+    task_kind: str | None = None,
 ) -> str:
     """Why a requested per-spawn effort will not take effect, or ``""``.
 
@@ -371,19 +496,52 @@ def effort_drop_reason(
     effort-capable; ``""`` means the effort will be delivered, none was
     requested, its outcome is decided at session start
     (:func:`effort_pending_note`), or the selection could not be resolved.
-    Reporting-only: never raises and never influences whether or how a spawn
-    proceeds. ``crew_agent`` has the same namespace semantics as allocation.
+    Never raises or refuses a spawn; it decides only whether a run whose level
+    would be dropped may share its parent's runtime
+    (:func:`_dedicated_start_drops_effort`). ``crew_agent`` has the same
+    namespace semantics as allocation.
     """
+    if _launch_effort_note(backend, reasoning_effort):
+        return ""
     if not reasoning_effort or _effort_judged_at_session_start(backend):
         return ""
     if _effort_channel(backend) is None:
         return f"backend '{backend}' takes no reasoning-effort level, so it is not applied"
-    resolved = _spawn_effective_model(model, agent, crew_agent=crew_agent, backend=backend)
+    resolved = _spawn_effective_model(
+        model, agent, crew_agent=crew_agent, backend=backend, task_kind=task_kind
+    )
     if not resolved:
         return ""
     if not model_supports_effort(resolved):
         return f"model '{resolved}' does not support effort configuration"
     return ""
+
+
+def _dedicated_start_drops_effort(
+    info: "SubagentInfo", plan: Any, start_backend: str | None
+) -> str:
+    """Why *plan*'s effort would not be applied on a process of the run's own, or ``""``.
+
+    :func:`effort_drop_reason` for the model and effort *plan* carries, judged on
+    *start_backend*, the backend that process would start on
+    (``mate_worker.subagent_start_backend``, as the plan got it). ``None`` (not
+    resolved) gets no verdict, and neither does a required run, whose backend is
+    picked at its cold start. Reads config and agent files: never on the event
+    loop. Never raises.
+    """
+    try:
+        if not plan.eff_effort or info.require or start_backend is None:
+            return ""
+        template = info.agent or getattr(info.execution_context, "template_id", "")
+        return effort_drop_reason(
+            plan.eff_model,
+            plan.eff_effort,
+            template,
+            crew_agent="",
+            backend=start_backend,
+        )
+    except Exception:
+        return ""
 
 
 #: Receipt text for a run whose sharing plan carries a model or effort (a
@@ -407,22 +565,31 @@ def effort_applied_note(
     *,
     crew_agent: str | None = None,
     backend: str | None = None,
+    task_kind: str | None = None,
 ) -> str:
     """The delivery mirror of :func:`effort_drop_reason`, or ``""``.
 
     Names the resolved model and the family-specific cli.json settings key the
-    level is delivered under (``reasoning`` for GPT, ``output_config`` for
+    level is delivered under (``reasoning`` for GPT and Ergo, ``output_config`` for
     Claude) when a requested per-spawn effort WILL take effect. The key matters
     because kiro-cli silently ignores a level written under the wrong family
     key, so a bare "applied" would leave that failure mode unobservable.
     For a requested effort whose selection resolves, exactly one of this note,
     the drop reason and :func:`effort_pending_note` is non-empty. An unavailable
     selection leaves all three empty, and so does a per-spawn *backend* that
-    advertises its own effort levels. Reporting-only, same totality contract.
+    advertises its own effort levels. A *backend* that takes the level at launch
+    names the launch argument whether or not the selection resolves
+    (:func:`_launch_effort_note`).
+    Reporting-only, same totality contract.
     """
+    launch = _launch_effort_note(backend, reasoning_effort)
+    if launch:
+        return launch
     if not reasoning_effort or _effort_judged_at_session_start(backend):
         return ""
-    resolved = _spawn_effective_model(model, agent, crew_agent=crew_agent, backend=backend)
+    resolved = _spawn_effective_model(
+        model, agent, crew_agent=crew_agent, backend=backend, task_kind=task_kind
+    )
     if not resolved or not model_supports_effort(resolved):
         return ""
     channel = _effort_channel(backend)
@@ -442,6 +609,7 @@ def effort_pending_note(
     *,
     crew_agent: str | None = None,
     backend: str | None = None,
+    task_kind: str | None = None,
 ) -> str:
     """Why a requested per-spawn effort can only be judged at session start, or ``""``.
 
@@ -455,11 +623,15 @@ def effort_pending_note(
     :func:`effort_drop_reason` and :func:`effort_applied_note`, same totality
     contract.
     """
+    if _launch_effort_note(backend, reasoning_effort):
+        return ""
     if not reasoning_effort or _effort_judged_at_session_start(backend):
         return ""
     if _effort_channel(backend) is None:
         return ""
-    resolved = _spawn_effective_model(model, agent, crew_agent=crew_agent, backend=backend)
+    resolved = _spawn_effective_model(
+        model, agent, crew_agent=crew_agent, backend=backend, task_kind=task_kind
+    )
     if resolved != "":
         return ""
     return (

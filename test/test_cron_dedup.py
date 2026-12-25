@@ -241,7 +241,7 @@ class TestCronDedup:
         _run_callback(gw, job, stream_result="error: token expired")
         gw.slack.post_blocks.assert_not_called()
 
-        # Simulate 24h passing
+        # Third run, just past the 24h window.
         job.last_posted_at -= 86401
         gw.slack.post_blocks.reset_mock()
         import time
@@ -258,9 +258,7 @@ class TestCronDedup:
         assert job.last_posted_at >= before
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Failure dedup
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 def _run_callback_raising(gw, job, exc):
@@ -618,9 +616,7 @@ class TestCronFailurePersistence:
         assert j.consecutive_failures == 0
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Silent flag respected on failure
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 class TestCronFailureRespectsSilent:

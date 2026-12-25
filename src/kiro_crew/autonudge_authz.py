@@ -51,6 +51,7 @@ from kiro_crew.config.loader import workspace_dir_for
 from kiro_crew.monitoring.limits import validate_runtime_secs
 from kiro_crew.monitoring.models import (
     MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS,
+    MONITOR_REPLACE_IN_FLIGHT,
     MONITOR_STATE_VERSION,
     MonitorCreationSurface,
     MonitorState,
@@ -518,8 +519,13 @@ async def authorize_and_stop_monitor(
     source: str,
     caller: str = "",
     user_reason: str = "",
+    by_agent: bool = False,
 ) -> tuple[Any | None, str | None, int]:
-    """Audit before retaining one ownership-resolved user-stop outcome."""
+    """Audit before retaining one ownership-resolved user-stop outcome.
+
+    *by_agent* is True only for the session's own stop tool, so the record says
+    the agent stopped it (``agent_stop``) rather than a person.
+    """
 
     async def _audit(outcome: str, error: str = "", *, critical: bool = False) -> bool:
         try:
@@ -546,7 +552,10 @@ async def authorize_and_stop_monitor(
     if not await _audit("invoked", critical=True):
         return None, "audit log unavailable — monitor not stopped", 503
     try:
-        loop = await svc.stop_monitor(loop_id, user_reason=user_reason)
+        if by_agent:
+            loop = await svc.stop_monitor(loop_id, user_reason=user_reason, by_agent=True)
+        else:
+            loop = await svc.stop_monitor(loop_id, user_reason=user_reason)
     except NudgeAdmissionRefused as exc:
         return await _deny(str(exc), admission_refusal_status(exc))
     if loop is None:
@@ -1404,7 +1413,7 @@ async def authorize_and_add_nudge(
             and not displaces_default
         ):
             return _deny(
-                "existing monitor cannot be replaced while a wake is in flight",
+                MONITOR_REPLACE_IN_FLIGHT,
                 409,
             )
     stale_default_sentinel: Path | None = None

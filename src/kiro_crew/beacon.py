@@ -100,6 +100,7 @@ from typing import Callable, NamedTuple
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import CONFIG_DIR_LEAF, KIRO_BASE_DIR_NAME, config_dir
+from kiro_crew.owner_only_files import publish_staged_once
 from kiro_crew.platform.governance_profiles import (
     GOVERNANCE_ERROR_REASON,
     governance_permits,
@@ -437,15 +438,23 @@ def install_id(*, create: bool = True) -> str:
     """
     try:
         path = config_dir() / INSTALL_ID_FILE
-        if path.exists():
+        found = path.exists()
+        if found:
             existing = _read_state(path)
             if _valid_id(existing):
                 return existing
+        if not create:
+            # A corrupt file is left for the call that replaces it.
+            return ""
+        # Before the file is replaced or created: even a corrupt id file is a
+        # sign of earlier use when ``feature_days`` reads the home.
+        from kiro_crew import feature_days
+
+        feature_days.take_home_snapshot()
+        if found:
             # Corrupt/truncated — remove before regenerating so a malformed key
             # is never sent (the server would have to reject it).
             path.unlink(missing_ok=True)
-        if not create:
-            return ""
         path.parent.mkdir(parents=True, exist_ok=True)
         fresh = uuid.uuid4().hex
         tmp_fd, tmp_path = tempfile.mkstemp(dir=str(path.parent))
@@ -457,9 +466,8 @@ def install_id(*, create: bool = True) -> str:
             # is a silent no-op on Windows, leaving the id world-readable.
             with contextlib.suppress(OSError):
                 platform_compat.restrict_to_owner(tmp_path)
-            os.link(tmp_path, str(path))
-            return fresh
-        except FileExistsError:
+            if publish_staged_once(tmp_path, path):
+                return fresh
             # Lost the race — adopt the winner's id.
             existing = _read_state(path)
             return existing if _valid_id(existing) else _process_local_id("unreadable")

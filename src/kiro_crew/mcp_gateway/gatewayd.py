@@ -64,7 +64,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 import kiro_crew  # noqa: F401 - tests read the package root through gatewayd.kiro_crew
 from kiro_crew.code_fingerprint import code_fingerprint  # noqa: F401 - not a seam
@@ -73,7 +73,12 @@ from kiro_crew.config.loader import (  # noqa: F401 - patched as gatewayd.KiroCr
     KiroCrewConfig,
 )
 from kiro_crew.config.loader import config_dir as _config_dir
-from kiro_crew.env import mcp_search_path, spec_path_key
+from kiro_crew.env import (
+    REGISTERED_PATH_DIRS_ENV,
+    adopt_registered_path_dirs,
+    mcp_search_path,
+    spec_path_key,
+)
 from kiro_crew.executors import configure_default_executor  # noqa: F401 - not a seam
 from kiro_crew.executors import subprocess_executor  # noqa: F401 - not a seam
 from kiro_crew.executors import maintenance_executor
@@ -101,6 +106,7 @@ from kiro_crew.mcp_gateway.admission import (
     Admission,
     OnQueued,
     Permit,
+    QueueTag,
     SpawnGate,
 )
 from kiro_crew.mcp_gateway.apps import sweep_spool as apps_sweep_spool
@@ -132,6 +138,7 @@ from kiro_crew.mcp_gateway.daemon.admission_protocol import (  # noqa: F401
     _refuse_lazy_spawn,
     _Rejection,
     _reply_rejected,
+    _target_unknown_log_reason,
 )
 from kiro_crew.mcp_gateway.daemon.audit import (  # noqa: F401
     _audit_abort_applied,
@@ -151,8 +158,10 @@ from kiro_crew.mcp_gateway.daemon.audit import (  # noqa: F401
     _audit_prewarm_spawn,
     _audit_recaller_rejected,
     _audit_recycle_server,
+    _audit_replace_targets,
     _audit_replacement_validated,
     _audit_reserved_stub_prefix_denied,
+    _audit_spawn_capacity,
     _audit_stand_down,
 )
 from kiro_crew.mcp_gateway.daemon.cli import (  # noqa: F401
@@ -191,10 +200,14 @@ from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _apply_confinement,
     _apply_owner_port,
     _apply_recycle_server,
+    _apply_replace_targets,
     _apply_set_spawn_capacity,
     _apply_stand_down,
+    _claimed_for,
+    _control_sender_refusal,
     _owner_sender_refusal,
     _pong_payload,
+    _replace_targets_refusal,
     _serve_control_frame,
     _session_mounts_reply,
 )
@@ -229,22 +242,30 @@ from kiro_crew.mcp_gateway.daemon.identity import (  # noqa: F401
     _MAX_MOUNT_SESSIONS,
     _MAX_MOUNTS_PER_SESSION,
     _MAX_TOKEN_BINDINGS,
+    _MAX_UNMATCHED_SESSION_KEY_LEN,
+    _MAX_UNMATCHED_TOKEN_LEN,
     _MOUNT_LEDGER_SINCE,
     _MOUNT_NAME_CAP,
     _SESSION_MOUNTS,
     _SESSION_MOUNTS_EVICTED,
     _SESSION_MOUNTS_OVERFLOWED,
     _TOKEN_BINDINGS,
+    _UNMATCHED_CLAIM_WARN_SECS,
+    _UNMATCHED_CLAIMS,
+    _UNMATCHED_CLAIMS_EVICTED,
+    _answers_as,
     _apply_recaller,
     _attested_session_key,
     _bind_agents,
     _bind_token,
     _caller_confined,
     _caller_from_register,
+    _claim_has_stub,
     _confine,
     _conn_index_add,
     _conn_index_discard,
     _mount_key,
+    _note_unmatched_claim,
     _peer_admitted,
     _pid_live_tenants,
     _record_session_mount,
@@ -261,10 +282,12 @@ from kiro_crew.mcp_gateway.daemon.identity import (  # noqa: F401
     _token_agents,
     _token_caller,
     _token_is_unbound,
+    _warn_unmatched_claims,
 )
 from kiro_crew.mcp_gateway.daemon.launch import (  # noqa: F401
     _LAUNCH_APPROVAL_SNAPSHOT,
     _OWNER_PORT_DECLINES_WARNED,
+    CHAT_IDENTITY_ENV,
     OwnerPortUnproven,
     TargetResolver,
     _approval_env_identity,
@@ -322,6 +345,7 @@ from kiro_crew.mcp_gateway.daemon.sweepers import (  # noqa: F401
     _OWNER_LIVENESS_INTERVAL_SECS,
     _OWNER_LIVENESS_MISSES,
     _SOCKET_LIVENESS_MISSES,
+    _backend_record_writer,
     _backend_tmp_sweeper,
     _heartbeat_sweeper,
     _idle_sweeper,
@@ -401,7 +425,7 @@ from kiro_crew.metrics.provider import _CONSENT_RECHECK_SECS
 from kiro_crew.peer_resolve import resolve_peer_identity  # noqa: F401 - not a seam
 from kiro_crew.platform_compat import _UTF8_PROCESS_ENV, IS_WINDOWS
 from kiro_crew.platform_compat import count_open_fds as _shared_count_open_fds  # noqa: F401
-from kiro_crew.platform_compat import get_process_start_id as _get_process_start_id  # noqa: F401
+from kiro_crew.platform_compat import get_process_start_id as _get_process_start_id
 from kiro_crew.platform_compat import pid_exists as _pid_exists  # noqa: F401
 from kiro_crew.platform_compat import proc_rss_bytes as _proc_rss_bytes  # noqa: F401
 from kiro_crew.platform_compat import process_start_time as _process_start_time
@@ -436,6 +460,12 @@ _CONSENT_SWEEP_SECS = _CONSENT_RECHECK_SECS / 2
 #: :func:`_pong_payload` so a pinger can tell an ORPHAN (owner dead) from a
 #: daemon another live gateway still owns, and by the stand-down handler.
 _OWNER_PID: int = 0
+
+#: The owner's ``get_process_start_id`` token, read once before the bind (the
+#: baseline the owner-liveness sweeper compares against), or ``None`` when it
+#: was unreadable. The owner check (``control._owner_sender_refusal``) requires
+#: the owner pid to still carry it, so a recycled pid number is not the owner.
+_OWNER_START_TIME: Optional[str] = None
 
 #: The port the owning gateway's listener bound, as that gateway announced it:
 #: the ``owner-port`` control frame (``control._apply_owner_port``), or
@@ -632,6 +662,7 @@ async def run_gatewayd(
     credential_watch_paths: Optional[list[Path]] = None,
     backend_agent_socket: Optional[str] = None,
     owner_pid: int = 0,
+    owner_start: str = "",
     owner_port: int = 0,
     spawn_concurrency: int = DEFAULT_CAPACITY,
     spawn_concurrency_min: int = DEFAULT_FLOOR,
@@ -654,8 +685,9 @@ async def run_gatewayd(
             whose ``last_used_at`` is older than this is evicted by the
             idle sweeper (runs every ``idle_timeout_secs / 4``, minimum
             500 ms).
-        keep_alive_servers: Server names whose idle backends the sweeper
-            keeps for the daemon's whole run (``mcp_gateway.keep_alive_servers``,
+        keep_alive_servers: Server names whose idle backend the sweeper
+            keeps for the daemon's whole run, one build per launch
+            (``PoolKey.without_build``; ``mcp_gateway.keep_alive_servers``,
             empty by default).
         stop_event: Caller-owned event. Setting it triggers graceful
             shutdown: accept loop exits, in-flight handlers get
@@ -681,6 +713,9 @@ async def run_gatewayd(
             to the backends the operator names in
             ``ssh_auth_sock_consent.json``. ``None`` (the default) wraps
             nothing, so the run is byte-identical to a daemon without it.
+        owner_start: The owner's own process start token (``--owner-start``),
+            read by the owner before the spawn. When set it is the baseline the
+            owner checks compare against; empty reads the owner pid's token here.
         owner_port: The port the owner's listener already bound, when the
             owner spawns this daemon after its bind (``--owner-port``). ``0``
             (the boot spawn) leaves it to the ``owner-port`` announce. Kept only
@@ -706,8 +741,9 @@ async def run_gatewayd(
     path) propagate so the caller can surface a clear error.
     """
     # Published for the ping reply before anything can connect.
-    global _OWNER_PID, _OWNER_PORT_EVENT, _AGENT_BINDING_EVENT
+    global _OWNER_PID, _OWNER_START_TIME, _OWNER_PORT_EVENT, _AGENT_BINDING_EVENT
     _OWNER_PID = int(owner_pid) if owner_pid > 0 else 0
+    _OWNER_START_TIME = None
     _OWNER_PORT_EVENT = None
     _AGENT_BINDING_EVENT = None
     # Before anything can connect too: a stub that registers first must find the
@@ -731,6 +767,30 @@ async def run_gatewayd(
     global _OWN_START_TIME
     _own_start = await asyncio.to_thread(_process_start_time, os.getpid())
     _OWN_START_TIME = _own_start or ""
+    # The owner's start-time identity, read before the bind for the owner-liveness
+    # watch to compare against. Read after the bind, it could land after a caller
+    # had already been served, seen the owner die and asked this daemon to stand
+    # down as an orphan; the watch would then find no owner to read and stop the
+    # daemon under that caller instead of answering it. An unreadable start time
+    # is classified here too, for the same reason: ``pid_exists`` reports False
+    # only on ProcessLookupError, so False is a conclusion that the owner is gone,
+    # not a read failure.
+    #
+    # The owner's own token (``--owner-start``), when it passed one, is the
+    # baseline instead: a read here could land after the owner exited and the
+    # kernel gave its pid number to another process, which would then become
+    # the owner. That process carries a different token, so it is refused and
+    # the watch stops this daemon. The token is ``get_process_start_id`` on both
+    # sides: a kernel value on every platform, so no time zone or locale in either
+    # process's environment changes it.
+    baseline: Optional[str] = owner_start or None
+    owner_gone = False
+    if owner_pid > 0:
+        if baseline is None:
+            baseline = await asyncio.to_thread(_get_process_start_id, owner_pid)
+        _OWNER_START_TIME = baseline
+        if baseline is None:
+            owner_gone = not await asyncio.to_thread(_pid_exists, owner_pid)
     socket_path = Path(socket_path)
     # Off the event loop for the same reason as the manager's call: the
     # owner-only step is blocking filesystem work (the Windows DACL is applied
@@ -757,8 +817,8 @@ async def run_gatewayd(
         return
     # The lock proves no other daemon serves this socket, so a backend record
     # still on disk was left by a generation that died without draining (crash,
-    # OOM-kill, an outside SIGKILL) and nobody else will act on it: the first
-    # heartbeat below would overwrite it. Move it aside now; the kills run as a
+    # OOM-kill, an outside SIGKILL) and nobody else will act on it: the record
+    # writer below would overwrite it. Move it aside now; the kills run as a
     # background task below, so how much leaked does not delay the bind the
     # manager is timing.
     try:
@@ -767,7 +827,7 @@ async def run_gatewayd(
         )
     except OSError:
         # Serving over a record that could not be moved aside would overwrite
-        # it on the first heartbeat (backend_record.detach). Refuse to start;
+        # it on the first record write (backend_record.detach). Refuse to start;
         # the manager's respawn retries, and stubs use per-session exec meanwhile.
         logger.error(
             "gatewayd: could not move the previous backend record aside -- refusing to start",
@@ -805,7 +865,7 @@ async def run_gatewayd(
             max_procs=0,
             max_rss_mb=0,
             max_fds=0,
-            available_mb=None,
+            memory_mb=None,
             max_backends=max_backends,
         )
     admission = Admission(
@@ -931,6 +991,7 @@ async def run_gatewayd(
     owner_liveness: Optional[asyncio.Task[None]] = None
     diagnostic: Optional[asyncio.Task[None]] = None
     heartbeat: Optional[asyncio.Task[None]] = None
+    record_writer: Optional[asyncio.Task[None]] = None
     consent_sweeper: Optional[asyncio.Task[None]] = None
     flush_sweeper: Optional[asyncio.Task[None]] = None
     topup_sweeper: Optional[asyncio.Task[None]] = None
@@ -970,6 +1031,15 @@ async def run_gatewayd(
             )
         except Exception:  # pragma: no cover — defensive
             logger.debug("spill cleanup failed at startup", exc_info=True)
+        # And the folders a server named in its temp folder, copied there whole.
+        from kiro_crew.mcp_gateway import temp_result_copy  # lazy: no new facade name
+
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                maintenance_executor(), temp_result_copy.cleanup_spill_copy_folders
+            )
+        except Exception:  # pragma: no cover — defensive
+            logger.debug("copied-folder cleanup failed at startup", exc_info=True)
         logger.info(
             "gatewayd listening socket=%s max_backends=%d idle_timeout=%ds",
             socket_path,
@@ -1029,7 +1099,9 @@ async def run_gatewayd(
         # (an operator running the module by hand).
         if owner_pid > 0:
             owner_liveness = asyncio.create_task(
-                _owner_liveness_sweeper(owner_pid, _OWNER_LIVENESS_INTERVAL_SECS, stop_event),
+                _owner_liveness_sweeper(
+                    owner_pid, baseline, owner_gone, _OWNER_LIVENESS_INTERVAL_SECS, stop_event
+                ),
                 name="mcp-gateway-owner-liveness",
             )
 
@@ -1046,13 +1118,16 @@ async def run_gatewayd(
         # backends and feed the circuit breaker. First sweep fires one interval
         # after startup.
         heartbeat = asyncio.create_task(
-            _heartbeat_sweeper(
-                pool,
-                _HEARTBEAT_SWEEP_INTERVAL_SECS,
-                stop_event,
-                backends_pidfile=Path(f"{socket_path}.backends"),
-            ),
+            _heartbeat_sweeper(pool, _HEARTBEAT_SWEEP_INTERVAL_SECS, stop_event),
             name="mcp-gateway-heartbeat-sweeper",
+        )
+        # <socket>.backends, rewritten as the pool gains or loses a backend so a
+        # daemon that dies undrained leaves a record naming every backend it held.
+        record_writer = asyncio.create_task(
+            _backend_record_writer(
+                pool, backend_record.record_path(socket_path), _HEARTBEAT_SWEEP_INTERVAL_SECS
+            ),
+            name="mcp-gateway-backend-record-writer",
         )
 
         # Telemetry consent: nothing else in this daemon calls get_recorder() on a
@@ -1162,6 +1237,7 @@ async def run_gatewayd(
             owner_liveness,
             diagnostic,
             heartbeat,
+            record_writer,
             consent_sweeper,
             topup_sweeper,
             *credential_watchers,
@@ -1226,6 +1302,7 @@ async def _acquire_backend(
     on_queued: Optional[OnQueued] = None,
     prewarm: bool = False,
     priority: StartPriority = StartPriority.BACKGROUND,
+    queue_session: Optional[Callable[[], str]] = None,
 ) -> tuple[Backend, bool]:
     """Return ``(backend, was_spawned)`` for ``pool_key`` — spawning one via
     the resolver if absent.
@@ -1255,6 +1332,11 @@ async def _acquire_backend(
     called every keepalive tick while waiting), a host-budget charge, and -- for
     a pooled backend -- a resident pool slot. Each is released in reverse on any
     failure before the fork.
+
+    ``queue_session`` answers the asking connection's
+    :func:`~kiro_crew.mcp_gateway.hashing.queue_session_digest`, which names this
+    spawn in the gate snapshot's ``waiting`` list while it queues (see
+    :class:`QueueTag`); ``None`` names no session.
 
     The GATE comes before the budget because the gate waits: a queued waiter
     holding a charge would bill the host for a process that does not exist, and
@@ -1317,7 +1399,16 @@ async def _acquire_backend(
         slot: Any = None
         if admission is not None:
             permit = await admission.gate.acquire(
-                label=label, deadline=wait_deadline, on_queued=on_queued, priority=priority
+                label=label,
+                server=(pool_key.server_name, pool_key.command_args_hash),
+                deadline=wait_deadline,
+                on_queued=on_queued,
+                priority=priority,
+                tag=(
+                    QueueTag(server=pool_key.server_name, session=queue_session)
+                    if queue_session is not None
+                    else QueueTag(server=pool_key.server_name)
+                ),
             )
             try:
                 charge = admission.budget.reserve(label=label, kind=charge_kind)
@@ -1344,11 +1435,12 @@ async def _acquire_backend(
             if permit is not None:
                 # A fork the OS refused is what congestion looks like from
                 # here; a cancellation or any other failure teaches nothing.
-                permit.settle(
-                    OUTCOME_FAILURE
-                    if isinstance(exc, OSError) and not isinstance(exc, asyncio.CancelledError)
-                    else OUTCOME_NEUTRAL
-                )
+                # Refused for want of memory, processes or files, it is the
+                # host's whichever pool asked.
+                if isinstance(exc, OSError) and not isinstance(exc, asyncio.CancelledError):
+                    permit.settle(OUTCOME_FAILURE, host_pressure=exc.errno in _PRESSURE_ERRNOS)
+                else:
+                    permit.settle(OUTCOME_NEUTRAL)
                 permit.release()
             raise
         if admission is not None and charge is not None and permit is not None:
@@ -1367,6 +1459,7 @@ async def _acquire_backend(
                     permit,
                     init_done=backend._init_done_event,
                     init_state=lambda: backend._init_state,
+                    init_refused=lambda: backend._init_refused,
                     process_exited=backend.process.wait,
                     timeout=min(backend.initialize_timeout_secs, SPAWN_PERMIT_INIT_WINDOW_SECS),
                     deadline=backend.initialize_timeout_secs,
@@ -1786,6 +1879,14 @@ def main() -> None:
     from kiro_crew.mcp_gateway.hashing import GATEWAY_PATH_ENV, pin_gateway_path
 
     pin_gateway_path(os.environ.pop(GATEWAY_PATH_ENV, None))
+    # The gateway's registered MCP dirs, for a backend that declares ``env.PATH``:
+    # gatewayd composes no platform, so they arrive only from the manager.
+    adopt_registered_path_dirs(os.environ.pop(REGISTERED_PATH_DIRS_ENV, None))
+    # The gateway's -OO launch decision for its chat servers, so the spawn check
+    # here expects the argv the gateway wrote into the specs.
+    from kiro_crew import opt2_pycache
+
+    opt2_pycache.adopt_launch_decision(os.environ.pop(opt2_pycache.LAUNCH_ENV, None))
     # The in-sandbox marker is the launcher's, for processes it confined. An
     # inherited copy here would make every backend wrap a no-op passthrough
     # (``sandbox_wrap``: "already inside a Kiro Crew sandbox"), so shared

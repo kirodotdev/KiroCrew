@@ -180,11 +180,24 @@ export function commandBarOverlaySlotRenderer({
         // similarly-titled conversations apart. Yields the column to live state,
         // which is the more urgent fact about the same row.
         const meta = [row.folder, row.timestamp].filter(Boolean).join(META_SEP)
+        // A session found by meaning leads its passage with the "Related" chip, as
+        // the sidebar's search lane does, so the row says why it is here.
+        const badge = row.badge ? (
+          <span className="mr-1.5 inline-flex items-center rounded px-1 text-[10px] font-medium text-muted bg-bg-hover" data-testid="command-bar-result-badge">
+            {row.badge}
+          </span>
+        ) : null
+        // A real space after the chip, so a screen reader reads two words, not
+        // "Relatedthe…": the chip's margin is only visual.
         return {
           icon: row.icon,
           title: <Highlighted text={row.title} indices={row.indices} />,
-          subtitle: row.subtitle ? (
-            <Highlighted text={row.subtitle} indices={row.subtitleIndices ?? []} />
+          subtitle: row.subtitle || badge ? (
+            <>
+              {badge}
+              {badge && row.subtitle ? ' ' : null}
+              {row.subtitle && <Highlighted text={row.subtitle} indices={row.subtitleIndices ?? []} />}
+            </>
           ) : undefined,
           accessory: status
             ? statusAccessory(status)

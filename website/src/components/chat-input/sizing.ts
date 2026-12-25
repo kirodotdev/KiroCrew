@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { markComposerResize } from '../../utils/composerResize'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
 import { usePointerDrag } from '../../hooks/usePointerDrag'
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { useMeasuredHeight } from '../../hooks/useMeasuredHeight'
 import { useKeyboardLift } from '../../hooks/useKeyboardLift'
+import { KeyboardChatViewportContext } from '../../hooks/useKeyboardChatViewport'
 import { afterSlide, forgetAfterSlide, slideHeld } from '../../utils/panelSlide'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /* The composer's height: the content-driven autosize (measured on an
    off-screen twin), the persisted drag-to-resize preference, and the strips
@@ -44,6 +46,13 @@ function effectiveVh(): number {
 const TWIN_OFFSCREEN_PX = '-99999px'
 
 let measureTwin: HTMLTextAreaElement | null = null
+
+/** Test seam: the next measure builds its twin again, as at load. */
+function __resetMeasureTwinForTests(): void {
+  measureTwin?.remove()
+  measureTwin = null
+}
+registerModuleStateReset(__resetMeasureTwinForTests)
 
 /** Content height of `el`'s value, measured without mutating `el`. */
 function measuredContentHeight(el: HTMLTextAreaElement): number {
@@ -346,22 +355,20 @@ export function useManualHeight({ wrapperRef, pendingFilesCount, pendingSessions
   return { manualHeight, setManualHeight, isTouch, dragging, dragMinHRef, inputResize, resizeHandleLifecycleRef, resetHeight }
 }
 
-/** The composer root sits at the bottom of the height-locked shell, so an
- *  on-screen keyboard covers it on iPadOS, where Safari's focus pan does not
- *  clear it. While the composer holds focus it grows by whatever part of the
- *  keyboard the pan has not covered (0 on desktop), as bottom padding: the
- *  controls rise and the dock's measured height grows, so the transcript
- *  keeps its newest lines above the composer -- see useKeyboardLift. The
- *  shelf's fade (`.glass-shelf::before`) is anchored to the dock wrapper's
- *  bottom, so ChatInput also hands it the lift as `--glass-shelf-lift`. */
+/**
+ * Inside KeyboardChatViewport, the shared height already clears the keyboard.
+ * Only standalone composers need their own extra padding.
+ * ChatInput also uses that padding value to keep the shelf fade above the keyboard.
+ */
 export function useInputAreaKeyboardLift() {
   const inputAreaRef = useRef<HTMLDivElement>(null)
-  const keyboardLift = useKeyboardLift(inputAreaRef, true)
+  const managed = useContext(KeyboardChatViewportContext)
+  const keyboardLift = useKeyboardLift(inputAreaRef, !managed)
   return { inputAreaRef, keyboardLift }
 }
 
-/** The strips stacked above the textarea (the terminal-mode header, staged
- *  files and folders, session refs, running uploads): their measured heights, the drag floor they raise,
+/** The strips stacked above the textarea (the terminal-mode header, the
+ *  attachment tray of staged files, folders and running uploads, session refs): their measured heights, the drag floor they raise,
  *  and the manual height's transient adjustment when one appears or leaves. */
 export function useStripHeights({ terminalActive, pendingFilesCount, pendingDirsCount, hasSessionRefs, uploadsRunning, setManualHeight, dragMinHRef }: {
   /** A leading `!` has put the composer in terminal mode, which mounts its header row. */
@@ -375,7 +382,6 @@ export function useStripHeights({ terminalActive, pendingFilesCount, pendingDirs
 }) {
   const [fileStripRef, fileStripH] = useMeasuredHeight<HTMLDivElement>()
   const [sessionStripRef, sessionStripH] = useMeasuredHeight<HTMLDivElement>()
-  const [uploadStripRef, uploadStripH] = useMeasuredHeight<HTMLDivElement>()
   const [terminalHeaderRef, terminalHeaderH] = useMeasuredHeight<HTMLDivElement>()
   /** Combined height of every strip currently stacked above the textarea,
    *  MEASURED rather than predicted from the strips' Tailwind classes. The
@@ -389,7 +395,7 @@ export function useStripHeights({ terminalActive, pendingFilesCount, pendingDirs
    *  is simply taller when measured, instead of needing a second predicted
    *  height, which is how the third constant came to exist in the first place.
    */
-  const stripH = terminalHeaderH + fileStripH + sessionStripH + uploadStripH
+  const stripH = terminalHeaderH + fileStripH + sessionStripH
   /** Whether `stripH` describes what is actually on screen right now.
    *
    *  A measured height arrives one commit AFTER the strip mounts: the ref
@@ -418,7 +424,7 @@ export function useStripHeights({ terminalActive, pendingFilesCount, pendingDirs
     setManualHeight(h => h !== null ? Math.max(INPUT_DRAG_MIN_H, h + (stripH - prev)) : h)
   }, [stripH, stripHSettled, setManualHeight])
 
-  return { terminalHeaderRef, fileStripRef, sessionStripRef, uploadStripRef, stripH }
+  return { terminalHeaderRef, fileStripRef, sessionStripRef, stripH }
 }
 
 /** Content-driven height for the textarea: every re-measure, and the paste

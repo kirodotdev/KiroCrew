@@ -58,7 +58,7 @@ class _RaisingSkills:
     def __init__(self, exc: BaseException) -> None:
         self.exc = exc
 
-    def load_skill(self, name: str) -> str | None:
+    def load_skill(self, name: str, **_kw) -> str | None:
         raise self.exc
 
     def update_skill(self, name: str, content: str) -> bool:

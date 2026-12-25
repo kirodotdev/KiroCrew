@@ -18,6 +18,7 @@ import { render, screen, waitFor, fireEvent, within, act } from '@testing-librar
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { confirmAction } from './confirmAction'
 import { i18nT } from '../i18n/t'
+import { namedCeiling } from './namedCeiling'
 
 const mockApi = vi.hoisted(() => ({
   steeringFiles: vi.fn(),
@@ -135,6 +136,14 @@ describe('SteeringTab', () => {
     expect(screen.getAllByText('Global').length).toBeGreaterThan(0)
     expect(screen.getAllByText('Workspace').length).toBeGreaterThan(0)
     expect(screen.getByText('Steering (2)')).toBeInTheDocument()
+    expect(screen.queryByTestId('steering-cloud-truncated')).not.toBeInTheDocument()
+  })
+
+  it('shows when the cloud listing is incomplete alongside the retained rows', async () => {
+    mockApi.steeringFiles.mockResolvedValue({ ...FILES, cloud_truncated: true })
+    renderTab()
+    expect(await screen.findByTestId('steering-cloud-truncated')).toHaveTextContent('Kiro syncs more files than this list shows.')
+    expect(screen.getByRole('button', { name: 'Select personal.md' })).toBeInTheDocument()
   })
 
   it('badges a linked entry and disables Edit and Delete on it', async () => {
@@ -187,7 +196,7 @@ describe('SteeringTab', () => {
     }
     mockApi.steeringFiles.mockResolvedValue({ ...FILES, files: [outside, FILES.files[1]] })
     renderTab()
-    await waitFor(() => expect(screen.getByText('context/probe.md', { selector: '[role="listbox"] span' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('context/probe.md', { selector: '[role="group"] span' })).toBeInTheDocument())
     expect(screen.getByText('Steering (2)')).toBeInTheDocument()
     expect(screen.getByTestId('steering-linked-chip')).toHaveAttribute('title', NOT_SHOWN)
     await waitFor(() => expect(screen.getByText(NOT_SHOWN)).toBeInTheDocument())
@@ -205,6 +214,42 @@ describe('SteeringTab', () => {
     await waitFor(() => expect(screen.getByTestId('md')).toBeInTheDocument())
     expect(mockApi.steeringFile).toHaveBeenCalledTimes(1)
     expect(mockApi.steeringFile.mock.calls[0][0]).toBe('workspace/api.md')
+  })
+
+  it('lists the documents Kiro cloud syncs as read-only, with their mode, and never fetches them', async () => {
+    // KAS loads these from its replica; the server lists them by name and
+    // declaration only and refuses every write, so the tab shows no body and no
+    // live Edit or Delete.
+    const READ_ONLY = 'Synced from Kiro — listed only. Its contents are not shown here. Change it in Kiro.'
+    const cloud = (source: string, rel: string, inclusion: string) => ({
+      ...FILES.files[0],
+      key: `${source}/${rel}`, name: rel, rel, source,
+      path: `~/.kiro/cloud-cache/resolved/config/x/steering/${rel}`,
+      description: `Doc ${rel}`, inclusion, inclusion_declared: inclusion,
+      linked: false, editable: false, readable: false, target: '',
+    })
+    mockApi.steeringFiles.mockResolvedValue({
+      ...FILES,
+      files: [cloud('kiro-org', 'org.md', 'manual'), cloud('kiro-cloud', 'mine.md', 'always'), FILES.files[1]],
+    })
+    renderTab()
+    await waitFor(() => expect(screen.getByText('Steering (3)')).toBeInTheDocument())
+    const list = screen.getByRole('group', { name: 'Steering files' })
+    expect(within(list).getByText('Organization')).toBeInTheDocument()
+    expect(within(list).getByText('Your account')).toBeInTheDocument()
+    expect(within(list).getByText('manual')).toBeInTheDocument()
+    expect(screen.queryByTestId('steering-linked-chip')).not.toBeInTheDocument()
+
+    await waitFor(() => expect(screen.getByText(READ_ONLY)).toBeInTheDocument())
+    expect(screen.getByText('Edit')).toBeDisabled()
+    expect(screen.getByText('Delete')).toBeDisabled()
+    expect(screen.getByText('Delete')).toHaveAttribute('title', READ_ONLY)
+    expect(screen.queryByText('Loading…')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('md')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Select mine.md' }))
+    await waitFor(() => expect(screen.getByText('mine.md', { selector: '.text-sm.font-bold' })).toBeInTheDocument())
+    expect(screen.getByText(READ_ONLY)).toBeInTheDocument()
+    expect(mockApi.steeringFile).not.toHaveBeenCalled()
   })
 
   it('shows a refused read instead of loading forever', async () => {
@@ -249,10 +294,10 @@ describe('SteeringTab', () => {
     // every row would bury the ones that mean something. In the header there is
     // room, and the mode is the document's own property.
     renderTab()
-    await waitFor(() => expect(screen.getByText('personal.md')).toBeInTheDocument())
-    const list = screen.getByRole('listbox', { name: 'Steering files' })
+    // The header's chip comes with the auto-selection, a render after the rows.
+    await waitFor(() => expect(screen.getAllByText('always').length).toBe(1))
+    const list = screen.getByRole('group', { name: 'Steering files' })
     expect(within(list).queryByText('always')).not.toBeInTheDocument()
-    expect(screen.getAllByText('always').length).toBe(1)
   })
 
   it('chips a non-default mode with the token the file actually declares', async () => {
@@ -526,6 +571,27 @@ describe('SteeringTab', () => {
     expect(screen.getByText(/character this file format cannot store/i)).toBeInTheDocument()
   })
 
+  it('says why a save that would change another front-matter field was refused', async () => {
+    mockApi.steeringFiles.mockResolvedValue({
+      ...FILES,
+      files: [{ ...FILES.files[0], inclusion: 'fileMatch', inclusion_declared: 'fileMatch', file_match_pattern: 'a/**/*.ts' }],
+    })
+    mockApi.updateSteering.mockRejectedValue(Object.assign(
+      new Error('this edit would also change another front-matter field'),
+      { body: JSON.stringify({ code: 'steering_edit_changes_other_field' }) },
+    ))
+    renderTab()
+    // Chain: list query -> auto-select effect -> detail query -> markdown.
+    await waitFor(() => expect(screen.getByTestId('md')).toBeInTheDocument(), namedCeiling('STEERING_DETAIL_READY', 5000))
+    fireEvent.click(screen.getByText('Edit'))
+    fireEvent.change(screen.getByLabelText('File pattern'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('radio', { name: 'manual' }))
+    fireEvent.click(screen.getByText('Save'))
+    expect(await screen.findByText(
+      i18nT('pages.overview.steeringTab.declaration_changes_other_field'),
+    )).toBeInTheDocument()
+  })
+
   it('sends only the field whose control moved', async () => {
     mockApi.steeringFiles.mockResolvedValue({
       ...FILES,
@@ -674,7 +740,7 @@ describe('SteeringTab', () => {
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('personal.md')
     fireEvent.click(screen.getByText('api.md'))
-    await waitFor(() => expect(within(screen.getByRole('listbox', { name: 'Steering files' })).getByRole('button', { name: /api.md/ })).toHaveAttribute('aria-current', 'true'))
+    await waitFor(() => expect(within(screen.getByRole('group', { name: 'Steering files' })).getByRole('button', { name: /api.md/ })).toHaveAttribute('aria-current', 'true'))
     await confirmAction('Delete')
     await waitFor(() => expect(mockApi.deleteSteering).toHaveBeenCalledWith('user/personal.md', undefined, 'pk-listed'))
   })
@@ -857,7 +923,7 @@ describe('SteeringTab', () => {
 
     const trigger = screen.getByRole('button', { name: 'Scope' })
     fireEvent.click(trigger)
-    // Named, not bare: the file list on the page behind the dialog is a listbox too.
+    // Named, not bare: a bare query would match any other listbox on the page behind the dialog.
     await screen.findByRole('listbox', { name: 'Scope' })
 
     // Still LISTED — the point of a per-option disabled over dropping the row is

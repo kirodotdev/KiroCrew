@@ -191,6 +191,109 @@ class TestSubagentPostToolUseHook:
             "output_length": len(redacted),
         }
 
+    @staticmethod
+    async def _post_tool_output(tool_output: str, parent_session_key: str = "slack:C:T") -> str:
+        """Drive one sub-agent tool call and return the PostToolUse ``output``."""
+        from kiro_crew.providers.base import EVENT_TOOL_CALL, EVENT_TOOL_RESULT, LLMEvent
+        from kiro_crew.subagent import SubagentInfo
+
+        async def _stream(*_a, **_kw):  # type: ignore[no-untyped-def]
+            yield LLMEvent(
+                kind=EVENT_TOOL_CALL,
+                title="ReadFile",
+                tool_call_id="t-3",
+                tool_input="",
+                tool_kind="builtin",
+            )
+            yield LLMEvent(
+                kind=EVENT_TOOL_RESULT,
+                tool_call_id="t-3",
+                tool_output=tool_output,
+                tool_final=True,
+            )
+
+        sessions = _mock_sessions()
+        provider = AsyncMock()
+        provider.start = AsyncMock()
+        provider.shutdown = AsyncMock()
+        provider.context_usage_pct = lambda: 0.0
+        provider.stream = MagicMock(side_effect=lambda *a, **kw: _stream())
+        sessions.get_or_create = AsyncMock(return_value=(provider, True, False))
+        ctx = _mock_ctx_builder_auto_spawn()
+        ctx.hooks.auto_approve_subagent_tools = True
+        manager = SubagentManager(sessions=sessions, ctx_builder=ctx)
+        manager.hook_store = MagicMock()
+        manager.hook_store.fire = AsyncMock()
+        info = SubagentInfo(
+            execution_context=execution_for_store(""),
+            id="t03",
+            task="test",
+            parent_session_key=parent_session_key,
+        )
+        try:
+            manager._log_spawned(info)
+            with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+                await manager._run_inner(info, "subagent:t03")
+        finally:
+            manager.close()
+        post_calls = [
+            c
+            for c in manager.hook_store.fire.await_args_list
+            if c.args and c.args[0] == "PostToolUse"
+        ]
+        assert len(post_calls) == 1
+        return post_calls[0].kwargs["tool_response"]["output"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("parent_session_key", ["slack:C:T", ""])
+    @pytest.mark.parametrize("before_cut", [4, 10, 16, 39])
+    async def test_post_tool_use_redacts_credential_straddling_the_cut(
+        self, before_cut: int, parent_session_key: str
+    ) -> None:
+        """A credential across char 2000 leaves no fragment in the hook output.
+
+        Cutting before redacting split the credential so neither part matched.
+        """
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        secret = github_classic(seed=38616)
+        raw = "x" * (2000 - before_cut) + secret + " trailing"
+        output = await self._post_tool_output(raw, parent_session_key)
+        assert len(output) <= 2000
+        assert output.startswith("x" * (2000 - before_cut) + "[RED")
+        for size in range(4, len(secret) + 1):
+            assert secret[:size] not in output
+
+    @pytest.mark.asyncio
+    async def test_post_tool_use_exactly_2000_chars_is_passed_whole(self) -> None:
+        assert await self._post_tool_output("y" * 2000) == "y" * 2000
+
+    @pytest.mark.asyncio
+    async def test_post_tool_use_redacts_credential_ending_at_char_2000(self) -> None:
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        secret = github_classic(seed=38617)
+        output = await self._post_tool_output("x" * (2000 - len(secret)) + secret)
+        assert secret not in output
+        assert output.endswith("[REDACTED: credential]")
+
+    @pytest.mark.asyncio
+    async def test_post_tool_use_empty_output(self) -> None:
+        assert await self._post_tool_output("") == ""
+
+    @pytest.mark.asyncio
+    async def test_post_tool_use_binary_output_redacts_straddling_credential(self) -> None:
+        """Non-text bytes (decoded 1:1) around the cut do not stop redaction."""
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        secret = github_classic(seed=38618)
+        noise = bytes(range(256)).decode("latin-1").replace("g", "")
+        raw = (noise * 8)[:1975] + " " + secret + " " + noise
+        output = await self._post_tool_output(raw)
+        assert len(output) <= 2000
+        assert secret[:8] not in output
+        assert "[REDACTED: credential]" in output
+
     @pytest.mark.asyncio
     async def test_post_tool_use_no_hook_store_is_noop(self) -> None:
         """When hook_store is None, EVENT_TOOL_RESULT does not raise."""
@@ -577,6 +680,100 @@ class TestSubagentUsageRow:
 
         assert info.cost_usd == pytest.approx(0.75)
 
+    def test_two_settled_turns_put_the_token_sums_on_the_record(self) -> None:
+        from kiro_crew.acp.types import AcpEvent, TurnUsage
+        from kiro_crew.providers.base import EVENT_COMPLETE
+        from kiro_crew.subagent import SubagentInfo, _RunCreditAccounting
+
+        info = SubagentInfo(id="usage-tokens", task="report tokens")
+        accounting = _RunCreditAccounting(info)
+        for usage in (
+            TurnUsage(
+                input_tokens=100, output_tokens=20, cache_read_tokens=3000, cache_creation_tokens=40
+            ),
+            TurnUsage(input_tokens=11, output_tokens=7, cache_read_tokens=500),
+        ):
+            accounting.begin(MagicMock())
+            accounting.settle(AcpEvent(kind=EVENT_COMPLETE, usage=usage))
+
+        assert (
+            info.input_tokens,
+            info.output_tokens,
+            info.cache_read_tokens,
+            info.cache_creation_tokens,
+        ) == (111, 27, 3500, 40)
+
+    def test_a_credit_billed_settle_leaves_the_token_fields_at_zero(self) -> None:
+        from kiro_crew.acp.types import AcpEvent, TurnUsage
+        from kiro_crew.providers.base import EVENT_COMPLETE
+        from kiro_crew.subagent import SubagentInfo, _RunCreditAccounting
+
+        info = SubagentInfo(id="usage-credits-only", task="bill in credits")
+        accounting = _RunCreditAccounting(info)
+        accounting.begin(MagicMock())
+        accounting.settle(AcpEvent(kind=EVENT_COMPLETE, usage=TurnUsage(credits=0.5)))
+
+        assert info.credits == pytest.approx(0.5)
+        assert (
+            info.input_tokens,
+            info.output_tokens,
+            info.cache_read_tokens,
+            info.cache_creation_tokens,
+        ) == (0, 0, 0, 0)
+
+    def test_a_run_settled_again_starts_from_its_recorded_tokens(self) -> None:
+        from kiro_crew.acp.types import AcpEvent, TurnUsage
+        from kiro_crew.providers.base import EVENT_COMPLETE
+        from kiro_crew.subagent import SubagentInfo, _RunCreditAccounting
+
+        info = SubagentInfo(id="usage-tokens-again", task="continue")
+        info.input_tokens = 50
+        info.cache_creation_tokens = 8
+        accounting = _RunCreditAccounting(info)
+
+        accounting.begin(MagicMock())
+        accounting.settle(
+            AcpEvent(kind=EVENT_COMPLETE, usage=TurnUsage(input_tokens=5, output_tokens=2))
+        )
+
+        assert (info.input_tokens, info.output_tokens, info.cache_creation_tokens) == (55, 2, 8)
+
+    @pytest.mark.parametrize("bad", [-5, None, True, 2.5, "7"])
+    def test_a_recorded_token_count_that_is_not_a_whole_number_counts_as_zero(
+        self, bad: object
+    ) -> None:
+        from kiro_crew.acp.types import AcpEvent, TurnUsage
+        from kiro_crew.providers.base import EVENT_COMPLETE
+        from kiro_crew.subagent import SubagentInfo, _RunCreditAccounting
+
+        info = SubagentInfo(id="usage-tokens-bad", task="bad record")
+        info.input_tokens = bad  # type: ignore[assignment]
+        accounting = _RunCreditAccounting(info)
+        accounting.begin(MagicMock())
+        accounting.settle(AcpEvent(kind=EVENT_COMPLETE, usage=TurnUsage(input_tokens=4)))
+
+        assert info.input_tokens == 4
+
+    def test_a_negative_provider_token_count_never_reaches_the_record(self) -> None:
+        from kiro_crew.acp.types import AcpEvent, TurnUsage
+        from kiro_crew.providers.base import EVENT_COMPLETE
+        from kiro_crew.subagent import SubagentInfo, _RunCreditAccounting
+
+        info = SubagentInfo(id="usage-tokens-negative", task="negative usage")
+        accounting = _RunCreditAccounting(info)
+        seen = []
+        for usage in (
+            TurnUsage(input_tokens=-9, output_tokens=3),
+            TurnUsage(input_tokens=10),
+            TurnUsage(input_tokens=-4, output_tokens=2),
+            TurnUsage(input_tokens=5),
+        ):
+            accounting.begin(MagicMock())
+            accounting.settle(AcpEvent(kind=EVENT_COMPLETE, usage=usage))
+            seen.append((info.input_tokens, info.output_tokens))
+
+        assert seen == [(0, 3), (10, 3), (10, 5), (15, 5)]
+
     @pytest.mark.asyncio
     async def test_the_done_frame_carries_a_dollar_billed_runs_cost(self) -> None:
         from kiro_crew.acp.types import AcpEvent, TurnUsage
@@ -649,7 +846,8 @@ class TestSubagentUsageRow:
                 entered.set()
                 # Parked until the test cancels the run; the cleanup sets it too.
                 await blocked.wait()
-            yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial")
+            # Ends in a space, so the run's text stream sends it inside the loop.
+            yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial ")
 
         async def on_event(kind, info, extra):
             if kind == "subagent_chunk":
@@ -1108,6 +1306,93 @@ class TestIdentityTrustedChildParentPolicyAuto:
 
         provider.approve_tool.assert_not_awaited()
         provider.reject_tool.assert_awaited_once_with(7001)
+
+
+class TestANestedSubAgentAnswersToItsChatsYolo:
+    """With ``trust`` denied, a chat's own YOLO keeps the inherited ``"auto"`` for every
+    run under that chat: a sub-agent of a sub-agent answers to the lineage's root chat,
+    not to its immediate parent (which holds no grant). A root with no YOLO of its own
+    (a cron- or teammate-started chain) gains nothing."""
+
+    CHAT = "dashboard:default"
+
+    def _run(self, monkeypatch: pytest.MonkeyPatch, root: str):
+        from kiro_crew import approval_mode_policy
+        from kiro_crew.dashboard import chat_yolo
+        from kiro_crew.subagent import SubagentInfo
+
+        monkeypatch.setattr(approval_mode_policy, "session_mode_permitted", lambda _m: False)
+        monkeypatch.setattr(chat_yolo, "live", lambda s: s == self.CHAT)
+        event = TestIdentityTrustedChildParentPolicyAuto._child_mcp_event()
+        manager, info, provider = TestIdentityTrustedChildParentPolicyAuto()._manager_and_stream(
+            event
+        )
+
+        def _store(key: str, *, yolo_session: str = "") -> str:
+            # The store as session_allocation masks it: the first sub-agent's session
+            # holds the "auto" it inherited; only a live grant keeps it.
+            stored = "auto" if key == "subagent:parent01" else ""
+            keep = approval_mode_policy.stored_auto_permitted(key) or (
+                bool(yolo_session) and approval_mode_policy.stored_auto_permitted(yolo_session)
+            )
+            return stored if keep else ""
+
+        manager._sessions.get_approval_policy = MagicMock(side_effect=_store)
+        manager._sessions.approval_revocation = MagicMock(return_value=0)
+        parent = SubagentInfo(
+            execution_context=execution_for_store(""),
+            id="parent01",
+            task="t",
+            parent_session_key=root,
+        )
+        parent._approval_lineage = ((root, 0),)
+        manager._agents["parent01"] = parent
+        info.parent_session_key = "subagent:parent01"
+        return manager, info, provider
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("root", "approved"), [(CHAT, True), ("cron:nightly", False)])
+    async def test_a_depth_two_sub_agent_takes_the_root_chats_yolo(
+        self, monkeypatch: pytest.MonkeyPatch, root: str, approved: bool
+    ) -> None:
+        manager, info, provider = self._run(monkeypatch, root)
+        with (
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            patch("kiro_crew.subagent.update_state"),
+            patch("kiro_crew.subagent.create_agent_folder", MagicMock(), create=True),
+        ):
+            await manager._run_inner(info, "subagent:idmcp01")
+        if approved:
+            provider.approve_tool.assert_awaited_once_with(7001)
+            assert info._approval_lineage == ((root, 0), ("subagent:parent01", 0))
+        else:
+            provider.approve_tool.assert_not_awaited()
+            provider.reject_tool.assert_awaited_once_with(7001)
+
+    def test_the_store_keeps_a_sub_agents_auto_for_its_root_chats_yolo_only(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from types import SimpleNamespace
+
+        from kiro_crew import approval_mode_policy
+        from kiro_crew.dashboard import chat_yolo
+        from kiro_crew.session_allocation import SessionAllocationService
+        from kiro_crew.subagent_manager.turn_session import yolo_session_of
+
+        monkeypatch.setattr(approval_mode_policy, "session_mode_permitted", lambda _m: False)
+        monkeypatch.setattr(chat_yolo, "live", lambda s: s == self.CHAT)
+        store = SimpleNamespace(
+            _owner=SimpleNamespace(_fold_key=lambda k: k),
+            _sessions={"subagent:b": SimpleNamespace(approval_policy="auto")},
+        )
+        read = SessionAllocationService.get_approval_policy
+        chain = ((self.CHAT, 0), ("subagent:a", 0))
+        assert read(store, "subagent:b", yolo_session=yolo_session_of(chain, "")) == "auto"
+        assert read(store, "subagent:b") == ""
+        # A root that is itself a sub-agent cannot be resolved: nothing keeps it.
+        assert yolo_session_of((("subagent:a", 0),), self.CHAT) == ""
+        assert read(store, "subagent:b", yolo_session="cron:nightly") == ""
 
 
 class TestIdentityTrustedChildHookIdentityGrant:

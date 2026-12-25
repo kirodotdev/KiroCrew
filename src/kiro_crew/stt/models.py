@@ -59,15 +59,16 @@ import errno
 import hashlib
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
-from typing import Callable
+from typing import Callable, Iterable
 
-from kiro_crew import asset_downloader
+from kiro_crew import asset_downloader, platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import config_dir
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
@@ -776,6 +777,24 @@ def stream_pinned_payload(
         )
 
 
+def remove_stale_staging(folder: Path, names: Iterable[str], suffix: str) -> None:
+    """:func:`asset_downloader.sweep_stale_staging` for transfers of *names* into *folder*.
+
+    Matches only the names ``mkstemp(dir=folder, prefix=f"{name}.", suffix=suffix)`` gives --
+    one of *names*, a dot, mkstemp's eight random characters, *suffix* -- so no target can
+    match.
+    """
+    pattern = re.compile(
+        "(?:" + "|".join(map(re.escape, names)) + r")\.[a-z0-9_]{8}" + re.escape(suffix)
+    )
+    asset_downloader.sweep_stale_staging(folder, pattern.fullmatch)
+
+
+def _remove_stale_model_staging() -> None:
+    """:func:`remove_stale_staging` for every catalog model, which share one folder."""
+    remove_stale_staging(models_dir(), _CATALOG_FILENAMES, _STAGING_SUFFIX)
+
+
 def _download_blocking(
     model: WhisperModel,
     on_progress: ProgressFn | None = None,
@@ -798,6 +817,8 @@ def _download_blocking(
     target = model_path(model)
     target.parent.mkdir(parents=True, exist_ok=True)
     url = _model_url(model)
+    # A process that ends mid-transfer never runs the `finally` below.
+    _remove_stale_model_staging()
 
     # `mkstemp`, not a name this function composes. Two properties matter and neither
     # is available from `open(path, "wb")`:
@@ -834,6 +855,8 @@ def _download_blocking(
         # name: reopening would reintroduce the very race the exclusive create
         # closed, since the path is public the moment it exists.
         with os.fdopen(staging_fd, "wb") as fh:
+            # The lock `remove_stale_staging` probes for; see its docstring.
+            platform_compat.try_acquire_lock(fh.fileno(), exclusive=True)
             stream_pinned_payload(
                 url,
                 label=model.name,
@@ -861,12 +884,30 @@ def _download_blocking(
             logger.debug("Could not remove staging file %s", staging, exc_info=True)
 
 
+@dataclass
+class _Transfer:
+    """One model's download, which outlives a caller that was cancelled.
+
+    Its worker thread cannot be stopped, so the store keeps this record until the
+    thread ends, and a later :meth:`ModelStore.ensure` of the same model follows
+    it instead of starting a second transfer. ``token`` is the attempt its status
+    writes belong to (``ModelStore._download_token``); each caller that follows it
+    claims a fresh one. ``landed`` is set in the thread once the verified file is
+    in place. Both are read and written under ``ModelStore._status_lock``.
+    """
+
+    future: asyncio.Future[Path] = field(init=False)
+    token: int = 0
+    landed: bool = False
+
+
 class ModelStore:
     """Serialises model downloads and exposes their progress.
 
     One store per process. Concurrent callers (a voice session that needs the
     model and a settings panel that asked for it) share one in-flight transfer
-    through ``_lock`` instead of both pulling the same gigabyte.
+    through ``_lock`` instead of both pulling the same gigabyte, and a call made
+    after a cancelled one follows the transfer that call left running.
     """
 
     def __init__(self) -> None:
@@ -896,6 +937,9 @@ class ModelStore:
         #: on disk) would otherwise replace a running download's progress with its
         #: own result. Read and written under ``_status_lock``.
         self._downloading = ""
+        #: Each model's transfer until its worker thread ends, which can be after its
+        #: caller was cancelled. Read and written on the event loop only.
+        self._transfers: dict[str, _Transfer] = {}
         #: Each model's own last status, so a check that could not be shown is still
         #: readable by the caller that ran it (see :meth:`status_for`).
         self._by_model: dict[str, dict[str, object]] = {}
@@ -972,95 +1016,135 @@ class ModelStore:
         if self._lock is None:
             self._lock = asyncio.Lock()
         async with self._lock:
-            # A concurrent caller may have completed it while we waited, and its file
-            # gets the same check ours would have.
-            accepted, refused = await self._accept_existing_or_refuse(model)
-            if accepted is not None or refused:
-                return accepted
-            # Claim this attempt's token under the status lock. The worker thread
-            # cannot be cancelled, so a cancelled attempt's thread keeps running and
-            # its writes must (a) never land over a LATER attempt's status, and (b)
-            # still be able to report "ready" if the file lands. The token fences
-            # (a) -- every status write below runs only while this attempt is still
-            # the latest -- and `completed` handles (b) regardless of which side
-            # wins the race with cancellation.
+            transfer = self._transfers.get(model.name)
+            if transfer is not None:
+                # A cancelled caller left this model's transfer running in its
+                # thread. Follow it instead of starting a second one; if it fails,
+                # carry on below as a caller that waited for the lock does.
+                try:
+                    path = await self._follow(model, transfer)
+                except Exception as exc:
+                    logger.info(
+                        "Whisper model %s: the running transfer failed: %s", model.name, exc
+                    )
+                    transfer = None
+            if transfer is None:
+                # A concurrent caller may have completed it while we waited, and its
+                # file gets the same check ours would have.
+                accepted, refused = await self._accept_existing_or_refuse(model)
+                if accepted is not None or refused:
+                    return accepted
+                transfer = self._start_transfer(model)
+                try:
+                    path = await self._follow(model, transfer)
+                except Exception as exc:
+                    logger.warning("Whisper model %s download failed: %s", model.name, exc)
+                    with self._status_lock:
+                        if transfer.token == self._download_token:
+                            self._set_locked(step="failed", model=model.name, error=str(exc))
+                    return None
             with self._status_lock:
-                self._download_token += 1
-                token = self._download_token
-                self._downloading = model.name
-                self._set_locked(step="downloading", model=model.name, total=model.size_bytes)
-            # Set in the worker thread the instant the verified file lands, read by
-            # the cancel handler. Guarded by the status lock, so "the file landed"
-            # and "the caller was cancelled" cannot both decide the status is not
-            # "ready": whichever runs second sees the other's write.
-            completed = False
+                if transfer.token == self._download_token:
+                    self._set_locked(step="ready", model=model.name, total=model.size_bytes)
+            self._start_decoder_autofetch()
+            return path
 
-            def _progress(done: int, total: int) -> None:
-                with self._status_lock:
-                    # Report only while this attempt is still the latest, has not
-                    # landed, and its caller is not cancelled: a late progress tick
-                    # from the un-cancellable worker must not write "downloading"
-                    # back over the end state the cancel set.
-                    if (
-                        token == self._download_token
-                        and not completed
-                        and self._abandoned_token != token
-                    ):
-                        self._set_locked(
-                            step="downloading", model=model.name, done=done, total=total
-                        )
+    def _start_transfer(self, model: WhisperModel) -> _Transfer:
+        """Start *model*'s worker thread, recorded in ``_transfers`` until it ends.
 
-            def _completed() -> None:
-                # Runs in the worker thread when the verified file has landed.
-                # Recorded unconditionally so the cancel handler can see it; the
-                # status itself is only moved to "ready" when this attempt is still
-                # the latest (a newer attempt owns the display otherwise -- its own
-                # failure or progress must stand). The un-cancelled path sets "ready"
-                # below after the await returns, so this leaving the status alone
-                # there changes nothing.
-                nonlocal completed
-                with self._status_lock:
-                    completed = True
-                    if token == self._download_token and self._abandoned_token == token:
-                        self._set_locked(step="ready", model=model.name, total=model.size_bytes)
+        Its token is claimed by the :meth:`_follow` that awaits it, which runs
+        before the loop gets to start the thread.
+        """
+        transfer = _Transfer()
 
-            try:
-                path = await asyncio.to_thread(
-                    _download_blocking, model, _progress, on_complete=_completed
-                )
-            except asyncio.CancelledError:
-                # Dictation awaits this download, and the dashboard cancels that work
-                # when the browser disconnects: this keeps the status from sitting at
-                # "downloading" at the last byte count until the next ensure(). The
-                # orphaned thread may finish the transfer before OR after this runs:
-                # if it already completed, report "ready" (the file is installed);
-                # otherwise mark the attempt abandoned so a later _completed flips it.
-                with self._status_lock:
-                    if token != self._download_token:
-                        # A newer attempt already owns the display; leave it alone.
-                        raise
-                    self._abandoned_token = token
-                    if completed:
+        def _progress(done: int, total: int) -> None:
+            with self._status_lock:
+                # Report only while this transfer is still the latest attempt, has
+                # not landed, and its caller is not cancelled: a late progress tick
+                # from the un-cancellable worker must not write "downloading" back
+                # over the end state the cancel set.
+                if (
+                    transfer.token == self._download_token
+                    and not transfer.landed
+                    and self._abandoned_token != transfer.token
+                ):
+                    self._set_locked(step="downloading", model=model.name, done=done, total=total)
+
+        def _completed() -> None:
+            # Runs in the worker thread when the verified file has landed.
+            # Recorded unconditionally so the cancel handler can see it; the
+            # status itself is only moved to "ready" when this attempt is still
+            # the latest (a newer attempt owns the display otherwise -- its own
+            # failure or progress must stand). The un-cancelled path sets "ready"
+            # after the await returns, so this leaving the status alone there
+            # changes nothing.
+            with self._status_lock:
+                transfer.landed = True
+                if (
+                    transfer.token == self._download_token
+                    and self._abandoned_token == transfer.token
+                ):
+                    self._set_locked(step="ready", model=model.name, total=model.size_bytes)
+
+        def _ended(future: asyncio.Future[Path]) -> None:
+            if self._transfers.get(model.name) is transfer:
+                del self._transfers[model.name]
+            # Read the outcome here: a cancelled caller does not read it, and a
+            # failure nobody reads reaches the loop's handler as a crash.
+            if not future.cancelled() and (exc := future.exception()) is not None:
+                logger.info("Whisper model %s transfer ended with an error: %s", model.name, exc)
+
+        transfer.future = asyncio.ensure_future(
+            asyncio.to_thread(_download_blocking, model, _progress, on_complete=_completed)
+        )
+        self._transfers[model.name] = transfer
+        transfer.future.add_done_callback(_ended)
+        return transfer
+
+    async def _follow(self, model: WhisperModel, transfer: _Transfer) -> Path:
+        """Await *transfer* as the caller its status reports to, and return its file.
+
+        Raises what the transfer raised. A cancel ends this caller at once; the
+        thread keeps running and stays in ``_transfers`` for the next call.
+        """
+        # Claim a token under the status lock. The worker thread cannot be
+        # cancelled, so a cancelled attempt's thread keeps running and its writes
+        # must (a) never land over a LATER attempt's status, and (b) still be able
+        # to report "ready" if the file lands. The token fences (a) -- every
+        # status write runs only while this attempt is still the latest -- and
+        # ``landed`` handles (b) regardless of which side wins the race with
+        # cancellation.
+        with self._status_lock:
+            self._download_token += 1
+            transfer.token = self._download_token
+            self._downloading = model.name
+            self._set_locked(step="downloading", model=model.name, total=model.size_bytes)
+        try:
+            # ``wait`` never cancels the transfer when this caller is cancelled,
+            # and unlike ``shield`` it reports nothing of the transfer's own
+            # failure to the loop's handler; ``result()`` raises that failure.
+            await asyncio.wait({transfer.future})
+            return transfer.future.result()
+        except asyncio.CancelledError:
+            # Dictation awaits this download, and the dashboard cancels that work
+            # when the browser disconnects: this keeps the status from sitting at
+            # "downloading" at the last byte count until the next ensure(). The
+            # orphaned thread may finish the transfer before OR after this runs:
+            # if it already landed, report "ready" (the file is installed);
+            # otherwise mark the attempt abandoned so a later _completed flips it.
+            with self._status_lock:
+                if transfer.token == self._download_token:
+                    self._abandoned_token = transfer.token
+                    if transfer.landed:
                         self._set_locked(step="ready", model=model.name, total=model.size_bytes)
                     else:
                         self._set_locked(
                             step="failed", model=model.name, error="download cancelled"
                         )
-                raise
-            except Exception as exc:
-                logger.warning("Whisper model %s download failed: %s", model.name, exc)
-                with self._status_lock:
-                    if token == self._download_token:
-                        self._set_locked(step="failed", model=model.name, error=str(exc))
-                return None
-            finally:
-                with self._status_lock:
-                    self._downloading = ""
+            raise
+        finally:
             with self._status_lock:
-                if token == self._download_token:
-                    self._set_locked(step="ready", model=model.name, total=model.size_bytes)
-            self._start_decoder_autofetch()
-            return path
+                self._downloading = ""
 
     async def _accept_existing_or_refuse(self, model: WhisperModel) -> tuple[Path | None, bool]:
         """:meth:`_accept_existing`, with a load-time refusal reported instead of raised.
@@ -1089,7 +1173,7 @@ class ModelStore:
     async def _accept_custom(self, model: WhisperModel) -> Path | None:
         """The vetted path of the custom model file, or ``None`` with the reason in status.
 
-        Never downloads and never deletes. The path check and the hash both run on
+        Never downloads and never deletes this file. The path check and the hash both run on
         every call, for the reason ``_verified_on_disk`` gives for catalog weights: a
         file that passed once proves nothing about the next load. A refusal leaves the
         file alone, because it is the user's own file and not one this store fetched.
@@ -1138,6 +1222,8 @@ class ModelStore:
                 error="The model file does not match its SHA-256, so it was not loaded.",
             )
             return None
+        # A catalog download cut off before the switch to this file left its own.
+        await asyncio.to_thread(_remove_stale_model_staging)
         size = await asyncio.to_thread(lambda: path.stat().st_size)
         self._set(step="ready", model=model.name, total=size)
         return path
@@ -1170,6 +1256,9 @@ class ModelStore:
         if not await self._verified_on_disk(model):
             logger.warning("Re-downloading whisper model %s after a failed check", model.name)
             return None
+        # Here as well as before a download: a retry soon after a transfer was cut
+        # off keeps its young staging file, and no download follows a file accepted.
+        await asyncio.to_thread(_remove_stale_model_staging)
         self._set(step="ready", model=model.name, total=model.size_bytes)
         return model_path(model)
 

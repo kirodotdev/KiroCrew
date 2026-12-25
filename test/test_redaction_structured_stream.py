@@ -19,21 +19,33 @@ from redaction_structured_cases import (
     assert_linear_work,
     aws_key_id,
     aws_secret,
+    b64url_json,
     benign_cases,
+    escaped_quote_values,
+    escaped_quotes,
     github_classic,
     jwt,
+    link_token,
     secret_cases,
     session_token,
     synth,
 )
 
+from kiro_crew import security
 from kiro_crew.security.redaction_structured import TAG, StreamRedactor, redact
 from kiro_crew.security.redaction_structured.stream import CONTEXT
+from kiro_crew.testing.synthetic_credentials import ALNUM
 
 ALL_TEXTS = [(n, t) for n, t, _, _ in secret_cases()] + benign_cases()
 ALL_TEXTS += [
     ("mixed", "\n".join(t for _, t in ALL_TEXTS[:12])),
     ("pair_across", f"{aws_secret()} " + "y" * 250 + f" {aws_key_id()} tail text"),
+    # A backslash and a line end 512 characters past a shell value's close, where the shell
+    # quote reader's look-ahead stops: a window ending on the backslash waits for the rest.
+    (
+        "shell_escape_at_lookahead_bound",
+        'DB_PASSWORD="ab\\"' + synth(12, ALNUM, 77) + '" -c "' + "y" * 507 + '\\\nmore" end',
+    ),
 ]
 
 
@@ -67,6 +79,22 @@ def test_chunked_equals_whole_at_random_multi_splits(text: str) -> None:
 @pytest.mark.parametrize("text", [pytest.param(t, id=n) for n, t in ALL_TEXTS[:20]])
 def test_one_character_feeds(text: str) -> None:
     assert run_stream(list(text)) == redact(text)
+
+
+_TAIL = synth(14, ALNUM, 71)
+
+
+@pytest.mark.parametrize("text", [t for t, _ in escaped_quote_values("ab", _TAIL)])
+def test_a_value_holding_an_escaped_quote_is_masked_whole_in_a_stream(text: str) -> None:
+    # No surface streams with this reading; the reader still gives a stream the whole text's
+    # output under it.
+    with escaped_quotes():
+        whole, shown = redact(text), security.redact(text)
+        assert _TAIL not in whole[0] and _TAIL not in shown
+        for cut in range(len(text) + 1):
+            assert run_stream([text[:cut], text[cut:]]) == whole, f"split at {cut}"
+            s = security.StreamRedactor()
+            assert s.feed(text[:cut]) + s.feed(text[cut:]) + s.flush() == shown, f"split at {cut}"
 
 
 def _long_cases() -> list[tuple[str, str]]:
@@ -762,6 +790,9 @@ def test_a_bearer_value_past_the_bound_keeps_the_older_ceiling() -> None:
 
 # ── Linear work on adversarial input ──
 
+_HEADER = b64url_json({"alg": "HS256"})
+_PAYLOAD = b64url_json({"sub": "x"})
+
 
 def _adversarial() -> list[tuple[str, Callable[[int], str]]]:
     def fill(unit: str, lead: str = "") -> Callable[[int], str]:
@@ -786,6 +817,16 @@ def _adversarial() -> list[tuple[str, Callable[[int], str]]]:
         # whose every length could end where a second token starts.
         ("pypi_glued", fill("pypi-" + "x" * 8)),
         ("pair_long_first", fill(" pypi-" + "M" * 1024)),
+        # A token glued after every link token, and after every secret beside a key ID.
+        ("link_glued", fill(link_token() + "pypi-" + "x" * 8)),
+        ("key_id_pair_glued", fill(f"{aws_key_id()} {aws_secret()}pypi-" + "x" * 8 + " ")),
+        # A signed token on either side: a first token holding many ``eyJ``, a token
+        # whose last segment could end where any of many second tokens starts, dotted
+        # segments that each start a token, and a last segment of ``eyJ``.
+        ("jose_glued_first", fill(" sk-proj-" + "eyJ" * 85)),
+        ("jose_then_pypi", fill(" " + jwt() + "pypi-" * 400)),
+        ("jose_headers", fill(_HEADER + "." + _PAYLOAD + ".")),
+        ("jose_last_segment_eyj", fill(_HEADER + "." + _PAYLOAD + "." + "eyJ" * 666 + ".")),
         ("b64_run", fill("A")),
         ("session_run", fill("A", lead="SessionToken=")),
         ("mask_run_lower", fill("x")),

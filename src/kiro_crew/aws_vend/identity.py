@@ -22,6 +22,11 @@ _KIND_LABELS = {
 #: The longest task text a card shows. The agent wrote it, so it must not be able
 #: to push the resolved identity off the card.
 TASK_MAX_CHARS = 300
+#: What a person does about a request that did not resolve, where a sign-in helps.
+SIGN_IN_STEP = (
+    "Sign in on this host the usual way (for example with ada, SSO or aws login), "
+    "then have the agent ask again."
+)
 
 
 @dataclass(frozen=True)
@@ -89,8 +94,9 @@ def card_text(key: IdentityKey | None, profile: str, task: str, detail: str = ""
 
     The resolved identity comes first and is the gateway's own reading. The task
     is the agent's words: redacted whole, then cut, and marked as the agent's.
-    With no *key* the request did not resolve; the card says so and that a yes
-    gives nothing.
+    With no *key* the request did not resolve; the card says so, that a yes
+    gives nothing, and that the person signs in instead. A host that is not
+    served raises no card (``hold.first_use``).
     """
     from kiro_crew.security import redact
 
@@ -100,8 +106,7 @@ def card_text(key: IdentityKey | None, profile: str, task: str, detail: str = ""
             "An agent asked for AWS access, and the request did not resolve on this host.",
             f"Asked with: {profile_label(profile)}",
             f"Why: {_one_line(redact(detail), TASK_MAX_CHARS) or 'the AWS identity is unknown'}",
-            "Approving gives the agent nothing. Sign in on this host the usual way "
-            "(for example with ada or SSO), then have the agent ask again.",
+            f"Approving gives the agent nothing. {SIGN_IN_STEP}",
         ]
     else:
         lines += [

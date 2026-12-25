@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from kiro_crew import env, env_mise
+from kiro_crew import env, env_mise, platform_compat
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 
@@ -24,6 +24,8 @@ def denied():
 def mise_host(monkeypatch, tmp_path, denied):
     """Model only the lookup filesystem; never run a host mise binary."""
     env._mise_bin.cache_clear()
+    # A home with no mise shims dir: the host's own mise must not add pins.
+    monkeypatch.setenv("HOME", str(tmp_path))
     local = tmp_path / ".local" / "bin" / "mise"
     arm = Path("/opt/homebrew/bin/mise")
     intel = Path("/usr/local/bin/mise")
@@ -158,3 +160,96 @@ def test_activation_uses_homebrew_binary_from_bare_path(monkeypatch, mise_host, 
     )
     assert target == {"PATH": resolved_path, "KEEP": "unchanged", "TOOL_ENV": "ready"}
     assert os.environ["PATH"] == original_path
+
+
+@pytest.fixture
+def shim_home(monkeypatch, tmp_path):
+    """A POSIX home whose default mise data dir holds a ``shims`` folder.
+
+    ``Path.home()`` returns it on every OS: Windows reads USERPROFILE, not HOME.
+    """
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    (tmp_path / ".local" / "share" / "mise" / "shims").mkdir(parents=True)
+    return tmp_path
+
+
+def _defaults(home):
+    return {
+        "MISE_DATA_DIR": os.path.join(str(home), ".local", "share", "mise"),
+        "MISE_CONFIG_DIR": os.path.join(str(home), ".config", "mise"),
+        "MISE_STATE_DIR": os.path.join(str(home), ".local", "state", "mise"),
+    }
+
+
+def test_activation_pins_mise_dirs_a_changed_home_cannot_move(monkeypatch, shim_home):
+    """A child that changes HOME keeps mise's real dirs, so its shims cannot loop."""
+    monkeypatch.setattr(env, "_mise_bin", lambda: "/m")
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout="{}", stderr=""))
+    monkeypatch.setattr(env.subprocess, "run", run)
+    target = {"PATH": "/usr/bin"}
+    assert env.activate_mise(target) == sorted(_defaults(shim_home))
+    assert target == {"PATH": "/usr/bin", **_defaults(shim_home)}
+    # mise env itself runs with the pinned dirs.
+    assert run.call_args.kwargs["env"] == target
+
+
+def test_pins_survive_a_failed_mise_env(monkeypatch, shim_home):
+    monkeypatch.setattr(env, "_mise_bin", lambda: "/m")
+    monkeypatch.setattr(env.subprocess, "run", Mock(side_effect=OSError("exec failed")))
+    target: dict[str, str] = {}
+    assert env.activate_mise(target) == sorted(_defaults(shim_home))
+    assert target == _defaults(shim_home)
+
+
+def test_pin_keeps_every_value_the_user_set(shim_home):
+    target = {
+        "MISE_CONFIG_DIR": "/user/config",
+        "MISE_STATE_DIR": "/user/state",
+    }
+    assert env_mise._pin_mise_dirs(target, str(shim_home)) == ["MISE_DATA_DIR"]
+    assert target["MISE_CONFIG_DIR"] == "/user/config"
+    assert target["MISE_STATE_DIR"] == "/user/state"
+
+
+def test_pin_follows_absolute_xdg_dirs_and_ignores_relative_ones(tmp_path, monkeypatch):
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    data = tmp_path / "xdg-data"
+    (data / "mise" / "shims").mkdir(parents=True)
+    target = {
+        "XDG_DATA_HOME": str(data),
+        "XDG_CONFIG_HOME": str(tmp_path / "xdg-config"),
+        "XDG_STATE_HOME": "relative/state",
+    }
+    env_mise._pin_mise_dirs(target, str(tmp_path / "home"))
+    assert target["MISE_DATA_DIR"] == os.path.join(str(data), "mise")
+    assert target["MISE_CONFIG_DIR"] == os.path.join(str(tmp_path / "xdg-config"), "mise")
+    assert target["MISE_STATE_DIR"] == os.path.join(
+        str(tmp_path / "home"), ".local", "state", "mise"
+    )
+
+
+def test_pin_uses_a_user_data_dir_to_find_the_shims(tmp_path, monkeypatch):
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    (tmp_path / "moved" / "shims").mkdir(parents=True)
+    target = {"MISE_DATA_DIR": str(tmp_path / "moved")}
+    assert env_mise._pin_mise_dirs(target, str(tmp_path / "home")) == [
+        "MISE_CONFIG_DIR",
+        "MISE_STATE_DIR",
+    ]
+    assert target["MISE_DATA_DIR"] == str(tmp_path / "moved")
+
+
+def test_no_pin_without_a_shims_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    target: dict[str, str] = {}
+    assert env_mise._pin_mise_dirs(target, str(tmp_path)) == []
+    assert target == {}
+
+
+def test_no_pin_on_windows(shim_home, monkeypatch):
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    target: dict[str, str] = {}
+    assert env_mise._pin_mise_dirs(target, str(shim_home)) == []
+    assert target == {}

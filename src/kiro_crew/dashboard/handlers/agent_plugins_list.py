@@ -27,7 +27,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.agent_plugins.discovery import LEGACY_POWER_REASON, discover
-from kiro_crew.agent_plugins.model import PluginRecord, RemoteServer, StdioServer
+from kiro_crew.agent_plugins.model import Manifest, PluginRecord, RemoteServer, StdioServer
 from kiro_crew.dashboard.handlers._shared import _owner_denial_response
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 
@@ -80,6 +80,17 @@ def _server_payload(server: StdioServer | RemoteServer) -> dict[str, Any]:
     return {"name": server.name, "type": server.type, "url": server.url}
 
 
+def _display_name(manifest: Manifest | None) -> str | None:
+    """A 1.1.0 ``displayName`` worth showing, else ``None``.
+
+    §5.4 lets a client fall back to ``name`` when ``displayName`` is empty or
+    only whitespace, so such a value is not sent.
+    """
+    if manifest is None or manifest.display_name is None:
+        return None
+    return manifest.display_name if manifest.display_name.strip() else None
+
+
 def plugin_payload(rec: PluginRecord) -> dict[str, Any]:
     """One record as the list shows it. ``loaded`` is false for every record.
 
@@ -96,6 +107,7 @@ def plugin_payload(rec: PluginRecord) -> dict[str, Any]:
         "legacy_power": rec.state == "not-a-plugin" and rec.reason == LEGACY_POWER_REASON,
         "loaded": False,
         "version": manifest.version if manifest else None,
+        "display_name": _display_name(manifest),
         "description": manifest.description if manifest else None,
         "servers": [_server_payload(s) for s in rec.servers],
         "skills": [{"name": s.name, "description": s.description} for s in rec.skills],

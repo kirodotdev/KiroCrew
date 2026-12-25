@@ -90,7 +90,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "_holds_identical_row": ("function", "1e57c2998c87", "history_append"),
     "_intent_summary_cache_path": ("function", "445450696709", "history_summaries"),
     "_invalidate_cache": ("function", "958babeb61c8", "history"),
-    "_iter_message_texts": ("function", "34f5a1f3c443", "history"),
+    "_iter_message_texts": ("function", "97c93003fad8", "history"),
     "_last_row_ts": ("function", "4b576121a346", "history"),
     "_lock_path": ("function", "445450696709", "history_locks"),
     "_locked": ("function", "e1e3936a7475", "history_locks"),
@@ -136,7 +136,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "delete_in_flight_window": ("function", "e1e3936a7475", "history_locks"),
     "delete_if_metadata_only": ("function", "3d87abfb463e", "history"),
     "delete_memory_consolidation_session": ("function", "8cd62139c6bd", "history"),
-    "delete_session": ("function", "822cf7171de0", "history"),
+    "delete_session": ("function", "645f31524fff", "history"),
     "derivation_hold": ("function", "dfeef8bbc1c0", "history_derivation"),
     "derive_messages": ("function", "d4d3f09b758c", "history_derivation"),
     "derive_messages_chained": ("function", "d4d3f09b758c", "history_derivation"),
@@ -144,6 +144,8 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "derive_messages_chained_full_with_keys": ("function", "81471b1c6628", "history_derivation"),
     "_read_messages_with_rotated_head": ("function", "d4d3f09b758c", "history_derivation"),
     "_derive_settled_chain_rows": ("function", "5b8db63436a5", "history_derivation"),
+    "_settled_chain_hold": ("function", "23516d88bc0c", "history_derivation"),
+    "derive_within_chain": ("function", "e6dc3f2f3657", "history_derivation"),
     "derive_recent": ("function", "cac529f460f5", "history_derivation"),
     "get_cached_intent_summary": ("function", "ffa13bebb6bc", "history_summaries"),
     "get_cached_summary": ("function", "4b576121a346", "history_summaries"),
@@ -194,13 +196,13 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "record_consolidation_failure": ("function", "fe8a2b418865", "history_marker"),
     "rewrite_session": ("function", "b67b482624a6", "history"),
     "rotation_generation": ("function", "028659ce42ac", "history_marker"),
-    "search_sessions": ("function", "7e3c77aa3c18", "history"),
+    "search_sessions": ("function", "183c98a5baae", "history"),
     "session_mtime": ("function", "eed46331c744", "history"),
-    "set_cached_intent_summary": ("function", "271ca4530d1f", "history_summaries"),
+    "set_cached_intent_summary": ("function", "f329008c4fab", "history_summaries"),
     "set_cached_summary": ("function", "1d6bdfb57c5e", "history_summaries"),
     "set_title": ("function", "e8c95d28974e", "history"),
     "sliding_window": ("function", "fa03f21e682f", "history"),
-    "snapshot_for_consolidation": ("function", "3943122bc725", "history_marker"),
+    "snapshot_for_consolidation": ("function", "292ce0e4f9e4", "history_marker"),
     "store_ingested_images": ("function", "4fec4fb083b9", "history_append"),
     "thread_transcript_identity": ("function", "4b576121a346", "history_threads"),
     "threads_sidecar_path": ("function", "445450696709", "history_threads"),
@@ -528,9 +530,7 @@ def test_each_owner_names_the_fields_it_writes_and_reads(owner: str) -> None:
     assert _listed(doc, r"class attributes of\s+``ConversationLog``") == registries
 
 
-# --------------------------------------------------------------------------- #
 # ``type(self).<registry>`` reads the class's object only while no subclass binds its own.
-# --------------------------------------------------------------------------- #
 
 
 def _class_names_binding_registries(source: str) -> list[str]:
@@ -627,9 +627,7 @@ def test_no_subclass_binds_its_own_registry() -> None:
         assert not _REGISTRIES & set(vars(sub)), f"{sub.__qualname__} binds a registry"
 
 
-# --------------------------------------------------------------------------- #
 # Identity: the logger and the moved classes.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("owner", history._OWNERS)
@@ -658,9 +656,7 @@ def test_every_moved_exception_is_one_class_named_through_the_facade() -> None:
     assert issubclass(history.TranscriptBusy, history.TranscriptWithheld)
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that binds the name.
-# --------------------------------------------------------------------------- #
 
 
 def _reads(module: ModuleType) -> set[str]:

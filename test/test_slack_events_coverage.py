@@ -41,6 +41,7 @@ from slack_events_coverage_helpers import _mock_sel_fixture  # noqa: F401
 from slack_events_coverage_helpers import _capture_respond, _drain, _make_orch
 
 from kiro_crew.config.loader import ACTIVATION_ALWAYS, ChannelConfig
+from kiro_crew.dashboard import chat_yolo
 from kiro_crew.slack import events as ev
 
 
@@ -384,15 +385,95 @@ class TestHandleYolo:
         _yolo_env.activate.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_on_activation_failure_reports(self, _yolo_env):
+    async def test_on_is_refused_while_yolo_is_off_in_settings(self, _yolo_env, monkeypatch):
+        # A full gateway serves Settings > Security (``chat_yolo.settings_served``).
+        monkeypatch.setattr(chat_yolo, "settings_served", lambda: True)
+        refusals: list[tuple] = []
+        monkeypatch.setattr(
+            chat_yolo, "audit_off_refusal", lambda *a, **k: refusals.append((*a, k.get("source")))
+        )
+        _yolo_env.is_active.return_value = False
+        respond = AsyncMock()
+        await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
+        assert respond.call_args[0][0] == chat_yolo.YOLO_OFF_REPLY
+        _yolo_env.activate.assert_not_called()
+        assert refusals == [("U_OWNER", "slack.yolo_mode", "yolo_on", "slack")]
+
+    @pytest.mark.asyncio
+    async def test_on_is_never_armed_while_a_policy_masks_yolo(self, _yolo_env, monkeypatch):
+        # A verdict still resolving reads as Off too: no arm that could commit later.
+        monkeypatch.setattr(chat_yolo, "_policy_permits", lambda: False)
+        # A full gateway serves Settings > Security (``chat_yolo.settings_served``).
+        monkeypatch.setattr(chat_yolo, "settings_served", lambda: True)
+        audited: list[tuple] = []
+        monkeypatch.setattr(
+            chat_yolo,
+            "audit_policy_refusal",
+            lambda *a, **k: audited.append((*a, k.get("source"))),
+        )
+        _yolo_env.is_active.return_value = False
+        respond = AsyncMock()
+        await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
+        assert "organization's policy" in respond.call_args[0][0]
+        _yolo_env.activate.assert_not_called()
+        # The refusal is in the security event log, as a refused activate's was.
+        assert audited == [("U_OWNER", "slack.yolo_mode", "yolo_on", "slack")]
+
+    @pytest.mark.asyncio
+    async def test_on_on_a_slack_only_gateway_still_arms(self, _yolo_env, _mock_sel, _real_sel):
+        # No dashboard boot, so no Settings to turn YOLO on in: ``on`` keeps arming.
+        assert chat_yolo.settings_served() is False
+        _yolo_env.is_active.return_value = False
+        _yolo_env.activate.return_value = SimpleNamespace(active=True)
+        respond = AsyncMock()
+        await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
+        _yolo_env.activate.assert_called_once_with("slack")
+
+    @pytest.mark.asyncio
+    async def test_on_that_reads_a_fresh_per_chat_scope_arms_only_this_channel(
+        self, _yolo_env, monkeypatch
+    ):
+        from kiro_crew.slack import channel_yolo, slash_context
+
+        calls: list[tuple] = []
+
+        async def _run(*args):
+            calls.append(args)
+            return "channel reply"
+
+        monkeypatch.setattr(channel_yolo, "applies", lambda: False)
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_CHAT)
+        monkeypatch.setattr(channel_yolo, "run", _run)
+        previous = slash_context.room.get()
+        slash_context.room.set(("C9", "T1"))
+        try:
+            _yolo_env.is_active.return_value = False
+            respond = AsyncMock()
+            await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
+        finally:
+            slash_context.room.set(previous)
+        assert calls and calls[0][:3] == ("on", "C9", "U_OWNER")
+        assert respond.call_args[0][0] == "channel reply"
+        _yolo_env.activate.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_on_activation_failure_reports(self, _yolo_env, monkeypatch):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         _yolo_env.is_active.return_value = False
         _yolo_env.activate.return_value = SimpleNamespace(active=False)
         respond = AsyncMock()
         await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
-        assert "Failed to activate YOLO mode" in respond.call_args[0][0]
+        from kiro_crew.safety_override import ARM_REFUSED_TEXT
+
+        assert respond.call_args[0][0] == ARM_REFUSED_TEXT
 
     @pytest.mark.asyncio
-    async def test_on_success_pushes_slots_update(self, _yolo_env, _mock_sel, _real_sel):
+    async def test_on_success_pushes_slots_update(
+        self, _yolo_env, _mock_sel, _real_sel, monkeypatch
+    ):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         _yolo_env.is_active.return_value = False
         _yolo_env.activate.return_value = SimpleNamespace(active=True)
         orch = _make_orch()
@@ -667,7 +748,7 @@ class _SocketPatches:
         if not self._real_client:
             for target, new in (
                 ("kiro_crew.slack.events.WSSocketModeClient", self.client_cls),
-                ("kiro_crew.slack.events.AsyncWebClient", MagicMock()),
+                ("kiro_crew.slack.events.async_web_client", MagicMock()),
             ):
                 p = patch(target, new)
                 p.start()
@@ -725,6 +806,21 @@ class TestInitSocketMode:
         sp.setters["set_dashboard_state"].assert_called_once_with(orch.dashboard_state)
         sp.setters["set_yolo_mode"].assert_not_called()
         assert len(orch._socket_client.socket_mode_request_listeners) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("proxy", ["socks5://proxy.example:1080", "ftp://proxy.example:21"])
+    async def test_gateway_boot_does_not_resolve_the_web_api_proxy_on_main(
+        self, monkeypatch, proxy
+    ):
+        # PR A changes the shared resolver, but current main's init_socket_mode
+        # does not call it. Explicit Web API wiring and its refusal handling
+        # belong to the later Slack/Telegram split.
+        monkeypatch.setenv("HTTPS_PROXY", proxy)
+        orch = _socket_orch()
+        with _SocketPatches():
+            await ev.init_socket_mode(orch, ev.SeenCache())
+        assert orch._slack_enabled is True
+        assert orch._socket_client is not None
 
     @pytest.mark.asyncio
     async def test_boot_retires_stale_shared_agent_marks_once(self, monkeypatch):

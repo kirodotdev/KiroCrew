@@ -243,6 +243,17 @@ def _scan_settings(usage: dict[str, list[Place]], stored: frozenset[str]) -> Non
                 referenced_item(ref, stored, fields=True),
                 {"kind": KIND_SETTING, "name": setting, "key": key},
             )
+    # Each Strands provider entry's key and extra header values, under the entry's id.
+    for entry in config.agent.strands_providers:
+        headers = entry.get("headers")
+        refs = [entry.get("key"), *(headers.values() if isinstance(headers, dict) else ())]
+        for ref in refs:
+            if isinstance(ref, str) and ref.startswith(SECRET_URI_PREFIX):
+                _add(
+                    usage,
+                    referenced_item(ref[len(SECRET_URI_PREFIX) :], stored, fields=True),
+                    {"kind": KIND_SETTING, "name": "agent.strands_providers", "key": entry["id"]},
+                )
     # As the relay reads it: the setting trimmed (``relay_client.provider``),
     # then a well-formed ``secret://NAME`` (``lease.credential_reference_problem``).
     relay = config.tunnel.relay_lease_credential
@@ -393,6 +404,8 @@ async def api_secrets_usage(request: web.Request) -> web.Response:
     usage, incomplete = await asyncio.to_thread(_scan_files, stored)
     try:
         jobs = await request.app["state"].crons.list_jobs_async(include_disabled=True)
+        # An unreadable store loads as an empty list without raising.
+        request.app["state"].crons.raise_if_store_unreadable()
         _scan_cron_jobs(usage, stored, jobs)
     except Exception:  # noqa: BLE001 - same rule as the file scans
         logger.warning("Usage scan: could not read cron_job places", exc_info=True)

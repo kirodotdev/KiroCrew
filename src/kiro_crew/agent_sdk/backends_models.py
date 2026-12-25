@@ -290,7 +290,7 @@ DEFAULT_EFFORT_CONFIG_OPTION_ID = "effort"
 # travels as ``session/set_config_option``, and this set says who decides there is
 # a level to send. A harness in the first and not the second is asked
 # ``model_supports_effort``, which is a NAME test -- it answers True for the
-# Claude and GPT families and False for everything it does not recognise, so on a
+# Claude, GPT and Ergo families and False for everything it does not recognise, so on a
 # harness serving the operator's own model ids it answers False for every ordinary
 # session and the effort control never appears.
 #
@@ -621,9 +621,10 @@ def resolve_cc_permission_mode(explicit: str | None, backend: str) -> str | None
 
     Two opt-ins, one answer: the caller's own per-session request (the dashboard
     slot's Auto intent) first, then :data:`CC_PERMISSION_MODE_ENV` for an operator
-    who wants every session on the backend's classifier. ``None`` leaves the
-    seeded ``settings.local.json`` without a ``defaultMode`` key at all, so the
-    user's own settings name the starting mode. With
+    who wants every session on the backend's classifier. On ``None`` the seeded
+    ``settings.local.json`` names ``defaultMode: default`` unless another settings
+    file picks the mode; then it names none and the session starts in that file's
+    mode. With
     :data:`CC_PIN_INHERITED_MODE_ENV` on, ``AcpClient._pin_claude_starting_mode``
     then moves an ``auto`` or ``bypassPermissions`` start of a session that
     carries Crew's tools to ``default``, at or above the adapter's version floor.

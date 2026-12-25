@@ -1,9 +1,12 @@
-import { useId } from 'react'
+import { useId, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
+import { apiErrorCode } from '../../api/apiError'
 import type { McpToolGrants } from '../../api/client/mcp'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Toggle } from '../../components/ui'
+import type { McpServer } from '../../types'
 import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { refusalText } from '../../utils/toolGrantRefusal'
@@ -21,7 +24,8 @@ export function toolGrantRef(server: string, tool: string): string {
   return exact(server) && exact(tool) ? `@${server}/${tool}` : ''
 }
 
-export const toolGrantsKey = (server: string) => ['mcp-tool-grants', server]
+const toolGrantsPrefix = ['mcp-tool-grants']
+export const toolGrantsKey = (server: string) => [...toolGrantsPrefix, server]
 
 export function useToolGrants(server: string) {
   return useQuery({ queryKey: toolGrantsKey(server), queryFn: () => api.mcpToolGrants(server) })
@@ -59,7 +63,7 @@ export function McpToolGrantsCount({ server, tools }: { server: string; tools: s
   )
 }
 
-export default function McpToolAlwaysAllow({ server, tool }: { server: string; tool: string }) {
+export default function McpToolAlwaysAllow({ server, tool, toolOff }: { server: string; tool: string; toolOff?: boolean }) {
   const qc = useQueryClient()
   const descriptionId = useId()
   const { data } = useToolGrants(server)
@@ -71,9 +75,11 @@ export default function McpToolAlwaysAllow({ server, tool }: { server: string; t
   const set = useMutation({
     mutationFn: (next: boolean) => api.mcpToolGrantSet(ref, next),
     onSuccess: (snap: McpToolGrants) => { qc.setQueryData(toolGrantsKey(server), snap) },
-    onError: () => { qc.invalidateQueries({ queryKey: toolGrantsKey(server) }) },
+    // Every copy re-reads after each write; the last read sees them all.
+    onSettled: () => qc.invalidateQueries({ queryKey: toolGrantsPrefix }),
   })
-  if (!ref) return null
+  // An off tool shows its switch only while granted, and keeps it once pressed, so the focus stays.
+  if (!ref || (toolOff && !on && set.isIdle)) return null
   // Existing base grants stay removable; an overlay-owned list cannot be changed here.
   const refused = !!refusal && (!on || data?.refusal === 'set_elsewhere')
   const description = refused ? refusal : i18nT(on ? 'pages.overview.mcpTab.always_allow_undo' : 'pages.overview.mcpTab.always_allow_hint')
@@ -95,10 +101,94 @@ export default function McpToolAlwaysAllow({ server, tool }: { server: string; t
             apart without comparing knobs; the switch keeps its name either way.
             Their slot is kept when off, so turning one on never moves it. */}
         <span className={`text-[12px] text-text ${on ? '' : 'invisible'}`}>{i18nT('pages.overview.mcpTab.always_allow')}</span>
+        {/* The tool's own state, apart from the grant's name. */}
+        {toolOff ? <span className="text-[12px] text-muted">{i18nT('pages.overview.mcpTab.always_allow_tool_off')}</span> : null}
       </span>
       <span id={descriptionId} className={on && !refused ? 'col-span-2 text-[12px] text-muted' : 'sr-only'}>{description}</span>
       {/* No hand-off: navigating away would discard the MCP list's staged scope/tool edits. */}
       {set.isError ? <span className="col-span-2"><ErrorNotice variant="inline" message={i18nT('pages.overview.mcpTab.always_allow_failed')} report={reportForError(set.error)} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} /></span> : null}
     </span>
+  )
+}
+
+/** Every Always allow grant the page offers no switch for: a server whose tools it
+ *  cannot list, a tool its list does not show, a server that is off, a server with
+ *  no row (a project's own MCP config). A tool that is off keeps its switch in its
+ *  tool list. Each switch only turns its grant off: one turned on here would not
+ *  be bound to the launches the card's grant was given for. */
+export function McpOtherToolGrants({ servers, listsTools }: {
+  /** Every server row, unfiltered; undefined until the list has loaded. */
+  servers: McpServer[] | undefined
+  /** The row's own test for showing its tool list (and so its switches). */
+  listsTools: (s: McpServer) => boolean
+}) {
+  const headingId = useId()
+  const { data, error } = useToolGrants('')
+  const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
+  const handoffHint = useMcpHandoffHint()
+  // A grant turned off here keeps its row, its switch now off, so the row (and the
+  // focus on its switch) does not vanish under the press.
+  const [turnedOff, setTurnedOff] = useState<readonly string[]>([])
+  if (!servers || (!data && !error)) return null
+  // No hand-off: navigating away would discard the MCP list's staged scope/tool edits.
+  const notice = error ? <ErrorNotice variant="inline" message={error.message} report={reportForError(error)} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} /> : null
+  const switched = new Set(servers.filter(s => s.enabled !== false && listsTools(s)).flatMap(s => (s.tools ?? [])
+    .map(t => toolGrantRef(s.name, t).toLowerCase())))
+  const rows = new Map(turnedOff.map(ref => [ref.toLowerCase(), { ref, granted: false }]))
+  for (const g of data?.grants ?? []) rows.set(g.ref.toLowerCase(), { ref: g.ref, granted: true })
+  // Sorted, so a row keeps its place when its grant goes.
+  const shown = [...rows.entries()].filter(([key]) => !switched.has(key)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  // A failed read shows its notice; rows already loaded stay under it, so their switches still work.
+  if (!shown.length) return notice && <div className="px-2.5 pt-3">{notice}</div>
+  return (
+    <div className="px-2.5 pt-3" data-testid="mcp-other-tool-grants" role="group" aria-labelledby={headingId}>
+      <div id={headingId} className="text-[12px] text-text">{i18nT('pages.overview.mcpTab.always_allow_other')}</div>
+      {notice}
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] items-start gap-x-6 gap-y-1">
+        {shown.map(([key, row]) => <McpOtherToolGrant key={key} grantRef={row.ref} granted={row.granted} onOff={ref => setTurnedOff(prev => [...prev, ref])} />)}
+      </div>
+    </div>
+  )
+}
+
+function McpOtherToolGrant({ grantRef, granted, onOff }: { grantRef: string; granted: boolean; onOff: (ref: string) => void }) {
+  const qc = useQueryClient()
+  const refId = useId()
+  const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
+  const handoffHint = useMcpHandoffHint()
+  const off = useMutation({
+    mutationFn: () => api.mcpToolGrantSet(grantRef, false),
+    // The row is kept (flushSync) before the grant leaves the cache, so no render drops it.
+    onSuccess: (snap: McpToolGrants) => {
+      flushSync(() => onOff(grantRef))
+      qc.setQueryData<McpToolGrants>(toolGrantsKey(''), old => old && { ...old, grants: snap.grants })
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: toolGrantsPrefix }),
+  })
+  const code = apiErrorCode(off.error)
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] content-start items-center gap-x-2 gap-y-0.5 min-w-0">
+      <code id={refId} className="text-[12px] font-mono break-all">{grantRef}</code>
+      <span className="inline-flex items-center gap-2">
+        <Toggle
+          checked={granted}
+          disabled={!granted}
+          busy={off.isPending}
+          label={i18nT('pages.overview.mcpTab.always_allow')}
+          describedBy={refId}
+          onChange={() => off.mutate()}
+        />
+        {/* As in a tool list: the words show only while on, their slot kept. */}
+        <span className={`text-[12px] text-text ${granted ? '' : 'invisible'}`}>{i18nT('pages.overview.mcpTab.always_allow')}</span>
+      </span>
+      {/* No hand-off: navigating away would discard the MCP list's staged scope/tool edits. */}
+      {off.isError ? <span className="col-span-2"><ErrorNotice
+        variant="inline"
+        message={code === 'set_elsewhere' ? refusalText(code) : i18nT('pages.overview.mcpTab.always_allow_failed')}
+        report={reportForError(off.error)}
+        askAgent={!handoffWouldLoseEdits}
+        handoffHint={handoffHint}
+      /></span> : null}
+    </div>
   )
 }

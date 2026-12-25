@@ -6,7 +6,6 @@ import { capturePendingAskId, confirmOptimisticSend, markSendUnconfirmed, record
 import { warnDeliveryUnconfirmed } from '../utils/deliveryWarning'
 import { forgetSendRecovery, markSendRecoveryResent } from '../utils/sendRecoveryStore'
 import { announceIfRemovedSendDelivered, type RecoveredSends } from './useDeliveryWarningStrip'
-import { readPaneDraft, writePaneDraft } from '../utils/chatPaneDrafts'
 import { expandAll as expandPasteTokens, carryPastes, type PasteBlock } from '../utils/pasteTokens'
 import { prependQuote, readMessageQuote, type MessageQuote } from '../chat-core/composer/messageQuote'
 import { mergeRecoveredDraft } from '../utils/chatDrafts'
@@ -16,7 +15,7 @@ import { applySteerReceipt } from '../chat-core/transport/steerReceipt'
 import { useMessageQuote } from '../chat-core/composer/useMessageQuote'
 import { buildOutgoingTurn, isEmptyTurn } from '../chat-core/composer/outgoingTurn'
 import { storeSentPastes } from '../chat-core/composer/composerPastes'
-import { PANE_DICTATION_SCOPE, clearDictated, markDictated, takeDictated, wantsDictationNote } from '../chat-core/composer/dictationProvenance'
+import { PANE_DICTATION_SCOPE, clearDictated, markDictated, noteDictatedSend, takeDictated, wantsDictationNote } from '../chat-core/composer/dictationProvenance'
 import { revealComposer } from '../pages/chat/composerFocus'
 import { drainPendingChunks } from '../lib/pendingChunkDrain'
 import { agentSwitchTarget, interceptSlashCommand, isInterceptedSlashCommand, isSideCommand } from '../pages/chat/ChatInput'
@@ -123,7 +122,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
   /** Speaks the sent message through the transcript's live region (`useTranscriptAnnouncement`). */
   announceSent?: (markdown: string) => void
 }) {
-  const { input, setInput, pendingFiles, setPendingFiles, pasteBlocks, setPasteBlocks, readPastes, slotKeyRef, inputRef, mountedRef, restoreIntoComposer, takeRecovered } = draft
+  const { input, setInput, pendingFiles, setPendingFiles, pasteBlocks, setPasteBlocks, readPastes, slotKeyRef, inputRef, mountedRef, restoreIntoComposer, takeRecovered, dropParked } = draft
   const project = paneSlot?.project
   // In-pane report of a client-only slash command that did not run, keyed by
   // the slot it was typed in so a rebind does not carry it to another thread.
@@ -235,17 +234,12 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
         }
         return
       }
-      // Re-bound meanwhile: the rebind parked this command as the sending
-      // slot's draft. Drop it there, or coming back would offer to run it
-      // again. Parked files are not the command and stay.
-      const parked = readPaneDraft(sentSlot)
-      if (parked.text.trim() === raw) {
-        writePaneDraft(sentSlot, { text: '', files: parked.files, pastes: [] })
-        clearDictated(sentSlot, PANE_DICTATION_SCOPE)
-      }
+      // Re-bound or gone meanwhile: the command went with the sending slot's
+      // draft. Drop it there, or coming back would offer to run it again.
+      if (dropParked(sentSlot, raw)) clearDictated(sentSlot, PANE_DICTATION_SCOPE)
     })
     return true
-  }, [input, slotKey, openSideChat, agentLocked, paneAgentName, readPastes, setPasteBlocks, dispatch, composerRef, mountedRef, slotKeyRef, inputRef, setInput])
+  }, [input, slotKey, openSideChat, agentLocked, paneAgentName, readPastes, setPasteBlocks, dispatch, composerRef, mountedRef, slotKeyRef, inputRef, setInput, dropParked])
 
   const doSend = useCallback((optionText?: string, steerNow?: boolean | 'auto', onOutcome?: (outcome: PaneSendOutcome) => void, ownFiles: readonly string[] = [], queueOnly = false) => {
     // `optionText` mirrors ChatPage.send's first parameter: the follow-up
@@ -334,6 +328,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // the optimistic bubble — without this id the echo appends a SECOND user
     // bubble carrying the raw marker.
     const sendId = mintSendId()
+    if (wasDictated) noteDictatedSend(sendId)
     storeSentPastes(turn.storedPaste, sendId)
     // A crewmate send always appears immediately and stays one bubble: a real
     // queued receipt keeps it, and the queue entry takes its place in the
@@ -548,6 +543,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     const turn = buildOutgoingTurn({ text: raw, files, pastes: pasteBlocks, quote: sentQuote, dictationNote: wantsDictationNote(wasDictated) }, 'steer')
     const { wire: txt, pastes: steerPastes } = turn
     const sendId = mintSendId()
+    if (wasDictated) noteDictatedSend(sendId)
     // `meta.files` is the ORDERED non-image list the `[attached_file N]`
     // tokens index into: the transcript chip resolves marker N to
     // files[N-1]. Without it the renderer falls back to a whitespace-bounded

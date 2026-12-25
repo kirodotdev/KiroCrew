@@ -82,7 +82,7 @@ _cont_lock = threading.Lock()
 _MAX_CONT_ITEMS = 4096
 
 #: Report spans a board's next patrol turn answers, by conductor ledger key (bounded).
-_answerable: "OrderedDict[str, list[tuple[str, str]]]" = OrderedDict()
+_answerable: "OrderedDict[str, list[runs.SpanRef]]" = OrderedDict()
 _MAX_BOARDS = 4096
 #: Links one patrol turn takes at most: the newest reports win.
 MAX_ANSWERED_LINKS = 64
@@ -446,7 +446,7 @@ _ANSWERABLE = frozenset({"report", ACTION_UNDELIVERED})
 def _note_answerable(conductor: str, trace_id: str, span_id: str) -> None:
     with _cont_lock:
         pending = _answerable.setdefault(conductor, [])
-        pending.append((trace_id, span_id))
+        pending.append(runs.SpanRef(trace_id, span_id))
         del pending[:-MAX_ANSWERED_LINKS]
         _answerable.move_to_end(conductor)
         while len(_answerable) > _MAX_BOARDS:
@@ -606,7 +606,9 @@ def binding(
 
     *item* is the ``(conductor, item id, round)`` a worker is bound to; without it the
     turn is the conductor's own, on *conductor_slot*. ``(None, "")`` in ``turn`` mode,
-    off a board, or while tracing is off. Reads disk: run it on a worker thread.
+    off a board, for a worker whose item's ``closed_at`` is at or before the current
+    round's ``round_started_at`` (both whole seconds), or while tracing is off. Reads
+    disk: run it on a worker thread.
     """
     state = provider.peek()
     if state is None or provider.conductor_mode_shape() != provider.CONDUCTOR_MODE_RUN:
@@ -621,6 +623,13 @@ def binding(
         if item is not None:
             item_id = _item_id(item[1])
             if not item_id:
+                return None, ""
+            found = work_ledger.read_work_item(conductor, item_id)
+            closed = _epoch(found.closed_at) if found is not None and found.is_terminal else 0.0
+            if 0.0 < closed <= rnd.started:
+                # No round after its close re-emits its anchor (a goal write emits the
+                # open items only), so the worker's later turn is off the board. A
+                # close with no readable stamp is not placed before the round.
                 return None, ""
             live = _live_item(state, rnd, item_id, root_kind)
             return live, _item_rollup(state, rnd, item_id)

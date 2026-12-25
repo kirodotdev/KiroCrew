@@ -20,7 +20,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Literal
 
 from kiro_crew.cloud import aws, sizes
 
@@ -40,7 +40,7 @@ CACHE_TTL_SECONDS = 300.0
 #: An EC2 instance type name is short: family, dot, size (``m7i-flex.12xlarge``).
 MAX_NAME_LEN = 32
 
-_ARCHES = (sizes.ARCH_ARM64, sizes.ARCH_X86_64)
+_ARCHES: tuple[sizes.Arch, ...] = (sizes.ARCH_ARM64, sizes.ARCH_X86_64)
 _NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
 
 
@@ -51,7 +51,7 @@ class OfferedType:
     instance_type: str
     vcpu: int
     memory_gib: float
-    arch: str
+    arch: sizes.Arch
     zones: tuple[str, ...]
 
     def to_dict(self) -> dict:
@@ -124,7 +124,7 @@ def _type_facts(profile: str, region: str) -> list[dict]:
     return list(data.get("InstanceTypes", [])) if isinstance(data, dict) else []
 
 
-def _arch_of(facts: dict) -> str:
+def _arch_of(facts: dict) -> sizes.Arch | Literal[""]:
     supported = (facts.get("ProcessorInfo") or {}).get("SupportedArchitectures") or []
     return next((a for a in _ARCHES if a in supported), "")
 

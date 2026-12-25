@@ -219,9 +219,29 @@ describe('SubagentCompletionCard rendering', () => {
     // And no live count: a card is permanent scrollback, so a "20 running" chip
     // would still claim it months after the wave ended. The ratio carries it.
     expect(screen.queryByTestId('chip-running')).toBeNull()
-    // The part label is visible text, not a tooltip-only bare fraction.
-    expect(screen.getByText('Part 1 of 3')).toBeTruthy()
+    // No part total: mid-wave it is a forecast a partial delivery outgrows, and
+    // no bare fraction either.
+    expect(screen.queryByText(/^Part /)).toBeNull()
     expect(screen.queryByText('1/3')).toBeNull()
+  })
+
+  it('names the part count only on the last chunk, the one that knows it', () => {
+    // Issue #54576: early partial deliveries pushed the forecast total up
+    // ("1/4" then "5/6"); only the final chunk's count is exact.
+    const mid = (k: number, j: number, done: number) =>
+      CHUNK.replace('Batch results 1/3 — 10 of 30 delivered, 20 still running.',
+        `Batch results ${k}/${j} — ${done} of 34 delivered, ${34 - done} still running.`)
+    const shown: Array<[number, number, number]> = [[1, 4, 6], [5, 6, 29]]
+    for (const [k, j, done] of shown) {
+      const { unmount } = renderWithProviders(<SubagentCompletionCard message={msg(mid(k, j, done))} />, { store: store() })
+      expect(screen.getByText(`${done} of 34 results delivered`)).toBeTruthy()
+      expect(screen.queryByText(/^Part /)).toBeNull()
+      unmount()
+    }
+    const last = WAVE.replace('Batch results 1/1 — wave finished: 8 ✅ · 1 ❌ · 0 ⏹ of 9 agents.',
+      'Batch results 7/7 — wave finished: 33 ✅ · 1 ❌ · 0 ⏹ of 34 agents.')
+    renderWithProviders(<SubagentCompletionCard message={msg(last)} />, { store: store() })
+    expect(screen.getByText('Part 7 of 7')).toBeTruthy()
   })
 
   it('gives a finished wave the success tick, not the partial glyph', () => {
@@ -504,6 +524,37 @@ describe('structured meta path (the #1792 fix)', () => {
       expect(p).toMatchObject({ kind: 'single' })
       expect(p).not.toHaveProperty('credits')
       expect(p).not.toHaveProperty('elapsed')
+    }
+  })
+
+  // `costUsd` follows the credits rule; each count key is a whole number above zero.
+  it('reads the dollar cost and the four counts from a single completion', () => {
+    const usage = { costUsd: 0.1134567, inputTokens: 1200, outputTokens: 340, cachedReadTokens: 5000, cachedWriteTokens: 70 }
+    const p = parseSubagentCompletion(SINGLE, {
+      subagentCompletion: { ...SINGLE_META.subagentCompletion, ...usage },
+    })
+    expect(p).toMatchObject({ kind: 'single', ...usage })
+  })
+
+  it('omits a zero, negative, fractional or wrong-typed cost and count', () => {
+    for (const bad of [0, -1, NaN, Infinity, '12', true, null]) {
+      const p = parseSubagentCompletion(SINGLE, {
+        subagentCompletion: { ...SINGLE_META.subagentCompletion, costUsd: bad, inputTokens: bad, outputTokens: 4 },
+      })
+      expect(p).toMatchObject({ kind: 'single', outputTokens: 4 })
+      expect(p).not.toHaveProperty('costUsd')
+      expect(p).not.toHaveProperty('inputTokens')
+    }
+    const fractional = parseSubagentCompletion(SINGLE, {
+      subagentCompletion: { ...SINGLE_META.subagentCompletion, inputTokens: 12.5 },
+    })
+    expect(fractional).not.toHaveProperty('inputTokens')
+  })
+
+  it('adds no cost or count key when the meta carries none', () => {
+    const p = parseSubagentCompletion(SINGLE, SINGLE_META)
+    for (const key of ['costUsd', 'inputTokens', 'outputTokens', 'cachedReadTokens', 'cachedWriteTokens']) {
+      expect(p).not.toHaveProperty(key)
     }
   })
 
@@ -910,5 +961,33 @@ describe('SubagentCompletionCard — tally chips and glyph speak in words', () =
     renderWithProviders(<SubagentCompletionCard message={msg()} />, { store: store() })
     expect(screen.queryByTestId('glyph-state')).toBeNull()
     expect(screen.getByText('Completed')).toBeTruthy()
+  })
+
+  it('counts a member that ended without a final reply apart from the succeeded', () => {
+    const wave = [
+      '[Subagent batch completion event]',
+      'Batch results 1/1 — wave finished: 2 completed · 0 failed · 0 stopped of 2 agents. 1 of the completed runs ended without a final reply: their results may be incomplete. All results delivered.',
+      '',
+      '— `a1` completed (partial: ended without a closing reply after tool calls) · task one',
+      '— `a2` completed · task two',
+    ].join('\n')
+    const meta = {
+      subagentCompletion: { kind: 'batch', final: true, chunk: 1, chunks: 1, ok: 1, partial: 1, failed: 0, stopped: 0, total: 2 },
+    }
+    renderWithProviders(<SubagentCompletionCard message={msg(wave, { meta })} />, { store: store() })
+    expect(screen.getByTestId('chip-ok').querySelector('.sr-only')?.textContent).toBe('1 agent succeeded')
+    expect(screen.getByTestId('chip-no-final-reply').querySelector('.sr-only')?.textContent).toBe(
+      '1 agent ended without a final reply',
+    )
+    expect(screen.getByTestId('glyph-state').textContent).toBe('Some ended without a final reply')
+  })
+
+  it('does not call a lone run that ended without a final reply Completed', () => {
+    const meta = {
+      subagentCompletion: { kind: 'single', agentId: '53e3e5eb', outcome: 'ok', partial: true, task: 'catalog work', note: '' },
+    }
+    renderWithProviders(<SubagentCompletionCard message={msg(SINGLE, { meta })} />, { store: store() })
+    expect(screen.getByText('No final reply')).toBeTruthy()
+    expect(screen.queryByText('Completed')).toBeNull()
   })
 })

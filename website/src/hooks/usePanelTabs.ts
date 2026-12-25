@@ -6,14 +6,27 @@ import { safeSetItem } from '../utils/safeStorage'
 import { secureRandomId } from '../utils/secureId'
 import { createTerminalHydrateRuling } from '../utils/terminalHydrateRuling'
 import {
+  isEditionPanelTabKind,
   isPanelTabKind,
   panelTabDescriptor,
+  pinnedEditionPanelTabs,
   type PanelTabDescriptor,
 } from './panelTabRegistry'
 import { pathBasename, stripTrailingSeparators, uploadDisplayName } from '../utils/pathBasename'
+import { normalizeWindowsPath } from '../utils/fileTokens'
+import { FILE_DIFF_PAGED_QUERY_FAMILIES } from '../components/largeDiff/fileDiffQueries'
+
+/** A file tab's identity. A Windows path is folded to one spelling first, so
+ *  `C:\p\a.ts`, `C:\p/a.ts` and `C:/p/a.ts` (a chat chip, the Files tree and
+ *  git each spell one file differently) name ONE tab, as the composer's
+ *  attachment list already treats them (`addPendingFile`). A POSIX path, where
+ *  `\` is a legal filename character, is used as given. */
+export function fileTabId(path: string): string {
+  return `file:${normalizeWindowsPath(path)}`
+}
 
 /** Singleton "view" tabs (opened from the + menu, one instance each). */
-export type ViewKind = 'changes' | 'issues' | 'links' | 'files' | 'artifacts' | 'subagents' | 'workflows' | 'logs' | 'crewlog' | 'context' | 'side' | 'browser' | 'git' | 'summary' | 'pins' | 'command-center' | 'workers'
+export type ViewKind = 'changes' | 'issues' | 'links' | 'files' | 'artifacts' | 'subagents' | 'workflows' | 'logs' | 'crewlog' | 'context' | 'side' | 'browser' | 'git' | 'summary' | 'pins' | 'pinned-memory' | 'command-center' | 'workers' | 'background'
 /** All tab kinds: singleton views + on-demand document/terminal tabs. */
 /** `app` hosts an MCP App (a sandboxed iframe with a live JSON-RPC bridge).
  *  It is deliberately a TabKind and NOT a ViewKind: SidePanel unmounts
@@ -93,9 +106,13 @@ export const VIEW_DATA_SOURCE: Record<ViewKind, 'slot' | 'chat-transcript'> = {
   issues: 'chat-transcript',
   links: 'chat-transcript',
   pins: 'chat-transcript',
+  // Its own per-slot read (`PinnedMemoryTab`).
+  'pinned-memory': 'slot',
   files: 'slot',
   artifacts: 'slot',
   subagents: 'slot',
+  // Its own per-slot read (`BackgroundTasksPanel`).
+  background: 'slot',
   workflows: 'slot',
   logs: 'slot',
   crewlog: 'slot',
@@ -152,6 +169,15 @@ export interface PanelTab {
   placeholder?: boolean
   original?: string
   modified?: string
+  /** A `diff` tab of a chat edit held as stored whole sides (past the inline
+   *  limit): the chat whose snapshot the paged diff compares with. Set, the tab
+   *  carries no `original` / `modified` and draws `PagedFileDiff` with the
+   *  `snapshot` base. Never persisted: `diff` tabs are dropped on save. */
+  snapshotSlot?: string
+  /** With `snapshotSlot`: the recorded edit the tab shows (its change time and
+   *  blob ids). Re-opening the tab for a newer edit of the file replaces it,
+   *  and the paged summary is keyed by it, so the newer edit reads fresh. */
+  snapshotChange?: string
   /** Last selected working-tree diff view for file tabs. Persisted with the
    *  tab so leaving and returning to a chat does not re-enable auto-diff. */
   diffMode?: boolean
@@ -222,6 +248,7 @@ const VIEW_TITLE_KEY: Record<ViewKind, string> = {
   links: 'hooks.usePanelTabs.links',
   artifacts: 'hooks.usePanelTabs.artifacts',
   subagents: 'hooks.usePanelTabs.subagents',
+  background: 'pages.chat.backgroundTasks.title',
   workflows: 'hooks.usePanelTabs.workflows',
   logs: 'hooks.usePanelTabs.logs',
   crewlog: 'hooks.usePanelTabs.crewlog',
@@ -231,6 +258,8 @@ const VIEW_TITLE_KEY: Record<ViewKind, string> = {
   git: 'hooks.usePanelTabs.git',
   summary: 'hooks.usePanelTabs.summary',
   pins: 'hooks.usePanelTabs.pins',
+  // The same name as the Settings -> Memory switch that turns it on.
+  'pinned-memory': 'pages.overview.memoryTab.pinned_memory',
 }
 
 /** Localised strip label for a singleton view. */
@@ -416,7 +445,9 @@ export function useAllAppTabs(): PanelTab[] {
     const out: PanelTab[] = []
     for (const slot of Object.keys(bySlot).sort()) {
       for (const t of bySlot[slot].tabs) {
-        if (t.kind === 'app' || isPanelTabKind(t.kind)) out.push(t)
+        // An edition tab renders from the active chat's own loop instead: a pinned
+        // one sits in every chat, so hosting it here would mount one body per chat.
+        if (t.kind === 'app' || (isPanelTabKind(t.kind) && !isEditionPanelTabKind(t.kind))) out.push(t)
       }
     }
     return out
@@ -440,7 +471,7 @@ export function useAnyLiveAppTab(): boolean {
   const bySlot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   return useMemo(
     () => Object.values(bySlot).some(
-      b => b.tabs.some(t => t.kind === 'app' || isPanelTabKind(t.kind)),
+      b => b.tabs.some(t => t.kind === 'app' || (isPanelTabKind(t.kind) && !isEditionPanelTabKind(t.kind))),
     ),
     [bySlot],
   )
@@ -500,6 +531,39 @@ function mutateSlot(key: string, fn: (b: Bucket) => Bucket, unfocusedShows: stri
   store = { ...store, [key]: nextBucket }
   for (const cb of listeners) cb()
   schedulePersist(key)
+  syncUnloadGuard()
+}
+
+/** Whether a tab is a file whose buffer holds edits it never saved: the panel's own
+ *  close rule (`content !== savedContent` on a `file` tab). */
+const holdsUnsavedEdits = (t: PanelTab): boolean => t.kind === 'file' && t.content !== t.savedContent
+
+/** Whether chat `slot`'s side panel holds unsaved edits for the file at `path`. A
+ *  file link's "Pop out to window" reads it (with `subscribePanelTabs`) to stay
+ *  disabled while the panel's own row is: the window reads the file from disk,
+ *  not that buffer. */
+export function panelFileUnsaved(slot: string | null, path: string): boolean {
+  const tab = store[bucketKey(slot)]?.tabs.find(t => t.id === fileTabId(path))
+  return !!tab && holdsUnsavedEdits(tab)
+}
+
+/** Subscribe to every change of the panel tab store, for a reader outside it. */
+export const subscribePanelTabs = (onChange: () => void): (() => void) => subscribe(onChange)
+
+/** A file tab's unsaved buffer lives in memory only: `serializeBucket` strips it, so a
+ *  reload or a closed browser tab restores a bare path and the edit is gone. While any
+ *  slot holds one, ask before the document unloads, as `RemoteFilesPanel` and the file
+ *  pop-out do. Dirty is `holdsUnsavedEdits`. Re-checked on every store change, so a
+ *  clean store holds no listener. */
+const warnUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+let unloadArmed = false
+function syncUnloadGuard(): void {
+  if (typeof window === 'undefined') return
+  const dirty = Object.values(store).some(b => b.tabs.some(holdsUnsavedEdits))
+  if (dirty === unloadArmed) return
+  unloadArmed = dirty
+  if (dirty) window.addEventListener('beforeunload', warnUnload)
+  else window.removeEventListener('beforeunload', warnUnload)
 }
 
 /* ── Plain opens of the side panel ─────────────────────────────────────────
@@ -755,8 +819,9 @@ export function evictDocumentBodies(): number {
 }
 
 /** Everything a change of the owner's credential-redaction switch must drop in
- *  THIS document: the react-query file bodies (`['file-read', path]` and the
- *  `['file-diff', path]` the panel compares them against) and the open tab
+ *  THIS document: the react-query file bodies (`['file-read', path]`, the
+ *  `['file-diff', path]` the panel compares them against, and the paged diff
+ *  view's `FILE_DIFF_PAGED_QUERY_FAMILIES`) and the open tab
  *  bodies (`evictDocumentBodies`). The queries are RESET, not removed and not
  *  invalidated: an invalidate keeps the raw body on screen while revalidating,
  *  and a remove drops the cache entry but leaves a MOUNTED observer (the
@@ -773,6 +838,8 @@ export function evictDocumentBodies(): number {
 export function purgeDocumentBodiesForRedactionChange(qc: { resetQueries: (f: { queryKey: unknown[] }) => unknown }): void {
   void qc.resetQueries({ queryKey: ['file-read'] })
   void qc.resetQueries({ queryKey: ['file-diff'] })
+  // The paged diff view's summary, hunk and line pages hold file text too.
+  for (const family of FILE_DIFF_PAGED_QUERY_FAMILIES) void qc.resetQueries({ queryKey: [family] })
   evictDocumentBodies()
 }
 
@@ -859,6 +926,33 @@ function serializeBucket(b: Bucket): string {
   return JSON.stringify({ activeId, tabs, recent })
 }
 
+/** A stored strip can name a Windows file tab by a raw path spelling, or hold
+ *  two tabs of one file, from before `fileTabId` folded the id. Give each file
+ *  tab its folded id and keep the first of any pair: a stored tab carries no
+ *  buffer (`serializeBucket` drops it), so the dropped twin holds no edit. */
+function rekeyFileTabs(b: Bucket): Bucket {
+  const renamed = new Map<string, string>()
+  const kept = new Set<string>()
+  const tabs: PanelTab[] = []
+  for (const t of b.tabs) {
+    // `?.`: stored data, so an entry can be anything; the readers skip it.
+    if (t?.kind !== 'file' || typeof t.path !== 'string') { tabs.push(t); continue }
+    const id = fileTabId(t.path)
+    renamed.set(t.id, id)
+    if (kept.has(id)) continue
+    kept.add(id)
+    tabs.push(id === t.id ? t : { ...t, id })
+  }
+  const rename = (id: string) => renamed.get(id) ?? id
+  const recent = b.recent?.map(rename)
+  return {
+    tabs,
+    activeId: b.activeId === null ? null : rename(b.activeId),
+    // A twin's id now repeats in the history; its latest focus is the one kept.
+    recent: recent?.filter((id, i) => recent.lastIndexOf(id) === i),
+  }
+}
+
 function loadPersisted(): BySlot {
   const out: BySlot = {}
   try {
@@ -879,14 +973,14 @@ function loadPersisted(): BySlot {
           // app tabs are hidden on the READ path instead (see `usePanelTabs`),
           // which also handles an app disabled mid-session and restores the tab
           // if it is re-enabled.
-          out[slot] = {
+          out[slot] = rekeyFileTabs({
             tabs: b.tabs as PanelTab[],
             activeId: (b.activeId as string | null) ?? null,
             // Ids only: a non-string entry could become the focus on a close.
             recent: Array.isArray(b.recent)
               ? b.recent.filter(r => typeof r === 'string').slice(-MAX_RECENT)
               : undefined,
-          }
+          })
         }
       } catch { /* skip malformed bucket */ }
     }
@@ -941,6 +1035,7 @@ export function __resetPanelTabs(): void {
     } catch { /* ignore */ }
   }
   for (const cb of listeners) cb()
+  syncUnloadGuard()
 }
 
 /**
@@ -1104,14 +1199,22 @@ export function usePanelTabs(
    *
    *  The removal arm is reachable through the ARGUMENT, not through content: the
    *  one production caller passes PINNED_VIEWS whole, so it does not fire in the
-   *  shipped app. See PINNED_VIEWS above. */
+   *  shipped app. See PINNED_VIEWS above.
+   *
+   *  Pinned edition tabs (`registerPanelTabs` with `pinned`) follow the block,
+   *  always: the argument does not reach them. Each is created like
+   *  `openPanelTab` creates a contributed tab, slot stamp included. */
   const syncPinned = useCallback((available: ViewKind[], leading: readonly ViewKind[] = []) => {
     update(b => {
       const desired = [...leading, ...PINNED_VIEWS.filter(k => available.includes(k))]
-      const dynamic = b.tabs.filter(t => !(PINNED_VIEWS as string[]).includes(t.id) && !(leading as readonly string[]).includes(t.id))
-      const pinned = desired.map(
-        k => b.tabs.find(t => t.id === k) ?? { id: k, kind: k, title: viewTitle(k) },
-      )
+      const edition = pinnedEditionPanelTabs()
+      const pinnedIds = new Set<string>([...PINNED_VIEWS, ...leading, ...edition.map(d => d.kind)])
+      const dynamic = b.tabs.filter(t => !pinnedIds.has(t.id))
+      const pinned: PanelTab[] = [
+        ...desired.map(k => b.tabs.find(t => t.id === k) ?? { id: k, kind: k, title: viewTitle(k) }),
+        ...edition.map(d => b.tabs.find(t => t.id === d.kind)
+          ?? { id: d.kind, kind: d.kind, title: d.title, appName: d.appName, appTabId: d.tabId, slot: slotKey }),
+      ]
       const nextTabs = [...pinned, ...dynamic]
       // Refocus if the active tab was a pinned view that just went away. Any of
       // the host's leading tabs is a valid focus even though none is a stored
@@ -1141,7 +1244,7 @@ export function usePanelTabs(
       if (sameOrder && activeId === b.activeId) return b
       return { tabs: nextTabs, activeId }
     })
-  }, [update, leadingIds, keepFocusIds])
+  }, [update, leadingIds, keepFocusIds, slotKey])
 
   const openFile = useCallback((path: string, content: string, slot: string | null = null, opts?: { replaceId?: string; line?: number; endLine?: number; diffMode?: boolean; binary?: boolean; partial?: PartialCause | false; placeholder?: boolean; hold?: boolean }) => {
     // `revealLine` is always present in the object, `undefined` when absent:
@@ -1160,7 +1263,11 @@ export function usePanelTabs(
     const target = slot !== null ? bucketKey(slot) : key
     // Only the bound bucket shows this host's leading tab when unfocused.
     mutateSlot(target, b => {
-      const prev = b.tabs.find(t => t.id === `file:${path}`)
+      const prev = b.tabs.find(t => t.id === fileTabId(path))
+      // An open tab keeps the spelling it was opened with: its panel keys the
+      // unsent comment and instruction drafts by `tab.path`, so a respelling
+      // would hide them.
+      const tabPath = prev?.path ?? path
       if (prev && prev.content !== prev.savedContent) {
         // The tab holds edits that were never saved (its buffer differs from
         // its saved baseline; a baseline-less tab with a buffer — legacy or
@@ -1177,13 +1284,13 @@ export function usePanelTabs(
         // the buffer: a clean reopen (branch below), or Cancel/Refresh in
         // MarkdownPanel.readFromDisk, which patch both content and verdict.
         return upsertInBucket(b, {
-          id: `file:${path}`, kind: 'file', title: basename(path), path, slot,
+          id: fileTabId(path), kind: 'file', title: basename(tabPath), path: tabPath, slot,
           revealLine: reveal,
           ...(opts?.diffMode != null ? { diffMode: opts.diffMode } : {}),
         }, opts?.replaceId)
       }
       return upsertInBucket(b, {
-        id: `file:${path}`, kind: 'file', title: basename(path), path, content, slot,
+        id: fileTabId(path), kind: 'file', title: basename(tabPath), path: tabPath, content, slot,
         savedContent: content,
         // Always present, `undefined` when absent: `upsert` spreads onto an
         // existing tab, so omitting it would leave a previous read's verdict on
@@ -1197,7 +1304,7 @@ export function usePanelTabs(
     }, target === key ? defaultLeadingId : null, { choice: true })
     // `hold`: as in `openFolder` — a split pane opens this in its own chat's
     // strip while the panel switches to that chat, whose history loads after.
-    if (opts?.hold) heldViews.set(target, `file:${path}`)
+    if (opts?.hold) heldViews.set(target, fileTabId(path))
   }, [key, defaultLeadingId])
 
   /** Open (and focus) a file's WORKING-TREE DIFF as its own tab, keyed
@@ -1239,7 +1346,15 @@ export function usePanelTabs(
   }, [key, defaultLeadingId])
 
   const openDiff = useCallback((path: string, modified: string, original = '') => {
-    upsert({ id: `diff:${path}`, kind: 'diff', title: i18nT('hooks.usePanelTabs.diff', { name: basename(path) }), path, modified, original })
+    upsert({ id: `diff:${path}`, kind: 'diff', title: i18nT('hooks.usePanelTabs.diff', { name: basename(path) }), path, modified, original, snapshotSlot: undefined, snapshotChange: undefined })
+  }, [upsert])
+
+  /** The same `diff:<path>` tab for a chat edit held as stored whole sides:
+   *  no texts, the chat's slot and the edit's identity (`change`), so the body
+   *  reads the gateway's paged diff of that edit against the chat's snapshot.
+   *  Re-opening either kind replaces the other. */
+  const openSnapshotDiff = useCallback((path: string, slot: string, change: string) => {
+    upsert({ id: `diff:${path}`, kind: 'diff', title: i18nT('hooks.usePanelTabs.diff', { name: basename(path) }), path, snapshotSlot: slot, snapshotChange: change, modified: undefined, original: undefined })
   }, [upsert])
 
   /** Open a directory listing as its own tab. Keyed `folder:${path}` so a
@@ -1415,9 +1530,9 @@ export function usePanelTabs(
 
   return useMemo(() => ({
     tabs, activeId: effectiveActiveId, activeTab,
-    openView, openPanelTab, openTerminal, openFile, openWorkingTreeDiff, openDiff, openArtifact, openFolder, openApp,
+    openView, openPanelTab, openTerminal, openFile, openWorkingTreeDiff, openDiff, openSnapshotDiff, openArtifact, openFolder, openApp,
     patchTab, closeTab, closeAll, setActive, setOrder, syncPinned,
     hasTabs: tabs.length > 0,
     boardFirst,
-  }), [boardFirst, tabs, effectiveActiveId, activeTab, openView, openPanelTab, openTerminal, openFile, openWorkingTreeDiff, openDiff, openArtifact, openFolder, openApp, patchTab, closeTab, closeAll, setActive, setOrder, syncPinned])
+  }), [boardFirst, tabs, effectiveActiveId, activeTab, openView, openPanelTab, openTerminal, openFile, openWorkingTreeDiff, openDiff, openSnapshotDiff, openArtifact, openFolder, openApp, patchTab, closeTab, closeAll, setActive, setOrder, syncPinned])
 }

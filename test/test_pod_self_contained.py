@@ -48,9 +48,7 @@ def _provisioned_checkout(tmp_path: Path, name: str = "wt-feature") -> Path:
     return checkout
 
 
-# --------------------------------------------------------------------------- #
 # PATH ordering — the pod's own venv must win over the global shim dir
-# --------------------------------------------------------------------------- #
 def test_pod_env_puts_the_checkout_venv_ahead_of_the_global_shim_dir(tmp_path):
     cfg = _pod_cfg(tmp_path)
     checkout = _provisioned_checkout(tmp_path)
@@ -116,9 +114,7 @@ def test_pod_env_scrubs_messaging_credentials(tmp_path, monkeypatch):
     assert env["AWS_SESSION_TOKEN"] == "keep-me", "AWS creds are kept on purpose"
 
 
-# --------------------------------------------------------------------------- #
 # pod_context — the single seam every pod-scoped command resolves through
-# --------------------------------------------------------------------------- #
 def test_pod_context_resolves_the_pods_own_binary_and_env(tmp_path, monkeypatch):
     cfg = _pod_cfg(tmp_path)
     checkout = _provisioned_checkout(tmp_path)
@@ -288,14 +284,12 @@ def test_exec_in_pod_child_path_returns_a_real_childs_code(tmp_path, monkeypatch
     assert rt.exec_in_pod(cfg, "wt-feature", ["status"]) == 7
 
 
-# --------------------------------------------------------------------------- #
 # `pod exec` accepts only POD-SCOPED verbs (allowlist), never host management.
 #
 # Denying by name was incomplete three times over — `stop`, then `restart` for a
 # second reason, then `service uninstall` — because the set of host-scoped verbs is
 # open-ended. An allowlist makes an unlisted verb (including a newly added one)
 # fail closed instead of silently operating on the user's live machine.
-# --------------------------------------------------------------------------- #
 @pytest.mark.parametrize(
     "verb",
     [
@@ -423,12 +417,10 @@ def test_no_allowed_verb_is_host_scoped():
     assert not (rt._POD_SAFE_VERBS & host_scoped)
 
 
-# --------------------------------------------------------------------------- #
 # The audit trail must record the decision actually taken.
 #
 # Emitting "allowed" and then refusing the verb makes SEL attest the opposite of
 # what happened — worse than no entry, because it is trusted.
-# --------------------------------------------------------------------------- #
 def test_a_refused_exec_is_audited_as_denied_not_allowed(tmp_path, monkeypatch):
     from kiro_crew.pod import cli as pod_cli
 
@@ -498,13 +490,11 @@ def test_snapshot_is_refused_because_its_destination_is_configurable():
         rt.require_pod_safe_verb(["snapshot", "--keep", "1"], "wt-feature")
 
 
-# --------------------------------------------------------------------------- #
 # The pod must not inherit the LIVE workspace.
 #
 # workspace_root() falls through to a platform default under the real HOME when
 # neither KIROCREW_WORKSPACE nor config_dir()/workspace_dir is present — which a
 # fresh pod home has neither of. Every agent turn would then edit live files.
-# --------------------------------------------------------------------------- #
 def test_pod_env_scopes_the_workspace_into_the_pod_home(tmp_path):
     cfg = _pod_cfg(tmp_path)
     checkout = _provisioned_checkout(tmp_path)

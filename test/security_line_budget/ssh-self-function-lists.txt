@@ -1,0 +1,3 @@
++26
+The ssh-to-self floor reads the substitution lists of a bound function body the way it
+reads the line's own. It only adds refusals.

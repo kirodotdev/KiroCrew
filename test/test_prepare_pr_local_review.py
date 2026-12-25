@@ -36,6 +36,8 @@ from pathlib import Path
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 from git_repo_templates import copy_repo
+from prepare_pr_offline_gh_helpers import offline_gh_env
+from push_guard_helpers import _git
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
@@ -121,18 +123,6 @@ def _fixture_git_env() -> dict[str, str]:
     # Last, so the entry lands after the GIT_CONFIG_COUNT this helper set.
     env.update(git_maintenance_off_entries(env))
     return env
-
-
-def _git(cwd, *args):
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        capture_output=True,
-        text=True, encoding="utf-8",
-        check=True,
-        env=_fixture_git_env(),
-    )
-    return proc.stdout.strip()
 
 
 def _profile_on_main(root, toml_text):
@@ -268,8 +258,9 @@ def _parity_repo_template(tmp_path_factory):
     root = tmp_path_factory.mktemp("parity-seed") / "repo"
     (root / ".github" / "workflows").mkdir(parents=True)
     (root / ".github" / "review-prompts").mkdir(parents=True)
-    shutil.copy(GPT_WORKFLOW, root / ".github" / "workflows" / GPT_WORKFLOW.name)
-    shutil.copy(OPUS_WORKFLOW, root / ".github" / "workflows" / OPUS_WORKFLOW.name)
+    for reviewer in KIROCREW_PROFILE["reviewers"]:
+        workflow = REPO_ROOT / reviewer["contract"]
+        shutil.copy(workflow, root / ".github" / "workflows" / workflow.name)
     for prompt in sorted(PROMPTS_DIR.glob("*.md")):
         shutil.copy(prompt, root / ".github" / "review-prompts" / prompt.name)
     (root / "AUTOSDE.yaml").write_text("rules: []\n", encoding="utf-8")
@@ -431,7 +422,11 @@ def test_opus_contract_comes_from_base_ref_prompt_files():
 
 def test_opus_wrapper_prompts_extracted_for_every_stage():
     scalars = local_review.block_scalars(_opus_text())
-    wrappers = [s for s in scalars if s.key == "prompt"]
+    # The discovery resume continues the discovery session, so its wrapper
+    # names neither the prompt file nor the diff path again.
+    resumes = {s.step for s in scalars if s.key == "claude_args" and "--resume " in s.text}
+    assert len(resumes) == 1, resumes
+    wrappers = [s for s in scalars if s.key == "prompt" and s.step not in resumes]
     assert len(wrappers) >= 2, "the Opus lane runs discovery then validation"
     for wrapper in wrappers:
         assert "review-prompts" in wrapper.text
@@ -537,7 +532,7 @@ def test_the_gpt_pin_is_the_reviewers_not_its_adjudicators():
     text = _gpt_text()
     scalars = local_review.block_scalars(text)
     assert "--model us.anthropic.claude-opus-5-5" in text
-    assert local_review._extract_ci_model(text, scalars, prefer="cli") == "openai.gpt-6.1-sol"
+    assert local_review._extract_ci_model(text, scalars, prefer="cli") == "openai.gpt-6.2-astra"
 
 
 def test_model_pin_is_read_from_config_not_from_prose():
@@ -700,7 +695,10 @@ def test_branch_symlink_cannot_redirect_a_reviewers_contract(parity_repo, tmp_pa
         str(parity_repo), "main", str(tmp_path / "out1"), str(stage1)
     )
     lanes = {lane["name"]: lane for lane in summary["lanes"]}
-    assert sorted(summary["tasks"]) == ["gpt", "opus"], "the gpt lane must not be skipped"
+    # The commit touches .github/workflows/, so First Principles' scope step runs it too.
+    assert sorted(summary["tasks"]) == ["design", "first-principles", "gpt", "opus"], (
+        "the gpt lane must not be skipped"
+    )
     assert lanes["gpt"]["contract"] == ".github/workflows/{}".format(GPT_WORKFLOW.name)
     # Shape is the first discriminator: the workflow the symlink points at is
     # extracted through the prompt-files path, so a redirected lane could not
@@ -1122,7 +1120,7 @@ def test_malformed_profile_is_an_environment_error_not_a_traceback(
     the wrong shape must not escape as a bare TypeError."""
     class Stub:
         @staticmethod
-        def resolve(worktree):
+        def resolve(worktree, base_ref=None, rerun=None):
             raise TypeError("'str' object has no attribute 'get'")
 
     monkeypatch.setattr(local_review, "_load_sibling", lambda *a, **k: Stub())
@@ -1131,7 +1129,7 @@ def test_malformed_profile_is_an_environment_error_not_a_traceback(
             str(parity_repo), "main", str(tmp_path / "out"), str(tmp_path / "stage")
         )
     assert "cannot read the kirocrew-prepare-pr profile" in str(exc.value)
-    assert "TypeError" in str(exc.value)
+    assert "TypeError: 'str' object has no attribute 'get'" in str(exc.value)
 
 
 def test_staged_dest_cannot_escape_the_stage_dir(tmp_path):
@@ -1661,7 +1659,7 @@ def test_assemble_writes_one_brief_per_reviewer(parity_repo, tmp_path, no_gh):
     stage_dir = tmp_path / "stage"
     summary = local_review.assemble(str(parity_repo), "main", str(out_dir), str(stage_dir))
 
-    assert sorted(summary["tasks"]) == ["gpt", "opus"]
+    assert sorted(summary["tasks"]) == ["design", "gpt", "opus"]
     lanes = {lane["name"]: lane for lane in summary["lanes"]}
     assert lanes["gpt"]["shape"] == "spliced-files"
     assert lanes["opus"]["shape"] == "prompt-files"
@@ -1744,11 +1742,11 @@ def test_cli_json_summary_is_machine_readable(parity_repo, tmp_path):
         capture_output=True,
         text=True, encoding="utf-8",
         cwd=parity_repo,
-        env={**os.environ, **NO_PYC},
+        env=offline_gh_env(tmp_path, NO_PYC),
     )
     assert proc.returncode == local_review.EXIT_OK, proc.stderr
     payload = json.loads(proc.stdout)
-    assert sorted(payload["tasks"]) == ["gpt", "opus"]
+    assert sorted(payload["tasks"]) == ["design", "gpt", "opus"]
     assert payload["base_sha"] and payload["head_sha"]
 
 
@@ -1881,11 +1879,11 @@ def _check_older_install_hint(parity_repo, tmp_path, old, base_sha, short):
         + ["--out-dir", str(out2), "--stage-dir", str(tmp_path / "stage2")]
         + ["--served-models", SERVED_PINS],
         capture_output=True, text=True, encoding="utf-8", cwd=parity_repo,
-        env={**os.environ, **NO_PYC},
+        env=offline_gh_env(tmp_path, NO_PYC),
     )
     assert fixed.returncode == local_review.EXIT_OK, fixed.stderr
     assert sorted(p.name for p in out2.glob("local-review-*.md")) == [
-        "local-review-gpt.md", "local-review-opus.md",
+        "local-review-design.md", "local-review-gpt.md", "local-review-opus.md",
     ]
     subprocess.run(unlock, check=True, capture_output=True, env=_fixture_git_env())
     subprocess.run(remove, check=True, capture_output=True, env=_fixture_git_env())

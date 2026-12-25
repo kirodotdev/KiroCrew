@@ -43,6 +43,7 @@ _MAX_EVIDENCE_COMMENTS = 500
 # turn over on their own cadence, and digesting them would wake the watch on
 # activity no reviewer authored. Only author-written comment types are digested.
 _SYSTEM_COMMENT_TYPE = "system"
+_UNRESOLVED_STATUSES = frozenset({"active", "pending"})
 _CANONICAL_STATUSES = {"active": "open", "completed": "merged", "abandoned": "closed"}
 # Terminal means "no supplemental read can change the verdict", which is every
 # mapped status except the open one. Deriving it keeps the two from drifting.
@@ -102,6 +103,7 @@ class AzureDevOpsPullRequestProvider:
                 return self._fetch_with_az(target, resource, credentials or {})
 
             pull_request = _object(fetch("pull_request"))
+            current_iteration = 0
             if str(pull_request.get("status", "")).lower() in _TERMINAL_STATUSES:
                 statuses: list[object] = []
                 threads: list[object] = []
@@ -111,12 +113,20 @@ class AzureDevOpsPullRequestProvider:
                 statuses, statuses_complete = _values(fetch("statuses"))
                 threads, threads_complete = _values(fetch("threads"))
                 policies, policies_complete = _values(fetch("policies"))
+                if any(_status_iteration(_object(raw)) for raw in statuses):
+                    # Read last: a push during this probe then makes the posts
+                    # read above older, never current. No iteration at all
+                    # contradicts the posts, and ``max`` raises on it.
+                    iterations, iterations_complete = _values(fetch("iterations"))
+                    current_iteration = max(int(_object(raw)["id"]) for raw in iterations)
+                    statuses_complete = statuses_complete and iterations_complete
             facts = _facts(
                 target,
                 pull_request,
                 statuses,
                 threads,
                 policies,
+                current_iteration=current_iteration,
                 statuses_complete=statuses_complete,
                 threads_complete=threads_complete,
                 policies_complete=policies_complete,
@@ -180,6 +190,7 @@ class AzureDevOpsPullRequestProvider:
             resource_names = {
                 "statuses": "pullRequestStatuses",
                 "threads": "pullRequestThreads",
+                "iterations": "pullRequestIterations",
             }
             args = [
                 "devops",
@@ -220,6 +231,7 @@ def _facts(
     threads: list[object],
     policies: list[object],
     *,
+    current_iteration: int,
     statuses_complete: bool,
     threads_complete: bool,
     policies_complete: bool,
@@ -245,13 +257,16 @@ def _facts(
     checks: list[PullRequestCheck] = []
     # Fold first, then bound: cutting the history first could drop a newer post
     # while keeping the one it replaced.
-    latest_statuses = _latest_statuses(statuses)
+    latest_statuses = _latest_statuses(statuses, current_iteration)
     for index, item in latest_statuses[:_MAX_EVIDENCE_ITEMS]:
-        context = item.get("context")
-        context_name = _object(context).get("name") if context else None
-        raw_identity = item.get("id") or context_name or index
+        # The context names the check; each post of it gets a new ``id``.
+        raw_identity = _status_context_key(item) or item.get("id") or index
         identity = opaque_provider_check_identity("status", raw_identity)
-        checks.append(PullRequestCheck(identity, _status_state(item.get("state"))))
+        # A post for an older iteration says nothing about the current head: its
+        # check has yet to report.
+        superseded = _is_superseded(item, current_iteration)
+        state_now = "pending" if superseded else _status_state(item.get("state"))
+        checks.append(PullRequestCheck(identity, state_now))
     for index, raw in enumerate(policies[:_MAX_EVIDENCE_ITEMS]):
         item = _object(raw)
         configuration = item.get("configuration")
@@ -276,14 +291,21 @@ def _facts(
         review_decision = "approved"
     else:
         review_decision = "none"
+    # Azure writes a thread of its own for each push, vote and reviewer change, so
+    # a long pull request has far more of those than review threads. They are
+    # never unresolved and carry no review prose: the bound counts review threads.
+    review_threads = [raw for raw in threads if not _is_system_thread(raw)]
+    # A thread whose comments were all deleted (``isDeleted``) keeps its status,
+    # but the page does not show it and nobody can resolve it.
     unresolved = sum(
         1
-        for raw in threads[:_MAX_EVIDENCE_ITEMS]
-        if str(_object(raw).get("status", "")).lower() in {"active", "pending"}
+        for thread in map(_object, review_threads[:_MAX_EVIDENCE_ITEMS])
+        if str(thread.get("status", "")).lower() in _UNRESOLVED_STATUSES
+        and thread.get("isDeleted") is not True
     )
     raw_commit = pr.get("lastMergeSourceCommit")
     commit = {} if raw_commit is None else _object(raw_commit)
-    review_threads_complete = threads_complete and len(threads) <= _MAX_EVIDENCE_ITEMS
+    review_threads_complete = threads_complete and len(review_threads) <= _MAX_EVIDENCE_ITEMS
     return PullRequestFacts(
         kind="azure_devops_pull_request",
         target=target.identity,
@@ -302,6 +324,27 @@ def _facts(
             and len(policies) <= _MAX_EVIDENCE_ITEMS
         ),
         pr_comment_body_digest=_comment_body_digest(threads, review_threads_complete),
+    )
+
+
+def _is_system_thread(raw: object) -> bool:
+    """True for a thread Azure wrote for its own event: only ``system`` comments.
+
+    Its status, if it has one, is not an unresolved one, so dropping it changes
+    neither the unresolved count nor the digest, which skips ``system`` comments.
+    """
+    if not isinstance(raw, Mapping):
+        return False
+    comments = raw.get("comments")
+    return (
+        str(raw.get("status", "")).lower() not in _UNRESOLVED_STATUSES
+        and isinstance(comments, list)
+        and bool(comments)
+        and all(
+            isinstance(comment, Mapping)
+            and str(comment.get("commentType", "")).lower() == _SYSTEM_COMMENT_TYPE
+            for comment in comments
+        )
     )
 
 
@@ -345,8 +388,44 @@ def _comment_body_digest(threads: list[object], threads_complete: bool) -> str:
     return comment_body_digest(fingerprints)
 
 
-def _latest_statuses(statuses: list[object]) -> list[tuple[int, Mapping[str, Any]]]:
+def _status_context_key(item: Mapping[str, Any]) -> tuple[str, str | None, str] | None:
+    """The check a status posts to: its context's genre and name, or None.
+
+    The fold and a named status's check identity both key on this tuple. It is
+    hashed as ``str()``, which quotes each part, so a ``/`` inside a part or a
+    missing genre cannot make two contexts read as one.
+    """
+    context = item.get("context")
+    context = context if isinstance(context, Mapping) else {}
+    name = context.get("name")
+    if not name:
+        return None
+    genre = context.get("genre")
+    return ("context", None if genre is None else str(genre), str(name))
+
+
+def _status_iteration(item: Mapping[str, Any]) -> int:
+    """The iteration a status was posted for, or 0 when it names none.
+
+    A status that names no iteration is about the pull request as a whole.
+    """
+    iteration = item.get("iterationId")
+    return iteration if isinstance(iteration, int) else 0
+
+
+def _is_superseded(item: Mapping[str, Any], current_iteration: int) -> bool:
+    """True for a status posted for an iteration older than the current one."""
+    return 0 < _status_iteration(item) < current_iteration
+
+
+def _latest_statuses(
+    statuses: list[object], current_iteration: int
+) -> list[tuple[int, Mapping[str, Any]]]:
     """The newest status per context, in first-seen order.
+
+    A post for an older iteration ranks below every post that applies to the current
+    head (one for the current iteration, or one that names none): an old build that
+    finishes late does not replace either.
 
     Azure DevOps lists every status ever posted to the pull request, across
     iterations, and each post has its own ``id``. Counting them all left a
@@ -355,21 +434,17 @@ def _latest_statuses(statuses: list[object]) -> list[tuple[int, Mapping[str, Any
     before.
     """
 
-    def _rank(item: Mapping[str, Any]) -> int:
+    def _rank(item: Mapping[str, Any]) -> tuple[bool, int]:
         # Status ids grow with each post on a pull request, so the highest id is
         # the newest, whether or not a post names its iteration.
         status_id = item.get("id")
-        return status_id if isinstance(status_id, int) else 0
+        applies = not _is_superseded(item, current_iteration)
+        return applies, status_id if isinstance(status_id, int) else 0
 
     latest: dict[object, tuple[int, Mapping[str, Any]]] = {}
     for index, raw in enumerate(statuses):
         item = _object(raw)
-        context = item.get("context")
-        context = context if isinstance(context, Mapping) else {}
-        name = context.get("name")
-        key: object = (
-            ("context", str(context.get("genre")), str(name)) if name else ("index", index)
-        )
+        key: object = _status_context_key(item) or ("index", index)
         held = latest.get(key)
         if held is None:
             latest[key] = (index, item)

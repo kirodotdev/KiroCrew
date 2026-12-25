@@ -10,6 +10,7 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.agents import (
+        _CLOSED_WORKER_CLEANUP_WAIT_SECS,
         KiroCrewConfig,
         UnknownMemoryStore,
         _AmbiguousTemplateName,
@@ -159,7 +160,7 @@ async def _remove_goal_check_ins(
     """Remove a deleted crewmate's goal check-in schedules. Never raises.
 
     Each check-in is a gateway-owned job keyed ``goal-<cadence>:<slug>``
-    (``goal_reminder.MANAGED_PREFIXES``) and listed nowhere but its Goals tab,
+    (``goal_reminder.MANAGED_PREFIXES``) and switched nowhere but its Schedules tab,
     so with the crewmate gone nothing would ever turn it off. *cfg* is the config
     captured while the record was still in it, which the slug is resolved from;
     a slug another live crew still derives keeps its schedules. The goal record
@@ -359,23 +360,31 @@ async def _remove_member_leftovers(
     crons: Any,
     actor: str,
     sessions: Any = None,
+    *,
+    state: Any = None,
 ) -> list[tuple[str, str, str]]:
     """Remove what a deleted crewmate leaves outside its config record. Never raises.
 
     The one teardown both deletes run once the record is gone --
     ``DELETE /api/agents/{name}`` and ``kirocrew agent delete``: the avatar, the
     goal check-in schedules (skipped when *crons* is ``None``), its pinned
-    thread's sessions (skipped when *sessions*, the gateway's session manager,
-    is ``None``: only the process that owns the map may rewrite it), the git
+    thread's sessions and Bot pause records (skipped when *sessions*, the gateway's
+    session manager, is ``None``: only the process that holds the map and the pause
+    state in memory may rewrite them), the open sessions its threads still manage
+    (:func:`_close_member_thread_workers`, before the worktrees, which a live worker
+    keeps), the git
     worktrees its workers ran in, and its private template copy. *cfg* is the config
     captured while the record was still in it and *bound_template* the binding
-    read inside the delete's critical section, as each step documents.
+    read inside the delete's critical section, as each step documents. *state* is
+    the gateway's dashboard state, read for which workers may still be working in
+    their own worktrees; without it (the CLI) every worker's own worktree is kept.
 
     Every step runs whatever the one before it did. Returns one
     ``(outcome, kind, detail)`` per thing touched: *outcome* is ``"removed"``,
     ``"kept"`` (a worktree :func:`remove_crewmate_worktrees` keeps on purpose) or
     ``"failed"``; *kind* is ``"avatar"``, ``"goal check-in"``, ``"thread session"``,
-    ``"worktree"`` or ``"private template copy"``; *detail* names the item, empty for a failure.
+    ``"pause"``, ``"worktree"`` or ``"private template copy"``; *detail* names the item,
+    empty for a failure.
     """
     report: list[tuple[str, str, str]] = []
 
@@ -398,17 +407,67 @@ async def _remove_member_leftovers(
         if jobs is None:
             report.append(("failed", "goal check-in", ""))
         report.extend(("removed", "goal check-in", job) for job in jobs or ())
+
+    # A Bot's pause is keyed by its slug-derived thread keys, the ones
+    # :func:`_destroy_member_thread_sessions` names: kept, a Bot re-made under
+    # that slug would start paused.
+    def _pause() -> list[str] | None:
+        from kiro_crew import crew_pause, members
+
+        try:
+            slug = members.member_slug(name, cfg)
+            if _member_slug_is_claimed(slug):
+                return []
+            crew_pause.load()
+            roots = [members.member_slot_key(slug)]
+            store = cfg.agents[name].memory_store
+            if store and store != "default":
+                roots.append(members.member_slot_key(slug, store))
+            prefix = roots[0] + members.MEMORY_STORE_SLOT_SUFFIX
+            roots += [
+                r for r in crew_pause.paused_roots() if r.startswith(prefix) and r not in roots
+            ]
+            return [root for root in roots if crew_pause.forget_root(root)]
+        except Exception:
+            logger.warning("crew delete: could not remove the pause of %r", name, exc_info=True)
+            return None
+
     if sessions is not None:
         keys = await _destroy_member_thread_sessions(sessions, name, cfg)
         if keys is None:
             report.append(("failed", "thread session", ""))
         report.extend(("removed", "thread session", key) for key in keys or ())
+        roots = await _drained_to_thread(_pause)
+        if roots is None:
+            report.append(("failed", "pause", ""))
+        report.extend(("removed", "pause", root) for root in roots or ())
+    # A worker's close never removes the Bot's shared worktree, so one kept for a
+    # worker this teardown closes later would stay for good.
+    closed = await _close_member_thread_workers(state, name, cfg)
     # One with uncommitted changes is kept; its branches and the repositories'
     # own checkouts are never touched.
     # Worktrees sit under the slug, so a slug another live crew still derives
     # keeps them, as it keeps the goal check-ins.
-    from kiro_crew.crewmate_worktree import remove_for_member
+    from kiro_crew.dashboard.crewmate_worktree_scope import (
+        fence_deleted_bot_workers,
+        live_worker_keys,
+        remove_for_deleted_bot,
+    )
+    from kiro_crew.dashboard.handlers.sessions import _open_slot_transcript_keys
     from kiro_crew.members import member_slug
+
+    # Read on the loop just before the removal: a worker whose turn or start is
+    # still working in its worktree keeps it, clean or not. The workers closed above
+    # are fenced in the same step, so a start on one that has not asked for its key
+    # by now is refused instead of running in a worktree the removal takes.
+    fence_deleted_bot_workers(state, closed)
+    live = None if state is None else live_worker_keys(state)
+    # A state without a slot map, or a slot without a key, has no open transcript.
+    slots = [s for s in getattr(state, "_slots", {}).values() if hasattr(s, "key")]
+    open_transcripts = (
+        frozenset() if state is None else frozenset(_open_slot_transcript_keys(state, slots))
+    )
+    log = None if state is None else getattr(state, "conversation_log", None)
 
     def _trees() -> tuple[list[str], list[str]] | None:
         try:
@@ -416,7 +475,14 @@ async def _remove_member_leftovers(
         except Exception:
             logger.warning("crew delete: could not resolve the slug of %r", name, exc_info=True)
             return None
-        return ([], []) if claimed else remove_for_member(name, cfg)
+        if claimed:
+            return [], []
+        if state is None:
+            from kiro_crew.history import ConversationLog
+
+            # No gateway state (the CLI): the transcripts are read from disk.
+            return remove_for_deleted_bot(ConversationLog(), name, cfg, None)
+        return remove_for_deleted_bot(log, name, cfg, live, open_transcripts)
 
     trees = await _drained_to_thread(_trees)
     if trees is None:
@@ -436,6 +502,85 @@ async def _remove_member_leftovers(
     elif outcome == "error":
         report.append(("failed", "private template copy", ""))
     return report
+
+
+async def _close_member_thread_workers(state: Any, name: str, cfg: KiroCrewConfig) -> list[str]:
+    """Close the open sessions a removed Bot's threads still manage; their keys. Never raises.
+
+    The managed close the person's own close of the thread tab runs
+    (``api_chat_slot_delete``), for ``member-<slug>`` and every open
+    ``member-<slug>.memory-<store>`` thread, under the live-crew condition the other
+    leftovers use. The thread slot itself stays: a same-name adopt retires it with
+    its grant (``retire_stale_member_slot``). *state* without a slot table (the CLI,
+    ``None``) closes nothing.
+
+    :func:`_remove_member_leftovers` runs it right before its worktree step, which
+    keeps what a live worker may still use and counts a worker whose key a close
+    cleanup holds as live. So it returns once each closed worker's cleanup, and any start
+    already queued behind it, has given up the key, or after
+    ``_CLOSED_WORKER_CLEANUP_WAIT_SECS``: the cleanup of a worker's
+    own folder waits for any start still running there, and the delete and the sync
+    prune hold the config lock. A worker with a start still running is not waited for,
+    since the step keeps what it uses anyway; one still held at the bound is logged.
+    The keys it returns are the ones the step fences (``fence_deleted_bot_workers``).
+    """
+    closed: list[str] = []
+    if state is None or not hasattr(state, "_slots"):
+        return closed
+    try:
+        from kiro_crew.dashboard.chat_handlers import _close_managed, _conductor_line
+        from kiro_crew.members import MEMORY_STORE_SLOT_SUFFIX, member_slot_key, member_slug
+
+        slug = member_slug(name, cfg)
+        if await asyncio.to_thread(_member_slug_is_claimed, slug):
+            return closed
+        prefix = member_slot_key(slug) + MEMORY_STORE_SLOT_SUFFIX
+        keys = [member_slot_key(slug)]
+        keys += sorted(k for k in list(state._slots) if k.startswith(prefix))
+        for key in keys:
+            line = _conductor_line(state, key)
+            if line:
+                done, _failed = await _close_managed(state, key, line)
+                closed += done
+        holders = getattr(state, "_worker_key_holders", {})
+        starts = getattr(state, "_worker_starts", {})
+        cleanups = {holders[k]: k for k in closed if k in holders and k not in starts}
+        if cleanups:
+            _, held = await asyncio.wait(cleanups, timeout=_CLOSED_WORKER_CLEANUP_WAIT_SECS)
+            for place in held:
+                logger.warning(
+                    "removed Bot %r: worker %s still held its key %.0fs into its close "
+                    "cleanup; the worktree step keeps what it may still use",
+                    name,
+                    cleanups[place],
+                    _CLOSED_WORKER_CLEANUP_WAIT_SECS,
+                )
+    except Exception:
+        logger.warning("could not close the workers of removed Bot %r", name, exc_info=True)
+    return closed
+
+
+async def _revoke_bot_messaging_keys(name: str, cfg: Any) -> None:
+    """Drop a deleted Bot's bot messaging keys now, so its model tools stop at once.
+
+    *cfg* is the config read while the record was still in it, for the slug. A slug
+    another Bot record holds now is left alone. Best-effort: a running server that
+    cannot be told still loses the keys when it restarts without them.
+    """
+    try:
+        from kiro_crew.channel_host import bot_messaging
+        from kiro_crew.members import member_slug
+
+        chat = bot_messaging.running()
+        if chat is None:
+            return
+        slug = member_slug(name, cfg)
+        now = await asyncio.to_thread(lambda: bot_messaging.bots_of(KiroCrewConfig.load()))
+        if slug in now:
+            return
+        await chat.forget_bot(slug)
+    except Exception:
+        logger.warning("could not revoke the bot messaging keys of %r", name, exc_info=True)
 
 
 async def _delete_crew_member(
@@ -531,7 +676,7 @@ async def _delete_crew_member(
                     retired_store = store_name
                     from kiro_crew.member_memory_adopt import stamp_former_owner
 
-                    stamp_former_owner(doc, entry, name)
+                    kept[:] = [stamp_former_owner(doc, entry, name)]
                 # The PERSISTED binding at delete time, read inside the
                 # critical section: it is one half of the corroboration the
                 # private-copy cleanup below needs.
@@ -549,9 +694,16 @@ async def _delete_crew_member(
             # membership dropped instead. Best-effort (drop_member swallows
             # its own failures): a team entry the drop could not remove is
             # hidden by every reader and purged by the next same-name create.
+            # The copies into the kept store end here too, after the commit, so
+            # a config write that fails leaves them running.
             def _drop_from_team() -> None:
-                teams_mod.drop_member(name)
+                from kiro_crew.member_memory_adopt import stop_copies_of_deleted
 
+                teams_mod.drop_member(name)
+                for store in kept:
+                    stop_copies_of_deleted(store)
+
+            kept: list[str | None] = []
             update_config_locked(mutate=mutate, after_write=_drop_from_team)
             # And the crew log the member wrote its own history into, decided
             # while this function still holds the namespace lock. The removal
@@ -566,6 +718,12 @@ async def _delete_crew_member(
             # The asked-once page offer, under the same hold and on the same slug:
             # it sits in ``crew-panels``, which no other step here reaches.
             _reclaim_deleted_member_page_offer(name, cfg)
+            # The Bot page's record of apps' wakes is by name: a Bot made later under
+            # the same name must not list this one's, a wake still running included.
+            # Under the same hold, so no replacement can wake before it.
+            from kiro_crew.dashboard import crew_api_bot_wake_view
+
+            crew_api_bot_wake_view.forget_bot(name)
             return retired_store
 
         try:
@@ -605,11 +763,15 @@ async def _delete_crew_member(
             getattr(state, "crons", None),
             source,
             getattr(state, "sessions", None),
+            state=state,
         )
         if ("removed", "private template copy", bound_template) in leftovers:
             clear_list_agents_cache()
             if state is not None:
-                state.push_refresh("agents")
+                from kiro_crew.dashboard import agent_folders
+
+                await agent_folders.announce_written(state)
+    await _revoke_bot_messaging_keys(name, cfg)
     return "deleted"
 
 

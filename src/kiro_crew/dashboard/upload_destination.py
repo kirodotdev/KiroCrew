@@ -27,8 +27,9 @@ that still differ differ for a reason named in the row:
 ======================================  =============================  ===========================================
 rung                                    channel leg                    Slack leg
 ======================================  =============================  ===========================================
-destination source                      session-map mirror link only    request-named ``channel``, else the
-                                                                        session-map Slack link, else the owner DM
+destination source                      session-map mirror link, else   request-named ``channel``, else the
+                                        a direct chat's inbound         session-map Slack link, else the owner DM
+                                        origin
 recipient authorization                 ``transport.may_send_to``       ``is_tracked_channel``; a session-map
                                         (fail-closed)                   channel passes on a ``D`` prefix, on
                                                                         tracking, OR as the live code channel
@@ -540,33 +541,56 @@ async def resolve_channel(
     Every rung is the cross-surface reply mirror's own: channel-scope
     governance, transport registration, proactive-send capability, and
     ``may_send_to`` recipient re-authorization, all fail-closed and SEL-audited
-    inside ``_resolve_mirror_target`` -- plus the restricted-session ceiling the
+    inside ``_resolve_channel_target`` -- plus the restricted-session ceiling the
     renderers' extraction path enforces, on the same shared predicate. The
-    destination comes exclusively from the caller's session map entry: a request
-    cannot name a conversation, which is what keeps this leg from being a
-    broadcast primitive.
+    destination comes only from what the gateway holds for the caller: its
+    session-map mirror link, else, for a direct chat with no mirror binding at
+    all, the conversation it reads in (its inbound origin). A request cannot name
+    a conversation, which is what keeps this leg from being a broadcast primitive.
 
-    ``_resolve_mirror_target`` is imported inside the call, not at module scope:
-    ``chat_runner`` imports the dashboard world, and this module is imported
-    from a handler that ``chat_runner`` can reach.
+    The mirror leads because it is the binding the user, or the automatic bind,
+    chose, and a dashboard re-link can point it away from the origin. A mirror
+    the ladder refuses is a refusal, never a reason to try the origin. The origin
+    fills in only where no binding exists, the state ``!unlink`` leaves a
+    channel-born chat in, and only when the session key names one peer: a 1:1
+    chat's audience is that peer, while a group, forum or thread that unlinked
+    has opted a whole room out of what the dashboard side sends.
+
+    The ladder is imported inside the call, not at module scope: ``chat_runner``
+    imports the dashboard world, and this module is imported from a handler that
+    ``chat_runner`` can reach.
 
     The restricted ceiling is checked BEFORE the delivery verb is probed, so a
     restricted caller learns nothing about which channels could have uploaded.
     """
     if not session_key or not getattr(state, "sessions", None):
         return Skip("no_session")
-    from kiro_crew.dashboard.chat_runner import _resolve_mirror_target
+    from kiro_crew.dashboard.chat_runner import (
+        _resolve_channel_target,
+        _resolve_mirror_target,
+        _session_principal,
+    )
+
+    def _ladder() -> Any:
+        if state.sessions.get_mirror_link(session_key) is None and _session_principal(session_key):
+            origin = state.sessions.get_origin_link(session_key)
+            if origin is not None:
+                return _resolve_channel_target(state, session_key, origin)
+        # With a binding present, the mirror decides, even when the ladder
+        # refuses it or it is cleared before the ladder reads it again.
+        return _resolve_mirror_target(state, session_key)
 
     # Off-loop like the admission gate: the ladder reloads governance profiles
     # and reads the persisted session map -- synchronous filesystem work
     # (no-blocking-call-on-event-loop). The session map's reads are
     # lock-guarded, so the call is thread-safe.
-    target = await asyncio.to_thread(_resolve_mirror_target, state, session_key)
+    target = await asyncio.to_thread(_ladder)
     if target is None:
-        # No mirror link, a Slack link (the Slack leg owns those), a missing or
-        # capability-less transport, a governance denial, or a may_send_to
-        # refusal -- the ladder audited the ones that matter; all mean the same
-        # thing here: this caller has no non-Slack conversation to deliver to.
+        # No mirror link and no origin, a Slack link (the Slack leg owns those),
+        # a missing or capability-less transport, a governance denial, or a
+        # may_send_to refusal -- the ladder audited the ones that matter; all
+        # mean the same thing here: this caller has no non-Slack conversation to
+        # deliver to.
         return Skip("no_channel_destination")
     link, transport = target
     # An incognito/temporary session ships no local file bytes to a channel, and

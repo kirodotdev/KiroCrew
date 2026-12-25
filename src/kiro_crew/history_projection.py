@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import secrets
+import stat
 import sys as _sys
 import time as _time
 from collections.abc import Callable, Iterator
@@ -40,12 +41,23 @@ from kiro_crew.chat_attachments import (
     restore_staged_attachments,
     stage_attachments_removal,
 )
+from kiro_crew.context_assembly.replay import is_steered_wake
 from kiro_crew.execution_context import STRICTEST_MEMORY_MODE
 from kiro_crew.history_cache import (
+    _TRANSCRIPT_CACHE_IDLE_TTL,
     FileStamp,
     _FileChangeCacheEntry,
+    _LRUCache,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
+)
+from kiro_crew.history_files import (
+    STAGED_PURGE_HINT,
+    archive_segments_listed,
+    path_present,
+    purge_staged_archive,
+    restore_staged_archive,
+    stage_archive_removal,
 )
 from kiro_crew.history_metadata_line import (  # noqa: F401 - facade surface
     METADATA_LINE_CORRUPT,
@@ -59,6 +71,8 @@ from kiro_crew.history_projection_contract import (
     _history_facade,
 )
 from kiro_crew.history_rewrite import (
+    KEEP_HEAD,
+    KeepHead,
     rewrite_head_streaming,
     rewrite_metadata_line,
     rewrite_transcript,
@@ -140,6 +154,24 @@ def metadata_record_for_update(metadata: dict, fields: dict, *, healing_corrupt_
     return record
 
 
+def _reserialized(head: str) -> bytes | None:
+    """Line 0 as a metadata update would write it back, or None when it is not JSON."""
+    try:
+        return (json.dumps(json.loads(head)) + "\n").encode("utf-8")
+    except ValueError:
+        return None
+
+
+def _title_stored(key: str, fields: dict) -> None:
+    """Tell the running session of chat *key* that *fields*, just written, hold a title."""
+    if "title" in fields:
+        # Call-time import: an MCP helper loads this module on its first calls and may never
+        # store a title.
+        from kiro_crew.session_names import title_stored
+
+        title_stored(key)
+
+
 class SessionMetadataProjection:
     """Locked metadata mutation and permanent session deletion operations."""
 
@@ -152,6 +184,7 @@ class SessionMetadataProjection:
         key: str,
         *,
         skip_pinned: Literal[False] = ...,
+        keep_archive: bool = ...,
     ) -> bool: ...
 
     @overload
@@ -160,6 +193,7 @@ class SessionMetadataProjection:
         key: str,
         *,
         skip_pinned: Literal[True],
+        keep_archive: bool = ...,
     ) -> bool | None: ...
 
     def delete_session(
@@ -167,8 +201,13 @@ class SessionMetadataProjection:
         key: str,
         *,
         skip_pinned: bool = False,
+        keep_archive: bool = False,
     ) -> bool | None:
         """Delete a session atomically with its optional pin check.
+
+        ``keep_archive`` leaves the archive segments in place, for a caller that
+        moves the conversation rather than deleting it (the channel migration
+        merges only the live rows of the copy it retires).
 
         ``None`` means deletion was skipped because pinned metadata was
         unreadable or asserted the pin.  The lock sidecar intentionally remains:
@@ -337,21 +376,49 @@ class SessionMetadataProjection:
                                 | getattr(os, "O_DIRECTORY", 0)
                                 | getattr(os, "O_NOFOLLOW", 0),
                             )
-                            os.link(
-                                threads_path.name,
-                                threads_staged.name,
-                                src_dir_fd=threads_dir_fd,
-                                dst_dir_fd=threads_dir_fd,
-                                follow_symlinks=False,
-                            )
                             try:
-                                os.unlink(threads_path.name, dir_fd=threads_dir_fd)
-                            except OSError:
-                                # Half a move: drop the second name so the
-                                # sidecar is left exactly as it was.
-                                with contextlib.suppress(OSError):
-                                    os.unlink(threads_staged.name, dir_fd=threads_dir_fd)
-                                raise
+                                os.link(
+                                    threads_path.name,
+                                    threads_staged.name,
+                                    src_dir_fd=threads_dir_fd,
+                                    dst_dir_fd=threads_dir_fd,
+                                    follow_symlinks=False,
+                                )
+                            except OSError as exc:
+                                if not owner_only_files._is_link_unsupported(exc):
+                                    raise
+                                # Linux also answers EPERM for a directory, which
+                                # the purge below cannot unlink: never move one.
+                                if stat.S_ISDIR(
+                                    os.stat(
+                                        threads_path.name,
+                                        dir_fd=threads_dir_fd,
+                                        follow_symlinks=False,
+                                    ).st_mode
+                                ):
+                                    raise
+                                # A data home on FAT/exFAT cannot hard-link. The
+                                # atomic no-replace rename is just as exclusive
+                                # and moves the leaf in one step; a host without
+                                # it still refuses the delete.
+                                try:
+                                    platform_compat.rename_noreplace(
+                                        threads_path.name,
+                                        threads_staged.name,
+                                        src_dir_fd=threads_dir_fd,
+                                        dst_dir_fd=threads_dir_fd,
+                                    )
+                                except NotImplementedError as missing:
+                                    raise exc from missing
+                            else:
+                                try:
+                                    os.unlink(threads_path.name, dir_fd=threads_dir_fd)
+                                except OSError:
+                                    # Half a move: drop the second name so the
+                                    # sidecar is left exactly as it was.
+                                    with contextlib.suppress(OSError):
+                                        os.unlink(threads_staged.name, dir_fd=threads_dir_fd)
+                                    raise
                         else:
                             # os.rename refuses an existing destination on Windows.
                             os.rename(threads_path, threads_staged)
@@ -367,9 +434,56 @@ class SessionMetadataProjection:
                             exc_info=True,
                         )
                         return False
+                # The archive holds the rotated head and the rows a rewind dropped:
+                # this conversation's own text. Left behind, a later session under
+                # the same key would read it as its own older history. Staged in
+                # the same step as the unlink, so a refusal of either keeps both.
+                # Gated on ``existed`` like the derived-row drops above, which
+                # must go before the text they were derived from. Every spelling
+                # of the key that names no other transcript: a legacy Slack file
+                # lives under the bare ``<ts>`` while a rewrite archives under the
+                # canonical key's spelling, and the lock covers all of them. So is
+                # the stem a merged dashboard copy left its segments under.
+                archive_staged: list[tuple[Path, Path]] = []
                 try:
+                    adir = _history_facade()._archive_dir(path.parent)
+                    if existed and not keep_archive:
+                        # circular import: channel_transcript_migration imports history.
+                        from kiro_crew.channel_transcript_migration import retired_copy_stem
+                        from kiro_crew.history_archive_text import forget_rotated_record
+
+                        # A link would carry the delete outside the session store,
+                        # onto files that are not ours, so it is never followed.
+                        linked = platform_compat.is_link_or_junction(adir)
+                        safe_key = _history_facade()._safe_key
+                        stems = [safe_key(i) for i in sorted(identities)]
+                        stems += [copy for copy in map(retired_copy_stem, stems) if copy]
+                        # Recorded with the staged segments, so the pass that
+                        # finishes a delete an exit cut off can tell this chat
+                        # from a new one under the same key.
+                        created_at = self._log.thread_transcript_identity(key)
+                        for stem in dict.fromkeys(stems):
+                            # ``path_present``, not ``exists``: a stat that fails would
+                            # otherwise read as "no other transcript" and stage its text.
+                            if stem != path.stem and path_present(path.parent / f"{stem}.jsonl"):
+                                continue
+                            if linked:
+                                # Readers do follow it: a segment of this chat behind
+                                # the link is text a later chat under the key reads back.
+                                if archive_segments_listed(adir, stem):
+                                    _HISTORY_LOGGER.warning(
+                                        "delete_session: archive directory is a link holding "
+                                        "segments of key=%s, not deleting",
+                                        key,
+                                    )
+                                    raise OSError(f"archive directory {adir} is a link")
+                                continue
+                            archive_staged += stage_archive_removal(adir, stem, path, created_at)
+                            # Derived from the segments; a refused delete rebuilds it.
+                            forget_rotated_record(adir, stem)
                     path.unlink(missing_ok=True)
                 except OSError:
+                    restore_staged_archive(archive_staged)
                     if staged is not None:
                         restore_staged_attachments(staged, path.parent, path.stem)
                     if threads_staged is not None:
@@ -393,6 +507,7 @@ class SessionMetadataProjection:
                     if threads_dir_fd >= 0:
                         os.close(threads_dir_fd)
                     return False
+                purge_staged_archive(archive_staged)
                 if staged is not None:
                     purge_staged_attachments(staged)
                 if threads_staged is not None:
@@ -400,7 +515,10 @@ class SessionMetadataProjection:
                         if threads_dir_fd >= 0:
                             os.unlink(threads_staged.name, dir_fd=threads_dir_fd)
                         else:
-                            threads_staged.unlink(missing_ok=True)
+                            with contextlib.suppress(FileNotFoundError):
+                                platform_compat.remove_with_retry(
+                                    threads_staged, retry_hint=STAGED_PURGE_HINT
+                                )
                     except OSError:
                         # Nothing references the staged bytes any more: an
                         # orphan for an operator, never a served reply.
@@ -449,6 +567,7 @@ class SessionMetadataProjection:
         )
         if "tab_id" in fields:
             self._log.invalidate_tab_id_cache()
+        _title_stored(key, fields)
 
     def update_metadata_if(
         self,
@@ -526,6 +645,7 @@ class SessionMetadataProjection:
                 after_commit_under_lock()
         if "tab_id" in fields:
             self._log.invalidate_tab_id_cache()
+        _title_stored(key, fields)
         return True
 
     def _update_metadata_locked(self, key: str, fields: dict, *, durable: bool = False) -> bool:
@@ -540,8 +660,8 @@ class SessionMetadataProjection:
         stage-outside-the-lock path cannot serve them. *durable* ``True`` (the
         agent-selection rollback) syncs before the rename.
 
-        Returns True when the line was written, False when the write was
-        SKIPPED — a first line that is JSON but not a metadata object (a
+        Returns True when the line was written or already held *fields*, False
+        when the write was SKIPPED — a first line that is JSON but not a metadata object (a
         legacy row-first file) is left as it was, as before, and the caller's
         CAS can require a write rather than report a claim that is not on disk.
 
@@ -558,15 +678,34 @@ class SessionMetadataProjection:
         """
         path = self._log._path(key)
         previous_mtime = _history_facade()._safe_mtime(path)
+        # A merge that changes nothing writes nothing: copying a long transcript
+        # to restate its own line 0 costs seconds under the lock every writer of
+        # the session waits on. The rows still get the copy's checks, so a body
+        # the copy would refuse takes the whole-file path below as a rewrite
+        # does. The line on disk already carries *fields*, so the update counts
+        # as written. A durable caller still rewrites, because the line it reads
+        # may not have been synced yet.
+        unchanged = False
+
+        def replace_head(head: str) -> bytes | KeepHead | None:
+            nonlocal unchanged
+            new_head = self._metadata_replacement(key, head, fields)
+            if new_head is not None and not durable and new_head == _reserialized(head):
+                unchanged = True
+                return KEEP_HEAD
+            return new_head
+
         # Only line 0 changes, so the rows are copied in chunks rather than read
         # into memory; None means this file needs the whole-file path below.
         count_before = stamp_before_append(path)
         streamed = rewrite_head_streaming(
             path,
-            lambda head: self._metadata_replacement(key, head, fields),
+            replace_head,
             fsync=durable,
             replace_budget_s=TRANSCRIPT_REPLACE_BUDGET_SECONDS,
         )
+        if unchanged and streamed is False:
+            return True
         if streamed is not None:
             if streamed:
                 _history_facade()._restore_mtime(path, previous_mtime)
@@ -720,6 +859,8 @@ _BOUND_FOR_IMPORTERS = (
     IO,
     Iterator,
     _FileChangeCacheEntry,
+    _LRUCache,
+    _TRANSCRIPT_CACHE_IDLE_TTL,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
     _time,
@@ -729,6 +870,7 @@ _BOUND_FOR_IMPORTERS = (
     dataclass,
     datetime,
     hashlib,
+    is_steered_wake,
     is_warm_task_brief_message,
     logging,
     message_row,

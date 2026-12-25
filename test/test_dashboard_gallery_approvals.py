@@ -269,9 +269,7 @@ def _whole(seen: list[str]) -> list[int]:
     return [int(shown) for shown in seen]
 
 
-# --------------------------------------------------------------------------- #
 # The package and its bindings
-# --------------------------------------------------------------------------- #
 
 
 def test_the_gallery_page_is_a_package_the_write_gate_accepts(page: dict[str, Any]) -> None:
@@ -319,9 +317,7 @@ def test_the_copied_toolkit_blocks_are_the_toolkits_own(page: dict[str, Any]) ->
         assert absent not in html, f"the page carries {absent}"
 
 
-# --------------------------------------------------------------------------- #
 # Still first: what the page shows before, or without, its script
-# --------------------------------------------------------------------------- #
 
 
 def test_every_count_is_a_cell_the_host_fills_without_the_script(page: dict[str, Any]) -> None:
@@ -340,9 +336,7 @@ def test_what_only_the_script_draws_ships_hidden(page: dict[str, Any]) -> None:
     assert "scripts off" in notice and "Ask whoever administers" in notice
 
 
-# --------------------------------------------------------------------------- #
 # Motion on change only
-# --------------------------------------------------------------------------- #
 
 
 def test_a_count_follows_to_its_new_value_and_the_page_is_still_again(
@@ -460,9 +454,7 @@ def test_reduced_motion_jumps_every_count_and_lights_nothing(page: dict[str, Any
     assert listed == 3 and settled, "the page stopped updating under reduced motion"
 
 
-# --------------------------------------------------------------------------- #
 # The inputs beside the ordinary ones
-# --------------------------------------------------------------------------- #
 
 
 def test_an_empty_list_says_nothing_right_now(page: dict[str, Any]) -> None:
@@ -510,9 +502,7 @@ def test_a_null_or_missing_field_leaves_the_hosts_text(page: dict[str, Any]) -> 
     assert peak["tool-a3"] > 0.5, "the one new approval after the null did not light"
 
 
-# --------------------------------------------------------------------------- #
 # The check dashboard_save runs
-# --------------------------------------------------------------------------- #
 
 
 def test_the_offline_check_dashboard_save_runs_finds_no_script_error(

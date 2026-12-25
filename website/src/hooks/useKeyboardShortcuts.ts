@@ -1,18 +1,21 @@
 import { useEffect, useCallback, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAppDispatch, useAppStore } from '../store'
-import { switchSlot, deleteSlot, openActivityToTab, resumeFromHistory, setAgentSwitchNotice } from '../store/chatSlice'
+import { switchSlot, openActivityToTab } from '../store/chatSlice'
+import { localCovered } from '../store/instancesSlice'
 import { decideClosePrompt } from '../lib/closeConfirmPrompt'
 import { cachedViewerIds } from './sharedCrew/cachedViewer'
 import { askAppConfirm } from '../lib/appConfirm'
-import { forgetClosedSessionRef, hasRecentlyClosedSession, isClosedSessionOpenIn, rememberClosedSession, restoreClosedSession, takeRecentlyClosedSession, trackClosedSessionClose, waitForClosedSession } from '../lib/recentlyClosedSessions'
-import type { ClosedSessionRef } from '../lib/recentlyClosedSessions'
+import { closeSessionForUndo, reopenClosedSession } from '../lib/closedSessionUndo'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
-import { focusComposerElement, focusComposerForResumedSession, queryComposerOrExpand, queryPendingApprovalAction, rejectPendingApproval, releaseComposerForKeyboardSwitch } from '../pages/chat/composerFocus'
+import { focusComposerElement, queryComposerOrExpand, queryPendingApprovalAction, rejectPendingApproval, releaseComposerForKeyboardSwitch } from '../pages/chat/composerFocus'
 import { reportSeamCollision } from '../apps/seamCollision'
 import {
   loadPanelToggleOverrides,
   matchPanelToggleEvent,
+  requestRecentFilter,
+  requestStopTurn,
+  RECENT_FILTER_SHORTCUT_WINDOWS,
   PANEL_TOGGLE_SHORTCUTS_EVENT,
   PANEL_TOGGLE_SHORTCUTS_KEY,
   PANEL_TOGGLES_SKIPPING_SHELL,
@@ -51,13 +54,14 @@ import { stepTurn } from '../pages/chat/turnStep'
 import { noteEscapeStoppedSpeech } from '../utils/speechStopKey'
 import { requestDictationMuteToggle } from '../lib/dictationMute'
 import { openGlobalChatSearch } from '../components/globalChatSearch/globalChatSearchStore'
+import { moveToBackgroundAnswered, requestMoveToBackground } from '../lib/moveToBackgroundShortcut'
 
 /** Shortcuts scoped to the session on screen (see the crew-window guard). */
 const CREW_WINDOW_SCOPED: ReadonlySet<string> = new Set([
   'close-chat', 'focus-input', 'focus-approval', 'reject-approval',
   'cycle-agent', 'cycle-prev-agent', 'cycle-reasoning', 'cycle-prev-reasoning',
   'cycle-approval', 'cycle-prev-approval', 'cycle-model', 'cycle-prev-model',
-  'pop-out-session',
+  'pop-out-session', 'move-to-background',
 ])
 
 /**
@@ -319,10 +323,12 @@ export const SHORTCUT_LABEL_KEY: Record<string, string> = {
   'edit-last-message': 'hooks.useKeyboardShortcuts.edit_last_message',
   // Reused: the "+" menu tile this chord opens.
   'upload-file': 'components.chatInput.upload_file',
+  'submit-comments': 'hooks.useKeyboardShortcuts.submit_all_comments',
   'list-indent': 'hooks.useKeyboardShortcuts.indent_list_line',
   'list-outdent': 'hooks.useKeyboardShortcuts.outdent_list_line',
   'stash-prompt': 'components.promptStash.shortcut_label',
   'agent-monitor': 'hooks.useKeyboardShortcuts.open_agent_monitor',
+  'move-to-background': 'hooks.useKeyboardShortcuts.move_running_tasks_to_background',
   'stop-speaking': 'hooks.useKeyboardShortcuts.stop_speaking',
   // Reused: the composer's Stop button, which this key presses.
   'notification-prev': 'hooks.useKeyboardShortcuts.previous_notification',
@@ -775,9 +781,13 @@ interface UseKeyboardShortcutsOpts {
   /** Show this session's terminal in the side panel, or hide the panel when it is showing. */
   onToggleSideTerminal?: () => void
   disabled?: boolean
+  /** This window answers no shell chord, the ones that ignore `disabled`
+   *  included: the desktop agent's panel holds one chat, and its own keys are
+   *  the only ones there. Escape still stops a reply being read aloud. */
+  off?: boolean
 }
 
-export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycleAgent, onCyclePrevAgent, onCycleReasoningEffort, onCyclePrevReasoningEffort, onCycleApprovalMode, onCyclePrevApprovalMode, onCycleModel, onCyclePrevModel, onToggleFocusMode, onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal, onCloseTerminalTab, onPrevTerminalTab, onNextTerminalTab, onPopOutSession, onToggleSideTerminal, disabled }: UseKeyboardShortcutsOpts) {
+export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycleAgent, onCyclePrevAgent, onCycleReasoningEffort, onCyclePrevReasoningEffort, onCycleApprovalMode, onCyclePrevApprovalMode, onCycleModel, onCyclePrevModel, onToggleFocusMode, onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal, onCloseTerminalTab, onPrevTerminalTab, onNextTerminalTab, onPopOutSession, onToggleSideTerminal, disabled, off = false }: UseKeyboardShortcutsOpts) {
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
   const guardedHistoryStep = useGuardedHistoryStep()
@@ -850,6 +860,12 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     'terminal-prev': onPrevTerminalTab,
     'terminal-next': onNextTerminalTab,
     'side-terminal': onToggleSideTerminal,
+    // Asked of the open main chat through `requestStopTurn` in the handler below.
+    'stop-turn': undefined,
+    // Asked of the session list through `requestRecentFilter` in the handler below.
+    'recent-day': undefined,
+    'recent-week': undefined,
+    'recent-off': undefined,
     // Handled by the focused terminal (TERMINAL_FOCUS_PANEL_TOGGLE_IDS), never here.
     'terminal-clear': undefined,
   }), [onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal, onCloseTerminalTab, onPrevTerminalTab, onNextTerminalTab, onToggleSideTerminal])
@@ -874,6 +890,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // here and keep their type-immediately autofocus. Live isMacPlatform()
     // call, not IS_MAC, so tests can exercise the Mac side via setPlatform.
     const kbSwitch = (key: string) => {
+      // Inert under a remote Crew, whose local chat is hidden but still mounted.
+      if (localCovered(appStore.getState())) return
       // Release only on a REAL target change: a same-key switch (self-jump,
       // or a single-session bracket/arrow wrap) produces no autoFocusKey
       // transition, so ChatInput's effect would never consume the one-shot —
@@ -920,6 +938,10 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // With no pop-out control in this window, or no session to pop out, ⌘O /
     // Ctrl+O stays with the browser.
     if (hit === 'pop-out-session' && (!onPopOutSession || !activeSlot)) hit = null
+    // With no open chat able to move a call (the background jobs preview off, or
+    // another engine), the chord stays what it is without the feature.
+    // Nor under a remote Crew, whose local chat is hidden but still mounted.
+    if (hit === 'move-to-background' && (!moveToBackgroundAnswered() || localCovered(appStore.getState()))) hit = null
 
     if (ctrlDigits && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
       const jumpIdx = jumpIndexForCode(code)
@@ -1007,6 +1029,23 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // there would `preventDefault()` the browser's own Ctrl+J (Downloads) for a
     // feature the user turned off.
     const panelToggle = matchPanelToggleEvent(e, panelBindings)
+    // The stop key is claimed only when the open main chat answers it, i.e. a
+    // reply runs there; otherwise it falls through like any unbound chord. It
+    // yields to a terminal, as every chord outside the skip-shell set does, and
+    // to a crew window, which covers the main chat's Stop.
+    if (panelToggle === 'stop-turn' && enabled && !disabled && !e.defaultPrevented
+        && !isTerminalTarget(e.target) && !crewWindowShown() && requestStopTurn(e.repeat)) {
+      e.preventDefault()
+      return
+    }
+    // The Recent filter keys are claimed only when a session list answers;
+    // with none mounted they fall through. They yield to a terminal.
+    if (panelToggle && panelToggle in RECENT_FILTER_SHORTCUT_WINDOWS && enabled && !disabled
+        && !e.defaultPrevented && !isTerminalTarget(e.target)
+        && requestRecentFilter(RECENT_FILTER_SHORTCUT_WINDOWS[panelToggle] ?? null)) {
+      e.preventDefault()
+      return
+    }
     const panelAction = panelToggle ? panelToggleActions[panelToggle] : undefined
     if (panelToggle && panelAction && !e.defaultPrevented
         && (PANEL_TOGGLES_SKIPPING_SHELL.has(panelToggle) || !isTerminalTarget(e.target))) {
@@ -1062,6 +1101,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
         'cycle-model': () => onCycleModel?.(),
         'cycle-prev-model': () => onCyclePrevModel?.(),
         'toggle-focus-mode': () => onToggleFocusMode?.(),
+        // A held chord's auto-repeat moves nothing more.
+        'move-to-background': () => requestMoveToBackground(e.repeat),
         // The composer that owns the live recording answers; with none, the
         // chord is claimed and does nothing. A held chord's auto-repeat would
         // flip the mute back and forth.
@@ -1120,16 +1161,7 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
           // The slot captured here is the one the chord closed, even if the
           // user switches sessions while the dialog is open.
           const slot = activeSlot
-          const closeSlot = () => {
-            // Recorded as the close is dispatched, not on `fulfilled`: the
-            // thunk's `fulfilled` trails the peer session's transcript load, so
-            // recording there left ⌘⇧T with nothing to reopen right after ⌘W and
-            // recorded rapid closes in finish order. A refused close drops the record.
-            const ref = rememberClosedSession(appStore.getState().dashboard.slots.find(s => s.key === slot))
-            const close = dispatch(deleteSlot(slot))
-            trackClosedSessionClose(ref, close.then(action => deleteSlot.fulfilled.match(action)))
-            void close.then(action => { if (deleteSlot.rejected.match(action)) forgetClosedSessionRef(ref) })
-          }
+          const closeSlot = () => closeSessionForUndo(dispatch, appStore.getState, slot)
           // A conductor with workers asks the server how many its close takes first.
           decideClosePrompt(appStore.getState, slot, opts, ask => {
             if (ask === null) { closeSlot(); return }
@@ -1138,66 +1170,19 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
         },
         // ⌘⇧T / Ctrl+Shift+T (alias Option/Alt+Shift+T): reopen the session
         // this tab closed most recently (#18969) — the browser's reopen-closed-
-        // tab, so repeated presses walk further back. Through the same resume
-        // as History and the command palette, so the transcript and state come
-        // back exactly as those paths restore them. Claimed with nothing to
-        // reopen: a browser host never delivers the primary chord, and the
-        // alias would otherwise type a character into the composer. Through
-        // the draft guard, like the notification panel's resume: the hop to
-        // /chat unmounts the page on screen. Pending closes are awaited first
-        // and the guard is asked once, after them, so it judges the page that
-        // is actually left. Nothing to reopen asks nothing and says so through
-        // the shell notice (`agentSwitchNotice`), since a chord
-        // that does nothing visible reads as broken. A declined ask puts the
-        // entry back for the next press. "Open again" is judged by slot key OR history_key: a
-        // History reopen publishes under the folded transcript key, so a
-        // channel-linked slot comes back under a key other than the one it was
-        // closed with, and matching the bare key alone would resume it twice.
+        // tab, so repeated presses walk further back (`reopenClosedSession`).
+        // Claimed with nothing to reopen: a browser host never delivers the
+        // primary chord, and the alias would otherwise type a character into
+        // the composer. Nothing to reopen says so through the shell notice,
+        // since a chord that does nothing visible reads as broken.
         'reopen-chat': () => {
           // A held chord's auto-repeats are claimed but reopen nothing more:
           // each would pop and resume another, older session.
           if (e.repeat) return
-          // Read the slots at each check, not once: the takes below run after
-          // awaiting pending closes.
-          const isOpen = (ref: ClosedSessionRef) => isClosedSessionOpenIn(appStore.getState().dashboard.slots)(ref)
-          if (!hasRecentlyClosedSession(isOpen)) {
-            dispatch(setAgentSwitchNotice(i18nT('hooks.useKeyboardShortcuts.no_recently_closed_session')))
-            return
-          }
-          void (async () => {
-            // Settle first, ask last: wait for every close this press could
-            // cross (the newest entry's and, when it was refused, each older
-            // fallback's) BEFORE the leave guard, so the guard is asked once,
-            // against the page on screen when the switch actually happens.
-            // A refused close has already dropped its record, so the next
-            // older entry is tried instead.
-            let ref = takeRecentlyClosedSession(isOpen)
-            while (ref && !((await waitForClosedSession(ref)) && !isOpen(ref))) {
-              ref = takeRecentlyClosedSession(isOpen)
-            }
-            if (!ref) {
-              dispatch(setAgentSwitchNotice(i18nT('hooks.useKeyboardShortcuts.no_recently_closed_session')))
-              return
-            }
-            const reopenRef = ref
-            let left = false
-            // Read through the ref: the wait above may span renders, and the
-            // guard captured at keydown would judge "already on /chat" against
-            // the page the press started on.
-            guardedLeaveRef.current(() => {
-              left = true
-              const resumed = dispatch(resumeFromHistory({ key: reopenRef.historyKey, title: reopenRef.title, leaveSplit: true })).unwrap()
-              // A failed resume puts the entry back, so the next press retries
-              // this session instead of skipping to an older one.
-              resumed.catch(() => restoreClosedSession(reopenRef))
-              focusComposerForResumedSession(resumed, appStore)
-              // resumeFromHistory only activates the slot in the store; land on
-              // the chat surface that renders it, from whichever page fired.
-              navigate('/chat')
-            }, '/chat')
-            // A declined ask keeps the exact entry for the next press.
-            if (!left) restoreClosedSession(reopenRef)
-          })()
+          // Through the ref: the reopen awaits pending closes, and the guard
+          // captured at keydown would judge "already on /chat" against the
+          // page the press started on.
+          reopenClosedSession({ dispatch, getState: appStore.getState, guardedLeave: (perform, to) => guardedLeaveRef.current(perform, to), navigate })
         },
       }
       // Every `registry` entry has an action here (shortcutRegistry.test pins the
@@ -1228,7 +1213,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
       e.preventDefault()
       if (e.shiftKey) {
         // Walk back MRU history
-        if (slotHistory.length === 0) return
+        // Not even the cursor moves under a remote Crew (see kbSwitch).
+        if (slotHistory.length === 0 || localCovered(appStore.getState())) return
         mruIndexRef.current = Math.min(mruIndexRef.current + 1, slotHistory.length - 1)
         const target = slotHistory[slotHistory.length - 1 - mruIndexRef.current]
         if (target) kbSwitch(target)
@@ -1362,7 +1348,7 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
   // Scoped to terminal targets on purpose: everywhere else the bubble path still
   // owns these chords, so `defaultPrevented` deference and ordering are unchanged.
   useEffect(() => {
-    if (!enabled || disabled) return
+    if (!enabled || disabled || off) return
     const onSkipShell = (e: KeyboardEvent) => {
       if (!isTerminalTarget(e.target)) return
       const id = matchPanelToggleEvent(e, panelBindings)
@@ -1379,10 +1365,11 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     }
     document.addEventListener('keydown', onSkipShell, true)
     return () => document.removeEventListener('keydown', onSkipShell, true)
-  }, [enabled, disabled, panelBindings, panelToggleActions])
+  }, [enabled, disabled, off, panelBindings, panelToggleActions])
 
   useEffect(() => {
+    if (off) return
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [handler])
+  }, [handler, off])
 }

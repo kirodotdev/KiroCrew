@@ -531,6 +531,40 @@ class TestStdioLoopCallerIdentity:
         finally:
             harness.close()
 
+    def test_an_explicit_exclude_refuses_the_sessions_own_result_tool(self, monkeypatch):
+        # The result tool passes the include list, never an exclude that names it.
+        from kiro_crew.mcp_shared_policy import parse_result_tool
+        from kiro_crew.mcp_tools.catalog.result import RESULT_TOOL
+
+        result_tool = parse_result_tool(
+            {"name": RESULT_TOOL, "description": "d", "inputSchema": {"type": "object"}}
+        )
+        assert result_tool is not None
+        ran: list = []
+        harness = _LoopHarness(
+            monkeypatch, lambda n, a: ran.append(n) or "ok", server_name="kirocrew-core"
+        )
+        try:
+            for req_id, entry in ((31, RESULT_TOOL), (32, f"@kirocrew-core/{RESULT_TOOL[:6]}*")):
+                policy = mcp_shared.ToolPolicy(
+                    frozenset({entry}),
+                    "",
+                    included={"kirocrew-core": frozenset()},
+                    result_tool=result_tool,
+                )
+                monkeypatch.setattr(
+                    mcp_shared, "_resolve_tool_policy", lambda *a, _p=policy, **k: _p
+                )
+                harness.send(_tools_call_with_caller(req_id, RESULT_TOOL, "dashboard:chat-9"))
+                assert harness.wait_for(lambda _n=req_id - 30: len(harness.responses) >= _n)
+            assert ran == []
+            outcomes = [
+                c.kwargs["outcome"] for c in harness.sel_mock.log_tool_invocation.call_args_list
+            ]
+            assert outcomes == ["rejected_excluded", "rejected_excluded"]
+        finally:
+            harness.close()
+
     def test_unresolved_policy_refuses_the_call(self, monkeypatch):
         # The one reason that refuses. It means ONE thing -- the gateway read a
         # spec for this session and could not determine its policy -- so an

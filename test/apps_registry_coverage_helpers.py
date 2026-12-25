@@ -26,9 +26,7 @@ _DATA_IS_A_FILE = (
     "that path and cannot install beside it."
 )
 
-# ---------------------------------------------------------------------------
 # Fixtures / shared fakes
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture(autouse=True)

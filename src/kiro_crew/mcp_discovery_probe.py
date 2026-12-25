@@ -52,6 +52,8 @@ from kiro_crew.mcp_discovery_probe_state import (
     _warn_probe_sandbox_unavailable_once,
     _warn_unresolvable_once,
     downgrade_protocol_version,
+    list_every_page,
+    listed_tool_names,
 )
 from kiro_crew.mcp_discovery_remote import _probe_remote
 from kiro_crew.mcp_discovery_server_info import McpServerInfo
@@ -420,6 +422,38 @@ def _with_post_scrub_markers(argv: list[str], managed_env: Mapping[str, str]) ->
     return [*env_argv, *assignments, server, *argv[1:]]
 
 
+async def _reap_windows_tree(probe_pid: Any, name: str) -> None:
+    """``taskkill /T /F`` the probe's tree rooted at *probe_pid*.
+
+    Never raises. Skipped when *probe_pid* is not a real pid (a mock stand-in must
+    never reach taskkill); a root already gone or a failed reap is logged at debug.
+    """
+    if not (isinstance(probe_pid, int) and probe_pid > 1):
+        return
+    try:
+        # OFF the event loop: on Windows kill_process_tree shells out to
+        # ``taskkill /T /F`` via a blocking ``subprocess.run``. Awaited inline it
+        # stalls the loop for the whole spawn+kill of taskkill -- once per failed
+        # probe, and ``probe_all`` fans out across every configured server, so a
+        # discovery pass with several unreachable servers serializes that many
+        # process spawns onto the loop and the dashboard's health check starts
+        # dropping. The POSIX reap is a bare ``killpg`` syscall and needs no offload.
+        await asyncio.to_thread(
+            platform_compat.kill_process_tree, probe_pid, platform_compat.SIGKILL
+        )
+    except ProcessLookupError:
+        # ``taskkill /T /F`` returned rc=128 and kill_process_tree mapped it to
+        # ProcessLookupError (the Windows analog of POSIX ESRCH): the root had
+        # already exited. taskkill cannot walk a tree whose root is gone, so this
+        # is not proof nothing survived -- but a traceback here would make a routine
+        # cleanup race look identical to a genuine reap failure, so log none.
+        logger.debug("Probe tree already gone for %s (pid %s)", name, probe_pid)
+    except OSError:
+        # A genuine cleanup failure (taskkill access-denied, spawn error, etc.)
+        # keeps its traceback-bearing diagnostic.
+        logger.debug("Probe tree reap failed for %s (pid %s)", name, probe_pid, exc_info=True)
+
+
 async def probe_server(
     server: McpServerInfo,
     *,
@@ -472,11 +506,11 @@ async def probe_server(
         return await _probe_remote(server)
 
     if server.registry_pointer and not server.command:
-        # Nothing local to spawn: kiro-cli resolves this pointer from the admin's
+        # Nothing local to spawn: the engine resolves this pointer from the admin's
         # catalog, which Kiro Crew never reads. Reported as ``registry`` -- no
         # verdict, so not cached (a stored tool list survives) and not counted
         # toward quarantine -- instead of an "Error / no command" the user cannot
-        # act on. ``kiro-cli mcp list`` is where it is verified.
+        # act on. A Kiro Agent chat that uses one of its tools is where it is verified.
         _drop_temp_refusals(server)
         server.status = "registry"
         server.error = ""
@@ -532,6 +566,10 @@ async def probe_server(
         return await _probe_on_private_loop(server, client_info)
 
     server.status = "probing"
+    # ``list_servers`` hands in the row with the cached result's error, so a
+    # probe that succeeds would otherwise answer ``ok`` beside an earlier
+    # failure's text. Every failing path below writes its own error.
+    server.error = ""
     # The PATH the spawn will actually search, bound before the try so the
     # FileNotFoundError handler can name the searched directories regardless of
     # how far the attempt got.
@@ -551,7 +589,7 @@ async def probe_server(
     probe_scratch: "Path | None" = None
     # The non-JSON stdout lines both handshake reads skip, for a failed probe's error.
     stdout_skipped: list[str] = []
-    # A tools/list failure returns from inside the try; its cache write waits for the
+    # A handshake failure returns from inside the try; its cache write waits for the
     # finally block, so the cached error carries the stdout and stderr tails too.
     cache_on_exit = False
     # A failed probe's whole redacted stderr, read for an npm sign-in refusal last.
@@ -586,8 +624,24 @@ async def probe_server(
         # the SANDBOX LAUNCHER starts under, so loader/interpreter injection
         # keys must not pass through — they would execute before confinement
         # exists. See env.sanitize_spec_env; _note_denied_env explains a
-        # resulting failure to the dashboard reader.
-        env.update(sanitize_spec_env((k, v) for k, v in _declared_env.items() if k != _path_key))
+        # resulting failure to the dashboard reader. A managed entry's own pins
+        # (``agent._managed_mcp_env``) are dropped without a warning.
+        from kiro_crew import agent as _agent
+
+        env.update(
+            sanitize_spec_env(
+                ((k, v) for k, v in _declared_env.items() if k != _path_key),
+                pinned=_agent._managed_mcp_env(),
+            )
+        )
+        # A server whose list its gateway relayed answers ``ping`` itself and loads its
+        # handlers only on its next request (``mcp_listing_relay.wait_for_a_request``),
+        # so that server's answer to the ping ``_handlers_answer`` sends would not show
+        # they load. With no session token a server never relays, and builds its own
+        # list as it boots.
+        from kiro_crew.mcp_listing_relay import SESSION_TOKEN_ENV
+
+        env.pop(SESSION_TOKEN_ENV, None)
 
         # Resolve command to absolute path using the merged env PATH
         effective_path = env.get("PATH") or ""
@@ -605,13 +659,20 @@ async def probe_server(
         # ``saved_command_casing`` heals; a PATH-resolved one gets the casing
         # repair, since a PATHEXT-synthesized ``.EXE`` reaching an
         # ``argv[0]``-dispatching shim would fail (or pass) the probe for a
-        # reason the session does not share.
+        # reason the session does not share. On Windows the session's launchers
+        # start an absolute command's PATHEXT match (CreateProcess adds no
+        # extension to a path), so the probe starts it too.
         if (
             os.path.isabs(_command)
             and await asyncio.to_thread(os.path.isfile, _command)
             and await asyncio.to_thread(os.access, _command, os.X_OK)
         ):
-            resolved = saved_command_casing(_command)
+            started = _command
+            if platform_compat.IS_WINDOWS:
+                from kiro_crew.kas_env_shim import windows_child_command
+
+                started = await asyncio.to_thread(windows_child_command, _command, env) or _command
+            resolved = saved_command_casing(started)
         else:
             resolved = resolved_command_casing(shutil.which(_command, path=effective_path))
         if not resolved:
@@ -859,8 +920,13 @@ async def probe_server(
         except Exception:
             logger.debug("probe temp containment unavailable", exc_info=True)
         try:
-            proc = await create_subprocess_limited(
-                *wrapped_argv,
+            # Imported here, like the Windows resolution above.
+            from kiro_crew.deploy.engine import aws_spawn_command
+            from kiro_crew.shell_quoting import WindowsCommandLine
+
+            # Off the loop: finding the system cmd.exe can walk PATH.
+            command = await asyncio.to_thread(aws_spawn_command, wrapped_argv)
+            spawn_kwargs: dict[str, Any] = dict(
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -883,6 +949,15 @@ async def probe_server(
                 # ignored (mirrors AcpRuntime / AcpClient._spawn).
                 start_new_session=platform_compat.IS_POSIX,
             )
+            if isinstance(command, WindowsCommandLine):
+                from kiro_crew.platform_compat_offloop_spawn import create_subprocess_command_line
+
+                # A .cmd or .bat starts as one cmd.exe line, so each argument arrives as given.
+                proc = await create_subprocess_command_line(
+                    command, program=wrapped_argv[0], **spawn_kwargs
+                )
+            else:
+                proc = await create_subprocess_limited(*wrapped_argv, **spawn_kwargs)
         except BaseException:
             # Spawn failed: the probe never existed, so reclaim its fresh dir
             # here and now -- ownerless-or-provisional dirs are deliberately
@@ -952,6 +1027,9 @@ async def probe_server(
             server.status = "error"
             server.error = await _stopped_or(proc, "no response")
             logger.warning("MCP probe failed [%s]: %s", server.name, server.error)
+            # Cached by the finally block, as a tools/list failure is: an uncached
+            # failure leaves the earlier "ok" in force for the cache's lifetime.
+            cache_on_exit = client_info is None
             return server
 
         if isinstance(resp, dict) and resp.get("error"):
@@ -963,6 +1041,7 @@ async def probe_server(
             server.error = (
                 err.get("message", "unknown error") if isinstance(err, dict) else str(err)
             )
+            cache_on_exit = client_info is None
             return server
 
         # Keep the handshake metadata the probe already paid for. Read from the
@@ -994,23 +1073,16 @@ async def probe_server(
         await proc.stdin.drain()
 
         # Request tool list
-        list_req = (
-            json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "tools/list",
-                    "params": {},
-                }
-            )
-            + "\n"
-        )
-        proc.stdin.write(list_req.encode())
-        await proc.stdin.drain()
+        stdin, stdout, list_wait = proc.stdin, proc.stdout, _get_local_probe_timeout()
 
-        resp2 = await _read_stdio_jsonrpc_response(
-            proc.stdout, _get_local_probe_timeout(), name=server.name, skipped=stdout_skipped
-        )
+        async def ask(request: dict[str, Any]) -> dict | None:
+            stdin.write((json.dumps(request) + "\n").encode())
+            await stdin.drain()
+            return await _read_stdio_jsonrpc_response(
+                stdout, list_wait, name=server.name, skipped=stdout_skipped
+            )
+
+        resp2 = await list_every_page(ask, list_wait)
         if resp2 is None:
             # initialize succeeded but tools/list yielded no response (banner
             # flood or EOF on this read). "ok" here would certify a server no
@@ -1065,18 +1137,17 @@ async def probe_server(
             logger.warning("MCP probe failed [%s]: %s", server.name, server.error)
             cache_on_exit = client_info is None
             return server
-        server.tools = [
-            name for t in tools_data if isinstance(t, dict) and (name := t.get("name", ""))
-        ]
+        server.tools = listed_tool_names(tools_data)
         # ``annotations`` (MCP's March 2025 revision on) is the only spec-native hint
         # about whether a tool mutates anything. Collected as positive
         # evidence only — a server on an older protocol version sends none,
         # and that must never read as "this tool writes".
-        server.tool_annotations = [
-            ann
+        by_tool = {  # a tool on two pages counts once, as its name does
+            json.dumps([t.get("name"), ann], sort_keys=True): ann
             for t in tools_data
             if isinstance(t, dict) and isinstance(ann := t.get("annotations"), dict)
-        ]
+        }
+        server.tool_annotations = list(by_tool.values())
 
         server.status = "ok"
 
@@ -1234,12 +1305,24 @@ async def probe_server(
                     redacted_stderr = clean
             except (asyncio.TimeoutError, Exception):
                 pass
+        # Set once the Windows tree walk ran while its root was still alive, whatever
+        # it found, so the reap below does not walk again from a root that is gone.
+        tree_walked = False
         if proc is not None and proc.returncode is None:
             try:
                 if proc.stdin:
                     proc.stdin.close()
                 await asyncio.wait_for(proc.wait(), timeout=_PROBE_TEARDOWN_WAIT_SECS)
             except (asyncio.TimeoutError, Exception):
+                if platform_compat.IS_WINDOWS:
+                    # ``proc.kill()`` ends only the root on Windows, and ``taskkill /T``
+                    # finds a tree by walking down from a live root: once the root is
+                    # gone its children (``npx.cmd`` / ``cmd.exe`` -> the real server)
+                    # cannot be found. So walk the tree first, while the root
+                    # lives. shortcut: a child whose launcher already exited on its
+                    # own is still missed; a job object around the spawn would catch it.
+                    await _reap_windows_tree(proc.pid, server.name)
+                    tree_walked = True
                 try:
                     proc.kill()
                     await asyncio.wait_for(proc.wait(), timeout=_PROBE_TEARDOWN_WAIT_SECS)
@@ -1271,46 +1354,11 @@ async def probe_server(
                         probe_pid,
                         exc_info=True,
                     )
-        elif proc is not None and platform_compat.IS_WINDOWS:
+        elif proc is not None and platform_compat.IS_WINDOWS and not tree_walked:
             # Windows has no process groups; reap the probe's whole tree via
             # taskkill /T so the launcher's grandchildren (npx/node -> real MCP
             # server) don't leak one tree per failed probe per discovery cycle.
-            probe_pid = proc.pid
-            if isinstance(probe_pid, int) and probe_pid > 1:
-                try:
-                    # OFF the event loop: on Windows kill_process_tree shells
-                    # out to ``taskkill /T /F`` via a blocking
-                    # ``subprocess.run``. Awaited inline it stalls the loop for
-                    # the whole spawn+kill of taskkill — once per failed probe,
-                    # and ``probe_all`` fans out across every configured server,
-                    # so a discovery pass with several unreachable servers
-                    # serializes that many process spawns onto the loop and the
-                    # dashboard's health check starts dropping. The POSIX branch
-                    # above is a bare ``killpg`` syscall and needs no offload.
-                    await asyncio.to_thread(
-                        platform_compat.kill_process_tree, probe_pid, platform_compat.SIGKILL
-                    )
-                except ProcessLookupError:
-                    # The probe already exited before this post-probe reap, so
-                    # ``taskkill /T /F`` returned rc=128 and kill_process_tree
-                    # mapped it to ProcessLookupError (the Windows analog of the
-                    # POSIX ESRCH silently absorbed above). Nothing leaked — a
-                    # traceback here makes a routine cleanup race look identical
-                    # to a genuine reap failure, so log it without one.
-                    logger.debug(
-                        "Probe tree already gone for %s (pid %s)",
-                        server.name,
-                        probe_pid,
-                    )
-                except OSError:
-                    # A genuine cleanup failure (taskkill access-denied,
-                    # spawn error, etc.) keeps its traceback-bearing diagnostic.
-                    logger.debug(
-                        "Probe tree reap failed for %s (pid %s)",
-                        server.name,
-                        probe_pid,
-                        exc_info=True,
-                    )
+            await _reap_windows_tree(proc.pid, server.name)
         if sandbox_cleanup:
             Path(sandbox_cleanup).unlink(missing_ok=True)
         if probe_tmp is not None:

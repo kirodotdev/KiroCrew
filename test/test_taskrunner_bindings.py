@@ -81,6 +81,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_parse_tasks": ("function", False, "2194d0d5a170", "plan_mode"),
     "_persist_runs": ("function", False, "b60c5fea256e", "run_registry"),
     "_refresh_from_config": ("function", False, "b879be3a9b82", "run_inputs"),
+    "_register_run_origin": ("function", False, "719e2c93c1a3", "run_scope"),
     "_release_run_runtime": ("function", True, "859f30be3e40", "run_scope"),
     "_release_start": ("function", False, "2b842e351101", "run_lifecycle"),
     "_require_workflow_ready": ("function", False, "b60c5fea256e", "workflow_port"),
@@ -119,14 +120,14 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "execute_plan": ("function", True, "912f368aeeb5", "taskrunner"),
     "mint_task_id": ("function", False, "1c1aaf154bb8", "run_lifecycle"),
     "pause": ("function", False, "2b842e351101", "run_lifecycle"),
-    "plan": ("function", True, "75ded80d96af", "plan_mode"),
+    "plan": ("function", True, "cebb5d4eb646", "plan_mode"),
     "plan_to_chat_context": ("function", False, "5e6fa4118b91", "plan_mode"),
     "retry_from_task": ("function", True, "4b92d34b83ba", "taskrunner"),
     "run": ("function", True, "009afad1e01c", "run_lifecycle"),
     "running": ("property", False, "a6632a57e602", "taskrunner"),
     "self_review": ("function", True, "bcadeb840115", "run_steps"),
     "start_background": ("function", True, "0baf5ef763ef", "run_lifecycle"),
-    "start_workflow_definition": ("function", True, "aee20a6f3206", "plan_mode"),
+    "start_workflow_definition": ("function", True, "cad42bd56e1b", "plan_mode"),
     "status": ("function", False, "44dc9acb7120", "run_registry"),
     "task_admission": ("property", False, "48800026c1b4", "taskrunner"),
     "update_plan": ("function", True, "c0b6a90d1a7d", "plan_mode"),
@@ -428,9 +429,7 @@ def test_the_initializing_refusal_names_the_facade() -> None:
     assert isinstance(error, RuntimeError) and error.code == "workflow_initializing"
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_texts() -> list[tuple[str, str]]:

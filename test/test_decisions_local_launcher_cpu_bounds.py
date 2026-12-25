@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import http.client
 import io
 import json
 import select
 import socket
 import socketserver
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,7 +31,8 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.decisions import local_models
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 
 _SERVERS = Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "decisions" / "local_servers"
 _PLUMB = _SERVERS / "plumb_cpu.py"
@@ -79,6 +82,10 @@ def _statement_index(tree: ast.Module, needle: str) -> int:
     raise AssertionError(f"launcher has no module-level statement containing {needle!r}")
 
 
+def _names(node: ast.AST, ctx: type | tuple[type, ...]) -> set[str]:
+    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ctx)}
+
+
 @pytest.mark.parametrize("launcher", [_PLUMB, _LAYA, _STRANDS], ids=lambda p: p.stem)
 def test_threads_are_capped_before_torch_loads(launcher: Path) -> None:
     tree = _tree(launcher)
@@ -109,6 +116,77 @@ def test_half_the_usable_cpus_at_most_sixteen(
     threads = _load(launcher, {"_torch_threads"}, {"os": fake_os})["_torch_threads"]
 
     assert threads() == expected
+
+
+# --- decisions that wait for disk ------------------------------------------
+
+_MAPPED = pytest.mark.parametrize("launcher", [_PLUMB, _STRANDS], ids=lambda p: p.stem)
+
+
+def _disk_log(launcher: Path, faults: list[int], io_files: list[str | None], fail: bool) -> str:
+    """What one decision logs, given the counters before and after it."""
+    log = io.StringIO()
+    clock = iter([100.0, 143.7])
+
+    def fake_open(path: str, **_kwargs: Any) -> io.StringIO:
+        assert path == "/proc/self/io"
+        text = io_files.pop(0)
+        if text is None:
+            raise FileNotFoundError(path)
+        return io.StringIO(text)
+
+    namespace = {
+        "contextlib": contextlib,
+        "open": fake_open,
+        "sys": SimpleNamespace(stderr=log),
+        "time": SimpleNamespace(monotonic=lambda: next(clock)),
+    }
+    usage = SimpleNamespace(
+        RUSAGE_SELF=0, getrusage=lambda _who: SimpleNamespace(ru_majflt=faults.pop(0))
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        # An empty *faults* is Windows, which has no resource module.
+        patch.setitem(sys.modules, "resource", usage if faults else None)
+        waits = _load(launcher, {"_disk_waits", "_log_disk_waits"}, namespace)["_log_disk_waits"]
+        with contextlib.suppress(ConnectionAbortedError):
+            with waits("m"):
+                if fail:
+                    raise ConnectionAbortedError("the client gave up")
+    return log.getvalue()
+
+
+def _io(read_bytes: int) -> str:
+    return f"rchar: 9\nread_bytes: {read_bytes}\nwrite_bytes: 7\n"
+
+
+@_MAPPED
+@pytest.mark.parametrize("client_gave_up", [False, True])
+def test_a_decision_that_waited_for_disk_logs_what_it_read(
+    launcher: Path, client_gave_up: bool
+) -> None:
+    log = _disk_log(launcher, [5, 35_705], [_io(1 << 20), _io(5018 << 20)], client_gave_up)
+
+    assert log == "m: decision took 43.7 s, 35700 major page faults, 5017 MiB read from disk\n"
+
+
+@_MAPPED
+def test_a_decision_served_from_memory_logs_nothing(launcher: Path) -> None:
+    assert _disk_log(launcher, [5, 5], [_io(8), _io(8)], False) == ""
+
+
+@_MAPPED
+@pytest.mark.parametrize("unread", [None, "rchar: 9\n", "read_bytes: junk\n"])
+def test_faults_are_logged_alone_where_the_bytes_cannot_be_read(
+    launcher: Path, unread: str | None
+) -> None:
+    log = _disk_log(launcher, [0, 3], [unread, unread], False)
+
+    assert log == "m: decision took 43.7 s, 3 major page faults\n"
+
+
+@_MAPPED
+def test_a_host_that_counts_no_faults_logs_nothing(launcher: Path) -> None:
+    assert _disk_log(launcher, [], [None, None], False) == ""
 
 
 # --- Plumb: one decision at a time over HTTP -------------------------------
@@ -227,12 +305,14 @@ def _plumb_gate(
     wait_secs: float,
     body_wait: float = _BOUND_SECS,
     clock: Any = time,
+    log_disk_waits: Any = contextlib.nullcontext,
 ) -> tuple[type, _WatchedLock]:
     watched = _WatchedLock()
     namespace = {
         "io": io,
         "socket": socket,
         "time": clock,
+        "_log_disk_waits": log_disk_waits,
         "threading": SimpleNamespace(Lock=lambda: watched),
         "DECIDE_PATH": _DECIDE,
         "_BODY_MAX_BYTES": 1 << 20,
@@ -302,6 +382,29 @@ def test_plumb_refuses_a_decision_that_cannot_start_in_time_with_503() -> None:
     assert outcome == [(200, {"answers": {}})]
     # The refused decisions never reached the model.
     assert inference.calls == 1 and inference.peak == 1
+
+
+def test_plumb_measures_the_disk_waits_of_decisions_only() -> None:
+    inference = _Inference()
+    measured: list[tuple[str, int]] = []
+
+    @contextlib.contextmanager
+    def log_disk_waits(name: str) -> Any:
+        before = inference.calls
+        yield
+        measured.append((name, inference.calls - before))
+
+    handler, gate = _plumb_gate(
+        _jevk5_shaped_handler(inference), _BOUND_SECS, log_disk_waits=log_disk_waits
+    )
+    with _Server(handler) as server:
+        other = server.request("POST", "/v1/other", {})
+        decided = server.request("POST", _DECIDE, {})
+        # The reply is sent before the measurement ends; the gate is freed after it.
+        assert gate.acquire(timeout=default_timeout())
+
+    assert (other[0], decided[0]) == (404, 200)
+    assert measured == [("plumb-4b", 1)]
 
 
 def test_plumb_admits_a_decision_that_waited_once_the_first_finishes() -> None:
@@ -669,3 +772,78 @@ def test_module_constants_match_the_strands_launcher() -> None:
         assert "QUEUE_WAIT_SECS = 1.0" in launcher.read_text(encoding="utf-8")
     # Laya's read-ahead refuses only what Laya itself would (its MAX_BODY_BYTES).
     assert "_BODY_AHEAD_MAX_BYTES = 2 * 1024 * 1024" in _LAYA.read_text(encoding="utf-8")
+
+
+def _module_constant(path: Path, name: str) -> Any:
+    for node in _tree(path).body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == name for t in node.targets
+        ):
+            return ast.literal_eval(node.value)
+    raise AssertionError(f"{path.name} has no module-level {name}")
+
+
+def test_laya_answers_eleven_or_more_options_at_temperature_one() -> None:
+    assert _module_constant(_LAYA, "CHOICE_11_PLUS_TEMPERATURE") == 1.0
+    lock = (_SERVERS / "laya.requirements.txt").read_text(encoding="utf-8").splitlines()
+    assert "laya==0.3.22" in lock, "laya bumped: recheck that it reads choice:11+ per request"
+    assert (
+        local_models.get("laya").revision == "55cf4c4ebb4ebe31b2550e8bdf3bd21b99753851"
+    ), "checkpoint bumped: recheck its shipped choice:11+ temperature"
+    namespace: dict = {"Any": Any, "CHOICE_11_PLUS_TEMPERATURE": 1.0}
+    set_temperature = _load(_LAYA, {"_set_choice_11_plus_temperature"}, namespace)[
+        "_set_choice_11_plus_temperature"
+    ]
+    shipped = {
+        "choice:3-5": 1.7601518630981445,
+        "choice:6-10": 1.0000158548355103,
+        "score:3-5": 1.2514300346374512,
+        "noul:2": 1.983399510383606,
+        "choice:11+": 0.5,
+        "choice:2": 1.9063563346862793,
+    }
+    agent = SimpleNamespace(temperature_by_options=dict(shipped))
+
+    set_temperature(agent)
+
+    assert agent.temperature_by_options == {**shipped, "choice:11+": 1.0}
+
+
+def test_laya_launcher_sets_the_temperature_before_it_serves() -> None:
+    tree = _tree(_LAYA)
+    app = _statement_index(tree, "create_app(router)")
+    applied = _statement_index(tree, "_set_choice_11_plus_temperature(router.load(")
+    serve = _statement_index(tree, "uvicorn.run(")
+    read_back = _statement_index(
+        tree, "router.load('english').temperature_by_options['choice:11+']"
+    )
+    logged = _statement_index(tree, "laya choice:11+ temperature=")
+    assert (
+        app < applied < read_back < logged < serve
+    ), "set, read back and log the temperature after create_app and before uvicorn.run"
+    assert "_set_choice_11_plus_temperature(router.load('english'))" in ast.unparse(
+        tree.body[applied]
+    )
+    assert "file=sys.stderr" in ast.unparse(tree.body[logged])
+    stmt = tree.body[read_back]
+    assert isinstance(stmt, (ast.Assign, ast.AnnAssign)), "read-back must bind a name"
+    targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+    assert len(targets) == 1 and isinstance(targets[0], ast.Name), "read-back must bind one name"
+    served = targets[0].id
+    assert (
+        ast.unparse(stmt.value) == "router.load('english').temperature_by_options['choice:11+']"
+    ), "read-back must be the bare served value"
+    rebinds = (ast.Store, ast.Del)
+    assert served in _names(tree.body[logged], ast.Load), "the log must print the read-back"
+    assert not any(
+        served in _names(n, rebinds) for n in tree.body[read_back + 1 : logged]
+    ), "the read-back is rebound before the log"
+    between = tree.body[applied + 1 : serve]
+    assert not any(
+        {"app", "router"} & _names(n, rebinds) for n in between
+    ), "app or router is rebound before uvicorn.run"
+    assert not any(
+        "router" in _names(n, ast.Load)
+        for i, n in enumerate(between, applied + 1)
+        if i != read_back
+    ), "router is used after the setter outside the read-back"

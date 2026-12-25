@@ -25,6 +25,7 @@ from conftest import make_dir_link, requires_symlinks
 from kiro_crew import context as context_module
 from kiro_crew import member_essential_context as _mec
 from kiro_crew import pinned_fs
+from kiro_crew.agent_sdk.drivers.acp import reads_project_agents_md
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP, PROVIDER_CLAUDE_CODE
 from kiro_crew.member_essential_context import MemberEssentialContextError
 
@@ -477,15 +478,17 @@ def test_opt_out_binds_only_a_session_kiro_cli_serves(operator_steering, provide
 
     On any other harness the member keeps the operator's global steering,
     ``AGENTS.md`` and the project's always steering: the setting changes what a
-    member loads only on a session kiro-cli serves.
+    member loads only on a session kiro-cli serves. A harness that reads
+    ``AGENTS.md`` itself gets that one file from its own load instead.
     """
     env = operator_steering
     _write_kiro_settings(env.project / ".kiro", {"chat.disableInheritingDefaultResources": True})
     assert _OPERATOR_RULE not in _snapshot_bodies(env)
     bodies = _snapshot_bodies(env, provider_type=provider_type)
     assert _OPERATOR_RULE in bodies
-    for guide in _INHERITED_PROJECT_GUIDES:
-        assert guide in bodies
+    agents_md, always = _INHERITED_PROJECT_GUIDES
+    assert always in bodies
+    assert (agents_md in bodies) is not reads_project_agents_md(provider_type)
 
 
 def _count_setting_reads(monkeypatch) -> list[object]:
@@ -709,14 +712,17 @@ def test_folder_declared_steering_trees_reach_an_opted_out_member_once_on_anothe
     operator_steering, provider_type
 ):
     """The opted-out workspace is irrelevant off kiro-cli: the snapshot delivers
-    the trees, so the folder skips them and each guide arrives exactly once."""
+    the trees, so the folder skips them and each guide arrives exactly once. A
+    harness that reads ``AGENTS.md`` itself gets that file from its own load."""
     env = operator_steering
     _declare_project_steering_in_template(env)
     _write_kiro_settings(env.project / ".kiro", {"chat.disableInheritingDefaultResources": True})
     message = _envelope_with_folder_steering_trees(env, provider_type=provider_type)
     assert message.count(_OPERATOR_RULE) == 1
     assert message.count("Always guide: explain assumptions.") == 1
-    assert message.count("Project rules: run the review checks.") == 1
+    assert message.count("Project rules: run the review checks.") == (
+        0 if reads_project_agents_md(provider_type) else 1
+    )
     assert "MANUAL_SECRET" not in message
 
 

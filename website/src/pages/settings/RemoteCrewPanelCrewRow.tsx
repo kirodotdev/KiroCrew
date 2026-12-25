@@ -52,7 +52,7 @@ import { getCrewRowActions } from '../../components/remoteCrewRowActions'
 import { findReport, type ErrorReport } from '../../utils/errorReport'
 import { copyToClipboard } from '../../utils/clipboard'
 import { useScrollEdges } from '../../hooks/useScrollEdges'
-import { useConnected } from '../../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import { i18nT } from '../../i18n/t'
 import { guideCaution } from '../../guide/trustRoot'
@@ -352,6 +352,13 @@ export function CrewRow({
   const shownStatus = cloudStopped
     ? { ...inst.status, state: 'stopped' as const, error: undefined }
     : { ...inst.status, state: failing ? 'disconnected' as const : inst.status.state, error: undefined }
+  // A delete or stop in flight is the row's status: the tunnel reports
+  // Connected until the machine is gone.
+  const teardown = deleting
+    ? i18nT('pages.settings.remoteCrewPanel.deleting')
+    : busy === `stop:${cloudTag}`
+      ? i18nT('pages.settings.remoteCrewPanel.stopping')
+      : undefined
   const updateShown = useCrewUpdateShown(inst.id, connected && !inst.disabled)
   // A row that needs sign-in opens with its sign-in block showing: that block
   // is the only way to finish the crew's setup. The need can be learned after
@@ -368,7 +375,8 @@ export function CrewRow({
   // naming why on the control. Arming a confirm and opening the editor write
   // nothing, so they stay live.
   const online = useConnected()
-  const offline = (label: string) => offlineProps(online, i18nT('utils.offline.manage_crews'), label)
+  const connecting = useGatewayConnecting()
+  const offline = (label: string) => offlineProps(online, i18nT('utils.offline.manage_crews'), label, connecting)
   const switchLabel = i18nT('pages.settings.remoteCrewPanel.crew_enabled_named', { name: inst.name })
   const switchOffline = offline(switchLabel)
   // One main action for the row's state. Every other action is in the details.
@@ -443,7 +451,7 @@ export function CrewRow({
           <div className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[12px] text-muted">
             {inst.disabled
               ? <span>{i18nT('pages.settings.remoteCrewPanel.crew_disabled')}</span>
-              : <StatusBadge status={shownStatus} />}
+              : <StatusBadge status={shownStatus} pending={teardown} />}
             <span aria-hidden>·</span>
             {(inst.provisioner_id === BUILTIN_PROVISIONER_ID || isCloud) && (
               <Badge

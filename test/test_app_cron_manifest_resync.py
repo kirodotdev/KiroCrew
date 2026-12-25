@@ -32,6 +32,7 @@ from kiro_crew.apps.bridges import (
 from kiro_crew.apps.bridges_crons import _MANIFEST_OWNED_CRON_KEYS
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.cron import CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 pytestmark = pytest.mark.usefixtures("command_crons_run_here")
 
@@ -517,7 +518,7 @@ class TestTheStampIsPersisted:
             _register_crons(APP, _manifest(_agent_cron()))
             await register_app_crons_with_service(APP, svc)
             await svc.add_job_async("mine", "my own job", every_secs=600)
-            return json.loads((home / "crons" / "crons.json").read_text(encoding="utf-8"))
+            return json.loads((home / "crons" / _CRONS_FILE).read_text(encoding="utf-8"))
 
         store = _run_scenario(home, scenario)
 

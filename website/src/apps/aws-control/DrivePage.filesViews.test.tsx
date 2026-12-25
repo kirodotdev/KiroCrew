@@ -10,9 +10,10 @@
  * hands its target to, which is the whole of what a view does.
  */
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, renderHook, screen, fireEvent } from '@testing-library/react'
 import { DriveFilesGrid, DriveFilesSearchResults, DriveFilesTable } from './DrivePageFilesViews'
 import type { DriveFilesPane } from './useDrivePageFiles'
+import { useImeGuard } from '../../hooks/useImeGuard'
 
 /** How long a Radix menu may take to render its items after the trigger's key. */
 const MENU_OPEN_TIMEOUT_MS = 2000
@@ -52,6 +53,7 @@ function makePane(over: Record<string, unknown> = {}): DriveFilesPane {
     renameMut: mutation(),
     commitRename: vi.fn(),
     closeRename: vi.fn(),
+    ime: renderHook(() => useImeGuard()).result.current,
     setPreview: vi.fn(),
     confirmDelete: null,
     setConfirmDelete: vi.fn(),

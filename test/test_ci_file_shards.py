@@ -166,7 +166,6 @@ class TestFileShards(unittest.TestCase):
         for filename in filenames:
             self.assertIn(filename, recorded)
             self.assertEqual(sorted(data.lines(recorded[filename])), [1, 2, 3, 4])
-        self.assertFalse(any(name.startswith("sage_lib/") for name in recorded))
 
     def seed_suite(self):
         for index in range(18):
@@ -623,11 +622,16 @@ class TestFileShards(unittest.TestCase):
     # keeps it on one worker beside no other child of this test.
     @pytest.mark.xdist_group(name="ci_file_shards_targets_child")
     def test_real_collection_obeys_the_placement_and_refuses_what_it_cannot_trust(self):
-        names, _twin, targets, weights = self.seed_targets()
+        names, twin, targets, weights = self.seed_targets()
         digest = targets_digest(names)
-        expected = balance(names, read_weights(weights), 3)
+        measured = read_weights(weights)
+        expected = balance(names, measured, 3)
         by_default = balance(names, read_weights(default_weights_path()), 3)
+        # With no targets list the weights place every file they list; the rest hash.
+        planned = balance(measured, measured, 3)
+        self.assertNotEqual(planned["test/test_heavy_a.py"], planned[twin])
         self.write("test/test_ok.py", "def test_ok(): pass\n")
+        collected = [*names, "test/test_ok.py"]
         one = self.write("one.txt", "test/test_ok.py\n")
         pins = self.write_pins("pins.txt", 3, dict.fromkeys(names, 1))
         bad_weights = {
@@ -642,7 +646,9 @@ class TestFileShards(unittest.TestCase):
         good = self.write("good.txt", "# a comment\n\n0 test/test_ok.py\n")
         self.assertEqual(read_weights(good), {"test/test_ok.py": 0})
         blank = self.write("blank.txt", "\n\n")
-        scenarios = {}
+        # Without targets the whole suite is collected, so the not-a-target tripwire is ignored.
+        unlisted = "--ignore=test/test_unlisted.py"
+        scenarios = {"unsharded": [unlisted]}
         for index in (1, 2, 3):
             shard = ["--file-shards=3", f"--file-shard={index}", f"--file-shard-targets={targets}"]
             scenarios[f"weights {index}"] = [*shard, f"--file-shard-weights={weights}"]
@@ -652,6 +658,16 @@ class TestFileShards(unittest.TestCase):
             ]
             scenarios[f"default {index}"] = shard
             scenarios[f"digest {index}"] = [*shard, f"--file-shard-targets-sha256={digest.upper()}"]
+            scenarios[f"no targets {index}"] = [
+                *shard[:2],
+                f"--file-shard-weights={weights}",
+                unlisted,
+            ]
+        # Weights alone already decide every measured owner; a pin file as well is ambiguous.
+        scenarios["refused: weights and pins"] = [
+            *scenarios["no targets 1"],
+            f"--file-shard-pins={pins}",
+        ]
         shard = ["--file-shards=2", "--file-shard=1"]
         for label, path in bad_weights.items():
             scenarios[f"refused: {label}"] = [
@@ -665,8 +681,7 @@ class TestFileShards(unittest.TestCase):
             f"--file-shard-targets={one}",
             f"--file-shard-targets-sha256={digest}",
         ]
-        # Weights and a digest describe a targets list; without one they are a mistake.
-        scenarios["refused: weights, no targets"] = [*shard, f"--file-shard-weights={good}"]
+        # A digest describes a targets list; without one it is a mistake.
         scenarios["refused: digest, no targets"] = [*shard, f"--file-shard-targets-sha256={digest}"]
         scenarios["refused: weights, no shards"] = [f"--file-shard-weights={good}"]
         scenarios["refused: digest, no shards"] = [f"--file-shard-targets-sha256={digest}"]
@@ -684,6 +699,7 @@ class TestFileShards(unittest.TestCase):
             return {item.split("::")[0] for item in got[label]["items"]}
 
         seen = []
+        spread = []
         for index in (1, 2, 3):
             owned = {name for name, owner in expected.items() if owner == index}
             self.assertEqual(files(f"weights {index}"), owned)
@@ -693,7 +709,13 @@ class TestFileShards(unittest.TestCase):
             )
             self.assertEqual(got[f"digest {index}"], got[f"default {index}"])
             seen.extend(got[f"weights {index}"]["items"])
+            owned = {n for n in collected if planned.get(n, hash_shard(n, 3)) == index}
+            self.assertEqual(files(f"no targets {index}"), owned)
+            spread.extend(got[f"no targets {index}"]["items"])
         self.assertCountEqual(seen, [f"{name}::test_{t}" for name in names for t in "ab"])
+        self.assertEqual(got["unsharded"]["rc"], 0)
+        self.assertCountEqual(spread, got["unsharded"]["items"])
+        self.assertEqual(len(spread), 2 * len(names) + 1)
         for label in scenarios:
             if label.startswith("refused"):
                 self.assertEqual(got[label], {"rc": 4, "items": []}, label)
@@ -1046,7 +1068,7 @@ class TestFileShards(unittest.TestCase):
                 self.assert_ok(result)
                 self.assertEqual(json.loads(result.stdout), expected)
 
-    def test_ci_coverage_union_includes_exec_variants_and_sage_aliases(self):
+    def test_ci_coverage_union_includes_exec_variants(self):
         from coverage import CoverageData
 
         # Read CI's selectors so reverting the workflow fails on missing exec lines.
@@ -1059,24 +1081,14 @@ class TestFileShards(unittest.TestCase):
         selectors = tuple(word for word in command.split() if word.startswith("--cov="))
         self.assertTrue(selectors)
         self.write("src/kiro_crew/__init__.py", "")
-        sage = "src/kiro_crew/apps/builtins/code_review_sage/sage_lib"
-        for package in ("apps", "apps/builtins", "apps/builtins/code_review_sage"):
-            self.write(f"src/kiro_crew/{package}/__init__.py", "")
-        self.write(f"{sage}/__init__.py", "")
         code = "def choose(value):\n    if value:\n        return 'yes'\n    return 'no'\n"
-        builder_name = "src/kiro_crew/apps/builtins/aws_control/crew/packaging/build.py"
+        builder_name = "src/kiro_crew/crew_packaging/build.py"
         builder = self.write(builder_name, code)
-        self.write(f"{sage}/logic.py", code)
-        fixture_name = "src/kiro_crew/apps/builtins/code_review_sage/tests/fixtures.py"
-        self.write("src/kiro_crew/apps/builtins/code_review_sage/tests/__init__.py", "")
-        self.write(fixture_name, code)
+        logic_name = "src/kiro_crew/logic.py"
+        self.write(logic_name, code)
         outside_name = "src/kiro_crew/builtin_skills/standalone/probe.py"
         outside = self.write(outside_name, "VALUE = 7\n")
-        self.write(
-            "pytest.ini",
-            "[pytest]\ntestpaths = test apps\n"
-            "pythonpath = src src/kiro_crew/apps/builtins/code_review_sage\n",
-        )
+        self.write("pytest.ini", "[pytest]\ntestpaths = test apps\npythonpath = src\n")
         # Keep the real path aliases, relative-file setting and every omit pattern.
         self.write("setup.cfg", (ROOT / "setup.cfg").read_text(encoding="utf-8"))
         targets = []
@@ -1090,9 +1102,7 @@ class TestFileShards(unittest.TestCase):
             self.write(
                 name,
                 "import types\nfrom pathlib import Path\n"
-                "from sage_lib import logic as alias\n"
-                "from kiro_crew.apps.builtins.code_review_sage.sage_lib import logic as canonical\n"
-                "from tests import fixtures\n"
+                "from kiro_crew import logic\n"
                 "def test_value():\n"
                 f"    outside = Path({str(outside)!r})\n"
                 "    script = types.ModuleType('standalone_script')\n"
@@ -1108,8 +1118,7 @@ class TestFileShards(unittest.TestCase):
                 f"        value = {bool(shard % 2)!r}\n"
                 "        expected = ('changed' if mutated else 'yes') if value else 'no'\n"
                 "        assert mod.choose(value) == expected\n"
-                "    assert alias.choose(value) == canonical.choose(value) == ('yes' if value else 'no')\n"
-                "    assert fixtures.choose(value) == ('yes' if value else 'no')\n",
+                "    assert logic.choose(value) == ('yes' if value else 'no')\n",
             )
         args = ("-p", "pytest_cov.plugin", *selectors, "--cov-branch", "--cov-report=")
         self.assert_ok(self.run_pytest(*args))
@@ -1137,7 +1146,7 @@ class TestFileShards(unittest.TestCase):
             self.assertEqual(
                 sorted(combined.arcs(filename)), sorted(baseline.arcs(filename)), filename
             )
-        self.assert_covered_sources(combined, (builder_name, f"{sage}/logic.py", fixture_name))
+        self.assert_covered_sources(combined, (builder_name, logic_name))
         self.assertNotIn(
             outside_name, {key.replace("\\", "/") for key in combined.measured_files()}
         )
@@ -1146,21 +1155,21 @@ class TestFileShards(unittest.TestCase):
         from coverage import CoverageData
 
         builder = "src/kiro_crew/builder.py"
-        sage = "src/kiro_crew/apps/builtins/code_review_sage/sage_lib/logic.py"
-        # A Windows run remaps Sage to POSIX paths but leaves builder keys native.
+        logic = "src/kiro_crew/logic.py"
+        # One combined data file can hold a POSIX key beside a native Windows one.
         data = CoverageData(no_disk=True)
         native_builder = str(PureWindowsPath(builder))
         arcs = [(-1, 1), (1, 2), (2, 3), (3, 4), (4, -1)]
-        data.add_arcs({native_builder: arcs, sage: arcs})
-        self.assert_covered_sources(data, (builder, sage))
+        data.add_arcs({native_builder: arcs, logic: arcs})
+        self.assert_covered_sources(data, (builder, logic))
         self.assertIsNone(data.lines(builder), "the API itself must still query exact keys")
         self.assertEqual(sorted(data.arcs(native_builder)), sorted(arcs))
-        self.assertEqual(sorted(data.arcs(sage)), sorted(arcs))
+        self.assertEqual(sorted(data.arcs(logic)), sorted(arcs))
         with self.assertRaises(AssertionError):
             self.assert_covered_sources(data, ("src/kiro_crew/missing.py",))
         data.add_arcs({builder: arcs})
         with self.assertRaisesRegex(AssertionError, "duplicate source identity"):
-            self.assert_covered_sources(data, (builder, sage))
+            self.assert_covered_sources(data, (builder, logic))
 
     def test_assignment_is_stable_across_checkout_roots_and_path_flavours(self):
         unix_root = PurePosixPath("/checkout")
@@ -1221,9 +1230,7 @@ class TestFileShards(unittest.TestCase):
                     [word for word in command.split() if word.startswith("--cov=")],
                     [
                         "--cov=kiro_crew",
-                        "--cov=sage_lib",
-                        "--cov=src/kiro_crew/apps/builtins/aws_control/crew/packaging",
-                        "--cov=src/kiro_crew/apps/builtins/code_review_sage/tests",
+                        "--cov=src/kiro_crew/crew_packaging",
                     ],
                 )
             else:

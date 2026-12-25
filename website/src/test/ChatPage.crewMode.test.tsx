@@ -112,6 +112,10 @@ import '../surfaces/builtins'
 import { turnOffCrewModeAsLts } from './crewModeOff'
 import { pressMouse } from './mousePress'
 import { isComposerSendHeld, takeComposerArrivals } from '../utils/composerSendHolds'
+import { captureMockDefaults } from './mockDefaults'
+
+const restoreApiDefaults = captureMockDefaults(api)
+beforeEach(restoreApiDefaults)
 
 type Slot = {
   messages: Msg[]; mode?: string; agent?: string; agentKind?: string; origin?: string; memoryMode?: string; slotKeys?: string[]
@@ -364,7 +368,7 @@ describe('Conductor mode on ChatPage', () => {
     deleteChatSlot.mockClear()
     try {
       const store = await renderWith({ messages: [] })
-      // The main chat's own draft, kept apart from the pane's (empty) one while the split is open.
+      // The main chat's own draft, which the pane showing this chat opens with.
       fireEvent.change(within(screen.getByTestId('composer-dock')).getByRole('textbox'), { target: { value: 'plan the release' } })
       await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
       const row = await screen.findByTestId('chat-pane-chip-row')
@@ -470,7 +474,6 @@ describe('Conductor mode on ChatPage', () => {
       expect(takeComposerArrivals('slot-a')).toEqual([])
       expect(isComposerSendHeld('slot-a')).toBe(false)
     } finally {
-      detailRead.mockImplementation(readDetail)
       timerSpy.mockRestore()
       getState?.mockRestore()
       switchTimeout.mockReset().mockReturnValue(15_000)
@@ -802,7 +805,9 @@ describe('Conductor mode on ChatPage', () => {
     await renderWith({ messages: [{ role: 'user', content: 'hello' }] })
     const sw = screen.getByTestId('crew-mode-switch')
     expect(sw).toHaveAttribute('aria-pressed', 'false')
-    expect(sw).toHaveTextContent('Conductor mode')
+    // The bolt alone: the name is on the button, not in it.
+    expect(sw).toHaveAccessibleName('Conductor mode')
+    expect(sw.textContent).toBe('')
     const perm = screen.getByRole('button', { name: /^Approval mode:/ })
     expect(perm.nextElementSibling ?? perm.parentElement?.nextElementSibling).toBe(sw)
   })

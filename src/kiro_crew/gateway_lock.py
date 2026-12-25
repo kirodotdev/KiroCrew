@@ -153,10 +153,10 @@ LOCK_FILENAME = "gateway.lock"
 #: 78 is ``EX_CONFIG`` from ``sysexits.h`` ("unconfigured or misconfigured
 #: state"): two supervisors pointed at one home is a host configuration, and
 #: the remedy is to change it -- stop the sibling or isolate ``KIROCREW_HOME``
-#: -- never to try again. Distinct from the two statuses the RUNNING gateway
-#: exits with on purpose to be relaunched, 69 (``EX_UNAVAILABLE``, listener
-#: lost) and 75 (``EX_TEMPFAIL``, stale assets), so a journal histogram tells
-#: the three apart.
+#: -- never to try again. Distinct from the statuses the RUNNING gateway exits
+#: with on purpose to be relaunched, 69 (``EX_UNAVAILABLE``, listener lost), 72
+#: (``EX_OSFILE``, persistence lost) and 77 (``EX_NOPERM``, bind address
+#: refused), so a journal histogram tells them apart.
 #:
 #: Lives here rather than in ``cli`` because ``cli`` returns the value while
 #: ``service/linux`` exempts it, and both import this module -- one
@@ -164,11 +164,13 @@ LOCK_FILENAME = "gateway.lock"
 LIVE_HOLDER_EXIT_CODE = 78
 
 # How many times ``acquire`` re-opens the lock path and re-takes the home
-# anchor. It bounds two transient causes: the inode
-# ``acquire`` locked differing from the inode the path names, and the home
+# anchor. It bounds three transient causes: the inode
+# ``acquire`` locked differing from the inode the path names; the home
 # anchor being held for the two syscalls :func:`_home_is_anchored` needs for
-# its non-destructive probe. Either clearing takes microseconds, while a real
-# incumbent holds the anchor for its whole lifetime and fails every attempt, so
+# its non-destructive probe; and the lock file held by a holder not shown to be
+# alive (a dying POSIX gateway, or on Windows, where the held byte hides the
+# stamp, a probe's brief hold). Each clears within the ceiling, while a real
+# incumbent holds the lock for its whole lifetime and fails every attempt, so
 # the ceiling is small and the refusal is loud. Each retry costs one open, one
 # flock and one short wait.
 _IDENTITY_ATTEMPTS = 3
@@ -563,24 +565,35 @@ class GatewayLock:
                 # (a sibling unlinked it): the same lost race as a replaced
                 # inode, so it takes the same bounded retry.
                 continue
-            # platform_compat.try_acquire_lock: fcntl.flock LOCK_EX|LOCK_NB on
-            # POSIX; msvcrt.locking LK_NBLCK on Windows. Returns True iff acquired.
-            if not platform_compat.try_acquire_lock(fd, exclusive=True):
+            # fcntl.flock LOCK_EX|LOCK_NB on POSIX; msvcrt.locking LK_NBLCK on
+            # Windows. False means another holder has the lock; a file system that
+            # cannot lock at all raises, and no other gateway is implied then.
+            try:
+                taken = platform_compat.try_acquire_lock_or_raise(fd, exclusive=True)
+            except OSError as exc:
+                os.close(fd)
+                raise LockFileError(self._home, _unlockable_message(self._path, exc)) from exc
+            if not taken:
                 recorded = _read_pid(fd)
                 held = _fstat_or_none(fd)
                 os.close(fd)
-                if (
-                    not platform_compat.IS_WINDOWS
-                    and attempt + 1 < _IDENTITY_ATTEMPTS
-                    and recorded is not None
-                    and platform_compat.pid_liveness(recorded) == platform_compat.PID_DEAD
+                if attempt + 1 < _IDENTITY_ATTEMPTS and (
+                    (platform_compat.IS_WINDOWS and recorded is None)
+                    or (
+                        recorded is not None
+                        and platform_compat.pid_liveness(recorded) == platform_compat.PID_DEAD
+                    )
                 ):
                     # POSIX releases flock when the final inherited descriptor
                     # closes, but a desktop relaunch can race that teardown.
-                    # Retry only when the stamp's process is confirmed dead: a
-                    # live incumbent must still be refused immediately. A true
-                    # orphaned-flock wedge remains held through every bounded
-                    # attempt and receives the existing diagnosis below.
+                    # There retry only when the stamp's process is confirmed
+                    # dead: a live incumbent is refused immediately. Windows'
+                    # mandatory byte lock hides the stamp while it is held, so
+                    # there an unreadable stamp takes the retry too: a probe's
+                    # brief hold clears within it, and a live gateway is
+                    # refused after it. A true orphaned-flock wedge remains
+                    # held through every bounded attempt and receives the
+                    # existing diagnosis below.
                     continue
                 holder, diagnosis, live = self._diagnose(recorded, held)
                 raise GatewayLockError(self._home, holder, diagnosis, live_holder=live)
@@ -1531,6 +1544,16 @@ def _home_is_anchored(home: Path, path: Path) -> bool:
     if probe_error is None:
         probe_error = OSError("directory-lock probe supplied no error")
     raise LockProbeError(path, probe_error) from probe_error
+
+
+def _unlockable_message(path: Path, cause: OSError) -> str:
+    """The refusal for a lock file whose file system cannot take a lock at all."""
+    code = errno.errorcode.get(cause.errno or 0, cause.errno)
+    return (
+        f"{path} is on a file system that cannot take a file lock ({code}: "
+        f"{cause.strerror or cause}), so a second gateway could not be kept out and this "
+        "one does not start; set KIROCREW_HOME to a folder on a local drive"
+    )
 
 
 def _indeterminate_anchor_message(home: Path, cause: OSError) -> str:

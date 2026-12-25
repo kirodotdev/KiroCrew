@@ -36,6 +36,9 @@ class FakeCronService:
     def list_jobs(self, include_disabled: bool = False) -> list:
         return self._jobs
 
+    def raise_if_store_unreadable(self) -> None:
+        return None
+
 
 class FakeLessonStore:
     def __init__(self, lessons: list | None = None):

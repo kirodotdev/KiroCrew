@@ -12,10 +12,13 @@ every name here; that module's comment lists the owners.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import os
 import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -53,6 +56,62 @@ def negotiated_protocol_version(reply: object, sent: str) -> str:
     result = reply.get("result") if isinstance(reply, dict) else None
     version = result.get("protocolVersion") if isinstance(result, dict) else None
     return version if isinstance(version, str) and version else sent
+
+
+#: Most ``tools/list`` pages one listing asks for before it is an error.
+_MAX_TOOL_PAGES = 100
+#: JSON text the pages of one listing may hold together before no further page is asked for.
+_MAX_TOOL_PAGES_CHARS = 4 * 1024 * 1024
+
+
+async def list_every_page(ask: Callable[[dict[str, Any]], Awaitable[Any]], timeout: float) -> Any:
+    """The reply to ``tools/list`` with the tools of every page, all within *timeout*.
+
+    *ask* sends one request and returns its reply. A reply that is an error or holds no
+    tools list is returned as it is, whichever page it answers. A listing that never
+    ends (a repeated cursor, too many pages), whose cursor is not a string, or whose
+    pages are too large together is an error reply that holds no tools.
+    """
+    size = 0
+    tools: list[Any] = []
+    params: dict[str, str] = {}
+    cursors: set[str] = set()
+    why = f"more than {_MAX_TOOL_PAGES} pages"
+    async with asyncio.timeout(timeout):
+        for page in range(_MAX_TOOL_PAGES):
+            # Even ids only: the stdio probe's ``initialize`` is 1 and its ``ping`` is 3.
+            reply = await ask(
+                {"jsonrpc": "2.0", "id": 2 + 2 * page, "method": "tools/list", "params": params}
+            )
+            result = reply.get("result") if isinstance(reply, dict) else None
+            if not isinstance(result, dict) or reply.get("error"):
+                return reply
+            if not isinstance(result.get("tools"), list):
+                return reply
+            cursor = result.get("nextCursor")
+            if page or cursor is not None:  # a list in one reply is held to that reply's own limits
+                size += len(json.dumps(result))
+            if size > _MAX_TOOL_PAGES_CHARS:
+                why = f"its pages hold more than {_MAX_TOOL_PAGES_CHARS} characters"
+                break
+            tools += result["tools"]
+            if cursor is None:
+                return {"result": {"tools": tools}}
+            if not isinstance(cursor, str):  # "" is a cursor like any other
+                why = "the server sent a page cursor that is not text"
+                break
+            if cursor in cursors:
+                why = "the server repeated a page cursor"
+                break
+            cursors.add(cursor)
+            params = {"cursor": cursor}
+    return {"error": {"message": f"incomplete list ({why})"}}
+
+
+def listed_tool_names(tools: list[Any]) -> list[Any]:
+    """A tools list's names, each once, without the empty ones (``""``, ``null``, ``{}``)."""
+    names = [n for tool in tools if isinstance(tool, dict) and (n := tool.get("name", ""))]
+    return list({json.dumps(name, sort_keys=True): name for name in names}.values())
 
 
 # How long to wait for MCP handshake before marking server as unreachable.

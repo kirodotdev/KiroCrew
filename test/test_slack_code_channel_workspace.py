@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 from code_channel_tree_helpers import channel_tree
+from slack_code_channel_surface_helpers import _git
 from slack_code_channels_helpers import store_channel_binding
 from slack_code_workspace_repo import build_repo_template
 
@@ -90,12 +91,6 @@ def audits(monkeypatch):
         service, "_audit", lambda op, outcome, res, error="": rows.append((op, outcome, res, error))
     )
     return rows
-
-
-def _git(*args: str, cwd: Path) -> str:
-    return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
-    ).stdout.strip()
 
 
 @pytest.fixture(scope="session")
@@ -1609,8 +1604,8 @@ def test_create_channel_folder_reuses_its_own_and_never_repoints_another(tmp_pat
     dash.add_folder("FX", "fix", "F0", str(other))  # someone else's "fix"
     created: list[dict] = []
 
-    async def fake_create(state, *, name, parent_id, project_dir, refuse_duplicate_name):
-        assert refuse_duplicate_name
+    async def fake_create(state, *, name, parent_id, project_dir, refuse_duplicate_name, **kw):
+        assert refuse_duplicate_name and kw == {"project_dir_resolved": True}
         if any(f["name"] == name and f["parent_id"] == parent_id for f in state._folders):
             raise chat_folders.FolderNameExistsError()
         row = {
@@ -1647,7 +1642,7 @@ def test_a_reused_same_name_twin_with_another_project_is_not_rebound(tmp_path, m
     dash.add_folder("FX", "fix", "F0", str(other))
     created: list[dict] = []
 
-    async def fake_create(state, *, name, parent_id, project_dir, refuse_duplicate_name):
+    async def fake_create(state, *, name, parent_id, project_dir, refuse_duplicate_name, **_kw):
         twins = [f for f in state._folders if f["name"] == name and f["parent_id"] == parent_id]
         if twins:
             return dict(twins[0], reused=True)  # what chat_folders does for a same-owner twin

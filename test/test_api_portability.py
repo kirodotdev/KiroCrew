@@ -382,6 +382,50 @@ async def test_preview_failure_is_coded(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_backup_finder_zipped_again_imports_after_its_preview(
+    tmp_path, monkeypatch
+) -> None:
+    """What the preview accepts the import applies, macOS Finder's ``__MACOSX/`` included.
+
+    Finder's Compress adds ``__MACOSX/<top>/._<file>`` for each file's extended
+    attributes, beside the archive's own top directory.
+    """
+    from kiro_crew import portability
+
+    module = _handler_module()
+    monkeypatch.setattr(module, "_sel", lambda: _AuditLog())
+    target = tmp_path / "target_mc"
+    target.mkdir()
+    monkeypatch.setattr(portability, "config_dir", lambda: target)
+    monkeypatch.setenv("KIROCREW_HOME", str(target))
+    top = "kirocrew-export-20261123T120000Z"
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(f"{top}/MANIFEST.json", json.dumps({"version": 2}))
+        zf.writestr("__MACOSX/", b"")
+        zf.writestr(f"__MACOSX/{top}/", b"")
+        zf.writestr(f"__MACOSX/{top}/._MANIFEST.json", b"\x00\x05\x16\x07\x00\x02\x00\x00")
+
+    def upload() -> FormData:
+        data = FormData()
+        data.add_field("file", archive.getvalue(), filename="Archive.zip")
+        return data
+
+    owner = {"X-Test-User": "owner"}
+    async with TestClient(TestServer(_make_app(module))) as client:
+        preview = await client.post("/api/portability/preview", data=upload(), headers=owner)
+        preview_body = await preview.json()
+        imported = await client.post(
+            "/api/portability/import?mode=merge", data=upload(), headers=owner
+        )
+        import_body = await imported.json()
+
+    assert (preview.status, preview_body["ok"]) == (200, True)
+    assert (imported.status, import_body["ok"], import_body.get("code")) == (200, True, None)
+    assert not (target / "__MACOSX").exists()
+
+
+@pytest.mark.asyncio
 async def test_every_refusal_carries_a_code(monkeypatch) -> None:
     """Per-file ratchet: no refusal path may regress to prose-only."""
     module = _handler_module()
@@ -630,6 +674,43 @@ async def test_memory_only_import_passes_the_flag(monkeypatch) -> None:
 
     assert response.status == 200
     assert seen == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("mode=replace", False),
+        ("mode=replace&include_settings=0", False),
+        ("mode=replace&include_settings=true", False),
+        ("mode=replace&include_settings=1", True),
+        ("mode=merge&include_settings=1", False),
+    ],
+)
+async def test_only_an_explicit_pick_under_replace_reaches_the_import(
+    monkeypatch, query, expected
+) -> None:
+    """An absent or other value keeps this install's config.json, config.local.json, hooks.json."""
+    module = _handler_module()
+    seen: list[bool] = []
+    monkeypatch.setattr(module, "_sel", lambda: _AuditLog())
+    monkeypatch.setattr(module, "validate_import_zip", lambda p: (True, "", {"version": 2}))
+
+    def apply(zip_path, mode, *, include_settings=False, **_kw):
+        seen.append(include_settings)
+        return {"items": []}
+
+    monkeypatch.setattr(module, "apply_import_zip", apply)
+
+    async with TestClient(TestServer(_make_app(module))) as client:
+        response = await client.post(
+            f"/api/portability/import?{query}",
+            data=_zip_upload(),
+            headers={"X-Test-User": "owner"},
+        )
+
+    assert response.status == 200
+    assert seen == [expected]
 
 
 @pytest.mark.asyncio

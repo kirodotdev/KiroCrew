@@ -82,6 +82,7 @@ const RUNNING_JOB = {
 }
 const DONE_JOB = { ...RUNNING_JOB, status: 'done' as const, instance_id: 'i-0abc123456789def0' }
 const REGION_REQUIRED = 'Enter an AWS Region, for example us-east-1.'
+const IDENTITY_INCOMPLETE = 'Enter the Identity Center start URL and region to launch.'
 const STALE = 'The profile or Region changed since this check. Re-check to update.'
 const PRICE_NOTE = 'Prices are us-east-1 on-demand rates; other Regions may differ.'
 const STOPPED_BILLING_NOTE = 'A stopped crew still bills for its disk, and for any setup file kept in S3, until you delete the crew.'
@@ -193,6 +194,51 @@ describe('RemoteCrewPanel launch form', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /^Launch$/ })).not.toBeDisabled())
   })
 
+  it('says under the start URL field that an http:// URL must begin with https://', async () => {
+    vi.mocked(api.cloudIdentity).mockResolvedValue({
+      identity: { account_type: 'IamIdentityCenter', start_url: 'http://example.awsapps.com/start' },
+      suggested_target: { license: 'pro', start_url: 'http://example.awsapps.com/start', region: '' },
+    })
+    const u = userEvent.setup()
+    await openSetup(u)
+
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Company SSO/i })).toBeChecked())
+    const startUrl = screen.getByRole('textbox', { name: /start URL/i })
+    expect(startUrl).toHaveAttribute('aria-invalid', 'true')
+    expect(startUrl).toHaveAccessibleDescription(/must begin with https:\/\//)
+    expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
+    // The hint beside Launch names the same rule, not the "enter the start URL" ask.
+    expect(screen.getAllByText(/must begin with https:\/\//)).toHaveLength(2)
+    expect(screen.queryByText(IDENTITY_INCOMPLETE)).toBeNull()
+
+    await u.clear(startUrl)
+    // An emptied field is named by the Launch hint, not under the field.
+    expect(startUrl).not.toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(IDENTITY_INCOMPLETE)).toBeInTheDocument()
+    await u.type(startUrl, 'example')
+    expect(startUrl).toHaveAccessibleDescription(/does not look like a web address/)
+    await u.type(startUrl, ' com')
+    expect(startUrl).toHaveAccessibleDescription(/space or a symbol/)
+    for (const [url, refusal] of [
+      ['https://example.awsapps.com:443/start', /must not include a port number/],
+      ['https://user@example.awsapps.com/start', /must not include a user name or password/],
+      ['user:pass@example.awsapps.com:443', /must not include a user name or password/],
+    ] as const) {
+      await u.clear(startUrl)
+      await u.type(startUrl, url)
+      expect(startUrl).toHaveAccessibleDescription(refusal)
+      expect(screen.getAllByText(refusal)).toHaveLength(2)
+      expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
+    }
+
+    await u.clear(startUrl)
+    await u.type(startUrl, 'https://example.awsapps.com/start')
+    expect(startUrl).not.toHaveAttribute('aria-invalid', 'true')
+    expect(startUrl).not.toHaveAccessibleDescription(/https:\/\//)
+    await u.type(screen.getByRole('textbox', { name: /Identity Center region/i }), 'us-east-1')
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Launch$/ })).not.toBeDisabled())
+  })
+
   it('does not launch the same crew twice: Launch stays off until a setting changes or Launch another crew', async () => {
     let resolveLaunch: (job: typeof RUNNING_JOB) => void = () => {}
     vi.mocked(api.cloudLaunch).mockImplementation(() => new Promise(r => { resolveLaunch = r }))
@@ -287,6 +333,30 @@ describe('RemoteCrewPanel launch form', () => {
     await u.type(screen.getByRole('textbox', { name: 'Subnet ID (optional)' }), 'subnet-0123abcd')
     await waitFor(() => expect(screen.getByRole('button', { name: /^Launch$/ })).not.toBeDisabled())
     expect(api.cloudLaunch).toHaveBeenCalledTimes(1)
+  })
+
+  it('after a launch that was cancelled, says it was cancelled, not launched', async () => {
+    vi.mocked(api.cloudLaunchStatus).mockResolvedValue({
+      ...RUNNING_JOB, status: 'cancelled' as const, instance_id: LAUNCHED_ID, steps: [
+        { key: 'preflight', label: 'Checked your AWS setup', state: 'done' as const },
+        { key: 'provision', label: 'Create the instance', state: 'active' as const, detail: 'Removing kc-4d10…' },
+        { key: 'signin', label: 'Sign in to Kiro', state: 'skipped' as const },
+        { key: 'connect', label: 'Connect', state: 'pending' as const },
+      ],
+    })
+    const u = userEvent.setup()
+    await openSetup(u)
+
+    const launch = await screen.findByRole('button', { name: /^Launch$/ })
+    await waitFor(() => expect(launch).not.toBeDisabled())
+    await u.click(launch)
+
+    expect(await screen.findByText(
+      'Cancelled. To start a crew with the same settings, choose Launch another crew.',
+    )).toBeInTheDocument()
+    expect(screen.queryByText(/Launched\. Its progress is shown below/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Launch another crew' })).toBeInTheDocument()
   })
 
   it('offers no launch while a crew setup is still running, which the gateway would refuse', async () => {

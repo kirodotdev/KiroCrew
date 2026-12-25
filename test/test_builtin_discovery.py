@@ -6,17 +6,18 @@ Properties 7, 8: Discovery finds valid manifests with correct classification.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from kiro_crew.apps.discovery import discover_builtin_apps
 from kiro_crew.apps.manifest import RESERVED_APP_NAMES, UNPORTABLE_APP_NAMES
 
-# ---------------------------------------------------------------------------
 # Helpers
-# ---------------------------------------------------------------------------
 
 
 def _write_manifest(app_dir: Path, manifest: dict) -> None:
@@ -36,9 +37,7 @@ def _valid_manifest(name: str) -> dict:
     }
 
 
-# ---------------------------------------------------------------------------
 # Strategies
-# ---------------------------------------------------------------------------
 
 def _app_name() -> st.SearchStrategy[str]:
     """Generate valid kebab-case app names (no trailing hyphens).
@@ -55,9 +54,7 @@ def _app_name() -> st.SearchStrategy[str]:
     )
 
 
-# ---------------------------------------------------------------------------
 # Property 7: Builtin discovery finds all valid manifests
-# ---------------------------------------------------------------------------
 
 
 class TestBuiltinDiscovery:
@@ -136,9 +133,7 @@ class TestBuiltinDiscovery:
         assert apps[0]["name"] == "good-app"
 
 
-# ---------------------------------------------------------------------------
 # Property 8: Discovered builtins have correct classification
-# ---------------------------------------------------------------------------
 
 
 class TestBuiltinClassification:
@@ -214,9 +209,7 @@ class TestBuiltinClassification:
         assert app["backend"]["hooks"]["on_startup"] == "backend.hooks:startup"
 
 
-# ---------------------------------------------------------------------------
 # Store visibility: hidden builtins stay installed but drop out of Browse
-# ---------------------------------------------------------------------------
 
 
 class TestHiddenBuiltins:
@@ -246,9 +239,6 @@ class TestHiddenBuiltins:
         assert "deploy-web" not in shipped, (
             "deploy-web builtin should no longer exist — folded into Artifacts core"
         )
-
-
-# ---------------------------------------------------------------------------
 
 
 class TestAgentsAndSkillsSurviveDiscovery:
@@ -327,9 +317,7 @@ class TestAgentsAndSkillsSurviveDiscovery:
         )
 
 
-# ---------------------------------------------------------------------------
 # The package's own builtins/ is scanned once per process
-# ---------------------------------------------------------------------------
 
 
 def _as_package_builtins(monkeypatch, builtins_dir: Path) -> list[str]:
@@ -377,3 +365,74 @@ def test_a_scan_that_skipped_a_manifest_is_scanned_again(tmp_path, monkeypatch):
     for _ in range(2):
         assert [a["name"] for a in discover_builtin_apps()] == ["good-app"]
     assert sorted(reads) == ["bad-app", "bad-app", "good-app", "good-app"]
+
+
+@pytest.mark.parametrize(
+    ("exiting", "error", "level", "traceback"),
+    [
+        (True, RuntimeError, logging.DEBUG, False),
+        (False, RuntimeError, logging.WARNING, True),
+        (True, OSError, logging.WARNING, True),
+    ],
+    ids=["pool-refusal-at-exit", "pool-refusal-otherwise", "other-error-at-exit"],
+)
+def test_a_manifest_failure_is_a_warning_unless_the_exiting_pools_refused_it(
+    tmp_path, monkeypatch, caplog, exiting, error, level, traceback
+):
+    """A scan still running at exit fails on every manifest, since the pools refuse new
+    work then: that refusal is a debug line with no traceback. Any other failure stays a
+    warning with its traceback."""
+    from kiro_crew.apps import discovery
+    from kiro_crew.apps.manifest import AppManifest
+
+    _write_manifest(tmp_path / "app-one", _valid_manifest("app-one"))
+
+    def failing(self, *args, **kwargs):
+        raise error("the check failed")
+
+    monkeypatch.setattr(AppManifest, "validate", failing)
+    # Only discovery's view of the flag: every pool in this process keeps taking work.
+    # raising=False: a tree whose discovery never reads the flag shows its real level.
+    monkeypatch.setattr(
+        discovery, "enqueue_only_pool", SimpleNamespace(_exiting=exiting), raising=False
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="kiro_crew.apps.discovery"):
+        assert discover_builtin_apps(tmp_path) == []
+
+    manifest = str(tmp_path / "app-one" / "app.json")
+    ours = [r for r in caplog.records if r.name == "kiro_crew.apps.discovery"]
+    [record] = [r for r in ours if manifest in r.getMessage()]
+    assert (record.levelno, record.exc_info is not None) == (level, traceback)
+
+
+@pytest.mark.parametrize(
+    ("exiting", "level"),
+    [(True, logging.DEBUG), (False, logging.WARNING)],
+    ids=["at-exit", "otherwise"],
+)
+def test_paths_left_unchecked_at_interpreter_exit_are_a_debug_line(
+    tmp_path, monkeypatch, caplog, exiting, level
+):
+    """At exit the path screen cannot answer, since the pools refuse new work: the builtin
+    stays listed and the unchecked paths are a debug line. Otherwise they stay a warning."""
+    from kiro_crew.apps import discovery
+    from kiro_crew.apps.manifest import AppManifest
+
+    _write_manifest(tmp_path / "app-one", _valid_manifest("app-one"))
+
+    def unanswered(self, app_root=None, *, unchecked=None):
+        unchecked.append("ui.entry")
+        return []
+
+    monkeypatch.setattr(AppManifest, "validate", unanswered)
+    monkeypatch.setattr(
+        discovery, "enqueue_only_pool", SimpleNamespace(_exiting=exiting), raising=False
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="kiro_crew.apps.discovery"):
+        assert [a["name"] for a in discover_builtin_apps(tmp_path)] == ["app-one"]
+
+    ours = [r for r in caplog.records if r.name == "kiro_crew.apps.discovery"]
+    [record] = [r for r in ours if "paths not checked yet" in r.getMessage()]
+    assert record.levelno == level

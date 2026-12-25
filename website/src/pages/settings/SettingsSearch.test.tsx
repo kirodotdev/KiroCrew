@@ -20,7 +20,7 @@ import { pressMouse } from '../../test/mousePress'
  * tab can never block the target panel from mounting.
  *
  * Queries pin against long-stable registry entries (the Display tab's
- * zoom-level toggle) rather than enumerating the registry, so routine
+ * zoom-level control, on its Appearance page) rather than enumerating the registry, so routine
  * regeneration does not churn this file.
  */
 
@@ -87,7 +87,7 @@ describe('SettingsSearch', () => {
     setup('/settings?tab=chat&channel=slack')
     fireEvent.change(input(), { target: { value: 'zoom' } })
     pressMouse(screen.getByText('Zoom Level'))
-    expect(screen.getByTestId('pathname').textContent).toBe('/settings/display/zoom')
+    expect(screen.getByTestId('pathname').textContent).toBe('/settings/display/appearance')
     const params = new URLSearchParams(screen.getByTestId('params').textContent ?? '')
     expect(params.get('highlight')).toBe('display.zoom-level')
     // The stale legacy params from the previous URL must not ride along.
@@ -177,15 +177,15 @@ describe('SettingsSearch', () => {
     expect(input()).toHaveValue('zoom')
   })
 
-  it('withdraws Display > Explore from an open search once the Explore preview turns off', () => {
-    const displayExplore = () => screen.queryAllByRole('option').filter(o => /Display/.test(o.textContent ?? '') && /Explore/.test(o.textContent ?? ''))
+  it('withdraws General > Explore from an open search once the Explore preview turns off', () => {
+    const generalExplore = () => screen.queryAllByRole('option').filter(o => /General/.test(o.textContent ?? '') && /Explore/.test(o.textContent ?? ''))
     try {
       setPreviewFlag(PREVIEW_EXPLORE, true)
       setup()
       fireEvent.change(input(), { target: { value: 'Explore' } })
-      expect(displayExplore()).toHaveLength(1)
+      expect(generalExplore()).toHaveLength(1)
       act(() => { setPreviewFlag(PREVIEW_EXPLORE, false) })
-      expect(displayExplore()).toHaveLength(0)
+      expect(generalExplore()).toHaveLength(0)
     } finally {
       setPreviewFlag(PREVIEW_EXPLORE, false)
     }
@@ -254,7 +254,7 @@ describe('SettingsSearch', () => {
     fireEvent.change(input(), { target: { value: 'auto-update' } })
     await waitFor(() => {
       const options = screen.getAllByRole('option').map(o => o.textContent ?? '')
-      expect(options.some(o => /Update the gateway automatically/.test(o))).toBe(true)
+      expect(options.some(o => /Update overnight/.test(o))).toBe(true)
       expect(options.some(o => /Install app updates automatically/.test(o))).toBe(false)
     })
   })

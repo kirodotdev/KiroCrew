@@ -28,17 +28,6 @@ const LOCAL_VALUE = '__local__'
 const HOVER_OPEN_MS = 250
 const HOVER_CLOSE_MS = 200
 
-/** The `reason` a `choice_refused` body names (e.g. `private_chat`), or `''`. */
-const refusalReason = (error: unknown): string => {
-  if (!(error instanceof ApiError)) return ''
-  try {
-    const reason = (JSON.parse(error.body) as { reason?: unknown } | null)?.reason
-    return typeof reason === 'string' ? reason : ''
-  } catch {
-    return ''
-  }
-}
-
 function LockedRemoteChip({ slot, name, provider, title, children }: {
   slot: string; name: string; provider?: string; title: string; children: React.ReactNode
 }) {
@@ -173,7 +162,6 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
     if (code === 'choices_unreadable') return t('sessionEnvironments.picker.choicesUnreadable')
     if (code === 'unknown_profile') return t('sessionEnvironments.picker.unknownProfile')
     if (code === 'environment_locked') return t('sessionEnvironments.picker.environmentLocked')
-    if (code === 'choice_refused' && refusalReason(error) === 'private_chat') return t('sessionEnvironments.picker.privateChat')
     return agentSwitchFailureMessage(error)
   }
   const chooseError = choose.isError
@@ -239,11 +227,7 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
 
   // Which locked status follows where the chat is BOUND, not a pick still in
   // flight: a switch the lock overtook never ran, so it gets no health card.
-  // A Kiro Cloud sandbox has no machine metrics Kiro Crew can read (only its own
-  // agent reaches it), so its fixed chip is the plain status, with no health card.
-  const bound = data.profiles.find((p) => p.id === data.profile)
-  const cloudSandbox = (data.provider ?? bound?.provider) === 'kiro_cloud'
-  if (locked && (data.profile == null || cloudSandbox)) {
+  if (locked && data.profile == null) {
     // A muted status with a lock, so it does not read as the picker.
     return (
       <div className="flex items-center min-w-0 shrink-0 pr-2 border-r border-border">
@@ -322,12 +306,9 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
                 <ProviderGlyph provider={p.provider} size={14} />
                 <span className="flex flex-col min-w-0 flex-1">
                   <span className="truncate">{p.name}</span>
-                  {/* Profiles often share a folder; the template tells them apart. A Kiro
-                      Cloud profile has no directory Kiro Crew can see: its repositories. */}
+                  {/* Profiles often share a folder; the template tells them apart. */}
                   <span className="truncate text-[12px] text-muted font-mono">
-                    {p.provider === 'kiro_cloud'
-                      ? (p.repositories?.join(', ') || t('sessionEnvironments.kiroCloud.emptyWorkspace'))
-                      : (p.template || p.workdir)}
+                    {p.template || p.workdir}
                   </span>
                 </span>
                 {mark(p.id)}

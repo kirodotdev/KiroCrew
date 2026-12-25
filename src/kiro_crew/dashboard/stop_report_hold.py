@@ -25,12 +25,12 @@ from kiro_crew.dashboard.chat_runner import (
 )
 from kiro_crew.dashboard.chat_utils_injected_rows import SUBAGENT_COMPLETION_KIND
 from kiro_crew.dashboard.recovery_replays import ENTRY_FAMILIES, replays_of
-from kiro_crew.dashboard.slot_queue_repository import (
-    MAX_DURABLE_QUEUE_BYTES,
-    MAX_LIVE_QUEUE_ENTRIES,
-)
+from kiro_crew.dashboard.slot_queue_repository import MAX_LIVE_QUEUE_ENTRIES
 
 logger = logging.getLogger(__name__)
+
+#: Byte cap on a held tab's sub-agent reports; they stay in memory, never on the line.
+HELD_REPORTS_MAX_BYTES = 256_000
 
 
 def _ledger_replays(slot: Any) -> set[str]:
@@ -122,16 +122,16 @@ def set_aside(state: Any, slot: Any) -> bool:
     """Move a held *slot*'s queued reports aside; whether any moved.
 
     Past ``MAX_LIVE_QUEUE_ENTRIES`` held reports, the live queue's own count bound, or
-    ``MAX_DURABLE_QUEUE_BYTES`` of them (each whole entry, as the saved queue measures
-    one), the hold ends instead and they go back to the queue. A tab bound to another session since the Stop ends its hold here
-    (:func:`end_if_rebound`).
+    :data:`HELD_REPORTS_MAX_BYTES` of them (each whole entry, as the saved queue
+    measures one), the hold ends instead and they go back to the queue. A tab bound
+    to another session since the Stop ends its hold here (:func:`end_if_rebound`).
     """
     if end_if_rebound(state, slot) or not holds(slot):
         return False
     reports = _reports(slot)
     count = len(slot._held_reports) + len(reports)
     size = sum(_size(item) for item in [*slot._held_reports, *reports])
-    if count > MAX_LIVE_QUEUE_ENTRIES or size > MAX_DURABLE_QUEUE_BYTES:
+    if count > MAX_LIVE_QUEUE_ENTRIES or size > HELD_REPORTS_MAX_BYTES:
         logger.warning(
             "Stop hold on slot %s ended: %d sub-agent reports of %d bytes, past the %d-entry"
             " or %d-byte cap",
@@ -139,7 +139,7 @@ def set_aside(state: Any, slot: Any) -> bool:
             count,
             size,
             MAX_LIVE_QUEUE_ENTRIES,
-            MAX_DURABLE_QUEUE_BYTES,
+            HELD_REPORTS_MAX_BYTES,
         )
         _end(slot)
         return False

@@ -16,18 +16,22 @@ import { api, type CredentialRedactionState } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { recoverableQueryClients } from '../../api/queryClient'
 import { refreshDashboardReads } from '../../api/dashboardRefresh'
-import { forgetUnobservedMemberThreads, MEMBERS_ROSTER_QUERY_KEY, MEMBER_PROJECTIONS_QUERY_PREFIX } from '../../api/membersQuery'
+import { forgetUnobservedMemberThreads, MEMBERS_ROSTER_QUERY_KEY, MEMBER_GOALS_QUERY_PREFIX, MEMBER_PROJECTIONS_QUERY_PREFIX } from '../../api/membersQuery'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
 import { threadLiveStore, type ThreadReplyFrame } from '../../state/threadLiveStore'
 import { threadQueryKey, threadsQueryKey } from '../../api/threads'
 import { applyStatusDelta, applyStatusDeltaToLinks, parseStatusDelta } from '../../utils/pullRequestStatusDelta'
 import { GUIDE_PENDING_QUERY_KEY } from '../../api/guide'
 import { CHANGE_CARDS_QUERY_PREFIX } from '../../api/cards'
+import { TITLE_PROMPT_QUERY_KEY } from '../../api/client/chat'
 import { slotChangeUrls } from '../../utils/pullRequestLinks'
 import { dashboardSessionKey, SESSION_CONTROL_STATUS_KEY } from '../useSessionControls'
+import { NOTIFICATION_DND_KEY } from '../useNotificationDnd'
+import { DESKTOP_AGENT_CONFIG_QUERY_KEY, DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import type { ChatSlot, PullRequestStatusBatch } from '../../types'
 import { emitArtifactDeleted } from './browserEvents'
 import type { FrameData } from './frames'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** After a reconnect, re-read the owner's credential-redaction switch and purge
  *  this document's file bodies when that could matter (the
@@ -43,6 +47,7 @@ import type { FrameData } from './frames'
 let redactionSwitchUnreadable = false
 /** Test seam: forget a latched refusal. */
 export function __resetRedactionHealForTests(): void { redactionSwitchUnreadable = false }
+registerModuleStateReset(__resetRedactionHealForTests)
 
 export async function healRedactionSwitchAfterReconnect(qc: QueryClient): Promise<void> {
   // A document the owner gate refused once (a Slack allow-listed non-owner's
@@ -66,6 +71,10 @@ export async function healRedactionSwitchAfterReconnect(qc: QueryClient): Promis
   if (moved || unknownAndNowOn) purgeDocumentBodiesForRedactionChange(qc)
 }
 
+/** Read by Settings > Voice and the speed control; re-read one at a time, so a
+ *  first read already in flight is followed by a fresh one. */
+const VOICE_CONFIG_KEY = ['voiceConfig'] as const
+
 interface RefreshTarget {
   queryKey: readonly unknown[]
   exact?: boolean
@@ -80,6 +89,8 @@ const CRON_TARGETS: readonly RefreshTarget[] = [
   { queryKey: ['cron-jobs'] },
   { queryKey: ['crons'] },
   { queryKey: ['cron-history-all'] },
+  // An open job's Logs tab (`JobLogsView`), so the row a run's end writes shows there.
+  { queryKey: ['cron-history'] },
 ]
 
 // A default-template write is pushed as an "agents" refresh, so the roster
@@ -120,6 +131,10 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   TEMPLATES_TARGET,
   { queryKey: ['workspaces'] },
   { queryKey: ['kirocrewConfig'] },
+  // The panel's page goes by its `preview`, which a config change moves, and Settings by
+  // the desktop app's reading of it; the frame comes once the gateway acts on the new value.
+  { queryKey: DESKTOP_AGENT_STATE_QUERY_KEY },
+  { queryKey: DESKTOP_AGENT_CONFIG_QUERY_KEY },
   { queryKey: ['kas-login-sources'] },
   // The sign-in status lists the portals the company form warns for, which the
   // `crew_client` preview in config.json decides (`useKasLogin` KAS_LOGIN_STATUS_KEY).
@@ -132,9 +147,12 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   { queryKey: ['safety-switches'] },
   // The Security panel's Process Sandbox row is the posture answer's `sandbox`
   // field, which follows `agent.sandbox`: without this a saved change leaves the
-  // row on the previous state until its five-minute stale window ends.
+  // row on the previous state until its next poll.
   { queryKey: ['security-posture'] },
   { queryKey: ['mcp-tool-grants'] },
+  // Worded in `dashboard.language`, which the gateway announces with a config frame
+  // once a new language is in force.
+  { queryKey: TITLE_PROMPT_QUERY_KEY },
   // These answers derive from the config AND, for an `auto` default, the
   // installed agent spec rebuilt by the server's config applier. A refresh
   // frame is emitted only after that applier completes, so invalidate the
@@ -142,6 +160,17 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   // value to mint a new key. This also covers external/CLI config writes.
   { queryKey: ['resolved-model'] },
   { queryKey: ['agent-resolved-model'] },
+  // A failed chat Connect card's status row follows the agent backend and the
+  // MCP sign-in by Kiro Crew preview; every refresh frame re-reads it (`ConnectionNoSignInNotice`).
+  { queryKey: ['connections-status', 'crew-sign-in-row'] },
+  // A turn can register a hook through an agent tool, and the Bot editor's webhook
+  // pane and count read the payload's contexts with an infinite stale time. Prefix
+  // match on purpose: the page, the settings summary and the editor share it.
+  { queryKey: ['webhooks'] },
+  // A Bot's Channels group (`BotChannelsSection`): its entries live in config.json,
+  // and whether its chat trusts all tools follows the Bot's approval mode and the
+  // chat's own grant, both changed by config writes and turns.
+  { queryKey: ['bot-channels'] },
   ...ARTIFACT_TARGETS,
   MCP_SERVERS_TARGET,
 ]
@@ -153,6 +182,8 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
  *  install. Every cron writer runs in the gateway and announces itself.
  *  `mcp_servers` is pushed when a background MCP probe has filled in each
  *  server's status, so an open server list shows it without a reload.
+ *  `artifact_folders` is pushed when an artifact folder is deleted, so every
+ *  open library drops it: no `artifact_update` frame names a folder.
  *
  *  Every other kind invalidates everything, and so do a kind this client does
  *  not know and a frame with no kinds. That includes `turn_end`, pushed at the
@@ -163,7 +194,24 @@ const NARROW_KINDS: Readonly<Record<string, readonly RefreshTarget[]>> = {
   crons: [...CRON_TARGETS, TEMPLATES_TARGET],
   cron_history: CRON_TARGETS,
   mcp_servers: [MCP_SERVERS_TARGET],
+  artifact_folders: ARTIFACT_TARGETS,
+  // Pushed when the gateway adopts a `voice_reply` change. Its one cache,
+  // `['voiceConfig']`, is invalidated below rather than listed in
+  // `ALL_TARGETS`, so a turn-end frame does not re-read it.
+  voice: [],
+  // Pushed when a `decisions` config key, the Decisions consent or its provider changes,
+  // from any window, the CLI or an editor. Its three reads are `DECISIONS_READS`.
+  decisions: [],
 }
+
+/** What the Decisions card writes its lines from (`refreshDecisionsReads`). Each read of
+ *  the last two records an audit row, so those are re-read for a `decisions` frame alone
+ *  and are not in `ALL_TARGETS`: a turn-end frame leaves them. */
+const DECISIONS_READS: readonly RefreshTarget[] = [
+  { queryKey: ['kirocrewConfig'] },
+  { queryKey: ['decisionsConsent'] },
+  { queryKey: ['decisionsProvider'] },
+]
 
 /** Invalidate one cache a frame made stale. The crew registry (and the roster under
  *  it) is marked stale but not read while the tab is hidden: nobody sees it, and the
@@ -218,6 +266,7 @@ export function __resetTurnEndCronRefreshForTests(): void {
   turnEndOthersPending = false
   turnEndOthersNotify = undefined
 }
+registerModuleStateReset(__resetTurnEndCronRefreshForTests)
 
 /** Re-read the cron caches once the window ends. Later frames inside the
  *  window join the pending refresh rather than restart it, so a steady stream
@@ -251,7 +300,7 @@ function scheduleTurnEndCronRefresh(qc: QueryClient, onCronsStale?: () => void):
  *  frame when it starts and when it ends. */
 const REGISTRY_NEUTRAL_KINDS: readonly string[] = [
   'crons', 'cron_history', 'lessons', 'taskrunner', 'update_available', 'update_failed', 'updating',
-  'mcp_servers',
+  'mcp_servers', 'voice', 'decisions',
 ]
 
 /** Whether a `refresh` frame can have changed an agent, a template or a crewmate.
@@ -302,6 +351,8 @@ const isTurnEndOnly = (kinds?: readonly string[]) => !!kinds?.length && kinds.ev
 export function invalidateRefreshQueries(
   qc: QueryClient, kinds?: readonly string[], onCronsStale?: () => void, onOthersStale?: () => void,
 ): void {
+  // Through the queued re-read: an answer whose first read is still out may be the old one.
+  if (kinds?.includes('decisions')) for (const target of DECISIONS_READS) refreshDashboardReads(qc, target.queryKey)
   const narrow = !!kinds?.length && kinds.every(kind => Object.prototype.hasOwnProperty.call(NARROW_KINDS, kind))
   if (!narrow) {
     const turnEnd = isTurnEndOnly(kinds)
@@ -336,6 +387,8 @@ export function invalidateRefreshQueries(
     else qc.invalidateQueries({ ...target, predicate: query => query.state.status === 'error' })
   }
   if (cronsNamed) onCronsStale?.()
+  // Settings > Voice and the speed control read the voice config through this.
+  if (kinds.includes('voice')) refreshDashboardReads(qc, VOICE_CONFIG_KEY)
 }
 
 /** Re-read one slot's pins, or every slot's when no slot is named, on this
@@ -363,8 +416,35 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // and cancel old reads before refetching observed cards.
   queryClient.resetQueries({ queryKey: ['dashboard-card'] })
   queryClient.invalidateQueries({ queryKey: ['command-center'] })
+  // A gateway restart starts the channel host, which ends a Bot channel's
+  // "restart needed" state; nothing announces that to an open Channels group.
+  queryClient.invalidateQueries({ queryKey: ['bot-channels'] })
+  // A `voice` frame missed while the socket was down: Settings > Voice and the
+  // speed control read the voice config through this query.
+  refreshDashboardReads(queryClient, VOICE_CONFIG_KEY)
   // The command center shares the app shell's approvals cache.
   queryClient.invalidateQueries({ queryKey: ['global-approvals'] })
+  // An `artifact_update` frame pushed while the socket was down also missed an
+  // open artifact page: its detail, version list, event log and comments are
+  // read once and never poll. Content and versions are re-read only for a slug
+  // an artifact page has open (its version list is active; only that page
+  // reads it), so library cards sharing the ['artifact', slug] key do not all
+  // re-download their content at once. A slug with an unsaved edit buffer is
+  // skipped, as the frame does (`handleArtifactUpdate`); the page re-reads it
+  // when editing ends.
+  const openPages = new Set<string>()
+  for (const query of queryClient.getQueryCache().findAll({ queryKey: ['artifact-versions'], type: 'active' })) {
+    const slug = query.queryKey[1]
+    if (typeof slug === 'string' && !isArtifactEditing(slug)) openPages.add(slug)
+  }
+  const onOpenPage = (q: { queryKey: readonly unknown[] }) =>
+    q.queryKey.length === 2 && openPages.has(String(q.queryKey[1]))
+  queryClient.invalidateQueries({ queryKey: ['artifact'], predicate: onOpenPage })
+  queryClient.invalidateQueries({ queryKey: ['artifact-versions'], predicate: onOpenPage })
+  queryClient.invalidateQueries({ queryKey: ['artifact-events'] })
+  queryClient.invalidateQueries({ queryKey: ['artifact-comments'] })
+  // A Do Not Disturb change made while the socket was down has no frame replay.
+  queryClient.invalidateQueries({ queryKey: NOTIFICATION_DND_KEY })
   // Same one-shot problem for the artifact library: `artifact_update`
   // frames pushed while the socket was down were never delivered, and a
   // list query that ERRORED during the gap (gateway restart 403s /
@@ -375,6 +455,11 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // comes back with its folders missing.
   queryClient.invalidateQueries({ queryKey: ['artifacts'] })
   queryClient.invalidateQueries({ queryKey: ['artifact-folders'] })
+  // The cron lists the composer's watch popover, the Crew Members drawer and the
+  // schedules panes read never go stale on their own: only a `crons` frame
+  // refreshes them, and one pushed while the socket was down was never delivered.
+  // Re-read what that frame would have, the templates' `used_by` included.
+  for (const target of NARROW_KINDS.crons) invalidateTarget(queryClient, target)
   // A config `refresh` frame sent while the socket was down (a save from
   // another tab, which is how the update switches learn of it) was never
   // delivered either. Only observed readers refetch.
@@ -384,6 +469,9 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: ['safety-switches'] })
   queryClient.invalidateQueries({ queryKey: ['security-posture'] })
   queryClient.invalidateQueries({ queryKey: ['mcp-tool-grants'] })
+  queryClient.invalidateQueries({ queryKey: TITLE_PROMPT_QUERY_KEY })
+  // A turn that ended while it was down may have registered a hook the webhook panes list.
+  queryClient.invalidateQueries({ queryKey: ['webhooks'] })
   // And an `mcp_servers` frame from a probe that finished while the socket was
   // down, such as the one a gateway restart runs.
   queryClient.invalidateQueries(MCP_SERVERS_TARGET)
@@ -422,8 +510,15 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: ['chat-threads'] })
   // A guide frame missed while the socket was down is recovered by re-reading.
   queryClient.invalidateQueries({ queryKey: GUIDE_PENDING_QUERY_KEY })
+  // The desktop agent's State is read once and then moved only by
+  // `desktop_agent_state` frames, so a run that ended or paused while the
+  // socket was down would leave the panel showing it live.
+  queryClient.invalidateQueries({ queryKey: DESKTOP_AGENT_STATE_QUERY_KEY })
   // Same for a change-card frame: every slot's cards are re-read.
   queryClient.invalidateQueries({ queryKey: CHANGE_CARDS_QUERY_PREFIX })
+  // A Bot's own goal change reaches an open Goals tab only as a `card_update`
+  // frame, so one sent while the socket was down is recovered by re-reading.
+  queryClient.invalidateQueries({ queryKey: MEMBER_GOALS_QUERY_PREFIX })
   // An open Dashboard tab is moved by `dashboard_fields`, `member_projection` and
   // `dashboard_value_written` frames, and every one sent while the socket was down
   // is lost. Its read sets no staleTime, so without this it waits for the 60 s
@@ -502,6 +597,11 @@ export function handleArtifactUpdate(queryClient: QueryClient, data: FrameData):
       // and a genuine refetch 404s on its own because the artifact is
       // gone server-side.
       emitArtifactDeleted(slug)
+      // The folder cards' counts come from the folder list.
+      queryClient.invalidateQueries({ queryKey: ['artifact-folders'] })
+      // An open file panel reads its "In Artifacts" state under this key, by
+      // file path. The frame names only the slug, so re-read every path.
+      queryClient.invalidateQueries({ queryKey: ['artifact-by-source-path'] })
     } else if (isArtifactEditing(slug)) {
       // A human has an unsaved buffer open on this artifact. Refetching
       // would move the editor's baseline while the buffer keeps the older
@@ -700,10 +800,10 @@ export function handleSourceStatus(dispatch: AppDispatch, queryClient: QueryClie
 /** A finished turn re-asks the session's app-contributed control statuses.
  *  The agent most often changes what a chip reports during a turn, and the
  *  probes otherwise re-ask only when a control's popover closes (#10909).
- *  Only probes of THIS session match. The composer shows the active chat
- *  only, so the ACTIVE slot refetches its mounted probes now; a background
- *  slot's are just marked stale, to be re-asked when the user switches to it
- *  (the same split `refreshPullRequestsAfterTurn` below makes). */
+ *  Only probes of THIS session match. A slot on screen (the active chat, or
+ *  a Bot thread the Bots page shows) refetches its mounted probes now; a
+ *  background slot's are just marked stale, to be re-asked when the user
+ *  switches to it (the same split `refreshPullRequestsAfterTurn` below makes). */
 export function refreshSessionControlStatusesAfterTurn(queryClient: QueryClient, slot: string, isActive: boolean): void {
   const sessionKey = dashboardSessionKey(slot)
   if (!sessionKey) return

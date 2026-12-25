@@ -40,6 +40,7 @@ from kiro_crew.platform.defaults import (
     DefaultCapabilityManager,
     DefaultCloudInstancePolicyProvider,
     DefaultCredentialPolicy,
+    DefaultDecisionModelRegistry,
     DefaultDeniedRuleProvider,
     DefaultEmbeddingSource,
     DefaultExternalAccessPolicy,
@@ -220,6 +221,39 @@ def _stamp_moved(ctx: PlatformContext) -> bool:
     return _policy_source_stamp(with_meta=record[2]) != record[1]
 
 
+def _unrecorded_cache_only_default(ctx: PlatformContext) -> bool:
+    """Is *ctx* the standalone default of a cache-only process, not yet recorded here?
+
+    Such a process takes its ceiling from the gateway's policy cache, so its default
+    is recorded and recomposed like a context this module installed. The default may
+    have been built before any SDK call, so the first one composes its policy afresh.
+    """
+    # deferred: the policy-distribution facade pulls the fetch engine in behind it.
+    from kiro_crew.platform.context import is_lazy_default
+    from kiro_crew.platform.policy_distribution import cache_only
+
+    record = _UNBOOTED_INSTALL
+    if record is not None and record[0] is ctx:
+        return False
+    return is_lazy_default(ctx) and cache_only()
+
+
+def _needs_recompose(ctx: PlatformContext) -> bool:
+    return _stamp_moved(ctx) or _unrecorded_cache_only_default(ctx)
+
+
+def _recomposed(installed: PlatformContext) -> PlatformContext:
+    """*installed* composed again the way a freshly started process composes it.
+
+    On the standalone profile that is the default: its governance alone is reloaded,
+    with the same ``load_security_policy()`` :func:`build_default_context` runs and
+    none of boot's gates, so it accepts what a freshly started process accepts.
+    """
+    if installed.profile == PROFILE_STANDALONE:
+        return dataclasses.replace(installed, governance=load_security_policy())
+    return _compose_unbooted()
+
+
 def _recompose_unbooted(installed: PlatformContext) -> PlatformContext:
     """Recompose after a source file changed; keep *installed* when that fails.
 
@@ -231,7 +265,7 @@ def _recompose_unbooted(installed: PlatformContext) -> PlatformContext:
     global _UNBOOTED_INSTALL
     stamp = _policy_source_stamp(with_meta=True)
     try:
-        fresh = _compose_unbooted()
+        fresh = _recomposed(installed)
     except Exception as exc:
         _UNBOOTED_INSTALL = (installed, stamp, True)
         logger.warning(
@@ -254,7 +288,8 @@ def resolve_context_unbooted() -> PlatformContext:
     For code that reaches the sandbox and redaction chokepoints in a process that is
     not a gateway: a spawned app backend calling the backend SDK. An installed
     context, or the standalone default :func:`current_context` builds, is returned
-    as it is. On a profile with no installed context, where :func:`current_context`
+    as it is, except the standalone default of a cache-only process (below). On a
+    profile with no installed context, where :func:`current_context`
     refuses, the context boot would install is composed and checked exactly as boot
     does it (:func:`_composed_and_checked`: discovery, the contract version, the
     security floor and every ceiling gate), and only its
@@ -271,20 +306,22 @@ def resolve_context_unbooted() -> PlatformContext:
     moved composes again the same way and installs the result when its governance
     differs, so a central push, a local policy edit or a trust-root change binds the
     process's next call without a restart. A recompose that fails keeps the
-    installed context and logs one warning. A context anything else installed is
-    never recomposed. Blocking (it loads config and may load the companion) on the
-    first call and on the first call after a policy file changed: call it off the
-    event loop.
+    installed context and logs one warning. The standalone default of a cache-only
+    process (an app backend of a gateway whose ceiling is central) is recorded the
+    same way, and only its governance is reloaded (:func:`_recomposed`). A context
+    anything else installed is never recomposed. Blocking (it loads config and may
+    load the companion) on the first call and on the first call after a policy file
+    changed: call it off the event loop.
     """
     global _UNBOOTED_INSTALL
     ctx = _installed_or_none()
-    if ctx is not None and not _stamp_moved(ctx):
+    if ctx is not None and not _needs_recompose(ctx):
         return ctx
     with _BOOT_LOCK:
         # Another thread may have installed or recomposed one while this one waited.
         ctx = _installed_or_none()
         if ctx is not None:
-            return _recompose_unbooted(ctx) if _stamp_moved(ctx) else ctx
+            return _recompose_unbooted(ctx) if _needs_recompose(ctx) else ctx
         stamp = _policy_source_stamp(with_meta=False)
         ctx = _compose_unbooted()
         set_context(ctx)
@@ -638,6 +675,7 @@ def build_default_context(
         browser_credentials=DefaultBrowserCredentialProvider(),
         speech=DefaultSpeechProviderRegistry(),
         acceptance_checks=DefaultAcceptanceCheckProvider(),
+        decision_models=DefaultDecisionModelRegistry(),
         feature_apps=(),
         governance=governance,
     )
@@ -735,6 +773,16 @@ def _composed_and_checked(cfg: "KiroCrewConfig") -> PlatformContext:
     from kiro_crew.speech_providers import validate_speech_registry
 
     validate_speech_registry(ctx.speech)
+
+    # Decision models are ADD-only as well: an entry whose id is a built-in
+    # model's, a duplicate, or one that names no destination aborts boot here,
+    # before the picker can list it. The Default registry registers nothing, so
+    # the validator's module is loaded only for a registry an edition supplied:
+    # every process boots through here, an MCP server before it lists its tools.
+    if type(ctx.decision_models) is not DefaultDecisionModelRegistry:
+        from kiro_crew.decision_models import validate_registry
+
+        validate_registry(ctx.decision_models)
     return ctx
 
 
@@ -809,204 +857,3 @@ def bootstrap_context(cfg: "KiroCrewConfig") -> PlatformContext:
         logger.warning("register_publish_providers failed; continuing", exc_info=True)
 
     return ctx
-
-
-# The floor's two KAS fallback notices (``KAS_CLI_FLOOR_NOTICE`` and
-# ``KAS_CLI_FLOOR_DEFAULT_NOTICE``) live in ``agent_sdk.backends``: that leaf logs
-# them too, for a process outside the gateway, and never imports this package.
-
-#: The notice when the user picked Kiro CLI: the pick runs on KAS only while
-#: kiro-cli offers its v3 engine, so on this kiro-cli it keeps the v2 launch.
-KAS_CLI_FLOOR_KIRO_NOTICE = (
-    "Kiro CLI is selected and {reason}, so Kiro Crew keeps running kiro-cli's v2 "
-    "engine. kiro-cli is retiring v2: run `kiro-cli update` and restart Kiro Crew."
-)
-
-#: The notice when the user picked Kiro CLI and the probe could not answer. The
-#: pick stays on the v2 launch, as before; the notice only makes that visible.
-KAS_CLI_FLOOR_KIRO_UNKNOWN_NOTICE = (
-    "Kiro CLI is selected, but Kiro Crew could not check whether kiro-cli offers its "
-    "v3 engine ({reason}), so it keeps running kiro-cli's v2 engine."
-)
-
-
-def _unknown_verdict_reason(*, start: bool = False) -> str:
-    """Why the floor's probe had no answer, as one clause. Stats only; never raises.
-
-    *start* is whether the help probe answered and the v3 start after it did not.
-    """
-    from kiro_crew.agent_sdk.drivers.acp import kiro_cli_spawn_binary
-    from kiro_crew.shell_quoting import shell_quoted
-
-    binary = kiro_cli_spawn_binary()
-    if binary is None:
-        return "no trusted kiro-cli was found"
-    if start:
-        return f"`{shell_quoted(binary)} acp --agent-engine v3` did not finish"
-    return f"`{shell_quoted(binary)} acp --help` did not run"
-
-
-def _gap_reason(reason: str) -> str:
-    """A help gap *reason* with the run it was read from, so a fallback notice says why.
-
-    Stats only; never raises.
-    """
-    from kiro_crew.agent_sdk.drivers.acp import kiro_cli_spawn_binary
-    from kiro_crew.shell_quoting import shell_quoted
-
-    binary = kiro_cli_spawn_binary()
-    if binary is None:
-        return reason
-    return f"{reason} (read from the help `{shell_quoted(binary)} acp --help` printed)"
-
-
-def apply_kas_cli_floor(
-    cfg: "KiroCrewConfig", *, kas_defaulted: bool = False, kiro_selected: bool = False
-) -> str | None:
-    """Fall back to kiro-cli when KAS is configured but this kiro-cli cannot serve it.
-
-    The same ``acp --help`` probe ``kirocrew doctor`` reports from, turned into a
-    runtime floor. When the probe RAN and the engine is missing, KAS is marked
-    unservable on this host, which drops it from the one selectable registry every
-    later config load reads; ``cfg``'s own already-resolved field is re-resolved
-    through the same gate. Returns the notice it logged, or ``None`` when nothing
-    changed.
-
-    Probes only when KAS is what this install would run — the main or member
-    backend — or the main backend is a stored Kiro CLI pick (*kiro_selected*), and
-    KAS is still selectable. An unknown verdict (no pinned kiro-cli, a failed spawn)
-    leaves KAS selected and a Kiro CLI pick on kiro-cli's v2 launch: the floor never
-    acts on a fact it could not establish. For a Kiro CLI pick that unknown is still
-    logged (:data:`KAS_CLI_FLOOR_KIRO_UNKNOWN_NOTICE`), so a pick that stays on v2
-    says why. A Kiro CLI pick moves onto KAS
-    (``confirm_kiro_cli_offers_kas``) only after a probe that ran and names the v3
-    engine AND one start of that engine kiro-cli did not refuse
-    (``kas_engine_start_verdict``): kiro-cli lists v3 in its help even on a host
-    where it then refuses to run it, and that refusal is a gap like any other, so
-    KAS is marked unservable and the pick keeps the v2 launch. The start runs once
-    per kiro-cli install, on the pinned install only (a kiro-cli reached only
-    through ``PATH`` is never started outside the sandbox, so its help verdict
-    stands until a refusal is on record for it); its verdict, and every refusal a
-    KAS runtime met at its own start, are kept in the data home
-    (``acp.kas_engine_refusal``). With no stored pick at stake nothing is started:
-    a refusal on record for this kiro-cli is a gap the same way, so a defaulted or
-    chosen KAS falls back before the first chat, and otherwise the help probe
-    alone confirms and a later refusal at a KAS start withdraws it. That help
-    verdict is what the panel's Kiro CLI row and a Bot's Kiro CLI pin read; a pick
-    saved while the gateway runs moves only after the gateway runs this check
-    again with *kiro_selected* (``process_entry._watch_saved_kiro_pick``). Neither gap
-    marks anything for a KAS whose next spawn takes the bundle route chosen
-    automatically (``agent_sdk.kas_bundle.kas_route``, asked only before marking):
-    that spawn never runs kiro-cli. A Kiro CLI pick is not asked, as the route
-    rule always keeps it on the relay.
-
-    Called by the gateway alone, after :func:`bootstrap_context`, so it reads the
-    policy-narrowed set. Not part of ``bootstrap_context`` itself: that runs in
-    every ``kirocrew`` process (each MCP server, app server and script cron), and
-    the KAS sessions this floor protects are spawned only by the gateway. Keeping
-    it out also leaves ``kirocrew doctor`` reading the configured backend, so its
-    KAS block still prints the engine diagnosis. Blocking: the gateway runs it in a
-    background thread, off the boot path.
-    """
-    from kiro_crew.acp_backends import (
-        ACP_BACKEND_KAS,
-        ACP_BACKEND_KIRO,
-        governance_floor_backend,
-        mark_backend_unservable,
-        resolve_selected_backend,
-        selectable_backends,
-    )
-    from kiro_crew.agent_sdk.backends import (
-        KAS_CLI_FLOOR_DEFAULT_NOTICE,
-        KAS_CLI_FLOOR_NOTICE,
-        confirm_kiro_cli_offers_kas,
-        kiro_cli_pick_backend,
-    )
-    from kiro_crew.crewmate_harness import bots_may_run_on_kas
-
-    agent = cfg.agent
-    named = ACP_BACKEND_KAS in (agent.acp_backend, agent.member_acp_backend)
-    # A Bot can also land on KAS with neither field naming it (an inherited
-    # member harness its worker spec cannot use, or a pin to one Bots cannot run on).
-    # ``process_entry._start_kas_cli_floor`` arms the member spawn wait on the same
-    # rule, so such a Bot does not start KAS before this probe lands.
-    kas_roles = named or bots_may_run_on_kas(cfg)
-    kiro_pick = kiro_selected and agent.acp_backend == ACP_BACKEND_KIRO
-    if not (kas_roles or kiro_pick):
-        return None
-    if agent.kas_bundle:
-        # The bundle route spawns Kiro Crew's own engine and never runs kiro-cli,
-        # so kiro-cli's engine support is not a fact about this host's KAS. Acting
-        # on it would silently move a bundle-route user back onto kiro-cli, and a
-        # Kiro CLI pick there stays on kiro-cli rather than on the bundled engine.
-        return None
-    if ACP_BACKEND_KAS not in selectable_backends():
-        return None
-    from kiro_crew.agent_sdk import kas_bundle, kas_engine_start_verdict, kas_engine_verdict
-
-    offers_kas, reason = kas_engine_verdict()
-    start_unknown = False
-    from_help = True
-    start_proved = False
-    if offers_kas:
-        # The help lists v3 even where kiro-cli then refuses to run it. The user's
-        # own pick moves only on proof the engine runs here (one start per kiro-cli
-        # install, kept in the data home); without a pick, a refusal already on
-        # record for this kiro-cli is enough, and nothing is started for it.
-        started, refusal = kas_engine_start_verdict(start=kiro_pick)
-        start_proved = started is True
-        if kiro_pick or started is False:
-            offers_kas, reason = started, refusal
-            start_unknown = started is None
-            from_help = False
-    if offers_kas:
-        # Positive evidence only, recorded whatever the boot backend was: the panel's
-        # Kiro CLI row and a Bot's Kiro CLI pin read the help verdict. A stored pick
-        # moves to the KAS path (``KIRO_SELECTION_BACKEND``) only on a start that was
-        # not refused, so a pick saved later in this process without one on record
-        # keeps the v2 launch until the gateway runs this check for it.
-        confirm_kiro_cli_offers_kas(started=start_proved)
-        if kiro_pick:
-            agent.acp_backend = kiro_cli_pick_backend()
-        return None
-    if reason is None:
-        if not kiro_pick:
-            return None
-        notice = KAS_CLI_FLOOR_KIRO_UNKNOWN_NOTICE.format(
-            reason=_unknown_verdict_reason(start=start_unknown)
-        )
-        logger.warning(notice)
-        return notice
-    if governance_floor_backend() == ACP_BACKEND_KAS:
-        # LTS (RFC D6): KAS is the floor, so it is never marked unservable and
-        # nothing falls back to kiro-cli. ``lts_boot.require_kas_harness`` already
-        # refused a start whose main sessions run KAS, or recorded the verdict so each
-        # session on KAS is refused at its own start; only a Kiro CLI pick's notice holds.
-        if not kiro_pick:
-            return None
-        notice = KAS_CLI_FLOOR_KIRO_NOTICE.format(
-            reason=_gap_reason(reason) if from_help else reason
-        )
-        logger.warning(notice)
-        return notice
-    if not kiro_pick and kas_bundle.kas_route().bundle:
-        # The next KAS spawn takes Kiro Crew's own engine, chosen automatically
-        # because kiro-cli cannot run a session (``acp.kas_route``). That spawn never
-        # runs kiro-cli, so neither its help gap nor a refusal on record is a fact
-        # about this host's KAS. A Kiro CLI pick always keeps the relay (rule 2).
-        return None
-    mark_backend_unservable(ACP_BACKEND_KAS, reason)
-    agent.acp_backend = resolve_selected_backend(agent.acp_backend)
-    shown = _gap_reason(reason) if from_help else reason
-    parts = []
-    if kiro_pick:
-        parts.append(KAS_CLI_FLOOR_KIRO_NOTICE.format(reason=shown))
-    if kas_roles:
-        # A Bot's KAS fallback is a default nobody stored, so it gets the default wording.
-        template = (
-            KAS_CLI_FLOOR_DEFAULT_NOTICE if kas_defaulted or not named else KAS_CLI_FLOOR_NOTICE
-        )
-        parts.append(template.format(reason=shown))
-    notice = " ".join(parts)
-    logger.warning(notice)
-    return notice

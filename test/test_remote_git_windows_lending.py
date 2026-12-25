@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shlex
 import signal
 import sys
 import time
@@ -152,7 +153,7 @@ async def test_real_git_lends_through_a_directly_run_store_helper(tmp_path, monk
     (home / ".gitconfig").write_text(
         # The empty entry resets the helper list, so a system helper (osxkeychain,
         # manager) holding the operator's own login is never consulted.
-        f'[credential]\n\thelper =\n\thelper = "!echo ran > {marker.as_posix()}"\n\thelper = store\n',
+        f'[credential]\n\thelper =\n\thelper = "!echo ran > {shlex.quote(marker.as_posix())}"\n\thelper = store\n',
         encoding="utf-8",
     )
     (home / ".git-credentials").write_bytes(f"https://operator:{SECRET}@bitbucket.org\n".encode())

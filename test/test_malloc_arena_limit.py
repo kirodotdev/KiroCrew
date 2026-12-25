@@ -124,7 +124,7 @@ def test_log_says_capped_only_when_applied(
 ) -> None:
     with caplog.at_level(logging.DEBUG, logger="kiro_crew.platform_compat"):
         platform_compat.log_malloc_arena_cap(result)
-    [record] = caplog.records
+    [record] = [r for r in caplog.records if r.name == "kiro_crew.platform_compat"]
     assert record.levelno == level
     assert text in record.getMessage()
     assert ("capped at" in record.getMessage()) == bool(result.applied)
@@ -133,7 +133,7 @@ def test_log_says_capped_only_when_applied(
 def test_nothing_requested_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.DEBUG, logger="kiro_crew.platform_compat"):
         platform_compat.log_malloc_arena_cap(platform_compat.MallocArenaCap())
-    assert caplog.records == []
+    assert [r for r in caplog.records if r.name == "kiro_crew.platform_compat"] == []
 
 
 def _run_child(code: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
@@ -240,12 +240,21 @@ def test_real_glibc_caps_arena_count(tmp_path: Path) -> None:
         [t.start() for t in ts]
         [t.join() for t in ts]
         heap = 64 * 1024 * 1024
-        n = 0
+        spans = []
         for line in open("/proc/self/maps"):
             parts = line.split()
             lo, hi = (int(x, 16) for x in parts[0].split("-"))
-            if len(parts) == 5 and lo % heap == 0 and hi - lo <= heap:
-                n += 1
+            spans.append((lo, hi, parts[1], len(parts) == 5))
+        # A glibc heap is one anonymous 64 MiB-aligned reservation: rw-p from
+        # its start, then ---p up to exactly 64 MiB until it has grown fully.
+        # Any other anonymous mapping that starts on such a boundary is not one.
+        n = 0
+        for (lo, hi, perms, anon), nxt in zip(spans, spans[1:] + [(0, 0, "", False)]):
+            if not (anon and perms == "rw-p" and lo % heap == 0):
+                continue
+            if hi - lo < heap and nxt[0] == hi and nxt[2] == "---p" and nxt[3]:
+                hi = nxt[1]
+            n += hi - lo == heap
         print(n)
         """)
     env = {k: v for k, v in __import__("os").environ.items() if k != "MALLOC_ARENA_MAX"}

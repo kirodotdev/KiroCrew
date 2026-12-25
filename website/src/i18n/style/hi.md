@@ -109,6 +109,7 @@ This is a known limitation — Hindi cannot address an unknown-gender user witho
 | the Kiro CLI setup screen (`components.kiroPrerequisiteGate`) addresses the reader as तुम throughout | `hiStyle.test.ts` |
 | the Kiro sign-in screens and the first-run chapters (`components.kasLogin`, `onboardingChapterShell`, `meetCrewmatesFlow`, `onboardingFlow`, `agentImportFlow`) address the reader as तुम throughout | `hiStyle.test.ts` |
 | the chat home behind the tour (`components.welcomeView`, `components.chatInput`, `pages.chat.assistantMessage`, `pages.chat.userMessage`) and Settings → Remote Crew setup (`pages.settings.remoteCrewPanel`) address the reader as तुम throughout, apart from a quote of the Ask-the-agent button's own label | `hiStyle.test.ts` |
+| the update dialog and the update pill beside it (`components.updateModal`, `components.updatePill`) address the reader as तुम throughout | `hiStyle.test.ts` |
 | do-not-translate terms present | `glossary.test.ts` |
 | the generic noun crew is `क्रू`, never Latin `crew` | `crewNounNative.test.ts` |
 | balanced delimiters | `qa.test.ts` |

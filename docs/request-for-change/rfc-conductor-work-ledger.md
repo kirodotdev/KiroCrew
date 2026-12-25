@@ -174,6 +174,7 @@ One file per item.
 | `worker_session_key` | string or null | conductor | the binding; see §Binding lifecycle |
 | `round` | int | conductor | the round this item was dispatched in |
 | `fails` | int | conductor | acceptance attempts that came back `fail` |
+| `pending_wake_at` | ISO 8601 or null | conductor | on a `pending` verdict, when the patrol rechecks the acceptance; see [rfc-conductor-pending-recheck.md](rfc-conductor-pending-recheck.md) |
 | `status` | enum or null | **worker** | `progress`, `done`, `blocked`, `question` |
 | `summary` | string ≤ 500 | **worker** | the worker's own account of where it is |
 | `artifacts` | map string→string | **worker** | ≤ 16 keys, key ≤ 64, value ≤ 512 |
@@ -589,7 +590,7 @@ Caller: conductor. One `action` selects the operation, because the field sets ar
 | `create` | `title`, `acceptance` | mints `item_id`, appends a `create` event |
 | `bind` | `item_id`, `worker_session_key` | writes the binding file, appends `bind` |
 | `decide` | `item_id`, `decision`, optional `round` | appends `decision` |
-| `verdict` | `item_id`, `verdict`, optional `fails` | appends `verdict` |
+| `verdict` | `item_id`, `verdict`, optional `fails`, and on `pending` optional `pending_wake_at` | appends `verdict` |
 | `close` | `item_id`, `state`, optional `decision` | stamps `closed_at`, appends `close` |
 | `goal` | `goal`, `round`, optional `item_cap` (advisory total, 1..256, default 20), `concurrency_cap` (open items at once, 1..32, default 6; a `create` past it is refused `goal_concurrency_cap_reached`), `new_goal` | conductor record only |
 | `channel` | `item_a`, `item_b`, optional `ttl_secs` (≤ 86400), optional `max_messages` (≤ 50) | writes `channels/<pair-id>.json`, appends `channel_open` to **both** items |
@@ -722,11 +723,16 @@ conversation it deliberately delegated; it still advances the fingerprint, so it
 the conductor on its next real wake and cannot hide. `channel_open` and `channel_close`
 are the conductor's own writes, and a gate that wakes on its owner's writes never sleeps.
 
+One conductor write schedules a wake without being one: a `pending` verdict that names
+a `pending_wake_at`. The verdict itself wakes nobody; once that time has come, while the
+item is still `done` and `pending`, the probe raises one wake for it, keyed on the time
+so a re-read never repeats it ([rfc-conductor-pending-recheck.md](rfc-conductor-pending-recheck.md)).
+
 ### Verification stays the conductor's job
 
 A worker's `done` is a claim. The conductor's rule is unchanged from the skill: run `accept_eval.py` over the `accept_batch` and act on its verdict. `work_report` cannot write `verdict`, so a worker cannot mark itself accepted; the strongest thing it can do is assert `status: done`, which is the trigger for verification rather than a substitute for it.
 
-The `accept_eval` tool applies that rule without a copied document: called with no arguments it takes the `accept_batch` entries of the caller's own open items whose status is `done` (`work_verify.select_done`) and evaluates those, returning beside each answer what a read of that item shows (`work_verify.row_facts`: the worker's `summary` and claimed `pr` under `reported`, `fails`, the worker's session key, and `pending_overdue` with the conductor's `decision` and the stored `acceptance` when that flag is set; a bar that is not concrete comes back with its stored `acceptance`). That reply is fitted to the read budget: over it, the stored bars and then the other row facts are left out and the reply says so, and if it is still over, the last results are named under `omitted` for a call of their own. It still writes nothing. The conductor settles a pass with one `work_ledger_record` call, a `close` that carries the `verdict`; the tool sends the `verdict` write and then the `close` write, so the item keeps both events.
+The `accept_eval` tool applies that rule without a copied document: called with no arguments it takes the `accept_batch` entries of the caller's own open items whose status is `done` (`work_verify.select_done`), less any whose `done` the caller already ruled `fail` (that hands the item back to its worker until its next `done`), and evaluates those, returning beside each answer what a read of that item shows (`work_verify.row_facts`: the worker's `summary` and claimed `pr` under `reported`, `fails`, the worker's session key, and `pending_overdue` with the conductor's `decision` and the stored `acceptance` when that flag is set; a bar that is not concrete comes back with its stored `acceptance`). That reply is fitted to the read budget: over it, the stored bars and then the other row facts are left out and the reply says so, and if it is still over, the last results are named under `omitted` for a call of their own. It still writes nothing. The conductor settles a pass with one `work_ledger_record` call, a `close` that carries the `verdict`; the tool sends the `verdict` write and then the `close` write, so the item keeps both events.
 
 When the conductor needs detail the summary does not carry, it uses `session_send` to ask and `session_read_message` to read the answer, exactly as today, and that path keeps its human approval prompt. The ledger removes the polling, not the conversation.
 

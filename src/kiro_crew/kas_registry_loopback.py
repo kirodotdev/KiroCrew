@@ -34,8 +34,11 @@ knows the session from the request and still requires the caller to be that
 session's engine.
 
 Recording a session is bookkeeping with no I/O, so it adds nothing to a session
-start. The process table is read in one place, :func:`candidate_pids`, which
-the site calls off the event loop.
+start. The recorded runtimes are checked against the process table in one
+place, :func:`candidate_pids`, which the site calls off the event loop. It
+answers each engine with the start id recorded for it, and the site compares
+the start id of the peer its lookup names with that one: a pid alone is a
+number the host hands to a later process.
 """
 
 from __future__ import annotations
@@ -67,6 +70,22 @@ LOOPBACK_PORT = 5470
 LOOPBACK_HOST = "127.0.0.1"
 PATH_PREFIX = "/mcp/"
 
+#: What tells a registry-governed Kiro profile apart: the KAS start check's own
+#: failure with the mode off (``acp.session_handle_mcp._registry_filtered_message``).
+#: Every line that says how to turn the mode off locally carries it (the KAS chat
+#: notice, the projection's registry-mode warning, ``kirocrew doctor``), so no
+#: surface sends a governed user back to the start that check refuses. It sits
+#: outside the ACP layer so the doctor reads it without crossing the agent-SDK
+#: boundary.
+REGISTRY_GOVERNED_ANSWER = (
+    "Where KAS chats start, a chat started with registry mode off that fails at once, "
+    "naming Crew's servers as filtered by this account's MCP registry, is the host's "
+    "own answer that the profile is registry-governed, whatever the local sign-in "
+    "check says: registry mode belongs on there, and Crew's servers then run only "
+    "once the registry's catalog lists them (the enterprise MCP governance guide has "
+    "the entries)."
+)
+
 #: The request header a web entry carries its session token in. Not a secret on
 #: its own (the token also rides a stdio element's ``env``), so the site checks
 #: the caller's process as well.
@@ -91,9 +110,8 @@ def _is_control_plane(element: Any) -> bool:
 
 def harness_marks_pointers(harness: object) -> bool:
     """:func:`marks_pointers` for the engine *harness* last spawned; False on another host's."""
-    bundle = getattr(harness, "bundle_engine_version", "")
-    version = bundle or getattr(harness, "relay_engine_version", "")
-    return isinstance(version, str) and marks_pointers(version, relay=not bundle)
+    version = getattr(harness, "bundle_engine_version", "")
+    return isinstance(version, str) and marks_pointers(version)
 
 
 def mark_control_plane_pointers(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -155,30 +173,31 @@ class _Runtime:
     engine: int = 0
     engine_started: str | None = None
 
+    def engine_identity(self, started_pid: int) -> tuple[int, str | None]:
+        """The engine's pid and recorded start id: the started process where none is below."""
+        return (self.engine, self.engine_started) if self.engine else (started_pid, self.started)
+
 
 # started pid -> _Runtime
 _TABLE: dict[int, _Runtime] = {}
 _LOCK = threading.Lock()
 #: Set while this gateway holds the loopback listener (the site sets and clears
-#: it). The site binds only where ``agent.mcp_registry_mode`` is declared.
+#: it). The site binds only where ``agent.mcp_registry_mode`` or the security
+#: policy's ``mcp_registry_mode`` declares registry mode.
 _LISTENING = threading.Event()
 
 
-def marks_pointers(version: str | None, *, relay: bool) -> bool:
+def marks_pointers(version: str | None) -> bool:
     """Whether a session on an engine at *version* sends Crew's servers as pointers.
 
     Only where the catalog entry they then resolve to is answered by this
     gateway: registry mode is declared and the loopback listener is held by this
-    process (a port another process holds would be handed the calls), and not on
-    the kiro-cli relay on Windows, where the engine below kiro-cli is not looked
-    for (:func:`kiro_crew.loopback_peer.engine_pid`). Anywhere else the
-    elements go out unmarked, as they did before the mark existed.
+    process (a port another process holds would be handed the calls). Anywhere
+    else the elements go out unmarked, as they did before the mark existed. The
+    site finds the engine below kiro-cli on every platform
+    (:func:`kiro_crew.loopback_peer.engine_pid`).
     """
-    return (
-        engine_resolves_session_pointers(version)
-        and not (relay and platform_compat.IS_WINDOWS)
-        and _LISTENING.is_set()
-    )
+    return engine_resolves_session_pointers(version) and _LISTENING.is_set()
 
 
 def register(
@@ -209,6 +228,7 @@ def register(
     start that did not finish. Any other record stays, and the engine then
     hosts two sessions and is refused (:func:`resolve`).
     """
+    global _NO_START_ID
     if not pid:
         return 0
     launches: dict[str, Launch] = {}
@@ -236,6 +256,19 @@ def register(
         )
     if not launches:
         return 0
+    if started is None:
+        # In-process and non-blocking on every platform, so safe on the loop.
+        started = platform_compat.get_process_start_id(pid)
+    if started is None:
+        # Without a start id a later process given the same pid (Windows reuses
+        # them quickly) would inherit this record, so nothing is recorded.
+        logger.warning(
+            "registry loopback: no start id for runtime pid %s; its Crew servers are not served",
+            pid,
+        )
+        _NO_START_ID = True
+        return 0
+    _NO_START_ID = False
     with _LOCK:
         runtime = _TABLE.get(pid)
         if runtime is None or runtime.started != started:
@@ -299,57 +332,98 @@ def forget(token: str = "", *, pid: int | None = None, session_id: str = "") -> 
 
 
 def _is_process(pid: int, started: str | None) -> bool:
-    """Whether *pid* is alive and is still the process that had start id *started*."""
-    if not platform_compat.pid_exists(pid):
+    """Whether *pid* is alive and is still the process that had start id *started*.
+
+    An unknown start id on either side answers False: a reused pid must never
+    pass for the process that was recorded.
+    """
+    if started is None or not platform_compat.pid_exists(pid):
         return False
     now = platform_compat.get_process_start_id(pid)
-    return started is None or now is None or started == now
+    return now is not None and started == now
 
 
-def candidate_pids() -> frozenset[int]:
-    """The engine pids that currently have a recorded session.
+def candidate_pids() -> dict[int, str | None]:
+    """The engine pids that currently have a recorded session, each with its start id.
 
     Reads the process table, so the site calls it off the event loop. A started
     pid whose process has ended, or that now names another process, is pruned.
     For each one left, the engine is the process found below it
     (:func:`kiro_crew.loopback_peer.engine_pid`), kept for as long as that
     process lives; the started pid itself stands where none is found.
+
+    The start id is the one recorded for that engine (None where it could not be
+    read, or the walk named another process once it was). A caller that goes on to
+    match a pid from a later read of the process
+    table must compare that process's start id with it: the pid may by then
+    name another process.
     """
     with _LOCK:
         runtimes = dict(_TABLE)
-    engines: set[int] = set()
+    engines: dict[int, str | None] = {}
     for pid, runtime in runtimes.items():
-        if not _is_process(pid, runtime.started):
+        alive = _is_process(pid, runtime.started)
+        if alive and not (runtime.engine and _is_process(runtime.engine, runtime.engine_started)):
+            engine = engine_pid(pid)
+            below = engine if engine != pid else 0
+            below_started = platform_compat.get_process_start_id(engine) if below else None
+            if below and engine_pid(pid) != below:
+                # The walk names a pid and the start id is read after it. Only a
+                # second walk that names the same pid shows the id is the found
+                # engine's, not that of a process given its pid in between.
+                below_started = None
+            # Both walks read below a pid: what they found is this runtime's only
+            # if that pid was the started process until they were done.
+            alive = not below or _is_process(pid, runtime.started)
+            if alive:
+                with _LOCK:
+                    # Together: a reader must never pair one engine's pid with
+                    # another's start id.
+                    runtime.engine, runtime.engine_started = below, below_started
+        if not alive:
             with _LOCK:
                 if _TABLE.get(pid) is runtime:
                     del _TABLE[pid]
             continue
-        if not (runtime.engine and _is_process(runtime.engine, runtime.engine_started)):
-            engine = engine_pid(pid)
-            runtime.engine = engine if engine != pid else 0
-            if runtime.engine:
-                runtime.engine_started = platform_compat.get_process_start_id(engine)
-        engines.add(runtime.engine or pid)
-    return frozenset(engines)
+        with _LOCK:
+            engine, started = runtime.engine_identity(pid)
+        engines[engine] = started
+    return engines
 
 
-def _sessions_of(pid: int) -> dict[str, _Session]:
-    """The sessions of the runtime whose engine is *pid*; the lock is held."""
+def recorded_engines() -> dict[int, str | None]:
+    """The engine pids the table holds now, each with its recorded start id.
+
+    Read in memory with no process lookup.
+    """
+    with _LOCK:
+        return dict(runtime.engine_identity(pid) for pid, runtime in _TABLE.items())
+
+
+def _sessions_of(pid: int, started: str | None = None) -> dict[str, _Session]:
+    """The sessions of the runtime whose engine is *pid*; the lock is held.
+
+    Given *started*, only while that is the start id recorded for the engine:
+    the pid may by now be recorded for a later process.
+    """
     for started_pid, runtime in _TABLE.items():
-        if (runtime.engine or started_pid) == pid:
+        engine, recorded = runtime.engine_identity(started_pid)
+        if engine == pid and (started is None or started == recorded):
             return runtime.sessions
     return {}
 
 
-def resolve(pid: int, server: str) -> Launch | None:
+def resolve(pid: int, server: str, started: str | None = None) -> Launch | None:
     """The launch *server* runs for the one session engine *pid* hosts, else None.
 
     None when the pid hosts no recorded session or more than one: a shared
     engine process cannot be told apart per session from its TCP peer, so it is
-    refused rather than handed one of its sessions' identities.
+    refused rather than handed one of its sessions' identities. Given *started*,
+    the start id the caller attested for that engine, None as well when the
+    engine recorded under *pid* has another.
     """
     with _LOCK:
-        sessions = _sessions_of(pid)
+        sessions = _sessions_of(pid, started)
         if len(sessions) != 1:
             if len(sessions) > 1:
                 logger.warning(
@@ -370,20 +444,43 @@ def token_live(pid: int, token: str) -> bool:
         return token in _sessions_of(pid)
 
 
-def resolve_token(pid: int, token: str, server: str) -> Launch | None:
+def resolve_token(pid: int, token: str, server: str, started: str | None = None) -> Launch | None:
     """The launch *server* runs for the session of engine *pid* that *token* names.
 
     For a web entry, whose request names its session: an engine process that
     hosts several sessions is served, each by its own token. None when *pid*
-    does not host that session.
+    does not host that session, or, given *started*, when the engine recorded
+    under *pid* has another start id.
     """
     with _LOCK:
-        session = _sessions_of(pid).get(token)
+        session = _sessions_of(pid, started).get(token)
         return session.launches.get(server) if session else None
 
 
-def set_listening(held: bool) -> None:
-    """Record whether this gateway holds the loopback listener."""
+#: Why the declared listener is not held, ``""`` while it is held or not declared.
+_REFUSAL = ""
+
+
+#: Whether the latest record was skipped because its runtime gave no start id.
+#: shortcut: one flag for the gateway, as with ``_REFUSAL``; key it by pid if a host
+#: is seen where only some engines lack a start id.
+_NO_START_ID = False
+
+
+def no_start_id() -> bool:
+    """Whether the latest session's Crew servers went unrecorded for want of a start id."""
+    return _NO_START_ID
+
+
+def listener_refusal() -> str:
+    """Why registry mode is declared but this gateway does not hold the listener."""
+    return _REFUSAL
+
+
+def set_listening(held: bool, refusal: str = "") -> None:
+    """Record whether this gateway holds the loopback listener, and why not when it failed."""
+    global _REFUSAL
+    _REFUSAL = "" if held else refusal
     if held and not _LISTENING.is_set():
         logger.info(
             "registry mode is declared and the loopback site is up; KAS sessions now "
@@ -399,7 +496,8 @@ def host_is_registry_governed() -> bool:
     """Whether this gateway serves Crew's servers to KAS under an MCP registry.
 
     True while it holds the loopback listener, which it binds at start only
-    where ``agent.mcp_registry_mode`` is declared. An in-memory flag: the sharing
+    where ``agent.mcp_registry_mode`` or the security policy's ``mcp_registry_mode``
+    declares registry mode. An in-memory flag: the sharing
     decisions that ask run on the event loop.
     """
     return _LISTENING.is_set()
@@ -513,7 +611,10 @@ def web_entries(
 
 
 def _reset_for_tests() -> None:
+    global _REFUSAL, _NO_START_ID
     with _LOCK:
         _TABLE.clear()
         _RULE_SEEN.clear()
     _LISTENING.clear()
+    _REFUSAL = ""
+    _NO_START_ID = False

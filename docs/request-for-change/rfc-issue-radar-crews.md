@@ -14,7 +14,11 @@ superseded-by: []
 ---
 # RFC: Issue Radar Crews — autonomous issue workers with a public claim ledger
 
-Status: partial — the crew ledger and its agent surface are implemented in
+Status: partial — core no longer ships the Issue Radar copy: the app runs from
+[KiroCrewCaptain/kirocrew-app-issue-radar](https://github.com/KiroCrewCaptain/kirocrew-app-issue-radar)
+(its `backend/` holds `crew_runtime.py`, `agent_tools.py`, `crew_brief.md` and
+`crew_ledger_spec.md`), so the core paths below name the deleted copy. The crew
+ledger and its agent surface were implemented in
 `src/kiro_crew/apps/builtins/issue_radar/backend/crew_runtime.py`,
 `src/kiro_crew/apps/builtins/issue_radar/backend/crew_store.py`,
 `src/kiro_crew/apps/builtins/issue_radar/backend/crew_routes.py`, and the Issue
@@ -61,7 +65,8 @@ They mount as a fourth `MainView`, so the app's existing three-column shell
 carries them unchanged. There is deliberately no human inbox: nothing queues for a
 human, so there would be nothing for one to show.
 
-Two companion documents carry the detail this one deliberately does not repeat:
+Two companion documents carry the detail this one deliberately does not repeat
+(both now in the app repository's `backend/`):
 
 - `src/kiro_crew/apps/builtins/issue_radar/backend/crew_brief.md` — the crew's
   behavioural contract, delivered to the model verbatim.

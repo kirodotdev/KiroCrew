@@ -12,6 +12,7 @@ import logging
 from functools import partial
 from typing import Any, Callable
 
+from kiro_crew.apps import hook_load_backoff
 from kiro_crew.apps.context import AppContext, build_app_context, manifest_declares_routes
 from kiro_crew.apps.execution import shipped_builtin_app_root
 from kiro_crew.apps.job_sdk import get_sdk
@@ -302,6 +303,19 @@ class LifecycleDispatcher:
         ctx = await self._prepare_context(app_info, phase="shutdown")
         return await self._invoke(name, hook_path, ctx, phase="shutdown")
 
+    @staticmethod
+    def startup_hooks_running(app_name: str) -> bool:
+        """Whether a retained startup hook of *app_name* may still be executing.
+
+        A read, never a wait: the automatic app updater asks it to put an update
+        off, where :meth:`stop_detached_startup_hooks` would hold the update
+        until the hook settles. A residual marker counts as running, the same
+        fail-closed reading that method gives it.
+        """
+        if app_name in _DETACHED_HOOK_RESIDUALS:
+            return True
+        return any(not task.done() for task in _DETACHED_HOOK_TASKS.get(app_name, ()))
+
     async def stop_detached_startup_hooks(
         self,
         app_name: str,
@@ -519,7 +533,7 @@ class LifecycleDispatcher:
             granted = manifest_declares_routes(manifest)
             cache_http_app_grant(name, granted)
         else:
-            # Shutdown and an event hook (:meth:`dispatch_event`) reuse the answer the
+            # Shutdown and an event hook (:meth:`start_event`) reuse the answer the
             # running load recorded, so they see the handle its startup saw.
             cached = cached_http_app_grant(name)
             granted = manifest_declares_routes(manifest) if cached is None else cached
@@ -680,10 +694,21 @@ class LifecycleDispatcher:
                 resources=hook_path,
             )
             return True
-        except Exception:
-            logger.exception(
-                "Lifecycle hook %s failed for app %s during %s", hook_path, app_name, phase
-            )
+        except Exception as exc:
+            # A startup that fails the same way as this app's last failed load was
+            # logged with its traceback then; the hook reconciler retries it on a
+            # backoff and logs one line per attempt, so the repeat stays quiet.
+            if phase == "startup" and hook_load_backoff.repeats_last_error(app_name, exc):
+                logger.debug(
+                    "Lifecycle hook %s failed again for app %s during startup: %r",
+                    hook_path,
+                    app_name,
+                    exc,
+                )
+            else:
+                logger.exception(
+                    "Lifecycle hook %s failed for app %s during %s", hook_path, app_name, phase
+                )
             ctx.health.mark_degraded(f"Lifecycle hook failed: {hook_path}")
             sel().log_api_access(
                 caller=f"app:{app_name}",

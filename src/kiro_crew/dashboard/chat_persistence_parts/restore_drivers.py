@@ -46,10 +46,12 @@ if TYPE_CHECKING:
         _window_tail,
         crew_bound_on_disk,
         effective_session_key,
+        first_row_time,
         foreground_slot_keys,
         live_loop_slot_keys,
         logger,
         notify_left_in_history,
+        recent_candidates,
         redact_display_content,
         slot_closed_since,
         slot_transcript_key,
@@ -119,10 +121,25 @@ _TAIL_CLS_BOUND = 1024
 #: ``kind`` and ``notice`` (``is_system_notice``), a dispatching inject's
 #: ``injectKind`` (``_is_turn_inject``), and the applied quiet end's trusted tool
 #: identity and flag (``is_quiet_end_row``), without which a turn that ended
-#: through ``nothing_to_do`` reads as interrupted until the window loads. Each is
-#: kept only as a short scalar; every other key (tool payloads, variants,
-#: records) is left out of the tail.
-_TAIL_META_KEYS = ("kind", "injectKind", "notice", "tool_name", "mcp_server", "ends_turn")
+#: through ``nothing_to_do`` reads as interrupted until the window loads, and a
+#: boot's Trust row's ``approval_mode``, by which ``is_restart_notice`` knows a kept
+#: row an earlier release wrote with no ``kind``, and a note chip's
+#: ``optionAction`` (``is_option_note_row``), without which the ask the chip
+#: answered reads as waiting on the person. Each is kept only as a short scalar;
+#: a posted note's ``noteSession`` stamp (``is_posted_note_row``) is kept as
+#: ``True``, since the summary reads it as a flag and a session key can run past
+#: the bound. Every other key (tool payloads, variants, records) is left out of
+#: the tail.
+_TAIL_META_KEYS = (
+    "kind",
+    "injectKind",
+    "notice",
+    "tool_name",
+    "mcp_server",
+    "ends_turn",
+    "approval_mode",
+    "optionAction",
+)
 _TAIL_SCALAR_BOUND = 128
 
 
@@ -173,6 +190,8 @@ def _display_tail(rows: list[dict]) -> list[dict]:
                 for key in _TAIL_META_KEYS
                 if (value := _short_scalar(meta.get(key))) is not None
             }
+            if meta.get("noteSession"):
+                kept["noteSession"] = True
             if kept:
                 row["meta"] = kept
         shown.append(row)
@@ -269,8 +288,15 @@ def _loop_slot_keys() -> set[str] | None:
     return stored_loop_slot_keys() if looped is None else looped
 
 
+def _open_slot_transcript_key(transcripts: "dict[str, str] | None", key: str) -> str:
+    """The transcript of open tab *key*: the one the snapshot recorded, else by name."""
+    return (transcripts or {}).get(key) or slot_transcript_key(key)
+
+
 def _open_slot_restore_plan(
-    conv_log: ConversationLog, keys: list[object]
+    conv_log: ConversationLog,
+    keys: list[object],
+    transcripts: "dict[str, str] | None" = None,
 ) -> tuple[list[object], set[str] | None]:
     """Order the open-tab keys focus first and read which tabs a loop drives. BLOCKING.
 
@@ -278,7 +304,8 @@ def _open_slot_restore_plan(
     visible beside it, then the rest newest first. Newest is the transcript's
     mtime, which advances on every message, so the tabs the restore budget keeps
     are the ones most recently used. The second value is the set of slot keys an
-    armed auto-nudge loop drives (always restored), or ``None`` when the loop
+    armed auto-nudge loop drives or a restart record names (always restored),
+    or ``None`` when the loop
     store cannot be read; the restore then applies no budget rather than leave a
     loop's tab unbuilt, which ends the loop.
     """
@@ -287,7 +314,7 @@ def _open_slot_restore_plan(
         key = _sanitize_open_slot_key(raw)
         if key is None:
             return 0.0
-        mtime = conv_log.session_mtime(slot_transcript_key(key))
+        mtime = conv_log.session_mtime(_open_slot_transcript_key(transcripts, key))
         return float(mtime) if isinstance(mtime, (int, float)) else 0.0
 
     focus, visible = _read_open_slot_focus()
@@ -303,7 +330,14 @@ def _open_slot_restore_plan(
             return (0, float(rank[name]))
         return (1, -_mtime(raw))
 
-    return sorted(keys, key=_order), _loop_slot_keys()
+    looped = _loop_slot_keys()
+    if looped is not None:
+        # A chat a restart record names is built like a looped one: the resume
+        # acts only on built tabs, so one left in History would never resume.
+        from kiro_crew.dashboard.restart_resume import recorded_slot_names
+
+        looped = looped | recorded_slot_names()
+    return sorted(keys, key=_order), looped
 
 
 def _restore_queue(state: DashboardState, keys: list[object]) -> "Iterator[tuple[int, object]]":
@@ -343,7 +377,9 @@ def _over_restore_budget(state: DashboardState, key: str, looped: set[str] | Non
     return state.live_slot_count() >= RESTORE_SLOT_BUDGET
 
 
-def _kept_past_budget(conv_log: ConversationLog, key: str) -> bool:
+def _kept_past_budget(
+    conv_log: ConversationLog, key: str, transcripts: "dict[str, str] | None" = None
+) -> bool:
     """Whether slot *key* takes the normal path past the budget. BLOCKING.
 
     True for a pinned tab, for a tab in a folder (the recent-sessions restore
@@ -356,7 +392,7 @@ def _kept_past_budget(conv_log: ConversationLog, key: str) -> bool:
     whether the key stays in the reopen seed (unreadable, or remote-only after a
     remote authority restore) or goes.
     """
-    meta, readable = conv_log.get_metadata_status(slot_transcript_key(key))
+    meta, readable = conv_log.get_metadata_status(_open_slot_transcript_key(transcripts, key))
     if not readable or not meta or bool(meta.get("pinned")) or bool(meta.get("folder_id")):
         return True
     return crew_bound_on_disk(key)
@@ -391,7 +427,7 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
         # zero, and one the dashboard must hear (see _report_restore_with_no_seed).
         _report_restore_with_no_seed(state)
         return
-    keys, known = _read_open_slots_snapshot()
+    keys, transcripts, known = _read_open_slots_snapshot()
     # An unknown set must not license the latch its caller flips, so say so before
     # returning: an unreadable registry is not an empty one. Published BEFORE the
     # report below, which reads it to decide which answer it is publishing.
@@ -417,9 +453,9 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
     preserve_remote_only = _transcripts_may_be_remote_only()
     # Built once and shared across every tab — it is identical per slot.
     kiro_model_map = _build_kiro_model_map()
-    # main's restore budget plan, kept: past the budget only a pinned or crew-bound
-    # tab is still built. The rest stay in history, out of the reopen seed.
-    keys, looped = _open_slot_restore_plan(state.conversation_log, keys)
+    # Past the budget only a pinned or crew-bound tab is still built. The rest
+    # stay in history, out of the reopen seed.
+    keys, looped = _open_slot_restore_plan(state.conversation_log, keys, transcripts)
     skipped = 0
     # Which key the loop is on, so an abort can name the ones it never read. A
     # generator is ABANDONED by a GeneratorExit thrown AT its yield rather than by
@@ -436,7 +472,7 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
             # be unreadable.
             if _over_restore_budget(state, key, looped):
                 try:
-                    pinned = _kept_past_budget(state.conversation_log, key)
+                    pinned = _kept_past_budget(state.conversation_log, key, transcripts)
                 except Exception:
                     logger.debug("restore_open_slots: pin read failed for %s", key, exc_info=True)
                     pinned = True
@@ -454,7 +490,7 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
                 meta, readable, messages, model_map, member_identity, agent, effort_marker, tail = (
                     _prefetch_open_slot_inputs(
                         state.conversation_log,
-                        slot_transcript_key(key),
+                        _open_slot_transcript_key(transcripts, key),
                         kiro_model_map=kiro_model_map,
                         lazy=_may_restore_as_row(restored, key, looped),
                     )
@@ -473,6 +509,7 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
                     preserve_remote_only=preserve_remote_only,
                     tail=tail,
                     dropped=dropped,
+                    history_key=_open_slot_transcript_key(transcripts, key),
                 )
             except Exception:
                 logger.debug("restore_open_slots: rehydrate failed for %s", key, exc_info=True)
@@ -700,7 +737,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
             # A zero the dashboard must hear, like the generator's copy of this exit.
             _report_restore_with_no_seed(state)
             return 0
-        keys, known = await asyncio.to_thread(_read_open_slots_snapshot)
+        keys, transcripts, known = await asyncio.to_thread(_read_open_slots_snapshot)
         # Published before the early return below, for the reason the generator's own
         # copy of this line gives: the latch in the finally reads it, and so does the
         # report, which is a measured zero or an unknowable set depending on it.
@@ -741,7 +778,9 @@ async def restore_open_slots_async(state: DashboardState) -> int:
             # between the next flush merging and pruning.
             kiro_model_map = await asyncio.to_thread(_build_kiro_model_map)
             # main's restore budget plan, kept.
-            keys, looped = await asyncio.to_thread(_open_slot_restore_plan, conv_log, keys)
+            keys, looped = await asyncio.to_thread(
+                _open_slot_restore_plan, conv_log, keys, transcripts
+            )
             for reached, raw in _restore_queue(state, keys):
                 key = _sanitize_open_slot_key(raw)
                 if key is None or key in state._slots:
@@ -749,7 +788,9 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                 # Same budget as the inline driver, with the pin read off the loop.
                 if _over_restore_budget(state, key, looped):
                     try:
-                        pinned = await asyncio.to_thread(_kept_past_budget, conv_log, key)
+                        pinned = await asyncio.to_thread(
+                            _kept_past_budget, conv_log, key, transcripts
+                        )
                     except Exception:
                         logger.debug(
                             "restore_open_slots: pin read failed for %s", key, exc_info=True
@@ -761,6 +802,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                         continue
                 try:
                     started = time.time()
+                    history_key = _open_slot_transcript_key(transcripts, key)
                     (
                         meta,
                         readable,
@@ -773,9 +815,14 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                     ) = await asyncio.to_thread(
                         _prefetch_open_slot_inputs,
                         conv_log,
-                        slot_transcript_key(key),
+                        history_key,
                         kiro_model_map=kiro_model_map,
                         lazy=_may_restore_as_row(restored, key, looped),
+                    )
+                    first_row_at = (
+                        await asyncio.to_thread(first_row_time, conv_log, history_key, meta)
+                        if meta and not meta.get("created_at")
+                        else ""
                     )
                     restored += _apply_restored_open_slot(
                         state,
@@ -787,6 +834,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                         member_identity=member_identity,
                         agent=agent,
                         effort_marker=effort_marker,
+                        first_row_at=first_row_at,
                         unrestored=unrestored,
                         # Opts into the post-hop re-checks (close tombstone +
                         # deletion): this driver's read ran in a worker thread, so
@@ -799,6 +847,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                         # Collect the tab-id backfill this slot mints instead of
                         # firing it off the loop; drained below before we return.
                         pending_backfills=pending_backfills,
+                        history_key=history_key,
                     )
                 except Exception:
                     logger.debug("restore_open_slots: rehydrate failed for %s", key, exc_info=True)
@@ -955,7 +1004,7 @@ async def restore_recent_sessions_async(
     ``restoring_open_slots`` so an interleaved flush cannot snapshot a partial
     slot set (this path adds slots to the same sidebar).
 
-    Everything blocking is hoisted into ``asyncio.to_thread``: ``list_sessions()``
+    Everything blocking is hoisted into ``asyncio.to_thread``: ``list_sessions_indexed()``
     (which globs + stats + reads the first line of EVERY session file), the
     agent→model map, the config load, and each candidate's metadata + chained
     transcript walk. Only :func:`_apply_recent_session` stays on the loop,
@@ -977,16 +1026,28 @@ async def restore_recent_sessions_async(
     try:
         conv_log = state.conversation_log
         cutoff = time.time() - (window_minutes * 60) if window_minutes > 0 else None
-        sessions = await asyncio.to_thread(conv_log.list_sessions)
+        # Before the first walk: every close check below asks about the whole time since
+        # any answer it relies on was read.
+        started = time.time()
+        # Builds the listing index, so the channel pass and the first Older Sessions
+        # request after this restore read no transcript for their rows.
+        sessions = await asyncio.to_thread(conv_log.list_sessions_indexed)
         kiro_model_map = await asyncio.to_thread(_build_kiro_model_map)
         _restore_cfg = await asyncio.to_thread(_load_restore_cfg)
         looped = await asyncio.to_thread(_loop_slot_keys)
+        # One thread hop judges every saved chat, so an archive of thousands costs no
+        # hop each. Each one kept is judged again on the read that builds it, so a
+        # chat closed since then is still dropped. A chat with a slot is judged too: a
+        # reopen that fails takes its slot back, and the loop below asks at its turn.
+        named = [s for s in sessions if _recent_session_slot_name(s.get("key", "")) is not None]
+        sessions = await asyncio.to_thread(
+            recent_candidates, conv_log, named, folders_only=folders_only, cutoff=cutoff
+        )
         for s in sessions:
             key = s.get("key", "")
             slot_name = _recent_session_slot_name(key)
             if slot_name is None or slot_name in state._slots:
                 continue
-            started = time.time()
             meta, messages, _member_id, agent, effort_marker, tail = await asyncio.to_thread(
                 _prefetch_recent_session,
                 conv_log,
@@ -1000,6 +1061,11 @@ async def restore_recent_sessions_async(
             )
             if meta is None or (messages is None and tail is None):
                 continue
+            first_row_at = (
+                await asyncio.to_thread(first_row_time, conv_log, key, meta)
+                if not meta.get("created_at")
+                else ""
+            )
             # POST-HOP REVALIDATION: the off-loop read left the pre-hop answers
             # seconds stale, so ask both again on the loop before mutating:
             #
@@ -1016,7 +1082,7 @@ async def restore_recent_sessions_async(
                 continue
             if slot_closed_since(state, slot_name, started):
                 logger.info(
-                    "Restore abandoned: session %s was closed while its " "transcript loaded",
+                    "Restore abandoned: session %s was closed while the restore ran",
                     slot_name,
                 )
                 continue
@@ -1047,6 +1113,7 @@ async def restore_recent_sessions_async(
                     member_identity=_member_id,
                     agent=agent,
                     effort_marker=effort_marker,
+                    first_row_at=first_row_at,
                     pending_backfills=pending_backfills,
                     lazy_tail=tail,
                 )

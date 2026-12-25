@@ -36,7 +36,6 @@ artifact write path already renders as a 400 rather than a 500.
 from __future__ import annotations
 
 import hashlib
-import html as _html
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -314,13 +313,20 @@ def _refuse_lone_surrogates(raw: Any, path: str = "package") -> None:
                 stack.append((value, f"{where}[{index}]"))
 
 
-def _an_object(raw: Any, path: str) -> dict[str, Any]:
+def _an_object(raw: Any, path: str, *, keys_are_names: bool = False) -> dict[str, Any]:
+    """*raw* as an object with string keys, refusing a values-shaped key.
+
+    ``keys_are_names`` is for a table keyed by names the AUTHOR picks (``model.types``):
+    a field called ``items`` that binds ``work.items`` names a field, it is not a value
+    pasted into the layout, so only each field's own spec is checked for data keys.
+    """
     if not isinstance(raw, dict):
         raise _refuse(path, f"must be an object, got {type(raw).__name__}")
     for key in raw:
         if not isinstance(key, str):
             raise _refuse(path, f"keys must be strings, got {type(key).__name__}")
-    _refuse_data_keys(raw, path)
+    if not keys_are_names:
+        _refuse_data_keys(raw, path)
     return raw
 
 
@@ -540,7 +546,9 @@ def _validate_model(raw: Any) -> dict[str, Any]:
     _check_keys(model, "model", ("types",))
     if "types" not in model:
         raise _refuse("model.types", "is required")
-    raw_types = _an_object(model["types"], "model.types")
+    # Keyed by FIELD NAMES, which the shipped templates spell `items`, `series` and
+    # `entries`; each field's own spec below still refuses a values-shaped key.
+    raw_types = _an_object(model["types"], "model.types", keys_are_names=True)
     if not raw_types:
         raise _refuse("model.types", "must declare at least one field")
     if len(raw_types) > MAX_MODEL_FIELDS:
@@ -696,6 +704,9 @@ def _migrated_text(text: str) -> str:
     the same text, and a label that spells the run out is shown rather than read as a
     cell bound to a field.
     """
+    # ``html`` loads its 2,231-entry entity table; only a stored ``blocks`` view needs it.
+    import html as _html
+
     from kiro_crew.platform.context import redact_via_context
 
     safe = _html.escape(redact_via_context(text))
@@ -719,6 +730,8 @@ def _blocks_as_html(raw_blocks: Any, declared_fields: Mapping[str, Any]) -> str:
     :data:`MAX_VIEW_HTML_BYTES` is refused with that limit's own sentence before the
     whole page is held in memory.
     """
+    import html as _html  # loaded on first use, as in _migrated_text
+
     if not isinstance(raw_blocks, list):
         raise _refuse("view.blocks", f"must be a list, got {type(raw_blocks).__name__}")
     sections: list[str] = []

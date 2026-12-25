@@ -7,7 +7,9 @@ import { ApiError } from '../api/apiError'
 import { isDeadlineError, refetchWhileFailed, retryThroughRestart } from '../api/queryClient'
 import { i18nT } from '../i18n/t'
 import { uiLocation } from '../uiLocations/uiLocation'
+import { queryReadFailed } from '../utils/queryReadFailed'
 import ErrorNotice from './ErrorNotice'
+import TruncatedText from './TruncatedText'
 
 /** The AWS profile-name charset the server enforces (`AWS_PROFILE_NAME_RE`). A UX hint only:
  *  the PUT re-validates and refuses anything else. */
@@ -30,8 +32,15 @@ function useProjectAwsProfile(project: string) {
     refetchInterval: refetchWhileFailed,
     enabled: !!project,
   })
-  const refused = query.error instanceof ApiError && query.error.status === 403
-  return { ...query, refused }
+  // A re-read with nothing cached clears `error` while it runs, so the failure
+  // would blink out of the pill and the picker for each re-read. Hold the last
+  // error for that span, for this project only: the pill stays mounted when the
+  // chat's project changes, which `useHeldReadError` would not tell apart.
+  const [held, setHeld] = useState<{ project: string; error: Error } | null>(null)
+  if (query.error && query.error !== held?.error) setHeld({ project, error: query.error })
+  const error = query.error ?? (queryReadFailed(query) && held?.project === project ? held.error : null)
+  const refused = error instanceof ApiError && error.status === 403
+  return { ...query, error, refused }
 }
 
 /** The headline for a failed read. A timeout, a dropped connection or a proxy's
@@ -231,7 +240,7 @@ export function ProjectAwsProfileSection({ project, errorHandoff = false, onHand
               {i18nT('components.projectAwsProfile.inherited_note', { dir: data.boundDir })}
             </div>
           )}
-          <div className="text-[11px] font-mono text-muted truncate" title={data.path}>{data.path}</div>
+          <TruncatedText full={data.path} className="block text-[11px] font-mono text-muted" />
           {warn && (
             <div className="flex gap-1.5 items-start text-[11px] leading-snug text-warn">
               <TriangleAlert size={12} className="shrink-0 mt-px" aria-hidden="true" />

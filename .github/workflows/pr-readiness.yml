@@ -43,6 +43,9 @@ on:
       # `pull_request`, label events included, for every PR.
       - PR Policy
       - Opus 5.5 Review
+      - GPT 6.2 Review
+      # The GPT workflow's name before it was renamed: a re-run of an older run
+      # keeps that name, and its start must still hold readiness.
       - GPT 6.1 Review
       - Design Review
       - UX Review
@@ -133,7 +136,8 @@ on:
     # evaluation, and no read of the status it is about to replace -- a
     # read-then-decide on the STATUS would reintroduce the stale-success
     # window the publish step's own comments document -- so the whole run is
-    # three requests. The lane's completion then reaches the sweep as
+    # five requests, two of them the single-attempt counts the hold's text
+    # carries. The lane's completion then reaches the sweep as
     # evidence, and the recompute it dispatches publishes the real verdict.
     #
     # Why `requested` carries nothing: it fires when a run is CREATED, which
@@ -393,6 +397,52 @@ jobs:
           SHIM
           } > "$dir/gh" && chmod 755 "$dir/gh" && echo "$dir" >> "$GITHUB_PATH" || true
 
+      # A run that starts on a spent installation pool fails its first read
+      # and publishes nothing, or "could not be evaluated", until an event
+      # after the reset recomputes it. So the job waits for the reset before
+      # it reads anything: every page a verdict is built from is then read
+      # after the wait, and a write never follows a stale read. A pool that
+      # empties later in the run fails that read as before. Only the wait
+      # command is installed (`wrap-gh: "false"`), from the default branch so
+      # a pull request cannot change how long its own verdict waits; no `gh`
+      # call is wrapped or replayed. The 900-second budget leaves this
+      # 20-minute job room for its own work. An `in_progress` run never
+      # waits: its merge-guard hold must replace a stale `success` while the
+      # re-run lane runs, and it needs only a few requests.
+      - name: Check out the rate-limit wait from the default branch
+        if: >-
+          !(github.event_name == 'workflow_run'
+            && github.event.action == 'in_progress')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch || github.ref_name }}
+          path: rate-limit-wait
+          sparse-checkout: |
+            .github/actions/gh-rate-limit
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Install the rate-limit wait
+        if: >-
+          !(github.event_name == 'workflow_run'
+            && github.event.action == 'in_progress')
+        uses: ./rate-limit-wait/.github/actions/gh-rate-limit
+        with:
+          max-wait: "900"
+          wrap-gh: "false"
+
+      # The floor is the run's own draw with room to spare. A reset past the
+      # budget prints an ::error:: naming the rate limit, and the run then
+      # goes on: its reads fail and it publishes "could not be evaluated" as
+      # it did before, rather than skipping the publish step.
+      - name: Wait for a spent API pool before the first read
+        if: >-
+          !(github.event_name == 'workflow_run'
+            && github.event.action == 'in_progress')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh-rate-limit-wait 100 >/dev/null || true
+
       # Transient network/TLS errors between the runner and api.github.com can
       # abort a single-shot `gh` call, and under `set -e` that would end the
       # whole evaluation before the publish step could run, leaving a red
@@ -564,7 +614,7 @@ jobs:
 
           # screenshot_evidence_verdict <repo> <run json>: `pass` or `fail` for
           # Screenshot Evidence on one completed, red run of PR Policy
-          # (pr-policy.yml). That job runs four policies and is red when any of
+          # (pr-policy.yml). That job runs several policies and is red when any of
           # them is, and readiness gates on this one alone. Each policy step is
           # `continue-on-error`, which the jobs API reports as `success` whatever
           # the step found, so the answer is the job's last step, "Report
@@ -914,6 +964,32 @@ jobs:
             # over the lane's completion is recomputed regardless of evidence.
             hold_description="$READ_FAILURE_TOKEN could not confirm ${LANE:-a monitored lane} is still running; holding $SHA until re-evaluated"
           fi
+          # The hold replaces a verdict that may have named every check still
+          # running, and it stands until the sweep's next recompute, so it
+          # says how many are still running instead of naming only the lane
+          # that started. Two single-attempt counts, each capped at 15 s:
+          # they only shape the text, so a failed read drops the number and
+          # never blocks the hold. The text still opens with the prefix the
+          # sweep matches (RECHECK_HOLD_PREFIX).
+          if [ "${hold_description#"$READ_FAILURE_TOKEN"}" = "$hold_description" ]; then
+            count_bound=""
+            if command -v timeout >/dev/null 2>&1; then count_bound="timeout 15"; fi
+            running=0
+            for check_status in in_progress queued; do
+              if n="$(with_read_token $count_bound gh api \
+                "repos/$REPO/commits/$SHA/check-runs?status=$check_status&per_page=1" \
+                --jq '.total_count' 2>/dev/null)" && [[ "$n" =~ ^[0-9]+$ ]]; then
+                running=$((running + n))
+              else
+                running=""
+                break
+              fi
+            done
+            if [ -n "$running" ] && [ "$running" -gt 0 ]; then
+              hold_description="$hold_description; $running check(s) still running"
+            fi
+          fi
+          hold_description="${hold_description:0:140}"
           # `pending`, written unconditionally once the lane is known (or not
           # known) to be running: a commit status is last-write-wins per
           # SHA+context with no conditional write, so nothing is gained by
@@ -1188,7 +1264,7 @@ jobs:
           ADVISORY_UNPUBLISHED: ${{ steps.dispositions.outputs.unpublished }}
           # From the supersession step above, on the same terms: empty means the
           # step did not run, which contributes nothing. Only the dropped-block
-          # list gates; test_prepare_pr_supersession.py pins these two names to
+          # list gates; test_prepare_pr_supersession_gate.py pins these two names to
           # this step's outputs so a rename cannot silently empty the env and
           # leave both `case` arms falling through with every test green.
           SUPERSESSION_OK: ${{ steps.supersessions.outputs.ok }}
@@ -1278,8 +1354,8 @@ jobs:
           # `pull_request` with no base filter for every PR, forks included. The
           # lane is that one policy, not the job: a red run counts only when its
           # Screenshot Evidence report step is red (`screenshot_evidence_verdict`
-          # in the retry helper), so PR Size, PR Scope and Cross-Platform
-          # Portability, the job's other three policies, hold nothing here.
+          # in the retry helper), so the job's other policies (PR Size, PR Scope,
+          # Cross-Platform Portability; Spec Touch never reds) hold nothing here.
           workflow_specs+=("pr-policy.yml|Screenshot Evidence")
           # Sensitive Change Review runs on `pull_request_target` for every PR,
           # whatever its base, so its run executes the default branch's file.
@@ -1333,7 +1409,7 @@ jobs:
               # means here.
               "checkrun:Internal Content Scan|Internal Content Scan|internal-content-scan-pr-|fast-gate.yml"
               "checkrun:Opus 5.5 Review|Opus 5.5 Review|opus-pr-|fast-gate.yml"
-              "checkrun:GPT 6.1 Review|GPT 6.1 Review|gpt-pr-|fast-gate.yml"
+              "checkrun:GPT 6.2 Review|GPT 6.2 Review|gpt-pr-|fast-gate.yml"
               "checkrun:Design Review|Design Review|design-pr-|fast-gate.yml"
               "checkrun:UX Review|UX Review|ux-pr-|fast-gate.yml"
               "checkrun:First Principles Review|First Principles Review|first-principles-pr-|fast-gate.yml"
@@ -1372,7 +1448,7 @@ jobs:
             fi
             workflow_specs+=(
               "claude-review.yml|Opus 5.5 Review"
-              "codex-review.yml|GPT 6.1 Review"
+              "codex-review.yml|GPT 6.2 Review"
               "design-review.yml|Design Review"
               "ux-review.yml|UX Review"
               "first-principles-review.yml|First Principles Review"
@@ -1412,6 +1488,10 @@ jobs:
           # test_pr_readiness_sweep.py fails a site that does not.
           VERDICT_UNPUBLISHED_TOKEN="[verdict-unpublished]"
           verdict_unpublished=false
+          # Marks a pending whose fork lane has no bound check-run, so the sweep
+          # can re-run that lane's run (rerun_stranded_fork_lanes.py).
+          FORK_LANE_UNBOUND_TOKEN="[fork-lane-unbound]"
+          fork_lane_unbound=false
           passed=()
           pending=()
           failed=()
@@ -1685,6 +1765,7 @@ jobs:
                 | select(.status == "completed"
                     and (.conclusion | IN("success","neutral")))] | length' <<<"$cruns")"
               if [ "$total" -eq 0 ] || [ "$incomplete" -gt 0 ]; then
+                fork_lane_unbound=true
                 pending+=("$label (not started)")
               elif [ "$label" = "Design Review" ] || [ "$label" = "UX Review" ] || [ "$label" = "First Principles Review" ]; then
                 # Design, UX and First Principles all BLOCK on a real BLOCK
@@ -1821,13 +1902,23 @@ jobs:
             fi
             # Fork approval can start runs out of id order, so the max-id twin gets
             # cancelled; the latest-started same-head run wins (ties: whole seconds).
+            # Runs of one event burst enter their concurrency group out of id
+            # order too, so the max-id run can be cancelled while it waits for an
+            # earlier-started twin. That twin was still in flight when the cancel
+            # landed (it last changed at or after it), so it is the run that
+            # survived and it answers too. A twin that had already finished
+            # before the cancel stays out, so a cancelled re-run still reads red.
             if [ "$(jq -r '.conclusion // ""' <<<"${run:-null}")" = "cancelled" ]; then
               run="$(jq -c --argjson n "$run" '
                 [.workflow_runs[]
                  | select(.path == $n.path and .head_branch == $n.head_branch
                           and .head_repository.full_name == $n.head_repository.full_name
+                          and .head_sha == $n.head_sha
                           and .id != $n.id and .run_started_at != null
-                          and .run_started_at >= $n.run_started_at)]
+                          and (.run_started_at >= $n.run_started_at
+                               or ((.conclusion // "") != "cancelled"
+                                   and .updated_at != null and $n.updated_at != null
+                                   and .updated_at >= $n.updated_at)))]
                 | max_by([.run_started_at, .conclusion != "cancelled"]) // $n
               ' <<<"$src")"
             fi
@@ -2296,10 +2387,56 @@ jobs:
             state="action_required"
             label="readiness: action required"
             status_state="failure"
+            # Name the blocking items, not just their count, the same way the
+            # pending branch below names its lanes: an author who reads only
+            # the status line then knows which check to fix without opening
+            # the run summary. Each item is shortened to the text before its
+            # first ":" (a disposition violation or a changes-requested hold
+            # carries a long explanation after it), repeats are named once,
+            # the first name is cut to the budget so one is always shown,
+            # and the list is capped with "+N more" so the string stays inside
+            # the 140-char commit-status limit: the count prefix and the
+            # "; N awaiting maintainer approval" tail run to ~65 chars and the
+            # suffix to ~11, so a 60-char names budget leaves margin. This is
+            # diagnostic only -- the same `blockers[]` that sets the count
+            # sets the names, and no state or classification changes.
+            blocker_names=""
+            blocker_seen="|"
+            blocker_unique=0
+            blocker_shown=0
+            blocker_full=false
+            for item in ${blockers[@]+"${blockers[@]}"}; do
+              short="${item%%:*}"
+              case "$blocker_seen" in
+                *"|$short|"*) continue ;;
+              esac
+              blocker_seen="$blocker_seen$short|"
+              blocker_unique=$(( blocker_unique + 1 ))
+              if [ "$blocker_full" = "true" ]; then
+                continue
+              fi
+              if [ -n "$blocker_names" ]; then
+                candidate="$blocker_names, $short"
+              else
+                candidate="${short:0:60}"
+              fi
+              if [ "${#candidate}" -gt 60 ]; then
+                blocker_full=true
+                continue
+              fi
+              blocker_names="$candidate"
+              blocker_shown=$(( blocker_shown + 1 ))
+            done
+            if [ -n "$blocker_names" ]; then
+              blocker_names=": $blocker_names"
+              if [ "$blocker_unique" -gt "$blocker_shown" ]; then
+                blocker_names="$blocker_names (+$(( blocker_unique - blocker_shown )) more)"
+              fi
+            fi
             if [ "${#blockers[@]}" -gt 0 ] && [ "${#awaiting_approval[@]}" -gt 0 ]; then
-              description="${#blockers[@]} blocking readiness item(s); ${#awaiting_approval[@]} awaiting maintainer approval"
+              description="${#blockers[@]} blocking readiness item(s)$blocker_names; ${#awaiting_approval[@]} awaiting maintainer approval"
             elif [ "${#blockers[@]}" -gt 0 ]; then
-              description="${#blockers[@]} blocking readiness item(s)"
+              description="${#blockers[@]} blocking readiness item(s)$blocker_names"
             else
               description="${#awaiting_approval[@]} workflow(s) awaiting maintainer approval"
               if [ "${#passed[@]}" -eq 0 ] && [ "$transport_failed" = "false" ]; then
@@ -2349,6 +2486,9 @@ jobs:
             fi
             if [ "$verdict_unpublished" = "true" ]; then
               prefix="$prefix$VERDICT_UNPUBLISHED_TOKEN "
+            fi
+            if [ "$fork_lane_unbound" = "true" ]; then
+              prefix="$prefix$FORK_LANE_UNBOUND_TOKEN "
             fi
             names_budget=$(( 70 - ${#prefix} ))
             names=""
@@ -2541,7 +2681,8 @@ jobs:
                 # Newest run per lane, collapsed exactly as the verdict step
                 # collapses it: max id, and a cancelled max-id run yields to a
                 # LATER-STARTED sibling (fork approval can start runs out of id
-                # order, so the max-id twin is the one that got cancelled).
+                # order, so the max-id twin is the one that got cancelled) or to
+                # a sibling still in flight when that cancel landed.
                 # Reading a lane differently here than the evaluation did would
                 # red a verdict it scored green, deterministically, on every
                 # recompute.
@@ -2549,8 +2690,12 @@ jobs:
                 | map(
                     (max_by(.id)) as $n
                     | if ($n.conclusion // "") == "cancelled" then
-                        ([.[] | select(.id != $n.id and .run_started_at != null
-                                        and .run_started_at >= $n.run_started_at)]
+                        ([.[] | select(.head_sha == $n.head_sha
+                                        and .id != $n.id and .run_started_at != null
+                                        and (.run_started_at >= $n.run_started_at
+                                             or ((.conclusion // "") != "cancelled"
+                                                 and .updated_at != null and $n.updated_at != null
+                                                 and .updated_at >= $n.updated_at)))]
                          | max_by([.run_started_at, .conclusion != "cancelled"])) // $n
                       else $n end)
                 # A red PR Policy run is not red here by its conclusion: like the
@@ -2651,8 +2796,12 @@ jobs:
                               and (.head_branch // "") == $ref)]
                     | (max_by(.id)) as $n
                     | (if $n != null and ($n.conclusion // "") == "cancelled" then
-                         ([.[] | select(.id != $n.id and .run_started_at != null
-                                         and .run_started_at >= $n.run_started_at)]
+                         ([.[] | select(.head_sha == $n.head_sha
+                                         and .id != $n.id and .run_started_at != null
+                                         and (.run_started_at >= $n.run_started_at
+                                              or ((.conclusion // "") != "cancelled"
+                                                  and .updated_at != null and $n.updated_at != null
+                                                  and .updated_at >= $n.updated_at)))]
                           | max_by([.run_started_at, .conclusion != "cancelled"])) // $n
                        else $n end) as $r
                     | if $r == null then "none|"
@@ -2751,7 +2900,7 @@ jobs:
                 | jq -rs --arg pr "$PR" --arg fg "$fast_gate" '
                   {"Internal Content Scan": "internal-content-scan-pr-",
                    "Opus 5.5 Review": "opus-pr-",
-                   "GPT 6.1 Review": "gpt-pr-",
+                   "GPT 6.2 Review": "gpt-pr-",
                    "Design Review": "design-pr-",
                    "UX Review": "ux-pr-",
                    "First Principles Review": "first-principles-pr-",
@@ -2760,7 +2909,12 @@ jobs:
                   | [$lanes | to_entries[]
                      | .key as $name | (.value + $pr + "-" + $fg) as $want
                      | ($rows | map(select((.external_id // "") == $want))) as $bound
-                     | ($bound | map(select(.name == $name)) | max_by(.id)) as $row
+                     # A fork GPT row posted before the check was renamed still
+                     # answers for its bound attempt; the evaluation read binds by
+                     # external_id alone, so the re-check must accept it too.
+                     | ($bound | map(select(.name == $name
+                                            or ($name == "GPT 6.2 Review" and .name == "GPT 6.1 Review")))
+                        | max_by(.id)) as $row
                      | {name: $name, row: $row}]
                   | (map(select(.row != null and .row.status == "completed"
                                 and ((.row.conclusion // "")

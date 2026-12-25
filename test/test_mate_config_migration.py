@@ -798,7 +798,16 @@ def test_a_binding_without_a_member_id_is_left_alone_without_a_word(layout, pers
     assert saved == {}
     assert not (mates / "assistant.json").exists()
     assert not (member_dir("assistant") / NOTICE_OWED_FILENAME).exists()
-    assert not [r for r in caplog.records if r.levelno >= logging.INFO]
+    # The migration and the repair passes it runs first, each on its own logger.
+    migration_loggers = (
+        "kiro_crew.mate_config_migration",
+        "kiro_crew.mate_mount_repair",
+        "kiro_crew.mate_policy_repair",
+        "kiro_crew.mate_held_rescope",
+    )
+    assert not [
+        r for r in caplog.records if r.name in migration_loggers and r.levelno >= logging.INFO
+    ]
 
 
 # ── pre-upgrade threads move onto the conductor with their crewmate ──
@@ -1236,6 +1245,71 @@ def test_a_crewmate_shadowed_by_a_spec_crew_does_not_own_stays_and_it_is_untouch
     assert "user-level agent" in report.dry_run_failed["pkg"]
     assert (user / "pkg.json").read_text(encoding="utf-8") == raw
     assert not (mates / "pkg.json").exists()
+
+
+def test_a_spec_crew_does_not_own_is_read_once_to_keep_its_crewmate(layout, persisted, monkeypatch):
+    """A user-level spec under another file name declares the crewmate's id and has
+    no fork record: the one lookup that found it keeps the crewmate where it is."""
+    from kiro_crew import agent as agent_mod
+    from kiro_crew import agent_state
+
+    user, mates = layout
+    spec = user / "pkg-alias.json"
+    spec.write_text('{"name": "pkg", "allowedTools": ["execute_bash"]}\n', encoding="utf-8")
+    monkeypatch.setattr(agent_state, "get_fork_info", lambda n, strict=False: None)
+    reads: list[Path] = []
+    read = agent_mod._read_spec_capped
+
+    def counted(path: Path) -> dict | None:
+        reads.append(path)
+        return read(path)
+
+    # Patched on the facade: the scan's composed reader looks it up there.
+    monkeypatch.setattr(agent_mod, "_read_spec_capped", counted)
+    cfg = _cfg(pkg=KiroCrewAgentConfig(member_id="pkg", kiro_agent="pkg"))
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.migrated == []
+    assert "user-level agent" in report.dry_run_failed["pkg"]
+    assert reads.count(spec) == 1
+    assert not (mates / "pkg.json").exists()
+
+
+def test_a_shadowed_crewmate_on_its_own_file_has_its_shadow_read_once(
+    layout, persisted, monkeypatch
+):
+    """A crewmate already on its own file, whose id a user-level spec it does not own
+    also declares: the candidate check's lookup decides it, with no second scan."""
+    from kiro_crew import agent as agent_mod
+    from kiro_crew import agent_state
+
+    user, mates = layout
+    own = mates / "pkg.json"
+    own.write_text('{"name": "pkg"}\n', encoding="utf-8")
+    before = own.read_bytes()
+    spec = user / "pkg-alias.json"
+    spec.write_text('{"name": "pkg", "allowedTools": ["execute_bash"]}\n', encoding="utf-8")
+    monkeypatch.setattr(agent_state, "get_fork_info", lambda n, strict=False: None)
+    reads: list[Path] = []
+    read = agent_mod._read_spec_capped
+
+    def counted(path: Path) -> dict | None:
+        reads.append(path)
+        return read(path)
+
+    # Patched on the facade: the scan's composed reader looks it up there.
+    monkeypatch.setattr(agent_mod, "_read_spec_capped", counted)
+    cfg = _cfg(pkg=KiroCrewAgentConfig(member_id="pkg", kiro_agent="pkg"))
+    persisted(cfg)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.migrated == []
+    assert "user-level agent" in report.dry_run_failed["pkg"]
+    assert reads.count(spec) == 1
+    assert own.read_bytes() == before
 
 
 def test_an_unmigrated_row_on_a_package_spec_moves_and_leaves_that_spec_byte_identical(

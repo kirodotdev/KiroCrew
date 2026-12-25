@@ -65,6 +65,7 @@ await shoot('desktop-state-waiting-allow', { viewport: DESKTOP, state: 'waiting_
 await shoot('desktop-state-error', { viewport: DESKTOP, state: 'error' })
 await shoot('desktop-state-install-failed', { viewport: DESKTOP, state: 'install_failed' })
 await shoot('desktop-signin-applied', { viewport: DESKTOP, cred: 'applied' })
+await shoot('desktop-signin-applied-none', { viewport: DESKTOP, cred: 'applied_none' })
 await shoot('desktop-signin-tip-open', { viewport: DESKTOP, cred: 'applied', tip: '[data-setting-key="browser.credentials.enabled"]' })
 await shoot('desktop-signin-needs-refresh', { viewport: DESKTOP, cred: 'needs_refresh' })
 await shoot('desktop-signin-more-open', { viewport: DESKTOP, cred: 'applied', more: true })

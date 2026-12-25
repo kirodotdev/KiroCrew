@@ -14,15 +14,22 @@ below, beside ``template://<agent>#prompt``) and the session-start build leaves 
 block out only when its record equals it byte for byte. Any difference sends the
 block in the message as before.
 
-The harness check (KAS with ``agent_prompt_applied``) is the caller's: only
-:class:`~kiro_crew.acp.harness.kas.KasHarness` holds that evidence.
+The harness check (KAS with ``session_head_sent``, the relay at the floor) is the
+caller's: only :class:`~kiro_crew.acp.harness.kas.KasHarness` holds that evidence.
+
+It also reads what a restored Claude conversation was shown of its agent prompt
+(:func:`note_replayed`). Claude Code keeps the system prompt a conversation started with,
+so only its messages can prove that it has the prompt as it is now.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from typing import Any
+
+from kiro_crew.prompt_segments import behind_hook_context
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +39,33 @@ HEAD_AGENT = "kirocrew"
 AGENT_PROMPT_KEY = "crew-head://agent-prompt"
 RULES_KEY = "crew-head://critical-rules"
 TOOL_NAMES_KEY = "crew-head://tool-names"
+#: Record keys for a restored Claude conversation (:func:`note_replayed`): the last
+#: agent prompt block its messages show, and the last agent they name.
+HISTORY_PROMPT_KEY = "crew-history://agent-prompt"
+HISTORY_AGENT_KEY = "crew-history://agent"
+#: The longest block and name kept from a restored history. A longer block is not kept, so
+#: its prompt is sent once more: the bound can repeat a prompt, never lose one.
+_HISTORY_PROMPT_MAX_CHARS = 500_000
+_HISTORY_AGENT_MAX_CHARS = 256
+
+_PROMPT_OPENER = "[AGENT SYSTEM PROMPT]\n"
+_PROMPT_CLOSER = "\n[END AGENT SYSTEM PROMPT]"
+#: Crew's own ``[CURRENT AGENT]`` line: a start and a resume message open with it, behind
+#: a script hook's text, the agent prompt, the frame's sentence and the rules. The two end
+#: markers are scrubbed from all text Crew did not write, so a pasted or fetched line is
+#: never read as this one.
+_AGENT_LINE = re.compile(
+    r"(?:\A|\[END AGENT SYSTEM PROMPT\]\n\n|\[END CRITICAL RULES\]\n\n)"
+    r"(?:\[SESSION (?:CONTEXT|RESUMED) [^\]]*\]\n)?"
+    r"\[CURRENT DATE\] [^\n]*\n\n\[CURRENT AGENT\] ([^\n]*)"
+)
+
+#: Beside an agent prompt sent into a conversation that can still hold an older one, or
+#: another agent's, in its system prompt or its history.
+CURRENT_PROMPT_NOTE = (
+    "The agent system prompt above is the one in force: where an earlier one differs, "
+    "follow this one."
+)
 
 #: Closes the head. The managed stub it replaces told the model its instructions
 #: arrive in the first user turn and that the session context there is part of
@@ -48,16 +82,7 @@ HEAD_NOTE = (
 
 def agent_prompt_block(agent_prompt: str) -> str:
     """*agent_prompt* framed as the first message frames it."""
-    return f"[AGENT SYSTEM PROMPT]\n{agent_prompt}\n[END AGENT SYSTEM PROMPT]\n\n"
-
-
-def _substitute_bot_name(prompt: str) -> str:
-    """``{bot_name}`` as the builder fills it: the live name, else KAS's default."""
-    from kiro_crew import context as ctx  # circular import: the facade imports this owner
-
-    snap = ctx.live.snapshot()
-    name = getattr(getattr(snap, "agent", None), "bot_name", "") if snap is not None else ""
-    return prompt.replace("{bot_name}", name or "Kiro")  # brand-ok
+    return f"{_PROMPT_OPENER}{agent_prompt}{_PROMPT_CLOSER}\n\n"
 
 
 def head_blocks(
@@ -84,17 +109,8 @@ def head_blocks(
     if not session_key or _resolve_runtime_source(session_key) != "dashboard":
         return ()
     try:
-        contract = _agent_spec._render_contract(
-            agent,
-            _agent_spec._read_prompt_file(ctx._prompt_path()),
-            session_key,
-            cap_figure=_agent_spec._live_cap_figure,
-            computer_use=_agent_spec._live_computer_use_gate,
-            browser=_agent_spec._live_browser_gate,
-            substitute_bot_name=_substitute_bot_name,
-            engine_subagents=lambda: _agent_spec._live_engine_subagents(
-                provider_label, agent, session_key
-            ),
+        contract = _agent_spec.render_live_contract(
+            agent, _agent_spec._read_prompt_file(ctx._prompt_path()), session_key, provider_label
         )
     except Exception:
         # No head is the safe direction: every block then rides in the message.
@@ -159,7 +175,7 @@ def parse(prompt: object) -> tuple[tuple[str, str], ...]:
     if not isinstance(prompt, str) or HEAD_NOTE not in prompt:
         return ()
     prompt = prompt[: prompt.rindex(HEAD_NOTE) + len(HEAD_NOTE)]
-    opener, closer = "[AGENT SYSTEM PROMPT]\n", "\n[END AGENT SYSTEM PROMPT]\n\n"
+    opener, closer = _PROMPT_OPENER, f"{_PROMPT_CLOSER}\n\n"
     rules_end = "[END CRITICAL RULES]\n\n"
     if not prompt.startswith(opener) or closer not in prompt:
         return ()
@@ -207,3 +223,61 @@ def resend_on_resume(agent: str | None, provider: Any) -> bool:
         and provider.session_head_started is True
         and provider.session_head_held is not True
     )
+
+
+def note_replayed(native_documents: dict[str, str], message: str) -> None:
+    """Record the agent prompt block and the agent name a stored user *message* holds.
+
+    The last message that holds one wins. The block runs from the first opening marker
+    to the last closing one, so a prompt that quotes a marker is kept whole.
+    """
+    start, end = message.find(_PROMPT_OPENER), message.rfind(_PROMPT_CLOSER)
+    if 0 <= start < end:
+        block = message[start : end + len(_PROMPT_CLOSER)]
+        native_documents[HISTORY_PROMPT_KEY] = (
+            block if len(block) <= _HISTORY_PROMPT_MAX_CHARS else ""
+        )
+    named = _AGENT_LINE.search(behind_hook_context(message))
+    if named:
+        native_documents[HISTORY_AGENT_KEY] = named[1].strip()[:_HISTORY_AGENT_MAX_CHARS]
+
+
+def mark_restored(native_documents: dict[str, str]) -> None:
+    """Record that the session runs a conversation it restored, whatever its history shows."""
+    native_documents.setdefault(HISTORY_AGENT_KEY, "")
+
+
+def restored(native_documents: Mapping[str, str]) -> bool:
+    """Whether the session runs a conversation it restored (:func:`mark_restored`)."""
+    return HISTORY_AGENT_KEY in native_documents
+
+
+def history_holds(native_documents: Mapping[str, str], agent_prompt: str) -> bool:
+    """Whether the last agent prompt block the restored history shows is *agent_prompt*."""
+    shown = native_documents.get(HISTORY_PROMPT_KEY)
+    return shown == fold(f"{_PROMPT_OPENER}{agent_prompt}{_PROMPT_CLOSER}")
+
+
+def follows_another(native_documents: Mapping[str, str], agent: str) -> bool:
+    """Whether the restored conversation last ran on another agent than *agent*."""
+    from kiro_crew.agent_files import is_kirocrew_default_agent
+
+    last = native_documents.get(HISTORY_AGENT_KEY) or HEAD_AGENT
+    named = agent.strip()[:_HISTORY_AGENT_MAX_CHARS]
+    if is_kirocrew_default_agent(named):
+        return not is_kirocrew_default_agent(last)
+    return last != named
+
+
+def history_may_lack(native_documents: Mapping[str, str], agent: str | None) -> bool:
+    """Whether the restored history can be without *agent*'s prompt as it is now.
+
+    Always for a named agent: :func:`history_holds` decides, once the prompt is rendered.
+    For the default agent only when the history last ran on a named one. Its first message
+    carried the contract, whose text a release or a host reading changes, so a comparison
+    would send the whole of it again each time.
+    """
+    from kiro_crew.agent_files import is_kirocrew_default_agent
+
+    last = native_documents.get(HISTORY_AGENT_KEY, "")
+    return any(name and not is_kirocrew_default_agent(name) for name in (agent, last))

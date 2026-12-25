@@ -33,7 +33,6 @@ function feishuSpec(): BotChannelSpec {
     queryKey: 'feishu-config',
     namespace: 'feishu',
     logo: <FeishuLogo size={20} />,
-    description: i18nT('pages.settings.feishuPanel.description'),
     // The lark-oapi SDK opens the long connection to this host; named so the
     // failed-to-start hint can point at egress rather than at the credentials.
     host: 'open.feishu.cn',

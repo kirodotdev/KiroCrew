@@ -107,6 +107,74 @@ def test_python_options_that_run_nothing_keep_the_body_data(cmd):
 @pytest.mark.parametrize(
     "cmd",
     [
+        # A body that calls a function: bash would read ``[1] * 100 + [0] ...`` as a
+        # ``*`` glob verb and ``[0]`` as the address ``0``.
+        "python3 - <<'PY'\nfrom m.stats import f\nci = f([1] * 100 + [0] * 100, n=2000)\nprint(ci)\nPY",
+        "python3 - <<'PY'\nx = f(a) * 0\nPY",
+        "cd /w && python3 - <<'EOF'\nx = f(a) * localhost\nEOF",
+        # A line bash would run as ssh is a Python syntax error here.
+        "python3 <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "python3 -u -B -s - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        # A stored script that python runs is the same program.
+        "cat > s.py <<'EOF'\nn = a * localhost\nos.system(n)\nEOF\npython3 s.py",
+        # ``timeout DURATION`` runs the same Python on the same stdin, and a plain
+        # path such as a virtualenv's ``bin/python`` names a Python too.
+        "timeout 30s python3 - <<'PY'\nx = f(a) * 0\nPY",
+        "/w/env/.venv/bin/python - <<'PY'\nx = f(a) * 0\nPY",
+        "timeout 30s /w/env/.venv/bin/python - <<'PY'\nfrom m.stats import f\n"
+        "ci = f([1] * 100 + [0] * 100, n=2000)\nprint(ci)\nPY",
+        ".venv/bin/python3.12 -u - <<'PY'\nx = f(a) * localhost\nPY",
+    ],
+)
+def test_python_program_on_stdin_is_data_whatever_it_calls(cmd):
+    """Python reads the body as its program, so no shell runs a line of it. This floor
+    judges no ``python -c`` program either (the next test), so a call in a ``python -``
+    body is no more an ssh than the same call under ``-c``."""
+    assert _denied_by(cmd) is None
+
+
+def test_only_the_ssh_floor_takes_a_calling_python_body_as_data():
+    """The mint and kill floors read a Python body for the product's own code, so the
+    shared view keeps a body that calls something unless the ssh floor asks."""
+    text = "timeout 30s python3 - <<'PY'\nx = f(a) * 0\nPY"
+    assert _argv_floor._heredoc_data_view(text) == text
+    assert _argv_floor._heredoc_data_view(text, python_programs=True) != text
+
+
+def test_python_c_program_is_not_read_as_shell():
+    """The floor reads no Python, so ``os.system`` under ``-c`` is allowed today. A
+    ``python -`` body holding the same call is read the same way."""
+    assert _denied_by("python3 -c 'import os; os.system(\"ssh -p 22 localhost id\")'") is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # A shell, a script, ``-c``, or a wrapper other than ``timeout DURATION``.
+        "timeout 30s bash <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "timeout 30s python3 runner.py <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "timeout 30s python3 -c x <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "timeout -k 5 30s python3 - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "nice python3 - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        # A path that names no Python, or one bash expands or dequotes first.
+        "/tmp/x/sh - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "$VENV/bin/python - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "./py'thon' - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        # A line that puts a shell at that path first.
+        "ln -sf /bin/sh /tmp/b/python && /tmp/b/python - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "cat > /tmp/b/python <<'EOF'\n#!/bin/sh\nEOF\n/tmp/b/python - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        # An unquoted body runs its substitution, and a pipe can carry output to a shell.
+        "timeout 30s python3 - <<EOF\n$(ssh localhost id)\nEOF",
+        "timeout 30s python3 - <<'EOF' | sh\nssh -p 22 localhost id\nEOF",
+    ],
+)
+def test_a_body_no_python_reads_as_its_program_stays_argv(cmd):
+    assert _denied_by(cmd) == _RULE
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
         "cd /w && python3 - <<'EOF'\nn = a * localhost\nEOF",
         "cd repo/sub-dir.x && python3 -u - <<'EOF'\nn = a * localhost\nEOF",
         "cd /w &&\ncat > release.md <<'MD'\nssh -p 22 localhost id\nMD",
@@ -272,16 +340,12 @@ def test_body_a_program_can_run_stays_argv(cmd):
         "python3 -c x <<EOF\nssh -p 22 localhost id\nEOF",
         "python3 -m x <<EOF\nssh -p 22 localhost id\nEOF",
         "python3 -c x - <<'EOF'\nssh -p 22 localhost id\nEOF",
-        # A body that is not Python the view can prove inert stays argv.
-        "python3 <<'EOF'\nssh -p 22 localhost id\nEOF",
         # The reader blanks a ``python`` body only for a ``python [-]`` with no
         # option but ``-u``, ``-B`` or ``-s`` that is the only command on the line
         # or follows one plain ``cd <path> &&``, or a ``cat > F`` body the next and
         # last command runs as such a ``python F``, so another option, any other
-        # ``cd``, another store or file, a second command, a body Python cannot
-        # read as inert and a stored body whose first two lines may declare an
-        # encoding all keep the body.
-        "python3 -u -B -s - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        # ``cd``, another store or file, a second command and a stored body whose
+        # first two lines may declare an encoding all keep the body.
         "cat >> s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
         "tee s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
         "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 t.py",
@@ -308,7 +372,6 @@ def test_body_a_program_can_run_stays_argv(cmd):
         "cd /a && cd /b && python3 - <<'EOF'\nn = a * localhost\nEOF",
         "\\cd /w && python3 - <<'EOF'\nn = a * localhost\nEOF",
         "cd /w && bash <<'EOF'\nssh -p 22 localhost id\nEOF",
-        "cat > s.py <<'EOF'\nn = a * localhost\nos.system(n)\nEOF\npython3 s.py",
         "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 -c x s.py",
         "cat > s.py <<'EOF'\n# coding: latin-1\nn = a * localhost\nEOF\npython3 s.py",
         # Lowered, ``EOF`` closes the ``Eof`` store early; bash closes at ``Eof`` and
@@ -427,6 +490,30 @@ def test_both_readings_walk_every_nested_payload(cmd, rule):
         # A payload whose later line, after a data body or a plain command, dials here.
         "bash -c 'cat <<EOF\nx\nEOF\nssh -p 22 localhost id'",
         "bash -c 'true\nssh -p 22 localhost id'",
+        # A double-quoted ``$( )``, then an ssh bash runs: on a later line of a body (after
+        # a CR here-document tag, a ``)`` in backticks or ``$[ ]``, a nested quote, a ``case``
+        # or an alias that makes one), after a ``#``, in a quoted script, after ``&&`` or in
+        # a ``trap`` word.
+        'echo "$(date)" "$(true\nssh -p 22 localhost id)"',
+        "echo \"$(cat <<'EOF'\r\nEOF\n)\nEOF\r\nssh -p 22 localhost id\n)\"",
+        "echo \"$(echo `)` '`'\nssh -p 22 localhost id)\"",
+        'echo "$(case x in x) echo hi >& esac;; y) true;; esac\nssh -p 22 localhost id\n)"',
+        'echo "$(false && echo $[ 1 ) ]\nssh -p 22 localhost id)"',
+        'echo "$(echo "$(: ")")"\nssh -p 22 localhost id)"',
+        'echo "$(date)" # x"y\nssh -p 22 localhost id',
+        'su -c "$(date)\nssh -p 22 localhost id"',
+        'su -c "$(date)""\nssh -p 22 localhost id"',
+        'shopt -s expand_aliases\nalias k=case\necho "$(k x in x)\nssh -p 22 localhost id;; esac)"',
+        'shopt -s expand_ali\'\'ases\na\\lias k=case\necho "$(k x in x) a" ; b" ; ssh -p 22 localhost id ;; esac)"\ntrue',
+        'echo "$(date)"; script -qc "true\nssh -p 22 localhost id"',
+        'echo "$(date)"; su -c "ssh -p 22 localhost id"\ntrue',
+        'echo "$(date)"&&sudo ssh -p 22 localhost id\ntrue',
+        'trap "$(true) ssh -p 22 localhost id" EXIT\ntrue',
+        # A body that prints the ssh program's path, and a script staged to a file and run.
+        '"$(which ssh)" -p 22 localhost id\ntrue',
+        'echo "$(date)"\necho ssh -p 22 localhost id > f\nsh f',
+        # A glob bash runs, after a plain case whose pattern reads as a letter.
+        'echo "$(date)"; case "$s" in *) break;; esac\n/usr/bin/s?h -p 22 localhost id',
     ],
     ids=[
         "bash-c-sq-heredoc",
@@ -436,6 +523,24 @@ def test_both_readings_walk_every_nested_payload(cmd, rule):
         "proc-subst-heredoc",
         "later-line-after-data-body",
         "later-line-after-command",
+        "dq-cmd-subst-later-line",
+        "dq-cmd-subst-cr-heredoc-tag",
+        "dq-cmd-subst-backtick-paren",
+        "dq-cmd-subst-redirect-esac",
+        "dq-cmd-subst-arith-bracket",
+        "dq-cmd-subst-nested-quoted",
+        "dq-cmd-subst-comment-quote",
+        "dq-cmd-subst-wrapper-payload",
+        "dq-cmd-subst-wrapper-quote-reopened",
+        "dq-cmd-subst-alias-case",
+        "dq-cmd-subst-alias-spelled",
+        "dq-cmd-subst-then-wrapper-later-line",
+        "dq-cmd-subst-then-wrapper-blank",
+        "dq-cmd-subst-then-and-list",
+        "dq-cmd-subst-word-goes-on",
+        "dq-cmd-subst-prints-ssh-path",
+        "dq-cmd-subst-staged-script",
+        "glob-run-after-plain-case",
     ],
 )
 def test_ssh_on_a_later_line_of_a_nested_payload_is_refused(cmd):
@@ -618,6 +723,9 @@ def test_flagged_cat_text_off_the_single_message_body_is_judged(cmd):
         "git commit -m \"$(cat -n <<'EOF'\nfix: ssh -p 22 %s id\nEOF\n)\"",
         "gh pr create --body \"`cat - <<'EOF'\n- ssh -p 22 %s id\nEOF\n`\"",
         'gh pr create --body "$(cat - <<\'EOF\'\nSee "a (b)": ssh -p 22 %s id\nEOF\n)"',
+        # So is it beside markdown backticks, or with a CR after the closing quote.
+        "git commit -m \"$(cat - <<'EOF'\nFix the `parse` helper: ssh -p 22 %s id works\nEOF\n)\"",
+        "git commit -m \"$(cat - <<'EOF'\nrun ssh -p 22 %s id here\nEOF\n)\"\r",
     ],
 )
 def test_flagged_cat_text_in_a_single_message_body_stays_allowed(cmd):

@@ -61,13 +61,13 @@ def track_live_conn(
     """
     conn.private_backend = private_backend
     conn.resource_holder = bool(register.get(RESOURCE_HOLDER_FIELD))
-    # Measured as it is kept, without its two token fields, so the daemon, the
-    # service and the store measure one size. A shallow copy: nothing nested
-    # is copied before the bound is checked.
+    # Measured as it is kept, without its per-connection uuid, token and
+    # reconnect mark, so the daemon, the service and the store measure one
+    # size. A shallow copy: nothing nested is copied before the bound is checked.
     retained = {
         key: value
         for key, value in register.items()
-        if key not in ("stub_uuid", "stub_session_token")
+        if key not in ("stub_uuid", "stub_session_token", "reconnect")
     }
     if agent_name is not None and "agent_name" in retained:
         retained["agent_name"] = agent_name

@@ -487,7 +487,7 @@ jobs:
             exit 1
           fi
           echo "advance=true" >> "$GITHUB_OUTPUT"
-          # The version's CHANGELOG.md section as one JSON string, which the
+          # The version's CHANGELOG.md section as one YAML quoted string, which the
           # app shows before the update installs; "" when it has none.
           RELEASE_NOTES=$(python3 scripts/feed_release_notes.py "${VERSION}")
           # The signed manifest the app checks before it installs these bytes

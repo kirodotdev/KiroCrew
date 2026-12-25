@@ -15,7 +15,8 @@ the same object: write one of those, exactly; there is nothing else to look up.
   of waiting. A draft whose checks have RESOLVED is judged on them like any
   other PR, so a green draft passes. A pass names the head it judged
   (`head <sha>: ...`), read before and after `gh pr checks`; a head that moved
-  in between reads `pending`, so evaluate again.
+  in between reads `pending`, so evaluate again. A `gh` that could not read the
+  checks (no such PR, no checks reported, no login) reads `error`, never `fail`.
 - **`pr_merged`**: a PR has merged, also via `gh`, with `repo` required. An
   open PR reads `pending`; one closed without merging reads `fail`. A pass
   names the final head and the merge commit. To hold the merge to the code

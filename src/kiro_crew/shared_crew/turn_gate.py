@@ -32,6 +32,7 @@ from kiro_crew.metrics.feature_usage import record_channel_message
 from kiro_crew.metrics.usage_attrs import TRIGGER_MONITOR, TRIGGER_USER, set_current_trigger
 from kiro_crew.shared_crew import admission_entry
 from kiro_crew.shared_crew import admission_gate as _gate
+from kiro_crew.shared_crew import admission_parked as _parked
 from kiro_crew.shared_crew.admission import OperationKind, ReasonCode
 from kiro_crew.shared_crew.contracts import Principal
 from kiro_crew.shared_crew.work_store import new_work_id
@@ -51,6 +52,11 @@ _IN_CHANNEL_TURN: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 _QUEUED_WORK: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
     "shared_crew_queued_work", default=()
+)
+#: The drained entries were all people's own sends (none restored), so a turn
+#: admitted afresh for them waits while its chat is open, as their parked work did.
+_QUEUED_BY_PERSON: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "shared_crew_queued_by_person", default=False
 )
 
 #: Turn actors that are a person. Every other recorded actor is automation.
@@ -134,11 +140,13 @@ def independent_turn() -> Iterator[None]:
     admitted = _ADMITTED_WORK.set("")
     initiator = _INITIATOR.set("")
     queued = _QUEUED_WORK.set(())
+    by_person = _QUEUED_BY_PERSON.set(False)
     channel = _IN_CHANNEL_TURN.set(False)
     try:
         yield
     finally:
         _IN_CHANNEL_TURN.reset(channel)
+        _QUEUED_BY_PERSON.reset(by_person)
         _QUEUED_WORK.reset(queued)
         _INITIATOR.reset(initiator)
         _ADMITTED_WORK.reset(admitted)
@@ -162,15 +170,27 @@ def queued_work(entries: Iterable[Mapping[str, Any]]) -> Iterator[None]:
     (``admission_entry.admit_queued_send``); the drain's turn runs as that work
     rather than being admitted a second time.
     """
-    token = _QUEUED_WORK.set(tuple(admission_entry.queued_work_ids(entries)))
+    entries = list(entries)
+    work_ids = admission_entry.queued_work_ids(entries)
+    # Their entries left the queue for this turn, not for a cancel: keep the work.
+    _parked.note_handed_off(_gate.installed_service(), work_ids)
+    token = _QUEUED_WORK.set(tuple(work_ids))
+    person = _QUEUED_BY_PERSON.set(bool(_queued_people(entries)))
     try:
         yield
     finally:
+        _QUEUED_BY_PERSON.reset(person)
         _QUEUED_WORK.reset(token)
 
 
 def queued_initiator(entries: Iterable[Mapping[str, Any]]) -> str:
     """The budget of the one person every live queue entry names as its author, else ``""``."""
+    authors = _queued_people(entries)
+    return authors.pop() if len(authors) == 1 else ""
+
+
+def _queued_people(entries: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The budgets of the people who wrote *entries*; empty unless every one is a live person's."""
     from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
     from kiro_crew.shared_crew.attribution import is_person, message_author
     from kiro_crew.shared_crew.identity import budget_id
@@ -178,13 +198,13 @@ def queued_initiator(entries: Iterable[Mapping[str, Any]]) -> str:
     authors: set[str] = set()
     for entry in entries:
         if entry.get(RESTORED_QUEUE_KEY):
-            return ""
+            return set()
         meta = entry.get("meta")
         author = message_author(meta if isinstance(meta, Mapping) else None)
         if not is_person(author):
-            return ""
+            return set()
         authors.add(budget_id(author.id))
-    return authors.pop() if len(authors) == 1 else ""
+    return authors
 
 
 def admission_active() -> bool:
@@ -334,6 +354,7 @@ async def admit_turn(
     session_key: str,
     text: str,
     operation: OperationKind = OperationKind.CHAT_TURN,
+    wait_while: Callable[[], bool] | None = None,
 ) -> _gate.Admission | None:
     """Admit one turn charged to *budget_key*; None when it runs unadmitted.
 
@@ -350,6 +371,7 @@ async def admit_turn(
         idempotency_key="srv-" + new_work_id(),
         digest=_gate.request_digest(operation.value, session_key, text),
         request_bytes=len(text.encode("utf-8", "replace")),
+        wait_while=wait_while,
     )
     return None if admission.passthrough else admission
 
@@ -374,9 +396,11 @@ async def gate_turn(
     admitted = _ADMITTED_WORK.get()
     initiator = _INITIATOR.get()
     parked = list(_QUEUED_WORK.get())
+    by_person = _QUEUED_BY_PERSON.get()
     _ADMITTED_WORK.set("")
     _INITIATOR.set("")
     _QUEUED_WORK.set(())
+    _QUEUED_BY_PERSON.set(False)
     nested = int(kwargs.get("_prompt_depth") or 0) > 0
     if admitted or nested:
         start_total = getattr(slot, "total_messages", 0)
@@ -395,6 +419,9 @@ async def gate_turn(
             budget_key=budget,
             session_key=effective_session_key(slot) or slot.key,
             text=text,
+            # A person's drained messages (re-admitted after a merge was dropped)
+            # wait while their chat is open; every other turn keeps the expiry.
+            wait_while=(lambda: slot_is_live(state, slot)) if by_person else None,
         )
     if admission is None:
         from kiro_crew.shared_crew import access_set

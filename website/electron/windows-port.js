@@ -360,10 +360,16 @@ async function windowsProcessCommand(
   // A redirected console writes in the OEM code page, which turns a non-ASCII
   // install path into replacement characters once it is read back as UTF-8.
   // Write UTF-8 without a BOM so the path arrives byte-for-byte.
-  const script = `[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; `
-    + `$p = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = ${safePid}"; `
-    + `if ($null -ne $p -and $p.ExecutablePath) { `
-    + `[Console]::Out.Write(('"' + $p.ExecutablePath + '" ' + $p.CommandLine).Trim()) }`;
+  //
+  // The script runs no cmdlet: the first cmdlet makes Windows PowerShell load
+  // and analyse modules from PSModulePath, which an inherited PowerShell 7
+  // path or a large module folder can stretch to 13-16 s, past the budget.
+  // The [wmisearcher] accelerator asks WMI directly and costs ~0.2 s.
+  const script = `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); `
+    + `foreach ($p in ([wmisearcher]'SELECT ExecutablePath, CommandLine FROM Win32_Process `
+    + `WHERE ProcessId = ${safePid}').Get()) { `
+    + `if ($p.ExecutablePath) { `
+    + `[Console]::Out.Write(('"' + $p.ExecutablePath + '" ' + $p.CommandLine).Trim()) } }`;
   try {
     const command = (await execFileText(
       execFileFn,

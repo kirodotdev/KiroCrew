@@ -131,18 +131,21 @@ def test_list_clone_branches_refuses_a_directory_that_is_not_a_clone(tmp_path):
 def test_list_clone_branches_puts_the_default_first_and_drops_refs_it_must_not_offer(
     monkeypatch, tmp_path
 ):
-    # git prints the bare `origin` for origin/HEAD; `cand/` branches are the spine's throwaways.
+    # A local branch named `origin` is no base; `cand/` branches are the spine's throwaways.
     refs = (
-        "main\norigin\norigin/HEAD\norigin/main\ncand/x\norigin/cand/y\nmain\nbad name\n-evil\n\n"
+        "refs/heads/main\nrefs/heads/origin\nrefs/remotes/origin/HEAD\nrefs/remotes/origin/main\n"
+        "refs/heads/cand/x\nrefs/remotes/origin/cand/y\nrefs/heads/main\nrefs/heads/bad name\n"
+        "refs/heads/-evil\n\n"
     )
-    listing, head = _git(0, refs + "feature/z\n"), _git(0, "origin/main\n")
+    listing = _git(0, refs + "refs/heads/feature/z\n")
+    head = _git(0, "refs/remotes/origin/main\n")
     clone, run = _safe_clone(monkeypatch, tmp_path, listing, head)
     assert clone_setup.list_clone_branches(clone) == (["origin/main", "feature/z", "main"], "")
     where = str(clone.absolute())
     list_argv, head_argv = (c.args[0] for c in run.call_args_list)
-    assert list_argv[:5] == ["git", "-C", where, "for-each-ref", "--format=%(refname:short)"]
+    assert list_argv[:5] == ["git", "-C", where, "for-each-ref", "--format=%(refname)"]
     assert list_argv[5:] == ["refs/remotes/origin", "refs/heads"]
-    assert head_argv[3:] == ["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]
+    assert head_argv[3:] == ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]
 
 
 @pytest.mark.parametrize(
@@ -152,8 +155,14 @@ def test_list_clone_branches_puts_the_default_first_and_drops_refs_it_must_not_o
             [_git(128, "", "fatal: not a git repository\n")],
             ([], "could not list branches: fatal: not a git repository"),
         ),
-        ([_git(0, "origin\norigin/HEAD\ncand/a\n")], ([], "no branches found in the clone")),
-        ([_git(0, "main\ndev\n"), _git(1)], (["dev", "main"], "")),  # no origin/HEAD: alphabetical
+        (
+            [_git(0, "refs/remotes/origin/HEAD\nrefs/heads/cand/a\n")],
+            ([], "no branches found in the clone"),
+        ),
+        (  # no origin/HEAD: alphabetical
+            [_git(0, "refs/heads/main\nrefs/heads/dev\n"), _git(1)],
+            (["dev", "main"], ""),
+        ),
     ],
 )
 def test_list_clone_branches_reports_a_failed_or_empty_listing(
@@ -199,5 +208,5 @@ def test_checkout_branch_checks_out_what_it_fetched_or_reports_why_not(
     assert [c.args[0][skip:] for c in run.call_args_list] == [
         ["rev-parse", "--abbrev-ref", "HEAD"],
         ["fetch", "--quiet", "origin", "dev"],
-        ["checkout", "-B", "dev", "origin/dev"],
+        ["checkout", "-B", "dev", "refs/remotes/origin/dev"],
     ]

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -1233,6 +1234,54 @@ class TestConductorMode:
         finally:
             overlay.unlink(missing_ok=True)
 
+    @pytest.mark.parametrize(
+        ("text", "state"),
+        [
+            (None, "absent"),
+            (
+                json.dumps({"slack": {"conductor_mode": True, "code_channel_dispatch": True}}),
+                "pinned",
+            ),
+            ("{ torn", "unreadable"),
+        ],
+        ids=["absent", "pinned", "unreadable"],
+    )
+    def test_one_get_reads_the_overlay_once(
+        self, env: dict, monkeypatch: pytest.MonkeyPatch, text: str | None, state: str
+    ) -> None:
+        # Settings > Channels polls this GET, so the view answers every overlay
+        # field from one read of config.local.json. Stored on, so the
+        # conductor-agent gate consults the overlay too.
+        _with_slack(env, {"conductor_mode": True})
+        overlay = loader.config_local_path()
+        overlay.parent.mkdir(parents=True, exist_ok=True)
+        if text is not None:
+            overlay.write_text(text, encoding="utf-8")
+        reads: list[Path] = []
+        real = loader.read_endorsed_config_text
+
+        def _counting(path: Path, *args: Any, **kwargs: Any) -> str:
+            # Only this module's reads: the config load's own read, made only
+            # while its cache is cold, is not the view's.
+            frame = sys._getframe(1)
+            while frame is not None and frame.f_globals.get("__name__") != scs.__name__:
+                frame = frame.f_back
+            if frame is not None and Path(path) == overlay:
+                reads.append(Path(path))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(loader, "read_endorsed_config_text", _counting)
+        try:
+            status, body = _call(env, "GET")
+        finally:
+            overlay.unlink(missing_ok=True)
+        assert status == 200, body
+        assert len(reads) == 1, f"{len(reads)} reads of config.local.json for one GET"
+        assert body["conductor_mode_overlay_state"] == state
+        assert body["code_channel_dispatch_overlay_state"] == state
+        assert body["code_channel_dispatch_overlay"] is (state != "absent")
+        assert body["code_channel_dispatch_on_enable"] is (state == "absent")
+
     def test_where_conductor_mode_is_not_offered_the_usual_order_applies(
         self, env: dict, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1396,6 +1445,7 @@ class TestDrift:
             "channels:write.invites",
             "chat:write.customize",
             "code_channels:manage",
+            "groups:history",
             "groups:write.invites",
             "pins:write",
         )
@@ -1403,12 +1453,14 @@ class TestDrift:
     def test_switch_turned_off_reports_extra_scopes_only(self) -> None:
         got = _probe(_FakeClient(_scopes(_CC) + ",emoji:read"), frozenset())
         assert got.status == scope_probe.STATUS_UP_TO_DATE
-        # emoji:read is the user's own addition, not drift.
+        # emoji:read is the user's own addition, not drift. This probe is handed
+        # every known scope; manifest_status leaves groups:history out of them.
         assert got.extra_scopes == (
             "canvases:write",
             "channels:write.invites",
             "chat:write.customize",
             "code_channels:manage",
+            "groups:history",
             "groups:write.invites",
             "pins:write",
         )
@@ -1585,6 +1637,26 @@ class TestDrift:
         assert got["install"]["missing_scopes"] == [] and scope not in got["required_scopes"]
         assert got["install"]["extra_scopes"] == ([] if threads else [scope])
 
+    @pytest.mark.parametrize("holds", [False, True], ids=["new-app", "older-app"])
+    def test_private_channel_history_is_neither_missing_nor_a_leftover(
+        self, monkeypatch: pytest.MonkeyPatch, holds: bool
+    ) -> None:
+        # The default manifest does not ask for groups:history. An app without
+        # it is up to date, and an app that holds it reads its private channels
+        # with it, so it is never offered for removal.
+        import slack_sdk.web.async_client as sdk
+
+        scope = slack_manifest.PRIVATE_HISTORY_SCOPE
+        base = slack_manifest.requirements(frozenset()).bot_scopes
+        assert scope not in base and scope in slack_manifest.requirements(_CC).bot_scopes
+        granted = base | {scope} if holds else base
+        monkeypatch.setattr(
+            sdk, "AsyncWebClient", lambda **kw: _FakeClient(",".join(sorted(granted)))
+        )
+        got = asyncio.run(scs.manifest_status(loader.KiroCrewConfig(), "xoxb-test", refresh=True))
+        assert got["install"]["status"] == scope_probe.STATUS_UP_TO_DATE
+        assert got["install"]["missing_scopes"] == [] and got["install"]["extra_scopes"] == []
+
 
 class TestStatusReadKeepsARemovedToken:
     def test_the_status_read_does_not_put_back_a_token_the_watcher_removed(
@@ -1642,20 +1714,19 @@ def test_the_switch_description_counts_the_scopes_it_adds(catalog: Path) -> None
 @pytest.mark.parametrize("catalog", _HAND_WRITTEN, ids=lambda p: p.name)
 def test_the_slack_mcp_details_count_the_user_scopes_it_asks_for(catalog: Path) -> None:
     # Same rule as Code channels: the number in the copy follows the manifest.
-    # It is the user scopes the manifest lists with the switch on (they replace
-    # the older list), and it lives in the row's "What this adds" disclosure;
-    # the description itself stays in plain words and states no number. The
-    # second number is how many of them are new to an app without the switch,
-    # the same count the update panel's Slack tools box titles itself with.
+    # It is the user scopes the manifest lists with the switch on, and it lives
+    # in the row's "What this adds" disclosure; the description itself stays in
+    # plain words and states no number. Without the switch the manifest asks
+    # for no user scope, so every one of them is new and the copy says so once.
     on = slack_manifest.requirements(frozenset({slack_manifest.SLACK_MCP})).user_scopes
     off = slack_manifest.requirements(frozenset()).user_scopes
-    count, new = len(on), len(on - off)
+    assert off == frozenset()
+    count = len(on)
     copy = json.loads(catalog.read_text(encoding="utf-8"))["pages"]["settings"]["slackPanel"][
         "slackCode"
     ]
     details = copy["slack_mcp_details"]
     assert re.findall(r"\d+", details) == [
-        str(count),
-        str(new),
-    ], f"{catalog.name}: {details!r} should say {count} ({new} new) and no other number"
+        str(count)
+    ], f"{catalog.name}: {details!r} should say {count} and no other number"
     assert re.findall(r"\d+", copy["slack_mcp_desc"]) == [], catalog.name

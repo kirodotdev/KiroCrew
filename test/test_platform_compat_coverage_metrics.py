@@ -33,9 +33,7 @@ pytestmark = [
 ]
 
 
-# ---------------------------------------------------------------------------
 # Resource / system metrics
-# ---------------------------------------------------------------------------
 
 
 def _fake_resource(monkeypatch: pytest.MonkeyPatch, **members: Any) -> None:
@@ -480,6 +478,24 @@ class TestProcSubtreeSampleWindows:
         # Two CPU seconds read as 200 ticks of the 100 Hz clock the sweep divides by.
         assert sample == pc.SubtreeSample(3072, 200, None, None, -1)
         assert sorted(closed) == [900, 901]
+
+    def test_each_member_is_read_before_its_validating_handle_closes(self, monkeypatch):
+        # An open handle keeps its PID from being reused, so the process read by PID
+        # is the one the walk validated.
+        events: list = []
+        self._tree(monkeypatch, events)
+
+        def read(kind: str, pid: int) -> int:
+            events.append((kind, pid))
+            return 1024 * 1024
+
+        monkeypatch.setattr(pc, "proc_rss_bytes_for_pid", lambda pid: read("rss", pid))
+        monkeypatch.setattr(pc, "proc_cpu_nanos_for_pid", lambda pid: read("cpu", pid))
+
+        assert pc.proc_subtree_sample(500).rss_kb == 2048
+        assert len(events) == 6, events
+        assert set(events[:4]) == {("cpu", 500), ("cpu", 501), ("rss", 500), ("rss", 501)}, events
+        assert set(events[4:]) == {900, 901}, events
 
     def test_a_skipped_reading_is_not_read(self, monkeypatch):
         def _refuse(_pid: int) -> int:

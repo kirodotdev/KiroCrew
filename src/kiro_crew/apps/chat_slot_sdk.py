@@ -36,7 +36,8 @@ must not choose:
 * **Crew log.** :meth:`ChatSlotSDK.append_log_entry` appends an entry under this
   app's own type namespace to the crew log of its own live slot, bounded in size and
   in a per-app byte budget, and :meth:`ChatSlotSDK.read_log` reads back only those
-  entries (``chat_slot_crew_log``).
+  entries (``chat_slot_crew_log``), and, asked, the gateway-written entries of the core
+  types a former built-in's pin row names.
 
 Present on ``ctx.chat_slots`` only when the manifest declares
 ``permissions.chatSlots`` as the literal ``true`` (App Kit seam level 7). Every
@@ -60,6 +61,8 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
 from kiro_crew.apps.agent_turn_sdk import _KEY_ID_RE
 from kiro_crew.apps.scrub_sdk import ScrubSDK
+from kiro_crew.chat_names import audited, makes_no_chat, usable
+from kiro_crew.execution_context import MEMORY_MODES
 
 if TYPE_CHECKING:
     from kiro_crew.apps.chat_slot_crew_log import SlotLogAppend, SlotLogCursor, SlotLogRead
@@ -176,8 +179,10 @@ def _with_usable_send_id(meta: dict[str, Any] | None) -> dict[str, Any] | None:
 
     ``chat_delivery.normalize_send_id``, read when called: the shape (the id
     alphabet, at most ``SEND_ID_MAX_LEN``) and a credential scan that finds nothing.
-    A refused id is removed, never rewritten, as every dashboard send treats it.
+    A refused id is removed, never rewritten, as every dashboard send treats it. An id
+    of the Crew API's own form is removed too (``crew_api_chat_stream``).
     """
+    meta = _host("kiro_crew.dashboard.crew_api_chat_stream", "without_message_ids")(meta) or None
     if not isinstance(meta, dict) or "sendId" not in meta:
         return meta
     normalize = _host("kiro_crew.dashboard.chat_delivery", "normalize_send_id")
@@ -185,6 +190,23 @@ def _with_usable_send_id(meta: dict[str, Any] | None) -> dict[str, Any] | None:
         return meta
     kept = {key: value for key, value in meta.items() if key != "sendId"}
     return kept or None
+
+
+def _birth_memory_mode(memory_mode: str | None) -> str:
+    """The memory mode *memory_mode* names, as the slot store spells it; ``""`` for none.
+
+    ``"normal"`` is the dashboard's label for ``"persistent"``. Any other value than the
+    store's three modes raises :class:`ValueError`.
+    """
+    if not memory_mode:
+        return ""
+    mode = "persistent" if memory_mode == "normal" else memory_mode
+    if mode not in MEMORY_MODES:
+        raise ValueError(
+            f"memory_mode must be one of 'normal', 'persistent', 'incognito', 'temporary', "
+            f"not {memory_mode!r}"
+        )
+    return mode
 
 
 class ChatSlotSDK:
@@ -363,7 +385,10 @@ class ChatSlotSDK:
         state as its own sidebar row answers it (running, queued, waiting on an
         approval or a person, interrupted), its agent, workspace and model, and the
         role of each row it holds, never a row's text
-        (``chat_slot_status.slot_status``). Answers without blocking.
+        (``chat_slot_status.slot_status``). Seam level 52 adds the model's pick
+        generation and whether the runtime wrote it, the backend's verdict on the model,
+        and whether a retry carrying a turn's consumption callbacks is queued, never the
+        entry or a callback. Answers without blocking.
         """
         slot = self.get(state, key)
         if slot is None:
@@ -409,6 +434,7 @@ class ChatSlotSDK:
         model: str | None = None,
         agent: str | None = None,
         workspace: str | None = None,
+        memory_mode: str | None = None,
     ) -> tuple[Any, bool]:
         """This app's slot under *key*, created when absent: ``(slot, created)``.
 
@@ -432,7 +458,7 @@ class ChatSlotSDK:
         ``permissions.hiddenSessions``. It is asked of a new slot only, and only
         while ``may_hide_sessions`` holds for this app (read off the event loop);
         otherwise :class:`ChatSlotRefused` and nothing is created. An existing slot
-        keeps the mode it has.
+        keeps the mode it has; :meth:`set_hidden` changes it.
 
         *project* and *model* (seam level 21) are stamped on a new slot only, as
         ``POST /api/chat/slots`` stamps a create's: *project* is judged by the same
@@ -456,11 +482,27 @@ class ChatSlotSDK:
         *workspace*, the agent's bound workspace is stamped, the one the route derives;
         a *workspace* is stamped as named, as ``POST /api/chat/slots/{slot}/workspace``
         takes one. ``""`` or ``None`` leaves either to the slot's default.
+
+        *memory_mode* (seam level 102) is stamped on a new slot only, as
+        ``POST /api/chat/slots`` stamps a create's: ``"persistent"`` (``"normal"`` is
+        accepted for it), ``"incognito"`` or ``"temporary"``; anything else raises
+        :class:`ValueError` and creates nothing. ``""`` or ``None`` leaves the slot's
+        default, ``"persistent"``. An existing slot keeps the mode it has, and a mode
+        can only be tightened afterwards, never loosened, so the app's pick cannot
+        reopen what the Gateway has already closed.
         """
         self.check_key(key)
-        for name, value in (("model", model), ("agent", agent), ("workspace", workspace)):
+        for name, value in (
+            ("model", model),
+            ("agent", agent),
+            ("workspace", workspace),
+            ("memory_mode", memory_mode),
+        ):
             if value is not None and not isinstance(value, str):
                 raise ValueError(f"{name} must be a string")
+        birth_memory_mode = _birth_memory_mode(memory_mode)
+        if not (key := await usable(state, key, self._app, own=True) or ""):
+            raise ValueError(audited("chat_slot_create", self._app))
         existing = state.get_slot(key)
         birth_project = ""
         birth_workspace = ""
@@ -491,6 +533,8 @@ class ChatSlotSDK:
             self._require_own(existing)
             await _load_window(existing)
             return existing, False
+        if makes_no_chat(key):  # its chat closed meanwhile
+            raise ValueError(audited("chat_slot_create", self._app))
         # An empty model leaves the choice to the chat runner, as the route does, and
         # an empty agent or workspace leaves the slot's own default.
         chosen: dict[str, Any] = {
@@ -499,6 +543,7 @@ class ChatSlotSDK:
                 ("model", model),
                 ("agent", agent),
                 ("workspace", workspace or birth_workspace),
+                ("memory_mode", birth_memory_mode),
             )
             if value
         }
@@ -622,6 +667,45 @@ class ChatSlotSDK:
         revoke = _host("kiro_crew.apps.chat_slot_controls", "revoke_trust")
         return bool(revoke(state, slot, app=self._app))
 
+    async def set_hidden(self, state: Any, slot: Any, hidden: bool) -> bool:
+        """Take this app's idle *slot* out of the session lists, or put it back; whether it moved.
+
+        Seam level 103. ``True`` switches the slot to this app's own mode, the mode
+        :meth:`open` gives a hidden chat, and ``False`` to a plain chat, through the switch
+        ``PATCH /api/chat/slots/{slot}/mode`` runs (``chat_folders._switch_slot_mode``).
+        Hiding is taken only while ``may_hide_sessions`` holds for this app (read off the
+        event loop) and only from plain or this app's own mode. ``False`` while a turn or
+        subagent work runs on the slot: nothing changes, so ask again later.
+        :class:`ChatSlotRefused`, with one denial row each as the route writes, for a slot
+        that is not this app's live one or whose transcript is not its own and for a member
+        thread, and, when hiding, for a crew-bound slot, a slot in another mode, or an app
+        that may not hide. ``False`` makes any other slot plain, as the route does.
+        """
+        self._require_live_audited(state, slot, "chat.slot_mode")
+        if not isinstance(hidden, bool):
+            raise ValueError("hidden must be a bool")
+        folders = "kiro_crew.dashboard.chat_folders"
+        history_key = _host(folders, "slot_history_key")(slot)
+        if not _host(folders, "app_owns_transcript")(state._slots, self._app, history_key):
+            self._audit_denial(
+                "chat.slot_mode", slot.key, "app does not own this slot's transcript"
+            )
+            raise ChatSlotRefused(f"the transcript of chat slot {slot.key!r} is not this app's")
+        switch = _host(folders, "_switch_slot_mode")
+        status, body = await switch(
+            state,
+            slot.key,
+            slot,
+            self._app if hidden else "",
+            app=self._app,
+            history_key=history_key,
+        )
+        if status == 200:
+            return True
+        if body.get("code") == "session_running":
+            return False
+        raise ChatSlotRefused(f"chat slot {slot.key!r} was not switched: {body.get('error')}")
+
     def set_close_hooks(
         self,
         on_closed: Callable[[str], Awaitable[None] | None],
@@ -683,7 +767,11 @@ class ChatSlotSDK:
         it is already there. *user_origin* says a person sent this text (so a
         session directive in it may act on the user's behalf) and *typed* that
         they typed it rather than composed it from a template; both default to
-        the cautious answer. *on_consumed* and *on_irreversibly_consumed* are the
+        the cautious answer. The app's own message (no *user_origin*) finishes
+        without the turn-complete chime, and a person's message (*user_origin*,
+        typed or not) finishes with it; this marks the sound only, never the actor
+        or the authority.
+        *on_consumed* and *on_irreversibly_consumed* are the
         chat runner's own consumption callbacks, passed through. A slot restored as
         a sidebar row must come through :meth:`open` or :meth:`restore` first, which
         read its rows in off the event loop; one that has not raises
@@ -704,7 +792,14 @@ class ChatSlotSDK:
         if reservation is not None and getattr(slot, "task", None) is reservation:
             slot.task = None
         if getattr(slot, "running", False):
-            self._queue(state, slot, message, meta=meta, user_origin=user_origin and typed)
+            self._queue(
+                state,
+                slot,
+                message,
+                meta=meta,
+                user_origin=user_origin and typed,
+                person_sent=user_origin,
+            )
             return None
         run_chat = _host("kiro_crew.dashboard.chat_runner", "_run_chat")
         spawn = _host("kiro_crew.dashboard.turn_dispatch", "spawn_guarded_turn")
@@ -727,6 +822,8 @@ class ChatSlotSDK:
             _directive_user_origin=user_origin,
             _message_is_typed=typed,
             _turn_actor=_APP_TURN_ACTOR,
+            # Only the app's own send is known automation; a person's chimes.
+            _sound_automation=None if user_origin else True,
             _on_consumed=on_consumed,
             _on_irreversibly_consumed=on_irreversibly_consumed,
         )
@@ -753,6 +850,7 @@ class ChatSlotSDK:
         *,
         meta: dict[str, Any] | None,
         user_origin: bool,
+        person_sent: bool,
     ) -> None:
         try:
             # An app slot is scoped, so an UNSTAMPED entry would fail the drain's
@@ -760,12 +858,18 @@ class ChatSlotSDK:
             # at admission, as every plain queue producer does.
             containment_meta = _host("kiro_crew.dashboard.session_control", "containment_meta")
             actor_key = _host("kiro_crew.dashboard.chat_delivery", "TURN_ACTOR_META_KEY")
+            sound_key = _host("kiro_crew.dashboard.chat_delivery", "SOUND_AUTOMATION_META_KEY")
+            # Sound only: the app's own send drains quietly, a person's chimes. The
+            # SDK sets the mark, so a caller's own copy of the key is dropped.
+            entry_meta = {k: v for k, v in (meta or {}).items() if k != sound_key}
+            sound = {} if person_sent else {sound_key: True}
             slot.queue_append(
                 message,
                 meta={
-                    **(meta or {}),
+                    **entry_meta,
                     **containment_meta(state, slot),
                     actor_key: _APP_TURN_ACTOR,
+                    **sound,
                 },
                 directive_user_origin=user_origin,
             )
@@ -829,8 +933,38 @@ class ChatSlotSDK:
         a pending subagent synthesis. A stop that only ended the turn would hand the
         agent its next prompt. :meth:`stop_turn` and :meth:`archive` call this
         before they stop anything; call it yourself only to clear without stopping.
+
+        A peer's steer held for the turn's next tool call is dropped too (the turn's
+        hand-off would queue it at the head), and its sender is told, as a hard stop
+        tells it.
         """
         self._require_own(slot)
+        self._discard_queued(slot, self._state(None))
+
+    def _discard_queued(self, slot: Any, state: Any) -> None:
+        """:meth:`discard_queued` with the dashboard *state* a held steer's notice needs.
+
+        A sub-agent report it drops, queued or held, has its delivery settled as the
+        dashboard's own discards settle it, so a restart does not announce it again.
+        """
+        if getattr(slot, "_deferred_steers", None):
+            try:
+                self._discard_held_steers(state, slot)
+            except Exception:
+                logger.debug("%s: could not discard held steers", self._app, exc_info=True)
+        self._forget_pending_steers(slot)
+        # Reports as a Stop's hold reads them: the ledger is keyed by a report's text.
+        queue_drain = "kiro_crew.dashboard.chat_turn.queue_drain"
+        kind = _host("kiro_crew.dashboard.chat_utils", "SUBAGENT_COMPLETION_KIND")
+        replays = _host(queue_drain, "_REPLAYS_COMPLETION_KEY")
+        dropped = [
+            item["content"]
+            for attr in ("_queue", "_held_reports")
+            for item in getattr(slot, attr, None) or ()
+            if isinstance(item, dict)
+            and (item.get("kind") == kind or item.get(replays) is True)
+            and isinstance(item.get("content"), str)
+        ]
         # ``_held_reports``: the sub-agent reports a person's Stop set aside.
         for attr in ("_queue", "_pending_steers", "_held_reports"):
             seq = getattr(slot, attr, None)
@@ -840,10 +974,56 @@ class ChatSlotSDK:
                 seq.clear()
             except Exception:
                 logger.debug("%s: could not clear %s", self._app, attr, exc_info=True)
+        if dropped:
+            try:
+                _host(queue_drain, "settle_drained_subagent_notices")(state, slot, dropped)
+            except Exception:
+                logger.debug("%s: could not settle the dropped reports", self._app, exc_info=True)
         try:
             slot._pending_synthesis = False
         except Exception:
             logger.debug("%s: could not clear the pending synthesis", self._app, exc_info=True)
+
+    def _forget_pending_steers(self, slot: Any) -> None:
+        """Drop each pending steer with the per-text records kept beside it.
+
+        Those records are keyed by the text alone, so one left behind is read as the
+        provenance of the next steer with the same text: an automation origin on a
+        person's words. A steer whose RPC is still awaiting keeps its records, which
+        that call settles itself when it resumes.
+        """
+        in_flight = getattr(slot, "_steer_rpc_in_flight", None) or ()
+        forget = _host("kiro_crew.dashboard.steer_retract", "forget_pending_steer")
+        for message in list(getattr(slot, "_pending_steers", None) or ()):
+            if message in in_flight:
+                continue
+            try:
+                forget(slot, message)
+            except Exception:
+                logger.debug("%s: could not forget a pending steer", self._app, exc_info=True)
+
+    def _discard_held_steers(self, state: Any, slot: Any) -> None:
+        """Discard *slot*'s held steers, telling each sender, as ``turn_stop`` does."""
+        containment = importlib.import_module(
+            "kiro_crew.dashboard.session_control_parts.delivery_containment"
+        )
+
+        def _notify(held: Any) -> None:
+            if state is None:
+                return
+            containment.notify_send_origin_discarded(
+                state,
+                entry_meta=held.origin_meta,
+                target_slot=slot,
+                text=held.text,
+                cause=(
+                    containment.SEND_DISCARD_HARD_STOP_STEER
+                    if held.steer_id in slot._deferred_steer_delivered
+                    else containment.SEND_DISCARD_HARD_STOP
+                ),
+            )
+
+        _host("kiro_crew.dashboard.deferred_steer", "discard_all")(slot, _notify)
 
     async def stop_turn(self, state: Any, slot: Any) -> bool:
         """Stop the turn running on this app's *slot*, keeping the slot and its transcript.
@@ -857,7 +1037,7 @@ class ChatSlotSDK:
         if not getattr(slot, "running", False):
             return False
         history_key = _host("kiro_crew.dashboard.chat_utils", "_history_key_for")(slot.key)
-        self.discard_queued(slot)
+        self._discard_queued(slot, state)
         # Read before the cooperative stop's await: the turn can end during it and a
         # successor take ``slot.task``, which this stop must not cancel.
         task = getattr(slot, "task", None)
@@ -900,7 +1080,7 @@ class ChatSlotSDK:
         self._require_own(slot)
         if state.get_slot(slot.key) is not slot:
             return True
-        self.discard_queued(slot)
+        self._discard_queued(slot, state)
         task = getattr(slot, "task", None)
         if task is not None and not task.done():
             task.cancel()
@@ -914,7 +1094,7 @@ class ChatSlotSDK:
                 return True
             # The wait is an await: a send in it may have queued work again, and the
             # queue's hand-off may already have started the next turn on this slot.
-            self.discard_queued(slot)
+            self._discard_queued(slot, state)
             successor = getattr(slot, "task", None)
             if successor is not None and successor is not task and not successor.done():
                 logger.warning(
@@ -931,10 +1111,17 @@ class ChatSlotSDK:
             return False
         return True
 
+    @staticmethod
+    def _app_rows(rows: Any) -> list[Any]:
+        # A call's own fields are for the machine owner alone.
+        clean = _host("kiro_crew.dashboard.crew_tool_data", "rows_without_tool_data")
+        return list(clean(rows))
+
     async def transcript(self, state: Any, key: str) -> list[Any]:
         """The rows of this app's slot *key*: the live slot's, else the saved ones.
 
-        Raw rows, as the slot holds them: redact before serving them anywhere. A
+        Raw rows, as the slot holds them less what only the owner reads
+        (``dashboard/crew_tool_data.META_KEY``): redact before serving them anywhere. A
         live slot under *key* that is not this app's yields ``[]``, and so does a
         saved transcript that does not record this app as its owner. Every disk
         read runs off the event loop.
@@ -946,7 +1133,7 @@ class ChatSlotSDK:
                 return []
             await _load_window(live)
             if getattr(live, "messages", None):
-                return list(live.messages)
+                return self._app_rows(live.messages)
         log = getattr(state, "conversation_log", None)
         if log is None:
             return []
@@ -955,7 +1142,7 @@ class ChatSlotSDK:
         def _read() -> list[Any]:
             if self._saved_owner(state, key) != self._app:
                 return []
-            return list(log.read_messages(history_key) or [])
+            return self._app_rows(log.read_messages(history_key) or [])
 
         return await asyncio.to_thread(_read)
 
@@ -980,7 +1167,13 @@ class ChatSlotSDK:
         return await append(self, state, key, action, data)
 
     async def read_log(
-        self, state: Any, key: str, *, since: SlotLogCursor | None = None, limit: int = 0
+        self,
+        state: Any,
+        key: str,
+        *,
+        since: SlotLogCursor | None = None,
+        limit: int = 0,
+        legacy: bool = False,
     ) -> SlotLogRead:
         """This app's own entries in the crew log of its slot *key*, oldest first (seam level 30).
 
@@ -993,11 +1186,18 @@ class ChatSlotSDK:
         (``restarted``). *limit* caps the entries returned (``0`` is the most a read
         returns), and a read it stops answers ``complete=False``
         (``chat_slot_crew_log.read_entries``).
+
+        *legacy* (seam level 53) also returns, from the same units, the entries of the
+        core types this app's adoption pin row names (``legacyLogEntryTypes``) that the
+        gateway's own writer signed: the record a former built-in's ledger appended before
+        this seam existed. Each carries its whole type as ``legacy_type``. With no such
+        row, or a row naming none, it reads what a read without it reads; a pin table or
+        row that cannot be read refuses the read as ``crew_log_unreadable`` and is audited.
         """
         read = _host("kiro_crew.apps.chat_slot_crew_log", "read_entries")
         most = int(_host("kiro_crew.apps.chat_slot_crew_log", "READ_LIMIT"))
         chosen = most if limit == 0 and not isinstance(limit, bool) else limit
-        return await read(self, state, key, since=since, limit=chosen)
+        return await read(self, state, key, since=since, limit=chosen, legacy=legacy)
 
     # ── AutoNudge ───────────────────────────────────────────────────────────
 

@@ -15,13 +15,16 @@ import { useTerminalEnabled } from '../utils/terminalRegistry'
 import { Toggle, SearchInput, FilteredEmpty } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { useKeyboardLayout } from '../hooks/useNavShortcutHint'
 import { shortcutPlatform, useShortcutBindings } from '../hooks/useKeyboardShortcuts'
 import { matchShortcutEvent } from '../lib/shortcutRegistry'
+import { isSubmitCommentsChordTaken, useSubmitCommentsChordTaken } from './submitCommentsShortcut'
 
 import { i18nT } from '../i18n/t'
 
-// Escape stays on the modal's own document listener, which clears the search
+// Escape stays on the modal's own Escape-stack layer, which clears the search
 // before it closes, so the trap is wired with Escape off and a no-op in its place.
 const NO_ESCAPE = () => {}
 /**
@@ -101,6 +104,8 @@ export function groupShortcuts(group: string, macCtrl: boolean): ShortcutDef[] {
   const out: ShortcutDef[] = []
   for (const s of DEFAULT_SHORTCUTS.filter(s => s.group === group)) {
     if (!tabIndents && (s.id === 'list-indent' || s.id === 'list-outdent')) continue
+    // Bound to another action in Settings: that action has the key, so the row would name one that sends nothing.
+    if (s.id === 'submit-comments' && isSubmitCommentsChordTaken()) continue
     // When Mac user toggles back to Alt+digit, adjust the display
     if (IS_MAC && !macCtrl && s.id.startsWith('chat-') && s.ctrl) {
       out.push({ ...s, ctrl: false, alt: true })
@@ -307,6 +312,15 @@ export function shortcutsHelpText(): string {
   return shortcutsHelpChords().map(caps => caps.join(sep)).join(` ${i18nT('components.shortcutsModal.or')} `)
 }
 
+/** The chord the shortcuts reference leads with for `id`, as one display
+ *  string, or `''` when the id is unbound. In a browser host a browser-reserved
+ *  chord yields its alias, which is the one that works there. */
+export function primaryChordText(id: string): string {
+  const def = resolveShortcutDef(id)
+  if (!def) return ''
+  return displayChords(def).primary.join(IS_MAC ? '' : ' + ')
+}
+
 /**
  * Catalog KEY for each panel-toggle's display label. Kept beside the shortcut
  * display surfaces (not in the pure `panelToggleShortcuts` lib, which carries no
@@ -325,6 +339,10 @@ export const PANEL_TOGGLE_LABEL_KEY: Record<PanelToggleId, string> = {
   'terminal-prev': 'hooks.useKeyboardShortcuts.previous_terminal',
   'terminal-next': 'hooks.useKeyboardShortcuts.next_terminal',
   'side-terminal': 'hooks.useKeyboardShortcuts.toggle_side_terminal',
+  'stop-turn': 'hooks.useKeyboardShortcuts.stop_reply',
+  'recent-day': 'hooks.useKeyboardShortcuts.recent_filter_day',
+  'recent-week': 'hooks.useKeyboardShortcuts.recent_filter_week',
+  'recent-off': 'hooks.useKeyboardShortcuts.recent_filter_off',
   'terminal-clear': 'hooks.useKeyboardShortcuts.clear_terminal',
 }
 
@@ -437,23 +455,19 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
   const normalizedQuery = searchQuery.trim().toLowerCase()
   const queryWithoutPlus = normalizedQuery.replace(/\+/g, ' ').replace(/\s+/g, ' ').trim()
 
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (searchQuery) {
-          setSearchQuery('')
-        } else {
-          onClose()
-        }
-      }
-    }
-    document.addEventListener('keydown', handler)
-    return () => document.removeEventListener('keydown', handler)
-  }, [onClose, searchQuery])
-
   // Tab stays inside the dialog and focus returns to the opener on close.
   const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocusTrap(dialogRef, NO_ESCAPE, { handleEscape: false })
+  // Escape answers through the page-wide Escape stack (#25202): the modal is
+  // the newest layer, so one press clears its search or closes it, and a
+  // flyout or menu still open underneath stays open. A press from inside
+  // another dialog in front is that dialog's.
+  useEscapeLayer(true, e => {
+    if (e.isComposing || escapeFromAnotherDialog(e, dialogRef.current)) return 'yield'
+    if (searchQuery) setSearchQuery('')
+    else onClose()
+    return 'take'
+  }, ESCAPE_PRIORITY.dialog)
   // The search box takes the first focus, not the trap's first control (the
   // close button). Declared after the trap, so it runs after the trap's
   // focus-in, which has already captured the opener to restore.
@@ -464,7 +478,7 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
   // Keep keystrokes inside the dialog away from the page's global shortcuts,
   // as `Modal` does: one of those (the command palette) would open a second
   // trapped overlay that fights this one for Tab. Two keys still travel:
-  // Escape, for the listener above, and the chord that opened this dialog,
+  // Escape, for the layer above, and the chord that opened this dialog,
   // which closes it again.
   const bindings = useShortcutBindings()
   const isolateKeys = (e: React.KeyboardEvent) => {
@@ -473,8 +487,10 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
     e.stopPropagation()
   }
 
+  const submitCommentsTaken = useSubmitCommentsChordTaken()
   const filteredGroups = useMemo(() => {
     void layout // chord glyphs follow the keyboard layout
+    void submitCommentsTaken // `groupShortcuts` leaves the row out while it is taken
     return SHORTCUT_GROUPS.map(group => {
       const entries = groupShortcuts(group, macCtrl)
       const groupName = shortcutGroupLabel(group).toLowerCase()
@@ -493,7 +509,7 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
       })
       return { group, entries: matchingEntries }
     }).filter(g => g.entries.length > 0)
-  }, [layout, macCtrl, normalizedQuery, queryWithoutPlus])
+  }, [layout, macCtrl, normalizedQuery, queryWithoutPlus, submitCommentsTaken])
 
   const showSearchEverywhere = useMemo(() => {
     void layout
@@ -552,8 +568,8 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
 
   return (
     // Backdrop click-to-dismiss is a supplementary mouse affordance; keyboard
-    // users close via Escape, already wired through the document keydown
-    // listener above, so the dialog role stays keyboard-accessible.
+    // users close via Escape, already wired through the Escape-stack
+    // layer above, so the dialog role stays keyboard-accessible.
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <div ref={dialogRef} className="fixed inset-0 z-[100] flex items-center justify-center bg-bg/60 backdrop-blur-xs animate-rise p-safe" role="dialog" aria-modal="true" aria-label={i18nT('components.shortcutsModal.keyboard_shortcuts')} onClick={onClose} onKeyDown={isolateKeys}>
       {/* onClick only stops propagation so inner clicks don't hit the backdrop

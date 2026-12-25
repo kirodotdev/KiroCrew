@@ -196,6 +196,35 @@ async def test_a_script_context_lists_creates_opens_and_seeds_a_session(
             ), json.dumps(seeds)[:800]
 
 
+@pytest.mark.asyncio
+async def test_a_script_context_lists_each_sessions_state(
+    gateway_boot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        owner_slot = await gw.post_json("/api/chat/slots", {"title": "Owner chat"})
+
+        with _script_context(gw, tmp_path, monkeypatch) as ctx:
+            cron_slot = await asyncio.to_thread(ctx.open_session, "Nightly triage")
+            rows = await asyncio.to_thread(ctx.list_sessions)
+
+        by_slot = {row["slot"]: row for row in rows}
+        assert {owner_slot["key"], cron_slot} <= set(by_slot), json.dumps(rows)[:800]
+        assert by_slot[cron_slot]["title"] == "Nightly triage"
+        assert by_slot[cron_slot]["status"] == "idle"
+        assert set(by_slot[cron_slot]) == {
+            "slot",
+            "title",
+            "folder_id",
+            "status",
+            "unread",
+            "last_activity",
+            "last_reply",
+        }
+        unread = by_slot[cron_slot]["unread"]
+        assert unread is None or isinstance(unread, bool), json.dumps(rows)[:800]
+
+
 async def _assert_switched_off_refusal(resp) -> None:
     body = await resp.text()
     assert resp.status == 403, body
@@ -367,6 +396,24 @@ async def test_an_owner_opened_slot_stays_user_origin(gateway_boot) -> None:
         slot = gw.state._slots[made["key"]]
         assert slot._origin == SlotOrigin.USER
         assert slot._created_by == ""
+
+
+@pytest.mark.asyncio
+async def test_a_script_context_opens_a_muted_session_and_the_owner_cannot(
+    gateway_boot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        with _script_context(gw, tmp_path, monkeypatch) as ctx:
+            quiet = await asyncio.to_thread(ctx.open_session, "Quiet run", muted=True)
+            loud = await asyncio.to_thread(ctx.open_session, "Loud run")
+        refused = await gw.post("/api/chat/slots", {"name": "Owner tab", "muted": True})
+        refused_body = await refused.text()
+
+        assert (gw.state._slots[quiet].muted, gw.state._slots[loud].muted) == (True, False)
+        assert refused.status == 403, refused_body
+        assert json.loads(refused_body).get("code") == "muted_not_allowed"
+        assert "owner-tab" not in gw.state._slots
 
 
 _OTHER_JOB_ID = "weekly-digest"

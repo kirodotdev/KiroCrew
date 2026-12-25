@@ -13,6 +13,26 @@ from conftest_guards import per_test_guard
 
 
 @per_test_guard
+def _reset_sel_clean_text_memo():
+    """Start each test with an empty SEL clean-string memo.
+
+    ``sel_clean_text`` keys on the text alone, so a string one test's redaction
+    pass found clean would skip a later test's patched pass over the same string.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.sel_clean_text")
+        if module is not None:
+            module._clean.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_search_shown_text_memo():
     """Start each test with an empty redaction memo for chat search.
 
@@ -28,6 +48,49 @@ def _reset_search_shown_text_memo():
             module._changed.clear()
             module._changed_chars = 0
             module._memo_epoch = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _fresh_moving_picture_reads():
+    """Forget which pictures the chat search found moving, before and after each test.
+
+    ``dashboard.chat_history_search._moves_at`` is an ``lru_cache`` keyed on a
+    picture's path, time and size, so one test's answer for a ``tmp_path`` file
+    would be reused by a later test that writes the same path in the same tick.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.chat_history_search")
+        if module is not None:
+            module._moves_at.cache_clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_bedrock_kb_client_setups():
+    """Start each test with no Bedrock KB client setup in flight.
+
+    ``bedrock_kb._client_setups`` makes a search for a profile wait for, or
+    fail open on, a setup of that profile still running, so a fake helper one
+    test left blocked would turn the next test's search for it away.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.knowledge.connectors.bedrock_kb")
+        if module is not None:
+            with module._client_setups_lock:
+                module._client_setups.clear()
 
     clear()
     try:

@@ -138,11 +138,11 @@ def test_disabled_jobs_have_no_preview(kind: str) -> None:
     assert compute_next_run_ts(job, _NOW) is None
 
 
-def test_a_past_one_shot_keeps_its_absent_preview() -> None:
+def test_a_past_one_shot_previews_its_next_attempt_on_the_first_allowed_date() -> None:
     job = _future_job("at")
     job.schedule.at_ts = _NOW - 60
 
-    assert compute_next_run_ts(job, _NOW) is None
+    assert compute_next_run_ts(job, _NOW) == datetime(2026, 10, 27, tzinfo=timezone.utc).timestamp()
 
 
 @pytest.mark.parametrize("kind", ["every", "at"])

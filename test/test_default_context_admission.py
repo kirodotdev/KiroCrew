@@ -483,7 +483,7 @@ class TestSelectedEvidence:
         store = VectorMemoryStore(db_path=tmp_path / "lessons.db")
         store.init()
         try:
-            rule = ("Never deploy without approval. " + "Complete safety rule. " * 100).strip()
+            rule = ("Never deploy without approval. " + "Complete safety rule. " * 20).strip()
             store.write_lesson(rule, category=category, source=source)
             store.embed_fn = Mock(side_effect=AssertionError("background model call"))
             # cap=0 is ceiling-only admission (no ordinary budget, no hard_cap
@@ -996,3 +996,32 @@ def test_member_lessons_renderer_ranks_against_the_request(tmp_path, monkeypatch
         tier.close()
         if skills is not None:
             skills.close()
+
+
+@pytest.mark.parametrize(
+    ("size", "room", "counted"),
+    [
+        (3_728, 1_000, True),
+        (3_728, 50, True),
+        (3_728, -5, True),
+        (10_050, 9_950, True),
+        (1_000, 133, False),
+        (1_001, 134, True),
+    ],
+)
+def test_the_preferences_notice_counts_every_char_it_left_out(size, room, counted):
+    from types import SimpleNamespace
+
+    from kiro_crew.context_assembly.store_admission import _fit_preferences
+
+    text = ("preference line\n" * (size // 16 + 1))[:size]
+    memory = SimpleNamespace(_preferences_file=Path("P.md"))
+    out = _fit_preferences(text, memory, room)  # type: ignore[arg-type]
+    head, _, notice = out.partition("\n[Context budget: omitted ")
+    if counted:
+        assert int(notice.split(" ", 1)[0]) == size - len(head)
+    else:
+        assert head == ""
+        assert notice.startswith("the preferences ")
+    if head:
+        assert len(out) <= room

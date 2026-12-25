@@ -112,6 +112,11 @@ describe('McpRowSignIn', () => {
     expect(link).toHaveAttribute('href', 'https://mcp.notion.com/authorize')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    // The address itself is on screen too, so a press that opens nothing
+    // still leaves a link to open or copy.
+    const shown = screen.getByRole('link', { name: 'https://mcp.notion.com/authorize' })
+    expect(shown).toHaveAttribute('href', 'https://mcp.notion.com/authorize')
+    expect(shown).toHaveAttribute('target', '_blank')
     // The relay disclosure is present alongside the authorize link.
     expect(screen.getByRole('button', { name: /connection error after authorizing/ })).toBeInTheDocument()
   })
@@ -389,6 +394,34 @@ describe('McpRowSignIn', () => {
       expect(setData).toHaveBeenCalledWith(['mcp-servers'], probed)
       expect(screen.getByRole('button', { name: /Sign in/ })).toBeInTheDocument()
       expect(screen.queryByRole('link', { name: /Authorize notion/ })).not.toBeInTheDocument()
+    })
+
+    it('says a sign-in that was not saved, back on Sign in, until the next sign-in', async () => {
+      mockApi.connectionsMintServer.mockResolvedValue({ ok: true, slug: 'oauth-demo', state: 'minting', token: 't1' })
+      mockApi.connectionsMintServerState
+        .mockResolvedValueOnce({ slug: 'oauth-demo', state: 'waiting', oauth_url: 'https://oauth.example.com/authorize' })
+        .mockResolvedValue({ slug: 'oauth-demo', state: 'granted', not_saved: true })
+      mockApi.mcpProbe.mockResolvedValue([
+        { name: 'oauth-demo', status: 'needs_auth', tools: [], authChallenge: true, authGrantPresent: false },
+      ])
+
+      render(<McpRowSignIn target={{ server: 'oauth-demo' }} serverName="oauth-demo" />)
+      fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
+      await tickPolls(1)
+      expect(screen.getByRole('link', { name: /Authorize oauth-demo/ })).toBeInTheDocument()
+
+      await tickPolls(1)
+      expect(mockApi.mcpProbe).toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: /Sign in/ })).toBeInTheDocument()
+      const line = screen.getByTestId('mcp-row-sign-in-not-saved')
+      expect(line.textContent).toBe('Nothing was connected: MCP sign-ins are not saved. Chats ask you to sign in when they need it.')
+      expect(line).toHaveAttribute('role', 'status')
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
+      await flush()
+      expect(screen.getByRole('status')).toHaveTextContent(/Preparing/)
+      expect(screen.queryByTestId('mcp-row-sign-in-not-saved')).toBeNull()
     })
 
     it('routes an authorize-phase mint failure to the error phase', async () => {

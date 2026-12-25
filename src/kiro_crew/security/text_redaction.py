@@ -61,9 +61,29 @@ def redact_with_findings(text: str) -> tuple[str, list[str], list[str]]:
     return pass_compose.compose(text)
 
 
-def redact(text: str) -> str:
-    """Apply all redaction passes (exfiltration URLs + credentials)."""
-    return redact_with_findings(text)[0]
+def redact(text: str, *, escaped_quotes: bool = False) -> str:
+    """Apply all redaction passes (exfiltration URLs + credentials).
+
+    ``escaped_quotes`` is for a cron's run text: a script or command cron's output, failure
+    reason and ``notify()`` text, which its Last Error, run history and notifications show,
+    and the job name and reason ``cron_failure._scrubbed`` reads for a failure, auto-pause or
+    interrupted-run notice (an agent turn's exception alert keeps its own redaction, job name
+    included).
+    There a quoted value after a credential label is read on past a quote its own quoting
+    escapes, so the value is masked whole
+    (:data:`~kiro_crew.security.redaction_structured.known_key.ESCAPED_QUOTES`). Every other
+    caller reads a quoted value to its first quote.
+    """
+    if not escaped_quotes:
+        return redact_with_findings(text)[0]
+    # Lazy: the structured detectors load on first use, as redaction.py loads them.
+    from .redaction_structured.known_key import ESCAPED_QUOTES
+
+    reading = ESCAPED_QUOTES.set(True)
+    try:
+        return redact_with_findings(text)[0]
+    finally:
+        ESCAPED_QUOTES.reset(reading)
 
 
 #: The letters of one short plain word closing a sentence ("settled.", "they've.").
@@ -599,10 +619,13 @@ class StreamRedactor:
         )
         if engine is not None and engine.tail and not anchored_value:
             commit, raw = self._buf[: engine.cut], self._buf[engine.cut :]
-            self._buf = ""
+            # What follows the dropped run stays buffered, as in the drop's continuation.
+            dropped, _, done = _submodule(_SEAM).discard_run(engine.tail, 0, raw)
+            raw, self._buf = raw[:dropped], raw[dropped:]
             out = self._redact_window(commit, raw) if commit else ""
             self._left(raw, engine.tail)
-            self._engine_tail, self._engine_pad, self._engine_seen = engine.tail, 0, engine.seen
+            self._engine_tail = "" if done else engine.tail
+            self._engine_pad, self._engine_seen = 0, engine.seen
             return out + engine.tag
         if engine is not None:
             # Snapped back like the natural cut, and out of any span the plan replaces,
@@ -814,7 +837,9 @@ class StreamRedactor:
 
     def flush(self) -> str:
         """Redact and return the buffered remainder; clears the buffer."""
-        if self._discarding or self._engine_tail:
+        # What a dropped unit's continuation still holds is a stretch read past after it
+        # (``compat.discard_run``), which no chunk went on from.
+        if self._discarding or (self._engine_tail and not self._buf):
             self._buf = ""
             self._discarding = False
             self._discard_kind = None

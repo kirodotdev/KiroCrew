@@ -69,6 +69,7 @@ DIRECTIVE_TOOLS: frozenset[str] = frozenset(
         "reset_conversation",
         "chat_tag",
         "chat_rename",
+        "section_marker",
     }
 )
 
@@ -85,6 +86,18 @@ QUIET_END_TOKEN = "(quiet)"
 # session directive. (A downstream fork adjusts this one constant to its own
 # server name.)
 CORE_MCP_SERVER = "kirocrew-core"
+
+#: A chapter break. Deliberately absent from ``RECALL_ROLES``, ``_QUESTION_RETIRING_ROLES``
+#: and ``_PROMPT_ROLES``.
+SECTION_MARKER_ROLE = "section_marker"
+
+
+def default_row_cls(role: str) -> str:
+    """The class a history row with no stored ``cls`` is drawn with: a marker is a rule, not a bubble."""
+    if role == SECTION_MARKER_ROLE:
+        return ""
+    return "msg msg-u" if role == "user" else "msg msg-a"
+
 
 # Marker begins a line; the remainder of that line is the compact-JSON payload
 # ``{"kind": <tool>, "args": {...}}``. Placed on its own trailing line after the
@@ -248,6 +261,18 @@ def _tail_cut(text: str, over: int) -> int | None:
     return None
 
 
+_SENTINEL_RES = (re.compile(re.escape(_SENTINEL)), re.compile(re.escape(_REFUSAL_SENTINEL)))
+
+
+def _sentinel_spans(text: str, patterns: tuple[re.Pattern[str], ...]) -> list[tuple[int, int]]:
+    """Spans of *patterns* in *text* read without control and format characters."""
+    # Imported here: the MCP servers import this module to list their tools, and
+    # the marker tables stay out of that import budget.
+    from kiro_crew.context_assembly.markers import _marker_spans
+
+    return _marker_spans(text, patterns, drop_controls=True)
+
+
 def neutralize_markers(text: str) -> str:
     """Defang any directive/refusal sentinel bytes in *text*.
 
@@ -264,10 +289,14 @@ def neutralize_markers(text: str) -> str:
     applied centrally to every tool result: doing that would defang the genuine
     marker too. Substitution rather than deletion so the operator reading a
     transcript still sees that something marker-shaped was submitted.
+
+    A sentinel is found on the view the shared marker scrubs read, without control
+    and format characters: the MCP reply sanitizer deletes those after this runs,
+    so a sentinel split by one would otherwise come back whole in the answer.
     """
-    for sentinel in (_SENTINEL, _REFUSAL_SENTINEL):
-        text = text.replace(sentinel, _DEFANGED)
-    return text
+    from kiro_crew.context_assembly.markers import _apply_marker_spans
+
+    return _apply_marker_spans(text, _sentinel_spans(text, _SENTINEL_RES), _DEFANGED)
 
 
 def tag_refusal(text: str) -> str:
@@ -510,6 +539,10 @@ def refuse_if_markerless(tool_name: str, text: str) -> str:
         # Marker-shaped but unvouched: this process did not emit it, so it came
         # in as content. Defang, then treat it as the decline it really is.
         text = neutralize_markers(text)
+    elif _sentinel_spans(text, _SENTINEL_RES[:1]):
+        # A sentinel split by a character the reply sanitizer deletes: it reads
+        # whole once the answer is framed, so it is defanged the same way.
+        text = neutralize_markers(text)
     return tag_refusal(text)
 
 
@@ -674,6 +707,10 @@ def call_input_digest(tool: str, raw_args: Any) -> str:
 #: Backend-authored display prefix on a tool-call title (kiro-cli, KAS).
 _RUNNING_PREFIX = "Running: "
 
+#: pi's ``mcp__<server>__`` prefix for :data:`CORE_MCP_SERVER`: pi writes every
+#: server character outside ``[A-Za-z0-9_]`` as ``_``, here the one ``-``.
+_PI_CORE_TOOL_PREFIX = f"mcp__{CORE_MCP_SERVER.replace('-', '_')}__"
+
 
 def directive_tool_from_call(
     mcp_server_name: str, tool_name: str, title: str, *, claude_mcp_tool_name: str = ""
@@ -687,8 +724,10 @@ def directive_tool_from_call(
 
     The wire title is the fallback for frames without a stamp. KAS uses
     ``@<serverName>/<toolName>``, older Claude frames use
-    ``mcp__<server>__<tool>``, and opencode uses ``<server>_<tool>`` with a
-    single underscore. Each spelling must name a directive on ``kirocrew-core``.
+    ``mcp__<server>__<tool>``, pi uses that form with the server's ``-`` written
+    as ``_`` (``mcp__kirocrew_core__<tool>``), and opencode uses
+    ``<server>_<tool>`` with a single underscore. Each spelling must name a
+    directive on ``kirocrew-core``.
 
     *title* MUST be the frame's ``wire_title`` -- the backend's own field -- and
     never the display ``title``: ``acp/_dispatch.select_tool_title`` fills the
@@ -726,6 +765,10 @@ def directive_tool_from_call(
     # Legacy Claude wire title for frames without a name stamp.
     if title.startswith(f"mcp__{CORE_MCP_SERVER}__"):
         candidate = title[len(f"mcp__{CORE_MCP_SERVER}__") :].strip()
+        return candidate if candidate in DIRECTIVE_TOOLS else ""
+    # pi: pi-acp's MCP call frames carry no ``_meta``, so on them only this title names the tool.
+    if title.startswith(_PI_CORE_TOOL_PREFIX):
+        candidate = title[len(_PI_CORE_TOOL_PREFIX) :].strip()
         return candidate if candidate in DIRECTIVE_TOOLS else ""
     # opencode: ``<server>_<tool>``, joined by ONE underscore, and no
     # ``_meta.kiro`` anywhere -- so this is the only channel that names the tool.

@@ -61,14 +61,17 @@ from __future__ import annotations
 
 import argparse
 import collections
+import errno
 import importlib.machinery
 import importlib.util
+import json  # noqa: F401 - read by functions rebound from push_guard_record.py
 import os
 import posixpath  # noqa: F401 - read by functions rebound from push_guard_commit.py
 import re
 import shlex
 import shutil  # noqa: F401 - read by functions rebound from push_guard_commit.py
 import signal
+import stat  # noqa: F401 - read by functions rebound from push_guard_squash.py
 import subprocess
 import sys
 import tempfile
@@ -115,6 +118,8 @@ FETCH_STALL_S = 120
 # The commit-msg hook and signing are user code that may prompt; they get
 # longer, and the caller's terminal and environment.
 HOOK_TIMEOUT_S = 1800
+# What git runs a hook with when the kernel will not execute the file (no `#!` line).
+_HOOK_SHELL = "/bin/sh"
 # How much of a failed command's output a refusal quotes: the END of it,
 # where git and a hook put the reason.
 _STDERR_CAP = 300
@@ -128,6 +133,8 @@ _LISTED_PATHS = 20
 _TODO_HEAD_CHARS = 64 * 1024
 # `git hook run` (and its --ignore-missing) first shipped in this git.
 _HOOK_RUN_GIT = (2, 36)
+# `git merge-tree --write-tree` first shipped in this git.
+_MERGE_TREE_GIT = (2, 38)
 
 # Files inside git's own directory, so none is ever committed.
 _MESSAGE_PREFIX = "prepare-pr-commit-msg-"
@@ -153,6 +160,14 @@ _TOP_LITERAL = ":(top,literal)"
 _STAGED_LIST_PREFIX = "push_guard-staged-"
 _UNRECORDED_LIST_PREFIX = "push_guard-unrecorded-"
 _STAGED_LIST_MAX_AGE_S = 24 * 3600
+# The SAFE record: one file per commit a push check passed (named by its sha, in
+# the common git dir), so a push wrapper can require the guard's verdict for the
+# exact commit it pushes instead of trusting the caller to have read it.
+_SAFE_DIR = "push_guard-safe"
+# How long a SAFE record vouches for its commit, and how far ahead of this clock
+# its time may sit.
+_SAFE_MAX_AGE_S = 30 * 60
+_SAFE_CLOCK_SKEW_S = 60
 
 # Variables that relocate the repository, index or history git reads.  A hook
 # or ``git rebase --exec`` exports some of them; the guard always means the
@@ -175,6 +190,13 @@ _RELOCATION_VARS = frozenset(
         "GIT_SHALLOW_FILE",
         "GIT_WORK_TREE",
     }
+)
+
+# Global pathspec modes.  The guard spells each path's mode in its argv
+# (``:(top)``, ``:(top,literal)``); under GIT_LITERAL_PATHSPECS that magic is
+# read as part of the name, so ``ls-files -- :(top)`` lists nothing.
+_PATHSPEC_MODE_VARS = frozenset(
+    {"GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"}
 )
 # Set on every child: history as committed.  No replace ref, and no legacy
 # info/grafts file, can re-parent a commit.  The graft file named instead is a
@@ -228,10 +250,14 @@ class _Terminated(BaseException):
 def child_env(probe=True, extra=None):
     """The environment for a git child (shared with preflight.py).
 
-    os.environ without _RELOCATION_VARS, plus _SAFETY_ENV, plus NO_PROMPT_ENV
-    for a ``probe`` child (anything that does not run user hooks or signing).
+    os.environ without _RELOCATION_VARS and _PATHSPEC_MODE_VARS, plus _SAFETY_ENV,
+    plus NO_PROMPT_ENV for a ``probe`` child (anything that does not run user hooks or signing).
     """
-    env = {k: v for k, v in os.environ.items() if k not in _RELOCATION_VARS}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in _RELOCATION_VARS and k not in _PATHSPEC_MODE_VARS
+    }
     env.update(_SAFETY_ENV)
     if probe:
         env.update(NO_PROMPT_ENV)
@@ -369,16 +395,32 @@ def _wait(proc, timeout, stall, out, errf):
             return True
 
 
-def run_child(argv, env, timeout=None, input=None, stall=None, interactive=False, cwd=None):
+def run_child(
+    argv,
+    env,
+    timeout=None,
+    input=None,
+    stall=None,
+    interactive=False,
+    cwd=None,
+    hook=False,
+    executable=None,
+):
     """Spawn ``argv`` and wait for it; return a ChildResult (shared by both scripts).
 
     stdout and stderr are temporary FILES, not pipes: a hook can background a
     child that inherits them, and waiting for a pipe's end would wait for
-    that child, not for git.  An ``interactive`` child (hooks, signing) gets
+    that child, not for git.  An ``interactive`` child (``git hook run``, signing) gets
     the caller's stdin and stderr instead, so a prompt reaches the user and
     git's own messages are shown as they happen; its ``err`` is empty.  A
-    child stopped at a bound has ``timed_out`` set; on any interrupt it is
-    stopped and reaped before re-raising.  A missing executable reports 127.
+    ``hook`` is started as ``git hook run`` starts one: stdin from the null
+    device, its stdout and stderr onto the caller's stderr, and a file the
+    kernel will not execute (no ``#!`` line) run by _HOOK_SHELL; it is
+    stopped like every other child (_stop).  ``executable``, when given, is the
+    file exec'd, with ``argv[0]`` only its ``$0``.  A child stopped at a bound has
+    ``timed_out`` set; on any
+    interrupt it is stopped and reaped before re-raising.  A missing
+    executable reports 127.
 
     A ``.cmd``/``.bat`` launch makes cmd.exe the parser of every argument, so
     one carrying a cmd.exe metacharacter is refused (126), never run.
@@ -404,11 +446,14 @@ def run_child(argv, env, timeout=None, input=None, stall=None, interactive=False
             stdin = source
         try:
             try:
-                proc = subprocess.Popen(
+                proc = _spawn(
                     argv,
+                    hook,
+                    executable,
                     stdin=stdin,
-                    stdout=out,
-                    stderr=None if interactive else errf,
+                    # File descriptor 2 is this process's stderr, whatever sys.stderr is now.
+                    stdout=2 if hook else out,
+                    stderr=None if interactive or hook else errf,
                     env=env,
                     cwd=cwd,
                 )
@@ -427,6 +472,27 @@ def run_child(argv, env, timeout=None, input=None, stall=None, interactive=False
         out.seek(0)
         errf.seek(0)
         return ChildResult(proc.returncode, out.read(), errf.read(), timed_out)
+
+
+def _spawn(argv, hook, executable, **popen_args):
+    """Popen ``argv``; a ``hook`` the kernel refuses to execute runs under _HOOK_SHELL.
+
+    git starts a hook the same way: a script with no ``#!`` line fails exec with
+    ENOEXEC, and git then hands it to the shell. The hook stays in the guard's process
+    group, as every child does (_stop).
+    shortcut: a hook stopped at its bound is stopped alone, as a stopped `git hook run` is,
+    so a child it started in the background can outlive the refused squash. Upgrade if such
+    a hook needs stopping whole below git 2.36.
+    """
+    try:
+        if executable:
+            return subprocess.Popen(argv, executable=executable, **popen_args)
+        return subprocess.Popen(argv, **popen_args)
+    except OSError as exc:
+        if not hook or exc.errno != errno.ENOEXEC:
+            raise
+    # The shell is handed argv[0] as git hands it, and finds the file by that name.
+    return subprocess.Popen([_HOOK_SHELL, *argv], **popen_args)
 
 
 def run(args, input=None, env=None, raw=False, timeout=None, stall=None):
@@ -823,16 +889,22 @@ def _refuse_unrecorded(paths, what, git_dir, base, mode, max_ahead=DEFAULT_MAX_A
 
 
 def _display(raw):
-    """One ``-z`` path for a human: shell-quoted when plain, escaped otherwise.
+    """One ``-z`` path for a human: quoted for this platform's shells when plain, escaped otherwise.
 
     The plain form is ``:(top,literal)<path>``, which git and this script both
     read as that top-relative path from any directory; an escaped one is
-    named through its refusal's list file (``--paths-from-file``).
+    named through its refusal's list file (``--paths-from-file``). On Windows
+    the plain form is one PowerShell and cmd.exe both read, so a path neither
+    can take that way is escaped too.
     """
     text = raw.decode("utf-8", "surrogateescape")
     spec = _TOP_LITERAL + text
     if spec.isascii() and spec.isprintable():
-        return shlex.quote(spec)
+        if os.name != "nt":
+            return shlex.quote(spec)
+        quoted = _quoting.windows_word(spec)
+        if quoted:
+            return quoted
     return "{} (escaped; use the list file)".format(ascii(text))
 
 
@@ -981,6 +1053,14 @@ def _parse_args(argv=None):
     )
     mode.add_argument("--commit", action="store_true", help="Commit the named paths.")
     mode.add_argument("--amend", action="store_true", help="Amend HEAD with the named paths.")
+    mode.add_argument(
+        "--verify-safe",
+        default=None,
+        metavar="BRANCH",
+        help="Exit 0 only when a push check passed the exact commit BRANCH names, on "
+        "that branch, within the last {} minutes. A push wrapper runs it before "
+        "git push.".format(_SAFE_MAX_AGE_S // 60),
+    )
     message = parser.add_mutually_exclusive_group()
     message.add_argument("-m", "--message", default=None, help="Message for --commit/--amend.")
     message.add_argument(
@@ -1024,6 +1104,8 @@ def _parse_args(argv=None):
         parser.error("-m and -F are only for --commit/--amend")
     if args.paths and args.check_index:
         parser.error("--check-index takes no paths")
+    if args.verify_safe is not None and (args.paths or not args.verify_safe.strip()):
+        parser.error("--verify-safe takes one branch name and no paths")
     if args.squash == "-" or args.message_file == "-":
         parser.error(
             "{} reads a message FILE; stdin (-) is not accepted".format(
@@ -1050,6 +1132,8 @@ def _main(args):
 
     if args.check_index:
         return _check_index(git_dir, report=True)
+    if args.verify_safe is not None:
+        return _verify_safe(git_dir, args.verify_safe)
     if args.commit or args.amend:
         # The -m text as bytes, exactly as the shell passed them (any encoding).
         message = None if args.message is None else os.fsencode(args.message)
@@ -1064,6 +1148,7 @@ def _main(args):
     rc = _check_index(git_dir)
     if rc:
         return rc
+    checked = _safe_context()
     ref = message = message_path = None
     vouched = _named_paths(args.paths, os.path.realpath(_top())) if args.paths else {}
     if args.squash is not None:
@@ -1088,6 +1173,7 @@ def _main(args):
         if _sweep_check(base, git_dir):
             return EXIT_REFUSED
         print("STATUS: SAFE TO PUSH (single commit on base)")
+        record_safe(git_dir, checked)
         return 0
     head, pinned, ahead = _check_pre_squash(base, args.max_ahead)
     if args.squash is None:
@@ -1097,6 +1183,7 @@ def _main(args):
         if unknown:
             _refuse_unrecorded(unknown, "HEAD", git_dir, base, "check", args.max_ahead)
         print("STATUS: SAFE TO PUSH")
+        record_safe(git_dir, checked)
         return 0
     _squash(base, ref, head, pinned, ahead, git_dir, message, vouched)
     if not args.squash and message_path:
@@ -1210,6 +1297,8 @@ def _load_owner(stem):
 _tool_argv = _load_owner("_tool_argv")
 # How --base is read, the same in every prepare-pr script.
 _base_ref = _load_owner("_base_ref")
+# How a printed command or path is quoted for the shell it is pasted into.
+_quoting = _load_owner("_review_quoting")
 _which = _tool_argv.which
 _CMD_META = _tool_argv.CMD_META
 
@@ -1278,7 +1367,7 @@ if TYPE_CHECKING:
     from push_guard_commit import _commit_by_name, _named_paths
     from push_guard_history import _check_pre_squash, _check_single_on_base
     from push_guard_index import _check_index
-    from push_guard_record import _unrecorded
+    from push_guard_record import _safe_context, _unrecorded, _verify_safe, record_safe
     from push_guard_squash import _branch_ref, _read_message, _squash, squash_message_path
 _OWNERS = _bind_owners(
     (

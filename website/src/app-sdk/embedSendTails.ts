@@ -37,6 +37,8 @@ export interface SendTail {
   content: string
   /** The client-minted id stamped on the wire (`meta.sendId`). */
   sendId: string
+  /** The slot whose composer draft holds this record's restored text. */
+  slot?: string
   /** The text this record handed back to the composer and the composer value
    *  just before and after that restore, so proven delivery can take exactly
    *  this text back out. Absent for a chip send, which never consumed the
@@ -50,6 +52,8 @@ export interface SendTail {
    *  no row can ever carry the id: without this the notice could never retire, and a message
    *  that did land stayed "not confirmed" with its text back in the composer. */
   hostProof?: HostSendProof
+  /** Persistence omitted bulk recovery text; proof must keep the draft and explain it. */
+  restoreDropped?: boolean
   /** Set when a text match settled this notice ({@link sendTailProof} `'text'`):
    *  it is no longer judged. The record stays, so the restore chain a later
    *  id-proven retirement replays still holds this send's text. */
@@ -62,9 +66,10 @@ export interface SendTail {
  *  text that sits AFTER the newest row the poll showed at send time. Position,
  *  not "absent from the page at send time": the page is bounded, so "Load
  *  earlier" can bring in an OLD row with the same text that was never on the
- *  page, and taking that as proof would clear an undelivered draft. */
-export interface HostSendProof {
-  text: string
+ *  page, and taking that as proof would clear an undelivered draft. An
+ *  oversized persisted tail keeps the text as {@link hostTextDigest} of its
+ *  trimmed form plus that form's length instead. */
+export type HostSendProof = {
   /** {@link rowKey} of the anchor row at send time (see {@link hostProofBaseline});
    *  `null` only for a transcript the server confirmed empty. */
   anchor: string | null
@@ -72,6 +77,23 @@ export interface HostSendProof {
    *  re-propped to another slot keeps its tails, and that slot's rows say
    *  nothing about this send. */
   slot: string
+} & (
+  | { text: string; textDigest?: undefined; textLength?: undefined }
+  | { text?: undefined; textDigest: string; textLength: number }
+)
+
+/** A deterministic 53-bit hash (cyrb53) of `text`, as a base-36 string. */
+export function hostTextDigest(text: string): string {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ ch, 2654435761)
+    h2 = Math.imul(h2 ^ ch, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
 }
 
 type PolledRow = { role: string; content: string; ts?: string; meta?: Record<string, unknown> }
@@ -150,8 +172,11 @@ export function sendTailProof(
   }
   // Compared trimmed, as isPendingAcked does: a host endpoint may strip the
   // text it stores, and an expanded paste can end in whitespace.
-  const sent = host.text.trim()
-  return messages.slice(from).some(m => m.role === 'user' && m.content.trim() === sent) ? 'text' : null
+  const sent = host.text?.trim()
+  const matches = (content: string): boolean => sent !== undefined
+    ? content === sent
+    : content.length === host.textLength && hostTextDigest(content) === host.textDigest
+  return messages.slice(from).some(m => m.role === 'user' && matches(m.content.trim())) ? 'text' : null
 }
 
 export interface RetireResult {
@@ -193,4 +218,30 @@ export function retireSendTail(tails: SendTail[], sendId: string, draft: string,
     value = after
   }
   return { tails: rest.map(t => replayed.get(t.sendId) ?? t), draft: value }
+}
+
+/** Whether the raw slot queue holds the entry with this `queue_id` -- the id a
+ *  `queued` receipt names. The wire form of a queue entry carries no
+ *  `sendId`, so the receipt's id is how the embed recognises its own entry. */
+function queueHasEntry(raw: unknown, queueId: string | undefined): boolean {
+  if (!queueId || !Array.isArray(raw)) return false
+  return raw.some(q => typeof q === 'object' && q != null && (q as { id?: unknown }).id === queueId)
+}
+
+/** Whether the poll shows THIS optimistic send. The default path stamps
+ *  `sendId` on the wire, so identity is the proof. A host `onSend` posts on
+ *  its own endpoint and gets the same id proof only if it forwards
+ *  `meta.sendId` (#22061); otherwise its fallback is a user row
+ *  with the same text, ignoring surrounding whitespace, that was not in the
+ *  transcript when the send went out. */
+export function isPendingAcked(
+  p: { sendId: string; queueId?: string; viaHost: boolean; text: string; before: ReadonlySet<string> },
+  messages: ReadonlyArray<PolledRow>,
+  queue: unknown,
+): boolean {
+  if (messages.some(m => isOwnUserRow(m, p.sendId)) || queueHasEntry(queue, p.queueId)) return true
+  // Compared trimmed: a host endpoint may strip the text it stores, and an
+  // expanded paste can end in whitespace the composer text never had.
+  const sent = p.text.trim()
+  return p.viaHost && messages.some(m => m.role === 'user' && m.content.trim() === sent && !p.before.has(rowKey(m)))
 }

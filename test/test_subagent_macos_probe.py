@@ -112,9 +112,11 @@ def _mach_fields(vm_stat_text: str) -> dict[str, int]:
     ``vm_stat`` prints ``free_count - speculative_count`` as "Pages free", so the
     Mach ``free_count`` is the two lines added back together.
     """
-    from kiro_crew.dashboard.handlers_system import _parse_vm_stat
-
-    _page, c = _parse_vm_stat(vm_stat_text)
+    c = {
+        key.strip(): int(val.strip().rstrip("."))
+        for key, _sep, val in (line.partition(":") for line in vm_stat_text.splitlines())
+        if val.strip().rstrip(".").isdigit()
+    }
     return {
         "free_count": c["Pages free"] + c["Pages speculative"],
         "active_count": c["Pages active"],

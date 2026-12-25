@@ -12,7 +12,15 @@
 import type { SessionDoc, PublishProviderDescriptor } from '../../types'
 import type { Site } from '../../hooks/useDirectDeploy'
 import { toApiError } from '../apiError'
+import { isOwnerOnlyRefusal } from '../crewApiError'
+import { PREVIEW_CREW_API_DATA, readPreviewFlag } from '../../utils/previewFlags'
 import type { ClientTransport } from './transport'
+
+/** What an MCP App's stashed document keeps from its inline frame's CSP. */
+export interface SandboxDocMcpAppPolicy {
+  connect: readonly string[]
+  base_uri: readonly string[]
+}
 
 export interface AppPublishProvider {
   id: string
@@ -66,13 +74,30 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
       if (filters?.chatFolder) params.set('chat_folder', filters.chatFolder)
       if (filters?.pinned !== undefined) params.set('pinned', filters.pinned ? '1' : '0')
       const s = params.toString()
-      return get(`/api/artifacts${s ? `?${s}` : ''}`).then(j)
+      // With the Crew API data preview on, read through the Crew API Owner route; it
+      // serves the same handler as `GET /api/artifacts`, with the same query, so the
+      // body is the same. A Shared Crew teammate is refused `owner_only` there and the
+      // read falls back to the `/api` route. Off: `/api` only.
+      const legacy = () => get(`/api/artifacts${s ? `?${s}` : ''}`)
+      if (!readPreviewFlag(PREVIEW_CREW_API_DATA)) return legacy().then(j)
+      return fetch(`/v1/crew/owner/artifacts${s ? `?${s}` : ''}`)
+        .then(async (r) => ((await isOwnerOnlyRefusal(r)) ? legacy() : r))
+        .then(j)
     },
     artifact: (slug: string) => get(`/api/artifacts/${encodeURIComponent(slug)}`).then(j),
     artifactVersion: (slug: string, version: number) =>
       get(`/api/artifacts/${encodeURIComponent(slug)}/versions/${version}`).then(j),
-    artifactVersions: (slug: string) =>
-      get(`/api/artifacts/${encodeURIComponent(slug)}/versions`).then(j),
+    // With the Crew API data preview on, read through the Crew API Owner route; it
+    // serves the same handler as `GET /api/artifacts/{slug}/versions`, so the body is
+    // the same. A Shared Crew teammate is not the owner, so the Owner route refuses
+    // them `owner_only` and the read falls back to the `/api` route. Off: `/api` only.
+    artifactVersions: (slug: string) => {
+      const legacy = () => get(`/api/artifacts/${encodeURIComponent(slug)}/versions`)
+      if (!readPreviewFlag(PREVIEW_CREW_API_DATA)) return legacy().then(j)
+      return fetch(`/v1/crew/owner/artifacts/${encodeURIComponent(slug)}/versions`)
+        .then(async (r) => ((await isOwnerOnlyRefusal(r)) ? legacy() : r))
+        .then(j)
+    },
     artifactDocx: async (slug: string, version?: number | null) => {
       const r = await get(artifactDocxUrl(slug, version))
       checkSessionExpired(r)
@@ -103,7 +128,9 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
         body: JSON.stringify({ type: 'referenced', ...(metadata ? { metadata } : {}) }),
       }).then(j),
     createArtifact: (
-      body: { name: string; content: string; kind?: string; source?: string; description?: string; tags?: string[]; slug?: string; source_path?: string; origin_session_key?: string; folder?: string },
+      // `name` is required for a new artifact; a source_path re-promote omits it
+      // so the dedup keeps the stored one.
+      body: { name?: string; content: string; kind?: string; source?: string; description?: string; tags?: string[]; slug?: string; source_path?: string; origin_session_key?: string; folder?: string; expected_token?: string },
       // Pass the owning slot (as `dashboard:<slot>`) when the save is made on
       // behalf of a chat session, so the server's restricted-session gate sees the
       // real session instead of the shared placeholder.
@@ -131,8 +158,15 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
     ) =>
       post(`/api/artifacts/${encodeURIComponent(slug)}/settle`, body).then(j) as
         Promise<{ outcome: 'kept' | 'saved' | 'deleted' }>,
-    updateArtifact: (slug: string, body: { content?: string; name?: string; kind?: string; description?: string; tags?: string[]; actor?: 'user' | 'agent'; event_type?: 'edited' | 'iterated' | 'reverted'; from_version?: number; snapshot?: boolean; expected_token?: string }) =>
+    updateArtifact: (slug: string, body: { content?: string; name?: string; kind?: string; description?: string; tags?: string[]; actor?: 'user' | 'agent'; event_type?: 'edited' | 'iterated' | 'reverted'; from_version?: number; snapshot?: boolean; expected_token?: string; placeholders_token?: string }) =>
       patch(`/api/artifacts/${encodeURIComponent(slug)}`, body).then(j),
+    /** Store one picture for a canvas; the answer's `file` is the path its document names it by. */
+    uploadCanvasImage: (slug: string, file: Blob) =>
+      fetch(`/api/artifacts/${encodeURIComponent(slug)}/assets`, {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      }).then(j) as Promise<{ name: string; file: string; mime: string; width: number | null; height: number | null }>,
     deleteArtifact: (slug: string) => del(`/api/artifacts/${encodeURIComponent(slug)}`).then(j),
     // Artifact library folders
     artifactFolders: () => get('/api/artifact-folders').then(j),
@@ -200,7 +234,12 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
       del(`/api/remote-artifacts/${encodeURIComponent(provider)}/${encodeURIComponent(externalId)}/comments/${encodeURIComponent(commentId)}`).then(j),
     updateArtifactSharing: (slug: string, body: { visibility: 'PRIVATE' | 'SHARED' | 'PUBLIC'; shared_with?: string[] }) =>
       patch(`/api/artifacts/${encodeURIComponent(slug)}/sharing`, body).then(j),
-    unpublishArtifact: (slug: string) => del(`/api/artifacts/${encodeURIComponent(slug)}/publish`).then(j),
+    /** Withdraw the published copy. `confirmed` names the publication the user agreed to
+     *  remove; the gateway refuses (409) when the slug now carries a different one. */
+    unpublishArtifact: (slug: string, confirmed?: { artifact_id: string; published_at: string }) =>
+      del(`/api/artifacts/${encodeURIComponent(slug)}/publish${confirmed
+        ? `?${new URLSearchParams({ publication_id: confirmed.artifact_id, published_at: confirmed.published_at })}`
+        : ''}`).then(j),
     /** Re-check a published artifact's destination and clear a notice that no longer holds.
      *
      *  A publish notice ("still rolling out", "delivery network disabled") is recorded once,
@@ -220,8 +259,11 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
      *  `Content-Security-Policy: sandbox`, so the document keeps an opaque origin
      *  even opened top-level. See dashboard/handlers/sandbox_doc.py.
      */
-    sandboxDocUrl: (html: string) =>
-      post('/api/sandbox-doc', { html }).then(j) as Promise<{ url: string }>,
+    /** `mcpApp`: an MCP App's sanitized connect and base-uri origins. The
+     *  stashed document's CSP then keeps what the app's inline frame grants
+     *  (those origins and form submission) instead of the generic policy. */
+    sandboxDocUrl: (html: string, mcpApp?: SandboxDocMcpAppPolicy) =>
+      post('/api/sandbox-doc', mcpApp ? { html, mcp_app: mcpApp } : { html }).then(j) as Promise<{ url: string }>,
     /** Stash a file the page built and get back a same-origin URL that downloads
      *  it as an attachment. For browsers that drop a `blob:` download (an
      *  Android in-app browser). With `encoding: 'base64'` the bytes are kept
@@ -236,8 +278,18 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
     overwriteRemote: (slug: string) =>
       post(`/api/artifacts/${encodeURIComponent(slug)}/overwrite-remote`, {}).then(j),
     // Artifact comments (durable, local per-slug store)
-    artifactComments: (slug: string) =>
-      get(`/api/artifacts/${encodeURIComponent(slug)}/comments`).then(j),
+    // include_app_comments: this client labels a comment an app wrote (from_app)
+    // and never submits it to a chat; without the flag the gateway leaves them out.
+    // With the Crew API data preview on, read through the Crew API Owner route, which
+    // serves the same handler (and the same fetch-on-view) as the `/api` route below,
+    // falling back to it on `owner_only` (a Shared Crew teammate). Off: `/api` only.
+    artifactComments: (slug: string) => {
+      const legacy = () => get(`/api/artifacts/${encodeURIComponent(slug)}/comments?include_app_comments=1`)
+      if (!readPreviewFlag(PREVIEW_CREW_API_DATA)) return legacy().then(j)
+      return fetch(`/v1/crew/owner/artifacts/${encodeURIComponent(slug)}/comments?include_app_comments=1`)
+        .then(async (r) => ((await isOwnerOnlyRefusal(r)) ? legacy() : r))
+        .then(j)
+    },
     postArtifactComment: (slug: string, body: { text: string; scope?: string; anchor?: object; is_agent?: boolean; author?: string }) =>
       post(`/api/artifacts/${encodeURIComponent(slug)}/comments`, body).then(j),
     replyArtifactComment: (slug: string, commentId: string, body: { text: string; is_agent?: boolean; author?: string }) =>

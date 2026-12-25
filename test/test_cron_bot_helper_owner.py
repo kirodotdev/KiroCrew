@@ -8,6 +8,7 @@ test's data home; only the transport attestation of the caller's session is stub
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -78,8 +79,12 @@ async def _tool(state, name: str, arguments: dict[str, Any], key: str) -> str:  
 @pytest.mark.asyncio
 async def test_the_bot_s_thread_owns_and_manages_a_job_its_helper_created(state) -> None:
     radar = _bot("radar")
-    bind_session_execution(BOT_KEY, radar)
-    bind_session_execution(HELPER_KEY, radar.with_template(MATE_WORKER_AGENT, MATE_WORKER_AGENT))
+    await asyncio.to_thread(bind_session_execution, BOT_KEY, radar)
+    await asyncio.to_thread(
+        bind_session_execution,
+        HELPER_KEY,
+        radar.with_template(MATE_WORKER_AGENT, MATE_WORKER_AGENT),
+    )
 
     added = await _tool(
         state, "cron_add", {"name": "watch", "message": "go", "every": 3600}, HELPER_KEY
@@ -100,9 +105,9 @@ async def test_the_bot_s_thread_owns_and_manages_a_job_its_helper_created(state)
 @pytest.mark.asyncio
 async def test_a_session_the_bot_started_as_another_crewmate_keeps_its_own_job(state) -> None:
     """The job of a session the thread started as another Bot stays that session's."""
-    bind_session_execution(BOT_KEY, _bot("radar"))
+    await asyncio.to_thread(bind_session_execution, BOT_KEY, _bot("radar"))
     scout = _bot("scout")
-    bind_session_execution(HELPER_KEY, scout)
+    await asyncio.to_thread(bind_session_execution, HELPER_KEY, scout)
 
     added = await _tool(
         state, "cron_add", {"name": "watch", "message": "go", "every": 3600}, HELPER_KEY
@@ -111,6 +116,51 @@ async def test_a_session_the_bot_started_as_another_crewmate_keeps_its_own_job(s
     assert "the owner recorded is the Bot's thread" not in added
     (job,) = CronService(base_dir=config_dir()).list_jobs(include_disabled=True)
     assert (job.session_key, job.member_id) == (HELPER_KEY, scout.member_id)
+
+
+@pytest.mark.asyncio
+async def test_a_bot_terminal_run_owns_its_job_and_is_told_later_runs_cannot_manage_it(
+    state,
+) -> None:
+    """A Bot run's ``cli_chat:<run>`` key owns its job; the answer says no later run can."""
+    radar = _bot("radar")
+    run_key = "cli_chat:0f3a9c1d2e4b5a6978"
+    other_run_key = "cli_chat:7d6c5b4a39281706f5"
+    await asyncio.to_thread(bind_session_execution, run_key, radar)
+    await asyncio.to_thread(bind_session_execution, other_run_key, _bot("scout"))
+
+    added = await _tool(
+        state, "cron_add", {"name": "watch", "message": "go", "every": 3600}, run_key
+    )
+    assert added.startswith("Added job: "), added
+    job_id = added.split("Added job: ", 1)[1].split(" ", 1)[0]
+    assert "this terminal chat's own run key" in added
+    assert "Schedule page" in added
+    assert f"kirocrew cron adopt {job_id} --session-of <session>" in added
+
+    (job,) = CronService(base_dir=config_dir()).list_jobs(include_disabled=True)
+    assert (job.session_key, job.member_id) == (run_key, radar.member_id)
+    assert job.memory_store == radar.store.store_id
+    assert job_id in await _tool(state, "cron_list", {}, run_key)
+    for stranger in (other_run_key, "cli_chat"):
+        assert job_id not in await _tool(state, "cron_list", {}, stranger)
+        refused = await _tool(state, "cron_pause", {"job_id": job_id}, stranger)
+        assert "job not found" in refused.lower()
+
+
+@pytest.mark.asyncio
+async def test_a_plain_terminal_chat_s_job_carries_no_run_key_note(state) -> None:
+    added = await _tool(
+        state, "cron_add", {"name": "watch", "message": "go", "every": 3600}, "cli_chat"
+    )
+    assert added.startswith("Added job: "), added
+    assert "Note:" not in added
+    job_id = added.split("Added job: ", 1)[1].split(" ", 1)[0]
+    (job,) = CronService(base_dir=config_dir()).list_jobs(include_disabled=True)
+    assert job.session_key == "cli_chat"
+    assert (
+        await _tool(state, "cron_pause", {"job_id": job_id}, "cli_chat") == f"Paused job: {job_id}"
+    )
 
 
 @pytest.mark.parametrize(

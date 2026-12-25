@@ -33,6 +33,7 @@ from kiro_crew.dashboard import crew_api_event_records as event_records
 from kiro_crew.dashboard import crew_api_events as events
 from kiro_crew.dashboard.crew_api_conversations import OWNER, ConversationStore
 from kiro_crew.dashboard.crew_api_event_records import EventLog, Resync
+from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK, ResponseStore
 from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 
 client = _responses_client  # the route fixture of the POST /v1/responses tests
@@ -576,11 +577,49 @@ def test_a_conversation_whose_time_is_up_takes_its_stream_with_it(tmp_path) -> N
         store.events.append(conversation_id, event_records.TURN_COMPLETED, RESP)
     clock.now += conversations.RETENTION_SECS
     assert store.load(read_again, OWNER) is None
-    assert [p.name for p in store.events.directory.iterdir()] == [swept + ".jsonl"]
+    assert [p.name for p in store.events.directory.iterdir() if p.is_file()] == [swept + ".jsonl"]
     # The sweep, which reads no record, takes the stream of the one nobody read again.
     store._swept_at = None
     store.sweep()
-    assert list(store.events.directory.iterdir()) == []
+    assert [p for p in store.events.directory.iterdir() if p.is_file()] == []
+
+
+def test_a_delete_cannot_come_between_the_record_and_the_stream(tmp_path, monkeypatch) -> None:
+    store = ConversationStore(directory=tmp_path / "conversations", clock=_Clock())
+    responses = ResponseStore(directory=tmp_path / "responses", clock=store.clock)
+    made = store.create({}, OWNER)["id"]
+    store.events.append(made, event_records.TURN_STARTED, RESP)
+    store.events.append(made, event_records.TURN_COMPLETED, RESP)
+    events_after = store.events.events_after
+    deleted: list[bool] = []
+
+    def delete_unless_held() -> None:
+        # A delete takes RETENTION_LOCK, so it runs here only while the reader holds none.
+        if not RETENTION_LOCK.acquire(blocking=False):
+            deleted.append(False)
+            return
+        try:
+            deleted.append(store.delete(made, OWNER, responses))
+        finally:
+            RETENTION_LOCK.release()
+
+    def delete_then_read(conversation_id: str, since: int | None, limit: int) -> dict[str, Any]:
+        thread = threading.Thread(target=delete_unless_held)
+        thread.start()
+        thread.join(default_timeout())
+        assert not thread.is_alive(), "the delete worker never finished"
+        return events_after(conversation_id, since, limit)
+
+    monkeypatch.setattr(store.events, "events_after", delete_then_read)
+    try:
+        page = events._read(store, made, 1, 10, OWNER)
+    except Resync:
+        pytest.fail("a delete came between the record and the stream: 410 instead of the page")
+    monkeypatch.setattr(store.events, "events_after", events_after)
+    assert deleted == [False]
+    assert page is not None and _types(page) == [event_records.TURN_COMPLETED]
+    assert store.delete(made, OWNER, responses)
+    assert events._read(store, made, 2, 10, OWNER) is None
 
 
 def test_the_streams_live_in_the_directory_no_sandbox_reads(tmp_path) -> None:
@@ -913,7 +952,12 @@ async def test_no_text_of_a_turn_reaches_the_stream(client) -> None:
     assert asked in await history.text() and replied in await history.text()
     directory = _conversations(client).events.directory
     files = [path for path in directory.rglob("*") if path.is_file()]
-    assert [path.name for path in files] == [made["id"] + ".jsonl"]
+    # The conversation's stream, and the instance stream that heard it was made.
+    assert sorted(path.relative_to(directory).as_posix() for path in files) == [
+        made["id"] + ".jsonl",
+        "instance/owner.jsonl",
+        "instance/owner.open",
+    ]
     for path in files:
         kept = path.read_text(encoding="utf-8")
         for text in (asked, replied, tagged, "tell me", "here is"):
@@ -982,18 +1026,10 @@ async def test_a_parameter_outside_what_the_contract_allows_is_refused(client, q
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("query", "headers"),
-    [
-        ({}, {}),
-        ({"since": "0"}, {}),
-        ({"conversation": UNKNOWN}, {"Accept": "text/event-stream"}),
-    ],
-)
-async def test_the_parts_not_built_yet_are_a_422(client, query, headers) -> None:
-    response, body = await _get(client, headers={**AS_OWNER, **headers}, **query)
-    error = _refusal(response, body, 422, "capability_unavailable")
-    assert error["type"] == "capability_error"
+@pytest.mark.parametrize("query", [{"since": "-1"}, {"limit": "1001"}, {"wait": "31"}])
+async def test_the_instance_stream_checks_the_same_parameters(client, query) -> None:
+    response, body = await _get(client, **query)
+    _refusal(response, body, 400, "invalid_request")
 
 
 @pytest.mark.asyncio
@@ -1010,10 +1046,15 @@ async def test_a_deleted_conversation_has_no_stream_and_no_file(client) -> None:
     _response, made = await _create(client)
     await _ask(client, {**ASK, "conversation": made["id"]})
     directory = _conversations(client).events.directory
-    assert [p.name for p in directory.iterdir()] == [made["id"] + ".jsonl"]
+
+    def _streams() -> list[str]:
+        # The instance streams' directory is no conversation's.
+        return [p.name for p in directory.iterdir() if p.is_file()]
+
+    assert _streams() == [made["id"] + ".jsonl"]
     response = await client.delete(f"/v1/conversations/{made['id']}", headers=AS_OWNER)
     assert response.status == 200
-    assert list(directory.iterdir()) == []
+    assert _streams() == []
     response, body = await _get(client, conversation=made["id"], since=0)
     _refusal(response, body, 404, "not_found")
 
@@ -1041,7 +1082,7 @@ async def test_a_waiting_request_is_answered_at_the_next_event(client) -> None:
     waiting = asyncio.ensure_future(_get(client, conversation=made["id"], wait=30))
 
     async def _held() -> bool:
-        return log.waits == 1
+        return log.waits == {"owner": 1}
 
     await async_wait_until(_held)
     client.turn.release = asyncio.Event()
@@ -1053,7 +1094,7 @@ async def test_a_waiting_request_is_answered_at_the_next_event(client) -> None:
         await await_until(running, what="the turn's answer")
     assert response.status == 200
     assert _types(page) == ["turn.started"]
-    assert log.waits == 0 and not log._waiting
+    assert log.waits == {} and not log._waiting
 
 
 @pytest.mark.asyncio
@@ -1067,7 +1108,7 @@ async def test_a_request_with_a_cursor_waits_only_when_nothing_is_after_it(clien
     waiting = asyncio.ensure_future(_get(client, conversation=made["id"], since=4, wait=30))
 
     async def _held() -> bool:
-        return log.waits == 1
+        return log.waits == {"owner": 1}
 
     await async_wait_until(_held)
     await _ask(client, {**ASK, "conversation": made["id"]})
@@ -1096,7 +1137,7 @@ async def test_a_wait_that_ends_with_no_event_answers_an_empty_page(client, monk
         200,
         {"events": [], "latest_seq": 0, "oldest_seq": 0, "has_more": False},
     )
-    assert _conversations(client).events.waits == 0
+    assert _conversations(client).events.waits == {}
 
 
 @pytest.mark.asyncio
@@ -1111,7 +1152,7 @@ async def test_no_more_requests_wait_than_the_ceiling(client, monkeypatch) -> No
     ]
 
     async def _both() -> bool:
-        return log.waits == 2
+        return log.waits == {"owner": 2}
 
     await async_wait_until(_both)
     # One more is refused at once; a request that does not wait is still served.
@@ -1130,7 +1171,7 @@ async def test_no_more_requests_wait_than_the_ceiling(client, monkeypatch) -> No
         assert (response.status, page["events"]) == (200, [])
     response, page = await _get(client, conversation=made["id"], since=0, wait=30)
     assert (response.status, page["events"]) == (200, [])
-    assert log.waits == 0 and not log._waiting
+    assert log.waits == {} and not log._waiting
 
 
 @pytest.mark.asyncio
@@ -1140,7 +1181,7 @@ async def test_a_waiting_request_on_a_conversation_that_is_deleted_is_not_found(
     waiting = asyncio.ensure_future(_get(client, conversation=made["id"], since=0, wait=30))
 
     async def _held() -> bool:
-        return log.waits == 1
+        return log.waits == {"owner": 1}
 
     await async_wait_until(_held)
     response = await client.delete(f"/v1/conversations/{made['id']}", headers=AS_OWNER)
@@ -1177,7 +1218,7 @@ async def test_only_the_machine_owner_reads_events_and_nobody_else_waits(
         answers.append(body)
     # A conversation that exists and one that does not read alike to such a caller.
     assert answers[0] == answers[1]
-    assert store.events.waits == 0
+    assert store.events.waits == {}
 
 
 # ── the contract ─────────────────────────────────────────────────────────────
@@ -1185,15 +1226,16 @@ async def test_only_the_machine_owner_reads_events_and_nobody_else_waits(
 
 def test_the_spec_says_what_is_served_and_what_is_not() -> None:
     assert OPERATION["x-crew-status"] == "available"
-    assert OPERATION["x-crew-available-to"] == "owner"
+    assert OPERATION["x-crew-available-to"] == ["owner", "app"]
     assert OPERATION["x-crew-stability"] == "preview"
-    assert OPERATION["x-crew-not-served-yet"] == {
-        "request-headers": ["Last-Event-ID"],
-        "response-headers": QUOTA,
-    }
-    # Every event type the route writes is one the contract names.
+    mark = OPERATION["x-crew-not-served-yet"]
+    assert set(mark) == {"response-headers", "events"}
+    assert mark["response-headers"] == QUOTA
+    # Every event type the route writes is one the contract names, and none is marked unserved.
     named = OPERATION["responses"]["200"]["content"]["text/event-stream"]["x-crew-sse-events"]
     assert set(event_records.TYPES) <= set(named)
+    assert set(mark["events"]) <= set(named)
+    assert not set(mark["events"]) & set(event_records.TYPES)
     for status in ("400", "410", "422", "429"):
         assert status in OPERATION["responses"]
 

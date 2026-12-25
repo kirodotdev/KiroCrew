@@ -499,6 +499,74 @@ test("window: the relay saying it has no host connection ends the wait after the
   plain.handle.close();
 });
 
+test("window: the relay's no-host answer to any of the page's requests ends the wait after the short bound", (t) => {
+  // During an outage the page lets one read out per shared retry round, and it
+  // can be any GET, not only the status probe.
+  const w = openWithClock();
+  t.after(() => w.handle.close());
+  for (let elapsed = 0; elapsed < HOST_GONE_AFTER_MS; elapsed += 6000) {
+    w.advance(6000);
+    w.completed("/api/approvals", 503, "xhr", CREW_NOT_CONNECTED);
+  }
+  assert.deepStrictEqual(w.unreachable, [], "inside the short bound");
+  w.advance(6000);
+  w.completed("/api/approvals", 503, "xhr", CREW_NOT_CONNECTED);
+  assert.strictEqual(w.unreachable.length, 1);
+  w.handle.close();
+  // A Crew's own 503 there carries no relay reason (the relay drops a Crew's
+  // x-kiro-relay-* headers), so it still counts for nothing.
+  const own = openWithClock();
+  t.after(() => own.handle.close());
+  for (let elapsed = 0; elapsed <= UNREACHABLE_AFTER_MS; elapsed += 6000) {
+    own.advance(6000);
+    own.completed("/api/approvals", 503, "xhr", { "Content-Type": ["application/json"] });
+  }
+  assert.deepStrictEqual(own.unreachable, []);
+  own.handle.close();
+  // A cached copy of that answer says nothing about the host now.
+  const cached = openWithClock();
+  t.after(() => cached.handle.close());
+  for (let elapsed = 0; elapsed <= UNREACHABLE_AFTER_MS; elapsed += 6000) {
+    cached.advance(6000);
+    cached.f.ses.completedRule.listener({
+      url: `${ORIGIN}/api/approvals`, resourceType: "xhr", statusCode: 503, responseHeaders: CREW_NOT_CONNECTED, fromCache: true,
+    });
+  }
+  assert.deepStrictEqual(cached.unreachable, []);
+  cached.handle.close();
+});
+
+test("pane: the relay's no-host answer to any of the page's requests ends its wait as a window's does", (t) => {
+  const f = fakeDeps();
+  let now = 5_000_000;
+  f.deps.now = () => now;
+  const p = openPane(f, { unloaded: true });
+  t.after(() => p.handle.close());
+  const unreachable = [];
+  p.handle.onUnreachable(() => unreachable.push(now));
+  const noHost = () => {
+    now += 6000;
+    f.ses.completedRule.listener({
+      url: `${ORIGIN}/api/approvals`, resourceType: "xhr", statusCode: 503, responseHeaders: CREW_NOT_CONNECTED,
+    });
+  };
+  for (let elapsed = 0; elapsed < HOST_GONE_AFTER_MS; elapsed += 6000) noHost();
+  assert.deepStrictEqual(unreachable, [], "inside the short bound");
+  noHost();
+  assert.strictEqual(unreachable.length, 1);
+});
+
+test("window: a refused socket upgrade still counts toward the cap", (t) => {
+  const w = openWithClock();
+  t.after(() => w.handle.close());
+  for (let elapsed = 0; elapsed <= UNREACHABLE_AFTER_MS; elapsed += 10_000) {
+    w.advance(10_000);
+    w.completed("/api/ws", 403, "webSocket");
+  }
+  assert.strictEqual(w.unreachable.length, 1);
+  w.handle.close();
+});
+
 test("window: a refused upgrade or no-token 401 counts, other paths and aborted requests do not", () => {
   const w = openWithClock();
   for (let i = 0; i < 100; i += 1) {
@@ -581,6 +649,41 @@ test("window: a reload the page's service worker answers with the relay's 503 is
   assert.deepStrictEqual(ok.unreachable, []);
   assert.strictEqual(ok.handle.showsError(), false);
   ok.handle.close();
+});
+
+test("window: a refused reload the page's service worker answers reaches the status listeners once", () => {
+  for (const order of ["worker", "network-first", "navigate-first"]) {
+    const w = openWithClock();
+    const wc = w.crewView.webContents;
+    const statuses = [];
+    w.handle.onMainFrameStatus((code) => statuses.push(code));
+    wc.emit("did-start-navigation", {}, `${ORIGIN}/`, false, true);
+    if (order === "network-first") w.completed("/", 403, "mainFrame");
+    wc.emit("did-navigate", {}, `${ORIGIN}/`, 403);
+    if (order === "navigate-first") w.completed("/", 403, "mainFrame");
+    assert.deepStrictEqual(statuses, [403], order);
+    // The next load is a new report.
+    wc.emit("did-start-navigation", {}, `${ORIGIN}/`, false, true);
+    wc.emit("did-navigate", {}, `${ORIGIN}/`, 401);
+    assert.deepStrictEqual(statuses, [403, 401], order);
+    assert.deepStrictEqual(w.unreachable, [], "a refusal is renewal's, not an outage");
+    w.handle.close();
+  }
+});
+
+test("window: a refusal only did-navigate reports, after a load the network hook reported, still reaches the status listeners", () => {
+  const w = openWithClock();
+  const wc = w.crewView.webContents;
+  const statuses = [];
+  w.handle.onMainFrameStatus((code) => statuses.push(code));
+  wc.emit("did-start-navigation", {}, `${ORIGIN}/`, false, true);
+  w.completed("/", 200, "mainFrame");
+  wc.emit("did-navigate", {}, `${ORIGIN}/`, 200);
+  // The reload the page's service worker answers: the network hook sees no main frame.
+  wc.emit("did-start-navigation", {}, `${ORIGIN}/`, false, true);
+  wc.emit("did-navigate", {}, `${ORIGIN}/`, 403);
+  assert.deepStrictEqual(statuses, [200, 403]);
+  w.handle.close();
 });
 
 test("window: a page the relay answered 4xx reads as an error until the Crew loads again", () => {

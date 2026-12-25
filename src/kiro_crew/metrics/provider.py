@@ -411,6 +411,10 @@ _HISTOGRAM_BUCKETS_MS: dict[str, list[float]] = {
     # turns, so the same buckets.
     "kirocrew.turn.completed.duration": _TURN_BUCKETS_MS,
     "kirocrew.tool.call.duration": _TOOL_CALL_BUCKETS_MS,
+    # Answered decision calls: a hosted provider answers in ~100-200ms, a local
+    # model in a few hundred, and the session-LLM lane in seconds up to its 60s
+    # ceiling. _FAST_BUCKETS_MS (0.5ms..60s) covers all three.
+    "kirocrew.decisions.latency": _FAST_BUCKETS_MS,
     "kirocrew.session.duration": _SESSION_BUCKETS_MS,
     "kirocrew.watchdog.idle.duration": _WATCHDOG_IDLE_BUCKETS_MS,
     # Embedding queue wait + inference time, both ms. Neither name ends in
@@ -1472,7 +1476,7 @@ def _build_otlp_reader(
     # After the gate: this module imports the OTel metrics SDK at module scope,
     # and the whole point of _load_otel is that a default-off host never pays
     # for it.
-    from kiro_crew.metrics import temporality
+    from kiro_crew.metrics import app_present, temporality
 
     try:
         from opentelemetry.exporter.otlp.proto.http.metric_exporter import (
@@ -1515,6 +1519,7 @@ def _build_otlp_reader(
         # in code gets a copy of its authenticated session (Session.auth is
         # re-evaluated per request, so a rotating credential keeps working).
         kwargs["session"] = otlp_session.export_session(dest.session, own_only)
+        kwargs["certificate_file"] = otlp_session.certificate_file("METRICS")
         exporter = OTLPMetricExporter(**kwargs)
         # Every later export is held to the policy in force THEN, so a runtime
         # policy install stops a running reader without waiting for a rebuild.
@@ -1527,6 +1532,9 @@ def _build_otlp_reader(
         otlp_governance.gate_exporter(
             exporter, endpoint, _policy_ceiling, redact=_policy_redactor(), named_by=named_by
         )
+        # Stamps the day's app.present rows once this destination has received them.
+        # Inside the narrowing below, so it sees the batch actually sent.
+        app_present.watch_exporter(exporter)
         # Narrowing, when this destination declared any (or hides app names, which
         # the operator's own entries never do), as a WRAPPER around this
         # destination's own exporter: the local sink and every other destination
@@ -1537,6 +1545,9 @@ def _build_otlp_reader(
             operator_owned=dest in otlp_endpoints.config_destinations(cfg),
             personal_ids=personal_ids,
         )
+        # Outermost, for every destination whatever it declared: a held name
+        # (product_metrics.HELD_FROM_EXPORT) leaves through no network reader.
+        exporter = destination_filter.hold_back(exporter, dest.name)
         return PeriodicExportingMetricReader(
             exporter,
             export_interval_millis=float(getattr(cfg, "export_interval_seconds", 60)) * 1000.0,

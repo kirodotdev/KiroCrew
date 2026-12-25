@@ -38,6 +38,7 @@ from kiro_crew.instances.constants import (
 )
 from kiro_crew.instances.ssh_tunnel_manager_child_text import _strip_benign_ssh_noise
 from kiro_crew.platform_compat import kill_and_reap
+from kiro_crew.program_resolution import path_via, resolution_record
 from kiro_crew.security import redact
 from kiro_crew.ssh_auth_refusal import is_ssh_auth_refusal
 
@@ -318,6 +319,27 @@ def build_candidate_command(
     )
 
 
+def run_marker_words(port: int) -> tuple[str, tuple[str, ...]]:
+    """The run-marker paths for *port* as double-quoted remote shell words.
+
+    ``(pointer, markers)``: the ``gateway-<port>.home`` pointer (a home line, then a
+    launcher line) and the ``gateway-<port>.bin`` markers (one launcher line each) in
+    the order :func:`_run_marker_clause` probes them. ``${KIROCREW_HOME:+...}`` expands
+    to the value only when KIROCREW_HOME is set and non-empty (else an empty word, which
+    a reader skips), so an unset override never degrades to a bare ``/run/...`` path.
+    The home segments come from the shared config.paths constants, so reader and writer
+    never drift apart on a home move.
+    """
+    fname = f"run/gateway-{int(port)}.bin"
+    pointer = f'"$HOME/{CONFIG_DIR_NAME}/run/gateway-{int(port)}.home"'
+    markers = (
+        f'"${{KIROCREW_HOME:+$KIROCREW_HOME/{fname}}}"',
+        f'"$HOME/{CONFIG_DIR_NAME}/{fname}"',
+        f'"$HOME/{LEGACY_CONFIG_DIR_NAME}/{fname}"',
+    )
+    return pointer, markers
+
+
 def _run_marker_clause(subcommand: str, port: int) -> str:
     """Shell prelude that execs the gateway's recorded launcher for *port*.
 
@@ -363,19 +385,8 @@ def _run_marker_clause(subcommand: str, port: int) -> str:
     nothing regresses.
     """
     fname = f"run/gateway-{int(port)}.bin"
-    # ``${KIROCREW_HOME:+...}`` expands to the value only when KIROCREW_HOME is
-    # set and non-empty (else an empty word, skipped below) — so an unset
-    # override never degrades to a bare ``/run/...`` absolute path. The default
-    # and legacy home segments come from the shared config.paths constants (not
-    # re-hardcoded here) so reader and writer never drift apart on a home move.
-    homes = " ".join(
-        [
-            f'"${{KIROCREW_HOME:+$KIROCREW_HOME/{fname}}}"',
-            f'"$HOME/{CONFIG_DIR_NAME}/{fname}"',
-            f'"$HOME/{LEGACY_CONFIG_DIR_NAME}/{fname}"',
-        ]
-    )
-    pointer = f'"$HOME/{CONFIG_DIR_NAME}/run/gateway-{int(port)}.home"'
+    pointer, markers = run_marker_words(port)
+    homes = " ".join(markers)
     # The pointed home is not the default one, so a bare ``restart`` would miss this
     # gateway. Every ``restart`` form gets the port, its idle-gated one included.
     if subcommand == "restart" or subcommand.startswith("restart "):
@@ -508,6 +519,9 @@ def _build_ssh_argv(
     has open still works.
     ``ssh_host`` is validated by the caller (registry / tunnel manager) before
     reaching here.
+    The remote command goes last as ``sh -c '<command>'`` (:func:`_under_sh`):
+    sshd runs it through the remote user's login shell, and every command built
+    here is POSIX ``sh``, which a fish login shell refuses.
     """
     return [
         "ssh",
@@ -524,8 +538,23 @@ def _build_ssh_argv(
         "-o",
         "ControlMaster=no",  # wokeignore:rule=master
         ssh_host,
-        remote_command,
+        _under_sh(remote_command),
     ]
+
+
+def _under_sh(command: str) -> str:
+    """``sh -c <command>``, quoted so a POSIX shell and fish read the same word.
+
+    The text goes in single quotes. Its ``'`` and ``\\`` go in double quotes
+    instead, because fish reads ``\\'`` and ``\\\\`` as escapes even inside
+    single quotes, where ``sh`` reads every character literally.
+    """
+    quoted = command.replace("'", "'\"'\"'").replace("\\", "'\"\\\\\"'")
+    return f"sh -c '{quoted}'"
+
+
+#: The :func:`resolve_ssh_bin` answers this process has logged.
+_SSH_BIN_LOGGED: set[str] = set()
 
 
 def resolve_ssh_bin() -> str:
@@ -541,10 +570,18 @@ def resolve_ssh_bin() -> str:
 
     Scans the filesystem: call it off the event loop (:func:`ssh_spawn_argv_env`
     is the sync unit meant for ``asyncio.to_thread``).
+
+    Logs which file it found (:mod:`kiro_crew.program_resolution`) once per
+    process per distinct answer, so a log shows the ssh client that ran.
     """
     env_path = os.environ.get("PATH", "")
     found = shutil.which("ssh", path=env_path) if env_path else None
-    return found or "ssh"
+    head = found or "ssh"
+    if head not in _SSH_BIN_LOGGED:
+        _SSH_BIN_LOGGED.add(head)
+        via = path_via("ssh", found, env_path)
+        logger.info("ssh client %s", resolution_record("ssh", found, via))
+    return head
 
 
 def ssh_spawn_argv_env(argv: list[str]) -> tuple[list[str], dict[str, str]]:
@@ -714,6 +751,20 @@ def refused_plugin_message() -> str:
     return cloud_ssm.session_manager_plugin_unavailable_message("connect again")
 
 
+def left_off_plugin_message() -> str:
+    """The accepted ``session-manager-plugin`` a child run by name does not find, or "".
+
+    The plugin is installed, but the gateway leaves its folder off the PATH it gives
+    its aws and ssh children: the folder check refuses that folder, or another tool
+    refused in it keeps it off. The message names the file, that folder and why.
+    Walks the install dirs: call it off the event loop.
+    """
+    left_off = cloud_ssm.session_manager_plugin_left_off()
+    if left_off is None:
+        return ""
+    return cloud_ssm.session_manager_plugin_left_off_message(left_off)
+
+
 class RefusedAws(NamedTuple):
     """A refused ``aws``: the dir it keeps off the ssh child's PATH, and the message.
 
@@ -761,16 +812,18 @@ def refused_aws_message() -> RefusedAws:
 
     A refused ``aws`` keeps its whole install dir off the ssh child's PATH, so a
     ProxyCommand program in that dir is not found either. Reads what the last
-    ``ssh_spawn_argv_env`` sweep recorded and scans nothing, but waits for the
-    trust lock a sweep holds: call it off the event loop.
+    ``ssh_spawn_argv_env`` sweep recorded, waiting for the trust lock a sweep holds,
+    and for an ownership refusal reads every folder on the way to name each one the
+    check refuses: call it off the event loop.
     """
     refusal = refused_aws_tool("aws")
     if refusal is None:
         return _NO_REFUSED_AWS
     directory = os.path.dirname(refusal.path)
+    refused_list = cloud_ssm.refused_components_sentence(refusal.path, refusal.reason)
     return RefusedAws(
         directory,
-        f"aws is installed at {refusal.path} but was refused: {refusal.reason}. "
+        f"aws is installed at {refusal.path} but was refused: {refusal.reason}.{refused_list} "
         "The gateway leaves that folder off ssh's PATH, so a program the ProxyCommand "
         f"runs from it is not found. {cloud_ssm.refusal_next_step(refusal.reason)}",
         _executables_in(directory),
@@ -807,6 +860,31 @@ def refused_plugin_folder(refused_plugin: str) -> RefusedAws:
     )
 
 
+def left_off_plugin_folder(refused_plugin: str) -> RefusedAws:
+    """The accepted plugin's dir when the folder check keeps it off ssh's PATH; else empty.
+
+    *refused_plugin* is :func:`refused_plugin_message`: a refused plugin has no
+    accepted copy, so this is empty then. A dir left off for a refused ``aws`` in it
+    is :func:`refused_aws_message`'s. Any ProxyCommand program in the dir is not
+    found, the plugin and ``aws`` alike. Walks the install dirs: call it off the
+    event loop.
+    """
+    if refused_plugin:
+        return _NO_REFUSED_AWS
+    left_off = cloud_ssm.session_manager_plugin_left_off()
+    if left_off is None or not left_off.folder_refused:
+        return _NO_REFUSED_AWS
+    directory = left_off.directory
+    return RefusedAws(
+        directory,
+        f"the gateway leaves {directory} off ssh's PATH ({left_off.reason}), so a program "
+        "the ProxyCommand runs from it by name is not found, session-manager-plugin at "
+        f"{left_off.path} included. To fix it, ask the administrator of the computer that "
+        f"runs the gateway to {cloud_ssm.left_off_step('that folder')}",
+        _executables_in(directory),
+    )
+
+
 def _refusal_hides(stderr: str, child_path: str, refused: RefusedAws) -> bool:
     """True when the refused tool's dir is off *child_path* and holds a program
     *stderr* says was not found: only then is that refusal the cause."""
@@ -829,9 +907,9 @@ def proxy_tool_missing_cause(
 
     That is *refused_plugin* (:func:`refused_plugin_message`) when it is set and *stderr*
     names the plugin. Else it is the message of *refused_plugin_dir*
-    (:func:`refused_plugin_folder`) or *refused_aws* (:func:`refused_aws_message`)
-    whose dir is off *child_path* and holds the missing program. Else it is the PATH
-    the child searched (:func:`proxy_tool_missing_message`).
+    (:func:`refused_plugin_folder` or :func:`left_off_plugin_folder`) or *refused_aws*
+    (:func:`refused_aws_message`) whose dir is off *child_path* and holds the missing
+    program. Else it is the PATH the child searched (:func:`proxy_tool_missing_message`).
     """
     low = stderr.lower()
     if refused_plugin and any(name in low for name in _PLUGIN_NAMES):
@@ -840,6 +918,20 @@ def proxy_tool_missing_cause(
         if _refusal_hides(low, child_path, refused):
             return refused.message
     return proxy_tool_missing_message(child_path)
+
+
+def with_proxy_output(cause: str, refused_plugin: str, output: str) -> str:
+    """*cause* (:func:`proxy_tool_missing_cause`), then the ProxyCommand's own *output*.
+
+    Not when the cause is *refused_plugin* itself: the proxy's output is then its
+    own "not installed, run setup" line, which contradicts the refusal and whose
+    setup reinstalls the refused file, so it goes to the log at warning level,
+    where a cause read wrongly from it can still be checked.
+    """
+    if refused_plugin and cause == refused_plugin:
+        logger.warning("ProxyCommand output behind a refused session-manager-plugin: %s", output)
+        return cause
+    return f"{cause}: {output}"
 
 
 def _redacted_output_tail(stdout: str, limit: int = _OUTPUT_TAIL_CHARS) -> str:
@@ -1003,10 +1095,12 @@ async def mint_remote_token(
             # Off the loop too: it waits for the trust lock a sweep may hold.
             refused_aws = await asyncio.to_thread(refused_aws_message)
             plugin_dir = await asyncio.to_thread(refused_plugin_folder, refused)
+            if not plugin_dir.message:
+                plugin_dir = await asyncio.to_thread(left_off_plugin_folder, refused)
             cause = proxy_tool_missing_cause(
                 low, env.get("PATH", ""), refused, refused_aws, plugin_dir
             )
-            detail = f"{cause}: {detail}"
+            detail = with_proxy_output(cause, refused, detail)
         raise TokenMintError(f"remote token mint on {ssh_host} exited {proc.returncode}: {detail}")
 
     token = parse_token_from_stdout(stdout)

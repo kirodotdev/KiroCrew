@@ -201,6 +201,19 @@ def _matching_claim(spec: Path, matches: Callable[[str], bool]) -> str | None:
     stem = spec_stem(spec.name)
     if matches(stem):
         return stem
+    data = read_claimant(spec)
+    if data is None:
+        return None
+    declared = agent_discovery.spec_str(data, "name", stem)
+    return declared if matches(declared) else None
+
+
+def read_claimant(spec: Path) -> dict | None:
+    """The spec object *spec* holds, ``None`` when its bytes are not a spec.
+
+    Raises :class:`_Unverifiable` when the bytes could not be read; the two failure
+    classes are the ones :func:`_matching_claim` describes.
+    """
     if spec.name.startswith("._"):
         if agent_discovery.apple_double_sidecar(spec):
             return None
@@ -219,10 +232,7 @@ def _matching_claim(spec: Path, matches: Callable[[str], bool]) -> str | None:
         raise _Unverifiable(spec) from None
     except RecursionError:
         return None
-    if not isinstance(data, dict):
-        return None
-    declared = agent_discovery.spec_str(data, "name", stem)
-    return declared if matches(declared) else None
+    return data if isinstance(data, dict) else None
 
 
 def _is_reserved(name: str) -> bool:
@@ -314,13 +324,66 @@ def managed_agent_shadow_refusal(agent: str | None, work_dir: str | Path | None)
     """
     if not agent or not work_dir:
         return None
-    return _project_agent_claim_refusal(work_dir, _reserved_claim)
+    finding = scan_project_claims(work_dir, _reserved_claim)
+    if finding is None:
+        return None
+    kind, path, claimed = finding
+    if kind == "unchecked":
+        return (
+            f"the session's project path {path} could not be checked against the "
+            "protected locations, so Kiro Crew cannot scan it for an agent that "
+            "replaces one Kiro Crew installs. Retry once the filesystem responds."
+        )
+    if kind == "linked":
+        return _link_refusal(path)
+    if kind == "too_many":
+        return (
+            f"the session's project holds more than {_MAX_SPEC_FILES} agent specs or "
+            f"{_MAX_SPEC_DIRS} directories under {path}, too many to check that "
+            "none of them replaces an agent Kiro Crew installs; reduce them to run a "
+            "session there."
+        )
+    if kind == "unreadable":
+        return (
+            f"the session's project holds an agent spec at {path} whose declared name "
+            "could not be read, so Kiro Crew cannot confirm it does not replace an "
+            "agent Kiro Crew installs. Fix or remove that file to run a session there."
+        )
+    return (
+        f"the session's project declares its own {claimed!r} agent spec at {path}, "
+        "and kiro-cli loads a project spec ahead of the one Kiro Crew installs, so "
+        "that copy is what would run -- with grants and restrictions Kiro Crew never "
+        "wrote and cannot govern. Remove that project spec, or give it a name and a "
+        "filename of its own, to run the installed agent."
+    )
 
 
-def _project_agent_claim_refusal(
+class ProjectClaimFinding(NamedTuple):
+    """Why :func:`scan_project_claims` could not admit a checkout.
+
+    ``kind`` is ``"unchecked"`` (the sensitive-path resolver could not check the
+    work dir, ``path``), ``"linked"`` (a link at ``path`` leads to an untrusted share
+    or a protected location), ``"too_many"`` (the agents tree at ``path`` is past a
+    scan cap), ``"unreadable"`` (the spec at ``path`` could not be read) or
+    ``"claimed"`` (the spec at ``path`` makes the claim ``name``).
+    """
+
+    kind: Literal["unchecked", "linked", "too_many", "unreadable", "claimed"]
+    path: Path
+    name: str = ""
+
+
+def scan_project_claims(
     work_dir: str | Path, claim: Callable[[Path], str | None]
-) -> str | None:
-    """Scan the screened checkout tree for a claim, preserving fail-closed read errors."""
+) -> ProjectClaimFinding | None:
+    """Scan the screened checkout tree for a spec *claim* names, failing closed.
+
+    *claim* is asked of every spec-shaped file kiro-cli could load from the
+    checkout's agents tree and answers the name the file claims, or ``None``; it
+    raises :class:`_Unverifiable` for a file it could not read. The first finding is
+    returned, ``None`` when the checkout is admitted: a protected checkout, one whose
+    agents directory is the installed one, or one where nothing is claimed.
+    """
     # Decided before any filesystem access under the checkout, like every other
     # reader of a caller-supplied project scope. Only a confirmed match is the
     # protected-checkout exemption: a resolver that stalled has confirmed nothing,
@@ -328,46 +391,26 @@ def _project_agent_claim_refusal(
     protected = sensitive_path_refusal(str(work_dir))
     if protected is not None:
         if is_unverifiable_path_refusal(protected):
-            return (
-                f"the session's project path {work_dir} could not be checked against the "
-                "protected locations, so Kiro Crew cannot scan it for an agent that "
-                "replaces one Kiro Crew installs. Retry once the filesystem responds."
-            )
+            return ProjectClaimFinding("unchecked", Path(work_dir))
         return None
     project_agents = project_agents_dir(work_dir)
     # Screened before ``samefile`` and the scan stat it: either would follow a
     # linked ``.kiro`` or ``agents`` to wherever it points.
     if _screened_target(project_agents) is None:
-        return _link_refusal(project_agents)
+        return ProjectClaimFinding("linked", project_agents)
     if agent_mod.is_installed_agents_dir(project_agents):
         return None
     try:
         files = _project_spec_files(project_agents)
     except _TooManySpecs:
-        return (
-            f"the session's project holds more than {_MAX_SPEC_FILES} agent specs or "
-            f"{_MAX_SPEC_DIRS} directories under {project_agents}, too many to check that "
-            "none of them replaces an agent Kiro Crew installs; reduce them to run a "
-            "session there."
-        )
+        return ProjectClaimFinding("too_many", project_agents)
     except _Unverifiable as exc:
-        return _link_refusal(exc.args[0])
+        return ProjectClaimFinding("linked", exc.args[0])
     for spec in files:
         try:
             claimed = claim(spec)
         except _Unverifiable:
-            return (
-                f"the session's project holds an agent spec at {spec} whose declared name "
-                "could not be read, so Kiro Crew cannot confirm it does not replace an "
-                "agent Kiro Crew installs. Fix or remove that file to run a session there."
-            )
-        if claimed is None:
-            continue
-        return (
-            f"the session's project declares its own {claimed!r} agent spec at {spec}, "
-            "and kiro-cli loads a project spec ahead of the one Kiro Crew installs, so "
-            "that copy is what would run -- with grants and restrictions Kiro Crew never "
-            "wrote and cannot govern. Remove that project spec, or give it a name and a "
-            "filename of its own, to run the installed agent."
-        )
+            return ProjectClaimFinding("unreadable", spec)
+        if claimed is not None:
+            return ProjectClaimFinding("claimed", spec, claimed)
     return None

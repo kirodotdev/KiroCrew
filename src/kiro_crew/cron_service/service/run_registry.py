@@ -18,10 +18,10 @@ Instance fields read: ``_active_session_lock``, ``_history``, ``_runs``.
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Coroutine
+from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
 from kiro_crew.cron_history import CronHistoryStore
-from kiro_crew.cron_service.claims import _manual_run_refused, _RunClaim
+from kiro_crew.cron_service.claims import RUN_CLAIM, _manual_run_refused, _RunClaim
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -126,6 +126,15 @@ def _run_session_keys(self: CronService, job_id: str, run: _RunClaim) -> list[st
         return [key for key, owner in reversed(keys.items()) if owner is run or owner is None]
 
 
+def job_session_keys(self: CronService, job_id: str) -> list[str]:
+    """Every exact live key of ``job_id``'s running runs, newest first: whose jobs its tab
+    lists. A finished run's key kept alive for a straggler (:meth:`finish_session_key`) is
+    left out, so the tab of the run that runs now never stops an earlier run's job."""
+    with self._active_session_lock:
+        keys = self._active_session_keys.get(job_id) or {}
+        return [k for k in reversed(list(keys)) if (job_id, k) not in self._finished_session_keys]
+
+
 def active_session_keys(self: CronService) -> frozenset[str]:
     """Snapshot every exact live key across current and deferred cron runs."""
     with self._active_session_lock:
@@ -144,13 +153,43 @@ def is_running(self: CronService, job_id: str) -> bool:
     return job_id in self._claims
 
 
-def _claim_run(self: CronService, job_id: str, trigger: str) -> _RunClaim:
+def claimed_run_count(self: CronService) -> int:
+    """How many runs are claimed now, from the claim to their end, a jitter wait included."""
+    return len(self._claims)
+
+
+def claimed_job_ids(self: CronService) -> frozenset[str]:
+    """The jobs with a claimed run now, from the claim to its end, a jitter wait included."""
+    return frozenset(self._claims)
+
+
+def hold_claims(self: CronService, held: bool) -> None:
+    """Hold back, or let through again, every new run claim. Loop-only.
+
+    The restart gate holds them for as long as its committed hold stands
+    (``restart_gate._arm_commit_hold``), so a stop that follows a committed
+    ``cron_claims: 0`` cuts no run. While held the due-scan claims nothing and
+    keeps its previous tick time, so a job that falls due stays due and a cron
+    minute it passes is caught up once the hold ends (``_skipped_cron_minute``);
+    a manual run is refused. The end of the hold re-arms the timer at once.
+    """
+    was, self._claims_held = self._claims_held, held
+    if was and not held:
+        self._arm_timer()
+
+
+def claims_held(self: CronService) -> bool:
+    """Whether new run claims are held back for a restart (:meth:`hold_claims`)."""
+    return self._claims_held
+
+
+def _claim_run(self: CronService, job_id: str, trigger: str, initiator: str = "") -> _RunClaim:
     """Claim ``job_id`` for a new run and return the claim (:meth:`RunClaims.claim`).
 
     The dispatchers' one door: :meth:`run_job` and the due-scan call it in
     the loop step that found the job idle.
     """
-    return self._runs.claim(job_id, trigger)
+    return self._runs.claim(job_id, trigger, initiator)
 
 
 def attach_run_task(self: CronService, job_id: str, task: asyncio.Task[Any]) -> None:
@@ -204,10 +243,14 @@ def run_teardown(self: CronService, job_id: str) -> str:
     """Which teardown has taken a job's running run: ``"cancelled"``, ``"reaped"`` or ``""``.
 
     ``""`` for a job with no run and for a run no teardown has taken. Read by
-    the gateway's failure handler while the teardown's kill makes the turn
-    raise: the claim is still stored then, taken and flagged.
+    the gateway's cron callback while the teardown's kill makes the turn
+    raise. There the run's own claim answers (``RUN_CLAIM``): a turn in its
+    own task, as fair admission runs it, can read its error after the
+    teardown's ``finish_taken`` popped the stored one. Elsewhere the stored
+    claim does.
     """
-    claim = self._runs.claims.get(job_id)
+    own = RUN_CLAIM.get()
+    claim = own[1] if own is not None and own[0] == job_id else self._runs.claims.get(job_id)
     if claim is None or not claim.taken:
         return ""
     if claim.cancelled:
@@ -251,8 +294,23 @@ def set_interrupt_alert(self: CronService, cb: Any) -> None:
     self._interrupt_alert = cb
 
 
-def trigger_run(self: CronService, job_id: str, *, expected_owner: str | None = None) -> bool:
-    """Start a manual run of ``job_id`` now; False when one is already in flight.
+def trigger_run(
+    self: CronService,
+    job_id: str,
+    *,
+    expected_owner: str | None = None,
+    on_done: Callable[[], None] | None = None,
+    initiator: str = "",
+) -> bool:
+    """Start a manual run of ``job_id`` now; False when one is in flight or claims are held.
+
+    Claims are held while a restart's committed hold stands (:meth:`hold_claims`).
+
+    *initiator*, the fair-admission budget key the request that asked for the run is
+    charged to, is kept on its claim, so fair admission charges the run to it.
+
+    *on_done*, when given, is called once that run's task ends, however it ends
+    (finished, refused before dispatch, cancelled).
 
     The check-and-claim the manual-run route and ``CronSDK.run_job_async`` share.
     Loop-only and await-free, so nothing interleaves between the guard and the
@@ -260,15 +318,19 @@ def trigger_run(self: CronService, job_id: str, *, expected_owner: str | None = 
     would orphan the first one's task handle.
     """
     self.discard_finished_run(job_id)
-    if self.is_running(job_id):
+    if self.is_running(job_id) or self._claims_held is True:
         return False
-    task = asyncio.create_task(self.run_job(job_id, expected_owner=expected_owner))
+    task = asyncio.create_task(
+        self.run_job(job_id, expected_owner=expected_owner, initiator=initiator)
+    )
     self.attach_run_task(job_id, task)
+    if on_done is not None:
+        task.add_done_callback(lambda _task: on_done())
     return True
 
 
 def run_job(
-    self: CronService, job_id: str, *, expected_owner: str | None = None
+    self: CronService, job_id: str, *, expected_owner: str | None = None, initiator: str = ""
 ) -> Coroutine[Any, Any, bool]:
     """Manually trigger a job via _run_job_isolated (records history).
 
@@ -293,9 +355,9 @@ def run_job(
     the refreshed store resolves, or the claim is released and nothing runs:
     the app SDK's own ownership check read the cache, not the store.
     """
-    if job_id in self._claims:
+    if job_id in self._claims or self._claims_held:
         return _manual_run_refused()
-    claim = self._claim_run(job_id, "manual")
+    claim = self._claim_run(job_id, "manual", initiator)
     return self._run_claimed_manual(job_id, claim, expected_owner)
 
 

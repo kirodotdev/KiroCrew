@@ -3,16 +3,14 @@ import type { MemorySource } from '../lib/agentMemorySource'
 
 /**
  * An agent label marked with the memory it runs on, for a session whose agent
- * shares its name with the other kind (#19472): `reviewer · own memory` on the
- * crewmate, `reviewer · shared memory` on the custom agent. `source` comes from
+ * shares its name with the other kind: `reviewer · Global memory` on the
+ * pick that runs on Global memory. The pick with its own memory keeps the bare
+ * name, which the tag on the other one already tells apart. `source` comes from
  * `sessionMemoryTag`, which is null for every name without a same-name pair, so
  * the label is unchanged then.
  */
 export function withMemorySource(label: string, source: MemorySource | null): string {
-  if (!source) return label
-  return source === 'own'
-    ? i18nT('components.agentDropdownList.label_own_memory', { label })
-    : i18nT('components.agentDropdownList.label_shared_memory', { label })
+  return source === 'shared' ? i18nT('components.agentDropdownList.label_shared_memory', { label }) : label
 }
 
 /**

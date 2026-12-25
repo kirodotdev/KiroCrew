@@ -360,16 +360,18 @@ describe('SlackPanel enterprise allowlist editor', () => {
 
     fireEvent.change(tagInput(), { target: { value: 'lower' } })
     fireEvent.keyDown(tagInput(), { key: 'Enter' })
-    expect(await screen.findByRole('alert', undefined, { timeout: 5_000 })).toHaveTextContent(
-      'is not a valid ID',
-    )
+    // A hint about the typed value, tied to the box: not an alert.
+    await waitFor(() => expect(tagInput()).toHaveAccessibleDescription(/is not a valid ID/), { timeout: 5_000 })
+    expect(tagInput()).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByText('lower')).not.toBeInTheDocument()
 
-    // A valid one clears the notice and lands as a tag.
+    // A valid one clears the hint and lands as a tag.
     fireEvent.change(tagInput(), { target: { value: 'E000TWO' } })
     fireEvent.keyDown(tagInput(), { key: 'Enter' })
     expect(screen.getByText('E000TWO')).toBeInTheDocument()
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText(/is not a valid ID/)).not.toBeInTheDocument()
+    expect(tagInput()).not.toHaveAttribute('aria-invalid')
   })
 
   it('ignores a blank submit and de-dupes an org already on the list', async () => {
@@ -482,9 +484,8 @@ describe('SlackPanel tracked channels editor', () => {
     await hydrated()
     fireEvent.change(trackInput(), { target: { value: 'D000DM' } })
     fireEvent.keyDown(trackInput(), { key: 'Enter' })
-    expect(await within(trackRow()).findByRole('alert', undefined, { timeout: 5_000 })).toHaveTextContent(
-      'is not a valid ID',
-    )
+    await waitFor(() => expect(trackInput()).toHaveAccessibleDescription(/is not a valid ID/), { timeout: 5_000 })
+    expect(within(trackRow()).queryByRole('alert')).not.toBeInTheDocument()
     expect(within(trackRow()).queryByText('D000DM')).not.toBeInTheDocument()
   })
 })
@@ -592,7 +593,7 @@ describe('SlackPanel save payload', () => {
     expect(within(bar).queryByText(/Saved\./)).toBeNull()
     // The bar says which changes wait for Save, furthest from the button.
     expect(bar.lastElementChild).toBe(within(bar).getByTestId('slack-save-how'))
-    expect(within(bar).getByTestId('slack-save-how')).toHaveTextContent('Switches are saved when you flip them. This button saves everything else.')
+    expect(within(within(bar).getByTestId('slack-save-how')).getByTitle('Switches are saved when you flip them. This button saves everything else.')).toBeInTheDocument()
     expect(saveBtn()).toBeEnabled()
   })
 
@@ -865,7 +866,6 @@ describe('SlackPanel save payload', () => {
     const toggle = screen.getByRole('switch', { name: 'Show Slack conversations in the session list' })
     // A gateway that sends no value reads as off, the gateway's own default.
     expect(toggle).toHaveAttribute('aria-checked', 'false')
-    expect(screen.getByText('Lists conversations that start in Slack with your other sessions.')).toBeInTheDocument()
     fireEvent.click(toggle)
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))

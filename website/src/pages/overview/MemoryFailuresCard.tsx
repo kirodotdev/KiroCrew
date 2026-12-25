@@ -5,12 +5,14 @@ import { api, type RecurringFailure } from '../../api/client'
 import { apiErrorCode, isPermissionRefusal } from '../../api/apiError'
 import { STALE_OWNER_SESSION_CODE } from '../../api/staleOwnerSignal'
 import { Card, CardTitle, Btn, Badge, EmptyState, Input } from '../../components/ui'
+import InfoTip from '../../components/InfoTip'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useScrollEdges } from '../../hooks/useScrollEdges'
 import { MemoryRowList, fieldValue, useMemoryRowLayout } from './memoryPage/MemoryRowList'
 import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import RepeatedFailuresNoticeToggle from './RepeatedFailuresNoticeToggle'
+import { lessonDedupedText } from './lessonDedupedText'
 
 /**
  * Agent tool failures that keep coming back, read from the security event log
@@ -141,7 +143,7 @@ export default function MemoryFailuresCard({ refreshTrigger, onLessonSaved, onDi
         signature,
         ...(result.outcome === 'unchanged'
           ? { tone: 'ok', text: i18nT('pages.overview.memoryTab.lesson_already_stored') }
-          : { tone: 'warn', text: i18nT('pages.overview.memoryTab.lesson_already_covered', { reason: result.reason }) }),
+          : { tone: 'warn', text: lessonDedupedText(result) }),
       })
       return
     }
@@ -168,13 +170,12 @@ export default function MemoryFailuresCard({ refreshTrigger, onLessonSaved, onDi
   // No tool name to show (a shell row's operation is its command line, never
   // read): the surface that logged it is the next best hint.
   const loggedBy = (row: RecurringFailure) => isUnnamed(row) && !row.error && row.source && <span className="block text-[12px] text-muted break-words">{i18nT('pages.overview.memoryFailuresCard.logged_by', { source: row.source })}</span>
-  const rowStatus = (row: RecurringFailure) => note?.signature === row.signature && <span role="status" className={`mt-1 block text-[13px] ${NOTE_CLASS[note.tone]}`}>{note.text}</span>
+  const rowStatus = (row: RecurringFailure) => note?.signature === row.signature && <span role="status" className={`mt-1 block text-[13px] [overflow-wrap:anywhere] ${NOTE_CLASS[note.tone]}`}>{note.text}</span>
 
   return (
     <Card id={FAILURES_CARD_ID}>
-      <CardTitle>{i18nT('pages.overview.memoryFailuresCard.title')}</CardTitle>
-      <p className="text-[12px] leading-relaxed text-muted mb-2">{i18nT('pages.overview.memoryFailuresCard.hint')}</p>
-      {/* Under the title and hint, so a grouped Settings frame still lifts both out of the box. */}
+      <CardTitle>{i18nT('pages.overview.memoryFailuresCard.title')} <InfoTip text={i18nT('pages.overview.memoryFailuresCard.hint')} /></CardTitle>
+      {/* Under the title, so a grouped Settings frame still lifts it out of the box. */}
       <div ref={measure}>
       <RepeatedFailuresNoticeToggle />
       {/* No hand-off: a draft lesson in this card may be unsaved. */}

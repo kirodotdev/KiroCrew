@@ -11,6 +11,7 @@ import { renderWithProviders } from '../../test/helpers'
 import { scopeOpen } from '../../guide/liveRegistry'
 import { NavigationLeaveGuardProvider } from '../../components/NavigationLeaveGuard'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
+import { markSlotRead, markSlotUnread } from '../../store/dashboardSlice'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
 import { __resetPaneDraftsForTests } from '../../utils/chatPaneDrafts'
 import { _resetViewedThreadForTests } from '../../lib/viewedThread'
@@ -453,6 +454,50 @@ describe('MembersPage default member, memory and URL', () => {
       fireEvent.click(toggle)
       await screen.findByTestId('roster-drawer')
       expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    })
+
+    it('marks the drawer toggle while another Bot has an unread reply', async () => {
+      localStorage.setItem(LAST_MEMBER_KEY, 'beta')
+      const { store } = await renderPage(
+        [row({ name: 'alpha', slug: 'alpha', slot_key: 'member-alpha' }), row({ name: 'beta', slug: 'beta', slot_key: 'member-beta' })],
+        'kirocrew',
+        { route: '/members?member=beta' },
+      )
+      await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      const toggle = screen.getByTestId('member-back')
+      expect(screen.queryByTestId('member-back-unread-dot')).toBeNull()
+      expect(toggle).toHaveAccessibleName('Toggle bots')
+      act(() => { store.dispatch(markSlotUnread({ slot: 'member-alpha' })) })
+      await waitFor(() => expect(screen.getByTestId('member-back-unread-dot')).toBeTruthy())
+      expect(toggle).toHaveAccessibleName('Toggle bots, Unread message')
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    })
+
+    it('drops the drawer toggle mark when the other Bot is read', async () => {
+      localStorage.setItem(LAST_MEMBER_KEY, 'beta')
+      const { store } = await renderPage(
+        [row({ name: 'alpha', slug: 'alpha', slot_key: 'member-alpha' }), row({ name: 'beta', slug: 'beta', slot_key: 'member-beta' })],
+        'kirocrew',
+        { route: '/members?member=beta' },
+      )
+      await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      act(() => { store.dispatch(markSlotUnread({ slot: 'member-alpha' })) })
+      await waitFor(() => expect(screen.getByTestId('member-back-unread-dot')).toBeTruthy())
+      act(() => { store.dispatch(markSlotRead('member-alpha')) })
+      await waitFor(() => expect(screen.queryByTestId('member-back-unread-dot')).toBeNull())
+      expect(screen.getByTestId('member-back')).toHaveAccessibleName('Toggle bots')
+    })
+
+    it('the chat runs to the page gutter: the card row adds its right inset only from md up', async () => {
+      localStorage.setItem(LAST_MEMBER_KEY, 'beta')
+      await renderPage(alphaBeta())
+      const pane = await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      // The row holding the thread: below md its own right padding would sit on
+      // top of the chat column's px-4 and leave the right edge wider than the left.
+      const row = screen.getByTestId('member-main-column').parentElement!
+      expect(row).toContainElement(pane)
+      expect(row).toHaveClass('md:pr-2')
+      expect(row).not.toHaveClass('pr-2')
     })
 
     it('a never-chatted Mate opens below md too; its header Back slides the roster in and Mate stays open', async () => {

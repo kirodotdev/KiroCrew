@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { render, screen, waitFor, cleanup, act } from '@testing-library/react'
 import { createRef } from 'react'
 import PasteHoverLayer, { type PasteHoverHandle } from '../components/PasteHoverLayer'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import type { PasteBlock } from '../utils/pasteTokens'
 import { formatToken, findTokenRanges } from '../utils/pasteTokens'
 
@@ -29,6 +30,12 @@ function valueWith(...blocks: PasteBlock[]): string {
 }
 
 afterEach(() => { cleanup(); touchEnv.touch = false })
+
+/** A lower Escape layer, as the sidebar flyout registers one (issue #25202). */
+function FlyoutBelow({ log }: { log: string[] }) {
+  useEscapeLayer(true, () => { log.push('flyout'); return 'take' }, ESCAPE_PRIORITY.flyout)
+  return null
+}
 
 /** Mock getBoundingClientRect on [data-paste-seq] spans to simulate layout. */
 function mockChipRects() {
@@ -216,6 +223,23 @@ describe('PasteHoverLayer hover preview', () => {
     act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     vi.useRealTimers()
     await waitFor(() => expect(screen.queryByTestId('composer-paste-preview-1')).not.toBeInTheDocument())
+  })
+
+  it('one Escape closes only the preview over a lower layer; the next reaches it', async () => {
+    const log: string[] = []
+    render(<FlyoutBelow log={log} />)
+    const { moveOver } = setup([block], valueWith(block))
+    resetIdx()
+    moveOver()
+    act(() => { vi.advanceTimersByTime(350) })
+    expect(screen.getByTestId('composer-paste-preview-1')).toBeInTheDocument()
+
+    act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(log).toEqual([])
+    vi.useRealTimers()
+    await waitFor(() => expect(screen.queryByTestId('composer-paste-preview-1')).not.toBeInTheDocument())
+    act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(log).toEqual(['flyout'])
   })
 
   it('renders nothing when blocks array is empty', () => {

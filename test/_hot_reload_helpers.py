@@ -30,9 +30,7 @@ from kiro_crew.config.live import ConfigChange, ConfigWatch
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections import _clamp_pct, _normalize_threshold_pair
 
-# ------------------------------------------------------------------
 # Config documents and the shape a subscriber receives
-# ------------------------------------------------------------------
 
 
 def write_config(path: Path, doc: dict) -> None:
@@ -149,9 +147,7 @@ def apply(dispatcher: Any, config_change: ConfigChange) -> None:
     applier(config_change)
 
 
-# ------------------------------------------------------------------
 # Driving one reload off a real temp config file
-# ------------------------------------------------------------------
 
 
 def point_loader_at(tmp_path: Path, monkeypatch: Any, doc: dict) -> Path:
@@ -175,9 +171,7 @@ async def drive_one_reload(dispatcher: Any, cfg_path: Path, doc: dict) -> Config
     return await watch.refresh_now()
 
 
-# ------------------------------------------------------------------
 # Fakes
-# ------------------------------------------------------------------
 
 
 class FakeSessions:
@@ -276,9 +270,7 @@ class FakeWeixinClient:
     pass
 
 
-# ------------------------------------------------------------------
 # The per-channel case table
-# ------------------------------------------------------------------
 
 
 @dataclasses.dataclass(frozen=True)
@@ -321,6 +313,8 @@ class ChannelCase:
     dm_scope_probe: Callable[[Any], tuple[Callable[[], Any], Callable[[], Any]]] | None = None
     #: An inbound message for the ``_maybe_notice`` compaction path.
     inbound: Callable[[], Any] | None = None
+    #: ``conv_key(d, inbound)``: the ``ConversationState`` key *inbound*'s chat is under.
+    conv_key: Callable[[Any, Any], Any] | None = None
 
     @property
     def transport_module(self) -> str:
@@ -695,6 +689,7 @@ def channel_cases() -> tuple[ChannelCase, ...]:
         inbound=lambda: WeComInbound(
             userid="Wei", text="hi", response_url="", req_id="r1", chatid=""
         ),
+        conv_key=lambda d, inbound: inbound.userid,
     )
 
     weixin = ChannelCase(
@@ -766,6 +761,7 @@ def channel_cases() -> tuple[ChannelCase, ...]:
         inbound=lambda: LarkInbound(
             open_id="ou_abc", text="hi", message_id="m1", chat_type=CHAT_P2P, chat_id=""
         ),
+        conv_key=lambda d, inbound: d._route(inbound),
     )
 
     return (telegram, discord, webex, teams, imessage, whatsapp, wecom, weixin, feishu)
@@ -786,9 +782,7 @@ def cases_with_inbound() -> tuple[ChannelCase, ...]:
     return tuple(c for c in channel_cases() if c.inbound is not None)
 
 
-# ------------------------------------------------------------------
 # The two-half group gate
-# ------------------------------------------------------------------
 
 
 @dataclasses.dataclass(frozen=True)
@@ -898,9 +892,7 @@ def gated_cases() -> tuple[GatedCase, ...]:
     )
 
 
-# ------------------------------------------------------------------
 # Roster normalizers
-# ------------------------------------------------------------------
 
 
 @functools.lru_cache(maxsize=1)

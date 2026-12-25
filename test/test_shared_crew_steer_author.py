@@ -15,6 +15,7 @@ from chat_test_helpers import _make_state
 from steer_requeue_helpers import _running_slot
 
 from kiro_crew.dashboard.chat_delivery import STEER_STEERED, steer_into_running_turn
+from kiro_crew.shared_crew import attribution
 from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
 
 AUTHOR = {"id": "kiro_relay:u-7", "kind": "human", "display": {"name": "teammate@example.com"}}
@@ -119,7 +120,7 @@ async def test_a_teammates_crew_panel_steer_names_the_teammate(tmp_path, monkeyp
     resp = await crew_workers.api_crew_worker_steer(request)  # type: ignore[arg-type]
 
     assert resp.status == 200, resp.text
-    teammate = ssm_principal(TEAMMATE_INVITE, TEAMMATE_ALIAS).to_public_dict()
+    teammate = attribution.author_stamp(ssm_principal(TEAMMATE_INVITE, TEAMMATE_ALIAS))
     if running:
         pushes = [c.args[1] for c in state.broadcast_ws.call_args_list if c.args[0] == "steer_push"]
         assert pushes and pushes[-1].get("meta", {}).get(MESSAGE_AUTHOR_META_KEY) == teammate

@@ -825,6 +825,24 @@ function Invoke-SilentReinstall {
 # 1. Nothing running.
 Invoke-SilentReinstall "Re-install with nothing running" @()
 
+# An update that stopped after the previous version's uninstaller removed the
+# registration leaves the app's executable without the bundled Python and
+# nothing registered. Running the installer again must repair that root in
+# place, not install a second copy one folder below it.
+foreach ($registration in @(Find-InstallerRegistrations $expectedDisplayName)) {
+  $appKey = Join-Path $registration.InstallRoot $registration.Entry.PSChildName
+  Remove-Item -LiteralPath $appKey -Recurse -Force
+  Remove-Item -LiteralPath $registration.Entry.PSPath -Recurse -Force
+}
+$hadBundledPython = Test-Path -LiteralPath $pathBudgetPython -PathType Leaf
+if ($hadBundledPython) {
+  Remove-Item -LiteralPath $pathBudgetPython -Force
+}
+Invoke-SilentReinstall "Re-install over an install with no registration left" @()
+if ($hadBundledPython -and -not (Test-Path -LiteralPath $pathBudgetPython -PathType Leaf)) {
+  throw "Re-install over an install with no registration left did not restore $pathBudgetPython."
+}
+
 # An installed file too deep for the previous version's uninstaller to move. It
 # moves each file to $PLUGINSDIR\old-install\<path below the install root>,
 # $PLUGINSDIR being $TEMP\nsXXXX.tmp, and a move target past 259 characters
@@ -873,6 +891,45 @@ if (Test-Path -LiteralPath $cacheProbe) {
 if (Test-Path -LiteralPath $probeRoot) {
   Remove-Item -LiteralPath $probeRoot -Recurse -Force
 }
+
+# A bytecode cache whose installed path itself passes 259 characters while its
+# move target does not, as in an install folder nested a few levels deep: the
+# uninstaller moves a file by its installed path, so only measuring that path
+# finds it, and only the extended-length form deletes it. A short TEMP for this
+# one re-install keeps the move target under the limit. Its directory stays
+# short enough to list by a plain path, as the uninstaller lists it.
+$shortTemp = "C:\kc-tmp"
+$deepTemplate = "resources\kc-move-probe\{0}\__pycache__\deep.cpython-312.pyc"
+$deepFiller = 262 - $installLocationFull.Length - 1 - ($deepTemplate.Length - 3)
+$deepCacheProbe = Join-Path $installLocationFull ($deepTemplate -f ("d" * [Math]::Max($deepFiller, 1)))
+$deepMoveTarget = $shortTemp.Length + "\nsa0000.tmp\old-install".Length + $deepCacheProbe.Length - $installLocationFull.Length
+if ($deepCacheProbe.Length -ne 262 -or $deepMoveTarget -gt 259 -or (Split-Path -Parent $deepCacheProbe).Length -gt 255) {
+  throw "Cannot size the installed-path probe under '$installLocationFull'."
+}
+[void][IO.Directory]::CreateDirectory("\\?\$(Split-Path -Parent $deepCacheProbe)")
+[IO.File]::WriteAllText("\\?\$deepCacheProbe", "probe")
+if (-not [IO.File]::Exists("\\?\$deepCacheProbe")) {
+  throw "The installed-path probe was not written: $deepCacheProbe"
+}
+Write-Host "Move probe: $($deepCacheProbe.Length)-character installed path, $deepMoveTarget-character move target, for a bytecode cache"
+New-Item -ItemType Directory -Force -Path $shortTemp | Out-Null
+$savedTemp = $env:TEMP
+$savedTmp = $env:TMP
+try {
+  $env:TEMP = $shortTemp
+  $env:TMP = $shortTemp
+  Invoke-SilentReinstall "Re-install over a bytecode cache installed past MAX_PATH" @()
+} finally {
+  $env:TEMP = $savedTemp
+  $env:TMP = $savedTmp
+}
+if ([IO.File]::Exists("\\?\$deepCacheProbe")) {
+  throw "Re-install over a bytecode cache installed past MAX_PATH left that cache in place."
+}
+if (Test-Path -LiteralPath $probeRoot) {
+  Remove-Item -LiteralPath $probeRoot -Recurse -Force
+}
+Remove-Item -LiteralPath $shortTemp -Recurse -Force -ErrorAction SilentlyContinue
 
 $sourceProbe = New-UnmovableProbe "pkg" "deep_module.py"
 $filesBefore = @(Get-ChildItem -LiteralPath $installLocationFull -Recurse -File -Force).Count
@@ -978,6 +1035,7 @@ if (-not $uninstaller) {
   throw "The installed application does not contain an uninstaller."
 }
 
+$runningAtUninstall = @(Get-InstallTreeProcesses)
 $uninstallProcess = Start-Process -FilePath $uninstaller.FullName -ArgumentList @("/S", "/currentuser") -PassThru
 if (-not $uninstallProcess.WaitForExit(60000)) {
   Stop-Process -Id $uninstallProcess.Id -Force -ErrorAction SilentlyContinue
@@ -1035,7 +1093,8 @@ if (Test-Path -LiteralPath $installLocation) {
   # sources are the first place to look for the latter. Which it is decides
   # whether the fix belongs in the uninstaller, in this script's teardown, or in
   # what the gateway writes into its own install tree, and the answer is one
-  # listing away.
+  # listing away. What ran from the tree when the uninstall started, and whether
+  # each file can be deleted now, tell a live holder from a file held for a moment.
   $residue = @(
     Get-ChildItem -LiteralPath $installLocation -Recurse -Force -ErrorAction SilentlyContinue
   )
@@ -1054,6 +1113,24 @@ if (Test-Path -LiteralPath $installLocation) {
     Where-Object { $_.FullName -match '__pycache__' } |
     Select-Object -First 20 -ExpandProperty FullName |
     ForEach-Object { Write-Host "  left (bytecode): $_" }
+  if ($runningAtUninstall.Count -eq 0) {
+    Write-Host "  nothing ran from the install tree when the uninstall started"
+  }
+  foreach ($running in $runningAtUninstall) {
+    Write-Host "  running from the install tree when the uninstall started: pid $($running.ProcessId) $($running.ExecutablePath)"
+  }
+  $files |
+    Where-Object { $_.FullName -notmatch '__pycache__' } |
+    Select-Object -First 40 -ExpandProperty FullName |
+    ForEach-Object {
+      $leftFile = $_
+      try {
+        Remove-Item -LiteralPath $leftFile -Force -ErrorAction Stop
+        Write-Host "  deletable now: $leftFile"
+      } catch {
+        Write-Host "  still held: $leftFile ($($_.Exception.Message))"
+      }
+    }
   throw ("Silent uninstall left the install directory behind: $installLocation " +
     "($($files.Count) file(s): $summary)")
 }

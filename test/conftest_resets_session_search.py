@@ -34,6 +34,24 @@ def _forget_session_listing_memo():
 
 
 @per_test_guard
+def _forget_mcp_listing_logs():
+    """Give every test no kept ``list_sessions`` tool log.
+
+    ``mcp_tools.sessions`` keeps one ``ConversationLog`` per session directory, keyed
+    by its path. pytest hands a passing test's ``tmp_path`` name to a later test, so
+    that test would list through the earlier test's log and its caches, or through a
+    double the earlier test patched in.
+    """
+    tool = sys.modules.get("kiro_crew.mcp_tools.sessions")
+    if tool is not None:
+        getattr(tool, "_LISTING_LOGS", {}).clear()
+    yield
+    tool = sys.modules.get("kiro_crew.mcp_tools.sessions")
+    if tool is not None:
+        getattr(tool, "_LISTING_LOGS", {}).clear()
+
+
+@per_test_guard
 def _forget_session_vector_legs():
     """Give every test no loaded session meaning matrix and no idle timer.
 

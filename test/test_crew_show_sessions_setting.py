@@ -28,20 +28,26 @@ def _owner_caller(_floor_monkeypatch):
     )
 
 
-def test_the_per_bot_switch_defaults_on_when_the_bot_config_omits_it():
-    assert KiroCrewAgentConfig(kiro_agent="kirocrew").show_sessions_in_list is True
+def test_the_per_bot_switch_defaults_off_when_the_bot_config_omits_it():
+    assert KiroCrewAgentConfig(kiro_agent="kirocrew").show_sessions_in_list is False
     cfg = KiroCrewConfig.load()
     cfg.agents["ada"] = KiroCrewAgentConfig(kiro_agent="kirocrew", workspace="default")
+    cfg.agents["bob"] = KiroCrewAgentConfig(
+        kiro_agent="kirocrew", workspace="default", show_sessions_in_list=True
+    )
     cfg.save()
     path = config_dir() / "config.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     data["agents"]["ada"].pop("show_sessions_in_list", None)
     path.write_text(json.dumps(data), encoding="utf-8")
-    assert KiroCrewConfig.load().agents["ada"].show_sessions_in_list is True
+    loaded = KiroCrewConfig.load()
+    assert loaded.agents["ada"].show_sessions_in_list is False
+    # A bot whose person turned the switch on keeps it on.
+    assert loaded.agents["bob"].show_sessions_in_list is True
 
 
 @pytest.mark.parametrize(
-    ("stored", "want"), [(True, True), (False, False), ("yes", True), (0, True)]
+    ("stored", "want"), [(True, True), (False, False), ("yes", False), (1, False)]
 )
 def test_a_stored_per_bot_switch_loads_only_a_real_bool(stored, want):
     cfg = KiroCrewConfig.load()

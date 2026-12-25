@@ -36,9 +36,7 @@ CORE = "kirocrew-core"
 DASHBOARD = "kirocrew-dashboard"
 
 
-# --------------------------------------------------------------------------- #
 # The ``tools`` reader
-# --------------------------------------------------------------------------- #
 
 
 class TestPerToolGrants:
@@ -81,9 +79,7 @@ class TestPerToolGrants:
         assert per_tool_grants(tools, CORE) is None
 
 
-# --------------------------------------------------------------------------- #
 # The gateway's policy read
-# --------------------------------------------------------------------------- #
 
 
 def _policy_for(tmp_path: Path, spec: dict[str, Any]) -> dict[str, Any] | None:
@@ -193,9 +189,7 @@ class TestGatewayPolicyAnswer:
             )
 
 
-# --------------------------------------------------------------------------- #
 # The managed server's reading of the answer
-# --------------------------------------------------------------------------- #
 
 
 def _reset_policy_state() -> None:
@@ -379,9 +373,7 @@ class TestManagedServerHonoursInclude:
             loop.close()
 
 
-# --------------------------------------------------------------------------- #
 # ``excludeServers``: a managed server withheld whole
-# --------------------------------------------------------------------------- #
 
 
 class TestExcludeServers:
@@ -433,9 +425,7 @@ class TestExcludeServers:
         assert policy.include_for(CORE) is None
 
 
-# --------------------------------------------------------------------------- #
 # ``excludedTools``: managed tools withheld on every harness
-# --------------------------------------------------------------------------- #
 
 
 class TestExcludedToolsJoinExclude:
@@ -468,11 +458,21 @@ class TestExcludedToolsJoinExclude:
         policy = _policy_for(tmp_path, {"tools": ["*"], "excludedTools": [f"@{CORE}/spawn_run"]})
         assert policy == {"exclude": [f"@{CORE}/spawn_run"]}
 
-    @pytest.mark.parametrize("excluded", [["fs_write", "[x]*"], f"@{CORE}/spawn_run", None])
+    @pytest.mark.parametrize("excluded", [["fs_write", "[x]*"], "fs_write", "", None])
     def test_an_entry_that_reaches_no_mcp_tool_adds_nothing(
         self, tmp_path: Path, excluded: Any
     ) -> None:
         assert _policy_for(tmp_path, {"tools": ["*"], "excludedTools": excluded}) == {}
+
+    def test_a_string_excluded_tools_is_read_as_its_comma_separated_list(
+        self, tmp_path: Path
+    ) -> None:
+        """A hand-written string is a deny list in the wrong shape, not an empty one:
+        the shared spec parser reads it as a list, so its entries still withhold."""
+        policy = _policy_for(
+            tmp_path, {"tools": ["*"], "excludedTools": f"@{CORE}/spawn_run, @kirocrew-cron/*"}
+        )
+        assert policy == {"exclude": [f"@{CORE}/spawn_run", "@kirocrew-cron/*"]}
 
     def test_a_malformed_written_exclude_is_left_as_written(self, tmp_path: Path) -> None:
         policy = _policy_for(

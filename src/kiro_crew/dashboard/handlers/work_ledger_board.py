@@ -488,6 +488,13 @@ def item_ask_is_current(slot_key: str, item: Mapping[str, Any]) -> bool:
     return ask_is_current([event.to_dict() for event in tail])
 
 
+def item_answered(item: Mapping[str, Any], events: list[dict[str, Any]]) -> bool:
+    """:func:`answered_since_report` over one work-item payload (a fold's item) and
+    *events*, its event tail: whether its last report has been answered, so the move
+    is the worker's. For readers that hold the payload, not the ledger's record."""
+    return answered_since_report(work_ledger.WorkItem.from_dict(dict(item)), events)
+
+
 def item_running(state: DashboardState, item: Mapping[str, Any]) -> bool:
     """Whether *item*'s local worker has a model turn in flight.
     A remote item answers False here: :func:`item_person_state` reads its record
@@ -667,6 +674,21 @@ def closed_items(slot_key: str) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+def open_item_count(slot_key: str) -> int | None:
+    """How many items on thread *slot_key*'s own ledger are still open.
+
+    The gateway-side reader behind a crewmate's daily goal reminder, keyed like
+    :func:`closed_items` by the crewmate's own goal binding, never by a request. A
+    thread that owns no ledger has none open, and the store skips an item file it
+    cannot read. ``None`` only when the store itself raises. Blocking file IO.
+    """
+    try:
+        items = work_ledger.list_work_items(session_ledger.ledger_key(slot_key))
+    except (work_ledger.WorkLedgerError, OSError):
+        return None
+    return sum(1 for item in items if not item.is_terminal)
 
 
 def _alive_of(state: DashboardState, worker_key: str, *, current: bool = True) -> str:
@@ -901,17 +923,21 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
     remote_live = await asyncio.to_thread(work_ledger.remote_liveness_map, key, items)
     # A closed item keeps its worker's key after the worker is bound to a newer
     # item, so the worker's busy turn says nothing about it unless the worker is
-    # still bound to it (a closed item asked to work again).
-    not_current = await asyncio.to_thread(
-        lambda: {
-            item.item_id
-            for item in items
-            if item.is_terminal
-            and item.worker_session_key
-            and not item.worker_instance_id
-            and not _binds_back(key, item)
-        }
+    # still bound to it (a closed item asked to work again). ``_alive_of`` asks
+    # that only of a running worker, so only a running worker's binding is read;
+    # any other closed item counts as not current, which reads idle anyway.
+    closed_local = [
+        item
+        for item in items
+        if item.is_terminal and item.worker_session_key and not item.worker_instance_id
+    ]
+    running_closed = [
+        item for item in closed_local if _slot_running(state, item.worker_session_key or "")
+    ]
+    bound_now = await asyncio.to_thread(
+        lambda: {item.item_id for item in running_closed if _binds_back(key, item)}
     )
+    not_current = {item.item_id for item in closed_local} - bound_now
     rows: list[dict[str, Any]] = []
     for item in items:
         row = item.to_dict()
@@ -1033,11 +1059,13 @@ async def _dismiss(
     NEWER report brings it back. Nothing reaches the worker. Only while the item still
     waits on the person AND *report_id* (the ask the page showed) is still its newest
     report, judged under the board lock; otherwise ``409 not_waiting``, so a newer ask
-    filed after the page's last poll is never dismissed unseen.
+    filed after the page's last poll is never dismissed unseen. A store that could not
+    be read answers ``503 ledger_unreadable`` and leaves the ask as it was.
     """
     # Through the facade, as every caller outside the family is; deferred because the
     # steer owner reads this module lazily and a module-scope import would close it.
     from kiro_crew.dashboard.handlers.work_ledger import (
+        STEER_STORE_UNREADABLE,
         _last_report_id,
         record_person_steer_result,
     )
@@ -1055,6 +1083,10 @@ async def _dismiss(
             "denied",
             resources=f"conductor={key} item={item_id}:dismiss:{why}",
         )
+        if why == STEER_STORE_UNREADABLE:
+            return _refuse_503(
+                why, "Nothing was skipped: the work ledger could not be read right now; try again."
+            )
         return _refuse(
             why or "not_recorded",
             "Nothing was skipped: this ask changed or was answered since the page loaded.",

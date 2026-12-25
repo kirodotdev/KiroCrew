@@ -16,8 +16,10 @@ restart on its own: the restart is a step of the cutover, under its lock.
     the owner's session, through an exact ``permissions.api`` entry it declares.
 ``GET /api/gateway/live-target``
     The pointer state, ``{ok, live, staged, staged_cancel_available, previous,
-    live_verified}``: which checkout is live, which is staged, and the undo target.
-    Paths only, no secret.
+    live_verified, service}``: which checkout is live, which is staged, the undo
+    target, and the gateway as a service (``gateway_service_facts.facts``:
+    ``{manager, active, start_id, reason, manual_restart_command}``). Paths, the
+    service facts and the generic restart command only, no secret.
 ``POST`` / ``PUT`` / ``DELETE /api/gateway/live-target/removal-lease``
     A removal lease, held by a process across ``git worktree remove`` so a cutover
     cannot land mid-removal: ``POST {path}`` takes one and answers its capability
@@ -175,8 +177,11 @@ async def api_gateway_cutover(request: web.Request) -> web.Response:
             "undo_conflicts_with_expected_staged",
             "undo and expected_staged are mutually exclusive",
         )
-    from kiro_crew.gateway_cutover import cutover
+    from kiro_crew.gateway_cutover import cutover, target
 
+    # Read before the cutover, which can hand this process to its restart: the row names
+    # the repository the target belongs to (its git common directory), not just the path.
+    repository = await target.repository_of(path)
     result = await cutover.make_live(
         path, dry_run is True, expected_staged=expected_staged, undo=undo is True
     )
@@ -187,21 +192,27 @@ async def api_gateway_cutover(request: web.Request) -> web.Response:
         request,
         CUTOVER_OPERATION,
         outcome,
-        resources=redact(path),
+        resources=redact(f"{path} repository={repository or 'unknown'}"),
         error="" if ok else redact(f"{result.get('code', '')}: {result.get('error', '')}"),
     )
     return web.json_response(result)
 
 
 async def api_gateway_live_target(request: web.Request) -> web.Response:
-    """GET /api/gateway/live-target — the pointer state; ``?fresh=1`` skips the caches."""
+    """GET /api/gateway/live-target — the pointer state and the service facts.
+
+    ``?fresh=1`` skips the pointer caches only. The service facts are always the
+    cached ones, so no caller can make a read spawn more than their caches do.
+    """
     refused = await _exact_app_refusal(request, POINTER_OPERATION, POINTER_PATH)
     if refused is not None:
         return refused
+    from kiro_crew import gateway_service_facts
     from kiro_crew.gateway_cutover import cutover
 
     fresh = request.query.get("fresh", "") in ("1", "true", "yes")
     state = await cutover.pointer_state(fresh=fresh)
+    service = await gateway_service_facts.facts()
     _audit(request, POINTER_OPERATION, "read")
     return web.json_response(
         {
@@ -211,6 +222,7 @@ async def api_gateway_live_target(request: web.Request) -> web.Response:
             "staged_cancel_available": state.staged_cancel_available,
             "previous": state.previous,
             "live_verified": state.live_verified,
+            "service": service,
         }
     )
 

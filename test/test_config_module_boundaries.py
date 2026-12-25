@@ -100,7 +100,6 @@ SOFT_STOP_BUDGET_MAX
 SOFT_STOP_BUDGET_MIN
 STT_PROVIDER_LOCAL
 SUBAGENT_AUTO_MAX_CEILING
-SUBAGENT_MAX_TURNS_CEILING
 SWEEP_CHUNK_BUDGET_MAX
 SessionConfig
 SessionSummaryConfig
@@ -289,8 +288,12 @@ _OWNER_CONFIG_IMPORTS = {
     "kiro_crew.config.fields": set(),
     "kiro_crew.config.service_sections": {"kiro_crew.config.fields"},
     "kiro_crew.config.memory_sections": {"kiro_crew.config.fields"},
-    "kiro_crew.config.integration_sections": {"kiro_crew.config.fields"},
+    "kiro_crew.config.integration_sections": {
+        "kiro_crew.config.fields",
+        "kiro_crew.config.sections_computer_use",
+    },
     "kiro_crew.config.sections_defaults": {"kiro_crew.config.fields"},
+    "kiro_crew.config.sections_agent_capacity": {"kiro_crew.config.fields"},
     "kiro_crew.config.sections_agent_env": set(),
     "kiro_crew.config.sections_agent_fields": {
         "kiro_crew.config.fields",
@@ -298,6 +301,7 @@ _OWNER_CONFIG_IMPORTS = {
     },
     "kiro_crew.config.sections_agent": {
         "kiro_crew.config.fields",
+        "kiro_crew.config.sections_agent_capacity",
         "kiro_crew.config.sections_agent_env",
         "kiro_crew.config.sections_agent_fields",
         "kiro_crew.config.sections_defaults",
@@ -341,6 +345,7 @@ _OWNER_CONFIG_IMPORTS = {
         "kiro_crew.config.fields",
         "kiro_crew.config.sections_defaults",
     },
+    "kiro_crew.config.sections_computer_use": {"kiro_crew.config.fields"},
     "kiro_crew.config.sections_decisions": {
         "kiro_crew.config.fields",
         "kiro_crew.config.sections_agent_fields",
@@ -365,6 +370,7 @@ _OWNER_CONFIG_IMPORTS = {
         "kiro_crew.config.paths",
     },
     "kiro_crew.config.write_provenance": {"kiro_crew.config.paths"},
+    "kiro_crew.config.bot_loss": set(),
     "kiro_crew.config.loader_document": {
         "kiro_crew.config.loader_locations",
         "kiro_crew.config.loosening_provenance",
@@ -372,6 +378,7 @@ _OWNER_CONFIG_IMPORTS = {
         "kiro_crew.config.paths",
         "kiro_crew.config.resolution",
         "kiro_crew.config.sections",
+        "kiro_crew.config.superseded_defaults",
         "kiro_crew.config.validation",
         "kiro_crew.config.write_provenance",
     },

@@ -7,7 +7,8 @@ import type { ChatMessage } from '../../types'
 import { mergePreservedPastes } from '../../utils/pasteTokens'
 import type { ChatState } from './state'
 import { fetchSlotDetail, isUnsafeKey, safeKey, type SlotQueueItem } from './wire'
-import { deduplicateByMid, finalizeAllStreaming, finalizeTrailingStreaming, floorForGen, hasUnidentifiedDurableRow, idAnchorsOneRow, isDurableRow, mergePreservedClientTs, midOccurrences, olderHeadAbovePage, pageRegressesSupersededSteer, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, reuseUnchangedRows, rowIdentities, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, transcriptTsMs, tsEpoch } from './transcript'
+import { publishCrewItems } from './crewApiItems'
+import { deduplicateByMid, endsInRunningCall, finalizeAllStreaming, finalizeTrailingStreaming, floorForGen, hasUnidentifiedDurableRow, idAnchorsOneRow, isDurableRow, mergePreservedClientTs, midOccurrences, olderHeadAbovePage, pageRegressesSupersededSteer, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, reuseUnchangedRows, rowIdentities, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, transcriptTsMs, tsEpoch, withoutFinalizedFold } from './transcript'
 import { PANE_HYDRATE_LIMIT, REFRESH_LIMIT_CEILING, SLOT_DETAIL_MAX_LIMIT, countMatchedFetchLimit, pagingCursorAfterKeptHead, slotCoverageShortfall } from './paging'
 import { mergePreservedThinking, reinsertThinkingOrphans } from './thinking'
 import {
@@ -22,6 +23,8 @@ import { keepPendingCoordinatorApprovals } from './coordinatorApprovals'
 import { persistedSendIds, pruneDeliveredAttempts } from './sendAttempts'
 import { walkWindowBackTo } from './windowWalk'
 import { recordSlotRead } from '../../dev/slotReadCounts'
+import { settleToolLogFromRows, settleUnreturnedToolCalls } from './activity'
+import { liftUnconfirmed, pageWarnedSends, reinsertUnconfirmed, rowsLandedDuringFetch } from './slotSwitch'
 
 /** The two row kinds a person decides on and the client stamps locally: a tool
  *  permission and an MCP server's elicitation. Both are held out of a refreshed
@@ -154,7 +157,7 @@ let refreshSeqCounter = 0
 const nextRefreshSeq = (): number => ++refreshSeqCounter
 
 export const refreshSlot = createAsyncThunk<
-  (Awaited<ReturnType<typeof fetchSlotDetail>> & { refreshSeq: number; liveFrameSeqAtDispatch: number; idsAtDispatch: string[] }) | null,
+  (Awaited<ReturnType<typeof fetchSlotDetail>> & { refreshSeq: number; liveFrameSeqAtDispatch: number; idsAtDispatch: string[]; pageWarned?: string[] }) | null,
   string | { key: string; onlyIfUnchanged?: boolean; reachTs?: string },
   { fulfilledMeta: { recoveryRevision?: number } }
 >(
@@ -176,7 +179,7 @@ export const refreshSlot = createAsyncThunk<
     // index, because rows can be added or removed during the round trip.
     const idsAtDispatch = identitiesOf(state.messages)
     const finish = (page: Awaited<ReturnType<typeof fetchSlotDetail>> | null) =>
-      fulfillWithValue(page ? { ...page, refreshSeq, liveFrameSeqAtDispatch: liveAtStart, idsAtDispatch } : null,
+      fulfillWithValue(page ? { ...page, refreshSeq, liveFrameSeqAtDispatch: liveAtStart, idsAtDispatch, pageWarned: pageWarnedSends(key) } : null,
         onlyIfUnchanged ? { recoveryRevision: state.recoveryRevision ?? 0 } : {})
     const isStale = () => onlyIfUnchanged &&
       ((getState() as { chat: ChatState }).chat.recoveryRevision ?? 0) !== (state.recoveryRevision ?? 0)
@@ -224,7 +227,7 @@ export const refreshSlot = createAsyncThunk<
     const want = matched ?? Math.min(Math.max(held, PANE_HYDRATE_LIMIT), REFRESH_LIMIT_CEILING)
     const spanIsTrustworthy = !(want > held && hasUnidentifiedDurableRow(view))
     recordSlotRead(key)
-    const page = await fetchSlotDetail(key, want)
+    const page = await fetchSlotDetail(key, want, { crewApi: true })
     /* Is this page safe to hand a reducer that REPLACES the transcript with it?
      * It is, on any one of three counts -- and each is a different relationship
      * between the page's range and the view's, not a restatement:
@@ -535,7 +538,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       // Check the revision here before any recovery write.
       if (action.meta?.recoveryRevision !== undefined &&
           (state.recoveryRevision ?? 0) !== action.meta.recoveryRevision) return
-      const { key, messages, hasMore, queue, nextBefore } = action.payload
+      const { key, messages, hasMore, queue, nextBefore, pageWarned } = action.payload
       if (isUnsafeKey(key)) return
       if (state.activeSlot !== key) return  // user switched away
       // An older refresh settling after a newer one already applied describes a
@@ -575,6 +578,12 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       if (!reportedRunning) recordEndedTurn(state, key, action.payload)
       // The rows on screen before this refresh, as plain store objects, so the
       // rebuilt transcript can hand back the ones the page repeats unchanged.
+      // Every pass below that only READS the prior view reads these rather than
+      // `state.messages`: each row read through the Immer draft becomes a draft
+      // of its own, so walking a view of thousands of rows drafted every one,
+      // and the kept head above the page then reached `reuseUnchangedRows` as
+      // drafts that compare to their originals field by field instead of by
+      // identity. Nothing before this point writes `state.messages`.
       const rowsBeforeRefresh = plainRows(state.messages)
       // A persisted row carrying a send's id proves that send was delivered.
       pruneDeliveredAttempts(state, key, persistedSendIds(messages))
@@ -582,7 +591,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       // Merge permission messages: prefer state perms (have frontend resolved flags)
       // but include API perms for any we don't have locally (e.g. arrived while disconnected)
       const statePerms = new Map<string, typeof state.messages[0]>()
-      for (const m of state.messages) {
+      for (const m of rowsBeforeRefresh) {
         const k = isDecidedRow(m) ? decidedRowKey(m) : undefined
         if (k) statePerms.set(k, m)
       }
@@ -645,7 +654,9 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
        * unidentified page declines the cut rather than guessing -- the same
        * boundary the two existing head-keeping reducers already stand on.
        */
-      const priorServerRows = state.messages.filter(m => m.role !== 'thinking' && !isDecidedRow(m))
+      // A bubble its page strip offers (`pageWarned`) and a send the page confirms stay out of the head.
+      const lifted = liftUnconfirmed(rowsBeforeRefresh, messages, queue, m => !!pageWarned?.includes(m.meta?.sendId as string))
+      const priorServerRows = lifted.rows.filter(m => m.role !== 'thinking' && !isDecidedRow(m))
       const { olderHead } = olderHeadAbovePage(priorServerRows, messages)
       /* The cursor is a row OFFSET, so a kept head shifts it down by its own
        * server-row count. Both boundary cases (head proves completeness / the two
@@ -653,7 +664,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       const keptCursor = pagingCursorAfterKeptHead(
         hasMore, nextBefore, serverRowCount(olderHead))
       const merged = [...olderHead, ...messages.filter(m => !isDecidedRow(m)), ...statePerms.values()]
-      const mergedWithPastes = mergePreservedPastes(state.messages, merged)
+      const mergedWithPastes = mergePreservedPastes(rowsBeforeRefresh, merged)
       // Only sort if permissions were re-injected (they need positional merge).
       // Backend messages arrive in order; sorting with mixed ts formats reorders them.
       const sorted = statePerms.size > 0
@@ -671,7 +682,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
        * Same value as the `reinsertThinkingOrphans` call below and as
        * `switchSlot.fulfilled` -- the retained head is part of the loaded window,
        * so raw `hasMore` would park reasoning whose anchor is already on screen. */
-      state.messages = preserveSettledStopState(state.messages, deduplicateByMid(preserveSettledUpsertRows(state.messages, preserveSettledMcpOauth(state.messages, mergePreservedThinking(state.messages, mergePreservedClientTs(state.messages, sorted), messages, !keptCursor.hasMore)))))
+      state.messages = preserveSettledStopState(rowsBeforeRefresh, deduplicateByMid(preserveSettledUpsertRows(rowsBeforeRefresh, preserveSettledMcpOauth(rowsBeforeRefresh, mergePreservedThinking(rowsBeforeRefresh, mergePreservedClientTs(rowsBeforeRefresh, sorted), messages, !keptCursor.hasMore)))))
       // A refresh rebuilds `messages` wholesale, so parked reasoning has to be re-seated
       // here too — otherwise it stays invisible until the next slot switch.
       // (Re-seating only ADDS client-only thinking rows, which by contract
@@ -725,7 +736,14 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
           end += 1
         }
       }
-      const raced = running
+      // The lifted bubbles whose send the page lacks go back in place.
+      state.messages = reinsertUnconfirmed(state.messages, lifted.held, rowsBeforeRefresh, queue)
+      // The segment, tool and card rows a live frame added after the page was read
+      // (see `rowsLandedDuringFetch`). One proves an idle page was read before the
+      // turn that wrote it, as a live send does (`switchSlot.fulfilled` reads it
+      // so), and that turn's reply is the tab's own as on a running page.
+      const landedDuringRead = rowsLandedDuringFetch(rowsBeforeRefresh, action.payload.idsAtDispatch, state.messages)
+      const raced = running || landedDuringRead.length > 0
         ? racedStreamingRows(rowsBeforeRefresh, messages, state.messages, floorForGen(state.lastChunkSeq, state.lastChunkGen, snapshotChunkGen(messages)))
         : undefined
       if (raced?.replace) {
@@ -743,7 +761,44 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
         }
         state.messages.splice(at, 0, ...raced.rows)
       }
-      const pagePredatesLiveSend = !running && liveSends.length > 0
+      // Each one `raced` has not put back goes after the nearest row above it on
+      // screen that the rebuilt view holds, and past any page row the view never
+      // held (one the tab missed), since a live row is newer than the whole page.
+      // So a tool card keeps its place between its segment and the reply; one with no
+      // such row goes last, above the queue.
+      const liveRows = tailNotInPage(landedDuringRead, state.messages)
+      // A live segment finalizes the text the page still folds into its streaming
+      // row. `raced` has already replaced that row, or the page had none and the
+      // only streaming row is the tab's own reply.
+      if (!raced && liveRows.some(m => m.role === 'assistant')) state.messages = state.messages.filter(m => m.role !== 'streaming')
+      const viewIds = new Set(identitiesOf(rowsBeforeRefresh))
+      for (const row of liveRows) {
+        const rowAt = rowsBeforeRefresh.indexOf(row)
+        let at = -1
+        for (let prev = rowAt - 1; prev >= 0 && at < 0; prev -= 1) {
+          // The reply streaming right above the row (a stop card pressed under it)
+          // has no identity; the rebuilt view's own streaming row stands for it.
+          if (prev === rowAt - 1 && rowsBeforeRefresh[prev].role === 'streaming') {
+            at = state.messages.findLastIndex(m => m.role === 'streaming')
+            continue
+          }
+          const ids = rowIdentities(rowsBeforeRefresh[prev])
+          if (ids.length) at = state.messages.findIndex(m => rowIdentities(m).some(id => ids.includes(id)))
+        }
+        if (at < 0) {
+          at = state.messages.length
+          while (at > 0 && state.messages[at - 1].role === 'queued') at -= 1
+        } else {
+          at += 1
+          while (at < state.messages.length && state.messages[at].role !== 'queued') {
+            const ids = rowIdentities(state.messages[at])
+            if (!ids.length || ids.some(id => viewIds.has(id))) break
+            at += 1
+          }
+        }
+        state.messages.splice(at, 0, row)
+      }
+      const pagePredatesLiveSend = !running && (liveSends.length > 0 || landedDuringRead.length > 0)
       // The active slot's server snapshot flipping to running is a turn
       // start (see `ChatState.runEpoch`), as it is in
       // syncSlotRunningFromServer; the hand-back in `enterActiveSlot` reads
@@ -768,12 +823,17 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
         state.slotState = 'idle'
         state.slotStopping = false
         finalizeTrailingStreaming(state.messages)
+        // This is the turn's end for this tab (no `_done` reached it), and an
+        // idle `slots` row that lands later finds the chat idle and settles
+        // nothing (`settleEndedActiveTurn`), so the calls it left settle here.
+        settleUnreturnedToolCalls(state.toolLog, action.payload.readStartedAt)
       }
       // Last write to `messages` in this reducer: every helper above may copy or
       // edit rows in place, and a reused row is frozen store state. Most turn
       // ends repeat every row but the last turn's, so the turn grouper and the
       // memoised rows re-render that turn alone.
       state.messages = reuseUnchangedRows(rowsBeforeRefresh, state.messages)
+      publishCrewItems(state, action.payload.crewItems, reportedRunning)
       if (!pagePredatesLiveSend) state.pendingTurnSlot = null
       // Same seeding as switchSlot: this refresh is the reconnect recovery,
       // and the frames that raced it are exactly the ones it must not let
@@ -792,6 +852,11 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       }
       setPagingCursor(state, keptCursor.hasMore, keptCursor.nextBefore)
       seedContextUsage(state, key, action.payload.context)
+      settleToolLogFromRows(state.toolLog, messages, action.payload.readStartedAt)
+      // A view that opened mid-call read `tool_running` from its page and has no tool-log entry. A snapshot
+      // whose rows show no call still running hands the quiet back to the model, as the call's own result does.
+      if (state.slotState === 'tool_running' && !state.toolLog.some(e => e.type === 'tool')
+        && !endsInRunningCall(state.messages)) state.slotState = 'streaming'
     })
     .addCase(warmSlotCache.fulfilled, (state, action) => {
       if (!action.payload) return
@@ -867,8 +932,11 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       // the rescue below would keep it under "decline, not guess" and append a
       // second copy of a block the helper re-places at the end. Held out here
       // and restored by that helper, which appends any block it cannot anchor,
-      // so holding it out cannot lose one.
-      const prior = priorAll.filter(m => m.role !== 'thinking')
+      // so holding it out cannot lose one. An unconfirmed send's rows are client-only too and go back
+      // through `reinsertUnconfirmed`. While the turn is pending only confirmed ones leave; the rest go
+      // through the merge with the other prior rows.
+      const priorRun = state.slotRun[safeKey(key)]
+      const { rows: prior, held } = liftUnconfirmed(priorAll.filter(m => m.role !== 'thinking'), warmed, queue, () => !priorRun?.pendingTurn)
       // Identity is meta.mid only: two rows can share a ts, so a ts match can
       // cut at the wrong row and drop one. No mid means decline, not guess.
       const { cutIdx, olderHead } = olderHeadAbovePage(prior, warmed)
@@ -930,7 +998,6 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       const pageTail = fetchedAnchorIdx >= 0 ? fetchedMessages.slice(fetchedAnchorIdx + 1) : fetchedMessages
       const pageStreamSeq = snapshotChunkSeq(fetchedMessages)
       const pageFinalReply = !fetchedMessages.some(m => m.role === 'streaming') && pageTail.some(m => m.role === 'assistant')
-      const priorRun = state.slotRun[safeKey(key)]
       const clientSeq = floorForGen(priorRun?.lastChunkSeq, priorRun?.lastChunkGen, snapshotChunkGen(fetchedMessages))
       const pageStreamCoversClient = pageStreamSeq !== undefined
         && (clientSeq === undefined || pageStreamSeq >= clientSeq)
@@ -959,17 +1026,21 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       // below would restore them. It sits after the head: `cutIdx > 0` vs `< 0`.
       // An unanchored walk replaces too: either disjoint branch would publish the
       // gap between cache and walked window as contiguous history.
+      // The page's streaming row can fold a reply segment the tab finalized
+      // after the read (a tool boundary raced the fetch). The finalized segment
+      // is rescued below, so that fold is dropped rather than shown beside it.
+      const page = withoutFinalizedFold(warmed, newerTail)
       const base = olderHead.length
-        ? [...olderHead, ...warmed]
+        ? [...olderHead, ...page]
         : serverShrank || walkUnanchored
-          ? warmed
+          ? page
           : priorEndsBeforePage
-            ? [...prior, ...tailNotInPage(warmed, prior)]
-            : keptPrior ? prior : warmed
+            ? [...prior, ...tailNotInPage(page, prior)]
+            : keptPrior ? prior : page
       // The rescued tail recovers prior rows the base DROPPED, so a base already
       // carrying all of prior must not append it again -- that duplicates rows.
       const keepsAllPrior = keptPrior || priorEndsBeforePage
-      const mergedRaw = newerTail.length && !keepsAllPrior ? [...base, ...newerTail] : base
+      const mergedRaw = reinsertUnconfirmed(newerTail.length && !keepsAllPrior ? [...base, ...newerTail] : base, held, priorAll, queue)
       // A queued row has no identity, so both merge branches keep one the warm
       // already re-added; collapsing once dedupes it and restores queued-last.
       // A pending coordinator card lives only in this cache (see
@@ -990,7 +1061,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       const revived = mergePreservedThinking(priorAll, merged, hydrated)
       // Omitting boundedLen DELETES the marker, while omitting hasMore keeps the
       // OLD value -- and its presence is what stops a late hydrate prepending.
-      const warmIsPrefix = base === warmed
+      const warmIsPrefix = base === page
       // The marker is an INDEX INTO the array written, and reviving inserts rows
       // above it, so it is re-derived against `revived` rather than taken as
       // `warmed.length`. The helper pushes incoming rows by reference, so the
@@ -998,7 +1069,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       // unrevived length rather than guessing.
       // Queued bubbles are not server page rows and the collapse above moves
       // them past the tail, so the boundary tracks the page's own last row.
-      const pageRows = warmed.filter(m => m.role !== 'queued')
+      const pageRows = page.filter(m => m.role !== 'queued')
       const boundaryIdx = pageRows.length ? revived.indexOf(pageRows[pageRows.length - 1]) : -1
       const boundedLen = boundaryIdx >= 0 ? boundaryIdx + 1 : pageRows.length
       // An unanchored walk may replace only the cache it read. Immer changes the
@@ -1094,5 +1165,8 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
         }
       }
       seedContextUsage(state, key, action.payload.context)
+      // A mounted background pane's tool log misses a `tool_result` sent while
+      // the socket was down, as the active one does.
+      settleToolLogFromRows(state.slotActivity[key]?.toolLog, fetchedMessages, action.payload.readStartedAt)
     })
 }

@@ -8,6 +8,8 @@ const {
 } = require("./external-scheme");
 const { createReachabilityWatch } = require("./relay-crew-reachability");
 const { normalizeBounds, viewHoldsFocus, computeVisible } = require("./browser-view");
+const { REFUSED_STATUSES } = require("./relay-crew-renewal");
+const { onResizeSettled } = require("./runtime/window/resize-settle");
 
 /**
  * A window that shows a remote Crew's dashboard through the Kiro relay.
@@ -28,9 +30,10 @@ const { normalizeBounds, viewHoldsFocus, computeVisible } = require("./browser-v
  *
  * The window also watches the page's two retry loops (the `/api/ws` socket and
  * the `/api/status` probe) and reports the Crew unreachable once they have
- * failed for the cap in relay-crew-reachability.js (sooner when the relay says
- * it has no host connection for the Crew), or at once when the relay
- * answers the page load itself with a 5xx or the load fails. Its notice is a
+ * failed for the cap in relay-crew-reachability.js (sooner when the relay says,
+ * in answer to any of the page's requests, that it has no host connection for
+ * the Crew), or at once when the relay answers the page load itself with a 5xx
+ * or the load fails. Its notice is a
  * local page in a second view over the Crew's: showing it unloads the Crew's
  * page, which is what stops that page's retries.
  */
@@ -353,16 +356,30 @@ function attachRelayCrew({ endpointId, view, session: ses, origin, popouts, onPo
   };
   // The status the page on screen was served with: 0 before the first answer.
   let lastMainFrameStatus = 0;
+  // Which hook told the status listeners about the current load, so a load both
+  // see, in either order, is told once: one refusal must not read as two.
+  let statusSeenBy = null;
+  const notifyStatus = (via, code) => {
+    const seenByOther = statusSeenBy !== null && statusSeenBy !== via;
+    statusSeenBy = seenByOther ? null : via;
+    if (!seenByOther) notify(statusListeners, code);
+  };
   ses.webRequest.onCompleted(watched, (details) => {
     if (fromPopout(details)) return;
     if (details.resourceType === "mainFrame") {
       lastMainFrameStatus = details.statusCode;
       if (details.statusCode >= 400) log(`main frame ${details.statusCode}`);
-      notify(statusListeners, details.statusCode);
+      notifyStatus("network", details.statusCode);
       if (details.statusCode >= 500) reportMainFrame(details.statusCode);
       return;
     }
+    const hostGone = details.statusCode >= 400 && relayError(details.responseHeaders) === CREW_NOT_CONNECTED;
     if (!retryPath(origin, details.url)) {
+      // The relay's no-host answer means the same on any request: during an
+      // outage the page lets one read out per shared retry round, and that
+      // read can be any GET, not the status probe. A cached copy says nothing
+      // about the host now.
+      if (hostGone && !details.fromCache) failedAttempt(true);
       // Any other read the Crew answered (not a cached copy) proves its host is there.
       if (details.statusCode >= 200 && details.statusCode < 300 && !details.fromCache) watch.ok();
       return;
@@ -370,20 +387,29 @@ function attachRelayCrew({ endpointId, view, session: ses, origin, popouts, onPo
     // The relay accepts a socket upgrade even with no host and then closes it
     // with 4404 (`crew_not_connected`), so an upgrade's 101 proves nothing.
     if (details.statusCode === 101) return;
-    if (details.statusCode >= 400) failedAttempt(relayError(details.responseHeaders) === CREW_NOT_CONNECTED);
+    if (details.statusCode >= 400) failedAttempt(hostGone);
     else watch.ok();
   });
   // A reload the page's service worker answers never reaches the network hook as a
-  // main-frame request, so the relay's 503 would render as its bare JSON body.
+  // main-frame request, so the relay's 503 would render as its bare JSON body,
+  // and its 401 or 403 would never reach renewal to mint again.
   // `did-navigate` reports the status the document was served with either way.
   // Only a new document from the Crew starts a new load: the notice's own
   // about:blank, and a same-document navigation, keep the current report.
   view.webContents.on("did-start-navigation", (_event, url, inPlace, isMainFrame) => {
-    if (isMainFrame !== false && !inPlace && String(url || "").startsWith(origin)) mainFrameReported = false;
+    if (isMainFrame !== false && !inPlace && String(url || "").startsWith(origin)) {
+      mainFrameReported = false;
+      statusSeenBy = null;
+    }
   });
   view.webContents.on("did-navigate", (_event, url, code) => {
     if (!String(url || "").startsWith(origin)) return;
     if (code > 0) lastMainFrameStatus = code;
+    if (REFUSED_STATUSES.includes(code)) {
+      log(`main frame ${code}`);
+      notifyStatus("navigate", code);
+      return;
+    }
     if (!(code >= 500)) return;
     log(`main frame ${code}`);
     reportMainFrame(code);
@@ -512,7 +538,8 @@ function openRelayCrewWindow({ endpointId, crewUrl, relayDomain, title, getToken
   }, deps);
   const fitView = () => { for (const v of crew.views()) place(v); };
   fitView();
-  win.on("resize", fitView);
+  // A single resize can report the old bounds on X11 (resize-settle.js).
+  onResizeSettled(win, fitView);
 
   // Renewal stops for a window nobody is looking at.
   for (const [event, hidden] of [["minimize", true], ["hide", true], ["restore", false], ["show", false]]) {

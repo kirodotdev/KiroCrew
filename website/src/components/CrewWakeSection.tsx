@@ -19,11 +19,12 @@ import { api } from '../api/client'
 import { Badge, Btn, IconButton, SendBtn, Skeleton } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { timeAgo } from '../utils/timeAgo'
-import { fmtRelative } from '../i18n/format'
+import { fmtNextRunIn } from './NextRunIn'
 import type { CronJob } from '../types'
 import { useCronActions } from '../hooks/useCronActions'
 import { wakesCrew, crewWakeQueryKey } from './crew/wakesCrew'
 import JobForm from './JobForm'
+import TruncatedText from './TruncatedText'
 import { SaveCreateLabel } from '../utils/cronUtils'
 
 import { i18nT } from '../i18n/t'
@@ -38,7 +39,7 @@ function WakeRow({ job, onChanged, dense = false, hideKindBadge = false }: { job
   const neverRuns = !isRunning && job.enabled && !!job.never_runs
 
   const last = job.last_run_ts ? timeAgo(job.last_run_ts) : null
-  const next = job.enabled && job.next_run_ts ? fmtRelative(job.next_run_ts) : null
+  const next = job.enabled && job.next_run_ts ? fmtNextRunIn(job.next_run_ts, Date.now()) : null
   const pauseLabel = job.enabled
     ? i18nT('components.crewWakeSection.pause_named', { name: job.name })
     : i18nT('components.crewWakeSection.resume_named', { name: job.name })
@@ -87,12 +88,10 @@ function WakeRow({ job, onChanged, dense = false, hideKindBadge = false }: { job
           </div>
         </div>
         <div className={dense ? 'flex w-full items-center gap-2' : 'flex w-full items-center gap-2 sm:contents'}>
-          <span
-            className={`min-w-0 flex-1 truncate font-mono text-[11px] text-muted${dense ? '' : ' sm:w-24 sm:flex-none'}`}
-            title={job.schedule}
-          >
-            {job.schedule}
-          </span>
+          <TruncatedText
+            full={job.schedule}
+            className={`min-w-0 flex-1 font-mono text-[11px] text-muted${dense ? '' : ' sm:w-24 sm:flex-none'}`}
+          />
           <Badge
             variant={isRunning ? 'aim' : neverRuns ? 'warn' : job.enabled ? 'ok' : 'muted'}
             // The never-runs label wraps, as it does on the Schedule page: some

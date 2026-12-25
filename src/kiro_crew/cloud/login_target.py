@@ -220,11 +220,7 @@ class KiroLoginTarget:
 
     def login_kwargs(self) -> dict[str, str]:
         """The keyword arguments ``cloud.login`` takes for this target."""
-        return {
-            "identity_provider": self.start_url,
-            "license_": self.license,
-            "idp_region": self.region,
-        }
+        return {"identity_provider": self.start_url, "idp_region": self.region}
 
     def describe(self) -> str:
         if self.is_identity_center:
@@ -363,6 +359,33 @@ def local_vault_identity() -> dict[str, str] | None:
     return parse_whoami_output(json.dumps(whoami_document(token)))
 
 
+def lapsed_local_vault_sign_in() -> str:
+    """Why :func:`local_vault_identity` found nothing to inherit, when its entry has lapsed.
+
+    An Identity Center entry (the one kind a launch inherits) whose token has expired with
+    nothing to renew it reads as nothing to inherit, and only a log record said why. ``""`` for any
+    other answer. Reads the entry map first (no decrypt), the route only when an entry is
+    stored, and the entry itself only on the vault's own route.
+    """
+    from kiro_crew.auth.bridge import default_token_store
+    from kiro_crew.lts_sign_in import sign_in_hint
+
+    try:
+        store = default_token_store()
+        if store.holds_no_identity() or not _local_vault_owns_sign_in():
+            return ""
+        token = store.resolve()
+        if token is None or token.identity != "identity_center" or token.is_usable():
+            return ""
+        hint = sign_in_hint()
+    except Exception:  # noqa: BLE001 - discovery is best-effort, and so is its reason
+        return ""
+    return (
+        "Kiro Crew's own sign-in on this computer has expired and cannot be renewed, so the "
+        f"crew does not inherit it; sign in again with {hint} to inherit it"
+    )
+
+
 def discover_local_identity(
     kiro_bin: str | None = None, *, timeout: float = 15.0
 ) -> dict[str, str] | None:
@@ -452,11 +475,20 @@ def whoami_names_personal_account() -> bool:
     agent-writable too, so ``whoami`` runs inside the sandbox
     (``kiro_cli._sandboxed_probe``), as the dashboard's identity fetch runs it.
     No pinned kiro-cli, or a ``whoami`` that could not run, answers ``False``.
+
+    Where nothing runs kiro-cli (``crewmate_harness.kiro_cli_outside_installation``)
+    the engine reading the specs is signed in through Crew's vault, so the vault's
+    account type answers (:func:`local_vault_identity`) and kiro-cli is not run.
     """
-    pinned, _unpinned = pin_kiro_cli()
-    if not pinned:
-        return False
-    identity = _sandboxed_whoami(pinned)
+    from kiro_crew.crewmate_harness import kiro_cli_outside_installation  # noqa: PLC0415
+
+    if kiro_cli_outside_installation():
+        identity = local_vault_identity()
+    else:
+        pinned, _unpinned = pin_kiro_cli()
+        if not pinned:
+            return False
+        identity = _sandboxed_whoami(pinned)
     account_type = str((identity or {}).get("account_type") or "")
     return bool(account_type) and is_personal_account_type(account_type)
 

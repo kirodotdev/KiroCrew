@@ -593,7 +593,10 @@ class RunSupervisor:
             if isinstance(event.get("quiescence"), dict):
                 st.quiescence = dict(event["quiescence"])
             if isinstance(event.get("cr_filed"), dict):
+                # A filed change is a kept one (the driver counts both together); the run's
+                # final stats replace this tally when the run returns.
                 st.drafted += 1
+                st.kept += 1
             st.activity.append({"t": time.time(), **_redact_activity(event)})
 
     def _on_agent_activity(self, event: dict[str, Any]) -> None:
@@ -1517,35 +1520,43 @@ class RunSupervisor:
 
 
 def _pos_int(value: Any, default: int) -> int:
+    if isinstance(value, bool):  # float(True) is 1.0, not a setting
+        return default
     try:
         out = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return out if out > 0 else default
 
 
 def _pos_float(value: Any, default: float) -> float:
+    if isinstance(value, bool):  # float(True) is 1.0, not a setting
+        return default
     try:
         out = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
-    return out if out > 0 else default
+    return out if out > 0 and math.isfinite(out) else default
 
 
 def _opt_int(value: Any, default: int | None) -> int | None:
+    if isinstance(value, bool):  # float(True) is 1.0, not a setting
+        return default
     try:
         out = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return out if out > 0 else default
 
 
 def _opt_float(value: Any, default: float | None) -> float | None:
+    if isinstance(value, bool):  # float(True) is 1.0, not a setting
+        return default
     try:
         out = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
-    return out if out > 0 else default
+    return out if out > 0 and math.isfinite(out) else default
 
 
 def _as_bool(value: Any, default: bool) -> bool:

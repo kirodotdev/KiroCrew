@@ -1313,6 +1313,30 @@ def test_a_repository_name_is_never_taken_for_a_folder(tmp_path: Path) -> None:
     }
 
 
+def test_a_hosted_project_path_is_never_taken_for_a_folder(tmp_path: Path) -> None:
+    # GitLab's tools name a remote project with project_path ("group/sub/project").
+    a, _b = _folders(tmp_path)
+    gitlab = {
+        "name": "get_merge_request",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_path": {"type": "string"},
+                "merge_request_iid": {"type": "integer"},
+            },
+            "required": ["project_path", "merge_request_iid"],
+        },
+    }
+    scope = folder_scope.scan_tool(gitlab)
+    args = {"project_path": "group/sub/project", "merge_request_iid": 5}
+    for folder_user in (False, True):
+        out = folder_scope.scope_arguments(dict(args), scope, a, folder_user=folder_user)
+        assert out == args
+    assert folder_scope.scope_arguments({"merge_request_iid": 5}, scope, a, folder_user=False) == {
+        "merge_request_iid": 5
+    }
+
+
 def test_page_content_shaped_like_a_tab_line_is_kept() -> None:
     a = tab_tenancy.context_name("dashboard:chat-a")
     text = "### Result\n- 0: [Other](http://x/o)\n### Open tabs\n- 0: [Other](http://x/o)"

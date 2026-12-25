@@ -395,8 +395,23 @@ def wake_world(monkeypatch):
     monkeypatch.setattr(bot_grants, "app_bot_scopes", lambda _a: frozenset({"wake"}))
     monkeypatch.setattr(bot_grants, "app_granted_bots", lambda _a: (SLUG,))
 
-    def _dispatch(_state, _slot, prompt, *, human_seen, actor="gateway"):
-        dispatched.append({"prompt": prompt, "actor": actor, "human_seen": human_seen})
+    def _dispatch(
+        _state,
+        _slot,
+        prompt,
+        *,
+        human_seen,
+        actor="gateway",
+        sound_automation=None,
+    ):
+        dispatched.append(
+            {
+                "prompt": prompt,
+                "actor": actor,
+                "human_seen": human_seen,
+                "sound_automation": sound_automation,
+            }
+        )
         return True
 
     monkeypatch.setattr("kiro_crew.dashboard.mate_welcome.dispatch_hidden_turn", _dispatch)
@@ -437,7 +452,7 @@ async def test_a_busy_bot_gets_its_wakes_in_one_turn_at_its_next_turn_end(wake_w
     if busy == "running":
         slot.running = True
     else:
-        slot._queue = ["held prompt"]
+        slot._queue = [{"id": "q1", "content": "queued prompt"}]
     assert await app_bot_wake.request_wake(state, APP, SLUG, "a") == app_bot_wake.QUEUED
     assert await app_bot_wake.request_wake(state, APP, SLUG, "b") == app_bot_wake.QUEUED
     await _flushed(state, slot, "the flush to find the thread busy")
@@ -542,10 +557,13 @@ async def test_a_waiting_worker_report_goes_before_the_app_wakes(wake_world):
     await _flushed(state, slot, "the turn-end flush")
     # The report's turn runs first, as the gateway; the refs stay held.
     assert [d["actor"] for d in dispatched] == ["gateway"]
+    assert dispatched[0]["sound_automation"] is True
     assert mate_thread_wakes.app_wakes(state) == {slot.key: {APP: ["a"]}}
     mate_thread_wakes.note_turn_end(state, slot, "read the report")
     await _flushed(state, slot, "the flush after the report's turn")
     assert [d["actor"] for d in dispatched] == ["gateway", "app"]
+    # The worker report and the app's Bot wake are both known automation.
+    assert [d["sound_automation"] for d in dispatched] == [True, True]
     assert dispatched[1]["prompt"] == app_bot_wake.wake_prompt({APP: ["a"]})
 
 
@@ -656,9 +674,19 @@ async def test_the_owner_ticks_bots_for_an_app(tmp_path, monkeypatch):
         return {"bots": [SLUG]}
 
     req.json = _json  # type: ignore[method-assign]
+    swept: list[tuple[int, object]] = []
+
+    async def _sweep(_state, _change, request=None):
+        swept.append((len(stored), request))
+
+    from kiro_crew.dashboard import crew_api_response_cancel
+
+    monkeypatch.setattr(crew_api_response_cancel, "stop_ended_grant_turns_after", _sweep)
     resp = await routes_bot_grants.handle_bot_grants(req)
     assert resp.status == 200
     assert stored == [[SLUG]]
+    # After the write: an App's background turn with a Bot just unticked ends now.
+    assert swept == [(1, req)]
 
 
 def _install(installed_at="2026-11-08T00:00:00Z"):
@@ -859,3 +887,24 @@ def test_an_update_that_adds_a_bot_scope_waits_for_the_owner():
         new_permissions=grant_source(SimpleNamespace(permissions=new, contributes=None)),
     )
     assert approved["bots"] == ["read"]
+
+
+@pytest.mark.asyncio
+async def test_a_wake_into_a_paused_bot_is_queued_and_waits_for_resume(
+    wake_world, monkeypatch, tmp_path
+):
+    from crew_pause_store import isolate_pause_store
+
+    from kiro_crew import crew_pause
+
+    isolate_pause_store(monkeypatch, tmp_path / "crew-pause.json")
+    state, slot, dispatched, _clock = wake_world
+    slot._created_by = ""
+    crew_pause.pause(slot.key, [], [])
+    assert await app_bot_wake.request_wake(state, APP, SLUG, "a") == app_bot_wake.QUEUED
+    await _flushed(state, slot, "the flush to find the Bot paused")
+    assert dispatched == []
+    crew_pause.resume(slot.key)
+    mate_thread_wakes.schedule_flush(state, slot.key)
+    await _flushed(state, slot, "the flush after Resume")
+    assert [d["prompt"] for d in dispatched] == [app_bot_wake.wake_prompt({APP: ["a"]})]

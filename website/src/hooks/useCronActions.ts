@@ -37,16 +37,19 @@ export function useCronActions(load: () => void) {
 
   const toggleEnabled = useCallback(async (id: string, enabled: boolean) => {
     setActionError(null)
+    // Name the action the user actually took: a pause that failed must not
+    // report that a RUN failed, which is the opposite of their intent.
+    const fallback = enabled
+      ? i18nT('hooks.useCronActions.failed_to_resume_job')
+      : i18nT('hooks.useCronActions.failed_to_pause_job')
     try {
       const res = await api.toggleCron(id, enabled)
       if (res?.error) { setActionError({ id, msg: res.error }); return }
+      // A job gone from the store answers 200 `{ok: false}`. No reload: it would
+      // drop the row, and the row's notice with it.
+      if (res?.ok === false) { setActionError({ id, msg: fallback }); return }
       load()
     } catch (e: unknown) {
-      // Name the action the user actually took: a pause that failed must not
-      // report that a RUN failed, which is the opposite of their intent.
-      const fallback = enabled
-        ? i18nT('hooks.useCronActions.failed_to_resume_job')
-        : i18nT('hooks.useCronActions.failed_to_pause_job')
       setActionError({ id, msg: e instanceof Error ? e.message : fallback })
     }
   }, [load])

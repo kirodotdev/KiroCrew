@@ -1,3 +1,5 @@
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 /**
  * Terminals to show without focusing them, once.
  *
@@ -12,6 +14,7 @@
  * swallow a later, ordinary show's focus.
  */
 const quiet = new Set<string>()
+registerModuleStateReset(() => quiet.clear())
 
 export function skipFocusOnNextShow(sessionId: string): void {
   quiet.add(sessionId)

@@ -49,19 +49,26 @@ _pending: set[str] = set()
 _failed: dict[str, str] = {}
 
 #: Refusals that clear on their own once the root is idle again: a turn, attached
-#: subagents (a conductor between turns), a binding that moved mid-switch, a
-#: metadata write that failed.
+#: subagents (a conductor between turns), a background job still running (the move's
+#: reset would stop it), a binding that moved mid-switch, a metadata write that failed.
 #: ``crew_mode_locked`` too: the configured name moved on while this pass ran, so
 #: the task that owns the new name moves the root, and no notice is owed.
 RETRYABLE: frozenset[str] = frozenset(
     {
         "turn_in_flight",
         "slot_subagents_running",
+        "background_jobs_running",
         "session_rebound",
         "history_unavailable",
         "crew_mode_locked",
     }
 )
+
+#: The configured name last reported as unable to run Crew Mode, so the idle loop
+#: does not log, audit and notify it again on every tick. ``crew_mode.set_unusable``
+#: cannot stand for that: it records nothing when the name is its own fallback (the
+#: shipped default, with no conductor applied yet).
+_reported_unusable: str | None = None
 
 #: One migration at a time: the config watcher, the idle retry loop and the start
 #: pass all call :func:`migrate`, and two of them on one idle root would reset its
@@ -369,7 +376,7 @@ async def reconcile(state: Any, *, retry_failed: bool = True) -> dict[str, list[
         return None
     from kiro_crew import crew_mode
 
-    global _unreadable_logged
+    global _unreadable_logged, _reported_unusable
 
     configured = crew_mode.configured_crew_mode_agent()
     try:
@@ -391,9 +398,10 @@ async def reconcile(state: Any, *, retry_failed: bool = True) -> dict[str, list[
         why = await asyncio.to_thread(_usable, configured)
         if why:
             fallback = applied or crew_mode.DEFAULT_CREW_MODE_AGENT
-            first = crew_mode.crew_mode_agent() == configured
+            first = _reported_unusable != configured
             crew_mode.set_unusable(configured, fallback)
             if first:
+                _reported_unusable = configured
                 logger.error(
                     "agent.crew_mode_agent names %r, which cannot run Crew Mode (%s); "
                     "Crew Mode chats stay on %r",
@@ -410,6 +418,7 @@ async def reconcile(state: Any, *, retry_failed: bool = True) -> dict[str, list[
                     fallback=fallback,
                 )
             return None
+    _reported_unusable = None
     crew_mode.clear_unusable()
     target = crew_mode.crew_mode_agent()
     if applied is None:

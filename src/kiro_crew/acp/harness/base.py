@@ -37,7 +37,7 @@ from __future__ import annotations
 import abc
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping, Protocol
+from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
 
 __all__ = [
     "HarnessAdapter",
@@ -90,9 +90,7 @@ class SpawnContext:
     """Capture native member context sources for session delivery deduplication."""
 
     harness_pin: str = field(default="", kw_only=True)
-    """The session's own Bot pin as stored (``agents.<name>.acp_backend``), ``""`` for none.
-
-    Read by KAS's route rule 2 (:func:`kiro_crew.acp.kas_route.automatic_switch_allowed`)."""
+    """The session's own Bot pin as stored (``agents.<name>.acp_backend``), ``""`` for none."""
 
     sandbox_mode: str = "auto"
     """The sandbox tier this spawn will use, as configured.
@@ -131,6 +129,10 @@ class SpawnContext:
     agent_env: Mapping[str, str] | None = field(default=None, kw_only=True)
     """The ``agent.env`` snapshot the shared runtime launches with, or ``None`` when
     it reads ``agent.env`` at launch. Read for the same probe."""
+
+    codex_external_sandbox: bool | None = field(default=None, kw_only=True)
+    """``agent.codex_external_sandbox`` as a shared chat placement keyed on it, or
+    ``None`` when the launch reads the setting. Only the codex harness reads it."""
 
 
 @dataclass
@@ -189,6 +191,7 @@ class ProcessSession(Protocol):
     _extra_env: dict[str, str]
     _session_key: str | None
     _model: str
+    model_pin_scoped_out: str
     _agent_version_read: bool
     _session_harness_deny_rules: tuple[str, ...]
     _session_mcp_unhonoured: frozenset[str]
@@ -197,10 +200,13 @@ class ProcessSession(Protocol):
     _pi_gate_nonce: str
     _pi_mcp_handoff: tuple[str, bytes]
     _pi_mcp_server_names: tuple[str, ...]
+    _pi_mcp_refused: tuple[tuple[str, str], ...]
+    _pi_switched_off_tools: frozenset[tuple[str, str]]
     _pi_steer_channel: Any
     _unasked_shell_tripwire: bool
     _copilot_mcp_config_path: str
     _launch_mcp_servers: list[Any] | None
+    _mcp_launch_left_out: tuple[Any, ...]
     _mcp_relaunch_pending: bool
 
     @property
@@ -298,12 +304,19 @@ class SpawnPlan:
     running process reads, not the current configuration.
     """
 
+    sandbox_mode: str | None = field(default=None, kw_only=True)
+    """The tier this plan's process is wrapped at, when the harness sets one.
+
+    ``None``, the default, is the session's own ``sandbox_mode``. KAS never sets it:
+    its engine runs at the session's tier, ``"off"`` included.
+    """
+
     kiro_cli_internal_sandbox: bool = field(default=False, kw_only=True)
     """kiro-cli's internal sandbox confines this spawn.
 
     Stated by the harness that built the argv: the argv runs kiro-cli's ACP relay
-    AND that sandbox confines it on this host (for KAS, macOS with kiro-cli's switch
-    on; see ``harness.kas._kiro_cli_sandbox_owns_relay``). A relay Crew still wraps
+    AND that sandbox confines it on this host. KAS runs no kiro-cli, so its plans
+    leave it False. A relay Crew still wraps
     leaves it False, so no delegated-only guard refuses a workspace Crew's own layer
     would have sealed. It moves the sandbox only for
     a harness in ``ACP_BACKENDS_RELAY_INTERNAL_SANDBOX``
@@ -464,6 +477,15 @@ class SessionExtras:
     true only while this gateway serves the loopback site. ``False`` on every other host.
     """
 
+    withheld_servers: tuple[tuple[str, str], ...] = ()
+    """``(server, reason code)`` for each server of the agent's spec this start withholds.
+
+    Decided by the projection before ``session/new`` (``kas_spec_projection.withheld_servers``),
+    and recorded on the session's MCP report right after each ``begin_session``
+    that uses this payload (``McpSessionReport.record_withheld``). Empty on every
+    other host.
+    """
+
     withdrawn_stub_names: frozenset[str] = frozenset()
     """Session-level stubs the caller selected that this payload does not mount.
 
@@ -501,6 +523,16 @@ class SessionExtras:
     when nothing was withheld. On KAS it also carries the line for a ``file://``
     prompt the session runs without (``kas_prompt.prompt_unread_notice``).
     """
+
+    shell_refused_notice: str = ""
+    """The part of that notice saying the agent's own file refuses every shell
+    command (``kas_shell_refused``), for a sub-agent run, which carries no other
+    part. ``""`` on every other host and when no such rule was found."""
+
+    notice_names_refusal: bool = False
+    """Whether a line of ``withheld_credentials_notice`` says a tool, or a setting a
+    tool server needs, was refused or withheld from the agent. The dashboard keeps
+    that row out of a turn's folded steps; a row that only informs folds."""
 
 
 # ── Seam 5: notification aliases ──
@@ -574,8 +606,9 @@ class TeardownPolicy:
     ``None`` means the verb, or the kiro-cli transcript sweep the shared runtime
     already runs, answers for the record. codex evicts and keeps the rollout under
     ``CODEX_HOME``, so its harness names the rollout delete here. The shared
-    runtime calls it for an incognito or temporary session with the session id
-    and the runtime's ``extra_env``, which can move the store the child wrote.
+    runtime calls it for an incognito or temporary session, and for Crew's own
+    background one-liner (``crew_background``), with the session id and the
+    runtime's ``extra_env``, which can move the store the child wrote.
     Returns whether the cleanup completed.
     """
 
@@ -606,6 +639,28 @@ class ReclaimPolicy:
 
     max_age_secs: float
     max_rss_mb: float
+
+
+# ── Own-config MCP server names ──
+
+#: How many of the MCP server names a host starts from its own configuration are
+#: kept per spawn, and how many characters of each. The names come from config
+#: files a cloned repository can ship, so both are bounded where they are kept:
+#: a harness sets :attr:`HarnessAdapter.config_mcp_server_names` only through
+#: :func:`bound_config_mcp_names`.
+CONFIG_MCP_NAMES_MAX = 32
+CONFIG_MCP_NAME_CHARS = 64
+
+
+def bound_config_mcp_names(names: Sequence[str]) -> tuple[tuple[str, ...], int]:
+    """``(kept, left_out)``: the first :data:`CONFIG_MCP_NAMES_MAX` of *names*, each
+    cut to :data:`CONFIG_MCP_NAME_CHARS` characters with a trailing ``…`` when it was
+    longer, and how many names past the cap were left out, so a reader can say so."""
+    kept = tuple(
+        name if len(name) <= CONFIG_MCP_NAME_CHARS else name[: CONFIG_MCP_NAME_CHARS - 1] + "…"
+        for name in names[:CONFIG_MCP_NAMES_MAX]
+    )
+    return kept, max(0, len(names) - CONFIG_MCP_NAMES_MAX)
 
 
 # ── The contract ──
@@ -809,9 +864,9 @@ class HarnessAdapter(LaunchAdapter):
         shadow the keyed one. Empty extras is the normal answer for a host that
         took its agent at spawn time.
 
-        ``worker_stub_names`` is handed in only for a KAS crewmate worker: the
-        names of the stubs ``session/new`` injects for that session, from the
-        caller's one overlay lookup. A host that projects nothing ignores it.
+        ``worker_stub_names`` is handed in for a KAS session: the names of the
+        stubs ``session/new`` injects for that session, from the caller's one
+        overlay lookup. A host that projects nothing ignores it.
 
         ``ssh_auth_sock_forwarded`` is the verdict the launch tail applied to the
         running engine's own environment, for a host that starts the session's
@@ -884,9 +939,7 @@ class HarnessAdapter(LaunchAdapter):
         (:class:`~kiro_crew.acp.harness.kas.KasHarness`) also names the mode a
         ``session/new`` starts in, its injected agent or the start agent it adds
         beside one that declares MCP servers, and still activates the
-        caller's agent. A host that places the session where Kiro Crew's agent does
-        not exist (:class:`~kiro_crew.acp.harness.kas_cloud.KasCloudSandboxHarness`)
-        reshapes the request and activates nothing. Raising ``AcpRuntimeError`` here
+        caller's agent. Raising ``AcpRuntimeError`` here
         refuses the start before anything is sent.
         """
         return params, agent
@@ -925,7 +978,8 @@ class HarnessAdapter(LaunchAdapter):
         """Prepare one session before its ``session/new`` or ``session/load`` goes out.
 
         *options* are the caller's per-session choices this host reads (a permission
-        mode, for one), or None when the caller made none.
+        mode, for one), or None when the caller made none. The runtime adds
+        ``restored`` for a ``session/load``.
 
         Returns the session's state, handed back to every seam below, or None.
         Off-loop work (a settings file this host reads per session) belongs here.
@@ -1053,14 +1107,18 @@ class HarnessAdapter(LaunchAdapter):
         """
         return False
 
-    async def adopt_session_spec(self, state: Any, spec: dict[str, Any] | None) -> None:
+    async def adopt_session_spec(
+        self, state: Any, spec: dict[str, Any] | None, *, crew_wrapped: bool = False
+    ) -> None:
         """Take what this session enforces from *spec*, the spec its MCP projection read.
 
         Called once per start or load, after the projection and before the request's
         envelope (:meth:`session_meta`) is built, on a host with per-session state
         only, so the envelope and the handle (:meth:`bind_session_handle`) read the
         same spec the array was built from. *spec* is None when the projection
-        carried none (a withheld array).
+        carried none (a withheld array). *crew_wrapped* is whether Kiro Crew's own
+        sandbox wrapped the process serving the session, as the runtime recorded it
+        off the argv its wrap returned.
         """
 
     def bind_session_handle(self, state: Any, handle: Any) -> None:
@@ -1178,6 +1236,15 @@ class HarnessAdapter(LaunchAdapter):
         refuse when its running engine is older than the verb.
         """
         return None
+
+    #: The MCP servers this host starts from its OWN configuration for the last
+    #: spawn's sessions, beside the servers Crew mounts, by name, bounded by
+    #: :func:`bound_config_mcp_names`. Empty for a host that reports none; the
+    #: Sessions tab names them on the runtime's row.
+    config_mcp_server_names: tuple[str, ...] = ()
+    #: How many more such servers the last spawn starts than
+    #: :attr:`config_mcp_server_names` names: the row says "N more" for them.
+    config_mcp_servers_unnamed: int = 0
 
     # How a live session's model changes, and how privileged tools are made to
     # ask, are deliberately NOT asked here. Both answers already live in a

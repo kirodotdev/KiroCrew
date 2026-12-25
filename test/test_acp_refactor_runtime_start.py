@@ -56,12 +56,14 @@ def _live_concurrency(value: object):
 
 
 class _FakeRuntime:
-    """The four runtime members a StartCollector touches."""
+    """The runtime members a StartCollector touches."""
 
     def __init__(self) -> None:
         self._pending_requests: dict[int, Any] = {}
         self._dead = False
         self._start_collectors: dict[int, Any] = {}
+        self._unclaimed_new_sessions: set[str] = set()
+        self._session_queues: dict[str, Any] = {}
         self.torn: list[str] = []
 
     async def _teardown_late_session(self, session_id: str) -> None:
@@ -292,7 +294,16 @@ def test_record_session_start_swallows_a_raising_controller(monkeypatch):
 
 def test_record_session_start_without_a_controller_is_a_no_op(monkeypatch):
     monkeypatch.setattr(controller_mod, "current", lambda: None)
-    assert acp_runtime._record_session_start(time.monotonic(), ok=True) is None
+    assert acp_runtime._record_session_start(time.monotonic(), ok=True) == 0
+
+
+def test_record_session_start_returns_the_controllers_sample_id(monkeypatch):
+    class _Controller:
+        def record_start(self, *args, **kwargs):
+            return 41
+
+    monkeypatch.setattr(controller_mod, "current", lambda: _Controller())
+    assert acp_runtime._record_session_start(time.monotonic(), ok=False) == 41
 
 
 @pytest.mark.parametrize(

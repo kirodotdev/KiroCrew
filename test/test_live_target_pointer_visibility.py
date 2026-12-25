@@ -10,7 +10,7 @@ That refusal is right. Its VISIBILITY was not:
   stopped starting -- and the shapes that trigger it are ordinary operation for something
   else on the host (``cp -al``, rsnapshot, a dotfile manager keeping the pointer as a
   link), so nobody did anything wrong and nobody has a reason to read that log;
-* on the CLI the refusal is not in the ``AcpError`` hierarchy, so ``_stream_and_print``'s
+* on the CLI the refusal is not in the ``AcpError`` hierarchy, so ``_send_and_print``'s
   handler never saw it and it escaped as a stack trace that reads as a Kiro Crew crash;
 * nothing named the condition BEFORE a spawn tried and failed.
 
@@ -943,7 +943,7 @@ class TestTheSiblingRefusalsAreDefusedToo:
         does not own, which is why both halves exist.
 
         Asserted on what the handler HANDS ``ui.fail``, not on captured stdout. ``ui``
-        binds its colour constants at import from ``sys.stdout.isatty()``, and ``RED`` is
+        binds its colour constants at import from ``stdout_renders_escapes()``, and ``RED`` is
         ``\x1b[31m`` -- a byte-for-byte substring of the payload here -- so a run with
         ``-s`` on a terminal would fail on the UI's own decoration while the refusal text
         was escaped correctly.

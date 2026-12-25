@@ -895,6 +895,16 @@ class TestDeployArtifactSchema:
         result = validate_tool_args(args, DEPLOY_ARTIFACT_SCHEMA)
         assert result["local_dir"] == "/home/user/app/public"
 
+    def test_schema_preserves_an_nfd_local_dir_byte_for_byte(self):
+        from kiro_crew.validation import DEPLOY_ARTIFACT_SCHEMA
+
+        # local_dir names a real directory, so the tool boundary must not
+        # NFC-normalise it: a decomposed (NFD) non-ASCII name has to reach the
+        # deploy handler unchanged to match the folder on disk.
+        nfd = "/home/user/cafe\u0301/public"
+        result = validate_tool_args({"site_id": "my-app", "local_dir": nfd}, DEPLOY_ARTIFACT_SCHEMA)
+        assert result["local_dir"] == nfd
+
     def test_schema_rejects_missing_site_id(self):
         from kiro_crew.validation import DEPLOY_ARTIFACT_SCHEMA
         with pytest.raises(ValidationError, match="site_id"):
@@ -1035,10 +1045,9 @@ class TestValidateMcpToolArguments:
 
     def test_unsupported_validation_keywords_reject_fail_closed(self):
         """A constraint the subset can't enforce must never be silently
-        dropped — oneOf/$ref/multipleOf/patternProperties reject outright."""
+        dropped — not/multipleOf/patternProperties reject outright."""
         for kw, val in [
-            ("oneOf", [{"type": "string"}]),
-            ("$ref", "#/defs/x"),
+            ("not", {"type": "string"}),
             ("multipleOf", 2),
             ("patternProperties", {"^x": {}}),
             ("if", {"type": "string"}),
@@ -1405,3 +1414,12 @@ class TestFilePathShape:
         # The plain spelling is not verbatim-only, so its trailing space is
         # trimmed and admitted as before.
         validate_tool_args({"path": "C:\\Users\\me\\name ", "content": "x"}, FILE_WRITE_SCHEMA)
+
+
+def test_numeric_field_with_bounds_rejects_nan():
+    from kiro_crew.validation import validate_field
+
+    spec = FieldSpec("delay", (int, float), min_val=1, max_val=10)
+    with pytest.raises(ValidationError):
+        validate_field(float("nan"), spec)
+    assert validate_field(5, spec) == 5

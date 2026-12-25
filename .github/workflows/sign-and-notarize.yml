@@ -1216,7 +1216,7 @@ jobs:
           # ZIP names no floor this script can translate.
           MIN_OS=$(python3 scripts/feed_min_system_version.py "work/${NOTARIZED_ZIP}")
           echo "Feed floor: minimumSystemVersion ${MIN_OS}"
-          # The version's CHANGELOG.md section as one JSON string, which the
+          # The version's CHANGELOG.md section as one YAML quoted string, which the
           # app shows before the update installs; "" when it has none.
           RELEASE_NOTES=$(python3 scripts/feed_release_notes.py "${VERSION}")
           cat > /tmp/latest-mac.yml <<EOF

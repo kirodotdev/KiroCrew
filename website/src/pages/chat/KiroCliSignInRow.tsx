@@ -3,9 +3,11 @@ import { Trans } from 'react-i18next'
 
 import SignInCommands, { KiroCliCheckAgain } from '../../components/KiroCliSignInCommands'
 import { KiroSignInDialog } from '../../components/KiroSignInDialog'
+import { SignInOwnerOnly } from '../../components/KasLoginGate'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Btn, Card } from '../../components/ui'
 import { useKiroPrerequisite } from '../../hooks/useKiroPrerequisite'
+import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import { i18nT } from '../../i18n/t'
 
 /**
@@ -19,7 +21,9 @@ import { i18nT } from '../../i18n/t'
  *
  * *crewSignIn* is the turn that ran through kiro-cli's relay, which can run on
  * either sign-in: the row also offers the Sign in button that opens the shared
- * dialog, and keeps that button alone once kiro-cli reads signed in.
+ * dialog, and keeps that button alone once kiro-cli reads signed in. A Shared
+ * Crew teammate reads the Crew's-owner notice in that button's place, under
+ * "This Crew isn't signed in to Kiro" in place of the row's text and the commands.
  */
 export default function KiroCliSignInRow({
   fallback,
@@ -30,12 +34,14 @@ export default function KiroCliSignInRow({
 }) {
   const { statusQuery, checkAgain, checking } = useKiroPrerequisite({ poll: false })
   const [open, setOpen] = useState(false)
+  // Kiro Crew's own sign-in is the Crew's owner's: a teammate is not offered it.
+  const { notOwner } = useViewerIsNotOwner()
   const status = statusQuery.data
   // The row's way out. Check sign-in again (the welcome screen's primary) stays the
   // one primary; on the relay Kiro Crew's own sign-in follows it as the outlined
   // fallback after "or". On a phone the two stack, so neither label wraps.
   const actions = (checkable: boolean) => {
-    const crew = crewSignIn ? (
+    const crew = crewSignIn && !notOwner ? (
       <>
         <Btn
           primary={!checkable}
@@ -61,7 +67,13 @@ export default function KiroCliSignInRow({
       </div>
     )
   }
-  const commandsShow = !!status && status.installed && !status.authenticated
+  const ownerOnly = crewSignIn && notOwner
+    ? <SignInOwnerOnly className="mt-2" text={i18nT('components.kasLogin.crew_owner_only')} />
+    : null
+  // The commands run on the Crew's machine, which a teammate on the relay cannot reach.
+  const commandsShow = !!status && status.installed && !status.authenticated && !(crewSignIn && notOwner)
+  // The turn's text tells them to sign in; a teammate on the relay reads the Crew's state.
+  const text = crewSignIn && notOwner ? i18nT('components.kasLogin.crew_signed_out') : fallback
   // A status read that failed (a Check again, or the first read) says the check
   // did not run, under the row's own buttons; any last answer stays on screen.
   const recheckFailed =
@@ -86,8 +98,9 @@ export default function KiroCliSignInRow({
     const checkable = !!status?.installed
     return (
       <Card className="mb-0 p-3 self-center w-full max-w-full min-w-0" data-testid="error-card" data-kiro-cli-sign-in="true">
-        <p className="m-0 text-[13px] leading-5 text-text-strong" style={{ overflowWrap: 'anywhere' }}>{fallback}</p>
+        <p className="m-0 text-[13px] leading-5 text-text-strong" style={{ overflowWrap: 'anywhere' }}>{text}</p>
         {actions(checkable)}
+        {ownerOnly}
         {recheckFailed}
       </Card>
     )
@@ -101,6 +114,7 @@ export default function KiroCliSignInRow({
         <SignInCommands status={status} compact />
       </div>
       {actions(true)}
+      {ownerOnly}
       {recheckFailed}
     </Card>
   )

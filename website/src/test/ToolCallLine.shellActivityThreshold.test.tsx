@@ -61,14 +61,14 @@ describe('ToolCallLine — shell activity line threshold', () => {
   it('shows nothing for a shell command that has run under the threshold', () => {
     freezeClock()
     const store = runningStore(3_000)
-    renderWithProviders(<ToolCallLine message={shellMsg()} running={true} />, { store })
+    renderWithProviders(<ToolCallLine message={shellMsg()} />, { store })
     expect(screen.queryByTestId('shell-activity')).toBeNull()
   })
 
   it('appears once the running command crosses the threshold, with the live elapsed total', () => {
     freezeClock()
     const store = runningStore(0)
-    renderWithProviders(<ToolCallLine message={shellMsg()} running={true} />, { store })
+    renderWithProviders(<ToolCallLine message={shellMsg()} />, { store })
     expect(screen.queryByTestId('shell-activity')).toBeNull()
 
     // One second short: still nothing.
@@ -90,7 +90,7 @@ describe('ToolCallLine — shell activity line threshold', () => {
     // make the reader wait another ten ticks.
     freezeClock()
     const store = runningStore(25_000)
-    renderWithProviders(<ToolCallLine message={shellMsg()} running={true} />, { store })
+    renderWithProviders(<ToolCallLine message={shellMsg()} />, { store })
     expect(screen.getByText(/Running · 25s/)).toBeTruthy()
   })
 
@@ -105,7 +105,7 @@ describe('ToolCallLine — shell activity line threshold', () => {
         slotRunning: true,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={shellMsg()} running={true} />, { store })
+    renderWithProviders(<ToolCallLine message={shellMsg()} />, { store })
     expect(screen.getByTestId('shell-activity')).toBeTruthy()
 
     act(() => {
@@ -125,7 +125,7 @@ describe('ToolCallLine — shell activity line threshold', () => {
         slotRunning: true,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={true} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     expect(screen.getByText(/Waiting for your answer · 30s/)).toBeTruthy()
     expect(screen.queryByText(/Running ·/)).toBeNull()
   })
@@ -143,7 +143,7 @@ describe('ToolCallLine — shell activity line threshold', () => {
           slotRunning: true,
         } as unknown as ChatState,
       })
-      renderWithProviders(<ToolCallLine message={msg} running={true} />, { store })
+      renderWithProviders(<ToolCallLine message={msg} />, { store })
       expect(screen.getByText(/Waiting for your answer · 30s/)).toBeTruthy()
       expect(screen.queryByText(/Running ·/)).toBeNull()
     },
@@ -160,7 +160,7 @@ describe('ToolCallLine — shell activity line threshold', () => {
         slotRunning: true,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={msg} running={true} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     expect(screen.queryByText(/Waiting ·/)).toBeNull()
   })
 
@@ -181,7 +181,7 @@ describe('ToolCallLine — shell activity line threshold', () => {
         connected: true,
       } as unknown as RootState['dashboard'],
     })
-    renderWithProviders(<ToolCallLine message={msg} running={true} />, { store })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
     const row = screen.getByTestId('wait-countdown')
     expect(row.textContent).toContain('Waiting · ')
     expect(row.textContent).not.toContain('Waiting for your answer')
@@ -203,7 +203,7 @@ describe('ToolCallLine — shell activity line threshold', () => {
         slotRunning: true,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={shellMsg()} running={true} />, { store })
+    renderWithProviders(<ToolCallLine message={shellMsg()} />, { store })
     expect(screen.getByRole('button', { name: /Awaiting approval/i })).toBeTruthy()
     expect(screen.queryByTestId('shell-activity')).toBeNull()
 
@@ -233,7 +233,7 @@ describe('ToolCallLine — shell activity line threshold', () => {
     // The transcript hands the row its current object, as the list does.
     function Row() {
       const message = useAppSelector(s => s.chat.messages[0])
-      return <ToolCallLine message={message} running={true} />
+      return <ToolCallLine message={message} />
     }
     renderWithProviders(<Row />, { store })
     expect(screen.getByText(/Running · 15s/)).toBeTruthy()
@@ -262,7 +262,7 @@ describe('ToolCallLine — shell activity line threshold', () => {
     const store = createTestStore({
       chat: { messages: [row, { role: 'user', content: 'next', cls: '' }], activeSlot: 'S', toolLog: [], slotRunning: true } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={row} running={true} />, { store })
+    renderWithProviders(<ToolCallLine message={row} />, { store })
     expect(screen.queryByTestId('shell-activity')).toBeNull()
   })
 
@@ -278,7 +278,7 @@ describe('ToolCallLine — shell activity line threshold', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    renderWithProviders(<ToolCallLine message={shellMsg()} running={false} />, { store })
+    renderWithProviders(<ToolCallLine message={shellMsg()} />, { store })
     expect(screen.queryByTestId('shell-activity')).toBeNull()
   })
 })

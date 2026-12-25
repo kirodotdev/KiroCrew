@@ -98,9 +98,7 @@ def _siblings() -> list[str]:
 _OWN = (".app_secret", "data", "installed.json")
 
 
-# --------------------------------------------------------------------------- #
 # 1. What stays in place, on every OS
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("path", ["update", "adoption"])
@@ -177,9 +175,7 @@ def test_a_case_folded_data_dir_is_kept_by_identity(app_home, tmp_path):
     assert (dest / "data" / "store.txt").read_text(encoding="utf-8") == "kept"
 
 
-# --------------------------------------------------------------------------- #
 # 2. A sandbox already running keeps its fences (Linux namespace launcher)
-# --------------------------------------------------------------------------- #
 
 _CHILD = r"""
 import errno, json, os, sys
@@ -270,9 +266,7 @@ def test_a_running_sandbox_keeps_its_seal_and_mask_across_an_update(tmp_path, mo
     assert json.loads((home / "apps" / NAME / "app.json").read_text())["version"] == "2.0.0"
 
 
-# --------------------------------------------------------------------------- #
 # 3. The in-process rollback
-# --------------------------------------------------------------------------- #
 
 
 def _fault_at(monkeypatch, stage: str) -> None:
@@ -350,9 +344,7 @@ def test_a_failed_update_puts_the_old_entries_back(app_home, tmp_path, monkeypat
         assert "data" not in moved and ".app_secret" not in moved, "neither moved, even to fail"
 
 
-# --------------------------------------------------------------------------- #
 # 4. A hard kill at every step, then recovery and the sweep
-# --------------------------------------------------------------------------- #
 
 
 def _counting_steps(monkeypatch, kill_at: int | None) -> list[str]:
@@ -645,9 +637,7 @@ def test_a_swap_of_the_whole_tree_is_recovered_as_before(app_home, tmp_path, mon
     assert _siblings() == []
 
 
-# --------------------------------------------------------------------------- #
 # 5. A link planted in apps/ while the update runs
-# --------------------------------------------------------------------------- #
 
 _needs_dir_fd = pytest.mark.skipif(
     not pinned_fs.supports_pinned_walk(), reason="needs dir_fd renames to refuse a mid-update swap"

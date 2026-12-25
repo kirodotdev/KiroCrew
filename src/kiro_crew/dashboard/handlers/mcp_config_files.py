@@ -56,7 +56,7 @@ def _is_valid_mcp_name(name: str) -> bool:
         return False
     if ".." in name:  # reject path traversal even if it matches the charset
         return False
-    return bool(_VALID_MCP_NAME_RE.match(name))
+    return bool(_VALID_MCP_NAME_RE.fullmatch(name))
 
 
 # The file the agent spec builder copies from (``agent._kiro_mcp_json``), so a
@@ -465,11 +465,11 @@ def _unreadable_mcp_files() -> list[dict[str, str]]:
 async def api_mcp_unreadable_files(request: web.Request) -> web.Response:
     """GET /api/mcp/unreadable — the MCP config files the servers list skipped.
 
-    A file saved as UTF-16 or UTF-32 is skipped, so it adds no row to
-    ``GET /api/mcp`` and nothing there says why its servers are missing. This
-    names each one with the fixed repair reason the chat notice and the log give
-    (``user_json.wide_bom_reason``), never its content. The scan reads files, so
-    it runs off the loop.
+    A file that is not UTF-8 text (UTF-16, UTF-32, Latin-1) is skipped, so it
+    adds no row to ``GET /api/mcp`` and nothing there says why its servers are
+    missing. This names each one with the fixed repair reason the chat notice
+    gives (``user_json.wide_bom_reason`` or ``user_json.NOT_UTF8_REASON``), never
+    its content. The scan reads files, so it runs off the loop.
     """
     return web.json_response({"files": await asyncio.to_thread(_unreadable_mcp_files)})
 

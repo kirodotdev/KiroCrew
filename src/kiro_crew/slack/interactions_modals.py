@@ -16,7 +16,6 @@ Nothing here imports the facade. New modal work goes here.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 
@@ -49,8 +48,10 @@ from kiro_crew.slack.interactions_context import (
     VIEW_REGISTRY,
     _orch,
     _probe_tracked_channel_scope,
+    _start_interaction_turn,
     register_view_handler,
 )
+from kiro_crew.slack.message_gate import turn_admitted
 from kiro_crew.slack.shared_access import prime_shared_user
 from kiro_crew.start_priority import StartPriority
 
@@ -456,6 +457,11 @@ async def _handle_shortcut_submission(payload: dict) -> None:
             error="open_dm failed",
         )
         return
+    # The turn runs in a new thread of the DM, so the gate is asked about the DM.
+    if not turn_admitted(
+        _orch, channel=dm_channel, sender_id=user_id, thread_ts=None, entry="forward"
+    ):
+        return
 
     # Post the forwarded message as a visible user message in DM
     new_ts = await _orch.slack.post_message(dm_channel, combined)
@@ -489,7 +495,9 @@ async def _handle_shortcut_submission(payload: dict) -> None:
         "--- CONTEXT ENTRY END ---"
     )
 
-    t = asyncio.create_task(
+    # The new thread's router task while it runs, so a message typed into it is answered.
+    _start_interaction_turn(
+        _orch,
         handle_message(
             _orch.slack,
             _orch.sessions,  # type: ignore[arg-type]
@@ -508,10 +516,10 @@ async def _handle_shortcut_submission(payload: dict) -> None:
             task_runner=_orch.task_runner,
             action_context=action_context,
             start_priority=StartPriority.FOREGROUND,
-        )
+        ),
+        new_ts,
+        new_ts,
     )
-    _orch._handler_tasks.add(t)
-    t.add_done_callback(_orch._handler_tasks.discard)
 
     sel().log_api_access(
         caller=user_id,

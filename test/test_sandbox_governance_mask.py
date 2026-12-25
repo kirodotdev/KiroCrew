@@ -420,6 +420,8 @@ class TestSecretsAreMaskedInEveryMode:
         "whatsapp",
         "apps/aws-control/data",
         "transfer-staging",
+        "file-diff-cache",
+        "file-snapshots",
         # Kept beside it until no host still holds data under it.
         "aws-control-staging",
         "workspace/md-notebook/pat",
@@ -719,18 +721,74 @@ class TestThirdPartyCredentialsKeepTheirExistingTiering:
         assert ".aws" in sandbox._STRICT_DIRS
 
     @pytest.mark.parametrize("mode", _MODES)
-    def test_the_macos_write_deny_does_not_reach_the_refreshable_dirs(self, mode: str) -> None:
-        """``.aws`` is masked but must stay WRITABLE where it is exposed.
+    def test_the_macos_write_deny_does_not_reach_the_refreshable_dirs(
+        self, mode: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``.aws`` is masked but must stay WRITABLE, renames included, in every spelling.
 
-        A tool refreshing a cached token rewrites it, so the crew-home write deny is
-        scoped to the crew leaves rather than applied to every hidden entry. Without this
-        the scoping is free to erode into a blanket rule.
+        A tool refreshing a cached token writes a temp file and renames it over the old
+        one, so neither the crew-home write deny nor the unlink deny that holds the other
+        credential trees at their paths reaches ``.aws``: not under ``$HOME``, not its
+        exposed ``config``, not under a pod's remapped home. ``.gnupg`` and ``.docker``
+        take the unlink deny and still no write deny. Without this the scoping is free to
+        erode into a blanket rule.
         """
+        pod_home = "/pods/x/os-home"
+        monkeypatch.setenv("KIROCREW_POD", "1")
+        monkeypatch.setenv("KIROCREW_OS_HOME", pod_home)
+        profile = sandbox._build_seatbelt_profile(mode)
+        lines = profile.splitlines()
+
+        leaves = (".aws", ".gnupg", ".docker")
+        in_home = {leaf: os.path.join(_home(), leaf) for leaf in leaves}
+        in_pod = {leaf: os.path.normpath(os.path.join(pod_home, leaf)) for leaf in leaves}
+        for spelled in (in_home, in_pod):
+            assert not [line for line in lines if "file-write" in line and spelled[".aws"] in line]
+            for leaf in (".gnupg", ".docker"):
+                assert f'(deny file-write* (subpath "{spelled[leaf]}"))' not in profile
+                assert f'(deny file-write-unlink (subpath "{spelled[leaf]}"))' in profile
+
+    @pytest.mark.parametrize("mode", _MODES)
+    def test_the_macos_unlink_deny_names_only_the_tier_credential_dirs(
+        self, mode: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The unlink deny names the tier's credential trees and nothing else.
+
+        Those are the tier list's entries less the exempt ones, the crew-home leaves and
+        the desktop app's cookie jars (write-sealed like the vault), each named once under
+        ``$HOME`` and once under a pod's remapped home.
+        """
+        pod_home = "/pods/x/os-home"
+        monkeypatch.setenv("KIROCREW_POD", "1")
+        monkeypatch.setenv("KIROCREW_OS_HOME", pod_home)
+        from kiro_crew.sandbox_moved_stores import _MOVED_STORE_VARS
+
+        for _rel, name, _leaf, _is_file in _MOVED_STORE_VARS:  # pin the tier list alone
+            monkeypatch.delenv(name, raising=False)
         profile = sandbox._build_seatbelt_profile(mode)
 
-        for leaf in (".aws", ".gnupg", ".docker"):
-            target = os.path.join(_home(), leaf)
-            assert f'(deny file-write* (subpath "{target}"))' not in profile
+        prefix = '(deny file-write-unlink (subpath "'
+        named = [line[len(prefix) : -3] for line in profile.splitlines() if line.startswith(prefix)]
+        assert named
+        # Shrink-only: a folder joins the exempt list only by editing this pin.
+        assert set(sandbox._UNLINK_EXEMPT_DIRS) <= {".aws"}
+        policy = sandbox._sandbox_policy()
+        tier = {
+            "standard": sandbox._STANDARD_DIRS,
+            "cc": policy.cc_dirs(),
+            "strict": policy.strict_dirs(),
+        }[mode]
+        held = [
+            d
+            for d in tier
+            if d not in sandbox._UNLINK_EXEMPT_DIRS
+            and not any(d == p or d.startswith(p + "/") for p in sandbox._CREW_HOME_PREFIXES)
+            and d not in sandbox._DESKTOP_COOKIE_DIRS
+        ]
+        assert held
+        expected = [os.path.join(_home(), rel) for rel in held]
+        expected += [os.path.normpath(os.path.join(pod_home, rel)) for rel in held]
+        assert sorted(named) == sorted(expected)
 
     def test_the_sso_cookie_store_is_masked_at_the_credential_tiers(self) -> None:
         """``.midway`` is a live bearer credential, the same class as ``.aws``."""
@@ -839,6 +897,49 @@ class TestAppBackendOwnedLeaves:
         src = inspect.getsource(backend_mod._start_app_backend_body)
         assert "app_backend_visible_targets(app_name)" in src
         assert "is_builtin_app(app_root=execution_path, app_name=app_name)" in src
+
+
+class TestTheSealedAppRecordFolderStaysReadOnly:
+    """The folder ``ctx.sealed_record`` writes keeps its READONLY disposition.
+
+    The record lives in ``host-exec-grants``, which already carries the disposition (a
+    keystone above, pre-created and no-follow), so nothing about the seal changes for
+    it. Pinned here: the seam's folder IS that leaf, so a record moved to another folder
+    has to bring a seal with it, and the carve-outs an app backend's own spawn passes
+    (its declared leaves, under its data directory) do not lift the seal for that spawn.
+    """
+
+    LEAF = "host-exec-grants"
+    #: What an app backend's spawn hands ``wrap_argv`` for a leaf its manifest declares.
+    OWN = tuple(_crew_path(prefix, "apps/record-app/data/state") for prefix in _CREW_PREFIXES)
+
+    def test_the_record_folder_is_the_sealed_keystone(self) -> None:
+        from kiro_crew.apps import sealed_record_sdk
+
+        assert sealed_record_sdk.GRANTS_LEAF == self.LEAF
+        assert self.LEAF in TestKeystonesAreSealedInEveryMode.KEYSTONES
+        assert self.LEAF in sandbox._CREW_READONLY_LEAVES
+        assert self.LEAF in sandbox._CREW_PRECREATE_READONLY_DIR_LEAVES
+        assert self.LEAF in sandbox._CREW_NOFOLLOW_READONLY_DIR_LEAVES
+
+    @_POSIX_ONLY
+    @pytest.mark.parametrize("prefix", _CREW_PREFIXES)
+    def test_linux_keeps_it_read_only_for_an_app_backends_spawn(self, prefix: str) -> None:
+        plan = sandbox._spawn_plan(
+            sandbox_plan.BACKEND_NAMESPACE, "standard", extra_visible_dirs=self.OWN
+        )
+        target = _crew_path(prefix, self.LEAF)
+
+        assert target in set(plan.readonly), "the app backend could write its own record"
+        assert target not in set(plan.sensitive_dirs)
+
+    @pytest.mark.parametrize("prefix", _CREW_PREFIXES)
+    def test_macos_keeps_denying_writes_for_an_app_backends_spawn(self, prefix: str) -> None:
+        profile = sandbox._build_seatbelt_profile("standard", extra_visible_dirs=self.OWN)
+        target = _crew_path(prefix, self.LEAF)
+
+        assert f'(deny file-write* (subpath "{target}"))' in profile
+        assert f'(deny file-link (subpath "{target}"))' in profile
 
 
 class TestForeignMaskShadowGuard:
@@ -1159,10 +1260,9 @@ _BACKENDS = (
 
 class TestAPodChildsRemappedHomeIsMasked:
     """``acp.client._apply_pod_home_remap`` gives a pod's
-    kiro-cli child a pod-owned ``HOME`` (``KIROCREW_OS_HOME``) and
-    ``pod.runtime._seed_pod_os_home`` stages the host's SSO tokens into it -- but
-    every entry in the tier lists is ``$HOME``-relative joined against the GATEWAY's
-    home, so none of them named the remapped tree.
+    kiro-cli child a pod-owned ``HOME`` (``KIROCREW_OS_HOME``), where its grants
+    land -- but every entry in the tier lists is ``$HOME``-relative joined against
+    the GATEWAY's home, so none of them named the remapped tree.
 
     Both ACP transports freeze their sandbox BEFORE applying the remap, so a mask
     computed against the original home alone leaves the child's own ``$HOME`` resolving
@@ -1236,12 +1336,10 @@ class TestAPodChildsRemappedHomeIsMasked:
     def test_the_seeded_sso_token_directory_stays_reachable_in_tiers_that_mask_aws(
         self,
     ) -> None:
-        """The concrete credential: `_seed_pod_os_home` writes
-        `<os-home>/.aws/sso/cache/kiro-auth-token*.json`, and the pod's kiro-cli
-        child WRITES its own MCP OAuth grants into that same directory.
+        """The pod's kiro-cli child WRITES its own MCP OAuth grants into
+        `<os-home>/.aws/sso/cache`; `_seed_pod_os_home` creates it empty.
 
-        Bind-masking `<os-home>/.aws` empty breaks both
-        directions -- the child cannot read the token it was seeded, and its grant
+        Bind-masking `<os-home>/.aws` empty breaks that: the child's grant
         writes land in the overlay rather than the pod tree, so `mcp_grant`'s stat
         answers "no grant" forever. On Linux `is_kiro_cli` does not skip Crew's
         launcher (`delegate_to_kiro` is darwin/win32 only), so this mask really
@@ -1292,8 +1390,11 @@ class TestAPodChildsRemappedHomeIsMasked:
         monkeypatch.delenv("KIROCREW_OS_HOME", raising=False)
         ordinary = self._masked(backend)
         monkeypatch.setenv("KIROCREW_POD", "1")
+        # A pod also masks the host data home's secrets; that rule has its own file
+        # (``test_sandbox_pod_host_secret_mask``), so it is set aside here.
+        host_secrets = set(sandbox._pod_host_crew_secret_targets())
 
-        assert self._masked(backend) == ordinary
+        assert [m for m in self._masked(backend) if m not in host_secrets] == ordinary
 
     @pytest.mark.parametrize("backend", _BACKENDS)
     def test_a_remap_target_equal_to_the_real_home_adds_no_duplicate(
@@ -1307,8 +1408,11 @@ class TestAPodChildsRemappedHomeIsMasked:
         monkeypatch.delenv("KIROCREW_POD", raising=False)
         ordinary = self._masked(backend)
         monkeypatch.setenv("KIROCREW_POD", "1")
+        # A pod also masks the host data home's secrets; that rule has its own file
+        # (``test_sandbox_pod_host_secret_mask``), so it is set aside here.
+        host_secrets = set(sandbox._pod_host_crew_secret_targets())
 
-        assert self._masked(backend) == ordinary
+        assert [m for m in self._masked(backend) if m not in host_secrets] == ordinary
 
     @pytest.mark.parametrize("backend", _BACKENDS)
     def test_both_mask_builders_mask_the_remapped_home(
@@ -1411,8 +1515,21 @@ class TestTheBotMoveLedgerIsSealedInEveryMode:
 
         return os.path.normpath(str(mate_config_migration._ledger_path()))
 
+    @staticmethod
+    def _revoked() -> str:
+        from kiro_crew import mate_approval_revocations
+
+        return os.path.normpath(str(mate_approval_revocations._path()))
+
+    def _journal(self) -> str:
+        return os.path.join(os.path.dirname(self._revoked()), "revoked-approvals.next.json")
+
     def test_the_resolver_names_the_ledger_the_gate_reads(self) -> None:
-        assert sandbox._resolved_mate_ledger_targets() == [self._ledger()]
+        assert sandbox._resolved_mate_ledger_targets() == [
+            self._ledger(),
+            self._revoked(),
+            self._journal(),
+        ]
 
     @_POSIX_ONLY
     def test_a_linked_kiro_home_seals_the_resolved_ledger_too(self, tmp_path, monkeypatch):
@@ -1422,6 +1539,8 @@ class TestTheBotMoveLedgerIsSealedInEveryMode:
 
         real = tmp_path / "real-kiro"
         (real / "mates").mkdir(parents=True)
+        (real / "mates" / "revoked-approvals.json").write_text("{}\n", encoding="utf-8")
+        (real / "mates" / "revoked-approvals.next.json").write_text("{}\n", encoding="utf-8")
         (real / "mates" / "migrated.json").write_text("{}\n", encoding="utf-8")
         link = tmp_path / "kiro-link"
         link.symlink_to(real, target_is_directory=True)
@@ -1430,9 +1549,20 @@ class TestTheBotMoveLedgerIsSealedInEveryMode:
         resolved = str(real / "mates" / "migrated.json")
         assert self._ledger() == lexical
 
-        assert sandbox._resolved_mate_ledger_targets() == [lexical, resolved]
+        resolved_journal = str(real / "mates" / "revoked-approvals.next.json")
+        resolved_revoked = str(real / "mates" / "revoked-approvals.json")
+        assert sandbox._resolved_mate_ledger_targets() == [
+            lexical,
+            resolved,
+            str(link / "mates" / "revoked-approvals.json"),
+            resolved_revoked,
+            str(link / "mates" / "revoked-approvals.next.json"),
+            resolved_journal,
+        ]
         profile = sandbox._build_seatbelt_profile("strict")
         assert f'(deny file-write* (literal "{resolved}"))' in profile
+        assert f'(deny file-write* (literal "{resolved_revoked}"))' in profile
+        assert f'(deny file-write* (literal "{resolved_journal}"))' in profile
 
     @_POSIX_ONLY
     @pytest.mark.parametrize("mode", _MODES)
@@ -1473,7 +1603,7 @@ class TestTheBotMoveLedgerIsSealedInEveryMode:
         ledger = self._ledger()
         assert not os.path.lexists(ledger)
 
-        assert sandbox._materialize_mate_ledger() == [ledger]
+        assert sandbox._materialize_mate_ledger() == [ledger, self._revoked(), self._journal()]
         with open(ledger, "rb") as fh:
             assert fh.read() == b"{}\n"
         assert os.stat(ledger).st_mode & 0o777 == 0o600

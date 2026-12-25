@@ -24,6 +24,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = (
@@ -69,6 +70,7 @@ def _git(cwd: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         env=_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return done.stdout.strip()
 
@@ -256,9 +258,7 @@ def test_an_answer_that_is_not_a_commit_and_a_tree_is_an_error(
         gate._worktree_state()
 
 
-# --------------------------------------------------------------------------
 # local_review.py: a review's base-side files come from one git process
-# --------------------------------------------------------------------------
 BLOBS: dict[str, bytes] = {
     "plain.md": b"one\ntwo\n",
     "empty.md": b"",
@@ -301,6 +301,7 @@ def base_repo(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
             capture_output=True,
             input=body,
             env=_git_env(),
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         blob = done.stdout.decode("ascii").strip()
         _git(repo, "update-index", "--add", "--cacheinfo", "100644,{},{}".format(blob, path))
@@ -536,11 +537,18 @@ PROMPTS = ROOT / ".github" / "review-prompts"
 
 @pytest.fixture(scope="module")
 def review_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """This repository's two reviewer workflows and their prompt files on ``main``, and a branch."""
+    """This repository's reviewer workflows and their prompt files on ``main``, and a branch."""
     repo = tmp_path_factory.mktemp("one-review") / "repo"
     (repo / ".github" / "workflows").mkdir(parents=True)
     (repo / ".github" / "review-prompts").mkdir(parents=True)
-    for name in ("codex-review.yml", "claude-review.yml"):
+    for name in (
+        "codex-review.yml",
+        "claude-review.yml",
+        "ux-review.yml",
+        "first-principles-review.yml",
+        "design-review.yml",
+        "security-scope-review.yml",
+    ):
         shutil.copy(WORKFLOWS / name, repo / ".github" / "workflows" / name)
     for prompt in sorted(PROMPTS.glob("*.md")):
         shutil.copy(prompt, repo / ".github" / "review-prompts" / prompt.name)
@@ -604,7 +612,7 @@ def test_one_review_starts_one_batch_and_writes_what_one_git_show_a_file_writes(
         }
 
     summary, batched = review("batched")
-    assert sorted(summary["tasks"]) == ["gpt", "opus"]
+    assert sorted(summary["tasks"]) == ["design", "gpt", "opus"]
     assert len(batches) == 1
     # Only what is not a file of the base commit went to ``git show``.
     base_files = set(_git(review_repo, "ls-tree", "-r", "--name-only", "main").splitlines())

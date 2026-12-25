@@ -98,6 +98,8 @@ per-caller data.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import functools
 import json
 import logging
@@ -107,6 +109,7 @@ import stat
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -172,6 +175,44 @@ _cache: dict[tuple[str, str], tuple[tuple[int, int, int, int], tuple[str, ...], 
 #: reader that reuses a listing of the declarations retires it when the gateway records
 #: an install, update or uninstall (:func:`declarations_generation`).
 _generation = 0
+#: The declarations already read inside the current :func:`read_once_per_spawn` scope,
+#: or ``None`` outside one.
+_spawn_reads: contextvars.ContextVar[
+    dict[tuple[object, ...], dict[str, tuple[str, ...]]] | None
+] = contextvars.ContextVar("credential_masks_spawn_reads", default=None)
+#: How many declaration reads have failed, on any thread: a listing or a manifest read
+#: that raised, which no cache keeps. A spawn keeps a listing only when this did not move
+#: while the listing was read (:func:`read_once_per_spawn`).
+_failed_reads = 0
+
+
+def _note_failed_read() -> None:
+    """Count a read that failed, so no spawn keeps a listing it was part of."""
+    global _failed_reads
+    with _lock:
+        _failed_reads += 1
+
+
+@contextlib.contextmanager
+def read_once_per_spawn() -> Iterator[None]:
+    """Read each declaration once while this scope is open, and afresh in the next scope.
+
+    One spawn asks for the declared masks and read-only directories from several passes;
+    inside this scope they all get the listing the first ask read, so every pass judges
+    the same declarations. A listing that a failed read was part of is not kept, so the
+    next ask reads again, as it would outside a scope. Nothing outlives the scope, so the
+    next spawn reads the host again. A recorded install, update or uninstall
+    (:func:`declarations_generation`) retires the listing at once. A nested scope shares
+    the outer one's listing.
+    """
+    if _spawn_reads.get() is not None:
+        yield
+        return
+    token = _spawn_reads.set({})
+    try:
+        yield
+    finally:
+        _spawn_reads.reset(token)
 
 
 def entry_error(entry: object, *, kind: DeclarationKind = CREDENTIAL_MASKS) -> str | None:
@@ -368,6 +409,7 @@ def _read_declaration(
     except OSError:
         with _lock:
             _cache.pop(key, None)
+        _note_failed_read()
         return (), False
     if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_MANIFEST_BYTES:
         return (), False
@@ -382,6 +424,7 @@ def _read_declaration(
         data = _read_json(path)
     except OSError:
         # Not cached: a file another process holds open for a moment reads on the next ask.
+        _note_failed_read()
         return (), False
     if isinstance(data, dict) and data.get("name") == expected_name:
         declared = data.get(kind.key)
@@ -448,6 +491,7 @@ def _builtin_manifests() -> list[tuple[str, Path]]:
             return list(kept[2])
         packages = sorted(entry.name for entry in os.scandir(root) if entry.is_dir())
     except OSError:
+        _note_failed_read()
         return []
     pairs = tuple(
         (package.replace("_", "-"), _builtin_manifest_path(root, package))
@@ -529,6 +573,7 @@ def _frozen_builtin_declarations(kind: DeclarationKind) -> list[tuple[str, tuple
         return found
     except Exception:
         logger.warning("could not read the frozen built-in %s", kind.key, exc_info=True)
+        _note_failed_read()
         return []
 
 
@@ -554,6 +599,7 @@ def _installed_manifests(
     except FileNotFoundError:
         return []
     except Exception:
+        _note_failed_read()
         if strict:
             raise
         # A data home this cannot list declares nothing here; the sandbox's own pass over
@@ -584,8 +630,31 @@ def _declared_masks(
     """:func:`declared_masks`, with the frozen part of the built-in leg chosen on its own.
 
     In declaration order: the shipped packages, a deleted copy's frozen declaration in
-    its place, then the installed trees and records.
+    its place, then the installed trees and records. Read once per
+    :func:`read_once_per_spawn` scope, and inside one it answers what it answers outside.
     """
+    reads = _spawn_reads.get()
+    if reads is None:
+        return _read_declared_masks(builtin=builtin, frozen=frozen, installed=installed, kind=kind)
+    try:
+        home = str(config_dir())
+    except Exception:
+        # The installed leg reports a data home it cannot resolve; it is not raised here.
+        return _read_declared_masks(builtin=builtin, frozen=frozen, installed=installed, kind=kind)
+    key = (builtin, frozen, installed, kind, home, _generation)
+    if key not in reads:
+        failed_before = _failed_reads
+        masks = _read_declared_masks(builtin=builtin, frozen=frozen, installed=installed, kind=kind)
+        if _failed_reads != failed_before:
+            return masks
+        reads[key] = masks
+    return dict(reads[key])
+
+
+def _read_declared_masks(
+    *, builtin: bool, frozen: bool, installed: bool, kind: DeclarationKind
+) -> dict[str, tuple[str, ...]]:
+    """:func:`_declared_masks`, read from disk now."""
     declarations = [
         *(
             (name, _read_entries(path, name, kind))

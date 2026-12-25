@@ -30,6 +30,7 @@ const mockApi = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({ api: mockApi }))
 
 import PromptsTab from '../pages/overview/PromptsTab'
+import { pressMouse } from './mousePress'
 
 interface Prompt {
   name: string
@@ -420,7 +421,7 @@ describe('PromptsTab slot picker', () => {
     fireEvent.mouseDown(screen.getByText('Send to…'))
     expect(screen.getByText('Send to…')).toBeInTheDocument()
 
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     await waitFor(() => expect(screen.queryByText('Send to…')).not.toBeInTheDocument())
   })
 

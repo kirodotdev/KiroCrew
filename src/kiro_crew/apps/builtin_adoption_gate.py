@@ -34,6 +34,16 @@ listing's ceiling the way the wheel's ``mcpServers`` is this grant's. A frozen
 ceiling is the last shipped copy's own declaration, so it keeps today's grant and
 never widens it.
 
+The gate's agent-to-app map serves two rows: ``app-own-server`` and ``app-own-tools``
+(``own_agent_tools.gate_grants``). Each refresh maps the agents of an adopted app this
+module names a server for, and of one ``app_agent_tools.adopted_first_party_apps``
+names (its wheel copy, or the block its pin row froze, declares agent tools), from
+the wheel manifest or, once a release deleted the copy, the names its pin row froze.
+Mapping an agent adds the app to neither set above, so the own-server grant is
+unchanged; the tools row still needs the run's own app stamp and a tool that app
+lists within its wheel copy's ceiling, read at each call. That is the grant the
+built-in's agents had, and no more.
+
 A built-in's grant rests on code the wheel ships. An adopted record's tree lives in
 the data home instead, so its grant rests on the repository trust above: the
 operator's grant to the repository the wheel pins, the same grant under which the
@@ -199,6 +209,8 @@ def _publish() -> None:
 
     with _publish_lock:
         try:
+            from kiro_crew.apps.app_agent_tools import adopted_first_party_apps
+            from kiro_crew.apps.builtin_adoption_pins import load_adoption_pins
             from kiro_crew.apps.execution import (
                 builtin_app_agents,
                 builtin_app_mcp_servers,
@@ -211,8 +223,11 @@ def _publish() -> None:
             names = builtin_app_names() | adopted_apps
             servers = builtin_app_mcp_servers() | adopted
             # Agent -> owning app, so a builtin whose UI is not an app iframe
-            # (empty Slot._app) can still auto-approve calls to its OWN server.
-            agents = builtin_app_agents(adopted_apps)
+            # (empty Slot._app) can still auto-approve calls to its OWN server, and
+            # an app's own agent its calls to its own tools. An adopted app whose
+            # copy declares tools joins the map only, never the two sets above.
+            tool_apps = adopted_first_party_apps(load_adoption_pins())
+            agents = builtin_app_agents(adopted_apps | tool_apps)
         except Exception:  # noqa: BLE001 - a failed refresh only costs prompts
             logger.warning("Failed to refresh the gate's builtin app sets", exc_info=True)
             names, servers, agents = frozenset(), frozenset(), {}

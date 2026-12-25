@@ -269,7 +269,8 @@ class TestVerifyOperational:
         assert "Verification code: ABCD-1234" in out
         assert ("Signed in — new chats will work now." in out) is signed
         resume.assert_called_once_with(*ARGS, target=KiroLoginTarget())
-        wait.assert_called_once_with(*ARGS, target=KiroLoginTarget())
+        wait.assert_called_once_with(*ARGS, target=KiroLoginTarget(), on_wait=mock.ANY)
+        wait.call_args.kwargs["on_wait"](90.0)  # the countdown callback runs
         prompt.close.assert_called_once_with()
 
 

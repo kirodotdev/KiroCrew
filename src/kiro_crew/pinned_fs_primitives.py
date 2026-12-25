@@ -251,13 +251,15 @@ def pin_parent(
                 nxt = os.open(component, dir_flags(), dir_fd=dir_fd)
             except OSError as exc:
                 if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    # "open", not a verb of its own: readers, writers and removals
+                    # all pin their parent here, and the caller names only *what*.
                     raise refusal(
-                        f"refusing to write the {what}: the directory {component!r} on "
+                        f"refusing to open the {what}: the directory {component!r} on "
                         "the way to it is not usable: it either became a symbolic "
                         "link after the path was checked, was one all along because "
                         "this path was handed in unresolved - which the walk cannot "
                         "tell apart - or is not a directory at all. Each of those "
-                        "redirects or blocks the write however carefully the final "
+                        "redirects or blocks the path however carefully the final "
                         "name is opened, so it is refused."
                     ) from exc
                 raise
@@ -374,6 +376,36 @@ def fd_real_path(fd: int) -> str | None:
 # The one implementation every consumer binds, named by its import path:
 # ``kiro_crew.pinned_fs.fd_real_path``.
 fd_real_path.__module__ = "kiro_crew.pinned_fs"
+
+
+def fd_names_path(fd: int, expected: str, *, real: str | None = None) -> bool:
+    """Check the kernel path spelling first, then verify file identity for alternate spellings."""
+    from kiro_crew.platform_compat import strip_extended_length_prefix
+
+    try:
+        if real is None:
+            real = fd_real_path(fd)
+        if real is None:
+            return False
+        actual = strip_extended_length_prefix(real)
+        wanted = strip_extended_length_prefix(expected)
+        if actual == wanted:
+            return True
+        if os.name == "nt":
+            # Both paths are final handle paths, so a genuine match is exact.
+            return False
+        if not supports_pinned_walk():
+            return False
+        # A path-based lstat would still follow a replaced parent directory.
+        parent, leaf = os.path.split(expected)
+        parent_fd = pin_parent(parent, what="checked file", refusal=OSError)
+        try:
+            named = os.lstat(leaf, dir_fd=parent_fd)
+        finally:
+            os.close(parent_fd)
+        return _stat.S_ISREG(named.st_mode) and os.path.samestat(named, os.fstat(fd))
+    except OSError:
+        return False
 
 
 #: How many opens :func:`open_fenced_for_read` makes of a name renamed over after each open.

@@ -84,17 +84,33 @@ def served_bundle_id(index: Path | None = None) -> str:
 
 
 def _count_lessons(self: DashboardState) -> int | None:
-    """Count available Global lessons without blocking the recovery dashboard."""
+    """Count available Global lessons without blocking the recovery dashboard.
+
+    One tier answers, the tier ``GET /api/lessons`` reads: the vector store
+    once it holds a lesson that decodes (a V2 store always), else the global
+    JSONL file. The boot migration copies ``lessons.jsonl`` into the vector
+    store and keeps the file, so the file's rows are not added to the store's.
+    Global rows only: the list's JSONL tier also shows workspace files, which
+    this does not read. On a V1 store with lessons the list's decode check
+    also runs; like the count, the store keeps its answer until a write.
+    Callers run this off the loop.
+    """
     from kiro_crew.memory_startup import MemoryStartupUnavailable
 
     try:
-        count = len(self.lessons.load_all())
-        if self.context_builder:
-            vs = self.context_builder.memory.vector_store
-            if vs:
-                # COUNT(*) keeps status polling from materializing lessons.
-                count += vs.count_lessons()
-        return count
+        # Read first: it raises MemoryStartupUnavailable for a store in recovery.
+        jsonl_count = len(self.lessons.load_all())
+        vs = self.context_builder.memory.vector_store if self.context_builder else None
+        if vs:
+            # COUNT(*) keeps status polling from materializing lessons.
+            count = vs.count_lessons()
+            if vs.algorithm_version == "v2":
+                return count
+            # The list's own test (cron_lessons._vector_tier_populated): a V1 store
+            # whose lesson rows all fail to decode leaves the list on the JSONL file.
+            if count > 0 and vs.has_any_decodable_lesson():
+                return count
+        return jsonl_count
     except MemoryStartupUnavailable:
         # The selected store's Recovery view supplies the diagnostic. Keep
         # the dashboard shell usable and do not misreport unavailable as 0.
@@ -123,6 +139,9 @@ def status_snapshot(
     update_check_interval_secs: int = 43200,
     update_required: bool = False,
     update_min_version: str = "",
+    update_required_by_policy: bool = False,
+    update_image_version: str = "",
+    update_image_command: str = "",
     update_can_arm: bool = False,
     update_auto_effect: str = "unknown",
     update_auto_manual_only: bool = False,
@@ -143,7 +162,7 @@ def status_snapshot(
     computed here: the only production caller is
     ``status_counts.cached_status_snapshot``, which loads both counts off
     the event loop through the shared count cache. Computing them inline
-    would run ``_count_lessons`` (a JSONL read plus a SQLite ``COUNT(*)``)
+    would run ``_count_lessons`` (a JSONL read plus SQLite reads)
     and ``crons.count_enabled_from_disk`` (a ``crons.json`` parse) on the
     loop thread -- the ``no-blocking-call-on-event-loop`` freeze class this
     emitter path exists to avoid. ``None`` means the count is unknown and
@@ -267,6 +286,12 @@ def status_snapshot(
         # mandatory.
         "update_required": update_required,
         "update_min_version": update_min_version,
+        # The policy floor binds: the prompt it requires is never closable.
+        "update_required_by_policy": update_required_by_policy,
+        # A container's newer pullable image and its pull command: what the
+        # mandatory prompt offers there, since a container reports no update.
+        "update_image_version": update_image_version,
+        "update_image_command": update_image_command,
         # The RUNNING build's version folded for display (clean base on
         # the stable channel; see `_display_version` in
         # handlers/updates_verdict.py). DISPLAY-ONLY sibling of the raw `version`

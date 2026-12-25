@@ -51,6 +51,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.side_readonly_spec import ReadOnlySpecError, publish_readonly_spec
+from kiro_crew.dashboard.side_turn_usage import persist_side_turn_usage
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.dashboard.ws import broadcast_thread_reply
@@ -115,6 +116,13 @@ THREAD_INSTRUCTIONS = (
     "the way a reply in a chat thread reads."
 )
 
+#: Why the main chat, said with every redirect: without it a user reads the
+#: refusal as a setting they failed to find.
+_MAIN_CHAT_REASON = (
+    " Say why when you do: the thread panel has no approval prompt, so a thread "
+    "can't make changes by design, and no setting turns that on."
+)
+
 THREAD_BOUNDARY_PROMPT = (
     "This thread is read-only: lookups work here, but changes don't. Reading "
     "files, searching, fetching pages and read-only shell commands run without "
@@ -124,7 +132,7 @@ THREAD_BOUNDARY_PROMPT = (
     "shell commands that modify anything, and MCP tools are refused here, even "
     "when the user asks for them. Never claim that a tool is unconfigured or "
     "suggest enabling it. If the user wants a change made, tell them to ask in "
-    "the main chat."
+    "the main chat." + _MAIN_CHAT_REASON
 )
 
 #: The read-only boundary for a thread session with no shell tool (claude, which
@@ -136,7 +144,7 @@ THREAD_BOUNDARY_PROMPT_NO_SHELL = (
     "here. Writing or editing files, running commands, and MCP tools are "
     "refused here, even when the user asks for them. Never claim that a tool is "
     "unconfigured or suggest enabling it. If the user wants a change made, tell "
-    "them to ask in the main chat."
+    "them to ask in the main chat." + _MAIN_CHAT_REASON
 )
 
 #: The read-only boundary for a thread session that can list folders and view
@@ -149,7 +157,7 @@ THREAD_BOUNDARY_PROMPT_LISTING = (
     "files, running commands, and MCP tools are refused here, even when the "
     "user asks for them. Never claim that a tool is unconfigured or suggest "
     "enabling it. If the user wants a change made, tell them to ask in the "
-    "main chat."
+    "main chat." + _MAIN_CHAT_REASON
 )
 
 #: The read-only boundary for a thread session whose one tool reads a file's text
@@ -161,7 +169,7 @@ THREAD_BOUNDARY_PROMPT_FILE_READS = (
     "running commands, fetching pages, and MCP tools are refused here, even when "
     "the user asks for them. Never claim that a tool is unconfigured or suggest "
     "enabling it. If the user wants a change made, tell them to ask in the main "
-    "chat."
+    "chat." + _MAIN_CHAT_REASON
 )
 
 THREAD_BOUNDARY_PROMPT_NO_TOOLS = (
@@ -174,8 +182,8 @@ THREAD_BOUNDARY_PROMPT_NO_TOOLS = (
 #: The visible fallback when the model produced no text -- the same boundary the
 #: prompt states, in the user's vocabulary.
 _NO_TEXT_FALLBACK_TOOLS = (
-    "This thread is read-only: lookups work here, but changes don't. "
-    "Ask in the main chat to take action."
+    "This thread is read-only: lookups work here, but changes don't, because a "
+    "thread has no approval prompt. Ask in the main chat to take action."
 )
 _NO_TEXT_FALLBACK_NO_TOOLS = (
     "This thread can't use tools on this agent backend. Ask in the main chat to take action."
@@ -193,6 +201,7 @@ _SIDECAR_FULL_FALLBACK = (
     "This chat has no room for more thread replies. Start a new chat to keep discussing."
 )
 _GONE_FALLBACK = "This chat is gone, so the reply was not kept."
+_CLOSED_WORKER_FALLBACK = "This chat was closed, so the reply was not answered."
 _PARENT_GONE_FALLBACK = "That message is no longer in this chat, so the reply was not kept."
 _UNANSWERED_FALLBACK = "This reply was stored but not answered: Kiro Crew stopped. Send it again."
 
@@ -339,6 +348,35 @@ async def _transcript(state: DashboardState, slot: _ChatSlot) -> list[dict[str, 
         logger.warning("read_messages_chained failed for %s", key, exc_info=True)
         disk = []
     return _visible((disk[:older] if disk else []) + list(slot.messages))
+
+
+async def _lookup_parent(
+    state: DashboardState, slot: _ChatSlot, mid: str
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]] | None:
+    """:func:`_find_parent` over :func:`_transcript`, then over the rows a size
+    rotation moved into the archive placed before them: slot detail still pages
+    those rows in, so a thread on one opens. The archive is read only on a miss,
+    since a Bot's archive grows for its whole life. ``None`` means the archive
+    could not be read, which the routes answer as unavailable, not as gone.
+    """
+    rows = await _transcript(state, slot)
+    parent, context = _find_parent(rows, mid)
+    log = state.conversation_log
+    if parent is not None or log is None:
+        return parent, context
+    key = slot_history_key(slot)
+    try:
+        rotated = await asyncio.to_thread(log.read_rotated_messages_chained, key)
+    except Exception:
+        logger.warning("read_rotated_messages_chained failed for %s", key, exc_info=True)
+        return None
+    if not rotated:
+        return None, []
+    # shortcut: the archived rows go before the live chain. Slot detail shows them
+    # in that order only when the first chain member rotated; when a later member
+    # rotated, only the context lines before such a parent can differ. Read the
+    # full chained corpus if that context matters.
+    return _find_parent(_visible(rotated) + rows, mid)
 
 
 def _find_parent(
@@ -567,8 +605,10 @@ async def api_chat_thread_detail(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     assert slot is not None
-    rows = await _transcript(state, slot)
-    parent, _ = _find_parent(rows, mid)
+    found = await _lookup_parent(state, slot, mid)
+    if found is None:
+        return _unavailable()
+    parent, _ = found
     if parent is None:
         return web.json_response(
             {"error": "That message is no longer in this chat.", "code": "parent_not_found"},
@@ -664,8 +704,10 @@ async def api_chat_thread_reply(request: web.Request) -> web.Response:
     # one replaced before it is simply the chat the parent belongs to. Handed
     # to both appends so the crewmate's reply is held to the same transcript.
     identity = await asyncio.to_thread(log.thread_transcript_identity, history_key)
-    rows = await _transcript(state, slot)
-    parent, context_before = _find_parent(rows, mid)
+    found = await _lookup_parent(state, slot, mid)
+    if found is None:
+        return _unavailable()
+    parent, context_before = found
     if parent is None:
         return web.json_response(
             {"error": "That message is no longer in this chat.", "code": "parent_not_found"},
@@ -1079,6 +1121,13 @@ async def _thread_turn_body(
         if log is None:
             _final(_FAILED_FALLBACK, is_error=True)
             return
+        from kiro_crew.dashboard.crewmate_worktree_scope import settle_worker_project
+
+        # A Bot worker's close cleanup may be removing the folder its project names.
+        if not await settle_worker_project(state, slot):
+            logger.info("Thread turn: Bot worker's chat was closed slot=%s mid=%s", slot.key, mid)
+            _final(_CLOSED_WORKER_FALLBACK, is_error=True)
+            return
         project: str | None = slot.project or None
         slot_agent: str | None = slot.agent or None
         kiro_agent: str | None = None
@@ -1193,26 +1242,27 @@ async def _thread_turn_body(
             file_reads_available=not goose_thread,
             searches_available=not strands_thread,
         )
+        turn_t0 = time.monotonic()
         try:
+            streamed = await stream_and_collect(
+                provider,
+                message,
+                approval_policy=approval_policy,
+                hooks=hooks,
+                session_key=session_key,
+                agent=slot_agent or "kirocrew",
+                app=slot._app or "",
+                on_chunk=_on_chunk,
+                # The spec PreToolUse hooks, asked first as on a Side Chat turn.
+                spec_hooks=SessionSpecGate(provider, session_key),
+            )
+            # Billed before the answer is stored, so a cancel during the write is an interruption.
+            await persist_side_turn_usage(provider, session_key, slot, kiro_agent, turn_t0)
             # The main chat's credential pass: the text is ``redact(raw)`` byte for
             # byte (both splice one plan), with the record each placeholder needs.
             # A line that only quotes a directive tool's marker is protocol, not the answer.
             response_text, redactions, reveals = _redact_answer(
-                slot,
-                strip_quoted_markers(
-                    await stream_and_collect(
-                        provider,
-                        message,
-                        approval_policy=approval_policy,
-                        hooks=hooks,
-                        session_key=session_key,
-                        agent=slot_agent or "kirocrew",
-                        app=slot._app or "",
-                        on_chunk=_on_chunk,
-                        # The spec PreToolUse hooks, asked first as on a Side Chat turn.
-                        spec_hooks=SessionSpecGate(provider, session_key),
-                    )
-                ),
+                slot, strip_quoted_markers(streamed)
             )
         except PromptBusyExhaustedError:
             logger.warning("Thread turn aborted (prompt busy): slot=%s mid=%s", slot.key, mid)

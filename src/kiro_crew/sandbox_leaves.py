@@ -70,7 +70,7 @@ _CREW_HOME_PREFIXES: tuple[str, ...] = (".kiro/crew", ".kirocrew")
 #: That backend is a sandboxed spawn whose ``npm ci`` / build children run inside the same
 #: namespace (a nested sandbox is denied by design), so any leaf it could reach, a
 #: worktree's lifecycle script could reach too. The cutover therefore runs in the gateway
-#: process (``dev_fleet/gateway_routes.py``) and the mask here stays whole; what this
+#: process (``dashboard/handlers/gateway_cutover.py``) and the mask here stays whole; what this
 #: module adds is a MOUNT TARGET for it (:func:`_materialize_live_target_mask_target`), so
 #: the mask is never vacuous on a host that has not pinned a target yet. Spelled here
 #: rather than imported from ``service.live_target`` to keep this low-level module free of
@@ -173,6 +173,15 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # that one child. A TOP-LEVEL leaf: a mask covers the leaf, not its ancestors, and an
     # agent-writable ancestor could be renamed out from under it mid-transfer.
     "transfer-staging",
+    # The file viewer's diff cache and whole-file snapshot store
+    # (``dashboard/file_diff/cache.CACHE_DIR_LEAF``, ``blob_store.STORE_DIR_LEAF``):
+    # the gateway stages both sides of a diff here, reads them back and serves them,
+    # outside any sandbox. Masked so a same-UID agent cannot swap a staged file for a
+    # link the gateway then writes through or publishes, nor read a side copied
+    # unredacted for the owner's own view. TOP-LEVEL leaves, for the
+    # ``transfer-staging`` reason.
+    "file-diff-cache",
+    "file-snapshots",
     # The staging leaf the AWS Control app's own copies stage under, with exactly the
     # disposition above, so a host that holds files there keeps them masked. It stays
     # until a later change confirms no host still holds data under it.
@@ -211,6 +220,14 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # the spool write and the notice pass happen in the GATEWAY process, which
     # opens the paths directly.
     "inbound-spool",
+    # The private desktop of a Linux gateway with no screen
+    # (``computer_use.private_desktop``): each start's X server cookie copy, its session
+    # bus and accessibility bus sockets, and the home and temp directories its apps run
+    # with, all outside the sandbox. Masked in every mode so a sandboxed process can
+    # neither open the display or a bus nor plant a file an app reads. Only the
+    # gateway creates and reads it. A TOP-LEVEL leaf, never removed or renamed while
+    # the gateway runs, so the mask a running sandbox holds stays on it.
+    "computer-use-desktop",
     # Resource-subscription records carry server-defined URIs, which may be
     # credentials, and choose which session/server holder the unsandboxed gateway
     # restores. Nothing in-sandbox reads them, so the directory is HIDDEN rather
@@ -235,6 +252,7 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # whole tree. Siblings from other trees stay hidden either way.
     "scratch",
     "scratch/.trees.json",
+    "scratch/.owners.json",
     # The cross-process work root (``work_root``): ``<home>/work/<key>``, for
     # state that must OUTLIVE the process that created it. Masked as a whole and
     # given NO window, which is the difference from ``scratch`` above: the only
@@ -324,6 +342,11 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # creates LAZILY, and nothing creates this one any more, so there is no writer to
     # race. Precreating it would re-materialise the retired name on every machine.
     "ledgers",
+    # Cron run history, quarantined store copies, and the record of which jobs'
+    # auto approval Kiro Crew wrote (``cron_service.auto_vouch``). That record is
+    # kept here, not in a new leaf, because this name has been hidden for as long
+    # as ``token_signing.key`` has: a sandbox an earlier build started, which can
+    # still write ``cron-store``, can reach neither the key nor the record.
     "cron-history",
     # The cron in-flight markers, masked rather than sealed read-only because
     # nothing in the sandbox reads one: they are written and cleared by the run
@@ -438,6 +461,11 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     _AUTH_STORE_STAGING_LEAF,
     # The self-update engine's wheel download directory (see ``_UPDATE_STAGING_LEAF``).
     _UPDATE_STAGING_LEAF,
+    # The in-app update's pending approval nonce (``platform.update_stepup``). Only the
+    # gateway and the host-run ``kirocrew update approve`` read it; an agent that could
+    # would approve the update it was asked to arm. Not under ``trust/``, which stays
+    # sandbox read-write for SEL. Whole directory: the nonce publishes through a temp.
+    "update-approval",
     # Gateway-only import spool and extraction: a sandboxed writer must not swap a
     # directory between archive validation, path rewriting and installation into the
     # data home, nor read the uploaded archive, a data home export, while it waits.
@@ -585,6 +613,23 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # carries no setting, and the vector-memory publish takes it from wherever it runs.
     "config.json",
     "config.local.json",
+    # The cron job store. A record decides what runs on a schedule, under which
+    # session key and with which approval mode, and the running gateway loads a
+    # changed file on its next tick, so a sandboxed writer could schedule work of
+    # its own choosing. Every in-sandbox cron tool call goes through the gateway
+    # (``mcp_cron._call_tool`` posts to ``/api/crons/tools``), which writes the
+    # store outside the sandbox; an in-sandbox ``kirocrew cron`` write is refused
+    # with a pointer to those tools (``cli_commands_cron``). Reads stay open.
+    # Sealed as the DIRECTORY ``cron-store``, not as the file: the gateway saves by
+    # renaming a temp file over the store, which detaches a bind mount on the file
+    # itself, and a directory bind keeps every name under it sealed for the whole session.
+    "cron-store",
+    # The pre-relocation job store, at the top of the data home. A gateway that has not
+    # moved it into ``cron-store`` yet still reads it, so it is read-only here too, and
+    # the name stays on the read gate and the child mask. Nothing creates it any more;
+    # a name that is absent is not bound, and one that appears later is set aside by the
+    # move, never taken as the store (``cron_service.store_location``).
+    "crons.json",
     # Recorded consent to send conversation state to the external decision
     # provider. Same class as ``aws_service_consent.json``: a writable grant lets
     # an auto-approved agent switch on, for itself, the egress of the messages it
@@ -911,6 +956,14 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # mutators via the dashboard/CLI) runs unsandboxed. Absent-file coverage
     # mirrors the sidecar's own entry via the pre-create list.
     "agent_model_state.json.lock",
+    # The Connections tool-alias ownership record (``connections.alias_record``): the
+    # pairs it names are the ones the next spec rebuild may DELETE from the agent spec,
+    # so a sandboxed writer could forge a claim on an alias the user wrote and have
+    # Crew's own rebuild remove it. Read-only, not hidden: it holds tool names and a
+    # fingerprint, no secret. Its one writer is the default-spec write, which also
+    # writes the sealed ``~/.kiro/agents`` tree and so runs only outside the sandbox.
+    # A file seal needs a file to bind, so the leaf is also pre-created as ``{}``.
+    "connections-tool-aliases.json",
     # The operator's approved MCP launch fingerprints (``mcp_gateway.launch_approval``).
     # An input to a decision that runs a program OUTSIDE the sandbox: gatewayd
     # spawns a stubbed server's backend as the user, and this record is what says
@@ -953,6 +1006,31 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # absent until the first spawn prepares a view, and a link at the name would seal
     # the referent and leave the name replaceable.
     "skill-projection",
+    # The registry checkouts (``apps.registry.app_source_dir``) that an install or
+    # update clones, builds and copies from, and that the install script runs in. The
+    # gateway runs a gateway-managed app from its installed copy under ``apps/<name>/``,
+    # which is not sealed apart from its ``app.json``, the fences its manifest declares
+    # and the app data leaves listed above (security.md, "App-sources checkouts"). A
+    # self-managed entry (``resources: "app"``) is not copied, and the ``openCommand``
+    # the gateway runs when the owner opens it may start code from its checkout. Each
+    # install or update clones a fresh checkout; a sandboxed shell that could write it
+    # would change what the build runs and what the install copies, and what such an
+    # ``openCommand`` starts. The file-edit tool gate already refuses the same write.
+    # Read-only, not hidden: apps and the file viewer read the source.
+    # The registry installer (git clone, checkout, install script) is the one
+    # sandboxed writer, and it names the ONE checkout it is installing as an
+    # ``extra_writable_dirs`` carve-out (``sandbox_plan.writable_carveouts``), so
+    # the other checkouts stay sealed while it runs.
+    "app-sources",
+    # The channel host's state (``channel_host.boot.STATE_DIRNAME``): each bot's key
+    # file, the events cursors and each channel server's inbox, journal and log. A
+    # sandboxed writer could plant an event a server delivers after its next restart,
+    # move a cursor back or replace a key file. Read-only, not hidden: a bot's facade
+    # (``channel_host connect``) runs inside the sandbox and reads its own key file.
+    # Every writer (the gateway's host and auto events, the channel servers it starts)
+    # runs outside the sandbox. Pre-created and no-follow: the gateway creates it only
+    # once the preview runs, and a link at the name would leave the name replaceable.
+    "channel-host",
 )
 
 #: Crew-home leaves that MUST stay read-write for a sandboxed process. Every entry is
@@ -974,9 +1052,6 @@ _CREW_SANDBOX_VISIBLE_LEAVES: tuple[str, ...] = (
     # How an in-sandbox MCP server authenticates back to the dashboard. Masking it
     # breaks cron triggering, screencast, and the Sage review driver.
     ".local_secret",
-    # ``mcp_cron`` builds a ``CronService(base_dir=config_dir())`` in-sandbox and both
-    # reads and rewrites the job store through it.
-    "crons.json",
 )
 
 
@@ -1046,6 +1121,7 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
     ".local_secret",
     # Capability-bearing job state: a cron entry carries the session key its run
     # executes under, so a readable store leaks that key and a writable one mints work.
+    "cron-store",
     "crons.json",
     # Durable cross-session capability, and the reason this entry reads as a
     # surprise: the leaf name says "bindings", but a binding FILE carries the raw
@@ -1176,6 +1252,9 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
 #: stayed masked and broke a boot, which someone notices. Under a complement it would
 #: be exposed, which nobody notices.
 _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
+    # The installed apps' source checkouts: code the agent's own file viewer lists and
+    # reads, with no credential in it (an app's secrets live in its own data home).
+    "app-sources",
     # The empty directory a launch copy's kiro-cli starts in. It holds nothing, so a
     # foreign child that reads it learns nothing.
     "app-agent-launch",
@@ -1302,6 +1381,16 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # mapping, answered by the read-only seal. Off the read-gate floor, so the mask
     # never covered it.
     "skill-projection",
+    # The Connections tool-alias ownership record: tool names and a fingerprint, no
+    # credential. Its risk is the WRITE that would forge a claim, answered by the
+    # read-only seal. Off the read-gate floor, so the mask never covered it, and this
+    # classification keeps what a child could already open.
+    "connections-tool-aliases.json",
+    # The channel host's state. Each key file is a bearer capability, but the facade
+    # a bot's harness starts must read its own, as ``crew-oauth-bridge``'s tokens are
+    # read. Off the read-gate floor, so the mask never covered it, and this keeps what
+    # a child could already open.
+    "channel-host",
 )
 
 

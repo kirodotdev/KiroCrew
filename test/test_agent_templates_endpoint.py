@@ -26,6 +26,7 @@ from kiro_crew import agent_state
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.config.paths import config_dir
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.handlers import agent_templates
 from kiro_crew.dashboard.handlers.agent_templates import (
     api_agent_template_create,
@@ -100,7 +101,7 @@ def _write(agents_dir, filename: str, **spec) -> None:
 
 
 def _seed_config(agents: dict[str, str] | None = None, default: str = "") -> None:
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     cfg.agents = {crew: KiroCrewAgentConfig(kiro_agent=t) for crew, t in (agents or {}).items()}
     if default:
         cfg.default_agent = default
@@ -120,8 +121,8 @@ def _EXECUTION_FOR(template_id: str) -> dict:
 
 
 def _seed_cron(agent_id: str, name: str = "nightly triage", **extra) -> None:
-    config_dir().mkdir(parents=True, exist_ok=True)
-    (config_dir() / "crons.json").write_text(
+    (config_dir() / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (config_dir() / _CRONS_FILE).write_text(
         json.dumps(
             {
                 "jobs": [
@@ -352,11 +353,11 @@ async def test_roster_masks_package_controlled_strings_like_the_sibling_rosters(
     assert rows["atlas"]["model"] == _SENSITIVE_MASK
     assert rows["reviewer"]["description"] == "benign"
     # Reference labels come from crew, folder, schedule and token records the
-    # agent can write too. The seeded roster default's template is carried into
-    # ``agent.default_agent``, so it is the default custom agent as well.
+    # agent can write too. The roster default's template is not carried into
+    # ``agent.default_agent`` on a document this build wrote, so it is no
+    # default custom agent.
     assert rows["reviewer"]["used_by"] == [
         {"kind": "crew", "id": _SENSITIVE_MASK, "label": _SENSITIVE_MASK},
-        {"kind": "default", "id": "default", "label": "default agent"},
     ]
 
 
@@ -713,11 +714,11 @@ async def test_delete_refuses_while_referenced_and_lists_the_references(agents_d
     assert resp.status == 409
     body = await _body(resp)
     assert body["code"] == "template_referenced"
-    # The roster default's template is carried into ``agent.default_agent``.
+    # The roster default's template is not carried into ``agent.default_agent``
+    # on a document this build wrote, so it is no default reference.
     assert {(r["kind"], r["id"]) for r in body["references"]} == {
         ("crew", "pr-bot"),
         ("schedule", "job-1"),
-        ("default", "default"),
     }
     assert (agents_dir / "reviewer.json").exists()
 
@@ -884,8 +885,8 @@ async def test_delete_fails_closed_when_the_cron_store_is_unreadable(agents_dir)
     (503) and unlinks nothing rather than reading the store as empty."""
     _write(agents_dir, "reviewer.json")
     _seed_config({"pr-bot": "kirocrew"}, default="pr-bot")
-    config_dir().mkdir(parents=True, exist_ok=True)
-    (config_dir() / "crons.json").write_text("{not json", encoding="utf-8")
+    (config_dir() / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (config_dir() / _CRONS_FILE).write_text("{not json", encoding="utf-8")
     resp = await api_agent_template_delete(_request("DELETE", "reviewer"))
     assert resp.status == 503, resp.text
     assert (await _body(resp))["code"] == "schedule_store_unreadable"
@@ -906,10 +907,10 @@ async def test_delete_counts_a_binding_that_lives_only_in_the_overlay(agents_dir
     )
     resp = await api_agent_template_delete(_request("DELETE", "reviewer"))
     assert resp.status == 409
-    # The overlay names the roster default's template, so the load carries it.
+    # The overlay names the roster default's template; ``config.json`` was written
+    # by this build, so the load does not carry it into ``agent.default_agent``.
     assert (await _body(resp))["references"] == [
         {"kind": "crew", "id": "pr-bot", "label": "pr-bot"},
-        {"kind": "default", "id": "default", "label": "default agent"},
     ]
     assert (agents_dir / "reviewer.json").exists()
 
@@ -981,8 +982,8 @@ async def test_delete_guard_ignores_a_cron_record_the_scheduler_cannot_load(agen
     """A record without a ``schedule`` never runs; it holds nothing."""
     _write(agents_dir, "reviewer.json")
     _seed_config({"pr-bot": "kirocrew"}, default="pr-bot")
-    config_dir().mkdir(parents=True, exist_ok=True)
-    (config_dir() / "crons.json").write_text(
+    (config_dir() / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (config_dir() / _CRONS_FILE).write_text(
         json.dumps(
             {"jobs": [{"id": "job-x", "name": "broken", "message": "go", "agent_id": "reviewer"}]}
         ),
@@ -1017,6 +1018,60 @@ async def test_default_crew_alias_is_not_a_template_reference(agents_dir):
     assert not (agents_dir / "reviewer.json").exists()
 
 
+def _seed_conductor_mode_agent(name: str) -> None:
+    cfg = KiroCrewConfig()
+    cfg.agent.crew_mode_agent = name
+    cfg.save()
+
+
+CONDUCTOR_REF = {"kind": "conductor", "id": "crew_mode_agent", "label": "conductor mode"}
+
+
+@pytest.mark.asyncio
+async def test_delete_refuses_the_template_conductor_mode_runs(agents_dir):
+    """``agent.crew_mode_agent`` is what every conductor-mode chat switches to;
+    deleting its template would leave conductor mode on a name nothing declares."""
+    _write(agents_dir, "my-conductor.json", prompt="dispatch work")
+    _seed_conductor_mode_agent("my-conductor")
+    resp = await api_agent_template_delete(_request("DELETE", "my-conductor"))
+    assert resp.status == 409, resp.text
+    assert (agents_dir / "my-conductor.json").exists()
+    body = await _body(resp)
+    assert body["code"] == "template_referenced"
+    assert body["references"] == [CONDUCTOR_REF]
+
+
+@pytest.mark.asyncio
+async def test_roster_lists_conductor_mode_among_a_templates_users(agents_dir):
+    _write(agents_dir, "my-conductor.json", prompt="dispatch work")
+    _seed_conductor_mode_agent("my-conductor")
+    body = await _body(await api_agent_templates(_request("GET")))
+    rows = {r["name"]: r for r in body["templates"]}
+    assert rows["my-conductor"]["used_by"] == [CONDUCTOR_REF]
+
+
+@pytest.mark.asyncio
+async def test_a_template_conductor_mode_does_not_name_still_deletes(agents_dir):
+    _write(agents_dir, "my-conductor.json")
+    _write(agents_dir, "reviewer.json")
+    _seed_conductor_mode_agent("my-conductor")
+    resp = await api_agent_template_delete(_request("DELETE", "reviewer"))
+    assert resp.status == 200, resp.text
+    assert not (agents_dir / "reviewer.json").exists()
+
+
+def test_the_conductor_mode_agent_matches_trimmed_against_every_alias():
+    """The guard reads the name the way conductor mode does (trimmed), against
+    each alias of the template (its declared name and its filename stem)."""
+    cfg = KiroCrewConfig()
+    cfg.agent.crew_mode_agent = " my-conductor "
+    refs = agent_templates.template_references(
+        {"My Conductor", "my-conductor"}, cfg, {}, [], [], []
+    )
+    assert refs == [CONDUCTOR_REF]
+    assert agent_templates.template_references({"reviewer"}, cfg, {}, [], [], []) == []
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "filename, reason",
@@ -1044,7 +1099,7 @@ async def test_delete_refuses_read_only_specs(agents_dir, filename, reason):
 def test_tombstone_keeps_the_older_grave_when_the_rename_is_refused(agents_dir, monkeypatch):
     """The rename to the fresh grave comes first and the older tombstone goes
     only after it succeeded: a refused rename (a sharing lock on Windows) must
-    leave the live file AND the previous recovery copy exactly as they were."""
+    leave the live file in place AND the previous recovery copy exactly as it was."""
     spec = agents_dir / "reviewer.json"
     spec.write_text("{}", encoding="utf-8")
     older = agents_dir / "reviewer.json.bak.1"

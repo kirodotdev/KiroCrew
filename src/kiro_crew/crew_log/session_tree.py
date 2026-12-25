@@ -1682,7 +1682,7 @@ class SessionTree:
         """
         name = directory.name
         try:
-            segment = newest_segment(directory)
+            segment = newest_segment(directory, nonempty=True)
         except OSError:
             # The listing failed, so this scan has learned NOTHING about whether the unit
             # records a decision. Reported as incomplete and with no verdict: the cached

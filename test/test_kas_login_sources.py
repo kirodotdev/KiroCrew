@@ -48,11 +48,14 @@ def _stored(kind: str, *, live: bool = True, arn: str = "", stamp: str = "s1"):
 
 @pytest.fixture(name="world")
 def world_fixture(monkeypatch: pytest.MonkeyPatch):
-    """Set what the two stores hold, what the vault is called, and what whoami answers."""
+    """Set what the two stores hold and what whoami answers."""
     state = {
         "stored": sign_in.StoredSignIns(None, True, None, True),
-        "crew_fields": {},
-        "relay": True,
+        # No KAS session runs on kiro-cli's sign-in (``acp/kas_route.py``).
+        "relay": False,
+        # A configured choice still runs kiro-cli (a Kiro CLI Bot pin, say), so the
+        # card may name kiro-cli's account. ``None`` reads the real config.
+        "kiro_cli_unused": False,
         "whoami": {},
         "whoami_calls": 0,
         "gate": None,
@@ -73,6 +76,9 @@ def world_fixture(monkeypatch: pytest.MonkeyPatch):
     from kiro_crew.agent_sdk import kas_bundle
     from kiro_crew.dashboard.handlers import kiro_vault_identity
 
+    def no_vault_read():
+        raise AssertionError("the route reads nothing from the vault but its presence")
+
     # The handler's own store read runs; only what it reads from is replaced.
     monkeypatch.setattr(sign_in, "stored_sign_ins", lambda: state["stored"])
     monkeypatch.setattr(kas_bundle, "relay_runs_on_kiro_cli_sign_in", lambda: state["relay"])
@@ -80,16 +86,22 @@ def world_fixture(monkeypatch: pytest.MonkeyPatch):
         kas_bundle, "kiro_cli_identity_store_is_relocated", lambda: state["cli_store_relocated"]
     )
     monkeypatch.setattr(sources, "main_harness_is_kiro_cli", lambda: state["kiro_cli_harness"])
+    from kiro_crew import crewmate_harness
+
+    real_unused = crewmate_harness.kiro_cli_outside_installation
+
+    def kiro_cli_unused(*args):
+        if state["kiro_cli_unused"] is None:
+            return real_unused(*args)
+        return state["kiro_cli_unused"]
+
+    monkeypatch.setattr(crewmate_harness, "kiro_cli_outside_installation", kiro_cli_unused)
     from kiro_crew.acp import kas_route
 
     # kiro-cli's own login beyond its store, as the Kiro CLI harness reads it.
     monkeypatch.setattr(kas_route, "kiro_cli_api_key_set", lambda environ: state["api_key"])
     monkeypatch.setattr(kas_route, "kiro_cli_signed_out", lambda **_: state["cli_signed_out"])
-    monkeypatch.setattr(
-        kiro_vault_identity,
-        "vault_identity_snapshot_sync",
-        lambda: ("fingerprint", state["crew_fields"]),
-    )
+    monkeypatch.setattr(kiro_vault_identity, "vault_identity_snapshot_sync", no_vault_read)
     monkeypatch.setattr(sources, "_whoami", whoami)
     from kiro_crew.shared_crew import teammate_access
 
@@ -99,11 +111,6 @@ def world_fixture(monkeypatch: pytest.MonkeyPatch):
         "teammate_passes_owner_gate",
         lambda request: request.get("app") == "" and request.get("user") == _TEAMMATE,
     )
-    from kiro_crew.platform import enterprise_policy_fetch as epf
-
-    # The account lock pins nothing unless a test sets "pin"; never the real stores.
-    monkeypatch.setattr(epf, "pinned_scope", lambda: state["pin"])
-    state["pin"] = ""
     return state
 
 
@@ -126,11 +133,9 @@ async def test_nothing_stored(world) -> None:
     assert body == {
         "active": "none",
         "kiro_crew": {"stored": False},
-        "kiro_cli": {"stored": False, "usable": False},
+        "kiro_cli": {"stored": False},
         "name_pending": False,
         "name_unreadable": False,
-        "same_account": None,
-        "can_use_kiro_cli": False,
         "kiro_cli_harness": False,
         "relay_runs_on_kiro_cli": False,
     }
@@ -138,7 +143,28 @@ async def test_nothing_stored(world) -> None:
 
 
 @pytest.mark.asyncio
-async def test_only_kiro_cli_is_the_one_in_use_and_is_named(world) -> None:
+async def test_where_nothing_runs_kiro_cli_its_name_is_not_read(world) -> None:
+    """KAS on Crew's own engine: kiro-cli's sign-in is reported by presence, no whoami."""
+    from kiro_crew.config.loader import KiroCrewConfig, config_path
+
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"agent": {"acp_backend": "kas"}}), "utf-8")
+    KiroCrewConfig.load()
+    world["kiro_cli_unused"] = None
+    world["stored"] = sign_in.StoredSignIns(None, True, _stored("aws", arn=_ARN), True)
+    world["whoami"] = {"account_type": "BuilderId", "email": _EMAIL}
+
+    body = await _get(_FakeRequest())
+
+    assert world["whoami_calls"] == 0
+    assert body["kiro_cli"] == {"stored": True}
+    assert body["name_pending"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_kiro_cli_only_sign_in_is_named_but_kas_does_not_run_on_it(world) -> None:
+    """KAS runs only on Kiro Crew's own sign-in, so kiro-cli's alone is not in use."""
     world["stored"] = sign_in.StoredSignIns(None, True, _stored("aws", arn=_ARN), True)
     world["whoami"] = {
         "account_type": "IamIdentityCenter",
@@ -147,15 +173,14 @@ async def test_only_kiro_cli_is_the_one_in_use_and_is_named(world) -> None:
         "_profile_arn": _ARN,
     }
     body = await _get_named(_FakeRequest())
-    assert body["active"] == "kiro_cli"
+    assert body["active"] == "none"
+    assert body["relay_runs_on_kiro_cli"] is False
     assert body["kiro_cli"] == {
         "stored": True,
-        "usable": True,
         "account_type": "IamIdentityCenter",
         "portal_host": "example.awsapps.com",
         "email": _EMAIL,
     }
-    assert body["can_use_kiro_cli"] is False
 
 
 @pytest.mark.asyncio
@@ -167,8 +192,8 @@ async def test_the_first_answer_does_not_wait_for_the_name(world) -> None:
     # Bounded by the lost-run ceiling only: an answer that waited on the gated
     # name read would never come, and the bound names that hang.
     first = await await_until(asyncio.ensure_future(_get(request)), what="the first answer")
-    assert first["active"] == "kiro_cli"
-    assert first["kiro_cli"] == {"stored": True, "usable": True}
+    assert first["active"] == "none"
+    assert first["kiro_cli"] == {"stored": True}
     assert first["name_pending"] is True
     world["gate"].set()
     await await_until(request.app[sources._NAME_CACHE_KEY]["task"], what="the name read")
@@ -184,8 +209,8 @@ async def test_a_failed_name_read_is_unknown_never_signed_out(world, answer) -> 
     world["stored"] = sign_in.StoredSignIns(None, True, _stored("aws"), True)
     world["whoami"] = answer
     body = await _get_named(_FakeRequest())
-    assert body["active"] == "kiro_cli"
-    assert body["kiro_cli"] == {"stored": True, "usable": True}
+    assert body["active"] == "none"
+    assert body["kiro_cli"] == {"stored": True}
     assert body["name_pending"] is False
     assert body["name_unreadable"] is True
 
@@ -205,7 +230,7 @@ async def test_a_name_read_in_flight_or_answered_is_not_unreadable(world) -> Non
     world["stored"] = sign_in.StoredSignIns(None, True, _stored("aws", stamp="s2"), True)
     world["whoami"] = {}
     body = await _get_named(request)
-    assert (body["name_unreadable"], body["kiro_cli"]) == (False, {"stored": True, "usable": True})
+    assert (body["name_unreadable"], body["kiro_cli"]) == (False, {"stored": True})
 
 
 @pytest.mark.asyncio
@@ -222,223 +247,25 @@ async def test_a_changed_kiro_cli_sign_in_is_read_again(world) -> None:
 
 
 @pytest.mark.asyncio
-async def test_two_different_accounts_offer_the_kiro_cli_one(world) -> None:
-    world["stored"] = sign_in.StoredSignIns(
-        _stored("builder_id"), True, _stored("aws", arn=_ARN), True
-    )
-    world["crew_fields"] = {"account_type": "BuilderId"}
-    world["whoami"] = {"account_type": "IamIdentityCenter", "email": _EMAIL}
-    body = await _get_named(_FakeRequest())
-    assert body["active"] == "kiro_crew"
-    assert body["kiro_crew"] == {"stored": True, "account_type": "BuilderId"}
-    assert body["same_account"] is False
-    assert body["can_use_kiro_cli"] is True
-
-
-@pytest.mark.asyncio
-async def test_only_the_owner_is_offered_the_kiro_cli_account(world) -> None:
-    # The switch runs the card's sign-out, which answers anyone else with 403.
-    # A teammate passes the route gate but is not the machine owner.
-    world["stored"] = sign_in.StoredSignIns(
-        _stored("builder_id"), True, _stored("aws", arn=_ARN), True
-    )
-    body = await _get_named(_FakeRequest(user=_TEAMMATE))
-    assert body["active"] == "kiro_crew"
-    assert body["can_use_kiro_cli"] is False
-
-
-@pytest.mark.asyncio
-async def test_a_different_kind_named_by_whoami_is_a_different_account(world) -> None:
-    # The stores alone cannot tell: kiro-cli keeps both kinds under one key.
-    world["stored"] = sign_in.StoredSignIns(_stored("builder_id"), True, _stored("aws"), True)
-    world["crew_fields"] = {"account_type": "BuilderId"}
-    world["whoami"] = {"account_type": "IamIdentityCenter"}
-    request = _FakeRequest()
-    assert (await _get(request))["same_account"] is None
-    assert (await _get_named(request))["same_account"] is False
-
-
-@pytest.mark.asyncio
-async def test_two_portals_are_two_accounts_and_one_portal_decides_nothing(world) -> None:
-    world["stored"] = sign_in.StoredSignIns(_stored("identity_center"), True, _stored("aws"), True)
-    world["crew_fields"] = {
-        "account_type": "IamIdentityCenter",
-        "start_url": "https://one.awsapps.com/start",
-    }
-    world["whoami"] = {
-        "account_type": "IamIdentityCenter",
-        "start_url": "https://one.awsapps.com/start",
-    }
-    request = _FakeRequest()
-    assert (await _get_named(request))["same_account"] is None
-    world["stored"] = sign_in.StoredSignIns(
-        _stored("identity_center"), True, _stored("aws", stamp="s2"), True
-    )
-    world["whoami"] = {
-        "account_type": "IamIdentityCenter",
-        "start_url": "https://two.awsapps.com/start",
-    }
-    assert (await _get_named(request))["same_account"] is False
-
-
-@pytest.mark.asyncio
-async def test_one_function_decides_and_is_given_what_whoami_named(world, monkeypatch) -> None:
-    asked = []
-
-    def decide(*args, **named):
-        asked.append((args, named))
-        return None
-
-    monkeypatch.setattr(sign_in, "same_account", decide)
-    world["stored"] = sign_in.StoredSignIns(_stored("builder_id"), True, _stored("aws"), True)
-    world["crew_fields"] = {"account_type": "BuilderId"}
-    world["whoami"] = {
-        "account_type": "IamIdentityCenter",
-        "start_url": "https://two.awsapps.com/start",
-    }
-    body = await _get_named(_FakeRequest())
-    assert body["same_account"] is None, "the handler adds no verdict of its own"
-    assert asked[-1] == (
-        ("builder_id", "", "aws", ""),
-        {
-            "vault_type": "BuilderId",
-            "cli_type": "IamIdentityCenter",
-            "vault_portal": "",
-            "cli_portal": "two.awsapps.com",
-        },
-    )
-
-
-@pytest.mark.asyncio
-async def test_the_button_is_not_offered_where_kiro_cli_would_not_run(world) -> None:
-    world["stored"] = sign_in.StoredSignIns(
-        _stored("builder_id"), True, _stored("social", arn=_ARN), True
-    )
-    world["relay"] = False
-    body = await _get_named(_FakeRequest())
-    assert body["same_account"] is False
-    assert body["can_use_kiro_cli"] is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "build, cli_arn, offered",
-    [
-        ("lts", "", False),  # the resolver would refuse it as not_eligible
-        ("lts", _ARN, True),
-        ("oss", "", True),  # oss has no profile rule: unchanged
-    ],
-)
-async def test_the_button_is_offered_only_for_a_kiro_cli_sign_in_the_build_accepts(
-    world, monkeypatch, build, cli_arn, offered
+async def test_a_crew_sign_in_beside_another_kiro_cli_account_is_reported_by_presence(
+    world,
 ) -> None:
-    from kiro_crew import edition
-
-    monkeypatch.setattr(edition, "EDITION", build)
+    # The reporter's setup: Company SSO here, kiro-cli signed in to another account.
     world["stored"] = sign_in.StoredSignIns(
-        _stored("identity_center", arn=_ARN), True, _stored("social", arn=cli_arn), True
+        _stored("identity_center", arn=_ARN), True, _stored("social"), True
     )
+    world["whoami"] = {"account_type": "SocialGoogle", "email": _EMAIL}
     body = await _get_named(_FakeRequest())
-    assert body["can_use_kiro_cli"] is offered
+    assert body["active"] == "kiro_crew"
+    # Nothing compares the two accounts or offers to switch: the card names only its own.
+    assert body["kiro_crew"] == {"stored": True}
+    assert not {"same_account", "can_use_kiro_cli"} & set(body)
 
 
-def test_the_button_and_the_resolver_ask_one_profile_rule() -> None:
+def test_lts_accepts_only_a_kiro_cli_sign_in_with_a_profile() -> None:
     assert sign_in.profile_eligible("", sign_in.LTS) is False
     assert sign_in.profile_eligible(_ARN, sign_in.LTS) is True
     assert sign_in.profile_eligible("", sign_in.OSS) is True
-
-
-_OTHER_ARN = "arn:aws:codewhisperer:us-east-1:210987654321:profile/ZYXWVUTSRQPO"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "pinned, offered",
-    [
-        (_ARN, False),  # the gate would close as ACCOUNT_CHANGED
-        (_OTHER_ARN, True),
-        ("", True),  # nothing pinned yet
-    ],
-)
-async def test_the_button_is_not_offered_for_an_account_the_lock_would_refuse(
-    world, monkeypatch, pinned, offered
-) -> None:
-    from kiro_crew import edition
-    from kiro_crew.platform import enterprise_policy_fetch as epf
-
-    monkeypatch.setattr(edition, "EDITION", "lts")
-    world["pin"] = epf.profile_scope(pinned) if pinned else ""
-    world["stored"] = sign_in.StoredSignIns(
-        _stored("identity_center", arn=pinned or _ARN),
-        True,
-        _stored("aws", arn=_OTHER_ARN),
-        True,
-    )
-    body = await _get_named(_FakeRequest())
-    assert body["can_use_kiro_cli"] is offered
-
-
-@pytest.mark.asyncio
-async def test_oss_never_asks_the_account_lock(world, monkeypatch) -> None:
-    asked = []
-    monkeypatch.setattr(sign_in, "account_lock_allows", lambda arn: asked.append(arn) or False)
-    world["stored"] = sign_in.StoredSignIns(
-        _stored("identity_center", arn=_ARN), True, _stored("aws", arn=_OTHER_ARN), True
-    )
-    body = await _get_named(_FakeRequest())
-    assert (body["can_use_kiro_cli"], asked) == (True, [])
-
-
-@pytest.mark.asyncio
-async def test_the_button_and_the_gate_ask_one_account_lock(world, monkeypatch) -> None:
-    from kiro_crew import edition
-
-    asked = []
-
-    def lock(arn: str) -> bool:
-        asked.append(arn)
-        return False
-
-    monkeypatch.setattr(edition, "EDITION", "lts")
-    monkeypatch.setattr(sign_in, "account_lock_allows", lock)
-    world["stored"] = sign_in.StoredSignIns(
-        _stored("identity_center", arn=_ARN), True, _stored("aws", arn=_OTHER_ARN), True
-    )
-    assert (await _get_named(_FakeRequest()))["can_use_kiro_cli"] is False
-    monkeypatch.setattr(
-        sign_in, "resolve", lambda **_: sign_in.Selection(sign_in.Source.KIRO_CLI, _OTHER_ARN)
-    )
-    assert sign_in.SignInLoginSource._check() is False
-    assert set(asked) == {_OTHER_ARN} and len(asked) >= 2
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "build, in_use",
-    [
-        # The LTS gate presents kiro-cli's token as stored and never renews it.
-        ("lts", False),
-        # The relay runs on any stored kiro-cli sign-in and kiro-cli renews its own.
-        ("oss", True),
-    ],
-)
-async def test_a_lapsed_kiro_cli_sign_in_is_in_use_only_where_it_is_renewed(
-    world, monkeypatch, build, in_use
-) -> None:
-    from kiro_crew import edition
-
-    monkeypatch.setattr(edition, "EDITION", build)
-    world["stored"] = sign_in.StoredSignIns(None, True, _stored("aws", live=False, arn=_ARN), True)
-    body = await _get_named(_FakeRequest())
-    assert body["active"] == ("kiro_cli" if in_use else "none")
-    assert (body["kiro_cli"]["stored"], body["kiro_cli"]["usable"]) == (True, in_use)
-    # Beside a Kiro Crew sign-in for another account, the switch follows the same rule.
-    world["stored"] = sign_in.StoredSignIns(
-        _stored("builder_id"), True, _stored("aws", live=False, arn=_ARN), True
-    )
-    body = await _get_named(_FakeRequest())
-    assert body["active"] == "kiro_crew"
-    assert (body["kiro_cli"]["usable"], body["can_use_kiro_cli"]) == (in_use, in_use)
 
 
 @pytest.mark.asyncio
@@ -481,12 +308,6 @@ async def test_the_payload_carries_only_the_named_fields(world) -> None:
     world["stored"] = sign_in.StoredSignIns(
         _stored("identity_center", arn=_ARN), True, _stored("aws", arn=_ARN), True
     )
-    world["crew_fields"] = {
-        "account_type": "IamIdentityCenter",
-        "start_url": "https://example.awsapps.com/start",
-        "access_token": "vault-access",
-        "profile_arn": _ARN,
-    }
     world["whoami"] = {
         "account_type": "IamIdentityCenter",
         "start_url": "https://example.awsapps.com/start",
@@ -506,16 +327,13 @@ async def test_the_payload_carries_only_the_named_fields(world) -> None:
         "kiro_cli",
         "name_pending",
         "name_unreadable",
-        "same_account",
-        "can_use_kiro_cli",
         "kiro_cli_harness",
         "relay_runs_on_kiro_cli",
     }
-    assert set(body["kiro_crew"]) == {"stored", "account_type", "portal_host"}
-    assert set(body["kiro_cli"]) == {"stored", "usable", "account_type", "portal_host", "email"}
-    for secret in ("vault-access", "cli-access", "arn:aws", "ABCDEFGHIJKL", "/start"):
+    assert set(body["kiro_crew"]) == {"stored"}
+    assert set(body["kiro_cli"]) == {"stored", "account_type", "portal_host", "email"}
+    for secret in ("cli-access", "arn:aws", "ABCDEFGHIJKL", "/start"):
         assert secret not in response.text
-    assert body["same_account"] is True
 
 
 @pytest.mark.asyncio
@@ -527,7 +345,7 @@ async def test_the_email_goes_to_the_owner_only_and_into_no_log(world, caplog) -
         owner = await _get_named(_FakeRequest(app=app))
         other = await _get(_FakeRequest(user=_TEAMMATE, app=app))
     assert owner["kiro_cli"]["email"] == _EMAIL
-    assert other["kiro_cli"] == {"stored": True, "usable": True, "account_type": "BuilderId"}
+    assert other["kiro_cli"] == {"stored": True, "account_type": "BuilderId"}
     assert _EMAIL not in caplog.text
 
 
@@ -555,78 +373,50 @@ def test_the_route_is_registered_as_a_read() -> None:
     assert methods == {"GET", "HEAD"} or methods == {"GET"}
 
 
-def test_kiro_cli_would_run_only_on_the_relay_with_kiro_cli_present(monkeypatch, tmp_path) -> None:
-    from kiro_crew.acp import kas_route
-    from kiro_crew.config.loader import KiroCrewConfig
+def test_kiro_cli_sign_in_never_runs_a_kas_session() -> None:
+    """KAS runs only Kiro Crew's own engine on Kiro Crew's own sign-in."""
+    from kiro_crew.agent_sdk import kas_bundle
 
-    class _Agent:
-        kas_bundle = False
-
-    class _Config:
-        agent = _Agent()
-
-    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: _Config()))
-    found = {"bin": "/opt/kiro/kiro-cli"}
-    monkeypatch.setattr("kiro_crew.acp.client._resolve_kiro_bin", lambda **_: found["bin"])
-    reasons = {"value": ""}
-    monkeypatch.setattr(kas_route, "relay_unusable_reason", lambda **_: reasons["value"])
-
-    def would_run() -> bool:
-        return kas_route.relay_runs_on_kiro_cli_sign_in(environ={}, home=tmp_path)
-
-    assert would_run() is True
-    reasons["value"] = kas_route.REASON_KIRO_CLI_SIGNED_OUT
-    assert would_run() is False
-    reasons["value"] = ""
-    found["bin"] = None
-    assert would_run() is False
-    found["bin"] = "/opt/kiro/kiro-cli"
-    _Agent.kas_bundle = True
-    assert would_run() is False
+    assert kas_bundle.relay_runs_on_kiro_cli_sign_in() is False
 
 
 @pytest.mark.parametrize(
-    "build, stored, relay_asked, named",
+    "build, stored, relay_asked",
     [
-        ("oss", sign_in.StoredSignIns(None, True, None, True), False, False),
-        ("oss", sign_in.StoredSignIns(None, True, _stored("aws"), True), True, False),
+        ("oss", sign_in.StoredSignIns(None, True, None, True), False),
+        ("oss", sign_in.StoredSignIns(None, True, _stored("aws"), True), True),
         # oss decides by presence, as the relay does: a lapsed sign-in is still asked.
-        ("oss", sign_in.StoredSignIns(None, True, _stored("aws", live=False), True), True, False),
-        ("lts", sign_in.StoredSignIns(None, True, _stored("aws"), True), True, False),
-        ("lts", sign_in.StoredSignIns(None, True, _stored("aws", live=False), True), False, False),
-        (
-            "oss",
-            sign_in.StoredSignIns(_stored("builder_id"), True, _stored("aws"), True),
-            True,
-            True,
-        ),
+        ("oss", sign_in.StoredSignIns(None, True, _stored("aws", live=False), True), True),
+        ("lts", sign_in.StoredSignIns(None, True, _stored("aws"), True), True),
+        ("lts", sign_in.StoredSignIns(None, True, _stored("aws", live=False), True), False),
+        ("oss", sign_in.StoredSignIns(_stored("builder_id"), True, _stored("aws"), True), True),
     ],
 )
 def test_the_store_read_asks_only_what_the_stores_call_for(
-    monkeypatch, build, stored, relay_asked, named
+    monkeypatch, build, stored, relay_asked
 ) -> None:
-    from kiro_crew import edition
-    from kiro_crew.acp import kas_route
+    from kiro_crew import crewmate_harness, edition
+    from kiro_crew.agent_sdk import kas_bundle
     from kiro_crew.dashboard.handlers import kiro_vault_identity
+
+    def no_vault_read():
+        raise AssertionError("the store read asks nothing of the vault but its presence")
 
     monkeypatch.setattr(edition, "EDITION", build)
     asked = []
     monkeypatch.setattr(sign_in, "stored_sign_ins", lambda: stored)
     monkeypatch.setattr(
-        kas_route, "relay_runs_on_kiro_cli_sign_in", lambda **_: asked.append("relay") or True
+        kas_bundle, "relay_runs_on_kiro_cli_sign_in", lambda: asked.append("relay") or True
     )
-    monkeypatch.setattr(
-        kiro_vault_identity,
-        "vault_identity_snapshot_sync",
-        lambda: ("fingerprint", {"account_type": "BuilderId"}),
-    )
+    # A configured choice runs kiro-cli, so its account may be named.
+    monkeypatch.setattr(crewmate_harness, "kiro_cli_outside_installation", lambda *_a: False)
+    monkeypatch.setattr(kiro_vault_identity, "vault_identity_snapshot_sync", no_vault_read)
     monkeypatch.setattr(sources, "main_harness_is_kiro_cli", lambda: False)
-    found, crew_fields, relay, harness_active, cli_name_allowed = sources._read_stores()
+    found, relay, harness_active, cli_name_allowed = sources._read_stores()
     assert harness_active is None
     assert cli_name_allowed is True
     assert found is stored
     assert (asked == ["relay"], relay) == (relay_asked, relay_asked)
-    assert crew_fields == ({"account_type": "BuilderId"} if named else {})
 
 
 @pytest.mark.asyncio
@@ -685,25 +475,11 @@ def harness_home_fixture(tmp_path, monkeypatch):
     loader._invalidate_config_cache()
 
 
-@pytest.mark.parametrize(
-    "acp_backend, v3_started, expected",
-    [
-        # A Kiro CLI pick with no v3 start confirmed keeps kiro-cli's v2 launch.
-        ("kiro", False, True),
-        # Once a v3 start is confirmed the pick runs on KAS, which takes the vault.
-        ("kiro", True, False),
-        ("kas", False, False),
-        ("kas", True, False),
-    ],
-)
-def test_the_main_harness_is_kiro_cli_only_on_the_v2_launch(
-    harness_home, monkeypatch, acp_backend, v3_started, expected
-) -> None:
-    from kiro_crew.agent_sdk import backends
-
-    monkeypatch.setattr(backends, "_kiro_cli_kas_started", v3_started)
+@pytest.mark.parametrize("acp_backend", ["kiro", "kas"])
+def test_a_saved_kiro_cli_pick_is_not_the_kiro_cli_harness(harness_home, acp_backend) -> None:
+    # A saved Kiro CLI pick loads as KAS, which takes the vault.
     harness_home(acp_backend)
-    assert sources.main_harness_is_kiro_cli() is expected
+    assert sources.main_harness_is_kiro_cli() is False
 
 
 def test_a_config_that_cannot_load_is_not_the_kiro_cli_harness(monkeypatch) -> None:
@@ -724,13 +500,10 @@ async def test_the_kiro_cli_harness_uses_kiro_cli_sign_in_over_the_vault(world) 
     world["stored"] = sign_in.StoredSignIns(
         _stored("identity_center"), True, _stored("aws", arn=_ARN), True
     )
-    world["crew_fields"] = {"account_type": "IamIdentityCenter"}
     world["whoami"] = {"account_type": "BuilderId"}
     body = await _get_named(_FakeRequest())
     assert body["active"] == "kiro_cli"
     assert body["kiro_cli_harness"] is True
-    # Nothing to switch to: kiro-cli's sign-in is already the one in use.
-    assert body["can_use_kiro_cli"] is False
 
 
 @pytest.mark.asyncio
@@ -752,7 +525,7 @@ async def test_the_kiro_cli_harness_does_not_name_a_different_stored_login(
     request = _FakeRequest()
     body = await _get(request)
     assert body["active"] == ("kiro_cli" if api_key else "unknown")
-    assert body["kiro_cli"] == {"stored": True, "usable": True}
+    assert body["kiro_cli"] == {"stored": True}
     assert body["name_pending"] is False
     assert body["name_unreadable"] is False
     assert sources._NAME_CACHE_KEY not in request.app
@@ -775,7 +548,7 @@ async def test_the_kiro_cli_harness_does_not_name_an_unknown_login_environment(
     request = _FakeRequest()
     body = await _get(request)
     assert body["active"] == "unknown"
-    assert body["kiro_cli"] == {"stored": True, "usable": True}
+    assert body["kiro_cli"] == {"stored": True}
     assert (body["name_pending"], body["name_unreadable"]) == (False, False)
     assert sources._NAME_CACHE_KEY not in request.app
     assert world["whoami_calls"] == 0
@@ -791,7 +564,7 @@ async def test_a_key_on_the_kiro_cli_harness_does_not_publish_a_cached_store_nam
     world["api_key"] = True
     body = await _get(request)
     assert body["active"] == "kiro_cli"
-    assert body["kiro_cli"] == {"stored": True, "usable": True}
+    assert body["kiro_cli"] == {"stored": True}
     assert (body["name_pending"], body["name_unreadable"]) == (False, False)
     assert world["whoami_calls"] == 1
 
@@ -809,7 +582,6 @@ async def test_the_kiro_cli_harness_names_only_the_default_stored_login(world) -
     assert body["active"] == "kiro_cli"
     assert body["kiro_cli"] == {
         "stored": True,
-        "usable": True,
         "account_type": "IamIdentityCenter",
         "portal_host": "example.awsapps.com",
         "email": _EMAIL,
@@ -825,10 +597,9 @@ async def test_kas_keeps_naming_the_stored_login_with_a_key_and_relocated_home(w
     world["whoami"] = {"account_type": "BuilderId", "email": _EMAIL}
     body = await _get_named(_FakeRequest())
     assert body["kiro_cli_harness"] is False
-    assert body["active"] == "kiro_cli"
+    assert body["active"] == "none"
     assert body["kiro_cli"] == {
         "stored": True,
-        "usable": True,
         "account_type": "BuilderId",
         "email": _EMAIL,
     }
@@ -891,7 +662,6 @@ async def test_the_kiro_cli_harness_does_not_trust_a_relocated_stores_leftover(
     body = await _get(_FakeRequest())
     assert body["active"] == active
     assert body["kiro_cli_harness"] is True
-    assert body["can_use_kiro_cli"] is False
 
 
 @pytest.mark.parametrize("runs", [True, False])
@@ -900,7 +670,6 @@ def test_the_store_read_still_asks_the_relay_on_the_kiro_cli_harness(
 ) -> None:
     """Kiro Agent's row on that harness says what the relay would do, so it is asked."""
     from kiro_crew.agent_sdk import kas_bundle
-    from kiro_crew.dashboard.handlers import kiro_vault_identity
 
     asked: list[str] = []
     monkeypatch.setattr(
@@ -909,9 +678,8 @@ def test_the_store_read_still_asks_the_relay_on_the_kiro_cli_harness(
     monkeypatch.setattr(
         kas_bundle, "relay_runs_on_kiro_cli_sign_in", lambda: asked.append("relay") or runs
     )
-    monkeypatch.setattr(kiro_vault_identity, "vault_identity_snapshot_sync", lambda: ("f", {}))
     monkeypatch.setattr(sources, "main_harness_is_kiro_cli", lambda: True)
-    _found, _crew, relay, harness_active, cli_name_allowed = sources._read_stores()
+    _found, relay, harness_active, cli_name_allowed = sources._read_stores()
     assert (relay, harness_active, asked) == (runs, "kiro_cli", ["relay"])
     assert cli_name_allowed is True
 
@@ -928,5 +696,3 @@ async def test_the_kiro_cli_harness_reports_what_the_relay_would_do(world, runs)
     assert body["kiro_cli_harness"] is True
     assert body["active"] == "kiro_cli"
     assert body["relay_runs_on_kiro_cli"] is runs
-    # The switch is never offered there, whatever the relay would do.
-    assert body["can_use_kiro_cli"] is False

@@ -136,6 +136,26 @@ class TestCurrentDateTimezone:
         assert lines["Asia/Shanghai"].endswith("10:26 CST (Asia/Shanghai)")
         assert lines["America/Chicago"].endswith("20:26 CST (America/Chicago)")
 
+    @pytest.mark.parametrize(
+        ("turn", "expected"),
+        [
+            ({"needs_reinjection": True}, 1),
+            ({"needs_reinjection": True, "minimal_context": True}, 1),
+            ({"needs_reinjection": True, "is_new_session": True, "resumed": True}, 1),
+            ({"needs_reinjection": False}, 0),
+        ],
+        ids=["after a compaction", "minimal turn", "resume", "no compaction"],
+    )
+    def test_the_first_turn_after_a_compaction_names_the_date_again(self, tmp_path, turn, expected):
+        """The agent prompt that comes back points at the line as its clock and zone."""
+        builder = self._make_builder(tmp_path)
+        turn = {"is_new_session": False, "session_key": "dashboard:t"} | turn
+        with patch("kiro_crew.cron.published_config_timezone", return_value="Asia/Tokyo"):
+            text, _ = builder.build_message("what day is it?", **turn)
+        dates = [ln for ln in text.splitlines() if ln.startswith("[CURRENT DATE]")]
+        assert len(dates) == expected
+        assert all("JST" in ln for ln in dates)
+
 
 class TestLoadSteeringResources:
     """Tests for _load_steering_resources."""
@@ -260,8 +280,61 @@ def test_critical_rules_require_a_live_read_before_any_status_claim():
 
     assert "read it live in this turn with whatever tool that system offers" in _LIVE_STATE_RULE
     assert "Never report status from memory" in _LIVE_STATE_RULE
+    for clause in _LIVE_STATE_CLAUSES:
+        assert clause in _LIVE_STATE_RULE
+    assert _CRITICAL_RULES_VARIANTS
     for rules in _CRITICAL_RULES_VARIANTS:
-        assert _LIVE_STATE_RULE in rules
+        assert rules.count(_LIVE_STATE_RULE) == 1
+
+
+# An ask to act is held to the same live read as a status claim, an earlier
+# report from another session is not a live read, and a chat whose own tools
+# cannot read the system hands the read to one that can before giving up.
+_LIVE_STATE_CLAUSES = (
+    "or ask someone to act on it (approve, cancel, merge, re-run)",
+    "from another chat's or a worker's report",
+    "If you cannot read it yourself, have a chat or tool that can read it do so first",
+    "otherwise say you could not check and why",
+)
+
+
+@pytest.mark.parametrize(
+    ("agent", "session_key", "mode", "bot"),
+    [
+        ("kirocrew", "dashboard:plain", "", False),
+        ("kirocrew", "discord:plain", "", False),
+        ("kirocrew-conductor", "dashboard:lead", "", False),
+        ("kirocrew-conductor", "telegram:lead", "", False),
+        ("kirocrew-mate-conductor", "dashboard:mode-lead", "", False),
+        ("kirocrew-mate-conductor", "dashboard_member-atlas-bot", "member", True),
+        ("Atlas Bot", "discord:bot-thread", "", True),
+        ("kirocrew", "subagent:child", "", False),
+    ],
+)
+def test_first_message_of_every_session_kind_carries_the_live_state_rule(
+    tmp_path, monkeypatch, agent, session_key, mode, bot
+):
+    """A default, conductor, Bot and sub-agent session's first message holds every clause."""
+    from kiro_crew import context as ctx_mod
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.sections_session import KiroCrewAgentConfig
+    from kiro_crew.context_assembly.output_contract import _LIVE_STATE_RULE
+
+    cfg = KiroCrewConfig()
+    if bot:
+        cfg.agents["Atlas Bot"] = KiroCrewAgentConfig(member_id="atlas-bot", kiro_agent="Atlas Bot")
+    monkeypatch.setattr(ctx_mod.KiroCrewConfig, "load", lambda: cfg)
+    monkeypatch.setattr(ctx_mod, "_INCLUDE_CREW_CONTEXT_CACHE", {})
+    builder = ContextBuilder(
+        memory=MemoryStore(workspace=tmp_path / "ws"),
+        skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
+        lessons=LessonStore(base_dir=tmp_path / "lessons"),
+        hooks=HookManager(),
+    )
+    text, _ = builder.build_message("hello", True, session_key, agent=agent, mode=mode)
+    assert text.count(_LIVE_STATE_RULE) == 1
+    for clause in _LIVE_STATE_CLAUSES:
+        assert clause in text
 
 
 @pytest.mark.parametrize(
@@ -283,10 +356,11 @@ def test_shared_base_rules_tell_every_crew_agent_to_ask_only_when_needed(
 ):
     """Conductor, worker, Bot and conductor mode all start from the critical-rules block."""
     from kiro_crew import context as ctx_mod
+    from kiro_crew.context_assembly.output_contract import _ASK_AT_AGENT_RANK
 
     rule = "**Reroute first; ask only when you must.**"
     for variant in ctx_mod._CRITICAL_RULES_VARIANTS:
-        assert rule in variant
+        assert (rule in variant) != (_ASK_AT_AGENT_RANK in variant)
     monkeypatch.setattr(ctx_mod, "_INCLUDE_CREW_CONTEXT_CACHE", {})
     builder = ContextBuilder(
         memory=MemoryStore(workspace=tmp_path / "ws"),
@@ -294,3 +368,5 @@ def test_shared_base_rules_tell_every_crew_agent_to_ask_only_when_needed(
     )
     ctx = builder.build_session_context(agent=agent, session_key=session_key)
     assert rule in ctx
+    for clause in _LIVE_STATE_CLAUSES:
+        assert clause in ctx

@@ -138,7 +138,7 @@ async def request_wake(state: Any, app: str, slug: str, ref: str) -> str:
     refs = held.setdefault(key, {}).setdefault(app, [])
     if ref not in refs:
         refs.append(ref)
-    idle = mate_thread_wakes._idle(slot) and not mate_thread_wakes.stop_held(state, key)
+    idle = mate_thread_wakes._idle(slot) and not mate_thread_wakes.wake_held(state, key, slot)
     mate_thread_wakes.schedule_flush(state, key)
     return STARTED if idle else QUEUED
 

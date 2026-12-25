@@ -14,8 +14,7 @@
  * list a slot row actually renders from is the Redux `dashboard` slice, fed by
  * the websocket `sseSlots` frame and the `fetchSlots()` thunk. So the call
  * traverses an empty match set and returns -- silently, with no error and no
- * request. `issueRadarPolling.test.tsx` pins the same absence from the cache
- * side (`getQueryDefaults(['chat-slots']).gcTime` is undefined).
+ * request.
  *
  * Six such call sites accumulated. Three were removed as their surrounding
  * defects were fixed (#8185, and #10172 for the two ChatSidebar ones); the two
@@ -260,7 +259,7 @@ describe('hasDeadSlotsInvalidation predicate', () => {
   })
 
   it('permits invalidations on the keys queries really are registered on', () => {
-    for (const key of ['chat-tags', 'tag-columns', 'session-grid-slots', 'slots']) {
+    for (const key of ['chat-tags', 'tag-columns', 'slots']) {
       expect(hasDeadSlotsInvalidation(`qc.invalidateQueries({ queryKey: ['${key}'] })`), key).toBe(false)
     }
   })

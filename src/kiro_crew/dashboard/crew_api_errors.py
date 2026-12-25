@@ -37,7 +37,7 @@ _REQUEST_ID_RE = re.compile(r"^req_[A-Za-z0-9_-]{1,64}$")
 #: One fixed sentence, the same for every caller, naming no port and no value.
 CREDENTIAL_HINT = "On this machine, `kirocrew token --bearer` prints a credential for the owner."
 
-# shortcut: only the statuses a route answers today (401, 403, 404, 409, 429; 5xx is
+# shortcut: only the statuses a route answers today (401, 403, 404, 409, 410, 429; 5xx is
 # handled below). Any other status gets ``invalid_request_error`` / ``invalid_request``.
 # Add a row with the first endpoint that can answer that status.
 _ERROR_TYPES = {
@@ -56,7 +56,24 @@ _REQUEST_ID_KEY = "crew_api_request_id"
 _DEFAULT_CODES = {
     401: "invalid_token",
     403: "owner_only",
+    # A wrapped ``/api/*`` handler's flat 404 names no code (an artifact's twins).
+    404: "not_found",
 }
+
+
+#: Routes whose middleware refusals (the LTS gate, the Bot prune gate) answer in the
+#: contract shape too. Other routes keep the shape those gates give them today.
+CONTRACT_REFUSAL_PREFIXES = ("/v1/crew/owner/cards", "/v1/crew/chats")
+#: The same for the one-Bot routes ``/v1/crew/owner/bots/{slug}`` and its ``/avatar``,
+#: matched whole: the Bot's other routes, such as ``/goals``, keep their shape.
+_CONTRACT_REFUSAL_PATHS = re.compile(r"/v1/crew/owner/bots/[^/]+(?:/avatar)?")
+
+
+def answers_refusals_in_contract_shape(path: str) -> bool:
+    """Whether a gate's refusal of *path* is written as a contract error."""
+    return _CONTRACT_REFUSAL_PATHS.fullmatch(path) is not None or any(
+        path == p or path.startswith(p + "/") for p in CONTRACT_REFUSAL_PREFIXES
+    )
 
 
 def is_crew_api_path(path: str) -> bool:

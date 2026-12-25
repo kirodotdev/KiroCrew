@@ -273,8 +273,10 @@ class TestWatcherSelfHeal:
             for row in store.db.execute(
                 "EXPLAIN QUERY PLAN SELECT COUNT(*) AS c FROM items WHERE status = 'active' "
                 "AND (embedding_sig IS NULL OR embedding_sig != ?) "
-                "AND (embedded_at IS NULL OR embedded_at < ?)",
-                ("sig", "2000-01-01"),
+                "AND (embedded_at IS NULL OR julianday(embedded_at, CASE WHEN "
+                "substr(embedded_at, 20) GLOB '*[-+Z]*' THEN '+0 days' ELSE 'utc' END) "
+                "< julianday(?))",
+                ("sig", "2000-01-01T00:00:00+00:00"),
             ).fetchall()
         )
         assert "COVERING INDEX idx_items_embed_state" in plan

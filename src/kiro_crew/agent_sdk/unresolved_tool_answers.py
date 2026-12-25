@@ -15,7 +15,7 @@ read off a live capture (the pi, OpenCode and Claude frames are in
 * Claude (claude-agent-acp 0.94.0): ``failed``, Claude Code's own
   ``<tool_use_error>Error: No such tool available: <name></tool_use_error>``. The
   content text wraps it in a ```` ``` ```` fence; ``rawOutput`` is bare.
-* OpenCode (``opencode acp`` 1.19.1): ``completed`` -- it hands the call to its own
+* OpenCode (``opencode acp`` 1.19.6): ``completed`` -- it hands the call to its own
   ``invalid`` tool -- and an answer that STARTS ``The arguments provided to the tool
   are invalid: Model tried to call unavailable tool '<name>'.`` and goes on to list
   every tool the session has, so only its head is read.

@@ -18,6 +18,7 @@ dropped, deprecated entries are badged.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import urllib.parse
 from typing import Any
@@ -81,9 +82,9 @@ async def _fetch_json(url: str) -> Any | None:
     so callers can distinguish "not found" from "registry unreachable".
     """
     timeout = aiohttp.ClientTimeout(total=_HTTP_TIMEOUT_SECS)
-    # Explicit proxy selection keeps aiohttp's netrc credential lookup disabled.
-    proxy = resolve_proxy(url)
     try:
+        # Explicit proxy selection keeps aiohttp's netrc credential lookup disabled.
+        proxy = resolve_proxy(url)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url, headers={"User-Agent": _USER_AGENT}, proxy=proxy) as resp:
                 if resp.status == 404:
@@ -168,6 +169,20 @@ def _packages_of(server: dict[str, Any]) -> list[dict[str, Any]]:
     return [p for p in pkgs if isinstance(p, dict)]
 
 
+def _serves_over_http(pkg: dict[str, Any]) -> bool:
+    """True when the package's process serves MCP on a local URL instead of stdio.
+
+    ``transport.type`` ``streamable-http`` or ``sse`` means the process listens
+    on a port, and every launch this provider writes (``npx``/``uvx``/``docker``)
+    talks to it over stdio, so such a package has no launch to offer. An
+    unstated transport is stdio.
+    """
+    transport = pkg.get("transport")
+    if not isinstance(transport, dict):
+        return False
+    return _s(transport.get("type")).lower() in ("streamable-http", "sse")
+
+
 def _remotes_of(server: dict[str, Any]) -> list[dict[str, Any]]:
     remotes = server.get("remotes")
     if not isinstance(remotes, list):
@@ -177,11 +192,48 @@ def _remotes_of(server: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _methods_of(server: dict[str, Any]) -> list[str]:
     """Derive the install-method badges for an entry (priority order)."""
-    types = {_registry_type(p) for p in _packages_of(server)}
+    types = {
+        _registry_type(p)
+        for p in _packages_of(server)
+        if not _serves_over_http(p) and not _s(_first(p, "identifier", "name")).startswith("-")
+    }
     methods = [_METHOD_BY_REGISTRY_TYPE[t] for t in _REGISTRY_TYPE_PRIORITY if t in types]
-    if any(_s(r.get("url")) for r in _remotes_of(server)):
+    if _pick_remote(_remotes_of(server)):
         methods.append("url")
     return methods
+
+
+def _is_local_address(url: str) -> bool:
+    """Whether *url*'s host is ``localhost``, a name under it, or a private IP (no lookup)."""
+    try:
+        host = urllib.parse.urlsplit(url).hostname or ""
+        return host.split(".")[-1] == "localhost" or ipaddress.ip_address(host).is_private
+    except ValueError:
+        return False
+
+
+def _launches_of(server: dict[str, Any]) -> tuple[str, ...]:
+    """Each package identifier and URL and each remote URL of an entry, for the installed badge.
+
+    An OCI identifier carries its version as the image tag (or a digest), so the
+    image name is kept without it: a server configured at an older version still
+    runs this entry. A package's URL (``transport.url``) is left out when it is a
+    local address (:func:`_is_local_address`): two packages can serve on the same
+    one, so it names neither.
+    """
+    launches: list[str] = []
+    for pkg in _packages_of(server):
+        identifier = _s(_first(pkg, "identifier", "name"))
+        if _registry_type(pkg) == "oci":
+            image = identifier.split("@", 1)[0]
+            name, colon, tag = image.rpartition(":")
+            identifier = name if colon and "/" not in tag else image
+        transport = pkg.get("transport")
+        pkg_url = _s(transport.get("url")) if isinstance(transport, dict) else ""
+        public = "" if _is_local_address(pkg_url) else pkg_url
+        launches.extend(launch for launch in (identifier, public) if launch)
+    launches.extend(url for url in (_s(r.get("url")) for r in _remotes_of(server)) if url)
+    return tuple(launches)
 
 
 def _short_name(full_name: str) -> str:
@@ -252,13 +304,18 @@ def _pick_remote(remotes: list[dict[str, Any]]) -> str:
     def _remote_type(r: dict[str, Any]) -> str:
         return _s(_first(r, "type", "transportType", "transport_type")).lower()
 
+    def _url(r: dict[str, Any]) -> str:
+        # MCP remotes are HTTP transports; any other scheme (file:, made-up) is skipped.
+        url = _s(r.get("url"))
+        return url if url.lower().startswith(("https://", "http://")) else ""
+
     for preferred in ("streamable-http", "sse"):
         for r in remotes:
-            if _remote_type(r) == preferred and _s(r.get("url")):
-                return _s(r.get("url"))
+            if _remote_type(r) == preferred and _url(r):
+                return _url(r)
     for r in remotes:
-        if _s(r.get("url")):
-            return _s(r.get("url"))
+        if _url(r):
+            return _url(r)
     return ""
 
 
@@ -268,6 +325,8 @@ def translate_install_plan(
     """Translate a server.json doc into an mcp.json spec preview.
 
     Priority when multiple install options exist: npm > pypi > oci > remotes.
+    A package that serves MCP over HTTP (:func:`_serves_over_http`) is passed
+    over, so the next package or a remote is offered instead.
     Returns ``(plan, required_env)``; ``(None, [])`` when nothing installable.
     """
     packages = _packages_of(server)
@@ -275,6 +334,12 @@ def translate_install_plan(
     for pkg in packages:
         rtype = _registry_type(pkg)
         identifier = _s(_first(pkg, "identifier", "name"))
+        if _serves_over_http(pkg):
+            continue
+        # A leading dash would be read as an npx/uvx/docker option, not the
+        # package or image (`--privileged` before the image, for docker).
+        if identifier.startswith("-"):
+            continue
         if rtype in _METHOD_BY_REGISTRY_TYPE and identifier and rtype not in by_type:
             by_type[rtype] = pkg
 
@@ -375,6 +440,7 @@ class OfficialRegistryProvider:
                     repo_url=_repo_url_of(server),
                     methods=_methods_of(server),
                     deprecated=status == "deprecated",
+                    launches=_launches_of(server),
                 )
             )
             if len(results) >= limit:

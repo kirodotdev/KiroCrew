@@ -494,6 +494,52 @@ def test_the_shared_runtime_rekey_claims_its_own_session_not_the_runtime(
     assert pushed == [(4242, PARENT_KEY, TOKEN_A)]
 
 
+@pytest.mark.parametrize("switched_off", [True, False])
+def test_a_process_with_mcp_switched_off_pushes_no_claim(
+    monkeypatch: pytest.MonkeyPatch, switched_off: bool
+) -> None:
+    """A KAS process spawned for a tool-less agent (``kirocrew-lite``) starts no
+    MCP server for any session on it, so no stub ever registers to read a claim.
+    Neither the per-turn re-claim nor a warm-pool rekey sends one to gatewayd.
+    The signed token mapping still moves on rekey: it is read with no daemon."""
+    import kiro_crew.acp.session_provider as sp_mod
+
+    pushed: list[tuple[Any, ...]] = []
+    published: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        sp_mod,
+        "schedule_claim",
+        lambda socket_path, pid, key, channel, token, work_dir="", *_a, **_kw: pushed.append(
+            (key, token)
+        ),
+    )
+    monkeypatch.setattr(
+        sp_mod, "schedule_session_token_publish", lambda token, key: published.append((token, key))
+    )
+
+    class _Handle:
+        stub_session_token = TOKEN_A
+
+        def rebind_watchdog(self, *_a: Any, **_k: Any) -> None:
+            pass
+
+        def bind_session_key(self, _key: str) -> None:
+            pass
+
+        class last_prompt_stats:  # noqa: N801 - mirrors the real attribute name
+            @staticmethod
+            def reset_context_state() -> None:
+                pass
+
+    runtime = _bare_runtime(monkeypatch)
+    runtime._mcp_switched_off = switched_off
+    provider = sp_mod.AcpSessionProvider(_Handle(), runtime, session_key=PARENT_KEY)
+    provider.reclaim()
+    provider.rekey(SUB_KEY, None, "", None)
+    assert pushed == ([] if switched_off else [(PARENT_KEY, TOKEN_A), (SUB_KEY, TOKEN_A)])
+    assert published == [(TOKEN_A, SUB_KEY)]
+
+
 #: Every ``create_session`` call that opens a session on a runtime SHARED with
 #: other sessions, and the local name holding that session's key. A session here
 #: that names no owner carries a token no claim ever names, so its stubs resolve

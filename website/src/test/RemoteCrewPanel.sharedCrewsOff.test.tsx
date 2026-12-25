@@ -6,7 +6,7 @@
  * A teammate gets an owner-only notice in place of the "off" card's switch.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { screen, waitFor, cleanup } from '@testing-library/react'
+import { fireEvent, screen, waitFor, cleanup } from '@testing-library/react'
 import { api, ApiError } from '../api/client'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 import { renderWithProviders } from './helpers'
@@ -68,5 +68,17 @@ describe('RemoteCrewPanel with remote crew management off', () => {
     expect(await screen.findByTestId('remote-crews-owner-only')).toHaveTextContent("Only the Crew's owner can manage remote crews.")
     expect(screen.queryByRole('button', { name: /Enable remote crew management/i })).not.toBeInTheDocument()
     expect(await screen.findByTestId('shared-crews-card')).toBeInTheDocument()
+  })
+
+  it('names an unreadable config.json when the switch-on save is refused, and links its note', async () => {
+    managementOff()
+    vi.spyOn(api, 'patchConfig').mockRejectedValue(new ApiError(500, 'failed to read config file', JSON.stringify({
+      error: 'failed to read config file', code: 'config_unreadable',
+    })))
+    renderWithProviders(<RemoteCrewPanel />)
+    fireEvent.click(await screen.findByRole('button', { name: /Enable remote crew management/i }))
+    expect(await screen.findByText("Failed to save. config.json can't be read.")).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toBeInTheDocument()
+    expect(screen.queryByText(/failed to read config file/)).toBeNull()
   })
 })

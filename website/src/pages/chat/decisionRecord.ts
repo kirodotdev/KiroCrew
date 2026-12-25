@@ -55,6 +55,7 @@ import {
   DECISIONS_MODEL_POINT,
   DECISIONS_STEER_POINT,
 } from '../settings/decisionsPreview'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** Most records one reply may carry, mirroring the gateway's own per-session cap.
  *
@@ -695,6 +696,7 @@ export function rememberVerdict(turnId: string, side: DecisionFeedbackSide, verd
 export function __resetVerdicts(): void {
   verdicts.clear()
 }
+registerModuleStateReset(__resetVerdicts)
 
 /**
  * Pressing the thumb that is already lit takes the answer back, which is what

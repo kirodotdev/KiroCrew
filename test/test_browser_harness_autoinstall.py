@@ -385,6 +385,49 @@ async def test_the_startup_hook_reclaims_first_then_auto_sets_up(monkeypatch) ->
     assert order == ["stop", "auto"]
 
 
+@pytest.mark.asyncio
+async def test_the_pre_exec_stops_cancel_a_running_install_until_cleanup_drops_them(
+    monkeypatch,
+) -> None:
+    """An in-place restart's exec skips the cleanup hook, so the stops it runs instead
+    must end the install job too: its pip, venv or download child outlives the exec."""
+    from aiohttp import web
+
+    from kiro_crew import pre_exec_stops
+    from kiro_crew.dashboard import server
+    from kiro_crew.dashboard.handlers import browser_harness_status
+
+    stops: list[str] = []
+
+    class _Sup:
+        async def stop(self) -> None:
+            stops.append("supervisor")
+
+    async def fake_auto(state, **_kw) -> str:
+        return routes.AUTO_READY
+
+    monkeypatch.setattr("kiro_crew.browser_harness.supervisor.get_supervisor", lambda _home: _Sup())
+    monkeypatch.setattr(browser_harness_status, "auto_setup_browser_harness", fake_auto)
+    state = SimpleNamespace(_background_tasks=set())
+    app = web.Application()
+    app["state"] = state  # the key the cleanup hook reads
+    server._register_browser_harness_lifecycle(app, state)
+    for hook in app.on_startup:
+        await hook(app)
+    await asyncio.gather(*list(state._background_tasks))
+    stops.clear()  # the startup reclaim's stop
+    install = asyncio.create_task(asyncio.Event().wait())
+    state._browser_harness_install_task = install
+
+    await pre_exec_stops.run_pre_exec_stops()
+
+    assert install.cancelled(), "the restart left the install job running"
+    assert stops == ["supervisor"]
+    for hook in app.on_cleanup:
+        await hook(app)
+    assert pre_exec_stops._stops == {}, "a finished cleanup left a stop registered"
+
+
 # ── an install that breaks after the startup check ──
 
 

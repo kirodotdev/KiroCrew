@@ -43,7 +43,9 @@ function harness({
     mainWindow: () => (main === undefined ? window : main),
     quitting: () => state.quitting,
     isInstallingUpdate: () => installing,
-    paintLoadingScreen: (target) => events.push(target === window ? "splash" : "splash:other"),
+    paintLoadingScreen: (target, options = {}) => events.push(
+      `${target === window ? "splash" : "splash:other"}${options.reconnect ? ":quiet" : ""}`,
+    ),
     sendStatus: (message) => events.push(`status:${message}`),
     getGatewayProcess: () => state.child,
     getGatewayOwnership: () => ownership,
@@ -63,7 +65,7 @@ function harness({
       return respawn;
     },
     showLoadingThenConnect: async (target, url, options) => {
-      events.push(`connect:${url}:${options.initialPath}`);
+      events.push(`connect:${url}:${options.initialPath}${options.reconnect ? ":quiet" : ""}`);
     },
   });
   return { owner, window, state, events, logs };
@@ -171,4 +173,51 @@ test("a finished restart can be asked for again", async () => {
   h.state.child = { exitCode: null };
   h.state.monitor = { stop: () => {} };
   assert.equal(h.owner.canRestartGateway(h.window), true);
+});
+
+test("an unattended restart asks beforeStop after the splash; false keeps the gateway and reconnects", async () => {
+  const h = harness();
+  const asked = [];
+  h.owner.restartGateway(h.window, {
+    source: "the fallback page",
+    beforeStop: async () => { asked.push([...h.events]); return false; },
+  });
+  await flush();
+  assert.deepEqual(asked[0].slice(-2), ["splash", `status:${RESTARTING_STATUS}`], "asked once the splash is up");
+  assert.ok(!h.events.some((e) => e.startsWith("stop:")), "nothing is stopped");
+  assert.ok(!h.events.includes("respawn"));
+  assert.deepEqual(h.events.slice(-2), ["restarting:false", `connect:${BACKEND}:/settings/about?x=1#top`]);
+});
+
+test("beforeStop true lets the stop run; a throwing one withdraws it", async () => {
+  const yes = harness();
+  yes.owner.restartGateway(yes.window, { beforeStop: async () => true });
+  await flush();
+  assert.ok(yes.events.includes("stop:restarting=true"));
+  const boom = harness();
+  boom.owner.restartGateway(boom.window, { beforeStop: async () => { throw new Error("x"); } });
+  await flush();
+  assert.ok(!boom.events.some((e) => e.startsWith("stop:")));
+});
+
+test("beforeStop is skipped when the child changed during the splash", async () => {
+  const h = harness();
+  let asked = false;
+  h.owner.restartGateway(h.window, { beforeStop: async () => { asked = true; return true; } });
+  h.state.child = { exitCode: null };
+  await flush();
+  assert.equal(asked, false);
+  assert.ok(!h.events.some((e) => e.startsWith("stop:")));
+});
+
+test("a quiet restart paints and reconnects without raising the window", async () => {
+  const h = harness();
+  h.owner.restartGateway(h.window, { quiet: true, beforeStop: async () => false });
+  await flush();
+  assert.ok(h.events.includes("splash:quiet"));
+  assert.equal(h.events.at(-1), `connect:${BACKEND}:/settings/about?x=1#top:quiet`);
+  const done = harness();
+  done.owner.restartGateway(done.window, { quiet: true, beforeStop: async () => true });
+  await flush();
+  assert.equal(done.events.at(-1), `connect:${BACKEND}:/settings/about?x=1#top:quiet`);
 });

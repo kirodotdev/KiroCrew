@@ -15,6 +15,7 @@ before.
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from session_handle_helpers import bare_session_handle
@@ -936,6 +937,22 @@ _APP_PARAMS = {
 }
 
 
+def _install_app(name: str, agent: str = "") -> None:
+    """An enabled installed app whose manifest declares *agent* (none when empty)."""
+    from kiro_crew.apps import manager
+    from kiro_crew.apps.manager import InstalledApp, _write_installed
+
+    root = manager.app_dir(name)
+    root.mkdir(parents=True)
+    manifest: dict = {"name": name, "version": "1.0.0"}
+    if agent:
+        (root / "agents").mkdir()
+        (root / "agents" / f"{agent}.json").write_text(json.dumps({"name": agent}), "utf-8")
+        manifest["agents"] = [f"agents/{agent}.json"]
+    (root / manager.APP_MANIFEST_FILENAME).write_text(json.dumps(manifest), "utf-8")
+    _write_installed(name, InstalledApp(name=name, version="1.0.0", enabled=True))
+
+
 class TestAnAppAgentsOwnServer:
     def test_its_app_servers_are_named_by_the_owning_apps_prefix(self):
         from kiro_crew.acp.mcp_start_wait import own_app_servers
@@ -968,7 +985,9 @@ class TestAnAppAgentsOwnServer:
         monkeypatch.setattr(
             manager,
             "owning_app_for_agent",
-            lambda agent: SimpleNamespace(app="shop") if agent == "helper" else None,
+            lambda agent, stop_after=None: (
+                SimpleNamespace(app="shop") if agent == "helper" else None
+            ),
         )
 
         assert owning_app_for_start("helper") == "shop"
@@ -978,7 +997,7 @@ class TestAnAppAgentsOwnServer:
         from kiro_crew.acp.mcp_start_wait import owning_app_for_start
         from kiro_crew.apps import manager
 
-        def _boom(agent):
+        def _boom(agent, stop_after=None):
             raise OSError("unreadable")
 
         monkeypatch.setattr(manager, "owning_app_for_agent", _boom)
@@ -990,7 +1009,9 @@ class TestAnAppAgentsOwnServer:
         self, runtime, monkeypatch
     ):
         monkeypatch.setattr(runtime_session_load, "APP_SERVER_WAIT_SECS", FALLBACK_TIMEOUT_SECS)
-        monkeypatch.setattr(runtime_session_load, "owning_app_for_start", lambda agent: "pet")
+        monkeypatch.setattr(
+            runtime_session_load, "owning_app_for_start", lambda agent, stop_after=None: "pet"
+        )
         handle = _handle(_status(**{_CORE: "connected", _APP_SERVER: "connecting"}))
         task = asyncio.ensure_future(
             runtime._wait_managed_mcp(
@@ -1011,7 +1032,9 @@ class TestAnAppAgentsOwnServer:
         self, runtime, monkeypatch
     ):
         monkeypatch.setattr(runtime_session_load, "APP_SERVER_WAIT_SECS", 0)
-        monkeypatch.setattr(runtime_session_load, "owning_app_for_start", lambda agent: "pet")
+        monkeypatch.setattr(
+            runtime_session_load, "owning_app_for_start", lambda agent, stop_after=None: "pet"
+        )
         handle = _handle(_status(**{_CORE: "connected", _APP_SERVER: "connecting"}))
 
         await finished(
@@ -1028,10 +1051,12 @@ class TestAnAppAgentsOwnServer:
         self, runtime, monkeypatch
     ):
         """A KAS alias (``plan-crewmate``) is not a name the app lookup knows."""
-        asked: list[str] = []
+        asked: list[tuple[str, object]] = []
         monkeypatch.setattr(runtime_session_load, "APP_SERVER_WAIT_SECS", 0)
         monkeypatch.setattr(
-            runtime_session_load, "owning_app_for_start", lambda agent: asked.append(agent) or ""
+            runtime_session_load,
+            "owning_app_for_start",
+            lambda agent, stop_after=None: asked.append((agent, stop_after)) or "",
         )
         agents = [{"id": "plan-crewmate", "mcpServers": {"planner:plan": {}}}]
         params = {**_APP_PARAMS, "_meta": {"kiro": {"customAgents": agents}}}
@@ -1042,14 +1067,143 @@ class TestAnAppAgentsOwnServer:
             "foreground start",
         )
 
-        assert asked == ["plan"]
+        # The lookup is narrowed to the apps whose servers the alias's block sent.
+        assert asked == [("plan", frozenset({"planner"}))]
+
+    @pytest.mark.asyncio
+    async def test_a_real_app_agents_start_waits_for_its_own_server(
+        self, runtime, monkeypatch, tmp_path
+    ):
+        """No stub: the real owner walk finds the app and the start waits for its server."""
+        from kiro_crew.apps import manager_lookup
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+        _install_app("aaa-first")
+        _install_app(_APP_AGENT, _APP_AGENT)
+        _install_app("zzz-after", _APP_AGENT)
+        read: list[str] = []
+        real = manager_lookup._declared_agents
+        monkeypatch.setattr(
+            manager_lookup, "_declared_agents", lambda entry: read.append(entry.name) or real(entry)
+        )
+        monkeypatch.setattr(runtime_session_load, "APP_SERVER_WAIT_SECS", FALLBACK_TIMEOUT_SECS)
+        handle = _handle(_status(**{_CORE: "connected", _APP_SERVER: "connecting"}))
+        task = asyncio.ensure_future(
+            runtime._wait_managed_mcp(
+                handle, _APP_PARAMS, _APP_AGENT, FALLBACK_TIMEOUT_SECS, 0, FOREGROUND
+            )
+        )
+        try:
+            await async_wait_until(lambda: _parked(handle))
+            assert not task.done()
+            _deliver(handle, _status(**{_CORE: "connected", _APP_SERVER: "connected"}))
+            await finished(task, "foreground start")
+        finally:
+            task.cancel()
+        assert read == ["aaa-first", _APP_AGENT]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("where", ["block", "session"])
+    async def test_a_start_ends_the_owner_walk_at_the_last_app_it_sent_servers_of(
+        self, runtime, monkeypatch, tmp_path, where
+    ):
+        """An agent no sent app declares: the apps after ``pet`` are not read, off the loop."""
+        import threading
+
+        from kiro_crew.apps import manager_lookup
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+        _install_app("aaa-first")
+        _install_app(_APP_AGENT)
+        # Owns the agent, but sorts after every app whose servers were sent: the
+        # start could not wait for any server of it.
+        _install_app("zzz-after", "helper")
+        read: list[tuple[str, int]] = []
+        real = manager_lookup._declared_agents
+
+        def recording(entry):
+            read.append((entry.name, threading.get_ident()))
+            return real(entry)
+
+        monkeypatch.setattr(manager_lookup, "_declared_agents", recording)
+        if where == "block":
+            agents = [{"id": "helper", "mcpServers": {_APP_SERVER: {}, "users-fast": {}}}]
+            session = [{"name": _CORE}]
+        else:
+            agents = [{"id": "helper", "mcpServers": {"users-fast": {}}}]
+            session = [{"name": _CORE}, {"name": _APP_SERVER}]
+        params = {**_APP_PARAMS, "mcpServers": session, "_meta": {"kiro": {"customAgents": agents}}}
+        handle = _handle(
+            _status(**{_CORE: "connected", "users-fast": "connected", _APP_SERVER: "connected"})
+        )
+
+        await finished(
+            runtime._wait_managed_mcp(
+                handle, params, "helper", FALLBACK_TIMEOUT_SECS, 0, FOREGROUND
+            ),
+            "foreground start",
+        )
+
+        assert [name for name, _ in read] == ["aaa-first", _APP_AGENT]
+        assert threading.get_ident() not in {thread for _, thread in read}
+
+    @pytest.mark.asyncio
+    async def test_the_wait_is_on_the_names_the_walk_was_ended_by(self, runtime, monkeypatch):
+        """The sent names are read once: a change to the params during the lookup moves
+        neither the walk's end nor the servers waited for."""
+        waited: list[tuple[str, ...]] = []
+        params = {
+            **_APP_PARAMS,
+            "mcpServers": [{"name": _CORE}, {"name": "shop:one"}],
+            "_meta": {"kiro": {"customAgents": [{"id": "helper", "mcpServers": {}}]}},
+        }
+
+        def lookup(agent, stop_after=None):
+            params["mcpServers"][1]["name"] = "shop:two"
+            return "shop"
+
+        async def wait(handle, names, cap):
+            waited.append(tuple(names))
+
+        monkeypatch.setattr(runtime_session_load, "owning_app_for_start", lookup)
+        monkeypatch.setattr(runtime_session_load, "wait_own_app_servers", wait)
+        handle = _handle(
+            _status(**{_CORE: "connected", "shop:one": "connected", "shop:two": "connected"})
+        )
+
+        await finished(
+            runtime._wait_managed_mcp(
+                handle, params, "helper", FALLBACK_TIMEOUT_SECS, 0, FOREGROUND
+            ),
+            "foreground start",
+        )
+
+        assert waited == [("shop:one",)]
+
+    @pytest.mark.asyncio
+    async def test_a_start_that_sent_no_app_server_does_not_look_up_the_owner(
+        self, runtime, monkeypatch
+    ):
+        asked: list[str] = []
+        monkeypatch.setattr(
+            runtime_session_load,
+            "owning_app_for_start",
+            lambda agent, stop_after=None: asked.append(agent) or "",
+        )
+        handle = _handle(_status(**_ALL_UP))
+
+        await finished(_start(runtime, handle, FOREGROUND), "foreground start")
+
+        assert asked == []
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("how", ["host-disabled", "registry-dropped"])
     async def test_a_settled_app_server_is_not_waited_for(self, runtime, monkeypatch, how):
         """A server the host says will never start ends the wait at once, not at the cap."""
         monkeypatch.setattr(runtime_session_load, "APP_SERVER_WAIT_SECS", FALLBACK_TIMEOUT_SECS)
-        monkeypatch.setattr(runtime_session_load, "owning_app_for_start", lambda agent: "pet")
+        monkeypatch.setattr(
+            runtime_session_load, "owning_app_for_start", lambda agent, stop_after=None: "pet"
+        )
         frame = _status(**{_CORE: "connected"})
         if how == "registry-dropped":
             frame.params["accessModeFilteredServers"] = [{"name": _APP_SERVER}]
@@ -1077,7 +1231,9 @@ class TestAnAppAgentsOwnServer:
     ):
         """Its own 10 s bound is the whole wait: the first turn does not hold for it again."""
         monkeypatch.setattr(runtime_session_load, "APP_SERVER_WAIT_SECS", 0)
-        monkeypatch.setattr(runtime_session_load, "owning_app_for_start", lambda agent: "pet")
+        monkeypatch.setattr(
+            runtime_session_load, "owning_app_for_start", lambda agent, stop_after=None: "pet"
+        )
         handle = _handle(_status(**{_CORE: "connected", _APP_SERVER: "connecting"}))
 
         await finished(

@@ -1,6 +1,10 @@
+import type { QueryClient } from '@tanstack/react-query'
+
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { channelBrandLabel } from '../../utils/channelOrigin'
+import type { DecisionsLocalRuntimeData, DecisionsProviderData, DecisionsRuntimeStatus } from '../../api/client/decisions'
+import type { DecisionsView } from './decisionsPreview'
 
 /**
  * Query key for `GET /api/decisions/provider`, shared by the Decisions card and its
@@ -8,6 +12,21 @@ import { channelBrandLabel } from '../../utils/channelOrigin'
  * read the provider without pulling the picker into its own chunk.
  */
 export const DECISIONS_PROVIDER_QUERY_KEY = ['decisionsProvider'] as const
+
+/**
+ * Re-read everything the Decisions card writes its lines from. No read holds a whole line:
+ * the consent answer carries each row's status and lane, which follow the share and the
+ * judge in config.json, and the provider answer says who is still sent to, which follows
+ * the share and the consent. None of the three goes stale on its own, so every write that
+ * changes one of these refreshes all of them. Returned, so a mutation stays pending until
+ * the card shows the new state.
+ */
+export const refreshDecisionsReads = (qc: QueryClient) =>
+  Promise.all(
+    [['kirocrewConfig'], ['decisionsConsent'], DECISIONS_PROVIDER_QUERY_KEY].map(queryKey =>
+      qc.invalidateQueries({ queryKey }),
+    ),
+  )
 
 /** The catalog phrase for each `still_sending` surface that is not a messaging channel. */
 const SURFACE_NAME_KEY: Record<string, string> = {
@@ -42,20 +61,47 @@ export const PRESET_NONE = 'none'
 
 /**
  * Whether the hosted default, or a SageMaker address, is still configured while the
- * ceiling refuses its host. The gateway reports `active: "none"` for it without
- * rewriting the config, so the provider's own `configured_endpoint` is what tells it
- * from a deliberate "No model".
+ * ceiling refuses its host, or an edition's entry is still configured while it is not
+ * available or the policy refuses it. The gateway reports `active: "none"` for it
+ * without rewriting the config, so the provider's own `configured_endpoint` is what
+ * tells it from a deliberate "No model".
  */
 export function isRefusedHostedDefault(data: {
   active: string
   hosted_permitted?: boolean
   configured_refused?: boolean
   configured_endpoint?: string
+  saved_entry?: string
 }): boolean {
   if (data.active !== PRESET_NONE || typeof data.configured_endpoint !== 'string') return false
   const endpoint = data.configured_endpoint.trim()
   if (endpoint === PRESET_NONE) return false
+  if (savedEntryNotAnswering(data) !== null) return true
   return data.hosted_permitted === false || (data.configured_refused === true && endpoint.startsWith('sagemaker://'))
+}
+
+/**
+ * The id of the edition entry the config names while nothing is sent to it (the
+ * gateway reports `active: "none"`), or `null`. Which of the two reasons holds is
+ * `providerPermitted` for that id: refused by policy, else not available now.
+ */
+export function savedEntryNotAnswering(data: { active: string; saved_entry?: string }): string | null {
+  return data.active === PRESET_NONE && typeof data.saved_entry === 'string' && data.saved_entry !== ''
+    ? data.saved_entry
+    : null
+}
+
+/**
+ * The label of the listed edition entry *endpoint* names (`edition://<id>`), or `null`:
+ * the address is another kind, the read has not answered, or no entry with that id is
+ * listed. The id is not a host, so the "Sent to" line names the entry as the list does.
+ */
+export function sentToEntryLabel(
+  data: { entries?: { id: string; label: string }[] } | undefined,
+  endpoint: string | undefined,
+): string | null {
+  const address = (endpoint ?? '').trim()
+  return data?.entries?.find(e => `edition://${e.id}` === address)?.label ?? null
 }
 
 /** Whether the refused option is the configured SageMaker endpoint, not the hosted default. */
@@ -81,12 +127,17 @@ export function configuredModelRefused(data: Parameters<typeof providerPermitted
  * the list does not govern and which may still be sent to.
  */
 export function allModelsRefused(
-  data: Parameters<typeof providerPermitted>[0] & { presets: { id: string }[]; sagemaker_available?: boolean },
+  data: Parameters<typeof providerPermitted>[0] & {
+    presets: { id: string }[]
+    sagemaker_available?: boolean
+    entries?: { id: string }[]
+  },
 ): boolean {
   return (
     !providerPermitted(data, PRESET_HOSTED) &&
     data.presets.every(p => !providerPermitted(data, p.id)) &&
-    (typeof data.sagemaker_available !== 'boolean' || !providerPermitted(data, 'sagemaker'))
+    (typeof data.sagemaker_available !== 'boolean' || !providerPermitted(data, 'sagemaker')) &&
+    (data.entries ?? []).every(e => !providerPermitted(data, e.id))
   )
 }
 
@@ -120,4 +171,78 @@ export function providerPermitted(
   if (id === PRESET_HOSTED) return data.hosted_permitted !== false
   if (id === 'sagemaker') return (data.sagemaker_permitted ?? data.hosted_permitted) !== false
   return data.local_permitted !== false
+}
+
+/** The gateway's status of the local model it runs, polled while one is being prepared. */
+export const DECISIONS_RUNTIME_QUERY_KEY = [...DECISIONS_PROVIDER_QUERY_KEY, 'runtime'] as const
+
+/** States in which the runtime is still working toward `running`. */
+export const RUNTIME_BUSY: ReadonlySet<string> = new Set(['downloading', 'installing', 'starting'])
+
+/** The newer of the two runtime answers: the poll while the provider read still shows a
+ *  model being prepared, else the provider read's own. */
+export function currentRuntime(
+  provider: Pick<DecisionsProviderData, 'runtime'>,
+  polled: DecisionsLocalRuntimeData | undefined,
+): DecisionsRuntimeStatus | undefined {
+  const busy = RUNTIME_BUSY.has(provider.runtime?.state ?? '')
+  return busy && polled?.runtime && typeof polled.runtime === 'object' ? polled.runtime : provider.runtime
+}
+
+/**
+ * Why the decision model gets nothing from this dashboard, or `clear` when nothing holds
+ * it. The first reason that holds, in the order in which an owner can act on them:
+ *
+ * - `unknown`: the answers do not say yet. No line may claim a reason, or a send.
+ * - `refused`: the policy does not allow the model the settings name.
+ * - `unavailable`: the policy allows it, but its own check, or this machine, does not.
+ * - `no_model`: none is chosen.
+ * - `moved`: consent stands for another address.
+ * - `unsampled`: the share of sessions is 0%.
+ * - `failed`, `preparing`, `not_answering`: a local model the gate cannot ask now (`notServing`).
+ */
+export type DecisionsHold =
+  | 'unknown' | 'refused' | 'unavailable' | 'no_model' | 'moved' | 'unsampled' | NotServing | 'clear'
+
+/** Why the gate cannot ask the chosen local model now. */
+export type NotServing = 'failed' | 'preparing' | 'not_answering'
+
+/**
+ * Whether the gate cannot ask the chosen local model now, and why; `null` when it can. The
+ * verdict is the gate's own (`serving`, from `gate.preset_answers`), so the card cannot
+ * call a model ready that is sent nothing. The runtime's report only says what is known
+ * beyond that: it is being prepared, or it failed. Anything else, such as a model that
+ * runs on another port than the configured one, is `not_answering`: waiting ends none of it.
+ */
+export function notServing(
+  serving: boolean | null,
+  provider: Pick<DecisionsProviderData, 'active' | 'presets'> | undefined,
+  runtime: DecisionsRuntimeStatus | undefined,
+): NotServing | null {
+  // An older gateway gives no verdict: nothing is known against the model.
+  if (serving !== false) return null
+  if (!runtime || runtime.preset !== provider?.active) return 'not_answering'
+  if (runtime.state === 'error') return 'failed'
+  return RUNTIME_BUSY.has(runtime.state) ? 'preparing' : 'not_answering'
+}
+
+/** See `DecisionsHold`. *provider* is the answer about `view.configuredEndpoint`, if any. */
+export function decisionsHold(
+  view: Pick<DecisionsView, 'supported' | 'configuredEndpoint' | 'endpointMoved' | 'withdrawn' | 'bucket' | 'serving'>,
+  provider: DecisionsProviderData | undefined,
+  runtime: DecisionsRuntimeStatus | undefined,
+): DecisionsHold {
+  if (!view.supported) return 'unknown'
+  if (provider !== undefined) {
+    const saved = savedEntryNotAnswering(provider)
+    if (saved !== null) return providerPermitted(provider, saved) ? 'unavailable' : 'refused'
+    if (isRefusedHostedDefault(provider) || configuredModelRefused(provider)) return 'refused'
+    if (provider.host_glibc && provider.presets.some(p => p.id === provider.active)) return 'unavailable'
+    if (provider.active === PRESET_NONE) return 'no_model'
+  }
+  if (view.configuredEndpoint === PRESET_NONE) return 'no_model'
+  if (view.withdrawn) return provider === undefined ? 'unknown' : 'refused'
+  if (view.endpointMoved) return 'moved'
+  if (view.bucket === 0) return 'unsampled'
+  return notServing(view.serving, provider, runtime) ?? 'clear'
 }

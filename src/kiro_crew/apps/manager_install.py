@@ -34,6 +34,7 @@ from kiro_crew.apps.manager_records import (
     INSTALLED_META_FILENAME,
     AppResult,
     InstalledApp,
+    InstalledRecordShapeError,
     _approved_grants_after_manifest_change,
     _approved_grants_snapshot,
     _card_approved_agent_tools,
@@ -81,6 +82,7 @@ from kiro_crew.apps.manager_tree import (
     _validate_source_path,
     copy_app_tree_as_installed,
     gateway_data_dir_obstruction,
+    git_checkout_obstruction,
     preserved_data_awaits,
 )
 from kiro_crew.apps.manifest import AppManifest
@@ -91,6 +93,8 @@ from kiro_crew.platform_compat import is_link_or_junction, rmtree_force
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
     from kiro_crew.apps.backend_runtime.provisioning import _PinnedDir
     from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
 
@@ -166,6 +170,8 @@ def install_app(
     market_source: str = "",
     source_commit: str = "",
     agent_tools_consent: list[str] | tuple[str, ...] = (),
+    held_consent: Mapping[str, list[str]] | None = None,
+    hosts_consent: Sequence[str] = (),
 ) -> AppResult:
     """Install an app from a local directory path.
 
@@ -186,6 +192,15 @@ def install_app(
     listed. Only those the manifest declares are approved; every other declared
     tool waits for the owner on the app's page, so an install no card preceded
     approves none.
+
+    ``held_consent`` is the ``pods`` and ``api`` entries that card listed and the
+    owner's click sent back (``builtin_owner_held.card_consent``). A built-in's held
+    entries among them count as the owner's approval; with none, its held entries wait
+    for the owner on the app's page (``builtin_owner_held.record_consent``).
+
+    ``hosts_consent`` is the ``hosts`` entries that card listed and the owner's click sent
+    back (``hosts_grant.card_hosts_consent``). ``permissions.hosts`` is approved only when
+    it is exactly what the installed manifest declares; otherwise it waits for the owner.
     """
     # Imported here, not at module level: the MCP listing imports this module and
     # its import budget has no room (test_mcp_listing_import_budget).
@@ -276,7 +291,15 @@ def install_app(
 
     # Check if already installed — reject, use update_app() or uninstall first
     hold_app_record_lock(name)
-    existing = _read_installed(name)
+    try:
+        existing = _read_installed(name)
+    except InstalledRecordShapeError as exc:
+        return AppResult(
+            ok=False,
+            name=name,
+            error=f"app {name!r} has a damaged {INSTALLED_META_FILENAME}: {exc}",
+            error_code="app_record_damaged",
+        )
     if existing:
         from kiro_crew.apps.market_source import MARKET_OVERWRITE_HINT, is_market_source
 
@@ -559,6 +582,7 @@ def install_app(
     try:
         prior_grants_text = _approved_grants_snapshot(name)
         prior_startup_text = protected_app_state.read_startup_text(name)
+        prior_held_text = protected_app_state.owner_held_snapshot(name)
     except (OSError, ValueError) as exc:
         return AppResult(
             ok=False,
@@ -568,8 +592,20 @@ def install_app(
         )
     try:
         declared = grant_source(manifest)
-        grants = _consented_grant_entries(declared)
+        grants = _consented_grant_entries(declared, held_consent)
         grants["agentTools"] = _card_approved_agent_tools(name, declared, agent_tools_consent)
+        # Function-local, so this facade owner gains no module name (``_facade_mirror``).
+        from kiro_crew.apps.hosts_grant import GRANT_FAMILY as HOSTS
+        from kiro_crew.apps.hosts_grant import approved_on_install
+
+        grants[HOSTS] = approved_on_install(declared, hosts_consent)
+        # Function-local, so this facade owner gains no module name (``_facade_mirror``).
+        from kiro_crew.apps.builtin_owner_held import record_consent
+
+        # Before the set, as the page's approval: only what this install's card listed,
+        # its agent tools included.
+        shown = {**(held_consent or {}), "agentTools": list(grants["agentTools"])}
+        record_consent(name, grants, shown, replace=True)
         _write_approved_grants(name, grants)
         if not manifest.ui.startup:
             protected_app_state.write_startup_text(name, None)
@@ -583,9 +619,10 @@ def install_app(
     except (OSError, ValueError) as exc:
         try:
             (dest / INSTALLED_META_FILENAME).unlink(missing_ok=True)
+            protected_app_state.restore_owner_held(name, prior_held_text)
             _restore_approved_grants(name, prior_grants_text)
             protected_app_state.write_startup_text(name, prior_startup_text)
-        except OSError as undo_exc:
+        except (OSError, ValueError) as undo_exc:
             logger.error("Failed to undo the install record of app %s: %s", name, undo_exc)
         # The record's write asked for a refresh that may have read it; ask again.
         from kiro_crew.apps.hidden_sessions import request_hiding_refresh
@@ -672,8 +709,9 @@ def update_app(
     builtin-owned record becomes a registry record of *repository* at *commit*
     (``origin=registry``, ``lifecycle=gateway``) in the same transaction. It is
     refused BEFORE anything is mutated unless the record is builtin-owned and the
-    new manifest neither holds back a grant nor adds ``sessionApproval``, so an
-    adopted app keeps its ``enabled`` flag and every approved grant.
+    new manifest neither holds back a grant the adoption does not carry
+    (``builtin_adoption_checks.held_outside_carried``) nor widens session control,
+    so an adopted app keeps its ``enabled`` flag and every approved grant.
     """
     # Imported here, not at module level: the MCP listing imports this module and
     # its import budget has no room (test_mcp_listing_import_budget).
@@ -733,7 +771,15 @@ def update_app(
     # the record's pending state must not depend on a second manifest read.
     hold_app_record_lock(name)
     old_manifest = get_app_manifest(name)
-    existing = _read_installed(name, manifest=old_manifest)
+    try:
+        existing = _read_installed(name, manifest=old_manifest)
+    except InstalledRecordShapeError as exc:
+        return AppResult(
+            ok=False,
+            name=name,
+            error=f"app {name!r} has a damaged {INSTALLED_META_FILENAME}: {exc}",
+            error_code="app_record_damaged",
+        )
     if not existing:
         return AppResult(ok=False, name=name, error=f"app {name!r} is not installed")
 
@@ -800,10 +846,24 @@ def update_app(
         old_permissions=baseline.grants if baseline is not None else grant_source(old_manifest),
         new_permissions=grant_source(manifest),
     )
-    widened_grants = any(_widening_entries(name, approved_grants, grant_source(manifest)).values())
     # Same discriminator as ``manager_builtins._builtin_owns_install`` (a later
     # owner, so not importable here): only ``register_builtin_apps`` writes it.
     builtin_owned = existing.source == "builtin" or existing.origin == "builtin"
+    # What waits is what the record this update writes will hold back, not the outgoing
+    # one; a built-in's record stays the built-in's.
+    from kiro_crew.apps.app_agent_tools import tool_approval  # noqa: PLC0415 - facade cycle
+
+    tools = tool_approval(
+        name,
+        manifest,
+        repository=(
+            None
+            if builtin_owned and _adoption is None
+            else (_adoption.repository if _adoption else source_repository)
+        ),
+    )
+    grant_widening = _widening_entries(name, approved_grants, grant_source(manifest), tools=tools)
+    widened_grants = any(grant_widening.values())
     if _adoption is not None:
         if not builtin_owned:
             return AppResult(
@@ -812,16 +872,85 @@ def update_app(
                 error=f"app {name!r} is not a built-in record",
                 error_code="not_builtin_owned",
             )
-        # An adopted record's agent tools are held to the wheel copy's
-        # (``app_agent_tools._within_wheel_copy``), never to an approved set.
-        adoption_held = _held_back_entries(approved_grants, grant_source(manifest))
-        adoption_held.pop("agentTools", None)
+        # Function-local, so this facade owner gains no module name (``_facade_mirror``).
+        from kiro_crew.apps.builtin_adoption_checks import held_outside_carried
+        from kiro_crew.apps.builtin_host_grants import owner_held_api_entries
+
+        # The held entries an adoption may not carry, from the one answer the adoption
+        # check reads too, so the check and the swap agree on one tree.
+        adoption_held = held_outside_carried(
+            _held_back_entries(approved_grants, grant_source(manifest)),
+            baseline.owner_held_api if baseline is not None else owner_held_api_entries(name),
+        )
         if widened_session_approval or any(adoption_held.values()):
             return AppResult(
                 ok=False,
                 name=name,
                 error="the repository version requests permissions the built-in did not hold",
                 error_code="adoption_would_widen",
+            )
+
+    # An automatic update has no consent moment, so it refuses ANY widening here,
+    # against the manifest that would actually run, before a file moves. The
+    # registry pipeline checks its prefetched manifest earlier to skip the clone;
+    # this is the check that binds.
+    from kiro_crew.apps import update_consent
+
+    if update_consent.permission_widening_refused():
+        from kiro_crew.apps.registry_pipeline.catalog import _version_newer
+
+        # An automatic update installs only a version newer than the one it
+        # replaces. The index it was chosen from can name a newer version than
+        # the source actually carries.
+        if not _version_newer(manifest.version, old_version):
+            return AppResult(
+                ok=False,
+                name=name,
+                error=(
+                    f"the source has version {manifest.version!r}, which is not newer "
+                    f"than the installed {old_version!r}"
+                ),
+                error_code=update_consent.NOT_NEWER_CODE,
+            )
+        if old_manifest is None:
+            # No baseline to compare with, so nothing is known to be approved.
+            sel().log_api_access(
+                caller="app_update",
+                operation="auto_update_consent",
+                outcome="rejected",
+                resources=f"name={name!r} version={manifest.version}",
+                error="installed manifest unreadable",
+            )
+            return AppResult(
+                ok=False,
+                name=name,
+                error=update_consent.UNREADABLE_BASELINE_REFUSAL,
+                error_code=update_consent.NEEDS_CONSENT_CODE,
+            )
+        widened = update_consent.widened_permissions(old_manifest.permissions, manifest.permissions)
+        # The ``desktop`` block is not a ``permissions`` field, but its windows and
+        # shortcuts take effect with the new manifest just the same.
+        widened += update_consent.widened_desktop(old_manifest.desktop, manifest.desktop)
+        # Whatever the Update button would install held back (a staged grant entry
+        # the owner has not approved, ``ui.frameSources`` and ``contributes`` points
+        # included) or turned off (session control it newly reaches) waits for the
+        # owner too, named by family, so the field list above is not the only gate.
+        widened += [f for f, entries in grant_widening.items() if entries and f not in widened]
+        if widened_session_approval and "sessionApproval" not in widened:
+            widened.append("sessionApproval")
+        if widened:
+            sel().log_api_access(
+                caller="app_update",
+                operation="auto_update_consent",
+                outcome="rejected",
+                resources=f"name={name!r} version={manifest.version}",
+                error=",".join(widened),
+            )
+            return AppResult(
+                ok=False,
+                name=name,
+                error=update_consent.consent_refusal(widened),
+                error_code=update_consent.NEEDS_CONSENT_CODE,
             )
 
     # Carry every persisted field forward from ``existing``, overriding only
@@ -890,6 +1019,20 @@ def update_app(
             error=refusal,
         )
         return AppResult(ok=False, name=name, error=refusal)
+
+    # BEFORE the transaction opens, too: an app folder that is a git checkout keeps
+    # its files. The update route and install_from_registry refuse it before they
+    # stop or clone anything; this binds every caller that reaches the swap.
+    checkout = git_checkout_obstruction(dest)
+    if checkout:
+        sel().log_api_access(
+            caller="app_update",
+            operation="git_checkout",
+            outcome="rejected",
+            resources=f"name={name!r}",
+            error=checkout,
+        )
+        return AppResult(ok=False, name=name, error=checkout, error_code="app_update_git_checkout")
 
     # BEFORE the transaction opens, too: the temp name must be free or the
     # gateway's own stale copy (see _temp_data_name_obstruction and install_app).
@@ -1065,6 +1208,12 @@ def update_app(
         _remove_tree(new_pin)
         protected_app_ui.discard(previous_ui)
 
+    # The record write inside the swap left the Crew API grant alone (the approved
+    # set reads as empty while the swap is open); narrow it now, on the live manifest.
+    # Deferred: keeps the Crew API grant code off the facade's import path.
+    from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
+
+    crew_api_grant.after_record_write(name, meta.enabled)
     # Ensure data directory exists
     app_data_dir(name)
     # An adoption runs on the boot path before ``register_builtin_apps``, which

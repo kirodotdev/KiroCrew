@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import type { ReactNode } from 'react'
@@ -7,7 +7,7 @@ import { api } from '../../../api/client'
 import { ALL_UNAVAILABLE } from '../../../api/sharedCrewUi'
 import type { CrewModeResponse } from '../../../api/sharedCrewMode'
 import { useSharedCrewCapabilities, useSharedCrewViewer } from '../../../hooks/sharedCrew/useSharedCrew'
-import { MessageByline, MessageSenderName, OtherSenderBubble, SpeakerHeading, useUserRowSpeaker } from './MessageByline'
+import { MessageByline, MessageSenderName, OtherSenderBubble, SpeakerHeading, useUserRowSpeaker, useUserRowSpeakers } from './MessageByline'
 
 vi.mock('../../../api/client', () => ({ api: { sharedCrewViewer: vi.fn(), sharedCrewCapabilities: vi.fn(), sharedCrewMode: vi.fn(), sharedCrewPeople: vi.fn(), listApps: vi.fn(async () => []) } }))
 const viewer = vi.mocked(api.sharedCrewViewer)
@@ -128,11 +128,13 @@ describe('MessageByline', () => {
   })
 
   it.each([
-    ['capabilities', () => vi.mocked(api.sharedCrewCapabilities).mockReturnValue(new Promise(() => {}))],
-    ['the mode', () => vi.mocked(api.sharedCrewMode).mockReturnValue(new Promise(() => {}))],
-    ['people', () => vi.mocked(api.sharedCrewPeople).mockReturnValue(new Promise(() => {}))],
-    ['a failed mode read', () => vi.mocked(api.sharedCrewMode).mockRejectedValue(new Error('offline'))],
-  ])('while attribution rests on %s not loaded, only the known viewer\'s message is drawn as own', async (_case, arrange) => {
+    // Without the mode's answer the viewer's other ids are not known, so a
+    // stamp that is not the viewer's own id stays held: it may be the owner's.
+    ['capabilities', () => vi.mocked(api.sharedCrewCapabilities).mockReturnValue(new Promise(() => {})), 'held'],
+    ['the mode', () => vi.mocked(api.sharedCrewMode).mockReturnValue(new Promise(() => {})), 'held'],
+    ['people', () => vi.mocked(api.sharedCrewPeople).mockReturnValue(new Promise(() => {})), 'other'],
+    ['a failed mode read', () => vi.mocked(api.sharedCrewMode).mockRejectedValue(new Error('offline')), 'held'],
+  ])('while attribution rests on %s not loaded, only the known viewer\'s message is drawn as own', async (_case, arrange, ann) => {
     arrange()
     const tone = (id: string) => screen.getByTestId('tone-' + id).textContent
     mount(<>
@@ -142,8 +144,8 @@ describe('MessageByline', () => {
     // Before any read answers a stamped message is held: nobody's yet.
     expect(tone('ann')).toBe('held')
     expect(tone('bob')).toBe('held')
-    await waitFor(() => expect(tone('ann')).toBe('other'), { timeout: CHAIN_TIMEOUT_MS })
-    expect(tone('bob')).toBe('own')
+    await waitFor(() => expect(tone('bob')).toBe('own'), { timeout: CHAIN_TIMEOUT_MS })
+    await waitFor(() => expect(tone('ann')).toBe(ann), { timeout: CHAIN_TIMEOUT_MS })
   })
 
   it('labels an author with no recorded person as Unattributed', async () => {
@@ -246,6 +248,42 @@ describe('useUserRowSpeaker', () => {
     expect(spoken()).toEqual(['Research session'])
     expect(owned()).toEqual(['false'])
   })
+
+  it('resolves a whole list as it resolves each row', async () => {
+    const rows = [{ meta: authored('p_bob', 'Bob') }, { meta: authored('p_cy', 'Cy') }, { meta: { turnActor: 'app', appLabel: 'notes-app' } }, { meta: {} }]
+    function List() {
+      const said = useUserRowSpeakers(rows, 's1')
+      return <>{said.map((s, i) => <span key={i} data-testid="spoken" data-own={String(s.own)}>{s.speaker}</span>)}</>
+    }
+    mount(<List />, [SLOT])
+    await waitFor(() => expect(spoken()).toEqual(['You', 'Cy', 'notes-app', 'You']), { timeout: CHAIN_TIMEOUT_MS })
+    expect(owned()).toEqual(['true', 'false', 'false', 'true'])
+  })
+
+  it('does not re-render a list when the slots change and no role it names does', () => {
+    vi.mocked(api.sharedCrewCapabilities).mockReturnValue(new Promise(() => {}))
+    let state = { dashboard: { slots: [{ key: 's1' }] as Array<Record<string, unknown>> } }
+    const listeners = new Set<() => void>()
+    const store = { getState: () => state, subscribe: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }, dispatch: (a: unknown) => a }
+    const rows = [{ meta: { relay: { senderKey: 'dashboard:other', via: 'session_send' } } }, { meta: {} }]
+    let renders = 0
+    function List() {
+      renders += 1
+      const said = useUserRowSpeakers(rows, 's1')
+      return <>{said.map((s, i) => <span key={i} data-testid="spoken">{s.speaker}</span>)}</>
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    render(<Provider store={store as any}><QueryClientProvider client={qc}><List /></QueryClientProvider></Provider>)
+    expect(spoken()).toEqual(['From another chat', 'You'])
+    const before = renders
+    act(() => {
+      state = { dashboard: { slots: [{ key: 's1' }, { key: 'dashboard:new' }] } }
+      listeners.forEach(l => l())
+    })
+    expect(renders).toBe(before)
+    expect(spoken()).toEqual(['From another chat', 'You'])
+  })
 })
 
 // One row as every surface reads it: the bubble, the visible byline, the
@@ -328,7 +366,9 @@ describe('a stamped message while neither the Crew mode nor the viewer is known'
     expect(rows()).toEqual([HELD_ANN, HELD_BOB])
   })
 
-  it('the viewer read answering alone draws a teammate apart, unnamed, and the viewer\'s own as own', async () => {
+  it('the viewer read answering alone draws the viewer\'s own as own and keeps another stamp held', async () => {
+    // The other stamp may be the owner's under another id (a startup-link send
+    // read in a desktop window): only the mode read's `viewer_ids` can say.
     let land: (p: ReturnType<typeof person>) => void = () => {}
     vi.mocked(api.sharedCrewCapabilities).mockReturnValue(pending())
     viewer.mockReturnValue(new Promise(resolve => { land = resolve }))
@@ -336,9 +376,22 @@ describe('a stamped message while neither the Crew mode nor the viewer is known'
     expect(rows()).toEqual([HELD_ANN, HELD_BOB])
     land(person('p_bob', 'Bob'))
     await waitFor(() => expect(rows()).toEqual([
-      ['other', '', 'Ann', 'Ann', 'false'],
+      HELD_ANN,
       ['own', '', 'You', 'You', 'true'],
     ]), { timeout: CHAIN_TIMEOUT_MS })
+  })
+
+  it('a stamp under the owner\'s other id is never drawn as someone else\'s while the mode is pending, then is the owner\'s own', async () => {
+    let answer: (m: typeof MODE) => void = () => {}
+    const owner = person('p_desktop', 'Owner')
+    viewer.mockResolvedValue(owner)
+    vi.mocked(api.sharedCrewMode).mockReturnValue(new Promise(resolve => { answer = resolve }))
+    mount(<Row id="p_link" name="Owner" />, null)
+    await waitFor(() => expect(viewer).toHaveBeenCalled(), { timeout: CHAIN_TIMEOUT_MS })
+    await waitFor(() => expect(api.sharedCrewMode).toHaveBeenCalled(), { timeout: CHAIN_TIMEOUT_MS })
+    expect(row('p_link')).toEqual(['held', '', 'Owner', 'Owner', 'false'])
+    answer({ ...MODE, viewer: owner, viewer_ids: ['p_desktop', 'p_link'] })
+    await waitFor(() => expect(row('p_link')).toEqual(['own', '', 'You', 'You', 'true']), { timeout: CHAIN_TIMEOUT_MS })
   })
 
   it('the mode answering alone on a Crew that attributes names the teammate and, by the viewer it names, leaves the viewer\'s own as own', async () => {

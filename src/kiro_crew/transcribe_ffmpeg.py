@@ -790,12 +790,12 @@ DECODER_NOT_EXECUTABLE = "decoder_not_executable"
 
 #: Windows loader refusals worth naming in the build gate's report. Both mean the
 #: image was rejected BEFORE its entry point ran -- a missing or wrong-version
-#: import -- which is a property of the host, never of the bytes. Spelled as the
-#: signed values ``subprocess`` reports, because CPython surfaces the Windows exit
-#: DWORD through a signed C int.
+#: import -- which is a property of the host, never of the bytes. Keyed by the
+#: unsigned DWORD, which ``subprocess`` reports on Windows; the lookup masks the
+#: code, so a signed spelling of the same status names it too.
 _WINDOWS_LOADER_STATUS: dict[int, str] = {
-    -1073741515: "STATUS_DLL_NOT_FOUND",
-    -1073741511: "STATUS_ENTRYPOINT_NOT_FOUND",
+    0xC0000135: "STATUS_DLL_NOT_FOUND",
+    0xC0000139: "STATUS_ENTRYPOINT_NOT_FOUND",
 }
 
 
@@ -830,9 +830,9 @@ class PackagedDecoderProbe:
 def _decoder_exit_detail(source_path: str, result: subprocess.CompletedProcess[bytes]) -> str:
     """Describe a decoder that authenticated but would not run."""
     code = result.returncode
-    named = _WINDOWS_LOADER_STATUS.get(code)
-    # The unsigned spelling is what a reader can look up; the signed one is what
-    # the log of a failing build will actually have shown them.
+    named = _WINDOWS_LOADER_STATUS.get(code & 0xFFFFFFFF)
+    # The hex spelling is what a reader can look up; the decimal one is what the
+    # log of a failing build will actually have shown them.
     status = f"exit {code} (0x{code & 0xFFFFFFFF:08X}{f', {named}' if named else ''})"
     # Decoded here rather than by asking subprocess for text mode: a loader or
     # dynamic-linker complaint arrives in the host's console encoding, not
@@ -1072,6 +1072,18 @@ _DEMUXER_BY_SUFFIX = {
     ".mkv": "matroska,webm",
     ".aac": "aac",
     ".wma": "asf",
+    ".amr": "amr",
+    ".spx": "ogg",
+    ".wave": "wav",
+    ".3gp": "mov,mp4,m4a,3gp,3g2,mj2",
+    ".3g2": "mov,mp4,m4a,3gp,3g2,mj2",
+    ".m4b": "mov,mp4,m4a,3gp,3g2,mj2",
+    ".mka": "matroska,webm",
+    ".weba": "matroska,webm",
+    ".aif": "aiff",
+    ".aiff": "aiff",
+    ".aifc": "aiff",
+    ".caf": "caf",
 }
 
 
@@ -1110,13 +1122,15 @@ def _input_suffix(audio_path: str) -> str | None:
 
 
 def _forced_demuxer_args(audio_path: str) -> tuple[str, ...]:
-    """``("-f", <demuxer>)`` for a recognized audio suffix, else ``()``.
+    """``("-f", <demuxer>)`` for a recognized audio suffix; OSError otherwise.
 
-    Every import-admissible suffix (``k.IMPORT_AUDIO_EXTENSIONS``) is covered,
-    so an attacker-influenced import input is ALWAYS decoded by the demuxer its
-    validated name promises — never by content sniffing. The empty fallback is
-    reachable only for the gateway's own internal temp files, whose names this
-    process chose itself.
+    Every input is decoded by the demuxer its suffix promises, never by content
+    sniffing. That covers every import-admissible suffix
+    (``k.IMPORT_AUDIO_EXTENSIONS``), every suffix a channel gives a voice note
+    FFmpeg can read, the common audio names of the containers the shipped decoder
+    reads, the suffixes the WAV and Apple native paths take, and the gateway's own
+    temp files. A suffix taken from a sender's file name can be anything, so an
+    unmapped one is refused rather than probed.
     """
     suffix = _input_suffix(audio_path)
     if suffix is None:
@@ -1138,7 +1152,7 @@ def _forced_demuxer_args(audio_path: str) -> tuple[str, ...]:
             # Refuse: a rename may only ever cause a loud refusal, never a
             # sniffed playlist.
             raise OSError(f"descriptor input {audio_path} resolved to unmapped suffix {suffix!r}")
-        return ()
+        raise OSError(f"no demuxer is pinned for {audio_path} (suffix {suffix!r})")
     return ("-f", demuxer)
 
 

@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from acp_runtime_helpers import _answering_send_for_answer
 from test_acp_liveness import FakeProc, _Clock
-from test_acp_stale_recovery import _SilentQueue
+from test_acp_stale_recovery import _answer_the_cancel, _SilentQueue
 
 from conftest import requires_symlinks
 from kiro_crew import platform_compat
@@ -45,7 +45,7 @@ from kiro_crew.acp.session_handle import (
     _watchdog_evidence_class,
     mcp_launch_roster,
 )
-from kiro_crew.acp.types import STOP_REASON_TOOL_STALL
+from kiro_crew.acp.types import STOP_REASON_TOOL_STALL, JsonRpcMessage
 from kiro_crew.config.loader import WatchdogConfig
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -830,6 +830,7 @@ def _handle(wd: WatchdogSettings, verdicts, clock: ManualClock | None = None) ->
     handle._tool_dispatched = True
     handle._inflight_tool = ToolCallState(title="ReadInternalWebsites", command="{}")
     handle._queue = _SilentQueue(clock=clock)  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     handle._oracle.check_tool = verdicts
     return handle
 
@@ -896,6 +897,7 @@ async def test_intermittent_movement_restarts_the_remote_quiet_clock(
     """A stream that moves bytes on every other probe is never cut off, even
     though each flat probe in between carries the remote_flat tag."""
     manual_clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     wd = WatchdogSettings(
         check_after_secs=0.01,
         tool_stall_suspect_secs=999.0,
@@ -921,7 +923,11 @@ async def test_intermittent_movement_restarts_the_remote_quiet_clock(
 
 @pytest.mark.asyncio
 async def test_a_slow_working_probe_does_not_shorten_the_remote_window():
-    """The quiet stretch starts when the WORKING probe returns, not when it began."""
+    """The quiet stretch starts when the WORKING probe returns, not when it began.
+
+    Both stamps read platform_compat.awake_now(), the clock the dispatch loop
+    measures the window on, so the gap compares like with like on every OS.
+    """
     wd = WatchdogSettings(
         check_after_secs=0.01,
         tool_stall_suspect_secs=999.0,
@@ -934,7 +940,7 @@ async def test_a_slow_working_probe_does_not_shorten_the_remote_window():
         seen["n"] += 1
         if seen["n"] == 1:
             time.sleep(0.4)
-            seen["working_done"] = time.monotonic()
+            seen["working_done"] = platform_compat.awake_now()
             return VERDICT_WORKING, "mcp subtree active (io +10B cpu +0t)"
         return _REMOTE
 
@@ -942,7 +948,8 @@ async def test_a_slow_working_probe_does_not_shorten_the_remote_window():
     cancelled_at = {}
 
     async def _cancel(*args, **kwargs):
-        cancelled_at.setdefault("t", time.monotonic())
+        cancelled_at.setdefault("t", platform_compat.awake_now())
+        handle._queue.put_nowait(JsonRpcMessage(id=1, result={"stopReason": "cancelled"}))
 
     handle._runtime.send_notification = AsyncMock(side_effect=_cancel)
 

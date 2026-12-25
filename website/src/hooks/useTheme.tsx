@@ -10,6 +10,7 @@ import {
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { isLookPreviewFrame } from '../utils/lookPreview'
+import { followsStoredTheme } from './themeFollowsStorage'
 import { useThemeSheetsPrewarm } from './themeSheetsPrewarm'
 // Leaf modules, deliberately not `../api/client`: that module is mocked with a
 // bare factory across most of the test corpus, and the replay path below must
@@ -27,6 +28,8 @@ import {
 } from '../utils/themeSchedule'
 import { useThemeSchedule } from './useThemeSchedule'
 import { useThemeModeOverride } from './themeModeOverride'
+import { HIGH_CONTRAST_THEME, contrastActive } from '../utils/contrastPreference'
+import { useContrastPreference } from './useContrastPreference'
 import {
   adoptServerLiquidGlass,
   readLiquidGlass,
@@ -57,6 +60,7 @@ import {
 
 import { i18nT } from '../i18n/t'
 import type { ThemeLoaderIconName } from '../themeLoaderIcons'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type ModePreference = 'dark' | 'light' | 'system' | 'schedule'
 export type ResolvedMode = 'dark' | 'light'
@@ -68,6 +72,15 @@ export interface ThemeEntry {
   custom?: boolean
   /** True for themes installed from a folder/GitHub (read-only), vs editor-created customs. */
   installed?: boolean
+  /** True for a pack that ships with Kiro Crew: it can be picked, not edited or deleted. */
+  official?: boolean
+  /**
+   * True when `label` came from the catalog (`THEME_LABEL_KEY`). Every other name
+   * is a verbatim proper noun, so a picker marks it `translate="no"` and
+   * `data-i18n-opaque` and neither a browser translator nor the render gate
+   * treats it as copy.
+   */
+  translated?: boolean
 }
 
 export interface ThemeFontFace {
@@ -194,6 +207,9 @@ export interface CustomThemeData {
   light: Record<string, string>
   /** Capability tier: 0 color · 1 branded · 2 experience. Absent ⇒ 0. */
   level?: number
+  /** `'palette'` when an installed pack's theme.json opts its Settings icon
+   *  tiles into its palette (`buildCustomThemeCss`). Absent: the fixed hues. */
+  settingsTiles?: 'palette'
   /** L1/L2 asset descriptor from the backend (installed themes only). */
   assets?: ThemeAssets
 }
@@ -220,9 +236,16 @@ export function themeDataAttribute(colorTheme: ColorTheme, mode: ResolvedMode): 
   return colorTheme === 'emerald' ? mode : `${colorTheme}-${mode}`
 }
 
-function applyTheme(colorTheme: ColorTheme, mode: ResolvedMode, pref: ModePreference) {
+function applyTheme(
+  colorTheme: ColorTheme,
+  mode: ResolvedMode,
+  pref: ModePreference,
+  highContrast: boolean = contrastActive(),
+) {
   const el = document.documentElement
-  el.dataset.theme = themeDataAttribute(colorTheme, mode)
+  // The Contrast setting swaps the painted palette only; `colorTheme` (the
+  // user's pick) is untouched, so turning the setting off restores it.
+  el.dataset.theme = themeDataAttribute(highContrast ? HIGH_CONTRAST_THEME : colorTheme, mode)
   el.dataset.mode = mode
   // The PREFERENCE, exposed separately from the resolved mode because the two
   // mean different things to the Electron shell. `data-mode` is what to paint;
@@ -350,6 +373,7 @@ export interface OverridesDropReport {
 function applyThemeOverrides(theme: CustomThemeData | undefined): Promise<OverridesDropReport | null> {
   const myToken = ++_overridesToken
   document.getElementById(_OVERRIDES_ID)?.remove()
+  _overridesEl = null
   const slug = theme ? safeSlug(theme.slug) : ''
   if (!theme?.assets?.hasOverrides || !slug) return Promise.resolve(null)
   if (typeof fetch !== 'function') return Promise.resolve(null)
@@ -378,13 +402,30 @@ function applyThemeOverrides(theme: CustomThemeData | undefined): Promise<Overri
       const style = document.createElement('style')
       style.id = _OVERRIDES_ID
       style.textContent = scoped
-      document.head.appendChild(style)
+      _overridesEl = style
+      if (!_overridesSuspended) document.head.appendChild(style)
       return report
     })
     .catch(() => {
       /* fetch failure → no overrides (silent) */
       return null
     })
+}
+
+/**
+ * While the High Contrast palette is painted, an installed pack's overrides.css
+ * must not apply: its allowed `body` rules can set the colour tokens below the
+ * root palette and undo the setting. The scoped style element is kept out of the
+ * document meanwhile and put back when contrast is no longer wanted, so
+ * switching needs no refetch.
+ */
+let _overridesSuspended = false
+let _overridesEl: HTMLStyleElement | null = null
+
+function suspendThemeOverrides(suspended: boolean) {
+  _overridesSuspended = suspended
+  if (suspended) _overridesEl?.remove()
+  else if (_overridesEl && !_overridesEl.isConnected) document.head.appendChild(_overridesEl)
 }
 
 interface ResolvedThemeBranding {
@@ -509,7 +550,7 @@ function builtinThemes(): ThemeEntry[] {
     // would otherwise resolve to an inherited Object.prototype member and hand a
     // function to i18next.
     Object.prototype.hasOwnProperty.call(THEME_LABEL_KEY, t.value)
-      ? { ...t, label: i18nT(THEME_LABEL_KEY[t.value]) }
+      ? { ...t, label: i18nT(THEME_LABEL_KEY[t.value]), translated: true }
       : t,
   )
 }
@@ -557,6 +598,16 @@ export function getRegisteredThemes(): readonly ThemeEntry[] {
   return REGISTERED_THEMES
 }
 
+/** The themes an edition registered when its modules loaded: what the first
+ *  reset sees, since a test file imports every module before its first test. */
+let loadedThemes: ThemeEntry[] | null = null
+/** Test seam: back to the themes registered at load, dropping any a test added. */
+function __resetRegisteredThemesForTests(): void {
+  loadedThemes ??= [...REGISTERED_THEMES]
+  REGISTERED_THEMES.splice(0, REGISTERED_THEMES.length, ...loadedThemes)
+}
+registerModuleStateReset(__resetRegisteredThemesForTests)
+
 const SYNC_EVENT = 'mc-theme-sync'
 export const CUSTOM_THEMES_CHANGED_EVENT = 'mc-custom-themes-changed'
 
@@ -582,6 +633,14 @@ export interface ThemeContextValue {
   /** The last `setSchedule` save was refused; this device still uses those times. */
   scheduleSaveFailed: boolean
   colorTheme: ColorTheme
+  /**
+   * The theme the shell paints: `HIGH_CONTRAST_THEME` while the Contrast setting
+   * wants it, otherwise `colorTheme`. Every reader that DRAWS from an installed
+   * pack (its code theme, overlays, top-bar strip) reads this, so the pack's
+   * own colour sources cannot undo the setting; a reader that edits or sends
+   * the user's pick (settings, consent, the chat wire) keeps `colorTheme`.
+   */
+  paintedTheme: ColorTheme
   setColorTheme: (t: ColorTheme) => void
   /**
    * True while an *installed* theme's async assets (branding + runtime-scoped
@@ -642,6 +701,8 @@ export interface ThemeContextValue {
   themeBootReady: boolean
   /** The boot read answered. `themeBootReady` also turns true when it failed. */
   themeBootRead: boolean
+  /** Ask for the boot read again, after it failed. */
+  retryThemeBoot: () => void
   markOnboarded: () => void
   markImportOnboarded: () => void
   addCustomTheme: (data: Omit<CustomThemeData, 'slug'> & { slug?: string }) => Promise<CustomThemeData>
@@ -824,7 +885,7 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
         })
         .catch(() => null)
     : Promise.resolve(null)
-  let res: { themes?: Array<{ slug: string; name: string; emoji: string; source?: string }> }
+  let res: { themes?: Array<{ slug: string; name: string; emoji: string; source?: string; official?: boolean }> }
   try {
     res = await api.themes()
   } catch (e) {
@@ -845,6 +906,7 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
     label: `${t.emoji} ${t.name}`,
     custom: true,
     installed: t.source === 'installed',
+    official: t.official === true,
   }))
   const catalogSlugs = new Set<string>(entries.map((t) => t.slug))
   const early = await earlyDetail
@@ -1149,8 +1211,8 @@ function useThemeState(): ThemeContextValue {
   // errored queries with NO data, so a catalog that already held a snapshot
   // when its refresh met a terminal auth denial would keep that stale
   // snapshot (a deleted pack still listed) until something else invalidated
-  // it. `mc-auth-recovered` fires only on a 2xx or an accepted token paste,
-  // never on the banner's X.
+  // it. `mc-auth-recovered` fires only on a 2xx, an accepted token paste or
+  // the desktop app's accepted sign-in, never on the banner's X.
   useEffect(() => {
     const handler = () => {
       void queryClient
@@ -1187,7 +1249,7 @@ function useThemeState(): ThemeContextValue {
 
   // Fetch workspace theme config from server on boot.
   // Server is the source of truth; localStorage is a render cache.
-  const { data: bootData, isFetched: themeBootFetched } = useQuery({
+  const { data: bootData, isFetched: themeBootFetched, refetch: retryThemeBoot } = useQuery({
     queryKey: ['theme-boot'],
     queryFn: () => api.themeBoot(),
     staleTime: Infinity,  // only need it once on mount
@@ -1310,6 +1372,7 @@ function useThemeState(): ThemeContextValue {
   // Computed from the same inputs on every render, it is right for the current
   // selection whenever the catalog or the detail map changes. False until the
   // catalog has loaded so an uncached cold load keeps its custom attribute.
+  const { active: highContrast } = useContrastPreference()
   const activeSlugForFailure = activeCustomSlug(colorTheme)
   const installedThemeLoadFailed =
     customThemesLoaded
@@ -1335,9 +1398,9 @@ function useThemeState(): ThemeContextValue {
     // borrowed mode is painted it is handed the person's own resolved mode as the preference:
     // the process-wide native theme never takes the borrowed one.
     const shellPref = modeOverride !== null && mode === 'schedule' ? resolved : mode
-    applyTheme(unstyledFailure ? DEFAULT_COLOR_THEME : colorTheme, painted, shellPref)
+    applyTheme(unstyledFailure ? DEFAULT_COLOR_THEME : colorTheme, painted, shellPref, highContrast)
     bumpThemeVersion()
-  }, [painted, modeOverride, resolved, colorTheme, mode, bumpThemeVersion, installedThemeLoadFailed])
+  }, [painted, modeOverride, resolved, colorTheme, mode, bumpThemeVersion, installedThemeLoadFailed, highContrast])
 
   // Tell the Electron shell which mode PREFERENCE is active, so it can set
   // `nativeTheme.themeSource` to match ('system' under Auto). Pushed on change
@@ -1396,12 +1459,11 @@ function useThemeState(): ThemeContextValue {
     return () => window.removeEventListener(SYNC_EVENT, handler)
   }, [])
 
-  // The look-preview frame (utils/lookPreview.ts) mirrors the parent document's
-  // picks: the parent writes `mc-theme` / `mc-color-theme` as the user chooses,
-  // and `storage` delivers each write here. Only in that frame -- an ordinary
-  // tab keeps the gateway as its source of truth.
+  // The documents that follow another document's picks (themeFollowsStorage.ts):
+  // the picker writes `mc-theme` / `mc-color-theme`, and `storage` delivers
+  // each write here. An ordinary tab keeps the gateway as its source of truth.
   useEffect(() => {
-    if (!isLookPreviewFrame()) return
+    if (!followsStoredTheme()) return
     const onStorage = (e: StorageEvent) => {
       if (e.key === 'mc-theme' || e.key === null) {
         const m = (localStorage.getItem('mc-theme') as ModePreference) || 'system'
@@ -1480,6 +1542,9 @@ function useThemeState(): ThemeContextValue {
   // the previous cleanup even when the new run is skipped — a flag there would
   // orphan the in-flight settle and wedge the "Applying…" indicator.
   const applyGenerationRef = useRef(0)
+  useEffect(() => {
+    suspendThemeOverrides(highContrast)
+  }, [highContrast])
   useEffect(() => {
     const active = colorTheme.startsWith('custom-')
       ? customThemeDataMap.get(colorTheme.slice('custom-'.length))
@@ -1718,6 +1783,7 @@ function useThemeState(): ThemeContextValue {
     setSunSchedule,
     scheduleSaveFailed,
     colorTheme,
+    paintedTheme: highContrast ? HIGH_CONTRAST_THEME : colorTheme,
     setColorTheme,
     themeSwitching,
     overridesDropReport,
@@ -1738,6 +1804,7 @@ function useThemeState(): ThemeContextValue {
     importOnboarded,
     themeBootReady,
     themeBootRead: !!bootData,
+    retryThemeBoot,
     markOnboarded,
     markImportOnboarded,
     addCustomTheme,

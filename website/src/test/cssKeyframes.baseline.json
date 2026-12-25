@@ -1,0 +1,19 @@
+{
+  "src/apps/crew-companion/breathing.css": 2,
+  "src/apps/crew-companion/bubble.css": 3,
+  "src/apps/crew-companion/panel.css": 2,
+  "src/apps/crew-companion/petMotion.css": 7,
+  "src/apps/mochi/src/renderer/ChatPanel.tsx": 9,
+  "src/apps/mochi/src/renderer/ChatPanelPinnedFiles.tsx": 2,
+  "src/apps/mochi/src/renderer/PetWidget.tsx": 2,
+  "src/apps/mochi/src/renderer/WatchlistPanel.tsx": 3,
+  "src/components/crewIconMotion.css": 5,
+  "src/components/fileChangeChipsCss.ts": 2,
+  "src/lib/kiroGhostAvatar.ts": 20,
+  "src/lib/widgetSrcdoc.ts": 1,
+  "src/styles/chat-transcript.css": 10,
+  "src/styles/focus-and-state-cues.css": 2,
+  "src/styles/layout-morph.css": 4,
+  "src/styles/sidebar-and-side-panel.css": 1,
+  "src/tailwind-theme.css": 16
+}

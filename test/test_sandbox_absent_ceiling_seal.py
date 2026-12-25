@@ -412,7 +412,10 @@ class TestSealAppliesToAPreviouslyAbsentCeiling:
         One that cannot be created would stay writable inside the sandbox, so the spawn
         is refused; one this spawn created is required, so the launcher refuses it gone.
         """
-        (ledger,) = sandbox._resolved_mate_ledger_targets()
+        ledger, revoked, journal = sandbox._resolved_mate_ledger_targets()
+        assert os.path.basename(ledger) == "migrated.json"
+        assert os.path.basename(revoked) == "revoked-approvals.json"
+        assert os.path.basename(journal) == "revoked-approvals.next.json"
         assert ledger.startswith(str(tmp_path) + os.sep)
         assert os.path.isdir(os.path.dirname(os.path.dirname(ledger)))
         assert not os.path.lexists(ledger)
@@ -785,6 +788,19 @@ class TestADanglingSymlinkRefusesTheSpawn:
 
         with pytest.raises(sandbox.SandboxCeilingUnsealable):
             sandbox._materialize_sealable_ceilings()
+
+    def test_a_dangling_strict_leaf_is_told_to_remove_the_link(self, crew_home):
+        """Repointing cannot work at this name: it refuses every link, resolving or not."""
+        target = crew_home / "channel-host"
+        target.symlink_to(crew_home / "no-such-dir")
+
+        with pytest.raises(sandbox.SandboxCeilingUnsealable) as err:
+            sandbox._materialize_sealable_ceilings()
+
+        assert str(target) in str(err.value)
+        assert "Remove the link" in str(err.value)
+        assert "repoint" not in str(err.value)
+        assert target.is_symlink()
 
     def test_the_squatter_is_never_removed(self, crew_home):
         """Removing it is the data-loss path this refusal exists to avoid."""

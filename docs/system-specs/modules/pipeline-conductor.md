@@ -125,6 +125,12 @@ arguments, so trusting the five bundled scripts cannot be told apart from
 trusting arbitrary shell. A conductor session that was not armed therefore stalls
 on its first probe, not on its first intervention.
 
+Its chat's `[AWS ACCESS]` line is the dispatch-only conductor's
+(`aws_access.conductor_note`): AWS work is a work item for a worker, whose own
+chat gets a chat's note, and where its charter lets it run `aws` itself it runs
+it plainly and, when `aws` finds no credentials or no profile, does not retry it
+and calls `aws_access` once.
+
 After the initial seed, every direct Pipeline Conductor message to an existing
 worker passes `steer: true`. Rulings, corrections, nudges, resume requests and
 follow-ups therefore reach a busy worker's current turn instead of queueing
@@ -192,6 +198,11 @@ the exit code: `CLAIM` 0, `UNKNOWN` 3, `SKIP` 10, `CLOSE` 11, `REVIEW` 13. Two
 rules are load-bearing. `UNKNOWN` is never permission. And `REVIEW` is a closure
 request read out of the item's prose, which the conductor confirms itself,
 because prose never closes an item.
+
+`CLOSE` needs a merged pull request that claims to close the item, landed on the
+base, and merged after the item's last `reopened` timeline event. A fix that
+merged before the reopen decides nothing, so the item falls through to the
+remaining checks.
 
 Check 6, `forge_claim`, enforces the cross-operator lock live: it reads the
 item's `claimed` / `in-progress` label and its assignees. Either one is a claim,
@@ -306,7 +317,11 @@ as pod-verified. The check therefore fails closed rather than defaulting to
 `best_effort`; the accepted set is declared once, in the script's `_ENUMS` table,
 which is also the seam a future closed field registers in. An ABSENT field is not
 an error (omission is how a pipeline asks for its documented default), while an
-explicit `null` is a value and is refused.
+explicit `null` is a value and is refused. The spec is parsed through
+`user_json.loads_user_json`, so one leading UTF-8 byte order mark (Windows
+PowerShell 5.1's `Set-Content -Encoding UTF8`) is dropped, and a UTF-16 spec (its
+`>` redirect) is refused with `wide_bom_reason`'s "it is saved as UTF-16; re-save
+it as UTF-8" instead of the decoder's message.
 
 The spec path itself is operator-supplied, so the read is a GATED read: the file
 goes through `hooks.safe_read_file`, which re-checks the RESOLVED target against
@@ -446,8 +461,8 @@ schema. Unbuilt, and deliberately not described above as behaviour:
 - Five RFC decisions remain open.
 
 Related but separate: `issue_radar_crew_read` / `issue_radar_crew_record` are the
-**Issue Radar** app's own repository crew ledger, owned by
-[issue-radar.md](issue-radar.md). The pipeline conductor does not mount them and
+**Issue Radar** app's own repository crew ledger, owned by that app's
+repository. The pipeline conductor does not mount them and
 is not granted them; its durable state is the session work ledger
 ([session-work-ledger.md](session-work-ledger.md)) plus
 `conductor-status/v1`. The work-ledger tool family generalized from the Issue
@@ -460,8 +475,9 @@ pipeline conductor auto-approves `work_ledger_read`, `work_ledger_record` and
 `work_ask_record` (the shared protocol's relay step: a person wait counts on any
 surface only once its ask is recorded); the
 worker verbs stay gated. The shared protocol block ends with the goal conductors'
-`user_times` rule, the same copy: the work-ledger, GitHub and log stamps the
-conductor reads are UTC, so a time it writes for the person is converted to the zone
+`user_times` rule, the same copy: the GitHub and CI run log stamps the conductor
+reads are UTC and the work-ledger stamps carry the gateway host's own offset (its
+wake times UTC), so a time it writes for the person is converted by its own offset to the zone
 `[CURRENT DATE]` names.
 
 One sibling agent shares this one's installer mechanics and nothing else:

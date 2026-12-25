@@ -19,7 +19,7 @@ def _no_browser_host_lookups(_floor_monkeypatch):
     ``host_vet`` resolves every public host name the browser route opens, so a route
     test on ``https://example.com/`` would ask a real DNS server. A public answer keeps
     the gate as it is without the lookup; a test of the lookup sets ``host_vet.resolve``
-    itself. The answer cache starts empty in each test.
+    itself. The answer cache and the in-flight lookups start empty in each test.
     Rebound only when the module is already imported.
     """
     vet = sys.modules.get("kiro_crew.browser_harness.host_vet")
@@ -30,4 +30,6 @@ def _no_browser_host_lookups(_floor_monkeypatch):
 
         _floor_monkeypatch.setattr(vet, "resolve", _public)
         _floor_monkeypatch.setattr(vet, "_cache", {})
+        # A lookup a test left running must not be joined by the next one.
+        _floor_monkeypatch.setattr(vet, "_inflight", {})
     yield

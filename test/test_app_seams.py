@@ -37,7 +37,7 @@ def _fresh_process(code: str) -> subprocess.CompletedProcess[str]:
 @pytest.fixture()
 def registry(monkeypatch):
     """The real registry with the shipped providers loaded, restored after the test."""
-    seams.crew_runtime()
+    seams.provider(seams.SEAM_CREW_RUNTIME)
     monkeypatch.setattr(seams, "_providers", dict(seams._providers))
     monkeypatch.setattr(seams, "_builtin_providers", dict(seams._builtin_providers))
     return seams._providers
@@ -48,7 +48,8 @@ def unloaded_registry(monkeypatch):
     """An empty registry whose next lookup imports every builtin seams module again."""
     from kiro_crew.apps import builtins
 
-    seams.crew_runtime()  # so every module the load imports is one teardown puts back
+    # So every module the load imports is one teardown puts back.
+    seams.provider(seams.SEAM_CREW_RUNTIME)
     monkeypatch.setattr(seams, "_builtins_loaded", False)
     monkeypatch.setattr(seams, "_providers", {})
     monkeypatch.setattr(seams, "_builtin_providers", {})
@@ -189,7 +190,7 @@ class TestAnInstalledCopyOfABuiltin:
 
     def test_the_load_records_every_provider_it_registers(self, unloaded_registry):
         """Each shipped builtin's provider is kept for a hand-back, not only aws-control's."""
-        seams.crew_runtime()
+        seams.provider(seams.SEAM_CREW_RUNTIME)
         assert seams._providers, "no builtin registered a seam"
         assert seams._builtin_providers == seams._providers
 
@@ -233,7 +234,7 @@ class TestWorkerSlotModes:
 
 class TestTheShippedProviders:
     def test_aws_control_provides_all_three_seams(self):
-        seams.crew_runtime()
+        seams.provider(seams.SEAM_CREW_RUNTIME)
         for seam in (
             seams.SEAM_CREW_RUNTIME,
             seams.SEAM_AWS_ACCOUNT_POLICY,
@@ -242,11 +243,11 @@ class TestTheShippedProviders:
             assert seams._providers[seam][0] == "aws-control", seam
 
     def test_a_lookup_does_not_load_the_apps_backend(self):
-        """A CLI process that asks for the runtime must not pay for the app's routes."""
+        """A CLI process that asks a seam must not pay for the app's routes."""
         code = (
             "import sys\n"
             "from kiro_crew.apps import seams\n"
-            "assert seams.crew_runtime() is not None\n"
+            "assert seams.aws_account_policy() is not None\n"
             "loaded = sorted(m for m in sys.modules\n"
             "                if m.startswith('kiro_crew.apps.builtins.aws_control.backend'))\n"
             "print(loaded)\n"
@@ -279,14 +280,6 @@ class TestTheShippedProviders:
             accounts, "classify_profile", AsyncMock(return_value=accounts.KIND_OTHER)
         )
         assert asyncio.run(policy.is_sso_profile("x")) is False
-
-    def test_the_bundle_digest_is_the_packaging_builders(self, monkeypatch, tmp_path):
-        from kiro_crew.apps.builtins.aws_control.crew.packaging import build
-
-        monkeypatch.setattr(build, "bundle_digest", lambda path: f"digest:{path.name}")
-        runtime = seams.crew_runtime()
-        assert runtime is not None
-        assert runtime.bundle_digest(tmp_path) == f"digest:{tmp_path.name}"
 
 
 class TestCoreCallersWithNoProvider:
@@ -459,7 +452,7 @@ class TestAnAdoptedTreeWhoseWheelCopyIsGone:
     def test_a_broken_tree_is_skipped(self, adopted_tree, tmp_path):
         (tmp_path / "fixture-app" / "backend" / "seams.py").write_text("raise RuntimeError\n")
         assert seams.provider("fixture_seam") is None
-        assert seams.crew_runtime() is not None, "one broken tree took the wheel copies down"
+        assert seams.aws_account_policy() is not None, "one broken tree took the wheel copies down"
 
     def test_a_shipped_copy_is_never_loaded_from_its_tree(self, adopted_tree, tmp_path):
         root = tmp_path / "builtins"

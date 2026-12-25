@@ -20,6 +20,11 @@
 // only way out. Bringing it back on launch leaves a user who pressed F11 once
 // with a window, splash included, that has no visible control to leave it.
 // The caller passes `restoreFullScreen: false` there.
+//
+// A maximized flag is restored on every platform the same way: the window is
+// built at its normal bounds and then maximized, so un-maximizing returns there.
+// Under X11 a maximized window can report the maximized frame as its normal
+// bounds; captureWindowState then keeps the frame saved last.
 
 const DEFAULT_BOUNDS = { width: 1280, height: 860 };
 const MIN_SIZE = { width: 550, height: 600 };
@@ -30,6 +35,8 @@ const MIN_SIZE = { width: 550, height: 600 };
 const VISIBLE_MARGIN = 80;
 
 const isFiniteNum = (v) => typeof v === "number" && Number.isFinite(v);
+const sameFrame = (a, b) =>
+  !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 
 /**
  * True if the window rect overlaps some display's work area by VISIBLE_MARGIN
@@ -61,11 +68,12 @@ function isVisibleOn(displays, b) {
  *   - Saved position not visible on any         -> drop x/y (OS centers it),
  *     connected display                            keep the (valid) size.
  *   - fullScreen is carried through as a boolean only — never the fs frame.
+ *     So is maximized — never the maximized frame.
  *   - restoreFullScreen: false                  -> fullScreen is always false.
  *
  * @param {*} saved  Raw value read from persistent storage (may be undefined).
  * @param {{displays?:Array, defaults?:{width:number,height:number}, minSize?:{width:number,height:number}, restoreFullScreen?:boolean}} [opts]
- * @returns {{width:number, height:number, fullScreen:boolean, x?:number, y?:number}}
+ * @returns {{width:number, height:number, fullScreen:boolean, alwaysOnTop:boolean, maximized:boolean, x?:number, y?:number}}
  */
 function sanitizeWindowState(saved, opts = {}) {
   const defaults = opts.defaults || DEFAULT_BOUNDS;
@@ -73,8 +81,9 @@ function sanitizeWindowState(saved, opts = {}) {
   const displays = Array.isArray(opts.displays) ? opts.displays : [];
 
   const fullScreen = opts.restoreFullScreen !== false && !!(saved && saved.fullScreen);
-  // Legacy saved states predate the key; !! coerces missing/odd values to false.
+  // Legacy saved states predate these keys; !! coerces missing/odd values to false.
   const alwaysOnTop = !!(saved && saved.alwaysOnTop);
+  const maximized = !!(saved && saved.maximized);
 
   let width = isFiniteNum(saved && saved.width) ? saved.width : null;
   let height = isFiniteNum(saved && saved.height) ? saved.height : null;
@@ -85,7 +94,7 @@ function sanitizeWindowState(saved, opts = {}) {
     height = defaults.height;
   }
 
-  const result = { width, height, fullScreen, alwaysOnTop };
+  const result = { width, height, fullScreen, alwaysOnTop, maximized };
 
   const x = isFiniteNum(saved && saved.x) ? saved.x : null;
   const y = isFiniteNum(saved && saved.y) ? saved.y : null;
@@ -101,9 +110,15 @@ function sanitizeWindowState(saved, opts = {}) {
 /**
  * Capture the geometry to persist from a live BaseWindow/BrowserWindow.
  *
- * Uses getNormalBounds() so we NEVER store the fullscreen (or maximized) frame
- * as the literal window size — only the size to return to when fullscreen is
- * exited. The fullscreen state is stored as a separate flag.
+ * Uses getNormalBounds() so the stored size is the frame to return to, not the
+ * fullscreen or maximized frame. The fullscreen and maximized states are stored
+ * as separate flags.
+ *
+ * `saved` is the state stored last. Under X11, Electron loses the restore frame
+ * of a window that the window manager maximized or that was maximized right
+ * after it was built: getNormalBounds() then returns the maximized frame. A
+ * maximized window whose normal bounds equal its live bounds keeps the saved
+ * frame instead, so a quit while maximized keeps the size to un-maximize to.
  *
  * `transientFullScreen` marks a fullscreen a page raised (html-fullscreen.js
  * tracks it when a `<video>`'s fullscreen button makes Electron raise the window)
@@ -115,24 +130,34 @@ function sanitizeWindowState(saved, opts = {}) {
  *
  * @param {object} [opts]
  * @param {boolean} [opts.transientFullScreen] - current fullscreen is app-raised
- * @returns {{x:number,y:number,width:number,height:number,fullScreen:boolean}|null}
+ * @param {*} [opts.saved] - the state stored last (may be null or malformed)
+ * @returns {{x:number,y:number,width:number,height:number,fullScreen:boolean,alwaysOnTop:boolean,maximized:boolean}|null}
  */
 function captureWindowState(win, opts = {}) {
   if (!win || (typeof win.isDestroyed === "function" && win.isDestroyed())) return null;
-  const fullScreen = opts.transientFullScreen
-    ? false
-    : typeof win.isFullScreen === "function"
-      ? win.isFullScreen()
-      : false;
+  const isFullScreen = typeof win.isFullScreen === "function" ? win.isFullScreen() : false;
+  const fullScreen = opts.transientFullScreen ? false : isFullScreen;
+  // A fullscreen window is never recorded as maximized, so the fullscreen
+  // restore never meets a maximize() on the next launch.
+  const maximized = !isFullScreen && typeof win.isMaximized === "function" && win.isMaximized();
   const alwaysOnTop = typeof win.isAlwaysOnTop === "function" ? win.isAlwaysOnTop() : false;
-  const b =
+  let b =
     (typeof win.getNormalBounds === "function"
       ? win.getNormalBounds()
       : typeof win.getBounds === "function"
         ? win.getBounds()
         : null) || {};
   if (!isFiniteNum(b.width) || !isFiniteNum(b.height)) return null;
-  return { x: b.x, y: b.y, width: b.width, height: b.height, fullScreen, alwaysOnTop };
+  const saved = opts.saved;
+  if (
+    maximized &&
+    typeof win.getBounds === "function" &&
+    sameFrame(b, win.getBounds()) &&
+    saved && isFiniteNum(saved.width) && isFiniteNum(saved.height)
+  ) {
+    b = { x: saved.x, y: saved.y, width: saved.width, height: saved.height };
+  }
+  return { x: b.x, y: b.y, width: b.width, height: b.height, fullScreen, alwaysOnTop, maximized };
 }
 
 module.exports = {

@@ -186,7 +186,7 @@ def parse_filters(raw: dict[str, Any]) -> dict[str, Any]:
         if refs:
             filters["ref"] = list(dict.fromkeys(refs))
     if "box" in raw:
-        filters["box"] = parse_box(raw["box"])
+        filters["box"] = parse_disc_boxes(raw["box"])
         layout = raw.get("box_layout")
         if not isinstance(layout, str) or not layout.strip() or len(layout) > _MAX_VALUE_LENGTH:
             raise FacetError("A box needs the layout it was drawn on (box_layout).")
@@ -271,13 +271,55 @@ def parse_box(raw: Any) -> list[float]:
     return parts
 
 
+#: Most disc boxes one box select may name: past the discs of any store the
+#: graph draws (the layout file refuses more than it has).
+MAX_DISC_BOXES = 2048
+
+
+#: The one text a malformed graph box answers with: the record filter's own
+#: refusal (``memory_edit``), since the page shows a refusal's text as it is.
+BAD_FILTER = "Invalid memory filter."
+
+
+def _number(v: Any) -> bool:
+    """A JSON number that is a finite double (an integer too large for one is not)."""
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(float(v))
+    except OverflowError:
+        return False
+
+
+def parse_disc_boxes(raw: Any) -> list[list[float]]:
+    """A memory graph box select: one box per disc it covers, each
+    ``[disc, x0, y0, x1, y1]`` in the layout's build frame, the disc an integer
+    named once, at most :data:`MAX_DISC_BOXES` of them."""
+    if not isinstance(raw, list) or not 0 < len(raw) <= MAX_DISC_BOXES:
+        raise FacetError(BAD_FILTER)
+    out: list[list[float]] = []
+    for item in raw:
+        if not (
+            isinstance(item, list)
+            and len(item) == 5
+            and all(_number(v) for v in item)
+            and isinstance(item[0], int)
+            and abs(item[0]) < 2**31
+        ):
+            raise FacetError(BAD_FILTER)
+        out.append([item[0], *(float(v) for v in item[1:])])
+    if len({b[0] for b in out}) != len(out):
+        raise FacetError(BAD_FILTER)
+    return out
+
+
 def resolve_box(
-    filters: dict[str, Any], ids_in_box: Callable[[list[float], list[str]], Any]
+    filters: dict[str, Any], ids_in_box: Callable[[list[list[float]], list[str]], Any]
 ) -> dict:
     """*filters* with a ``box`` resolved, once, into the ids the graph places
     inside it (:data:`BOX_IDS`); unchanged without a box.
 
-    *ids_in_box* answers ``(box, kinds)`` from the store's graph layout. A summary's
+    *ids_in_box* answers ``(disc boxes, kinds)`` from the store's graph layout. A summary's
     ``id`` is the graph's id for it: an experience's id, a fact's or lesson's key.
     """
     if "box" not in filters:

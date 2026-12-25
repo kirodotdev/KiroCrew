@@ -66,6 +66,13 @@ TRANSIENT_NOTICE_GIVE_UP = "transient_give_up"
 #: The terminal row of a throttle ladder that ends without a re-send.
 TRANSIENT_NOTICE_THROTTLE_GIVE_UP = "transient_throttle_give_up"
 
+#: ``meta[...]`` on a turn's plain terminal error card naming what ended the turn, so
+#: a reader of the slot read need not match the card's prose. Not ``kind``: that
+#: picks the card the dashboard draws, and these cards stay plain.
+ERROR_KIND_META_KEY = "error_kind"
+#: A throttle the transport tagged (``AcpError.throttle``) ended the turn.
+THROTTLE_ERROR_KIND = "throttle"
+
 #: ``meta[...]`` on the row that tells the person the host declined a tool
 #: approval on their behalf; the value is that decline's ``DENY_CAUSE_APPROVAL_*``.
 #: The host's notice to the agent about the decline is folded into the turn the
@@ -608,8 +615,10 @@ def _validate_tool_name(tool_name: str, *, is_shell: bool = False, canonical_nam
 #
 #   ``chat_utils_slots`` -- a slot's session, history and transcript keys, and its memory mode
 #   ``chat_utils_display`` -- display redaction and preparing stored rows for the wire
-#   ``chat_utils_turn_text`` -- what a turn's final text claims: promise-only, leaked tool calls
-#   ``chat_utils_injected_rows`` -- the rows the runner injects, their kinds, the next message
+#   ``chat_utils_turn_text`` -- what a turn's final text claims: promise-only, leaked tool calls,
+#       a provider-only token-budget banner
+#   ``chat_utils_injected_rows`` -- the rows the runner injects, their kinds and recovery
+#       provenance, the next message
 #   ``chat_utils_turn_recovery`` -- how a turn ended and whether the runner continues it
 #   ``chat_utils_awaits`` -- cancellation-safe awaits for handlers that must finish a write
 #   ``chat_utils_completion`` -- the end of a turn: sub-agent probes, the done payload
@@ -742,6 +751,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _EMPTY_AUTO_CONTINUE_MSG,
         _POSTTOKEN_RECOVER_MSG,
         _PROMISE_ONLY_CONTINUE_MSG,
+        _QUIET_END_REFUSED_CONTINUE_MSG,
+        _REFUSED_CALL_NO_REPLY_CONTINUE_MSG,
         _SYNTHETIC_RECOVERY_MSGS,
         _SYSTEM_INJECTION_KINDS,
         APP_AGENT_REFUSED_KIND,
@@ -751,9 +762,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         AUTOMATION_NOTICE_KIND,
         AUTOMATION_STEER_META,
         AUTOMATION_STEER_WIRE_KEY,
+        CARRIED_USER_SEGMENT_META_KEY,
         COMPOSER_SEND_META,
         CONTEXT_OVERFLOW_KIND,
         CRON_NOTIFICATION_KIND,
+        DRAINS_ALONE_META,
         EMPTY_TURN_NOTICE_KIND,
         FALSE_TOOL_BLOCKER_REPLAY_KIND,
         GATEWAY_PROMPT_INJECT_KINDS,
@@ -763,12 +776,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         KIRO_CLI_SIGN_IN_KIND,
         MCP_APP_MESSAGE_KIND,
         MCP_SIGN_IN_UNSUPPORTED_NOTICE_KIND,
+        MENTION_TYPED_WORDS_META_KEY,
         MODEL_UNAVAILABLE_KIND,
         MODEL_UNENTITLED_KIND,
+        RECOVERY_PROVENANCE_META_KEY,
         REQUEUED_STEER_ROW_MID_META,
         RESOURCE_WAKE_KIND,
         SEED_DECLINED_NOTICE_KIND,
         SESSION_START_FAILED_KIND,
+        SIGN_IN_REQUIRED_KIND,
+        SIGNOUT_RETAINED_KEY,
         SPEC_HOOKS_NOTICE_KIND,
         SPEC_HOOKS_PROJECT_HOOK_FILES_NOTICE,
         SPEC_HOOKS_RUN_NOWHERE_NOTICE,
@@ -776,29 +793,46 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         STEER_POSSIBLY_DELIVERED_NOTE,
         SUBAGENT_COMPLETION_KIND,
         SUBAGENT_DELIVERY_KINDS,
+        SUBAGENT_HEALTH_META,
+        SUBAGENT_HEALTH_PROMPT_KIND,
         SYNTHETIC_RECOVERY_KIND,
+        TERMINAL_RUN_ENTRY_KEY,
+        TERMINAL_RUN_FRAME_CONTRACT,
+        TERMINAL_RUN_KIND,
+        TERMINAL_RUN_SOURCE,
         TEXT_INJECTED_META_KEY,
+        TOOLS_WITHHELD_NOTICE_KIND,
         TRANSIENT_RETRY_KIND,
         USAGE_LIMIT_KIND,
+        WIRE_AUTOMATION_META_KEY,
         WORKFLOW_FOLLOWUP_KIND,
         RecoveryPayload,
+        RecoveryProvenance,
         _dequeue_next_message,
         _dequeue_next_system_message,
         _edit_queued_by_id,
         _queued_row_id,
         _remove_queued_by_id,
         _reorder_queued_rows,
+        _resumes_signout,
         _stamped_turn_actor,
         app_inject_row,
         carries_attachments,
+        has_recovery_provenance,
         is_synthetic_payload_item,
         is_synthetic_recovery_item,
         is_system_injection,
         is_system_injection_item,
+        mark_signout_retained,
         payload_for_replay,
+        persons_send,
         project_hook_files_notice_meta,
+        released_by_hold,
         releases_past_subagent_hold,
         resource_inject_row,
+        signout_gate,
+        signout_held,
+        signout_hold_active,
         teardown_hold_active,
     )
     from kiro_crew.dashboard.chat_utils_slack_options import (  # noqa: F401
@@ -836,11 +870,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _owe_listing_refresh,
         _pay_listing_refresh,
         _published_keys_of,
+        _published_tab_names,
         _resettle_restricted_key,
         _sync_dashboard_slots,
         apply_pending_slot_memory_mode,
         crew_log_slots_for,
-        cron_tab_name,
         dashboard_slot_key,
         effective_session_key,
         listing_slot_snapshot,
@@ -855,6 +889,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         tighten_live_slot_memory_mode,
         tighten_replacement_to_restricted_original,
         transcripts_share_file,
+        usage_transcript_keys,
     )
     from kiro_crew.dashboard.chat_utils_turn_recovery import (  # noqa: F401
         _CONTINUATION_BY_CAUSE,
@@ -874,6 +909,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         EMPTY_CAUSE_THINKING_ONLY,
         EMPTY_CAUSE_TOOL_ONLY,
         EMPTY_CAUSE_VISIBLE_PARTIAL,
+        EMPTY_RUNG_CAPACITY_RETRY,
         EMPTY_RUNG_CONTINUE,
         EMPTY_RUNG_GIVE_UP,
         EMPTY_RUNG_REPLAY,
@@ -892,42 +928,61 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.chat_utils_turn_text import (  # noqa: F401
         _APPROVAL_GATED_RE,
+        _ASCII_DIGITS,
         _CODE_DELIM_RE,
         _DEFERRED_FOLLOWUP_RE,
         _DEFERRED_FOLLOWUP_TAIL_SENTENCES,
         _FOLLOWUP_USER_GATED_RE,
         _LEAKED_INVOKE_BODY_RE,
         _LEAKED_INVOKE_OPEN_RE,
+        _MARKS,
         _NEGATED_PROMISE_RE,
         _NO_ACTION_CLOSER_RE,
         _PROMISE_HAS_FOLLOWING_CONTENT_RE,
         _PROMISE_NOW_RE,
+        _PROVIDER_BUDGET_BANNER_HEAD,
+        _PROVIDER_BUDGET_BANNER_TAIL,
+        _PROVIDER_BUDGET_TOPIC_PHRASES,
         _SENTENCE_BOUNDARY_RE,
         _TOOL_NAME_SEPARATOR_RE,
         _UNFINISHED_PROGRESS_RE,
         DEFERRED_FOLLOWUP_NOTICE,
+        TURN_EVIDENCE_MAX_CHARS,
         WAKE_ARMING_TOOLS,
+        _ascii_digits,
+        _banner_end,
         _bare_tool_name,
+        _has_lead_in_colon,
+        _is_banner_count,
+        _is_word_char,
+        _names_word,
+        _skip_blanks,
         _strip_quoted_code,
         _terminal_sentence,
+        classify_provider_budget_banner,
+        extend_user_authority,
         has_deferred_followup_promise,
         has_leaked_tool_call,
         has_unfinished_progress_claim,
         is_promise_only_terminal,
+        mentions_provider_budget,
         open_construct_at_end,
         should_notice_compaction_dropped_leak,
         should_notice_leaked_tool_call,
         should_notice_mixed_turn_leak,
+        strip_provider_budget_banner,
         turn_armed_a_wake,
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew import crew_pause  # noqa: F401
     from kiro_crew.dashboard import display_verdicts as _display_verdicts  # noqa: F401
     from kiro_crew.dashboard.display_battery import (  # noqa: F401
         display_battery,
     )
     from kiro_crew.dashboard.slot_queue_repository import (  # noqa: F401
         ATTACHMENT_META_KEYS,
+        PUT_BACK_KEY,
         source_channels_of,
     )
     from kiro_crew.dashboard.state import (  # noqa: F401
@@ -964,6 +1019,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         _HOST_READ_ONLY_BUILTIN_TOOLS,
         safe_read_file,
     )
+    from kiro_crew.imessage.plaintext import (  # noqa: F401
+        _grapheme_boundary,
+    )
     from kiro_crew.memory_stores import (  # noqa: F401
         UnknownMemoryStore,
     )
@@ -999,7 +1057,13 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.security.redaction_allow import (  # noqa: F401
         allowed_hosts_for,
     )
+    from kiro_crew.sentence_marks import (  # noqa: F401
+        LATIN_SENTENCE_ENDS,
+        SPACED_SENTENCE_ENDS,
+        SPACELESS_SENTENCE_ENDS,
+    )
     from kiro_crew.session_surface import (  # noqa: F401
+        cron_tab_name,
         dashboard_tab_name,
         has_dashboard_surface,
         set_dashboard_surfaced,

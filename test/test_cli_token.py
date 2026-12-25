@@ -532,6 +532,90 @@ class TestTokenCommand:
             assert line.lstrip().startswith("http"), f"non-URL text on stdout: {line!r}"
         assert "token=eyJa.b" in captured.out
 
+    # ── the stderr line naming the Kiro Crew the URL is for ──────────────────
+
+    _GATEWAY_ID = "1a2b3c4d" + "e" * 24
+
+    def _answer_health(self, monkeypatch, health) -> list[tuple[str, float]]:
+        """Answer the CLI's cookieless loopback reads; ``/api/health`` gets *health*.
+
+        *health* is the reply body (bytes) or an exception the read raises. Returns
+        the ``(url, timeout)`` of every read so a case can check the budget.
+        """
+        reads: list[tuple[str, float]] = []
+
+        def _open(req, timeout):
+            reads.append((req.full_url, timeout))
+            if not req.full_url.endswith("/api/health"):
+                body = b"<html></html>"
+            elif isinstance(health, BaseException):
+                raise health
+            else:
+                body = health
+            resp = MagicMock()
+            resp.read.return_value = body
+            resp.__enter__ = lambda s: s
+            resp.__exit__ = MagicMock(return_value=False)
+            return resp
+
+        monkeypatch.setattr("kiro_crew.cli_server.loopback_urlopen", _open)
+        return reads
+
+    def _run_token(self, tmp_path, monkeypatch, capsys, ttl="1h", **extra):
+        from kiro_crew.cli_server import _token
+
+        self._stub_token_env(tmp_path, monkeypatch)
+        # No tailnet origin, so stdout is the loopback URL line alone.
+        monkeypatch.setattr(
+            "kiro_crew.cli_server.KiroCrewConfig.load",
+            lambda: MagicMock(dashboard=MagicMock(url="", tailscale=MagicMock(enabled=False))),
+        )
+        with patch(
+            "kiro_crew.cli_server._owner_verified_secret_urlopen",
+            return_value=self._mock_token_response("eyJa.b"),
+        ):
+            _token(argparse.Namespace(ttl=ttl, port=7777, **extra))
+        return capsys.readouterr()
+
+    def test_stderr_names_the_gateway_id_prefix_and_stdout_is_unchanged(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        body = json.dumps({"ok": True, "gateway_id": self._GATEWAY_ID}).encode()
+        reads = self._answer_health(monkeypatch, body)
+        captured = self._run_token(tmp_path, monkeypatch, capsys)
+        assert captured.out == "http://canonical-host.invalid:7777?token=eyJa.b\n"
+        assert captured.err == "This sign-in URL is for the Kiro Crew with id 1a2b3c4d.\n"
+        assert ("http://127.0.0.1:7777/api/health", 2) in reads
+
+    @pytest.mark.parametrize(
+        "health",
+        [
+            json.dumps({"ok": True}).encode(),
+            json.dumps({"ok": True, "gateway_id": "1A2B3C4D" + "E" * 24}).encode(),
+            json.dumps({"ok": True, "gateway_id": "1a2b3c4d"}).encode(),
+            json.dumps({"ok": True, "gateway_id": 7}).encode(),
+            b"<html>not json</html>",
+            urllib.error.URLError("refused"),
+            TimeoutError("timed out"),
+        ],
+        ids=["no-id", "upper-hex", "short", "not-a-string", "not-json", "error", "timeout"],
+    )
+    def test_no_gateway_id_line_without_a_well_formed_id(
+        self, tmp_path, capsys, monkeypatch, health
+    ):
+        self._answer_health(monkeypatch, health)
+        captured = self._run_token(tmp_path, monkeypatch, capsys)
+        assert captured.out == "http://canonical-host.invalid:7777?token=eyJa.b\n"
+        assert captured.err == ""
+
+    def test_bearer_output_carries_no_gateway_id_line(self, tmp_path, capsys, monkeypatch):
+        body = json.dumps({"ok": True, "gateway_id": self._GATEWAY_ID}).encode()
+        reads = self._answer_health(monkeypatch, body)
+        captured = self._run_token(tmp_path, monkeypatch, capsys, bearer=True)
+        assert captured.out == "eyJa.b\n"
+        assert captured.err == ""
+        assert reads == []
+
     @pytest.mark.parametrize(
         ("verdict_name", "reason"),
         [

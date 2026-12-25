@@ -35,11 +35,12 @@ export function RowText({ label, sub, labelId, subId, wrap = false }: { label: s
 /** A door: a whole-row button that leads somewhere (a pushed page, another
  *  surface). `value` is the row's current reading, muted, before the chevron —
  *  the iOS Settings shape, so a reader sees what is set without opening it. */
-export const Row = forwardRef(function Row({ icon, tone = 'accent', label, sub, value, onClick, testId, disabled, 'data-ui-location': uiLocationId, 'aria-label': ariaLabel }: {
+export const Row = forwardRef(function Row({ icon, tone = 'accent', label, sub, wrap, value, onClick, testId, disabled, 'data-ui-location': uiLocationId, 'aria-label': ariaLabel }: {
   icon: ReactNode
   tone?: keyof typeof TONE
   label: string
   sub?: string
+  wrap?: boolean
   /** The current value, right-aligned and muted; omitted for a row that only leads somewhere. */
   value?: string
   onClick: () => void
@@ -67,7 +68,7 @@ export const Row = forwardRef(function Row({ icon, tone = 'accent', label, sub, 
       {...forwardUiLocation(uiLocationId, forwardedRef)}
     >
       <RowIcon icon={icon} tone={tone} />
-      <RowText label={label} sub={sub} subId={subId} />
+      <RowText label={label} sub={sub} subId={subId} wrap={wrap} />
       {value && <span className="text-[12.5px] text-muted shrink-0 max-w-[45%] truncate" id={valueId} data-testid={`${testId}-value`}>{value}</span>}
       <ChevronRight size={15} className="text-muted shrink-0" aria-hidden="true" />
     </button>
@@ -76,11 +77,13 @@ export const Row = forwardRef(function Row({ icon, tone = 'accent', label, sub, 
 
 /** A readout row: the same frame, not a button, with its own control at the
  *  trailing edge (a switch). The control carries its own accessible name. */
-export function RowStatic({ icon, tone = 'accent', label, sub, children, testId, wrap }: {
+export function RowStatic({ icon, tone = 'accent', label, sub, subId, children, testId, wrap }: {
   icon: ReactNode
   tone?: keyof typeof TONE
   label: string
   sub?: string
+  /** An id for the line under the label, so a control in the row can name it as its description. */
+  subId?: string
   children?: ReactNode
   testId: string
   /** The label and the line under it wrap instead of truncating (`RowText`). */
@@ -89,7 +92,7 @@ export function RowStatic({ icon, tone = 'accent', label, sub, children, testId,
   return (
     <div className={ROW_CLASS} data-testid={testId}>
       <RowIcon icon={icon} tone={tone} />
-      <RowText label={label} sub={sub} wrap={wrap} />
+      <RowText label={label} sub={sub} subId={subId} wrap={wrap} />
       {children}
     </div>
   )

@@ -2,9 +2,11 @@
 
 numpy's OpenBLAS starts its worker threads when the library loads, so the OS
 thread count of a process that has run one product is the pool size. Every
-scenario here runs the real entry point or the real loader in a fresh
+pool scenario here runs the real entry point or the real loader in a fresh
 interpreter: the warm test process loaded numpy long ago, so nothing in it can
-show how a pool gets sized.
+show how a pool gets sized. What the loader leaves in the environment needs no
+fresh numpy, and the last test checks it in this process, the only one the
+coverage report measures.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew.numpy_blas_pool import load_numpy_single_threaded
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import default_timeout
 
@@ -161,3 +164,24 @@ def test_operator_pool_size_wins_and_stays(scenarios: dict[str, list[str]], name
     if _per_core_pool_size(scenarios) < 3:
         pytest.skip("needs three cores to tell a pool of two from the per-core one")
     assert scenarios[name] == ["2", f"{name}=2"], scenarios
+
+
+@pytest.mark.parametrize("operator", [None, "OPENBLAS_NUM_THREADS"], ids=["unset", "operator"])
+def test_loader_takes_back_its_variable_and_keeps_the_operators(
+    monkeypatch: pytest.MonkeyPatch, operator: str | None
+) -> None:
+    """In this process, the loader removes what it set and leaves an operator's value alone.
+
+    ``OPENBLAS_NUM_THREADS`` is the operator value at risk: it is the name the
+    loader sets and then removes. An ``mcp-*`` command run in-process earlier on
+    this worker sets two of the names, so all three are cleared first.
+    """
+    for name in _POOL_VARS:
+        monkeypatch.delenv(name, raising=False)
+    if operator:
+        monkeypatch.setenv(operator, "2")
+
+    load_numpy_single_threaded()
+
+    left = {name: os.environ[name] for name in _POOL_VARS if name in os.environ}
+    assert left == ({operator: "2"} if operator else {})

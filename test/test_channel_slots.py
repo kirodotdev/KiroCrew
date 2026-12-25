@@ -976,7 +976,6 @@ class TestReconcilePass:
         """A tombstone follows the same outrun rule as the disk flag: channel
         activity strictly newer than the close re-surfaces the conversation."""
         channel_slots.note_slot_closed(dashboard_state, "slack_1.1")
-        time.sleep(0.01)
         # Activity AFTER the close: the person kept talking on the channel.
         log = _FakeLog([_session("slack:1.1", modified=time.time() + 1)], {})
         dashboard_state.conversation_log = log

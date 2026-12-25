@@ -287,6 +287,8 @@ async def test_a_collapsed_kept_artifact_gives_up_its_claim_when_removed(
     other = store.add_source("copy", "web", "https://example.com/copy")
     twin = store.add_item("Doc", FIRST, "document", source_id=other, content_hash=kept_hash)
     store.add_source_location(twin, other)
+    # The collapse keeps a loser with an archived item; this test is about the claim.
+    store.db.execute("UPDATE items SET updated_at = created_at WHERE source_id = ?", (sid,))
     store.db.commit()
 
     def doc(source_id: str, item_ids: list[str], recency: float) -> DocRef:
@@ -301,7 +303,7 @@ async def test_a_collapsed_kept_artifact_gives_up_its_claim_when_removed(
             resident_since=1.0,
         )
 
-    _collapse_doc(store, doc(sid, old_ids, 1.0), doc(other, [twin], 2.0))
+    assert _collapse_doc(store, doc(sid, old_ids, 1.0), doc(other, [twin], 2.0))
     assert sid in store.sources_holding_item(twin)
     remove_artifact(store, sid, env["slug"])
     assert sid not in store.sources_holding_item(twin), "the removed artifact kept its claim"

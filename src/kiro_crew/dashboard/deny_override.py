@@ -2,10 +2,21 @@
 
 When the gate's ``deny-rules`` tier refuses a shell command in a session a person
 is driving from the dashboard, the turn puts up an approval card instead of the
-flat refusal: Allow once, Allow for this session, or Deny. Only the owner's own
+flat refusal: Allow once, Allow for this session, or Deny. The refusal follows the
+chat's mode whoever made the call: the agent, one of its sub-agents, or one of the
+chat's background turns (:func:`turn_follows_chat_mode`). Only the owner's own
 dashboard click can send the two allow decisions (:data:`DENY_OVERRIDE_ACTIONS`,
-checked by the slot approve route); any other answer to the card, including a
-trust or YOLO sweep, is read as a refusal (:func:`override_decision`).
+checked by the slot approve route, or for a spawned sub-agent's card by the
+coordinator decide route: ``child_deny_override``); any other answer to the card, including a
+later trust or YOLO sweep, is read as a refusal (:func:`override_decision`). The
+other way past the rule is the turn's own: when the chat's mode is above the rule's
+scope stop (``security.deny_scope``; Approve for me only for the agent's own call on
+the owner's own turn, Trust and a live YOLO for every call above), or the owner
+already said yes to this kind of rule in the session (``session_approvals``), no card
+is drawn and the call is allowed once
+(``grant_answers.override_answered_by``, ``chat_turn/grant_override.py``). A rule held
+for a person (``deny_scope.held_for_a_person``) shows its card on every call under
+Trust and YOLO alike.
 
 An allow does not approve the call by itself. The turn judges it again with the
 rule's key waived (``HookManager.on_tool_call(..., deny_waivers=...)``), and the
@@ -18,27 +29,33 @@ and never touches ``denied_commands.json``.
 Never offered: for a rule a governance policy pins or the companion
 ``SecurityOverlay`` adds, for a self-guard rule (a self-protection floor, or any
 self-protection or credential-exfiltration rule, see
-``deny_waiver.deny_key_is_self_guard``), for any other gate tier, for an app-owned,
-channel-linked or Slack-linked slot, on a backend whose sub-agent calls its
-transport cannot tell apart (codex and any backend not proven, see
-``security.deny_waiver``), for a backend subagent's request, or for a command
-whose bytes are not verified. With ``agent.deny_override`` off nothing is offered,
+``deny_waiver.deny_key_is_self_guard``), for any other gate tier, for an app-owned
+slot, on a turn a Dashboard card, an app, a messaging channel or a Shared Crew
+teammate sent, or for a command whose bytes are not verified. With
+``agent.deny_override`` off nothing is offered,
 no session override applies, and a card already showing cannot grant. Design:
 ``docs/request-for-change/rfc-deny-session-override.md``.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import contextvars
 import inspect
 import json
 import logging
 import re
+import weakref
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+from kiro_crew.dashboard import answering_mode, session_approvals
 from kiro_crew.dashboard.source_providers.adf import _md_inline_code
+from kiro_crew.security import deny_scope
 from kiro_crew.security.denied_rules import _rule_id_for_pattern
 from kiro_crew.security.deny_waiver import (
     deny_key_is_overlay,
@@ -60,6 +77,46 @@ DENY_OVERRIDE_SESSION = "deny_override_session"
 DENY_OVERRIDE_ACTIONS = frozenset({DENY_OVERRIDE_ONCE, DENY_OVERRIDE_SESSION})
 #: The permission-row field that marks a card as an override card.
 DENY_OVERRIDE_META_KEY = "deny_override_rule"
+#: Set on an override card whose rule key the card shows redacted: a YOLO sweep with
+#: no exact key held for the card (:func:`override_card_stop`) maps the shown key back
+#: to its rule (``deny_scope.rule_stops_now``, ``shown=True``) and leaves the card for
+#: a person when it cannot.
+DENY_OVERRIDE_KEY_SHOWN_AS = "deny_override_key_redacted"
+
+#: The exact refusal key of each waiting override card, by the future its answer
+#: settles: in memory only, as the card's own fields (shown, saved, served) carry the
+#: key redacted, and it goes with the future.
+_EXACT_KEYS: weakref.WeakKeyDictionary[Any, str] = weakref.WeakKeyDictionary()
+
+
+def hold_exact_key(future: Any, key: str) -> None:
+    """Keep refusal *key* with the override card that waits on *future*."""
+    _EXACT_KEYS[future] = key
+
+
+def override_card_stop(
+    stop_of: Callable[..., str], future: Any, shown_key: str, *, shown: bool
+) -> str:
+    """The stop as saved now (*stop_of*, ``deny_scope.rule_stops_now``) of the rule that
+    drew the override card waiting on *future*: read by the refusal key held for it
+    (:func:`hold_exact_key`), else by the key the card shows (*shown_key*, mapped
+    back to its rule when *shown*)."""
+    exact = _EXACT_KEYS.get(future, "") if future is not None else ""
+    return stop_of(exact) if exact else stop_of(shown_key, shown=shown)
+
+
+def deny_override_key_fields(key: str, shown: str) -> dict[str, str]:
+    """An override card's rule field for refusal *key*, shown as *shown* (redacted).
+
+    Never empty. When the shown key differs from *key*,
+    :data:`DENY_OVERRIDE_KEY_SHOWN_AS` is set too.
+    """
+    fields = {DENY_OVERRIDE_META_KEY: shown or "?"}
+    if fields[DENY_OVERRIDE_META_KEY] != key:
+        fields[DENY_OVERRIDE_KEY_SHOWN_AS] = "1"
+    return fields
+
+
 #: Slot origins (``SlotOrigin``) no person at the dashboard created: an app, a
 #: cron job or the gateway itself. An untagged slot (``""``) and ``"user"`` remain.
 _NOT_A_PERSON_ORIGINS = frozenset({"app", "cron", "system"})
@@ -73,13 +130,15 @@ class DenyOverrideOffer:
     already redacted for display; ``detail`` is a plain sentence on what the rule
     blocks (``deny_waiver.deny_key_description``), empty when none is known;
     ``scope`` is set from the answer (``"once"`` / ``"session"``) and empty until
-    then.
+    then. ``stop`` is the rule's scope stop (``deny_scope.rule_stop``), which
+    decides which chat modes answer the card; YOLO, the tightest, until read.
     """
 
     key: str
     reason: str
     detail: str = ""
     scope: str = ""
+    stop: str = deny_scope.STOP_YOLO
 
 
 #: Rules whose prefix family would misdescribe them, read before the prefixes.
@@ -87,8 +146,9 @@ class DenyOverrideOffer:
 #: only keys. The rest get ``""``, the card's generic line, because no family line
 #: fits: the SSM read rules only read a command's output, the SSM run rules run
 #: commands on remote instances, and the export rules set keys rather than read
-#: or send them.
+#: or send them. The bcdedit rule changes how Windows starts, which no family names.
 _FAMILY_BY_RULE_ID: dict[str, str] = {
+    "local-destructive-win-bcdedit-change": "",
     "credential-exfil-s3-cp": "file_upload",
     "credential-exfil-s3-mv": "file_upload",
     "credential-exfil-s3-sync": "file_upload",
@@ -120,6 +180,9 @@ _FAMILY_BY_RULE_PREFIX: tuple[tuple[str, str], ...] = (
     ("local-destructive-chmod-", "permissions"),
     ("local-destructive-chown-", "permissions"),
     ("local-destructive-git-reset-", "discard_changes"),
+    ("local-destructive-win-icacls-", "permissions"),
+    ("local-destructive-win-takeown-", "permissions"),
+    ("local-destructive-win-", "wipe"),
     ("pipe-to-shell-", "download_run"),
     ("sql-", "database"),
 )
@@ -204,19 +267,28 @@ def is_deny_override_card(messages: Any, request_id: str) -> bool:
 
 
 def slot_is_owners(slot: Any) -> bool:
-    """Whether *slot* is one a person created and drives from the dashboard.
+    """Whether *slot* is one a person created and drives from the dashboard alone.
 
-    Not app-owned or unattended, not a cron or system session, not bound to a
-    channel, cron or workflow session, not mirrored to Slack, not born in a
-    messaging channel.
+    :func:`slot_takes_chat_mode`, and not mirrored to Slack.
     """
-    if getattr(slot, "_app", "") or getattr(slot, "unattended", False):
-        return False
-    if getattr(slot, "_origin", "") in _NOT_A_PERSON_ORIGINS:
+    return slot_takes_chat_mode(slot) and not getattr(slot, "_slack_linked", False)
+
+
+def slot_is_apps(slot: Any) -> bool:
+    """Whether *slot* is an app's, or a worker an app runs with nobody at it."""
+    return bool(getattr(slot, "_app", "") or getattr(slot, "unattended", False))
+
+
+def slot_takes_chat_mode(slot: Any) -> bool:
+    """Whether *slot* is a person's chat, so its own YOLO and its override cards reach it.
+
+    A conductor, a worker, a Bot's thread and a chat mirrored to a Slack thread are.
+    Not app-owned or unattended, not a cron or system session, not bound to a channel,
+    cron or workflow session, not born in a messaging channel.
+    """
+    if slot_is_apps(slot) or getattr(slot, "_origin", "") in _NOT_A_PERSON_ORIGINS:
         return False
     if getattr(slot, "linked_session_key", ""):
-        return False
-    if getattr(slot, "_slack_linked", False):
         return False
     return not (
         getattr(slot, "channel_origin", False) or getattr(slot, "_channel_runtime_origin", False)
@@ -240,34 +312,322 @@ def turn_is_owners(slot: Any) -> bool:
     )
 
 
-def slot_may_override(slot: Any, event: Any) -> bool:
-    """Whether *event* on *slot* is a call a person at the dashboard can override.
+#: Turn actors (``_ChatTurn._crew_log_actor``) of a chat's own background turns:
+#: a loop, auto-nudge or work-ledger wake, and a sub-agent's completion. A cron
+#: delivery, an app message and a peer chat's ``session_send`` are not among them.
+_BACKGROUND_TURN_ACTORS = frozenset({"autonudge", "subagent"})
 
-    The slot must be one a person created and drives from the dashboard: not
-    app-owned, not bound to a channel, cron or workflow session, not mirrored to
-    Slack. The turn must be one the owner sent there, with no messaging-channel
-    steer admitted into it. The request must come from a backend whose sub-agent calls its
-    transport tells apart (``AcpEvent.child_calls_marked``), be the agent's own
-    (not a backend subagent's) and be a shell command whose bytes the transport
-    delivered unredacted.
+
+def turn_opens_in_chat_mode(owner_origin: object, *, creator_sent: bool = False) -> bool:
+    """Whether a turn follows the chat's mode (``_turn_mode_opener``), by who opened it.
+
+    A turn the owner opened does (*owner_origin*, the turn's ``_directive_owner_origin``).
+    So does every other turn of the owner's crew while the Shared Crew preview is off: a
+    conductor's ``session_send``, a cron delivery, a loop or nudge, a sub-agent's completion,
+    a background job's wake. Under the preview a teammate may be behind any of those, so
+    only a turn the chat's verified creator sent does (*creator_sent*). Never asked for text
+    that is not the crew's (:func:`opener_is_outside`).
     """
-    if not slot_is_owners(slot) or not turn_is_owners(slot):
+    return owner_origin is True or creator_sent or _crew_is_owners_alone()
+
+
+#: Queue-entry and row meta mark: ``True`` says the turn it starts does not follow the
+#: chat's mode (``_run_chat``'s ``_outside_text``), ``False`` on a queue entry that it is the
+#: owner's crew's whatever its origin marks say (a retry, a Continue the gateway asked for).
+#: An entry with no mark is judged by its origin marks. A restored entry never follows.
+OUTSIDE_TEXT_META_KEY = "outsideText"
+
+
+def another_persons(user_origin: object, owner_origin: object, channel_origin: object) -> bool:
+    """Whether text with these origin marks is a dashboard user's not shown to be the owner.
+
+    *user_origin* says a person sent it from the dashboard, *owner_origin* that the machine
+    owner's own request did. A messaging channel's text is no dashboard user's: the
+    channel mark alone narrows its turn.
+    """
+    return bool(user_origin) and owner_origin is not True and not channel_origin
+
+
+def _entry_is_outside(entry: Any) -> bool:
+    """:func:`opener_is_outside` for one queue *entry* a turn was drained from."""
+    mark = (entry.get("meta") or {}).get(OUTSIDE_TEXT_META_KEY)
+    if isinstance(mark, bool):
+        return mark
+    return another_persons(
+        entry.get("_directive_user_origin"),
+        entry.get("_directive_owner_origin"),
+        entry.get("_directive_channel_origin"),
+    )
+
+
+def opener_is_outside(turn: Any) -> bool:
+    """Whether *turn*'s opening text is not the owner's crew's, so it takes no chat mode.
+
+    A Dashboard card's reply or an untrusted sender's (``_card_origin``), an app's (the
+    turn's actor), one the caller names so (``_outside_text``), a queue entry read back
+    from disk, whose author this process cannot name, and another dashboard user's
+    (:func:`another_persons`): every way a person starts a turn, a send, an edit, a
+    rewind, a Regenerate or an API request, is judged here by the origin marks it passes.
+    A turn drained from the queue is judged entry by entry, so one outside entry in a
+    batch is enough.
+    """
+    if (
+        getattr(turn, "_card_origin", False) is True
+        or getattr(turn, "_crew_log_actor", "") == "app"
+        or getattr(turn, "_outside_text", False) is True
+        or getattr(turn, "_turn_provenance_restored", False) is True
+    ):
+        return True
+    entries = getattr(turn, "_queued_entries", ())
+    if entries:
+        return any(_entry_is_outside(entry) for entry in entries)
+    return another_persons(
+        getattr(turn, "_directive_user_origin", False),
+        getattr(turn, "_directive_owner_origin", False),
+        getattr(turn, "_directive_channel_origin", False),
+    )
+
+
+def note_turn_opener(
+    slot: Any,
+    actor: str,
+    owner_origin: object,
+    *,
+    background: bool = False,
+    creator_sent: bool = False,
+    outside_text: bool = False,
+) -> None:
+    """Record at a turn's start whether it follows the chat's mode (``_turn_mode_opener``).
+
+    *outside_text* is what :func:`opener_is_outside` says of the turn: text the owner's
+    crew did not write, so it never follows (a listed sender's live message takes the
+    chat's tool grants alone). Every other turn does as :func:`turn_opens_in_chat_mode` says.
+    A turn that does not follow and is not a background turn marks the chat
+    (``_others_wrote``), read only under the Shared Crew preview
+    (:func:`others_may_steer`). *background* names one of the chat's own background
+    turns whose actor says only that the agent started it: a turn Kiro Agent starts
+    when one of the chat's background jobs ends (``dashboard.background_tasks``).
+
+    A turn that is not the owner's or a background one also marks the narrower
+    ``_wake_foreign_wrote`` that only a job's wake reads
+    (``background_tasks.wake_withholds_grants``), unless *creator_sent*: the turn runs a
+    send from the chat's verified creator (``background_tasks.creator_vouches``).
+    """
+    is_background = background or actor in _BACKGROUND_TURN_ACTORS
+    owners = owner_origin is True and actor == "user"
+    slot._turn_mode_opener = not outside_text and turn_opens_in_chat_mode(
+        owners, creator_sent=creator_sent
+    )
+    if owners or is_background:
+        return
+    if not slot._turn_mode_opener:
+        slot._others_wrote = True
+    if not creator_sent:
+        mark_wake_foreign(slot)
+
+
+def mark_wake_foreign(slot: Any) -> None:
+    """Mark *slot* as one someone else wrote in, for its job wakes (``_wake_foreign_wrote``).
+
+    Also ends a restored chat's wait for its kept clean mark (``_wake_mark_restored``,
+    read by ``chat_trust_restart``). A change schedules a kept-grant record write, so
+    the next boot reads the chat marked. Never raises.
+    """
+    slot._wake_mark_restored = False
+    # Counted even when the chat is marked already, so a clear that began before
+    # this write never erases it (:func:`clear_wake_foreign`'s *since*).
+    slot._wake_foreign_writes = wake_foreign_writes(slot) + 1
+    if getattr(slot, "_wake_foreign_wrote", False) is True:
+        return
+    slot._wake_foreign_wrote = True
+    try:
+        from kiro_crew.dashboard import chat_trust_restart
+
+        chat_trust_restart.note_wake_mark_changed()
+    except Exception:  # noqa: BLE001 -- the next record write catches up
+        logger.debug("Could not tell the kept-grant record about a wake mark", exc_info=True)
+
+
+def wake_foreign_writes(slot: Any) -> int:
+    """How many times :func:`mark_wake_foreign` ran on *slot*. Never raises."""
+    count = getattr(slot, "_wake_foreign_writes", 0)
+    return count if isinstance(count, int) else 0
+
+
+def clear_wake_foreign(slot: Any, *, since: int | None = None) -> None:
+    """Clear *slot*'s job-wake mark (``_wake_foreign_wrote``): a person vouched for it.
+
+    Called only for the owner's own Trust or YOLO pick on the chat itself, or a
+    "Trust this worker" press on the Crew card of the worker's clean, verified creator.
+    With *since* (:func:`wake_foreign_writes` read when the pick began), a foreign
+    write made after that keeps the mark. The deny-rule mark (``_others_wrote``)
+    stays. A later foreign write marks the chat again. A change schedules a
+    kept-grant record write. Never raises.
+    """
+    if since is not None and wake_foreign_writes(slot) != since:
+        return
+    slot._wake_mark_restored = False
+    if getattr(slot, "_wake_foreign_wrote", False) is not True:
+        return
+    slot._wake_foreign_wrote = False
+    try:
+        from kiro_crew.dashboard import chat_trust_restart
+
+        chat_trust_restart.note_wake_mark_changed()
+    except Exception:  # noqa: BLE001 -- the next record write catches up
+        logger.debug("Could not tell the kept-grant record about a wake mark", exc_info=True)
+
+
+def steer_marks_wake(*, loop_wake: bool, creator_sent: bool) -> bool:
+    """Whether steered text that is not the owner's marks the chat's wake (``_wake_foreign_wrote``).
+
+    Any text but a live steer from the chat's verified creator (*creator_sent*) or a
+    loop wake does. A loop wake does only under the Shared Crew preview, where a
+    teammate can arm the loop: the deny-rule mark (``_others_wrote``) a restored chat
+    starts with is not the wake's.
+    """
+    if creator_sent:
         return False
-    # Only a backend whose transport is proven to mark a sub-agent's call
-    # (``deny_waiver.child_calls_marked``); on any other, codex included, a child's
-    # call would look like the parent's, so nothing below could keep it out.
+    return not loop_wake or not _crew_is_owners_alone()
+
+
+def note_steer(
+    slot: Any,
+    *,
+    loop_wake: bool,
+    state: Any = None,
+    creator_sent: bool = False,
+    outside_text: bool = False,
+) -> None:
+    """Record text that is not the owner's steered into *slot*'s running turn.
+
+    While no teammate exists only an app's text or another dashboard user's
+    (*outside_text*) ends the turn's chat mode (``_turn_foreign_steered``): a
+    conductor's, a peer chat's or a loop's text is the
+    owner's own crew at work, as the turn it would open is
+    (:func:`turn_opens_in_chat_mode`). Under the Shared Crew preview only the chat's
+    verified creator's does not. Text that ends it marks the chat (``_others_wrote``).
+    It marks ``_wake_foreign_wrote`` as :func:`steer_marks_wake` says.
+
+    With *state*, a chat whose own YOLO does not reach the narrowed turn has its
+    stored session policy re-derived at once, so the ``"auto"`` its sub-agents
+    inherit goes before the steered text can ask for a spawn.
+    """
+    if steer_marks_wake(loop_wake=loop_wake, creator_sent=creator_sent):
+        mark_wake_foreign(slot)
+    if outside_text or not (creator_sent or _crew_is_owners_alone()):
+        slot._turn_foreign_steered = slot._others_wrote = True
+        if state is not None:
+            _resync_narrowed_chat_yolo(state, slot)
+
+
+def others_may_steer(slot: Any) -> bool:
+    """Whether someone a teammate stands behind may direct work already started in *slot*.
+
+    ``_others_wrote``, which counts only under the Shared Crew preview: with it off no
+    teammate exists, and a restored chat starts marked.
+    """
+    return getattr(slot, "_others_wrote", False) is True and not _crew_is_owners_alone()
+
+
+def _resync_narrowed_chat_yolo(state: Any, slot: Any) -> None:
+    """Re-derive the session policies when *slot*'s chat holds its own YOLO. Never raises."""
+    try:
+        from kiro_crew.dashboard import chat_yolo
+        from kiro_crew.dashboard.chat_handlers import sync_session_policies
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+        if chat_yolo.live(effective_session_key(slot)):
+            sync_session_policies(state)
+    except Exception:
+        logger.warning("Could not re-derive a steered chat's session policy", exc_info=True)
+
+
+def _crew_is_owners_alone() -> bool:
+    """Whether this process runs without the Shared Crew preview, so no teammate exists.
+
+    Only the switch is read, never who has been admitted: a teammate is any person
+    a Shared Crew admission path lets in, and no one list names them all. False
+    when the switch cannot be read.
+    """
+    try:
+        from kiro_crew.shared_crew.preview import preview_enabled
+
+        return preview_enabled() is False
+    except Exception:
+        logger.warning("Shared Crew switch unreadable; background turns keep the refusal")
+        return False
+
+
+def turn_follows_chat_mode(slot: Any) -> bool:
+    """Whether *slot*'s running turn follows the chat's mode: its YOLO, its Trust and
+    the override card a denied command shows.
+
+    The owner's own turn (:func:`turn_is_owners`), or a turn whose opener does
+    (``_turn_mode_opener``: :func:`turn_opens_in_chat_mode`). Never a turn a messaging
+    channel opened or steered, and never one into which an app's text, or under the
+    Shared Crew preview a teammate's, was steered (``_turn_foreign_steered``).
+    """
+    if turn_is_owners(slot):
+        return True
+    if any(
+        getattr(slot, name, False)
+        for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_foreign_steered")
+    ):
+        return False
+    return getattr(slot, "_turn_mode_opener", False) is True
+
+
+def call_is_agents_own(event: Any) -> bool:
+    """Whether *event* is the chat agent's own call, as its transport proves it.
+
+    False for a sub-agent's call (a foreign session, a native child) and for any
+    call from a backend whose transport cannot tell the two apart
+    (``AcpEvent.child_calls_marked``).
+    """
     if getattr(event, "child_calls_marked", False) is not True:
         return False
-    if getattr(event, "sub_session_id", "") or getattr(event, "child_low_fidelity", False):
+    return not (getattr(event, "sub_session_id", "") or getattr(event, "native_child_call", False))
+
+
+def slot_may_override(slot: Any, event: Any) -> bool:
+    """Whether *event* on *slot*'s running turn is a call whose deny refusal can be overridden.
+
+    The turn must follow the chat's mode (:func:`turn_follows_chat_mode`) in a chat
+    that takes one (:func:`slot_takes_chat_mode`), or in a cron or system session's
+    tab, where only a live gateway YOLO answers (``grant_answers.override_answered_by``
+    shows no card there). The call may be the agent's own or one of its sub-agents' (a
+    child follows its parent chat's mode, so a backend that cannot tell them apart
+    qualifies too), and must be a shell command whose bytes the transport delivered
+    unredacted, so a low-fidelity child request never does.
+    """
+    if slot_is_apps(slot) or not turn_follows_chat_mode(slot):
         return False
-    # A native KAS sub-agent shares this session's id, so it has no
-    # sub_session_id; the transport marks its calls instead.
-    if getattr(event, "native_child_call", False):
+    return call_may_override(event) and deny_override_enabled()
+
+
+def call_may_override(event: Any) -> bool:
+    """Whether *event* is a call a deny override may reach: a shell command whose
+    bytes the transport delivered unredacted, never a low-fidelity child request."""
+    if getattr(event, "child_low_fidelity", False):
         return False
     if not getattr(event, "is_shell", False) or getattr(event, "tool_input_redacted", False):
         return False
     tool_input = getattr(event, "tool_input", "") or ""
-    return bool(tool_input and extract_bash_command(tool_input)) and deny_override_enabled()
+    return bool(tool_input and extract_bash_command(tool_input))
+
+
+def request_is_agents_own(event: Any) -> bool:
+    """Whether *event* is a call of the agent's own, never a sub-agent's.
+
+    Only on a backend whose transport is proven to mark a sub-agent's call
+    (``deny_waiver.child_calls_marked``); on any other, codex included, a child's
+    call would look like the parent's. A native KAS sub-agent shares the session's
+    id, so it has no ``sub_session_id``; the transport marks its calls instead.
+    A cron run's waivers (``cron_deny_allow``) take this test:
+    :func:`call_is_agents_own`, and never a low-fidelity child request.
+    """
+    return call_is_agents_own(event) and not getattr(event, "child_low_fidelity", False)
 
 
 def deny_override_enabled() -> bool:
@@ -288,16 +648,19 @@ def deny_override_enabled() -> bool:
     return cfg.agent.deny_override
 
 
-def slot_deny_waivers(slot: Any, event: Any) -> frozenset[str]:
+def slot_deny_waivers(slot: Any, event: Any, *, grant: str = "") -> frozenset[str]:
     """The keys *slot*'s session overrides waive for *event*, or none.
 
     A request :func:`slot_may_override` would not offer a card for gets no
-    waiver either, so a session override never reaches a subagent's or an
-    unverified call.
+    waiver either, so a session override never reaches an unverified call or
+    a turn that does not follow the chat's mode. Under a *grant* (Trust or YOLO) a rule
+    held for a person is never waived: its card shows on every call there.
     """
     waivers = getattr(slot, "_deny_waivers", None)
     if not waivers or not slot_may_override(slot, event):
         return frozenset()
+    if grant:
+        return frozenset(k for k in waivers if not deny_scope.held_for_a_person(k))
     return frozenset(waivers)
 
 
@@ -333,20 +696,289 @@ def _overlay_patterns() -> "set[str] | None":
 
 
 def override_offer_key(tool_result: Any, slot: Any, event: Any) -> str | None:
-    """The refusal key a card may offer to override for *tool_result*, else ``None``."""
-    if getattr(tool_result, "tier", "") != DENY_OVERRIDE_TIER:
+    """The refusal key a card may offer to override for *tool_result*, else ``None``.
+
+    A call a Bot's job turn makes gets the card too: with no mode or earlier yes to
+    answer it, the card is born declined (``permission_prompt``) and its refusal says
+    nobody may answer it.
+    """
+    if not slot_may_override(slot, event):
         return None
-    key = deny_reason_key(getattr(tool_result, "reason", "") or "")
+    return unlocked_deny_key(getattr(tool_result, "tier", ""), getattr(tool_result, "reason", ""))
+
+
+def override_offer_scoped(tool_result: Any, slot: Any, event: Any) -> tuple[str, str] | None:
+    """:func:`override_offer_key` with the rule's scope stop: ``(key, stop)``, else ``None``.
+
+    Blocking: it reads governance pins and the keystone, so it runs off the loop.
+    """
+    key = override_offer_key(tool_result, slot, event)
+    return None if key is None else (key, deny_scope.rule_stop(key))
+
+
+def unlocked_deny_key(tier: str, reason: str) -> str | None:
+    """The key of the unlocked deny rule a refusal (*tier*, *reason*) names, else ``None``.
+
+    Unlocked: a ``deny-rules`` refusal whose rule is not a self-guard rule, not
+    pinned by a governance policy and not added by the companion overlay.
+    """
+    if tier != DENY_OVERRIDE_TIER:
+        return None
+    key = deny_reason_key(reason or "")
     # A self-guard rule keeps its flat refusal: no card, so no waiver either.
-    if key is None or deny_key_is_self_guard(key) or not slot_may_override(slot, event):
-        return None
-    pinned = _pinned_rule_ids()
-    if pinned is None or deny_key_is_pinned(key, pinned):
-        return None
-    overlay = _overlay_patterns()
-    if overlay is None or deny_key_is_overlay(key, overlay):
+    if key is None or not key_may_be_overridden(key):
         return None
     return key
+
+
+#: Whether the run the current task is starting follows its chat's mode: set around the
+#: call that starts it (:func:`spawn_mode`) by the spawn, continue, follow-up and retry
+#: routes, and read once when the run is admitted (``SubagentManager._take_spawn_follows``).
+#: A run that waits in the queue keeps it (``SubagentManager.carry_spawn_follows``). No
+#: record of a run says which turn asked for it, so a run a restart resumes reads the
+#: default False.
+SPAWN_FOLLOWS_CHAT_MODE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "spawn_follows_chat_mode", default=False
+)
+#: The dashboard state that spawn ran under, set and copied the same way, so the
+#: run's deny pass reads the chat it started from on a gateway with no Slack
+#: transport (``slack.handler.get_dashboard_state`` is installed only with one).
+SPAWN_DASHBOARD_STATE: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "spawn_dashboard_state", default=None
+)
+
+
+#: The session that the sub-agent run whose request the current task asks about follows, or
+#: ``""`` when no mode may answer for it (``answering_mode.run_takes_mode``), set around
+#: each ask (:func:`asking_for_run`): the gateway's approver is handed the run's parent
+#: session, never the run.
+RUN_FOLLOWS: contextvars.ContextVar[str] = contextvars.ContextVar("run_follows", default="")
+
+
+@contextlib.contextmanager
+def _reset_after(*tokens: contextvars.Token[Any]) -> Iterator[None]:
+    """Reset each contextvar to its *tokens* entry on the way out."""
+    try:
+        yield
+    finally:
+        for token in reversed(tokens):
+            token.var.reset(token)
+
+
+def spawn_mode(state: Any, follows: bool) -> contextlib.AbstractContextManager[None]:
+    """Within it, a run that is started follows its chat's mode when *follows*, and reads
+    that chat from *state*."""
+    return _reset_after(SPAWN_FOLLOWS_CHAT_MODE.set(follows), SPAWN_DASHBOARD_STATE.set(state))
+
+
+def asking_for_run(info: Any, state: Any = None) -> contextlib.AbstractContextManager[None]:
+    """Within it, an approver answers for the sub-agent run *info* (:data:`RUN_FOLLOWS`)."""
+    root = answering_mode.followed_session(info, state)
+    takes = answering_mode.run_takes_mode(info, root)
+    return asking_for_session(root if takes and root else "")
+
+
+def asking_for_session(root: str) -> contextlib.AbstractContextManager[None]:
+    """Within it, an approver answers for work that follows the session *root*, ``""`` for
+    work no mode may answer (:data:`RUN_FOLLOWS`)."""
+    return _reset_after(RUN_FOLLOWS.set(root))
+
+
+def live_dashboard_state(state: Any = None) -> Any:
+    """*state*, else the state ``slack.handler`` holds, else ``None``."""
+    if state is not None:
+        return state
+    from kiro_crew.slack.handler import get_dashboard_state
+
+    return get_dashboard_state()
+
+
+def live_run_on(state: Any, session_key: str) -> Any:
+    """The sub-agent run live on *session_key* now, or ``None``: a continuation runs on its
+    first run's key with its own record, so the first run's would not be its."""
+    agents = getattr(getattr(state, "subagents", None), "_agents", None) or {}
+    live = [
+        run
+        for run in agents.values()
+        if not getattr(run, "done", True)
+        and (getattr(run, "conversation_key", "") or f"subagent:{getattr(run, 'id', '')}")
+        == session_key
+    ]
+    return max(live, key=lambda run: getattr(run, "started", 0.0), default=None)
+
+
+def spawned_child_follows_chat_mode(state: Any, parent_session_key: str) -> bool:
+    """Whether a sub-agent spawned now from *parent_session_key* follows its chat's mode.
+
+    Read when the spawn request arrives, before the handler awaits anything, so a
+    turn that ends meanwhile cannot lend its successor's state: a dashboard
+    chat's turn must follow the chat's mode (:func:`turn_follows_chat_mode`), so a
+    run a teammate's, a channel's, a cron's or an app's turn started does not; a
+    nested run follows when the run that spawned it does
+    (``SubagentInfo._deny_follows_chat_mode``).
+    """
+    if parent_session_key.startswith("subagent:"):
+        newest = live_run_on(state, parent_session_key)
+        return getattr(newest, "_deny_follows_chat_mode", False) is True
+    if parent_session_key.startswith("cron:"):
+        from kiro_crew.cron_service import run_mode
+
+        # The job's own turn, not a Slack reply or a tab's turn on the job's session.
+        return run_mode.own_turn(parent_session_key)
+    if not parent_session_key.startswith("dashboard:"):
+        from kiro_crew.dashboard.workflow_step_mode import step_launch
+
+        # A workflow's step: as the step itself does.
+        launch = step_launch(parent_session_key, state)
+        return launch is not None and launch.follows
+    from kiro_crew.dashboard import card_send
+    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+
+    if card_send.card_turn_running(parent_session_key):
+        return False
+    get_slot = getattr(state, "get_slot", None)
+    slot = get_slot(dashboard_slot_key(parent_session_key)) if callable(get_slot) else None
+    return bool(
+        slot is not None
+        and getattr(slot, "running", False)
+        and slot_takes_chat_mode(slot)
+        # Nor a turn that reads the end of a workflow run channel content started.
+        and getattr(slot, "_turn_run_from_channel", False) is not True
+        and turn_follows_chat_mode(slot)
+    )
+
+
+def asking_turn_follows(request: Any, state: Any) -> bool:
+    """Whether the turn that sent *request* follows its chat's mode now.
+
+    Only for an internal caller, by the session it presents
+    (:func:`spawned_child_follows_chat_mode`): a header alone proves nothing. A route
+    reads it when the request arrives, before it awaits anything.
+    """
+    return request.get("internal_auth") is True and spawned_child_follows_chat_mode(
+        state, request.headers.get("X-Session-Key", "")
+    )
+
+
+async def spawned_child_deny_pass(
+    root_session_key: str | None,
+    info: Any,
+    ask: Any,
+    refusal: Any,
+    *,
+    watch: Any = None,
+    state: Any = None,
+) -> frozenset[str]:
+    """``tool_permission.Policy.deny_pass`` for the spawned sub-agent run *info*.
+
+    What answers for the run (``answering_mode.of_run``) passes the rule, or the chat
+    behind it shows its override card (``child_deny_override.spawned_child_override``). A
+    run with no chat behind it, such as one under a scheduled job, has no such card. None
+    for a run no mode may answer for, when the child's client cannot carry the waiver to
+    its transport floor, or for a call that is not one an override may reach
+    (:func:`call_may_override`).
+
+    A command can break several rules, each asked of this in turn. A person's yes to one
+    passes the next of a kind it covers. While the chat is on a mode, a next one that
+    needs its own yes gets its own card, and the yes before it is kept, as on the chat's
+    own card; on no mode the refusal stands.
+    """
+    if not call_may_override(ask.event):
+        return frozenset()
+    if not client_accepts_deny_waivers(getattr(ask.wire, "client", None)):
+        return frozenset()
+    meta = getattr(refusal, "meta", None) or {}
+    tier = str(meta.get("rule_id", "") or "")
+    reason = getattr(refusal, "reason", "") or ""
+    answer = answering_mode.of_run(state, info, root_session_key)
+    key = await asyncio.to_thread(unlocked_deny_key, tier, reason)
+    if key is None:
+        return frozenset()
+    if ask.deny_kinds and session_approvals.deny_kind(key) in ask.deny_kinds:
+        return frozenset({key})
+    passed_by = await asyncio.to_thread(answer.passes, key)
+    if passed_by:
+        ask.deny_answered_by.add(passed_by)
+        return frozenset({key})
+    if answer.chat is None or root_session_key is None:
+        return frozenset()  # nobody to show the card to
+    from kiro_crew.dashboard.child_deny_override import spawned_child_override
+
+    keep_earlier = ask.deny_commit
+    if keep_earlier is not None and not (answer.mode and keep_earlier()):
+        return frozenset()
+    # Normal or Trust (or a YOLO that does not reach the chat): the chat's override card.
+    keys = await spawned_child_override(
+        root_session_key, ask, tier, reason, watch=watch, state=state
+    )
+    commit = ask.deny_commit
+    if keys and commit is not None:
+        # Another caller steered the run while the card showed (``api_spawn_steer``
+        # ends its following): the allow grants nothing.
+        ask.deny_commit = lambda: (
+            getattr(info, "_deny_follows_chat_mode", False) is True and commit()
+        )
+    return keys
+
+
+def asked_work_follows(request: Any, state: Any, *, run_follows: bool) -> bool:
+    """Whether work this caller asks of a run follows the chat's mode.
+
+    What a turn asks for follows when the turn does (:func:`asking_turn_follows`, as the
+    spawn route judges its caller). What the machine owner asks for from their own
+    dashboard keeps what the run has (*run_follows*). Nobody else's does: a Shared Crew
+    teammate, an app, a relayed pane, or a channel, cron or teammate turn.
+    """
+    try:
+        if request.get("internal_auth") is True:
+            return asking_turn_follows(request, state)
+        from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+        from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
+        return (
+            run_follows
+            and not relayed_by_pane(request)
+            and is_host_owner_dashboard_request(request)
+        )
+    except Exception:
+        # An unreadable caller is not shown to be the owner's.
+        return False
+
+
+def steer_keeps_following(request: Any, state: Any) -> bool:
+    """Whether text this caller sends a run leaves it following its chat's mode: a steer
+    that directs what the run does next, or a retry that asks for its work again."""
+    return asked_work_follows(request, state, run_follows=True)
+
+
+def stop_following_chat_mode(state: Any, agent_id: str) -> None:
+    """End run *agent_id*'s following of its chat's mode before another caller steers it.
+
+    Its deny refusals then stand as a run's own (:func:`spawned_child_deny_pass`),
+    the chat's session overrides stop reaching it, and a card it already shows grants
+    nothing (the pass's commit reads the flag again).
+    """
+    agents = getattr(getattr(state, "subagents", None), "_agents", None) or {}
+    info = agents.get(agent_id)
+    if info is not None and getattr(info, "_deny_follows_chat_mode", None) is not False:
+        info._deny_follows_chat_mode = False
+
+
+def key_may_be_overridden(key: str) -> bool:
+    """Whether the rule *key* names is one a person may override at all.
+
+    Not a self-guard rule (it keeps its flat refusal: no card, so no waiver
+    either), not pinned by a governance policy, not a companion overlay pattern.
+    A read that fails offers nothing. The dashboard card and a cron job's allowed
+    rules (``cron_deny_allow``) both take this one test.
+    """
+    if not key or deny_key_is_self_guard(key):
+        return False
+    pinned = _pinned_rule_ids()
+    if pinned is None or deny_key_is_pinned(key, pinned):
+        return False
+    overlay = _overlay_patterns()
+    return overlay is not None and not deny_key_is_overlay(key, overlay)
 
 
 def override_decision(outcome: str) -> tuple[str, str]:
@@ -355,8 +987,8 @@ def override_decision(outcome: str) -> tuple[str, str]:
     Only :data:`DENY_OVERRIDE_ACTIONS` approve, with scope ``"once"`` or
     ``"session"``. ``rejected_once`` keeps its meaning. Everything else,
     a plain ``approved`` included (a trust or YOLO sweep, another surface's
-    one-shot approve), is a refusal: no path but the owner's own click grants an
-    override.
+    one-shot approve), is a refusal: only the owner's own click, or the turn's
+    grant answering Allow once (``grant_answers``), grants an override.
     """
     if outcome == DENY_OVERRIDE_ONCE:
         return "approved", "once"
@@ -380,3 +1012,34 @@ def client_accepts_deny_waivers(client: Any) -> bool:
     return "deny_waivers" in params or any(
         p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
     )
+
+
+def request_waivers(keys: frozenset[str]) -> frozenset[str]:
+    """*keys* without every key a governance pin or the companion overlay holds.
+
+    For a cron run's allowed rules (``cron_deny_allow``) and the rules YOLO passes on a
+    surface with no card (``answering_mode.Answer.waivers``), read per request as the
+    hook gate reads them, so a pin that lands mid-run holds on the next call, and
+    so does ``agent.deny_override``. A read that fails waives nothing.
+    """
+    from kiro_crew import security
+    from kiro_crew.platform.context import current_context
+    from kiro_crew.security.deny_waiver import waivable_keys
+
+    if not deny_override_enabled():
+        return frozenset()
+    try:
+        return waivable_keys(
+            keys,
+            security.pinned_builtin_command_ids_for_snapshot(),
+            current_context().security.effective_patterns(),
+        )
+    except Exception:
+        logger.warning("governance pins or security overlay unreadable; no waiver", exc_info=True)
+        return frozenset()
+
+
+def request_takes_waivers(provider: Any, event: Any) -> bool:
+    """Whether a deny waiver could reach *event* on *provider* at all: the agent's
+    own call, on a provider that carries waivers to its transport floor."""
+    return request_is_agents_own(event) and client_accepts_deny_waivers(provider)

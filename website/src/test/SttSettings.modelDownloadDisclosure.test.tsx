@@ -121,7 +121,7 @@ describe('SttSettings model download disclosure', () => {
     mount()
     await waitFor(() => expect(modelSelect()).toBeTruthy())
     // The cost, before the press.
-    expect(screen.getByText(/one-time 148MB download/i)).toBeTruthy()
+    expect(screen.getByTitle(/one-time 148MB download/i)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /download now/i }))
     // The SELECTED model, explicitly: sending no id would race the config write.
     await waitFor(() => expect(mockApi.sttPrepare).toHaveBeenCalledWith('base'))

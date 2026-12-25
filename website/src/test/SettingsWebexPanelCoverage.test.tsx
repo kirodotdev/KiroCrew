@@ -243,16 +243,16 @@ describe('WebexPanel allowed-email editor', () => {
 
     fireEvent.change(emailInput(), { target: { value: 'nobody' } })
     fireEvent.keyDown(emailInput(), { key: 'Enter' })
-    expect(await screen.findByRole('alert', undefined, { timeout: 5_000 })).toHaveTextContent(
-      'is not a valid ID',
-    )
+    // A hint about the typed value, tied to the box: not an alert.
+    await waitFor(() => expect(emailInput()).toHaveAccessibleDescription(/is not a valid ID/), { timeout: 5_000 })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByText('nobody')).not.toBeInTheDocument()
 
-    // A well-shaped one clears the notice and lands as a tag.
+    // A well-shaped one clears the hint and lands as a tag.
     fireEvent.change(emailInput(), { target: { value: 'second@example.com' } })
     fireEvent.keyDown(emailInput(), { key: 'Enter' })
     expect(screen.getByText('second@example.com')).toBeInTheDocument()
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText(/is not a valid ID/)).not.toBeInTheDocument()
   })
 
   it('rejects whitespace, a leading @, a doubled @, a dotless domain and an over-long address', async () => {
@@ -268,9 +268,7 @@ describe('WebexPanel allowed-email editor', () => {
     ]) {
       fireEvent.change(emailInput(), { target: { value: bad } })
       fireEvent.keyDown(emailInput(), { key: 'Enter' })
-      expect(await screen.findByRole('alert', undefined, { timeout: 5_000 })).toHaveTextContent(
-        'is not a valid ID',
-      )
+      await waitFor(() => expect(emailInput()).toHaveAccessibleDescription(/is not a valid ID/), { timeout: 5_000 })
     }
     // Nothing was accepted: the seeded address is still the only tag.
     expect(screen.getByText('first@example.com')).toBeInTheDocument()

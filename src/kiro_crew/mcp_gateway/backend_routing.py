@@ -18,16 +18,16 @@ Instance fields written: ``_dead_reason``, ``_grant_callers``,
 Instance fields read: ``_gateway_ending``, ``_inbox_lock``, ``_init_state``,
 ``_stub_inboxes``, ``attempt_id``, ``backend_generation_id``, ``exclusive_token``,
 ``pool_key``, ``process``, ``refcount``, ``stdin``, ``stdout``,
-``supports_caller_identity``.
+``supports_caller_identity``, ``temp_dir``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import os
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Optional
 
 from kiro_crew import mcp_structured_text as _structured_text
@@ -53,6 +53,7 @@ from kiro_crew.mcp_gateway.backend_leases import (
     _is_success_response,
 )
 from kiro_crew.mcp_gateway.backend_liveness import _LISTEN_METHOD, _is_heartbeat_id
+from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_mcp_apps import _APPS_STUB_SENTINEL
 from kiro_crew.mcp_gateway.backend_wire import (
     _JSONRPC_SERVER_ERROR,
@@ -71,9 +72,6 @@ from kiro_crew.mcp_gateway.spill import maybe_spill_response
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.backend import Backend
-
-#: The facade's logger: log capture and filters select this code's records by that name.
-logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 
 # --- Per-request latency metrics ----------------------------------------
@@ -105,7 +103,13 @@ def _write_metric_line(record: dict[str, Any]) -> None:
         return
     try:
         line = json.dumps(record, separators=(",", ":"))
-        with open(_METRICS_PATH, "a", encoding="utf-8") as fh:
+        # Windows: append-only access, so concurrent requests keep every line.
+        from kiro_crew.owner_only_files import open_append_only
+
+        metrics = open_append_only(_METRICS_PATH, "a", encoding="utf-8")
+        if metrics is None:
+            metrics = open(_METRICS_PATH, "a", encoding="utf-8")
+        with metrics as fh:
             fh.write(line + "\n")
     except OSError:
         # Disk full, permission denied, rotation race — drop silently.
@@ -278,6 +282,25 @@ async def _handle_stdout_line(self: Backend, line: bytes) -> None:
             )
         except Exception:
             logger.debug("structuredContent text block failed; routing raw line", exc_info=True)
+    # A file the result names inside this process's own temp folder is under
+    # ``<data home>/run``, which the chat's file tools refuse: copy it to
+    # ``mcp_spill/`` and rewrite the path. Before the spill step, so a spilled
+    # result keeps the readable path too.
+    from kiro_crew.executors import temp_copy_executor  # lazy: the facade binds no new name
+    from kiro_crew.mcp_gateway import temp_result_copy as _temp_copy
+
+    temp_dir = getattr(self, "temp_dir", None)
+    if isinstance(temp_dir, Path) and _temp_copy.line_may_name_temp(line, temp_dir):
+        try:
+            line = await asyncio.get_running_loop().run_in_executor(
+                temp_copy_executor(),
+                _temp_copy.copy_named_temp_files,
+                line,
+                temp_dir,
+                self.pool_key.server_name,
+            )
+        except Exception:
+            logger.debug("temp-folder copy failed; routing raw line", exc_info=True)
     # Enforce the inline-image budget on tool results BEFORE the
     # spill step: a downscaled image both shrinks what spill writes
     # to disk and, more importantly, keeps an oversized image block
@@ -462,7 +485,8 @@ async def _settle(
     release waiters, the forwarding stub) is answered the same way.
     ``verdict_unknown`` marks that synthetic error: its ``error`` is not
     the server's refusal, so a subscribe arm treats it like a malformed
-    verdict and releases a lease nobody routes.
+    verdict and releases a lease nobody routes, and an initialize line
+    logs it as ``reason=unknown`` with no ``error_code``.
     """
     from kiro_crew.mcp_gateway import (
         backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
@@ -473,17 +497,19 @@ async def _settle(
         # never delivered to a stub.
         if "error" in msg:
             logger.warning(
-                "backend pid=%s refused the re-sent initialize: %s %s",
+                "backend pid=%s pool=%s refused the re-sent initialize: %s %s%s",
                 self.pid,
+                self.pool_key.human_readable(),
                 _tool_call_error_text(msg),
                 # Another re-handshake may have minted a newer attempt
                 # since this initialize went out, so name its own.
                 lifecycle_log.lifecycle_fields(
                     "initialize_failed",
-                    "unknown",
+                    "unknown" if verdict_unknown else "error_response",
                     generation=self.backend_generation_id,
                     attempt=pending.attempt_id or self.attempt_id,
                 ),
+                "" if verdict_unknown else lifecycle_log.error_code_field(msg["error"]),
             )
         return
     if pending.t_start_ms:
@@ -525,7 +551,7 @@ async def _settle(
     if pending.method == "tools/list":
         _scope_hooks.note_tools_list(self, pending, msg)
     if pending.stub_uuid == "__init__":
-        await self._on_upstream_initialize(msg)
+        await self._on_upstream_initialize(msg, verdict_unknown=verdict_unknown)
         return
     if pending.stub_uuid == _APPS_STUB_SENTINEL:
         # Gateway-originated resources/read reply for an MCP Apps
@@ -809,8 +835,9 @@ async def _route_backend_message(
         # Attribute request-scoped notifications (progress, or a log tied
         # to an in-flight call) to their owning stub so they are not leaked
         # to co-pooled tenants sharing this backend.
-        owner = self._notification_owner(msg)
-        if owner is not None:
+        if (progress_frame := _progress_frame(self._pending_requests, msg)) is not None:
+            await self._deliver_to_stub(*progress_frame)
+        elif (owner := self._notification_owner(msg)) is not None:
             await self._deliver_to_stub(owner, msg)
         elif (listen_frame := _listen_stream_frame(self._pending_requests, msg)) is not None:
             await self._deliver_to_stub(*listen_frame)
@@ -980,8 +1007,9 @@ def _notification_owner(self: Backend, msg: dict[str, Any]) -> Optional[str]:
     genuinely global notifications, which the caller broadcasts.
 
     progressToken collisions across tenants are possible (clients pick
-    their own), so only a UNIQUELY-owned token routes; an ambiguous token
-    falls through to broadcast (no worse than the pre-scoping behaviour)."""
+    their own), so only a UNIQUELY-owned token routes; the caller drops a
+    frame with no owner. A request forwarded under a token of its own is
+    routed by :func:`_progress_frame` instead."""
     params = msg.get("params")
     if not isinstance(params, dict):
         return None
@@ -991,7 +1019,11 @@ def _notification_owner(self: Backend, msg: dict[str, Any]) -> Optional[str]:
         owners = {
             p.stub_uuid
             for p in self._pending_requests.values()
-            if p.progress_token == token and p.stub_uuid != "__init__"
+            # A request that went upstream under a token of its own
+            # (``upstream_progress_token``) is matched by that token only.
+            if p.upstream_progress_token is None
+            and p.progress_token == token
+            and p.stub_uuid != "__init__"
         }
         if len(owners) == 1:
             return next(iter(owners))
@@ -1003,6 +1035,25 @@ def _notification_owner(self: Backend, msg: dict[str, Any]) -> Optional[str]:
             pending = self._pending_requests.get(str(related_id))
             if pending is not None and pending.stub_uuid != "__init__":
                 return pending.stub_uuid
+    return None
+
+
+def _progress_frame(
+    pending_requests: dict[str, _PendingRequest], msg: dict[str, Any]
+) -> Optional[tuple[str, dict[str, Any]]]:
+    """The stub a progress notification belongs to by the token its request went
+    upstream with, and the frame carrying that stub's own token again. None when
+    no pending request went upstream with that token."""
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        return None
+    token = params.get("progressToken")
+    if not isinstance(token, str):
+        return None
+    for pending in pending_requests.values():
+        if pending.upstream_progress_token == token and pending.stub_uuid != "__init__":
+            restored = {**params, "progressToken": pending.progress_token}
+            return pending.stub_uuid, {**msg, "params": restored}
     return None
 
 

@@ -4,7 +4,8 @@
 caller that only reads exit-0 stdout -- a subagent's Stop, a channel turn's Stop --
 cannot leave a failure at INFO, and the callers that read the result (the dashboard
 turn, a channel turn's prompt hooks) do not warn a second time. The SessionLaneChanged
-runner, which skips ``fire``, logs the same line. Real store, real hook subprocesses:
+runner, which skips ``fire``, logs the same line. A hook that exits 0 logs its status
+line at DEBUG and one that exits 2 at INFO. Real store, real hook subprocesses:
 nothing here mocks ``fire`` or ``run_script_hook``.
 """
 
@@ -68,6 +69,15 @@ def _hook_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
     ]
 
 
+def _hook_records(caplog: pytest.LogCaptureFixture, level: int) -> list[str]:
+    """``fire``'s own records at *level* naming the hook; other loggers are not counted."""
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == hooks_mod.logger.name and r.levelno == level and _HOOK in r.getMessage()
+    ]
+
+
 @pytest.mark.asyncio
 async def test_a_failed_stop_hook_leaves_one_warning_naming_it(tmp_path, caplog):
     caplog.set_level(logging.INFO)
@@ -90,12 +100,18 @@ async def test_the_warning_carries_the_stderr_tail(tmp_path, caplog):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("exit_code", [0, 2], ids=["exit0", "exit2"])
 async def test_exit_0_and_exit_2_leave_no_warning(tmp_path, caplog, exit_code):
-    caplog.set_level(logging.INFO)
+    caplog.set_level(logging.DEBUG)
     store = _store(tmp_path, HOOK_EVENT_STOP, _command(tmp_path, exit_code, "deny"))
     results = await store.fire(HOOK_EVENT_STOP, "reply")
     assert [r.exit_code for r in results] == [exit_code]
     assert _hook_warnings(caplog) == []
-    assert any(_HOOK in r.getMessage() for r in caplog.records if r.levelno == logging.INFO)
+    status = "ok" if exit_code == 0 else "blocked"
+    line = f"Hook {_HOOK} (Stop): {status} in {results[0].duration_ms}ms (exit={exit_code})"
+    # A routine exit 0 follows every tool call a PostToolUse hook matches, so its line is
+    # DEBUG; a block stays INFO.
+    level = logging.DEBUG if exit_code == 0 else logging.INFO
+    assert _hook_records(caplog, level) == [line]
+    assert _hook_records(caplog, logging.INFO if exit_code == 0 else logging.DEBUG) == []
 
 
 @pytest.mark.asyncio

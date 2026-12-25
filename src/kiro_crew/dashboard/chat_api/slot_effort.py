@@ -98,6 +98,7 @@ def configured_backend_for_session(session_key: str | None, config: Any) -> str:
         config.agent.acp_backend,
         backend_override=pick,
         crew_backend=crewmate_backend_pin(config, session_key) if pick is None else None,
+        required_pick=None,
     )
 
 
@@ -162,6 +163,38 @@ def _inherited_effort(config: KiroCrewConfig, slot: _ChatSlot) -> str:
         return ""
 
 
+def _pin_row_field(slot: _ChatSlot, backend: str, provider: Any = None) -> dict[str, Any]:
+    """``pin_row``: ``{"pin", "row"}``, the list row the slot's own pick is a spelling of.
+
+    Present only when the pick applies to this harness (``pin_applies``, the session
+    factory's scope check) and the wire's fold (``resolve_pin_spelling``) finds a row in
+    the live session's list, else in the list this harness last advertised.
+    """
+    pin = slot.model or ""
+    if not pin.strip() or pin.strip().lower() == "auto":
+        return {}
+    from kiro_crew import model_scope
+    from kiro_crew.agent_sdk.backends import model_registry_namespace
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.agent_sdk.drivers.acp import advertised_model_ids, resolve_pin_spelling
+
+    live: list[str] = []
+    getter = getattr(provider, "available_models", None) if provider is not None else None
+    if callable(getter):
+        try:
+            live = advertised_model_ids(getter())
+        except Exception:  # noqa: BLE001 - a read for display; no row is the answer
+            live = []
+    if not model_scope.pin_applies(
+        pin, capabilities_for(backend).model_id_namespace, advertised=live
+    ):
+        return {}
+    row = resolve_pin_spelling(
+        pin, live or model_registry.advertised_models(model_registry_namespace(backend))
+    )
+    return {"pin_row": {"pin": pin, "row": row}} if row else {}
+
+
 async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Response:
     """Report the live ACP session's model and effort selection capabilities.
 
@@ -217,6 +250,7 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
                 "model_effort_pair_ids": backend in ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS,
                 **await _own_models_field(backend, config),
                 **_approve_for_me_field(state, slot, backend),
+                **_pin_row_field(slot, backend),
                 **harness_effort(
                     state,
                     backend,
@@ -292,6 +326,7 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
             **({} if auto_mode is None else {"auto_mode": auto_mode}),
             # Present only on a harness that offers approve-for-me.
             **_approve_for_me_field(state, slot, backend),
+            **_pin_row_field(slot, backend, provider),
         }
     )
 
@@ -1033,7 +1068,7 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             not approve_for_me_permitted()
             or approve_for_me_profile_binds(session_key, getattr(slot, "agent", "") or "")
         ):
-            # The policy does not list the mode, or a governance profile binds the
+            # The policy does not permit the mode, or a governance profile binds the
             # session and may narrow it: the owner check would hold it off anyway.
             return _deny_approval_mode(
                 caller="dashboard:approve_for_me",
@@ -1041,15 +1076,39 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
                 mode=mode,
                 resource=slot.key,
             )
+        from kiro_crew.dashboard import mode_scope
+
+        # Before this pick's first write: an All chats press in flight yields to it.
+        undo_pick = mode_scope.begin_pick(state, slot, own=enabled)
         keys = approve_for_me_keys(state)
         was_on = session_key in keys
         if was_on == enabled:
             # Already so: nothing changes, so a running turn is no reason to refuse.
+            # A pick of it is still this chat's own (All chats then leaves it alone).
+            if enabled:
+                await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
+                state.push_slots_update()
             return web.json_response({"ok": True, "approve_for_me": enabled})
         if _switch_target_busy(state, slot, session_key, provider):
+            undo_pick()
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
+        # Saved before it takes effect, once every check above passed: a record the
+        # disk refused turns nothing on.
+        if enabled and not await mode_scope.save_widening(
+            state, [slot], "approve_for_me", owner_set=True, pick=undo_pick
+        ):
+            undo_pick()
+            return mode_scope.not_saved_response()
+
+        def _undo_on_raise(exc_type: object, _exc: object, _tb: object) -> bool:
+            # A raise below releases the saved entry, as each refusal below does.
+            if exc_type is not None:
+                undo_pick()
+            return False
+
+        _stack.push(_undo_on_raise)
         if enabled:
             answer = await apply_approval_mode(
                 state,
@@ -1059,9 +1118,18 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
                 request_app="",
                 cron_creator="",
                 audit_caller=lambda label: label,
+                still_live=undo_pick.is_newest,
             )
             if answer.status != 200:
+                undo_pick()
                 return answer
+        if not undo_pick.is_newest():
+            # A newer pick in this chat began while this one wrote: it decides.
+            undo_pick()
+            return web.json_response(
+                {"error": "a newer pick decides", "code": "pick_superseded"}, status=409
+            )
+        if enabled:
             keys.add(session_key)
         else:
             keys.discard(session_key)
@@ -1071,6 +1139,7 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
                 keys.add(session_key)
             else:
                 keys.discard(session_key)
+            undo_pick()
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
@@ -1083,6 +1152,10 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         )
     except Exception:
         logger.warning("SEL audit failed for approve-for-me change", exc_info=True)
+    from kiro_crew.dashboard import mode_scope
+
+    # A pick in this chat: its own, recorded for a restart, and it ends its own YOLO.
+    await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
     state.push_slots_update()
     logger.info("Slot %s approve_for_me switched to %s", name, enabled)
     return web.json_response({"ok": True, "approve_for_me": enabled})

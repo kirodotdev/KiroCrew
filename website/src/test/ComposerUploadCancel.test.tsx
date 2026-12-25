@@ -81,7 +81,8 @@ Object.defineProperty(window, 'matchMedia', {
 import ChatPage from '../pages/ChatPage'
 import ChatPane from '../components/ChatPane'
 import { api } from '../api/client'
-import { cancelComposerUploads, isComposerSendHeld, UPLOAD_STALL_MS } from '../utils/composerSendHolds'
+import { cancelComposerUploads, isComposerSendHeld, registerComposerUpload, reportComposerUploadProgress, UPLOAD_STALL_MS } from '../utils/composerSendHolds'
+import { UploadingStrip } from '../components/chat-input/UploadingStrip'
 
 /** The DOMException `fetch` rejects with once its signal aborts. */
 function abortError(): Error {
@@ -439,5 +440,72 @@ describe.each([
     // No failure for the cancel, and Send is free again: every hold released.
     expect(screen.queryByText(/Upload failed/i)).not.toBeInTheDocument()
     expect(isComposerSendHeld(slot)).toBe(false)
+  })
+})
+
+/**
+ * An upload lands at the END of the tray row. On a phone with files already
+ * staged that is off-screen while the upload holds Send, so the chip scrolls
+ * itself into view once, when it starts, and never on a progress step.
+ */
+describe('UploadingStrip: a new upload is scrolled into view (PR #45942)', () => {
+  it('calls scrollIntoView once per new chip, nearest on both axes, and not on progress', () => {
+    const slot = 'reveal-upload'
+    onTestFinished(() => { cancelComposerUploads(slot) })
+    const calls: Array<{ el: Element; opts: unknown }> = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = vi.fn(function (this: Element, opts?: unknown) { calls.push({ el: this, opts }) })
+    onTestFinished(() => { Element.prototype.scrollIntoView = original })
+
+    render(<UploadingStrip slot={slot} focusAfterLast={() => {}} />)
+    expect(calls).toHaveLength(0)
+
+    const first = new AbortController()
+    act(() => { registerComposerUpload(slot, first, 'a.mp4') })
+    expect(calls).toHaveLength(1)
+    expect(calls[0].el).toBe(screen.getByRole('group', { name: 'a.mp4' }))
+    expect(calls[0].el).toHaveAttribute('data-testid', 'composer-upload-chip')
+    expect(calls[0].opts).toMatchObject({ block: 'nearest', inline: 'nearest' })
+
+    // Progress re-renders the chip; it must not pull the tray back each step.
+    act(() => { reportComposerUploadProgress(first, 256, 1024) })
+    act(() => { reportComposerUploadProgress(first, 512, 1024) })
+    expect(screen.getByTestId('composer-upload-progress')).toHaveTextContent('50%')
+    expect(calls).toHaveLength(1)
+
+    // A second upload is its own new tile and is revealed once.
+    act(() => { registerComposerUpload(slot, new AbortController(), 'b.mp4') })
+    expect(calls).toHaveLength(2)
+    expect(calls[1].el).toBe(screen.getByRole('group', { name: 'b.mp4' }))
+    // Revealing a tile does not take focus.
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('does not animate the scroll when the user asks for reduced motion', () => {
+    const slot = 'reveal-upload-reduced'
+    onTestFinished(() => { cancelComposerUploads(slot) })
+    const spy = vi.fn()
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = spy
+    onTestFinished(() => { Element.prototype.scrollIntoView = original })
+    vi.mocked(window.matchMedia).mockImplementation(((q: string) => ({ matches: q === '(prefers-reduced-motion: reduce)', addEventListener: vi.fn(), removeEventListener: vi.fn() })) as unknown as typeof window.matchMedia)
+    onTestFinished(() => { vi.mocked(window.matchMedia).mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList) })
+
+    render(<UploadingStrip slot={slot} focusAfterLast={() => {}} />)
+    act(() => { registerComposerUpload(slot, new AbortController(), 'c.mp4') })
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(spy.mock.calls[0][0]).toEqual({ block: 'nearest', inline: 'nearest' })
+  })
+
+  it('renders the chip where scrollIntoView does not exist', () => {
+    const slot = 'reveal-upload-missing'
+    onTestFinished(() => { cancelComposerUploads(slot) })
+    const original = Element.prototype.scrollIntoView
+    // @ts-expect-error -- jsdom shape: the method is absent.
+    delete Element.prototype.scrollIntoView
+    onTestFinished(() => { Element.prototype.scrollIntoView = original })
+    render(<UploadingStrip slot={slot} focusAfterLast={() => {}} />)
+    act(() => { registerComposerUpload(slot, new AbortController(), 'd.mp4') })
+    expect(screen.getByTestId('composer-upload-chip')).toBeInTheDocument()
   })
 })

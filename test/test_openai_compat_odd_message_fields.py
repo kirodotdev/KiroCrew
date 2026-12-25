@@ -4,7 +4,9 @@ A ``role`` that is a list or an object cannot be looked up among the unsupported
 roles, and a text part whose ``text`` is null or a number cannot be joined into the
 prompt; either would raise ``TypeError`` out of the handler. The role is refused
 through the existing unsupported-role 400, and the text part is coerced the way a
-scalar ``content`` is. Every request the endpoint answers otherwise keeps its answer.
+scalar ``content`` is. A text holding half of a surrogate pair, which JSON can
+escape, has no UTF-8 form and gets a coded 400. Every request the endpoint answers
+otherwise keeps its answer.
 """
 
 from __future__ import annotations
@@ -14,6 +16,8 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.dashboard.openai_compat import _flatten_messages, api_completions
 from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
@@ -92,6 +96,26 @@ async def test_a_list_or_object_role_is_refused_not_a_server_error(role) -> None
     assert body["error"]["type"] == "invalid_request_error"
     assert "not supported" in body["error"]["message"]
     assert prompts == []
+
+
+@pytest.mark.asyncio
+async def test_half_a_surrogate_pair_is_refused_and_a_whole_emoji_is_not() -> None:
+    app = web.Application()
+    app["state"] = MagicMock()
+    app.router.add_post("/v1/chat/completions", api_completions)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            "/v1/chat/completions",
+            json={"model": "vanellope", "messages": [{"role": "user", "content": "hi \ud83d"}]},
+        )
+        assert resp.status == 400
+        body = await resp.json()
+    assert body["error"]["type"] == "invalid_request_error"
+    assert body["code"] == "content_not_encodable"
+
+    status, _, prompts = await _post([{"role": "user", "content": "hi \U0001f600"}])
+    assert status == 200
+    assert prompts == ["hi \U0001f600"]
 
 
 @pytest.mark.parametrize("role", ["tool", "function"])

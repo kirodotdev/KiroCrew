@@ -19,15 +19,16 @@ they run. The page has no spec-path field; a spec path is accepted by
 `kirocrew run`, the `task_run` tool, the `task run` keyword below and
 `POST /api/taskrunner`.
 
-### Switching it off
+### Switching it on and off
 
-It is on unless you turn it off with the **Show Task Runner** switch in
-**Settings > Display > View**. Off, its row leaves the left rail and Search
-Everywhere, and the gateway refuses new starts from the page, the agent tool,
-the chat keyword and a saved plan workflow; `kirocrew run` on the host does not
-read the switch. Work already under way carries
-on, and the page still opens from a link or **Alt+P** / **Option+P**. If you
-switched Task Runner off as a Library app in an earlier version, it stays off.
+Task Runner starts off on a new install. After an upgrade it stays as it was. Turn it on with the **Show Task
+Runner** switch in **Settings > Display > Sidebar** (or
+`kirocrew config set taskrunner.enabled true`). Off, its row leaves the left rail
+and Search Everywhere, and the gateway refuses new starts from the page, the agent
+tool, the chat keyword and a saved plan workflow with a message that says where to
+turn it on; `kirocrew run` on the host does not read the switch. Work already
+under way carries on, and the page still opens from a link or **Alt+P** /
+**Option+P**.
 
 ### Via Slack
 
@@ -110,7 +111,7 @@ To let `kirocrew run` use tools, allowlist them in `~/.kiro/crew/config.json`:
 }
 ```
 
-Patterns match the tool title with or without the `Running: `/`Reading ` prefix and support `*` globs. Scope it to the tools the task needs — a blanket `*` re-opens the gap. Or run from the dashboard to approve interactively instead.
+Patterns support `*` globs. A shell pattern is matched against the command that runs, with or without the `Running: ` prefix, one part at a time: each part of a chain or pipe needs a pattern (`pytest -x | tail -50` also needs `tail *`), a part that writes to a file needs a pattern that spells the write, and a command with a substitution (`$(...)`, backticks, `<(...)`), or holding `#`, `<<`, `$'` or `${` together with a `;`, `|`, `&` or line break inside quotes, runs only under `*`. Other patterns match the tool title, with or without the `Reading ` prefix, except an MCP tool call whose identity Kiro Crew verified: write it as `@server/tool` (or `Running: @server/tool`), since the `mcp__server__tool` spelling never approves it and the config load warns about it. Scope it to the tools the task needs — a blanket `*` re-opens the gap. Or run from the dashboard to approve interactively instead.
 
 ## Test Verification
 
@@ -127,7 +128,9 @@ command in `~/.kiro/crew/config.json` and restart the gateway:
 ```
 
 The command is an argument list, run without a shell in the run's work
-directory after every step; exit 0 verifies the step. Each step reports one
+directory after every step; exit 0 verifies the step. On Windows a `.cmd` or
+`.bat` program, such as `npm`, `pnpm` or `yarn`, starts through `cmd.exe`,
+which reads its arguments as a terminal does. Each step reports one
 verdict: `passed`, `failed`, `skipped` (tests turned off with `--no-test`, or
 the command could not start) or `not_configured`, and the completion summary
 counts only `passed` as verified. A failing run is retried like any other step

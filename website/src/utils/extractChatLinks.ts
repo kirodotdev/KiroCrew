@@ -1,5 +1,6 @@
 import type { ChatMessage } from '../types'
 import { isHiddenReplyAt } from '../app-sdk/turnPolicyBlock'
+import { perMessage } from './perMessage'
 
 export type LinkType = 'cr' | 'issue' | 'other'
 
@@ -53,6 +54,42 @@ const MD_LINK_RE = /\[([^\]]{1,100})\]\((https?:\/\/[^)]+)\)/g
 // Match bare URLs not inside markdown link syntax (strip trailing punctuation)
 const BARE_URL_RE = /https?:\/\/[\w][\w.-]*\.[a-z]{2,}(?::\d{1,5})?(?:[\w/._?&#=%+~:@-]*[\w/&#=+@-])?/g
 
+/** What one message's own text holds: every link in it, in order, with no
+ *  `msgIdx` yet. `checkHidden` marks an assistant row with string text, the
+ *  rows `isHiddenReplyAt` may hide. */
+interface MessageLinks {
+  checkHidden: boolean
+  found: Omit<ExtractedLink, 'msgIdx'>[]
+}
+
+/** Kept per message object (`perMessage`), so a streamed frame scans only the
+ *  row it replaced. The dedupe stays in `extractChatLinks`, since it depends on
+ *  the rows before this one. */
+const linksOf = perMessage((msg): MessageLinks => {
+  const text = msg.content || ''
+  const found: MessageLinks['found'] = []
+
+  // Pass 1: Extract markdown links [label](url) — best labels
+  MD_LINK_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = MD_LINK_RE.exec(text)) !== null) {
+    const [, rawLabel, url] = m
+    const type = classifyUrl(url)
+    const label = rawLabel.replace(/\*+/g, '').replace(/`/g, '').trim()
+    found.push({ url, type, label: label.length >= 3 ? label.slice(0, 60) : fallbackLabel(url, type), fromMarkdown: true })
+  }
+
+  // Pass 2: Extract bare URLs with nearby context
+  BARE_URL_RE.lastIndex = 0
+  while ((m = BARE_URL_RE.exec(text)) !== null) {
+    const url = m[0]
+    const type = classifyUrl(url)
+    found.push({ url, type, label: fallbackLabel(url, type) })
+  }
+
+  return { checkHidden: msg.role === 'assistant' && typeof msg.content === 'string', found }
+})
+
 export function extractChatLinks(messages: ChatMessage[]): ExtractedLink[] {
   const seen = new Set<string>()
   const links: ExtractedLink[] = []
@@ -60,29 +97,12 @@ export function extractChatLinks(messages: ChatMessage[]): ExtractedLink[] {
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i]
     if (msg.role !== 'user' && msg.role !== 'assistant') continue
-    if (msg.role === 'assistant' && typeof msg.content === 'string' && isHiddenReplyAt(msg, messages, i)) continue
-    const text = msg.content || ''
-
-    // Pass 1: Extract markdown links [label](url) — best labels
-    MD_LINK_RE.lastIndex = 0
-    let m: RegExpExecArray | null
-    while ((m = MD_LINK_RE.exec(text)) !== null) {
-      const [, rawLabel, url] = m
-      if (isDuplicate(url, seen)) continue
-      seen.add(normalizeUrl(url))
-      const type = classifyUrl(url)
-      const label = rawLabel.replace(/\*+/g, '').replace(/`/g, '').trim()
-      links.push({ url, type, label: label.length >= 3 ? label.slice(0, 60) : fallbackLabel(url, type), msgIdx: i, fromMarkdown: true })
-    }
-
-    // Pass 2: Extract bare URLs with nearby context
-    BARE_URL_RE.lastIndex = 0
-    while ((m = BARE_URL_RE.exec(text)) !== null) {
-      const url = m[0]
-      if (isDuplicate(url, seen)) continue
-      seen.add(normalizeUrl(url))
-      const type = classifyUrl(url)
-      links.push({ url, type, label: fallbackLabel(url, type), msgIdx: i })
+    const scan = linksOf(msg)
+    if (scan.checkHidden && isHiddenReplyAt(msg, messages, i)) continue
+    for (const link of scan.found) {
+      if (isDuplicate(link.url, seen)) continue
+      seen.add(normalizeUrl(link.url))
+      links.push({ ...link, msgIdx: i })
     }
   }
 

@@ -96,6 +96,14 @@ UNTRUSTED_BROWSER_PAGE_FENCE_CLOSE = ">>>END_UNTRUSTED_BROWSER_PAGE"
 _BROWSER_PAGE_FENCE_OPEN_RE = _fence_marker_regex(UNTRUSTED_BROWSER_PAGE_FENCE_OPEN)
 _BROWSER_PAGE_FENCE_CLOSE_RE = _fence_marker_regex(UNTRUSTED_BROWSER_PAGE_FENCE_CLOSE)
 
+# Delimiters that wrap the message a person asked about with a chat channel's
+# message command (Discord's "Ask Kiro about this"). Another member, a bot or a
+# webhook can have written it, so it is re-sent as data inside this fence.
+UNTRUSTED_QUOTED_MESSAGE_FENCE_OPEN = "<<<UNTRUSTED_QUOTED_MESSAGE"
+UNTRUSTED_QUOTED_MESSAGE_FENCE_CLOSE = ">>>END_UNTRUSTED_QUOTED_MESSAGE"
+_QUOTED_MESSAGE_FENCE_OPEN_RE = _fence_marker_regex(UNTRUSTED_QUOTED_MESSAGE_FENCE_OPEN)
+_QUOTED_MESSAGE_FENCE_CLOSE_RE = _fence_marker_regex(UNTRUSTED_QUOTED_MESSAGE_FENCE_CLOSE)
+
 # Delimiters that wrap the origin thread's text in a Slack code channel's first
 # turn (``slack.code_channels.routing._seed_context``). Anyone in that thread
 # could have written the text. Matched head-anchored on the normalized view (the
@@ -104,10 +112,16 @@ SLACK_SEED_FENCE_OPEN = "[SLACK THREAD — UNTRUSTED DATA]"
 SLACK_SEED_FENCE_CLOSE = "[END SLACK THREAD]"
 _SLACK_SEED_FENCE_OPEN_RE = re.compile(r"\[\s*SLACK\s*THREAD\b", re.IGNORECASE)
 _SLACK_SEED_FENCE_CLOSE_RE = re.compile(r"\[\s*END\s*SLACK\s*THREAD", re.IGNORECASE)
+# The labels around a joined code channel's record and messages
+# (``context_assembly.turn_message``, ``code_channel_text``), matched the same way.
+_SLACK_CODE_CHANNEL_OPEN_RE = re.compile(r"\[\s*SLACK\s*CODE\s*CHANNEL\b", re.IGNORECASE)
+_SLACK_CODE_CHANNEL_CLOSE_RE = re.compile(r"\[\s*END\s*SLACK\s*CODE\s*CHANNEL", re.IGNORECASE)
 
 _UNTRUSTED_FENCE_RES: tuple[re.Pattern[str], ...] = (
     _SLACK_SEED_FENCE_CLOSE_RE,
     _SLACK_SEED_FENCE_OPEN_RE,
+    _SLACK_CODE_CHANNEL_CLOSE_RE,
+    _SLACK_CODE_CHANNEL_OPEN_RE,
     _THREAD_FENCE_CLOSE_RE,
     _THREAD_FENCE_OPEN_RE,
     _CALENDAR_FENCE_CLOSE_RE,
@@ -118,6 +132,8 @@ _UNTRUSTED_FENCE_RES: tuple[re.Pattern[str], ...] = (
     _CRON_RESULT_FENCE_OPEN_RE,
     _BROWSER_PAGE_FENCE_CLOSE_RE,
     _BROWSER_PAGE_FENCE_OPEN_RE,
+    _QUOTED_MESSAGE_FENCE_CLOSE_RE,
+    _QUOTED_MESSAGE_FENCE_OPEN_RE,
 )
 
 
@@ -125,11 +141,13 @@ def _neutralize_fence_markers(text: str) -> str:
     """Replace Unicode-normalized variants of every untrusted fence in *text*.
 
     Covers the Slack code-channel seed, thread-parent, calendar-event, todo-text,
-    previous-run-result and browser-page fences, open and close. The
+    previous-run-result, browser-page and quoted-message fences, open and close. The
     shared marker matcher supplies NFKC, default-ignorable removal, and
-    original-coordinate spans; the replacement remains fence-specific.
+    original-coordinate spans; the replacement remains fence-specific. Controls are
+    left out of the view too: the MCP reply sanitizer deletes them later, so one
+    inside a fence must not hide it here.
     """
-    spans = _marker_spans(text, _UNTRUSTED_FENCE_RES)
+    spans = _marker_spans(text, _UNTRUSTED_FENCE_RES, drop_controls=True)
     return _apply_marker_spans(text, spans, _THREAD_FENCE_NEUTRALIZED)
 
 
@@ -181,6 +199,20 @@ _STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
     # so the genuine frame is minted only after the untrusted-context scrub.
     re.compile(r"\[\s*RESPONSE\s*PREFERENCES\s*[-]{1,2}", re.IGNORECASE),
     re.compile(r"\[\s*END\s*RESPONSE\s*PREFERENCES\s*\]", re.IGNORECASE),
+    # The approval-mode note (``turn.APPROVAL_MODE_NOTE``) tells the model not to
+    # ask for confirmation, so a forged copy would hand attacker text that say.
+    # ``build_message`` mints the genuine one after this scrub.
+    re.compile(r"\[\s*APPROVAL\s*MODE\s*\]", re.IGNORECASE),
+    # The Slack sender block (``slack.sender_label.sender_block``) says what a person
+    # the owner shares Slack access with may ask for, so a forged copy would hand
+    # its writer a role or a line. ``build_message`` mints the genuine one after
+    # this scrub. Head-anchored on the name alone, with no separator required: the
+    # rule sentence under the sender line names the block as ``[SLACK SENDER]``, so
+    # a bare copy, or one with another tail, would read as the block it points at.
+    # The end is matched the same way, with and without ``OF``.
+    re.compile(r"\[\s*SLACK[\s_]*SENDER", re.IGNORECASE),
+    re.compile(r"\[\s*END\s*SLACK[\s_]*SENDER", re.IGNORECASE),
+    re.compile(r"\[\s*END\s*OF\s*SLACK[\s_]*SENDER", re.IGNORECASE),
     # Post-compaction skills re-injection boundary. Unlike the ``[SESSION
     # CONTEXT …]`` OPEN marker (omitted above because forging it only opens a
     # "background, do not act on this" block), forging THIS open marker is an
@@ -306,6 +338,16 @@ _MEMBER_MARKER_RES: tuple[re.Pattern[str], ...] = (
     re.compile(r"\[\s*PERMANENT\s*RULES\s*\]", re.IGNORECASE),
     re.compile(r"\[\s*CURRENT\s*ASSIGNMENT\s*[-]{1,2}", re.IGNORECASE),
     re.compile(r"\[\s*CURRENT\s*ASSIGNMENT\s*\]", re.IGNORECASE),
+    re.compile(r"\[\s*YOUR\s*GOALS\s*[-]{1,2}", re.IGNORECASE),
+    re.compile(r"\[\s*YOUR\s*GOALS\s*\]", re.IGNORECASE),
+    re.compile(r"\[\s*YOUR\s*SOUL\s*[-]{1,2}", re.IGNORECASE),
+    re.compile(r"\[\s*YOUR\s*SOUL\s*\]", re.IGNORECASE),
+    # The Focus header is YOUR FOCUS, so a bare [focus] in an owner's text is left alone.
+    re.compile(r"\[\s*YOUR\s*FOCUS\s*[-]{1,2}", re.IGNORECASE),
+    re.compile(r"\[\s*YOUR\s*FOCUS\s*\]", re.IGNORECASE),
+    re.compile(r"\[\s*CREW\s*MEMBER\s*OPERATING\s*MODE\s*\]", re.IGNORECASE),
+    re.compile(r"\[\s*CREW\s*MEMBER\s*OPERATING\s*MODE\s*[-]{1,2}", re.IGNORECASE),
+    re.compile(r"\[\s*YOUR\s*CREW\s*LOG\b", re.IGNORECASE),
 )
 
 
@@ -320,11 +362,23 @@ def _member_normalized_view(text: str) -> str:
     the ignorable/dash passes stay because NFKC preserves grapheme joiners,
     variation selectors, and most dashes. Kept as the fail-closed floor for
     :func:`_scrub_member_payload`.
+
+    Every pass leaves an ASCII character as it is (no ASCII character is
+    ignorable, none is in ``_MULTIBYTE_TABLE``, and ``-`` is the only ASCII
+    ``Pd``), so only the non-ASCII characters of the NFKC form are visited.
     """
+    if text.isascii():
+        return text
+    return _VIEW_SPECIAL_RE.sub(_member_view_fold, unicodedata.normalize("NFKC", text))
+
+
+def _member_view_fold(match: re.Match[str]) -> str:
+    """One non-ASCII character of the NFKC form, as :func:`_member_normalized_view` reads it."""
+    ch = match.group()
+    if _is_marker_ignorable(ch):
+        return ""
     return "".join(
         "-" if unicodedata.category(folded) == "Pd" else folded
-        for ch in unicodedata.normalize("NFKC", text)
-        if not _is_marker_ignorable(ch)
         for folded in ch.translate(_MULTIBYTE_TABLE)
     )
 
@@ -451,6 +505,21 @@ def neutralize_user_action_command_close(text: str) -> str:
     return _apply_marker_spans(text, spans, _THREAD_FENCE_NEUTRALIZED)
 
 
+# The fence ``terminal_line`` mints around the output of a command the user ran in a
+# terminal tab (``dashboard.terminal_run_output``). Output is anything a program
+# printed, so both closers of that line are scrubbed from it, as is every prompt
+# boundary marker (:func:`neutralize_untrusted_text`).
+_USER_ACTION_OUTPUT_CLOSE_RE = _fence_marker_regex(">>>END_OF_TERMINAL_OUTPUT")
+
+
+def neutralize_user_action_output(text: str) -> str:
+    """*text* (a terminal's output) with no closer of its note and no boundary marker."""
+    spans = _marker_spans(
+        text, (_USER_ACTION_OUTPUT_CLOSE_RE, _USER_ACTION_COMMAND_CLOSE_RE), drop_controls=True
+    )
+    return neutralize_untrusted_text(_apply_marker_spans(text, spans, _THREAD_FENCE_NEUTRALIZED))
+
+
 # Frames ``memory_provider.render`` mints around provider text, and the opener of
 # Crew's own memory block whose words make preferences rules (``memory.py``). Not in
 # ``_STRUCTURAL_MARKER_RES``, for the member-marker reason: the session-context tail
@@ -478,6 +547,73 @@ def neutralize_memory_frame(text: str) -> str:
     return _apply_marker_spans(text, _marker_spans(text, _MEMORY_FRAME_RES, drop_controls=True))
 
 
+# The frames ``vector_memory_runtime`` mints around stored facts and episodes:
+# ``[Semantic Memory — ...]`` ... ``[End of semantic memory]``, ``[Task facts — ...]``
+# ... ``[End of task facts]`` and ``[Episodic Memory — ...]`` ... ``[End of episodic
+# memory]``. Not in ``_STRUCTURAL_MARKER_RES``, for the member-marker reason: the
+# session-context tail holds the genuine frames. Each stored line is scrubbed of these
+# before its frame is minted, so a stored value cannot close its block early and speak
+# from outside it. Closers match only their exact bracketed form. An opener matches
+# from its bracket through its name, with or without the dash its header uses:
+# ``context_blocks`` opens a block at the bare ``[Semantic Memory``, ``[Task facts``
+# or ``[Episodic Memory``, so every text it reads as one of these openers is matched
+# here. A markdown link titled with one of these names is therefore neutralized too.
+# shortcut: a closer with extra words inside its bracket (``[End of task facts, really]``)
+# is left, as in ``_MEMORY_FRAME_RES``; widen only if one is seen.
+_SEMANTIC_FRAME_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\[\s*END\s*OF\s*(?:(?:SEMANTIC|EPISODIC)\s*MEMORY|TASK\s*FACTS)\s*\]", re.IGNORECASE
+    ),
+    re.compile(r"\[\s*(?:(?:SEMANTIC|EPISODIC)\s*MEMORY|TASK\s*FACTS)", re.IGNORECASE),
+)
+# The stored lines sit inside Crew's own memory block (``memory.py``), so they are
+# scrubbed of that block's frames in the same pass.
+_STORED_MEMORY_FRAME_RES: tuple[re.Pattern[str], ...] = (*_MEMORY_FRAME_RES, *_SEMANTIC_FRAME_RES)
+
+
+def neutralize_semantic_frame(text: str) -> str:
+    """*text* with every look-alike semantic, task-facts, episodic or memory frame neutralized."""
+    return _apply_marker_spans(
+        text, _marker_spans(text, _STORED_MEMORY_FRAME_RES, drop_controls=True)
+    )
+
+
+# The frame ``pinned_memory.render`` mints around a session's pinned memory:
+# ``[Kiro Crew pinned memory]`` ... ``[End of pinned memory]``. Not in
+# ``_STRUCTURAL_MARKER_RES``, for the member-marker reason: the post-compaction block
+# holds the genuine frame. Each entry's text is scrubbed of these before the frame is
+# minted, so an entry cannot close the block early and speak from outside it.
+_PINNED_MEMORY_FRAME_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\[\s*KIRO\s*CREW\s*PINNED\s*MEMORY\s*\]", re.IGNORECASE),
+    re.compile(r"\[\s*END\s*OF\s*PINNED\s*MEMORY\s*\]", re.IGNORECASE),
+)
+
+
+def neutralize_pinned_memory_frame(text: str) -> str:
+    """*text* with every look-alike pinned-memory frame neutralized."""
+    return _apply_marker_spans(
+        text, _marker_spans(text, _PINNED_MEMORY_FRAME_RES, drop_controls=True)
+    )
+
+
+# The closers of the frames ``messaging.attachments`` mints around a file a person
+# forwards: ``[End of file]``, ``[End of document]`` and ``[End of attached file]``.
+# Not in ``_STRUCTURAL_MARKER_RES``, for the member-marker reason: the genuine frames
+# ride the user turn. A file's shown text, name and declared type are scrubbed of these
+# before the frame is minted, so a file cannot end its frame early and read as the
+# sender's words. The openers are left: forging one only nests another frame inside it.
+_ATTACHMENT_FRAME_CLOSER_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\[\s*END\s*OF\s*(?:(?:ATTACHED\s*)?FILE|DOCUMENT)\s*\]", re.IGNORECASE),
+)
+
+
+def neutralize_attachment_frame(text: str) -> str:
+    """*text* with every look-alike attachment frame closer neutralized."""
+    return _apply_marker_spans(
+        text, _marker_spans(text, _ATTACHMENT_FRAME_CLOSER_RES, drop_controls=True)
+    )
+
+
 # The frame the webhook intake (``dashboard.handlers.hooks_webhook_intake``) mints
 # around a hook's saved context: ``=== Restored Context (from prior session) ===``
 # ... ``=== End Restored Context ===``. Not in ``_STRUCTURAL_MARKER_RES``, for the
@@ -501,6 +637,37 @@ _FRAME_WORD_LEET = str.maketrans("03457@$", "oeastas")
 _MIXED_SCRIPT_WORD_RE = re.compile(r"[A-Za-z][^\x00-\x7f]|[^\x00-\x7f][A-Za-z]")
 # Scripts whose letters pass for Latin ones (``СОΝТЕХТ`` in Cyrillic and Greek).
 _LOOKALIKE_SCRIPT_RE = re.compile(r"[\u0370-\u03ff\u0400-\u052f\u0530-\u058f\u13a0-\u13ff]")
+# The NFKC-stable letters in those ranges that Unicode's confusables data (UTS #39,
+# 18.0.0) maps to one ASCII letter, each mapped to that letter (line for line below),
+# so ``_marker_spans`` also reads a look-alike spelling of a marker as its Latin form.
+# Capital iota and its two Cyrillic twins map to ``I`` rather than the data's
+# prototype ``l``: the markers are written in capitals.
+_LOOKALIKE_LATIN_TABLE = str.maketrans(
+    "\u037f\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1"  # Greek and Coptic
+    "\u03a4\u03a5\u03a7\u03b1\u03b3\u03b9\u03bd\u03bf\u03c1\u03c3\u03c5\u03dc"
+    "\u03ed\u03f3\u03f8\u03fa"
+    "\u0405\u0406\u0408\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421"  # Cyrillic
+    "\u0422\u0423\u0425\u042c\u0430\u0433\u0435\u043e\u0440\u0441\u0443\u0445"
+    "\u0448\u0455\u0456\u0458\u0461\u0474\u0475\u04ae\u04af\u04ba\u04bb\u04bd"
+    "\u04c0\u04cf\u0501\u050c\u051a\u051b\u051c\u051d"
+    "\u054d\u054f\u0555\u0561\u0563\u0566\u0570\u0575\u0578\u057c\u057d\u0581"  # Armenian
+    "\u0582\u0584\u0585"
+    "\u13a0\u13a1\u13a2\u13a5\u13a9\u13aa\u13ab\u13ac\u13b3\u13b7\u13bb\u13bd"  # Cherokee
+    "\u13c0\u13c2\u13c3\u13cf\u13d2\u13d4\u13d5\u13d9\u13da\u13de\u13df\u13e2"
+    "\u13e6\u13e7\u13f3\u13f4",
+    "JABEZHIKMNOP"  # Greek and Coptic
+    "TYXayivopouF"
+    "ojpM"
+    "SIJABEKMHOPC"  # Cyrillic
+    "TYXbareopcyx"
+    "wsijwVvYyhhe"
+    "IldGQqWw"
+    "USOwqqhjnnug"  # Armenian
+    "ifo"
+    "DRTiYAJEWMHY"  # Cherokee
+    "GhZbRWSVSLCP"
+    "KdGB",
+)
 # A frame-word stem where one symbol may stand in for any letter (``R*st*red``).
 _SYMBOL_STEM_RE = re.compile(r"r[a-z\W_]st[a-z\W_]r|c[a-z\W_]nt[a-z\W_]xt")
 # A banner opens a line, or follows a separator other than ``\n`` inside one.
@@ -680,15 +847,26 @@ def _marker_spans(
 
     Matching runs against a normalized view (fold ``_MULTIBYTE_TABLE``
     punctuation, drop format/zero-width chars, and map Unicode dashes to
-    ASCII) with an index map back to the original offsets. Callers can enforce
-    one boundary class without rewriting unrelated trusted markers.
+    ASCII), and again against that view with ``_LOOKALIKE_LATIN_TABLE``
+    letters read as Latin, with an index map back to the original offsets.
+    Callers can enforce one boundary class without rewriting unrelated trusted
+    markers.
     *drop_controls* also leaves C0/C1 control characters other than tab, line
-    feed and carriage return out of the view, so a control inside a marker
-    cannot hide it.
+    feed and carriage return, and lone surrogates, out of the view, so one inside
+    a marker cannot hide it; these are what the MCP reply sanitizer deletes. A
+    prompt keeps them, and a pattern can read one as a boundary (NEXT LINE as a
+    line break, a form feed between words), so text that holds one is also
+    matched on the default view and, when it holds NEXT LINE, on the dropping
+    view with NEXT LINE read as a line feed (one character for one, so the
+    offsets hold). Every match set counts.
     """
     special = _VIEW_SPECIAL_RE
+    kept: list[tuple[int, int]] = []
     if drop_controls and _VIEW_CONTROL_RE.search(text):
         special = _VIEW_SPECIAL_OR_CONTROL_RE
+        kept = _marker_spans(text, patterns)
+        if "\x85" in text:
+            kept += _marker_spans(text.replace("\x85", "\n"), patterns, drop_controls=True)
     if special is _VIEW_SPECIAL_RE and text.isascii():
         # pure ASCII cannot contain confusables — match directly
         raw = [m.span() for pattern in patterns for m in pattern.finditer(text)]
@@ -701,6 +879,7 @@ def _marker_spans(
         norm: list[str] = []
         origin: list[int] = []
         cursor = 0
+        lookalike = False
         # ASCII is unchanged by every normalization below. Copy entire runs in
         # C instead of paying the Unicode pipeline per character whenever one
         # non-ASCII character appears anywhere in a large prompt.
@@ -709,7 +888,9 @@ def _marker_spans(
             norm.append(text[cursor:idx])
             origin.extend(range(cursor, idx))
             cursor = idx + 1
-            if special is not _VIEW_SPECIAL_RE and _VIEW_CONTROL_RE.match(match.group()):
+            if drop_controls and (
+                _VIEW_CONTROL_RE.match(match.group()) or unicodedata.category(match.group()) == "Cs"
+            ):
                 continue
             for compatible in unicodedata.normalize("NFKC", match.group()):
                 if _is_marker_ignorable(compatible):
@@ -718,27 +899,34 @@ def _marker_spans(
                 for candidate in folded:
                     norm.append("-" if unicodedata.category(candidate) == "Pd" else candidate)
                     origin.append(idx)
+                    lookalike = lookalike or ord(candidate) in _LOOKALIKE_LATIN_TABLE
         norm.append(text[cursor:])
         origin.extend(range(cursor, len(text)))
 
         norm_str = "".join(norm)
+        # A second reading with look-alike letters as Latin ones, only when the view
+        # holds one. One letter maps to one letter, so ``origin`` serves both, and a
+        # match in either one counts.
+        views = (norm_str, norm_str.translate(_LOOKALIKE_LATIN_TABLE)) if lookalike else (norm_str,)
         raw = []
-        for pattern in patterns:
-            for match in pattern.finditer(norm_str):
-                start, end = match.span()
-                # Through the last matched char, in original coordinates.
-                raw.append((origin[start], origin[end - 1] + 1))
+        for view in views:
+            for pattern in patterns:
+                for match in pattern.finditer(view):
+                    start, end = match.span()
+                    # Through the last matched char, in original coordinates.
+                    raw.append((origin[start], origin[end - 1] + 1))
 
-    return _merge_overlapping_spans(raw)
+    return _merge_overlapping_spans(raw + kept)
 
 
 def _structural_marker_spans(text: str) -> list[tuple[int, int]]:
     """Merged spans of all forgeable primary boundaries in original coords.
 
     Split out from :func:`_neutralize_structural_markers` so the same match set
-    drives both rewriting and user-offset mapping.
+    drives both rewriting and user-offset mapping. Controls are left out of the
+    view, as for the fences, so one inside a boundary marker cannot hide it.
     """
-    return _marker_spans(text, _STRUCTURAL_MARKER_RES)
+    return _marker_spans(text, _STRUCTURAL_MARKER_RES, drop_controls=True)
 
 
 def _apply_marker_spans(

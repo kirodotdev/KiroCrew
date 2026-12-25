@@ -2,7 +2,7 @@
 
 Pins that such a limit is never written in a form that stops the worker (it is
 held instead, with a KAS ``ask`` rule in its place); that a held limit is found
-for the calls it covers and only those; and that no gate approves such a call
+for the calls it covers and only those; and that no gate but YOLO approves such a call
 without a person: an ``auto`` cron's approver asks, a surface with no approver
 refuses, and a trusting dashboard thread shows the card. A call no held limit
 covers is approved as before (each case has that control).
@@ -41,6 +41,10 @@ _DENY = {"permissions": {"rules": [{"capability": "web_fetch", "effect": "deny"}
 #: The ask rules every claude session envelope but a zero-tool or Side Chat one
 #: carries for Claude Code's own scheduler tools, ahead of any held or bridged ask.
 _SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_ASKS, *_GATE_ASKS]
 
 
 @pytest.fixture
@@ -120,7 +124,7 @@ class _Provider:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         return True
 
     async def approve_tool(self, request_id) -> None:
@@ -411,6 +415,7 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
             _session_mcp_cache=[{"name": "gh"}, {"name": "dot.probe"}],
             _agent=None,
             _work_dir=None,
+            _prepare_claude_session_name=AsyncMock(),
         )
         # The ledger is read off the loop before the envelope is built.
         asyncio.run(_prepare_claude_held_asks(client))
@@ -422,9 +427,12 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
 
     held = options("m1")
-    assert held["settings"]["permissions"]["ask"] == [*_SCHEDULER_ASKS, "Read", "Grep", "Glob"]
+    assert held["settings"]["permissions"]["ask"] == [*_CREW_ASKS, "Read", "Grep", "Glob"]
     assert held["allowDangerouslySkipPermissions"] is False
-    assert options("other")["settings"] == {"permissions": {"ask": _SCHEDULER_ASKS}}
+    assert options("other")["settings"] == {
+        "permissions": {"ask": _CREW_ASKS},
+        "idleCompaction": False,
+    }
 
     rules[0]["capability"] = mate_held_rules.ANY
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
@@ -439,12 +447,15 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
     rules[0]["capability"] = "fs_read"
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
     assert options("m1")["settings"]["permissions"]["ask"] == [
-        *_SCHEDULER_ASKS,
+        *_CREW_ASKS,
         "Read",
         "Grep",
         "Glob",
     ]
-    assert options("other")["settings"] == {"permissions": {"ask": _SCHEDULER_ASKS}}
+    assert options("other")["settings"] == {
+        "permissions": {"ask": _CREW_ASKS},
+        "idleCompaction": False,
+    }
     # A read limit leaves the helper the user's own MCP servers.
     assert "strictMcpConfig" not in options("m1")
 
@@ -591,6 +602,7 @@ def test_a_limit_keeps_the_grants_in_its_own_entry_as_its_exceptions():
     [
         {"agentSpawn": [{"command": "x"}], "userPromptSubmit": [{"command": "y"}]},
         [{"event": "stop", "command": "x"}, {"event": "postToolUse", "command": "y"}],
+        [{"trigger": "SubagentStop", "action": {"type": "command", "command": "x"}}],
     ],
 )
 def test_a_held_hook_that_sees_no_call_before_it_runs_holds_no_call(ledger, hooks):
@@ -733,14 +745,14 @@ def test_held_limits_that_cannot_be_recorded_are_reported_not_raised(ledger, mon
     from kiro_crew import mate_restriction_carry
 
     held = [{"text": "deny shell", "capability": "shell"}]
-    assert mate_restriction_carry._hold("zxc", held) is True
+    assert mate_restriction_carry._hold("zxc", held, member_id="zxc") is True
     assert json.loads(ledger.read_text())["held_rules"]["zxc"]["rules"] == held
 
     def refuse(*args, **kwargs):
         raise OSError("disk full")
 
     monkeypatch.setattr(mate_held_rules, "record_held", refuse)
-    assert mate_restriction_carry._hold("zxc", held) is False
+    assert mate_restriction_carry._hold("zxc", held, member_id="zxc") is False
 
 
 def test_undoing_a_hold_clears_only_the_identity_it_was_recorded_for(ledger):
@@ -770,6 +782,35 @@ def test_a_release_clears_only_the_bots_own_entry_and_its_hold_ends(ledger):
     assert json.loads(ledger.read_text())["held_rules"] == {"abc": other}
     assert mate_held_rules.strip_held_approvals(dict(spec), "zxc", "zxc") == spec
     assert mate_held_rules.held_rules_of("zxc", "zxc") == []
+
+
+def test_a_release_or_an_undo_of_a_hold_keeps_the_bots_hook_names(ledger):
+    """The names a carry gave a Bot's hooks have their own key: a hold ending keeps them."""
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    row = {"name": "crew-zxc/PreToolUse/g", "event": "preToolUse", "command": "g", "matcher": "*"}
+    held = {"zxc": {"member_id": "zxc", "rules": _SHELL}}
+    ledger.write_text(json.dumps({"held_rules": held, NAMES_KEY: {"zxc": [row]}}))
+
+    assert mate_held_rules.release_held("zxc", "zxc", _SHELL) is True
+    mate_held_rules.record_held("zxc", "zxc", _SHELL)
+    mate_held_rules.drop_held("zxc", "zxc")
+
+    after = json.loads(ledger.read_text())
+    assert "zxc" not in after["held_rules"] and after[NAMES_KEY] == {"zxc": [row]}
+
+
+def test_recording_hook_names_writes_nothing_over_a_damaged_names_key(ledger):
+    """Recording a Bot's names over a names key of another shape raises and writes nothing."""
+    from kiro_crew.mate_config_migration import LedgerUnreadable
+    from kiro_crew.mate_restriction_carry import NAMES_KEY, record_carry
+
+    ledger.write_text(json.dumps({NAMES_KEY: ["damaged"]}))
+    before = ledger.read_bytes()
+    row = {"name": "crew-zxc/PreToolUse/g", "event": "preToolUse", "command": "g", "matcher": "*"}
+    with pytest.raises(LedgerUnreadable):
+        record_carry("zxc", "zxc", None, [row])
+    assert ledger.read_bytes() == before
 
 
 def test_a_release_of_a_list_that_changed_writes_nothing(ledger):
@@ -833,7 +874,7 @@ def test_a_repair_records_no_hold_for_a_bot_file_another_gateway_keeps(ledger):
     (ledger.parent / "owners.json").write_text(json.dumps({"zxc": "/other/data/home"}))
 
     held = [{"text": "deny shell", "capability": "shell"}]
-    assert mate_restriction_carry._hold("zxc", held) is False
+    assert mate_restriction_carry._hold("zxc", held, member_id="zxc") is False
     assert json.loads(ledger.read_text())["held_rules"]["zxc"] == theirs
 
 
@@ -846,8 +887,11 @@ def test_a_worker_backend_that_cannot_be_told_applies_no_restriction(monkeypatch
 
     monkeypatch.setattr(mate_worker, "crewmate_worker_backend", unknown)
     assert mate_restriction_carry.applies_restrictions(object(), "zxc") is False
-    out, held = mate_restriction_carry.carry_restrictions(object(), BASE, "zxc", _DENY, _FILE)
+    out, held, rows = mate_restriction_carry.carry_restrictions(
+        object(), BASE, "zxc", _DENY, _FILE, "a"
+    )
     assert "permissions" not in out and [h["capability"] for h in held] == ["web_fetch"]
+    assert rows == []
 
 
 def test_a_held_capability_in_a_full_policy_keeps_no_allow_and_still_asks():
@@ -873,6 +917,13 @@ def test_a_held_capability_in_a_full_policy_keeps_no_allow_and_still_asks():
 
 def _hold_b() -> None:
     mate_held_rules.record_held("b", "", [{"text": "deny shell", "capability": "shell"}])
+
+
+def _name_b() -> None:
+    from kiro_crew.mate_restriction_carry import record_carry
+
+    row = {"name": "o/PreToolUse/g", "event": "preToolUse", "command": "g", "matcher": "*"}
+    record_carry("b", "b", None, [row])
 
 
 def _check_b() -> None:
@@ -935,6 +986,7 @@ def test_clearing_one_bots_hold_does_not_erase_a_write_made_meanwhile(ledger, ot
     "write",
     [
         _hold_b,
+        _name_b,
         _check_b,
         _move_b,
         lambda: mate_held_rules.drop_held("a", ""),
@@ -1235,8 +1287,8 @@ def test_a_held_bots_child_spec_that_cannot_be_narrowed_is_refused(ledger, monke
     assert mate_held_rules.held_child_spec(spec, "k") is spec
 
 
-def test_a_record_read_error_leaves_the_child_spec_as_the_gate_reads_it(ledger, monkeypatch):
-    """An error reading the record reads as nothing held, in the child and the gate alike."""
+def test_a_record_read_error_holds_the_child_spec_as_the_gate_reads_it(ledger, monkeypatch):
+    """An error reading the record holds every call, in the child and the gate alike."""
 
     def _boom(*_a, **_k):
         raise RuntimeError("record read failed")
@@ -1244,8 +1296,8 @@ def test_a_record_read_error_leaves_the_child_spec_as_the_gate_reads_it(ledger, 
     _hold(ledger, "fs_read")
     monkeypatch.setattr(mate_held_rules, "_bot_rules", _boom)
     spec = {"allowedTools": ["fs_read"]}
-    assert mate_held_rules.held_child_spec(spec, "k") is spec
-    assert mate_held_rules.held_for(_event("read"), session_key="k") == []
+    assert mate_held_rules.held_child_spec(spec, "k")["allowedTools"] == []
+    assert mate_held_rules.held_for(_event("read"), session_key="k") == [mate_held_rules.UNREADABLE]
 
 
 # --- Crew's own spawn admission under a held ``subagent`` limit ---------------------
@@ -1347,7 +1399,9 @@ async def test_a_held_subagent_limit_sends_every_auto_rung_spawn_to_a_person(
 ):
     """YOLO, a spawn's ``approval_mode="auto"``, the parent's Trust and the hook grant
     each start a sub-agent on their own; under the Bot's held ``subagent`` limit the
-    spawn goes to the approval callback instead, and nothing starts."""
+    spawn goes to the approval callback instead, marked held, and nothing starts before
+    it answers. The gateway's callback is where a live YOLO answers the limit
+    (``test_kas_plan_held_context.py``)."""
     from kiro_crew.testing.wait import async_wait_until
 
     _hold_for_member(bot_parent, "subagent")

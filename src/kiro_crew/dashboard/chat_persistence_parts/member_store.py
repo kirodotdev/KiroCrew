@@ -34,6 +34,7 @@ def _pin_private_agent_assignment(
     authorized_store: str | None = None,
     memory_mode: str = "persistent",
     validate_only: bool = False,
+    created_at: str = "",
 ) -> str:
     """Pin an authorized member selection, never a name recovered from history.
 
@@ -83,7 +84,7 @@ def _pin_private_agent_assignment(
             ) from exc
         if has_history:
             raise UnknownMemoryStore(
-                "This conversation retains its existing history. Open a new conversation for member memory."
+                "This conversation retains its existing history. Open a new conversation to use this bot's memory."
             )
     if previous is not None:
         if previous.member_id == execution.member_id and previous.store == execution.store:
@@ -107,6 +108,7 @@ def _pin_private_agent_assignment(
         replace_existing=previous is not None,
         expected=previous,
         vouch=True,
+        created_at=created_at,
     )
     return store
 
@@ -360,6 +362,40 @@ def _recreate_missing_member_database(config: KiroCrewConfig, member: str, store
     return True
 
 
+def _notify_member_memory_recreated(
+    state: DashboardState, member: str, store: str, backup: str | None
+) -> None:
+    """Put one bell note saying *member*'s memory was not found and starts empty.
+
+    The repair above runs on a missing ``memory.db`` whatever made it go, a
+    rename or a lost file as well as a deliberate wipe, so the user is told and
+    shown how to bring the old memory back from *backup*, the newest one taken
+    before the repair, already quoted for the user's shell. Never raises.
+    """
+    # Function-local, as this part's other imports are: a composed part runs on the
+    # facade's globals, so a module-scope import here would not be visible to it.
+    from urllib.parse import quote
+
+    if backup is not None:
+        restore = (
+            "To bring its memory back, run `kirocrew memory restore --store "
+            f"{store} --from {backup}` and restart Kiro Crew"
+        )
+    else:
+        restore = "No backup of its memory could be found"
+    try:
+        state.notify(
+            "agent",
+            "A Bot's memory was not found",
+            f"The memory of {member} was not found (memory_stores/{store}/memory.db), so "
+            f"{member} now starts from an empty memory. {restore}; if you moved the file "
+            "yourself, stop Kiro Crew and put it back in place of the new one.",
+            url=f"/members?member={quote(member, safe='')}",
+        )
+    except Exception:  # noqa: BLE001 - the repair stands; the log line still says it
+        logger.warning("memory-recreated bell note failed for %r", member, exc_info=True)
+
+
 async def pin_private_agent_store(
     state: DashboardState,
     session_key: str,
@@ -368,8 +404,12 @@ async def pin_private_agent_store(
     *,
     memory_mode: str = "persistent",
     validate_only: bool = False,
+    created_at: str = "",
 ) -> str:
     """Pin one dashboard selection from current private ownership off the loop.
+
+    *created_at* is the creation time a record this pin creates carries (the slot's
+    ``created_at_for_new_record``).
 
     ``native_context`` is whether the session already has a live or resumable
     provider: such a session carries V1 context no transcript row shows yet.
@@ -414,6 +454,7 @@ async def pin_private_agent_store(
         f"Bot {selected!r} changed during private memory assignment; "
         "no private memory was granted"
     )
+    loop = asyncio.get_running_loop()
 
     @memory_store_namespace_lock()
     def pin_current_assignment() -> str:
@@ -432,8 +473,31 @@ async def pin_private_agent_store(
                 try:
                     require_member_memory_store(current, selected)
                 except UnknownMemoryStore:
+                    from kiro_crew import memory_backup
+                    from kiro_crew.shell_quoting import shell_quoted
+
+                    # Found before the repair, off the loop: once the empty replacement
+                    # exists, a backup pass can snapshot it and that empty snapshot
+                    # would be the newest.
+                    try:
+                        found = memory_backup.newest_backup(current_store)
+                    except Exception:  # noqa: BLE001 - the note goes out without a name
+                        found = None
                     if not _recreate_missing_member_database(current, selected, current_store):
                         raise
+                    backup = None if found is None else shell_quoted(found)
+                    # Scheduled from the worker, so a caller cancelled mid-hop still tells
+                    # the user, and so does a pin that then refuses.
+                    try:
+                        loop.call_soon_threadsafe(
+                            _notify_member_memory_recreated,
+                            state,
+                            selected,
+                            current_store,
+                            backup,
+                        )
+                    except RuntimeError:
+                        logger.warning("memory-recreated bell note lost: event loop closed")
                     require_member_memory_store(current, selected)
             except UnknownMemoryStore as exc:
                 raise UnknownMemoryStore(
@@ -450,6 +514,7 @@ async def pin_private_agent_store(
             native_context=native_context,
             memory_mode=memory_mode,
             validate_only=validate_only,
+            created_at=created_at,
         )
 
     return await asyncio.to_thread(pin_current_assignment)

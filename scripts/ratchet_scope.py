@@ -35,7 +35,9 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -50,16 +52,56 @@ WHOLE_TREE_ENV = "RATCHET_SCOPE_WHOLE_TREE"
 
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
+#: The variables that set git's global pathspec mode. git refuses
+#: ``--literal-pathspecs`` beside the glob or icase one, so no call here inherits one.
+_PATHSPEC_MODES = frozenset(
+    {"GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"}
+)
+
+
+def _git_names() -> Any:
+    """``scripts/git_names.py``, the one reader of a patch header's quoted names.
+
+    Loaded on first use, so a gate that copies this file alone into a scratch
+    repository and calls only the ``*_at`` entry points needs no copy of it.
+    """
+    scripts = os.path.dirname(os.path.abspath(__file__))
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import git_names  # noqa: E402  (reused, not copied)
+
+    return git_names
+
+
+def _run_git(
+    args: tuple[str, ...], cwd: Path, *, check: bool = False
+) -> subprocess.CompletedProcess:
+    """``git *args`` in *cwd*, both streams as str, with no pathspec mode set.
+
+    A ``-z`` listing is captured as bytes and decoded here: text mode turns a CR
+    inside a name into a newline. Any other output keeps text mode.
+    """
+    env = {key: value for key, value in os.environ.items() if key not in _PATHSPEC_MODES}
+    if "-z" not in args:
+        return subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            check=check,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+        )
+    raw = subprocess.run(["git", *args], cwd=cwd, capture_output=True, env=env)
+    out, err = raw.stdout.decode("utf-8", "replace"), raw.stderr.decode("utf-8", "replace")
+    if check and raw.returncode != 0:
+        raise subprocess.CalledProcessError(raw.returncode, raw.args, out, err)
+    return subprocess.CompletedProcess(raw.args, raw.returncode, out, err)
+
 
 def _git(*args: str) -> tuple[int, str]:
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    proc = _run_git(args, ROOT)
     return proc.returncode, proc.stdout
 
 
@@ -74,16 +116,7 @@ def _git_strict(*args: str) -> str:
     file that is not valid UTF-8, and a strict decode would raise inside
     ``subprocess`` — a traceback instead of a verdict.
     """
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=ROOT,
-        capture_output=True,
-        check=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    return proc.stdout
+    return _run_git(args, ROOT, check=True).stdout
 
 
 def _base_branch_refs() -> tuple[str, ...]:
@@ -96,14 +129,18 @@ def _base_branch_refs() -> tuple[str, ...]:
     always kept as the last resort: a ref this checkout does not have makes git
     fail, and the probe then moves on to the next one, so a run outside CI (or
     a test repository with only ``main``) behaves exactly as before.
+
+    Every ref is spelled in full. git reads a short ``origin/main`` as a local
+    branch or tag of that name before the remote's, and a bare ``main`` as a tag
+    before the branch, so a namesake would be probed in their place.
     """
     branch = os.environ.get("GITHUB_BASE_REF", "").strip()
     if not branch and os.environ.get("GITHUB_EVENT_NAME") == "push":
         branch = os.environ.get("GITHUB_REF_NAME", "").strip()
     head: tuple[str, ...] = ()
     if branch and branch != "main":
-        head = (f"origin/{branch}", branch)
-    return (*head, "origin/main", "main")
+        head = (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}")
+    return (*head, "refs/remotes/origin/main", "refs/heads/main")
 
 
 def _first_parent_is_base() -> bool:
@@ -250,6 +287,12 @@ def added_lines(scope_label: str) -> dict[str, set[int]] | None:
     base branch's own later commits as this change's added lines. The two merge
     labels are CI checkout shapes with a clean tree and keep their committed
     endpoints; ``merge parents`` has no working-tree form at all.
+
+    Each file's path is read off its ``+++`` line as ``git apply`` reads it
+    (``git_names.header_path``): git C-quotes a name holding a non-ASCII byte, a
+    quote or a control character there, and writes a TAB after one holding a
+    space. That line is read only before the file's first hunk, so an added line
+    whose text starts with ``++ `` is never taken for one.
     """
     if scope_label == "merge HEAD^1..HEAD":
         args = ["diff", "--unified=0", "HEAD^1", "HEAD"]
@@ -262,29 +305,36 @@ def added_lines(scope_label: str) -> dict[str, set[int]] | None:
         args = ["diff", "--unified=0", base]
     else:
         return None
+    names = _git_names()
+    # Bytes, decoded here: text mode turns a CR inside an added line into a newline,
+    # and the rest of that line could then pass for a file header.
     proc = subprocess.run(
-        ["git", "--no-pager", *args],
+        names.git_argv("--no-pager", *args),
         cwd=ROOT,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        env=names.git_env(),
     )
     if proc.returncode != 0:
         return None
     added: dict[str, set[int]] = {}
     current: str | None = None
-    for line in proc.stdout.splitlines():
-        if line.startswith("+++ b/"):
-            current = line[6:]
-        elif line.startswith("+++ "):
-            current = None  # /dev/null or unusual prefix
-        elif current is not None:
-            match = _HUNK_RE.match(line)
-            if match:
-                start = int(match.group(1))
-                count = int(match.group(2)) if match.group(2) is not None else 1
-                added.setdefault(current, set()).update(range(start, start + count))
+    in_header = True
+    # Not splitlines: a name or an added line can hold U+2028, which it ends a line at.
+    for line in proc.stdout.decode("utf-8", "replace").split("\n"):
+        if line.startswith("diff --git "):
+            current, in_header = None, True
+            continue
+        if in_header and line.startswith("+++ "):
+            current = names.header_path(line)  # None for /dev/null
+        if line.startswith("@@"):
+            in_header = False
+        if in_header or current is None:
+            continue
+        match = _HUNK_RE.match(line)
+        if match:
+            start = int(match.group(1))
+            count = int(match.group(2)) if match.group(2) is not None else 1
+            added.setdefault(current, set()).update(range(start, start + count))
     return added
 
 
@@ -446,9 +496,12 @@ def added_lines_at(frm: str, path: str, *, anchor_deletions: bool = False) -> se
     only "Binary files differ", leaving nothing to scan and passing the file
     silently. Per PATH rather than whole-diff, matching how the env-base gates
     consume it — see :func:`parse_added_lines` for why single-path diffs need
-    no ``+++`` attribution.
+    no ``+++`` attribution. The path is read literally: as a pathspec,
+    ``te[s]t.py`` would also match ``test.py`` and add that file's hunks.
     """
-    diff = _git_strict("diff", "--unified=0", "--no-color", "--text", frm, "--", path)
+    diff = _git_strict(
+        "--literal-pathspecs", "diff", "--unified=0", "--no-color", "--text", frm, "--", path
+    )
     return parse_added_lines(diff, anchor_deletions=anchor_deletions)
 
 
@@ -457,14 +510,7 @@ def added_lines_at(frm: str, path: str, *, anchor_deletions: bool = False) -> se
 
 def _git_result(*args: str, cwd: Path | None = None) -> tuple[int, str]:
     """Run git under *cwd* (default: the repo root), returning ``(code, stdout)``."""
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=cwd or ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    proc = _run_git(args, cwd or ROOT)
     return proc.returncode, proc.stdout
 
 
@@ -496,11 +542,13 @@ def change_merge_base(
     * On CI, the merge commit's first parent for a pull request
       (``GITHUB_BASE_REF``) or a ``push``/``merge_group`` event
       (``GITHUB_EVENT_NAME``). A shallow clone with no parent object skips here.
-    * The NEWER merge-base of ``upstream/<base>`` and ``origin/<base>``: a
-      fork's ``origin`` is the fork, which can lag the canonical base, so
-      choosing by ancestry keeps the comparison honest. Where only one of the
-      two resolves, that one wins.
-    * The local ``<base>`` branch, as a last resort.
+    * The NEWER merge-base of ``refs/remotes/upstream/<base>`` and
+      ``refs/remotes/origin/<base>``: a fork's ``origin`` is the fork, which can
+      lag the canonical base, so choosing by ancestry keeps the comparison
+      honest. Where only one of the two resolves, that one wins.
+    * The local ``refs/heads/<base>`` branch, as a last resort.
+
+    Each ref is spelled in full, for the reason :func:`_base_branch_refs` gives.
 
     With none readable (a shallow local clone with no remote), ``None`` is
     returned: a caller falls through to its own "compared nothing" path and
@@ -529,9 +577,10 @@ def change_merge_base(
     branch = pr_base or "main"
     candidates: list[tuple[str, str]] = []
     for remote in ("upstream", "origin"):
-        found = _merge_base_with(f"{remote}/{branch}", cwd=cwd)
+        remote_ref = f"refs/remotes/{remote}/{branch}"
+        found = _merge_base_with(remote_ref, cwd=cwd)
         if found is not None:
-            candidates.append((found, f"{remote}/{branch}"))
+            candidates.append((found, remote_ref))
     if candidates:
         best, ref = candidates[0]
         for other, other_ref in candidates[1:]:
@@ -541,10 +590,14 @@ def change_merge_base(
             ):
                 best, ref = other, other_ref
         return best, f"the merge-base with {ref}"
-    local = _merge_base_with(branch, cwd=cwd)
+    local_ref = f"refs/heads/{branch}"
+    local = _merge_base_with(local_ref, cwd=cwd)
     if local is not None:
-        return local, f"the merge-base with {branch}"
-    return None, (f"no merge-base with upstream/{branch}, origin/{branch} or {branch} is readable")
+        return local, f"the merge-base with {local_ref}"
+    return None, (
+        f"no merge-base with refs/remotes/upstream/{branch}, refs/remotes/origin/{branch}"
+        f" or {local_ref} is readable"
+    )
 
 
 def change_files(

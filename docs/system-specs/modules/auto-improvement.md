@@ -131,7 +131,7 @@ and never drive the verdict, or one flaky optional job would nudge forever.
 | Control | Where | Behavior |
 |---|---|---|
 | Push-disabled clone | `backend/clone_setup.py:_disable_push` + `profiles/github_repo/profile.py:RepoIsolation.push_disabled` | **Every** configured fetch/push URL is replaced with exactly one `DISABLED_NO_PUSH` value; setup and runtime fail closed on extra values. The real remote lives in config (`origin_url`), handed only to trusted publishers |
-| Clone pinned to its project | `backend/clone_setup.py:_clone_identity` + `_record_clone_identity` | A new clone records the SHA-256 of its lower-cased `host/path` as the local git config `kirocrew.cloneidentity`. Reusing an existing clone directory refuses when that value names another project or is ambiguous (more than one value), and records it once on a clone that predates it; setup fails closed when it cannot be written |
+| Clone pinned to its project | `backend/clone_setup.py:_clone_identity` + `_record_local_value` | A new clone records the SHA-256 of its lower-cased `host/path` as the local git config `kirocrew.cloneidentity`. Reusing an existing clone directory refuses when that value names another project or is ambiguous (more than one value), and records it once on a clone that predates it; setup fails closed when it cannot be written |
 | Draft-only PRs | `profiles/github_repo/pr_recipe.py`, `profiles/gitlab_repo/mr_recipe.py` | `gh pr create --draft` (GitLab: `glab mr create --draft`); never `--web`, merge, ready, or auto-merge |
 | Generated head branch | `profiles/pr_recipe_base.py:branch_name` | `auto-improvement/<kind>-<fingerprint>`; never a human's branch |
 | Protected-branch denylist | `spine/push_policy.py` | non-overridable; a hand-edited config cannot widen it |
@@ -180,7 +180,7 @@ driver additionally revalidates after a rebase before its retry push. Local
 configuration that can invoke host-side helpers (including diff, filter, merge,
 editor, askpass, hook, fsmonitor, proxy, signing, attributes-file, and
 excludes-file helpers) is refused; trusted Git pins both external paths to Git's
-cross-platform `/dev/null` spelling, and content scans additionally clear `diff.external` and disable external diffs. If safety
+cross-platform `/dev/null` spelling, and every patch diff (content scans, the proposer's candidate capture, the PR watcher's export and durability check) passes `--no-ext-diff --no-textconv`, and content scans additionally clear `diff.external`. If safety
 changes after an agent/build step, the run stops before further Git, atomically
 moves the canonical clone into a private `.unsafe-*` incident directory, reports
 the retained path, and caps those incident copies at three per repository;
@@ -210,8 +210,20 @@ the platform gate is the only thing that carries the enterprise ceiling,
 `BUILTIN_DENIED_RULES` and the `~/.aws`/`~/.ssh` path blocks, so failing open would drop exactly
 the checks the app-local list does not make.
 
+On a backend where Crew, not the harness, fires the agent spec's own `hooks`
+(`capabilities_of(provider).crew_fires_spec_hooks`: KAS, goose, opencode, strands), the running
+agent's spec PreToolUse hooks are asked before that, as on the other unattended turns
+(`channel_spec_hooks.turn_spec` + `pre_tool_refusal`, read on each request; on KAS the user's
+`~/.kiro/hooks/*.json` files with them). A hook's exit 2, a policy refusal to run it, or a spec
+that cannot be read refuses the call with `DENY_CAUSE_POLICY` (SEL error `spec_hook`, or
+`spec_hook_refused` for a policy refusal). The agent read is the one the session runs, else
+`self.agent_name`: a factory that takes no agent leaves the session naming none, and a turn whose
+agent cannot be named refuses every call. With no PreToolUse hook configured the gate answers
+nothing and every request goes on as before; kiro-cli, claude and codex sessions read no spec here.
+
 **Pinned invariants.**
 
+- On a backend where Crew fires the spec's hooks, `SessionAgentRunner._run_async` asks the running agent's spec PreToolUse hooks BEFORE `hooks.on_tool_call`, falling back to `self.agent_name` when the session names no agent, and refuses on a hook's block with `DENY_CAUSE_POLICY`; a structural test pins the order. (D-144)
 - `SessionAgentRunner._run_async` consults `hooks.on_tool_call` BEFORE the app-local checks and refuses on a platform deny (a `~/.aws/credentials` read is denied, a benign read is not); a structural test pins the order. (D-32)
 - A broken or unavailable `hooks.on_tool_call` layer DENIES the unattended tool rather than authorizing it. (D-37)
 - `_governance_denial` builds its hooks config with the keystone `denied_commands.json` overlay (`hooks_config_from_config_dict`) and reads the event's own shell flag, keeping the command-derived signal only as a fallback. (D-93)
@@ -325,12 +337,26 @@ it as a user alias. A `gh` verb outside gh's list is not refused yet. The repo's
 `is_sensitive_bash_command` does not cover this — it allows `gh pr merge`.
 
 **What that leaves un-confined, stated plainly.** The denylist gates the command a request
-ASKS for, not what that command then does, so it is a first barrier and not a boundary:
+ASKS for, not what that command then does, so it is a first barrier and not a boundary. It
+reads the wrappers it knows, including `script -c` and every unique prefix of `script
+--command` (`--comm=`, `--c`), and on Windows `cmd /c` and `powershell -Command`, but a nested
+interpreter (`python3 -c`, a script file, `powershell -EncodedCommand` or `-File`, a
+PowerShell command line with no `-Command` before it), a command name held in a variable
+(`G=gh; $G …`), `find -exec` or, on Windows, a quoted relative program path with a space
+before its first `\` or `/` under `cmd /c` (such as `"GitHub CLI\gh.exe"`) still runs a
+denied command past it, and off Windows `cmd` and `pwsh -c` are not unwrapped. Those are
+known bypasses, not gaps to close here:
 
-* **Credentials ARE confined.** Under `sandboxed_spawn_argv(mode="strict")` a NESTED process
+* **Credentials are confined only on the subprocess fallback.** Under
+  `sandboxed_spawn_argv(mode="strict")` (the `AgentRunner` fallback) a NESTED process
   sees `~/.aws`, `~/.config/gh` and `~/.docker` as empty on a host where they are populated,
   and `~/.ssh` exposes only `known_hosts` (host-key verification needs it) while `id_rsa` and
   `*.key` stay hidden. A nested `gh auth status` reports "not logged into any GitHub hosts".
+  Nothing selects that fallback. The runner runs through `SessionAgentRunner` and is
+  built only under an effective `strict` sandbox or with `acceptUnsandboxedAgentRisk`
+  (D-137). A watcher also runs through `SessionAgentRunner`, needs `gh` to read PR state,
+  and gets the owner's sandbox tier; on the default `standard` tier `~/.config/gh` is
+  visible to it, which `watcherAcceptEgressRisk` acknowledges.
 * **Network egress is NOT confined.** The sandbox never enters a network namespace —
   `CLONE_NEWNET` appears nowhere in `sandbox.py`, and its own docstring explains that agentic
   commands need reachable networking. `curl`/`wget`/`nc` are denied, but `python helper.py` is
@@ -405,9 +431,21 @@ the three trusted publishers (PR-draft recipe, F10 direct push, one-click commit
 still falls back to reading the clone's remote, which yields the sentinel and is
 refused: an older config degrades to "queued locally", never to an unguarded push.
 
+The clone goes over ssh when `gh` or `glab` sets `git_protocol` to ssh, else over HTTPS.
+When ssh refuses every key (`<host>: Permission denied (<methods>).`) or cannot verify the
+host key, `_clone_attempts` gives one retry over the HTTPS url of the same validated host
+and path. The retry checks the host again with `_host_is_blocked` and runs with the same
+`_GIT_SAFE_CONFIG` and credential helper, with `GIT_ALLOW_PROTOCOL` set to its own
+transport. Any other ssh failure is not retried. The url that cloned is the `origin_url`
+`_ok` reports; a fallback clone carries `kirocrew.clonetransport=https` in its local config
+so a reuse reports the HTTPS url again. That value only picks between the two urls of the
+same repository. When both attempts fail, the error names each transport and git's
+diagnosis for it.
+
 **Pinned invariants.**
 
 - `RepoIsolation.push_disabled()` checks BOTH urls, matching `clone_setup._ok`: a push-only-disabled clone reports False. (D-33)
+- An ssh authentication refusal retries the clone once over HTTPS, a reused fallback clone keeps the HTTPS `origin_url`, and any other ssh failure is not retried (`test_clone_setup_ssh_https_fallback.py`).
 
 ### Why the stored push destination is pinned to the validated repository
 
@@ -599,6 +637,25 @@ line. A `#` inside a word (`echo a#b`) is not a comment. Heredoc bodies are not 
 quotes in a body can still pair up across lines, as on main.
 A redirect target is a file name, so `echo hi > ./curl` stays allowed.
 
+On Windows (`platform_compat.IS_WINDOWS`) every table lookup reads the program word as Windows
+runs it (`_program`): the part after the last `/` or `\`, in lower case, with a trailing `.exe`,
+`.cmd` or `.bat` dropped as the core command check drops it (`_strip_win_program_suffix`). So
+`GIT.EXE push`, `curl.exe` and `"C:\Program Files\Git\cmd\git.exe" push` get the refusal
+`git push` and `curl` get, and `bash.exe -c` is read as `bash -c`. cmd and PowerShell keep a
+backslash as a path separator where both splits drop an unquoted one, so a line holding a
+backslash is also read with each `\` as `/`. `cmd` with `/c`, `/k` or `/r` (any case, the command
+glued on or not) and `powershell` or `pwsh` with `-Command` or a prefix of it (`-c` included) are
+unwrapped like `sh -c`: the command they run is re-analyzed from the top with the same tables,
+so `cmd /c npm test` and `pwsh -c 'gh pr view 1 --comments'` stay allowed. cmd's line, after
+a switch even when glued to another (`/s/c`), is read three ways: its words joined, the words
+re-quoted when arguments follow a first word that holds no space or is a path (a `/` or `\`
+before its first space), and a cmd line that starts with `"` as written in its own command,
+without its first and last `"` (each command is also cut from the line as cmd cuts it:
+at `&`, `|` or a newline outside `"` pairs). So `cmd /c "C:\Program Files\GitHub CLI\gh.exe" pr merge 1` and
+`cmd /s /c ""C:\...\gh.exe" pr merge 1"` get the refusal `gh pr merge 1` gets, while
+`cmd /c "go test ./pkg/ssh"` stays allowed.
+Off Windows the program word is read as before, so Linux and macOS verdicts do not change.
+
 Reaching the subcommand also means skipping GLOBAL OPTIONS correctly. A valueless option must not
 swallow the verb: `git --no-pager push`, `--paginate`, `--bare`, `--literal-pathspecs` and
 `--no-replace-objects` must be refused like a bare `git push`. Value-taking global options are
@@ -630,6 +687,7 @@ pushing) and `exec pytest -q` stay allowed. A dedicated test pins that non-over-
 - Value-taking wrapper long options (`_WRAPPER_VALUE_TAKING_LONG_OPTIONS`, such as `env --unset`) consume their value, so the command behind them is inspected. (D-117)
 - A bare `&` splits commands like `;`, and `(` and `)` split too, so `true & gh pr comment …` and `echo $(gh pr ready)` are refused; a benign trailing `& true` passes. (D-128)
 - `eval`, `script -c` and `watch` scripts are re-analyzed; a quoted separator stays in its word, while main's quote-blind split still runs; text the quote-aware split cannot read gets only the quote-blind split, as on main, and is never refused for that alone; `$'...'` / `$"..."` opens a quote at the `$`, so `eval $'gh pr ready 1'` is refused and `bash -c "printf $'a\n'"` passes; an unquoted word-initial `#` comments out the line, so comment apostrophes cannot hide `sh -c "true;gh pr ready"` on the next line, while `eval 'echo hi' # it's`, `echo a#b` and `printf '%s\n' ';' curl` pass. (D-143)
+- On Windows every table lookup reads the program word as Windows runs it (the last part after `/` or `\`, any case, `.exe`/`.cmd`/`.bat` dropped), a line holding a backslash is also read with it as `/`, and `cmd /c`/`/k`/`/r` and `powershell`/`pwsh -Command` (or a prefix such as `-c`) are re-analyzed from the top; cmd's line (after a switch, even one glued to another such as `/s/c`) is read as its words joined, re-quoted when arguments follow a first word that holds no space or is a path (a `/` or `\` before its first space), and, when it starts with `"`, as written in its own command (also cut from the line as cmd cuts it: at `&`, `|` or a newline outside `"` pairs) without its first and last `"`, so `cmd /c "C:\Program Files\GitHub CLI\gh.exe" pr merge 1` and `cmd /s /c ""C:\...\gh.exe" pr merge 1"` get the refusal `gh pr merge 1` gets; `cmd /c npm test` and `cmd /c "go test ./pkg/ssh"` stay allowed, and off Windows no verdict changes. (D-145)
 
 ### Why the protected-branch denylist normalizes before it matches
 
@@ -1032,7 +1090,7 @@ properties each must keep.
 - `profile.py` imports `kiro_crew.sandbox` at module scope, and `test_the_gate_requests_strict_mode` patches the consuming module so it asserts the strict mode for real. (D-78)
 - A configured diff scope that cannot be computed, for any cause, refuses rather than running unscoped. (D-86)
 - `RepoEditAllowlist` receives the track (default `TRACK_BUG`), and the added-reproducing-test carve-out applies only on the bug track, so the perf track may not touch `tests/**` at all; a structural test asserts the profile passes its track. (D-101)
-- `Gate._stage_test_only_base` copies the candidate tree with `symlinks=True`, so a planted link to a credential is copied as a link, never its contents. (D-131)
+- `Gate._stage_test_only_base` copies the candidate tree with `symlinks=True`, so a planted link to a credential is copied as a link, never its contents. On Windows a directory junction whose target is outside the tree, or is a folder the junction sits in, is made again as a link to that target, and a changed source file at or behind one leaves the RED base unbuilt (the worktree `src` fallback); one to another folder of the tree is copied. (D-131)
 
 ## Storage
 
@@ -1078,7 +1136,7 @@ path separators before the key is ever sent, so the two gates agree.
 
 **Pinned invariants.**
 
-- `GET /findings/{fp}` joins evidence by the target's BASENAME slug (`mod_py_Sym`, matching `proposer._short`), so a nested target like `src/pkg/sub/mod.py::Sym` shows its `signature`/`hypothesis`. (D-1)
+- `GET /findings/{fp}` joins evidence by the target's BASENAME slug (`mod_py_Sym`, matching `proposer._short`), so a nested target like `src/pkg/sub/mod.py::Sym` shows its `signature`/`hypothesis`. An id that ends in the proposer's digest of a target the finding's history names is its own, however the slug spells the name; any other id joins by the slug only when it predates the digest, so `util.py::parse` never shows `util.py::parse_url`'s evidence and a bug finding on `a/util.py::f` never shows a perf finding's on `b/util.py::f` (one kind on one basename and symbol is one finding). The progress chart's pull request link joins the same way. (D-1)
 - The direct-commit queue copy writes `<fp>.pr.md`, the name every reader opens; a structural test pins that no non-test source writes `.cr.md`. (D-24)
 - `results.tsv` cells collapse tab, CR and LF to a space (`_cell`); the unaltered value is kept in `candidates.jsonl`. (D-35)
 - Workspace keys include a digest of the repository identity, so repositories that slug alike (`owner/a-b`, `owner/a_b`) get distinct workspaces, while `origin/main` and `main` still share one. (D-85)
@@ -1093,24 +1151,36 @@ Three tiers, each where it fits:
    `{slot_key, folder_id}` → `switchSlot`, so a repeat click resumes through
    `switchSlot`. Sessions are filed into an `Auto-Improve - <repo>` folder. A 404 from
    `switchSlot` (and only a 404) means the slot is gone and a fresh one opens;
-   treating a transient error that way would orphan a live session.
+   treating a transient error that way would orphan a live session. The seed goes
+   out as injected context (`launch_origin: "software"`), so a picture it names
+   reaches the model as its path.
 2. **Member assignments** for the autonomous loop. Enabling the app provisions
    `auto-improvement-scout` and `auto-improvement-engineer` as ordinary Crew Members,
    each with its own immutable member ID and empty V2 memory store. The app keeps
    the role-to-ID mapping at `<home>/apps/auto-improvement/data/crew.json`;
    re-enabling preserves owner edits, rules and memory, and follows member renames.
-   A missing recorded member or store, an occupied foreign name or an incompatible
-   template refuses initialization.
+   A role whose recorded member is no longer in config (the owner deleted it, or a
+   config rewrite lost its row) is provisioned afresh on the next start or run, as
+   on the first enable, and only that role's mapping is rewritten; the healthy role
+   keeps its ID, and one warning names the re-created role. Refusing instead would
+   fail `on_startup` on every retry until the mapping was edited by hand. A load that
+   dropped an `agents` entry or could not read a whole config file is not proof of a
+   deletion, so it still refuses. A recorded member whose store is missing or whose
+   owner or template changed, and a foreign Bot under a canonical name, refuse
+   initialization.
    Disable and uninstall retain the members and their history.
    [Owner recovery](../../../src/kiro_crew/apps/builtins/auto_improvement/docs/MANUAL.md#recover-a-missing-or-changed-member)
    restores an intact member's template through the existing editor, retaining its
-   identity. Fresh replacement requires a stopped gateway and backups of `config.json`
-   and `crew.json`: the owner frees any canonical-name collision by renaming the
-   `agents` key and its store's descriptive `owner_member` label, preserving the
-   existing IDs and store binding, then removes only the broken role mapping.
-   Re-enabling provisions that role afresh while preserving the healthy role's ID
-   and renamed label. Retained memory, manual documents and transcripts remain
-   associated with the old identity and are never transferred to the replacement.
+   identity. Replacing a member whose store is missing requires a stopped gateway and
+   backups of `config.json` and `crew.json`: the owner frees any canonical-name
+   collision by renaming the `agents` key and its store's descriptive `owner_member`
+   label, preserving the existing IDs and store binding, then removes only the
+   broken role mapping. Re-enabling provisions that role afresh while preserving the
+   healthy role's ID and renamed label. Either way, retained memory, manual
+   documents and transcripts remain associated with the old identity and are never
+   transferred to the replacement: the old store is never bound to the new member,
+   and while its record is kept it reserves the old ID, so the new member gets
+   another.
    `backend/crew.py` owns provisioning and binds the gateway session runtime.
    `spine/crew_runner.py` assigns discovery to the Scout and bug/performance
    authoring to the Engineer. Each member is governed under its own member alias,
@@ -1425,12 +1495,20 @@ app's.
 
 **Adopted onto its own repository.** The wheel pins the app (`apps/adoption-pins.json`,
 [app-kit-platform.md § 33](app-kit-platform.md#33-former-built-in-adoption)) at
-`KiroCrewCaptain/kirocrew-app-auto-improvement` with `minAppSdkLevel` 2, the level of the
-`ctx.lifecycle` admission its run start uses, so a host whose record is builtin-owned
+`KiroCrewCaptain/kirocrew-app-auto-improvement` with `minAppSdkLevel` 98, the highest
+seam the pinned tree names (`git_hook_disable_args_unsandboxed`), so a host whose record is builtin-owned
 swaps it in place onto that tree at a restart, keeping `data/`, `.app_secret`, the
 approved grants and `enabled`; the rail keeps `/auto-improvement` and the `Brain` glyph.
-The repository's `app.json` declares the same `permissions`, `agents` and `skills` as the
-wheel copy, and its one MCP server keeps its name and `autoApprove` list, launched by
+The pinned tree's `app.json` declares the same `skills` and `permissions` as the wheel
+copy, `permissions.agentTurns`, `permissions.unattended` and
+`permissions.pullRequests` included, and the wheel
+copy's four `agents` plus a fifth, the `pr-fixer` agent, which the wheel copy lacks.
+A built-in's start stores the `unattended` grant held: it keeps
+only an entry the owner already approved on the app's page
+(`manager_builtins.builtin_approved_grants`), so declaring it grants nothing by itself.
+`pullRequests` is not held: the wheel copy reads pull requests itself, so its start
+approves the entry, and an adoption carries that approval.
+The tree's one MCP server keeps its name and `autoApprove` list, launched by
 `python3` from a launcher file in the adopted tree instead of `-m` on the wheel package
 (the stdio shape § 33 carries). A fix to the app lands in that repository first; a change
 to the wheel copy needs its `App repo:` line.

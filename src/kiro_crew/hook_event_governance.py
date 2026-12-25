@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -32,17 +32,22 @@ class PolicyRefusal(str):
     A ``str`` because every caller reads a refusal as text: truthiness is the
     answer, and the text is what is logged and shown. The hook's audit row reads
     the two fields off it, so the row says which rule and layer refused.
+
+    ``bind`` is the type of the binding that selected the refusing profile
+    (``surface``, ``app`` or ``task``), or ``""`` when no bound profile was active.
     """
 
     rule: str
     layer: str
+    bind: str
 
-    # A default, as ``copy`` and ``pickle`` rebuild a ``str`` subclass from its text
+    # Defaults, as ``copy`` and ``pickle`` rebuild a ``str`` subclass from its text
     # alone (the SEL deep-copies an event carrying a refusal to hash it).
-    def __new__(cls, reason: str, decision: object = None) -> "PolicyRefusal":
+    def __new__(cls, reason: str, decision: object = None, bind: str = "") -> "PolicyRefusal":
         self = super().__new__(cls, reason)
         self.rule = str(getattr(decision, "rule", "") or "")
         self.layer = str(getattr(decision, "layer", "") or "")
+        self.bind = bind
         return self
 
 
@@ -109,16 +114,44 @@ def hook_policy_name(hook: object) -> str:
     return str(getattr(hook, "name", "") or getattr(hook, "id", "") or "").strip()
 
 
+#: The key of an object-form hook entry that holds the whole stable name of the hook
+#: document it was written for, ``<agent>/<Event>/<name>`` as that document's agent
+#: knew it (``mate_spec_policy.object_form_hooks``). A reader honours it only for an
+#: entry the Bot-move ledger lists (``mate_restriction_carry.session_hook_names``).
+CARRIED_NAME_KEY = "_crewHookName"
+
+#: The fields of a Bot-move ledger row, in :func:`carried_identity`'s order.
+CARRIED_ROW_FIELDS = ("name", "event", "command", "matcher")
+
+#: :func:`carried_identity`'s answer.
+CarriedIdentity = tuple[str, str, str, str]
+
+
+def carried_identity(event: str, entry: dict) -> "CarriedIdentity | None":
+    """``(name, event, command, matcher)`` that a ledger row records for object-form
+    *entry* on *event* and that its reader compares, ``""`` for no ``matcher``;
+    ``None`` while its name, command or matcher is not a string."""
+    name, command = entry.get(CARRIED_NAME_KEY), entry.get("command")
+    matcher = entry.get("matcher", "")
+    if isinstance(name, str) and isinstance(command, str) and isinstance(matcher, str):
+        return (name, event, command, matcher)
+    return None
+
+
 def hook_stable_name(hook: object) -> str:
     """The other name the ``hooks`` ruleset knows *hook* by, or ``""``.
 
     An agent spec's hook document with a name of its own (``spec_name``, set in
     memory only by ``agent_sdk.spec_hooks`` through :func:`with_stable_names`) is
     also ``<agent>/<Event>/<name>``, which a reorder of the spec's hooks does not move.
+    A carried name (:data:`CARRIED_NAME_KEY`) is that whole name already, which
+    holds ``/`` where a document's own name never does.
     """
     place = _spec_place(hook)
     spec_name = str(getattr(hook, "spec_name", "") or "")
-    return f"{place[0]}/{spec_name}" if place is not None and spec_name else ""
+    if place is None or not spec_name:
+        return ""
+    return spec_name if "/" in spec_name else f"{place[0]}/{spec_name}"
 
 
 def with_stable_names(docs: Sequence[dict]) -> "list[tuple[dict, str]]":
@@ -152,7 +185,7 @@ def _binds(decision: object) -> bool:
     )
 
 
-def hook_refusal(session_key: str, hook: object) -> "str | None":
+def hook_refusal(session_key: str, hook: object, command: "str | None" = None) -> "str | None":
     """Why the policy's ``hooks`` list refuses *hook*; ``None`` when it permits.
 
     Asked as ``hooks:<name>`` (:func:`hook_policy_name`) on *session_key*, after
@@ -160,36 +193,74 @@ def hook_refusal(session_key: str, hook: object) -> "str | None":
     ``hooks:<that name>`` too. Each name is judged by the policy and the profile
     together. A refusal of either name that :func:`_binds` refuses; short of
     that, a permit of either name admits the hook. A list the policy does not
-    name permits every hook. Errors follow :func:`event_refusal`. Blocking:
-    call off the event loop.
+    name permits every hook. A hook the names admit is then asked as
+    ``commands:<its command>``, and a refusal there refuses it
+    (:func:`_command_refusal`); *command* is the string the caller will run,
+    read once, and defaults to ``hook.command``. Errors follow
+    :func:`event_refusal`. Blocking: call off the event loop.
     """
     from kiro_crew.edition_locks import locked_off
     from kiro_crew.platform.context import PlatformCompositionError
 
-    name = hook_policy_name(hook)
-    stable = hook_stable_name(hook)
     lts = locked_off()
-    try:
-        from kiro_crew.platform.governance_profiles import vet_and_audit
 
-        # Audited both ways, once per name: a grant on this list is a permission
-        # decision too, and the outcome is read from exactly these answers.
-        decisions = [
-            vet_and_audit(
+    def ask(item: str, label: str) -> object:
+        from kiro_crew.platform.governance_profiles import governance_permits, vet_and_audit
+
+        if item.startswith("commands:"):
+            decision = governance_permits(
                 SCRIPT_HOOKS_SCOPE,
-                f"hooks:{asked}",
+                item,
                 session_key=session_key,
-                tool_name=f"run_script_hook:{asked}",
                 log_warning=False,
                 fail_closed=lts,
             )
-            for asked in ((name, stable) if stable else (name,))
-        ]
+            _audit_command_decision(session_key, hook, label, decision)
+            return decision
+        return vet_and_audit(
+            SCRIPT_HOOKS_SCOPE,
+            item,
+            session_key=session_key,
+            tool_name=f"run_script_hook:{label}",
+            log_warning=False,
+            fail_closed=lts,
+        )
+
+    try:
+        return _name_refusal(hook, ask, command)
     except PlatformCompositionError:
         raise
     except Exception:
         logger.debug("hook name governance unavailable", exc_info=True)
         return "script_hooks governance unavailable (fail-closed)" if lts else None
+
+
+def hook_refusal_without_audit(session_key: str, hook: object) -> "str | None":
+    """What :func:`hook_refusal` answers, without a decision row per name.
+
+    An evaluation error refuses in every edition. Blocking: call off the event loop.
+    """
+
+    def ask(item: str, label: str) -> object:
+        from kiro_crew.platform.governance_profiles import governance_permits
+
+        return governance_permits(
+            SCRIPT_HOOKS_SCOPE,
+            item,
+            session_key=session_key,
+            log_warning=False,
+            fail_closed=True,
+        )
+
+    return _name_refusal(hook, ask, None)
+
+
+def _name_refusal(
+    hook: object, ask: Callable[[str, str], object], command: "str | None"
+) -> "str | None":
+    name = hook_policy_name(hook)
+    stable = hook_stable_name(hook)
+    decisions = [ask(f"hooks:{asked}", asked) for asked in ((name, stable) if stable else (name,))]
     binding = [d for d in decisions if _binds(d)]
     if binding or not any(getattr(d, "permitted", False) for d in decisions):
         also = f" (also {stable!r})" if stable else ""
@@ -198,4 +269,64 @@ def hook_refusal(session_key: str, hook: object) -> "str | None":
             f"hook {name!r}{also} is not in the security policy's hooks list",
             (binding or decisions)[0],
         )
-    return None
+    if command is None:
+        command = str(getattr(hook, "command", "") or "")
+    from kiro_crew.platform.governance_parts.matching import SHELL_BLANKS
+
+    if not command.strip(SHELL_BLANKS):
+        # A hook with no command (a skills-only hook, or one made only of the
+        # blanks ``/bin/sh`` skips) runs nothing, so the list has nothing to
+        # judge. Any other character, a Unicode space included, is a word the
+        # shell would run, so that command is judged.
+        return None
+    return _command_refusal(command, name, ask)
+
+
+#: Where a policy or profile names the commands a hook may run.
+COMMANDS_LIST = f"{SCRIPT_HOOKS_SCOPE}.scopes.commands"
+
+
+def _audit_command_decision(session_key: str, hook: object, name: str, decision: object) -> None:
+    """Record a ``commands`` decision by the hook's name and event, never its command.
+
+    The decision's own item and reason quote the command, which can carry a
+    secret, so the row is written here with the hook's name in their place.
+    Best-effort, as ``vet_and_audit``'s write is: a failed write never changes
+    the answer.
+    """
+    permitted = bool(getattr(decision, "permitted", False))
+    event = str(getattr(hook, "event", "") or "")
+    try:
+        from kiro_crew.sel import sel
+
+        sel().log_governance_decision(
+            session_key=session_key,
+            tool_name=f"run_script_hook:{name}",
+            scope=SCRIPT_HOOKS_SCOPE,
+            item=f"commands:{name}",
+            outcome="allowed" if permitted else "denied",
+            rule=str(getattr(decision, "rule", "") or ""),
+            layer=str(getattr(decision, "layer", "") or ""),
+            reason=(
+                f"the command of hook {name!r} ({event}) is "
+                f"{'' if permitted else 'not '}permitted by {COMMANDS_LIST}"
+            ),
+        )
+    except Exception:  # noqa: BLE001 - an audit write never decides the call
+        logger.debug("hook command decision audit failed", exc_info=True)
+
+
+def _command_refusal(command: str, name: str, ask: Callable[[str, str], object]) -> "str | None":
+    """Why the policy's ``commands`` list refuses hook *name*'s *command*; ``None`` when it permits.
+
+    The list names whole command strings, compared exactly (the ``exact``
+    matcher), so a command with anything added is another command. It is asked
+    after the names and only for a hook they admit: both lists must permit, and
+    neither lifts a refusal of the other. A list the policy does not name permits
+    every command. The refusal names the list and the hook, never the command,
+    which can carry a secret; its audit row does the same (:func:`_audit_command_decision`).
+    """
+    decision = ask(f"commands:{command}", name)
+    if getattr(decision, "permitted", False):
+        return None
+    return PolicyRefusal(f"hook {name!r} is not in {COMMANDS_LIST}", decision)

@@ -324,7 +324,7 @@ async def test_a_held_steer_dropped_at_turn_end_emits_no_span(spans, monkeypatch
     turn = turns.start_turn(_source(client._session_id))
     try:
         assert await client.steer("private held steer") is True
-        assert client._steers_held == [(1, "private held steer")]
+        assert client._steers_held == [(1, "private held steer", "user")]
         assert client._release_accepted_steers(1, "end_turn", None) == []
         await client._send_held_steers()
         assert client._steers_held == []
@@ -371,9 +371,7 @@ async def test_an_injected_steer_emits_exactly_one_span(spans, monkeypatch, held
             client._active_tool_calls.discard("tc-1")
             await client._send_held_steers()
         send.assert_awaited_once()
-        assert client._steers_accepted == [
-            (1, acp_types.wrap_user_message("private injected steer"))
-        ]
+        assert client._steers_accepted == [acp_types.wrap_user_message("private injected steer")]
     finally:
         turn.finish(None)
     (steer,) = _named(spans, steps.SPAN_STEER)
@@ -441,9 +439,19 @@ async def test_a_peer_delivery_carries_its_sender_on_both_arms(spans):
 
     class _Slot:
         running = False
+        _queue: list = []
 
         def enqueue_or_run_prompt(
-            self, text, run, state, *, extra_meta=None, relay_meta=None, at_head=False
+            self,
+            text,
+            run,
+            state,
+            *,
+            extra_meta=None,
+            relay_meta=None,
+            author=None,
+            at_head=False,
+            behind_waiting=False,
         ):
             calls.append(extra_meta)
             # The run arm: the turn's task copies the delivery's context.
@@ -456,7 +464,13 @@ async def test_a_peer_delivery_carries_its_sender_on_both_arms(spans):
     await await_until(started[0], what="the started turn")
     sender.finish(None)
     # The queue arm's entry names the sender, beside the caller's own meta.
-    assert calls == [{"q": 1, steps.META_SENDER: f"{tool.trace_id:032x}:{tool.span_id:016x}"}]
+    assert calls == [
+        {
+            "q": 1,
+            steps.META_SENDER: f"{tool.trace_id:032x}:{tool.span_id:016x}",
+            session_deliver.SOUND_AUTOMATION_META_KEY: True,
+        }
+    ]
     (link,) = _turn_span(spans, "acp-recv").links
     assert link.context.span_id == tool.span_id
 

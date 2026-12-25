@@ -88,7 +88,7 @@ vi.mock('../pages/chat-sidebar/CreatorFilter', async importOriginal => {
         return next
       }), [])
       const clearCreators = React.useCallback(() => setKeys(new Set()), [])
-      const bylines = React.useMemo(() => ({ hidden: !crew.shown, viewerId: 'p_me' }), [])
+      const bylines = React.useMemo(() => ({ hidden: !crew.shown, viewerIds: ['p_me', 'p_me_desktop'] }), [])
       return {
         noticesAvailable: false,
         creatorFilterShown: crew.shown,

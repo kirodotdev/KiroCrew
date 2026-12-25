@@ -31,3 +31,30 @@ def _forget_discord_intent_answers():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _forget_discord_component_registries():
+    """Start and end each test with empty Discord button, select and Stop registries.
+
+    ``renderer_components`` keeps what a posted message's components may still
+    answer: ``_FULL_CHOICES`` (a cut button's full text), ``_OPTION_SELECTS`` (a
+    select prompt's choices) and ``_STOP_TURNS`` (the task holding a turn). Any
+    test that posts ``[OPTIONS:]`` or streams a reply fills them, and a later test
+    on the worker that counts or lists one (``(entry,) =
+    rc._OPTION_SELECTS.values()``) reads the earlier test's entries. Cleared in
+    place, so every name bound to a map sees it empty.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.discord.renderer_components")
+        if module is not None:
+            module._FULL_CHOICES.clear()
+            module._OPTION_SELECTS.clear()
+            module._STOP_TURNS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

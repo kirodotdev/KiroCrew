@@ -998,6 +998,7 @@ def _matching_close_paren(
     return end, proven
 
 
+@once_per_call()
 def _matching_close_paren_reach(
     text: str, open_end: int, at: "tuple[int, bool] | None" = None
 ) -> "tuple[int, bool, int | None]":

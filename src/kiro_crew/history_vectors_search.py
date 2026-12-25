@@ -22,13 +22,17 @@ ranks: it is outside the window, whatever the matrix still holds.
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import logging
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Container, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
+
+from kiro_crew.search_fold import letter_start
+from kiro_crew.search_shown_text import WITHHELD, installed_text, rules_added, shown_text
 
 if TYPE_CHECKING:
     from kiro_crew.history_vectors import SessionVectorStore
@@ -80,16 +84,30 @@ class Routed(NamedTuple):
     hit: MeaningHit | None
 
 
+class _ChunkRef(NamedTuple):
+    """Where one matrix row's chunk sits: its session and its span in the transcript."""
+
+    key: str
+    message_index: int
+    char_start: int
+    char_end: int
+
+
 class _Matrix:
     """The live space's vectors, normalised, one row per chunk reference."""
 
     def __init__(
-        self, signature: str, chunker: str, fingerprint: object, rows: list, array: Any
+        self,
+        signature: str,
+        chunker: str,
+        fingerprint: object,
+        rows: list[_ChunkRef],
+        array: Any,
     ) -> None:
         self.signature = signature
         self.chunker = chunker
         self.fingerprint = fingerprint
-        self.rows = rows  # (key, message_index, char_start, char_end), aligned with array
+        self.rows = rows
         self.array = array
         self.loaded_at = time.monotonic()
 
@@ -213,7 +231,7 @@ class VectorLeg:
         scores = matrix.array @ query_vector
         best: dict[str, tuple[float, int]] = {}
         for position, score in enumerate(scores.tolist()):
-            key = matrix.rows[position][0]
+            key = matrix.rows[position].key
             if key in candidates and score > best.get(key, (-2.0, 0))[0]:
                 best[key] = (score, position)
         ranked = sorted(
@@ -335,13 +353,13 @@ def _load_matrix(
     except Exception:  # noqa: BLE001 -- an unreadable store answers nothing
         _LOGGER.warning("Session vectors could not be read", exc_info=True)
         return None
-    keep: list[tuple[str, int, int, int]] = []
+    keep: list[_ChunkRef] = []
     vectors = []
     for key, message_index, char_start, char_end, blob in rows:
         vector = np.frombuffer(blob, dtype=np.float32)
         if vector.shape[0] != dim:
             continue
-        keep.append((key, message_index, char_start, char_end))
+        keep.append(_ChunkRef(key, message_index, char_start, char_end))
         vectors.append(vector)
     if not vectors:
         return _Matrix(signature, chunker, fingerprint, [], np.zeros((0, dim), dtype=np.float32))
@@ -459,6 +477,8 @@ def chunk_snippet(
         centre = (start + end) // 2
         start = max(start, centre - width // 2)
         end = min(end, start + width)
+    # A chunk is cut by length, so its own ends can part a letter from its marks too.
+    start, end = letter_start(text, start), letter_start(text, end)
     frag = " ".join(text[start:end].split())
     prefix = "…" if start > 0 else ""
     suffix = "…" if end < len(text) else ""
@@ -480,7 +500,7 @@ def meaning_snippet(log: Any, key: str, hit: MeaningHit) -> str | None:
     try:
         with log._locked(key):
             log._withhold_if_restricted(key)
-            texts = list(log._iter_message_texts(key, roles=CHUNK_ROLES))
+            texts = list(log._iter_message_texts(key, roles=CHUNK_ROLES, raw=rules_added()))
     except TranscriptWithheld:
         return None
     except _history_lock_timeout():
@@ -489,6 +509,13 @@ def meaning_snippet(log: Any, key: str, hit: MeaningHit) -> str | None:
         return ""
     from kiro_crew.security import redact
 
+    if rules_added() and 0 <= hit.message_index < len(texts):
+        # The chunk's offsets are in the core-redacted message.
+        message = texts[hit.message_index]
+        core = texts[hit.message_index] = shown_text(message)
+        chunk = core[max(0, hit.char_start) : hit.char_end]
+        if installed_text(message) != core or installed_text(chunk) != shown_text(chunk):
+            return WITHHELD
     return chunk_snippet(texts, hit, log._SNIPPET_MAX, redact)
 
 
@@ -500,6 +527,9 @@ def meaning_route(
     scored: Sequence[tuple[Any, ...]],
     limit: int,
     accept: Callable[[dict], bool] | None = None,
+    rowids: Mapping[str, Any] | None = None,
+    *,
+    indexable: Container[str] | None = None,
 ) -> tuple[list[Routed], dict[str, bool]] | None:
     """The routed rows of one search and their ``semantic`` flag, or ``None``.
 
@@ -507,11 +537,15 @@ def meaning_route(
     or the query holds an excluded term or a quoted phrase, which the vector leg
     cannot honour. *window* is the keyword search's own window, *scored* its ranked
     ``(..., meta, needs_snippet)`` tuples, and *accept* the caller's own filter on a
-    window row, which :meth:`VectorLeg.rank` asks before its cap.
+    window row, which :meth:`VectorLeg.rank` asks before its cap and which picks the
+    keyword rows the route ranks. *rowids* are the search's fresh index rows: the
+    keyword top's folded text is read from the index when a row vouches for it, as
+    scoring read it, since the search has already dropped that session's fold memo.
 
     Coverage is counted over the window's visible sessions, the ones the chunk pass
     indexes, so a store holding more sessions than the window can still reach
-    ``SEMANTIC_MIN_COVERAGE``.
+    ``SEMANTIC_MIN_COVERAGE``. *indexable*, when given, holds the keys the chunk pass
+    embeds: a window that reaches past them (a folder scope) counts only those.
     """
     from kiro_crew.history_derivation import is_incognito_transcript
 
@@ -528,26 +562,37 @@ def meaning_route(
         if not is_incognito_transcript(meta.get("memory_mode"))
     }
     metas = {meta["key"]: meta for meta in window}
-    keeps = None if accept is None else (lambda key: accept(metas[key]))
+    keeps = None if accept is None else functools.cache(lambda key: accept(metas[key]))
     hits = leg.rank(query, candidates, embedder, signature, keeps)
     if not hits:
         return None
     visible = set(candidates)
+    counted = visible if indexable is None else {key for key in visible if key in indexable}
     try:
-        indexed = len(visible & projection.vector_store.embedded_keys(signature, current_chunker()))
+        indexed = len(counted & projection.vector_store.embedded_keys(signature, current_chunker()))
     except Exception:  # noqa: BLE001 -- unknown coverage reads as none built
         indexed = 0
-    coverage = indexed / len(visible) if visible else 0.0
+    coverage = indexed / len(counted) if counted else 0.0
     # The route is decided from visible keyword rows alone: a private session must
     # not take the keyword top's held row, decide the literal check, or move any
     # visible row. The private rows the keyword path would return (its first
     # *limit*) follow the routed rows in keyword order, in the slots they take there.
     keyword = [entry[-2] for entry in scored if entry[-2]["key"] in visible]
+    # With *accept*, only the keyword rows the caller keeps are routed: a row it drops
+    # (another workspace, out of its dates) takes no keyword top, literal check or rank
+    # from a kept row, and follows in keyword order. ``keeps`` asks *accept* at most
+    # once per session, here and in ``rank``, so a hit cannot be listed twice.
+    dropped: list[Routed] = []
+    if keeps is not None:
+        kept = [keeps(meta["key"]) for meta in keyword]
+        dropped = [Routed(meta, TEXT, None) for meta, ok in zip(keyword, kept) if not ok]
+        keyword = [meta for meta, ok in zip(keyword, kept) if ok]
     private = [
         Routed(entry[-2], TEXT, None) for entry in scored[:limit] if entry[-2]["key"] not in visible
     ]
-    top_folded = projection._log._folded_content(keyword[0]["key"])[1] if keyword else None
+    top_folded = projection._folded_for(keyword[0]["key"], rowids or {})[1] if keyword else None
     routed = route(keyword, hits, metas, literal=is_literal(query, top_folded), coverage=coverage)
+    routed += dropped
     return routed[: limit - len(private)] + private, {
-        "complete": bool(visible) and indexed >= len(visible)
+        "complete": bool(counted) and indexed >= len(counted)
     }

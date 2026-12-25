@@ -205,9 +205,7 @@ async def _drive_both_step_paths(tag: str, opts: dict, *, app: str = "") -> list
     return cold.created + pooled.created
 
 
-# --------------------------------------------------------------------------- #
 # 1-4: positive controls — an allowed step still spawns, unchanged.
-# --------------------------------------------------------------------------- #
 
 
 async def test_control_a_permitted_step_spawns_with_unchanged_kwargs(monkeypatch) -> None:
@@ -282,9 +280,7 @@ async def test_control_the_warm_pool_still_reuses_one_worker_per_identity(
     assert sessions.created[0]["cwd"] == os.path.realpath(str(work_dir)), sessions.created
 
 
-# --------------------------------------------------------------------------- #
 # 5-7: the refusals (F34 governance ceiling + agent scope, F35 cwd allowlist).
-# --------------------------------------------------------------------------- #
 
 
 async def test_a_denied_spawn_ceiling_refuses_both_workflow_paths(monkeypatch) -> None:
@@ -520,9 +516,7 @@ async def test_an_empty_allowlist_disables_cwd_overrides(monkeypatch, tmp_path) 
     assert len(still_works) == 2, still_works
 
 
-# --------------------------------------------------------------------------- #
 # 8: the refusal is terminal, never a retryable dependency.
-# --------------------------------------------------------------------------- #
 
 
 async def test_a_spawn_refusal_is_not_a_retryable_dependency() -> None:

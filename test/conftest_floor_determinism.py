@@ -16,6 +16,7 @@ import importlib._bootstrap
 import operator
 import os
 import sys
+import threading
 import time
 
 import pytest
@@ -185,19 +186,37 @@ def _pool_activity() -> dict[str, tuple[int, int]]:
     from concurrent.futures import ThreadPoolExecutor
 
     active: dict[str, tuple[int, int]] = {}
+    frames = sys._current_frames()
     for name, pool in list(vars(executors).items()):
         if not isinstance(pool, ThreadPoolExecutor) or name == "_crew_log_pool":
             continue
         try:
             if pool._shutdown:
                 continue  # its queue holds the wake-up sentinels, not work
-            busy = len(pool._threads) - pool._idle_semaphore._value
+            busy = sum(_runs_a_call(worker, frames) for worker in list(pool._threads))
             queued = pool._work_queue.qsize()
         except Exception:  # noqa: BLE001 - CPython internals; skip a pool that changed shape
             continue
         if busy > 0 or queued > 0:
-            active[name] = (max(busy, 0), queued)
+            active[name] = (busy, queued)
     return active
+
+
+def _runs_a_call(worker: threading.Thread, frames: dict) -> bool:
+    """Whether a pool *worker* is inside a submitted call rather than waiting for one.
+
+    Read from the worker's stack, not from the pool's idle semaphore. The semaphore is
+    a hint for growing the pool, not a count: an ``EnqueueOnlyThreadPoolExecutor``
+    submit takes an idle token even when a busy worker then picks the call up itself,
+    so a parked worker can hold none, and ``threads - tokens`` then names a pool whose
+    every worker waits as running a call. A worker waiting for work blocks in the
+    queue's C ``get`` straight from its loop, so its innermost Python frame is that loop.
+    shortcut: a submitted C callable with no Python frame (``time.sleep`` itself) reads
+    as idle; read the futures instead if a pool ever runs one bare.
+    """
+    frame = frames.get(worker.ident)
+    loop = getattr(getattr(worker, "_target", None), "__code__", None)
+    return frame is not None and loop is not None and frame.f_code is not loop
 
 
 # ``kiro_crew`` package attributes. ``monkeypatch.setattr("kiro_crew.mod.name", ...)``

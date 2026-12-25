@@ -203,10 +203,10 @@ class TeeRenderer(Renderer):
 
     The channel renderer comes first and is awaited exactly as if the driver held
     it directly, so its output and its failures are what they were. The mirror
-    (a :class:`DashboardLiveRenderer`) fences its own failures. Only ``dispatch``
-    and ``on_turn_start`` are driver-facing; the per-kind handlers delegate to
-    the channel renderer so a caller that reaches past ``dispatch`` still gets
-    the channel's behaviour.
+    (a :class:`DashboardLiveRenderer`) fences its own failures. Only ``dispatch``,
+    ``on_turn_start`` and ``localize_notice`` are driver-facing; the per-kind
+    handlers delegate to the channel renderer so a caller that reaches past
+    ``dispatch`` still gets the channel's behaviour.
     """
 
     def __init__(self, primary: Renderer, mirror: DashboardLiveRenderer) -> None:
@@ -217,6 +217,9 @@ class TeeRenderer(Renderer):
 
     async def on_turn_start(self) -> None:
         await self.primary.on_turn_start()
+
+    def localize_notice(self, notice: str) -> str:
+        return self.primary.localize_notice(notice)
 
     async def dispatch(self, event: OutputEvent) -> None:
         if event.kind == DONE:

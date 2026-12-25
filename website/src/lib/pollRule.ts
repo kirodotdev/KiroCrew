@@ -17,6 +17,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { refreshDashboardReads } from '../api/dashboardRefresh'
 import { isDeadlineError, isUnansweredRead } from '../api/queryClient'
 import { CREW_POLL_MAX_MS, crewWorkersGapMs, noteReadMs, resetCrewWorkersPoll } from './crewWorkersPoll'
+import { registerModuleStateReset } from './moduleStateReset'
 
 const failures = new Map<string, number>()
 interface Pushes {
@@ -120,3 +121,4 @@ export function resetPollRule(): void {
   failures.clear()
   resetCrewWorkersPoll()
 }
+registerModuleStateReset(resetPollRule)

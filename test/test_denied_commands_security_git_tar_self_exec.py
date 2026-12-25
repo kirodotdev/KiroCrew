@@ -17,6 +17,7 @@ from denied_commands_security_helpers import (  # noqa: F401
     _linear_work,
     _rule_pattern,
 )
+from named_cases_helpers import named_cases
 
 from kiro_crew import security
 from kiro_crew.security import BUILTIN_DENIED_RULES  # noqa: F401
@@ -946,7 +947,8 @@ class TestGitTarSelfExec:
 
     # Every command a git/tar invocation runs, and the git invocation an invoked
     # alias becomes, is re-entered through the whole argv-floor dispatcher.
-    @pytest.mark.parametrize(
+    _INVOKED_ALIAS_REENTERED = named_cases(
+        "test_invoked_alias_is_rebuilt_and_reentered",
         ("cmd", "rule"),
         [
             # An ordinary alias keeps the invocation's own operands and config.
@@ -998,9 +1000,6 @@ class TestGitTarSelfExec:
             "nested-local-control",
         ],
     )
-    def test_invoked_alias_is_rebuilt_and_reentered(self, cmd, rule):
-        assert security._is_git_tar_to_self(cmd) is (rule is not None), cmd
-        assert _denied_by(cmd) == rule, cmd
 
     @pytest.mark.parametrize(
         "cmd",
@@ -1058,6 +1057,7 @@ class TestGitTarSelfExec:
                 None,
             ),
             ("GIT_SSH_COMMAND='git ls-remote far.example.com:x' git fetch origin", None),
+            *_INVOKED_ALIAS_REENTERED,
         ],
         ids=[
             "upload-pack-git",
@@ -1079,6 +1079,7 @@ class TestGitTarSelfExec:
             "upload-pack-program-control",
             "upload-pack-wraps-ext-remote-control",
             "ssh-command-env-remote-control",
+            *(case.id for case in _INVOKED_ALIAS_REENTERED),
         ],
     )
     def test_command_values_reenter_every_floor(self, cmd, rule):

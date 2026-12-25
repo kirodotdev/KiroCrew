@@ -93,7 +93,7 @@ def _remote_refs_present(
     message (``"branches"``, ``"release tags"``).
     """
     try:
-        result = subprocess.run(
+        result = platform_compat.run_killing_tree_on_timeout(
             # `--upload-pack` for the same reason as the fetch in `_update`.
             ["git", "ls-remote", "--upload-pack=git-upload-pack", "origin", *refs],
             cwd=proj,
@@ -215,8 +215,7 @@ def _release_update_tag(
     an older release. Exits 1 when no tag maps onto *release* or origin has none
     of them, before anything is fetched.
     """
-    from kiro_crew.dashboard.handlers.updates_verdict import _is_newer
-    from kiro_crew.release_channel import release_refs
+    from kiro_crew.release_channel import _is_newer, release_refs
 
     candidates = release_refs(release)
     if not candidates:
@@ -355,7 +354,12 @@ def _update(force: bool = False, release: str | None = None) -> None:
     # A policy-defined provider OWNS the update on this host. Checked before any
     # layout dispatch so a manual `kirocrew update` cannot run the built-in
     # git/CDN mechanism the administrator excluded.
-    from kiro_crew.platform.update_provider import apply_policy_update, resolve_provider
+    from kiro_crew.platform.update_capability import UNAVAILABLE_COMMANDS_UNSUPPORTED
+    from kiro_crew.platform.update_provider import (
+        apply_policy_update,
+        commands_refused_here,
+        resolve_provider,
+    )
 
     # A provider that is not configured to apply -- check-only, or on Windows, where
     # every provider command refuses -- is not about to rewrite anything.
@@ -369,7 +373,10 @@ def _update(force: bool = False, release: str | None = None) -> None:
             print("\n  Restart the gateway to use the new version:")
             print("    kirocrew restart")
         else:
-            print("\n❌ The policy-defined update command failed — see the log above.")
+            if commands_refused_here():
+                print(f"\n❌ {EXTERNALLY_MANAGED_MESSAGES[UNAVAILABLE_COMMANDS_UNSUPPORTED]}")
+            else:
+                print("\n❌ The policy-defined update command failed — see the log above.")
             print("  Not falling back to the built-in updater: this host's policy")
             print("  selects its own update mechanism.")
             sys.exit(1)
@@ -420,6 +427,8 @@ def _update(force: bool = False, release: str | None = None) -> None:
         resolve_remote_url,
         update_blocked_reason,
     )
+    from kiro_crew.platform.update_partial_clone import fetch_missing_objects
+    from kiro_crew.platform.update_stale_dashboard import dashboard_is_stale, has_tracked_changes
 
     # One env for every git call below, built first: it strips an inherited
     # `GIT_DIR`, so the branch, the guards and the reset all judge `proj`, and it
@@ -427,7 +436,6 @@ def _update(force: bool = False, release: str | None = None) -> None:
     # transport setup (`_fetch_env`, below).
     _git_env = git_command_env()
 
-    # Detect current branch
     try:
         branch_result = subprocess.run(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],
@@ -508,7 +516,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
         # name would then fill only FETCH_HEAD, leaving the pin below unresolved.
         fetch_ref = f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
     # What every message below names as the upstream, and the ref the pin reads.
-    upstream = release_tag or f"origin/{branch}"
+    upstream = release_tag or f"origin/{branch}"  # short-origin-ok: printed, never run
     upstream_ref = f"refs/tags/{release_tag}" if release_tag else f"refs/remotes/origin/{branch}"
     # Every printed retry repeats the release path's flag, or it would run the main path.
     release_opt = f" --release {release}" if release_tag else ""
@@ -516,7 +524,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
     # Fetch + reset --hard: no merge conflicts, untracked files preserved
     print("  ⬇️  git fetch…")
     try:
-        result = subprocess.run(
+        result = platform_compat.run_killing_tree_on_timeout(
             # `--upload-pack` beats every configured upload-pack (an env pin does
             # not: git takes the first value it reads, the repository's). The bare
             # name is what an ssh server accepts.
@@ -596,7 +604,25 @@ def _update(force: bool = False, release: str | None = None) -> None:
         print("  ⚠️  git diff timed out — continuing to the divergence check")
         up_to_date = False
     if up_to_date:
-        print("\n✅ Already up to date!")
+        if not dashboard_is_stale(proj, _git_env):
+            print("\n✅ Already up to date!")
+            return
+        # A `git pull` moved the code without building it, or an earlier update's
+        # build did not finish. The build runs the checkout's own scripts, as it does
+        # after a reset, so it gets the reset's guarantee: the files are the upstream
+        # revision's.
+        print("  ℹ️  The code is up to date, but the dashboard was built from another version.")
+        _exec_config = repo_exec_config_reason(proj, git="git", human_transport=True)
+        if _exec_config:
+            print(f"  🛡️  Update refused: {_exec_config}, which git would run during the update.")
+            print("      Remove it from the checkout's git config, then retry.")
+            sys.exit(1)
+        if has_tracked_changes(proj, _git_env):
+            print("  ⚠️  Not rebuilt, because this checkout has uncommitted changes.")
+            print(f"      To build the dashboard with them, run `make build` in {proj}")
+            return
+        _snapshot_memory_or_exit()
+        _build_and_install(proj)
         return
 
     # Divergence guard. The hard reset below discards local COMMITTED work,
@@ -657,6 +683,9 @@ def _update(force: bool = False, release: str | None = None) -> None:
     def _report_up_to_date(ahead: int) -> None:
         suffix = f" ({ahead} local commit(s) ahead of {upstream})" if ahead else ""
         print(f"\n✅ Already up to date!{suffix}")
+        if dashboard_is_stale(proj, _git_env):
+            print("  ⚠️  The dashboard was built from another version.")
+            print(f"      To build it from this checkout, run `make build` in {proj}")
 
     verdict, ahead, behind = _divergence_verdict()
     if verdict == "unreadable":
@@ -674,6 +703,27 @@ def _update(force: bool = False, release: str | None = None) -> None:
             print(f"      kirocrew update{release_opt} --force")
             sys.exit(1)
         print(f"  ⚠️  --force: discarding {ahead} local commit(s) not on {upstream}.")
+
+    # A partial clone's fetch brought commits and no file contents, and every call
+    # below runs with on-demand downloads off. Each download names `origin` again,
+    # so the source pin and the config are judged again right before it: the fetch
+    # above can take its full timeout, and the checkout is agent-writable.
+    def _download_refusal() -> str:
+        blocked = update_blocked_reason(
+            resolve_remote_url(proj, fetch_env=_fetch_env, remote="origin")
+        )
+        if blocked:
+            return f"blocked by security policy: {blocked}"
+        exec_config = repo_exec_config_reason(proj, git="git", human_transport=True)
+        return f"{exec_config} is in the checkout's git config; remove it" if exec_config else ""
+
+    missing_reason = fetch_missing_objects(
+        proj, target, env=_git_env, fetch_env=_fetch_env, refusal=_download_refusal
+    )
+    if missing_reason:
+        print(f"  ❌ Could not download the new version's files: {missing_reason}")
+        print(f"  Nothing was changed. Run `kirocrew update{release_opt}` again to retry.")
+        sys.exit(1)
 
     # Interpreter floor of the pinned revision, read from the commit itself. The
     # reinstall below would refuse it anyway, but only after the reset has moved
@@ -752,7 +802,12 @@ def _update(force: bool = False, release: str | None = None) -> None:
         print("      git stash")
         print(f"      {rerun}")
         print("      git stash pop")
-        resp = input("  Discard these changes and update anyway? [y/N] ").strip().lower()
+        try:
+            resp = input("  Discard these changes and update anyway? [y/N] ").strip().lower()
+        except EOFError:
+            # No terminal to answer on (piped or closed stdin) reads as N.
+            print()
+            resp = ""
         if resp != "y":
             print("  Aborted. Your changes were kept; nothing was updated.")
             sys.exit(0)
@@ -807,22 +862,22 @@ def _update(force: bool = False, release: str | None = None) -> None:
 
     _snapshot_memory_or_exit()
     print(f"  🔄 git reset --hard {upstream} ({target[:12]})…")
-    try:
-        result = subprocess.run(
-            ["git", "reset", "--hard", target],
-            cwd=proj,
-            env=_git_env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=10,
-            **UTF8_TEXT,
-        )
-    except subprocess.TimeoutExpired as exc:
-        logging.getLogger("kiro_crew.cli_server").warning(
-            "git reset timed out after %ss during update", exc.timeout
-        )
-        print(f"  ❌ git reset timed out after {exc.timeout}s")
-        sys.exit(1)
+    # No timeout. A timeout's kill lands mid-checkout: git has removed the old
+    # revision's files but not yet written the new ones, so HEAD stays put,
+    # `.git/index.lock` stays behind, and the package fails to import, so
+    # this command cannot even start again to repair it. The env pins and the
+    # driver refusal above leave the reset none of the repository's programs
+    # to run, so it waits only on the disk; one that stalls there is the
+    # operator's to interrupt with Ctrl-C, which git handles by releasing its
+    # lock.
+    result = subprocess.run(
+        ["git", "reset", "--hard", target],
+        cwd=proj,
+        env=_git_env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        **UTF8_TEXT,
+    )
     if result.returncode != 0:
         print(f"  ❌ git reset failed:\n{result.stderr.strip()}")
         sys.exit(1)
@@ -849,7 +904,9 @@ def _update(force: bool = False, release: str | None = None) -> None:
         no_kiro_cli_role = not crewmate_harness.kiro_cli_runs_anywhere(KiroCrewConfig.load())
     except Exception:
         no_kiro_cli_role = False
-    if kas_bundle.kas_bundle_route():
+    # The KAS reason is printed only when no configured role names kiro-cli
+    # (``crewmate_harness.kiro_cli_runs_anywhere``); otherwise the step runs.
+    if no_kiro_cli_role and kas_bundle.kas_selected_for_a_role():
         print(
             "  ℹ️  kiro-cli update skipped: KAS runs Kiro Crew's own engine bundle, not kiro-cli."
         )
@@ -857,10 +914,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
     elif no_kiro_cli_role:
         # The self-update has no result this install reads, and a slow link makes
         # it run to its 120 s timeout while the gateway is down.
-        print(
-            "  ℹ️  kiro-cli update skipped: no selected backend runs kiro-cli "
-            "(run `kiro-cli update` by hand if an agent spec pins it)."
-        )
+        print("  ℹ️  kiro-cli update skipped: no selected backend runs kiro-cli.")
         kiro_cli_bin, unpinned_kiro_cli = None, False
     else:
         kiro_cli_bin, unpinned_kiro_cli = pin_kiro_cli()
@@ -885,9 +939,28 @@ def _update(force: bool = False, release: str | None = None) -> None:
                 "kiro-cli update timed out after %ss; skipping (best-effort)", exc.timeout
             )
             print("  ⚠️  kiro-cli update timed out — run manually: kiro-cli update")
+        except OSError as exc:
+            # A kiro-cli file that cannot start (truncated, wrong architecture, a
+            # script whose interpreter is gone). The checkout has already moved,
+            # so the install and the dashboard build below must still run.
+            logging.getLogger("kiro_crew.cli_server").warning(
+                "kiro-cli update could not run (%s); skipping (best-effort)", exc
+            )
+            print(f"  ⚠️  kiro-cli update could not run ({exc}) — run manually: kiro-cli update")
 
+    _build_and_install(proj)
+
+
+def _build_and_install(proj: str) -> None:
+    """Build the dashboard and install the revision *proj* has checked out.
+
+    The last part of an update, also run alone when only the dashboard is behind.
+    Exits 1 when the install or the build fails.
+    """
     # Ensure a supported Node.js for frontend builds
     from kiro_crew.cli import _ensure_node  # circular import: cli -> cli_server -> cli
+    from kiro_crew.platform.update_governance import git_command_env
+    from kiro_crew.platform.update_stale_dashboard import dashboard_is_stale
 
     print("  🔄 Checking Node.js…")
     _ensure_node(proj)
@@ -926,7 +999,12 @@ def _update(force: bool = False, release: str | None = None) -> None:
         print(f"      Do not restart the gateway until the dashboard builds{see_log}.")
         sys.exit(1)
 
-    print("\n✅ Kiro Crew updated!")
+    if build.outcome == "skipped" and dashboard_is_stale(proj, git_command_env()):
+        print("\n⚠️  Kiro Crew updated, except the dashboard, which is still the previous version.")
+        # Not `kirocrew update`: on a release-tag checkout that moves to a branch.
+        print(f"  Fix the warning above, then run `make build` in {proj}")
+    else:
+        print("\n✅ Kiro Crew updated!")
 
     _refresh_agent_config(proj)
 
@@ -1015,8 +1093,9 @@ def _refresh_agent_config(proj: str) -> None:
       so any prompt it asks is invisible — and with an inherited terminal it
       would block silently until the timeout. EOF on stdin makes a prompt
       return immediately instead of hanging (``_input_or_skip`` takes its
-      ``_SetupAborted`` path, which setup treats as a clean skip; a bare
-      ``input()`` gets ``EOFError``), structurally, without relying on every
+      ``_SetupAborted`` path, which exits 1 and lands on the failed-refresh
+      warning below; a bare ``input()`` gets ``EOFError``), structurally,
+      without relying on every
       prompt in setup to guard itself with an isatty check.
     * ``TimeoutExpired`` is caught. It is raised, not returned, so without a
       handler a slow refresh would traceback out of ``kirocrew update`` right
@@ -1138,7 +1217,7 @@ def _update_wheel(layout) -> None:
     print(f"  📋 Latest:  {remote_version}")
 
     # Compare versions using the same logic as the dashboard
-    from kiro_crew.dashboard.handlers.updates import _is_newer
+    from kiro_crew.release_channel import _is_newer
 
     newer = _is_newer(remote_version, local_version)
     if newer is None:
@@ -1268,8 +1347,8 @@ def _report_already_latest(local_version: str) -> None:
     says so; a gateway that is down, does not name its version, or runs this same
     version gets the plain "already on the latest" line.
     """
-    from kiro_crew.dashboard.handlers.updates import _is_newer
     from kiro_crew.doctor_checks.services import _running_gateway_version
+    from kiro_crew.release_channel import _is_newer
 
     running = _running_gateway_version(resolve_client_port(None))
     if running is not None and _is_newer(local_version, running):

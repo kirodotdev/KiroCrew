@@ -19,7 +19,7 @@ kernel memory-pressure hold, a full cap, a paused cap, the stagger -- always
 queues; only the policy gates (memory identity, cwd, governance, the parent
 spec's allowlist) and a store that cannot hold the row refuse. The one capacity
 terminal is the pressure hold's bound: a start it kept past
-``_PRESSURE_HOLD_MAX_WAIT_SECS`` is ended "never started", after its caller was
+``agent.subagent_queue_max_wait_secs`` is ended "never started", after its caller was
 told it was queued, never as the answer to its submission.
 """
 
@@ -70,7 +70,8 @@ _POLICY_REFUSALS = frozenset(
     }
 )
 _STORE_REFUSALS = frozenset({"refused_task_store"})
-_CAPACITY_OUTCOMES = frozenset({"deferred_low_memory"})
+#: ``deferred_lane_share`` is the per-lane share's hold: it takes no reading.
+_CAPACITY_OUTCOMES = frozenset({"deferred_low_memory", "deferred_lane_share"})
 _DIAGNOSTICS = frozenset({"memory_check_unavailable", "auto_approved_spawn"})
 
 #: Every wait label a queued spawn can carry, and which of them are deferrals.

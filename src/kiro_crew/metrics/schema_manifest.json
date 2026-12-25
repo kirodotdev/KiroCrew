@@ -323,6 +323,26 @@
       }
     },
     {
+      "name": "kirocrew.approval_mode.turns",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro_crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "mode": {
+          "values": [
+            "approve_for_me",
+            "normal",
+            "other",
+            "trust",
+            "trust_reads",
+            "yolo"
+          ]
+        }
+      }
+    },
+    {
       "name": "kirocrew.artifact.created",
       "kind": "counter",
       "unit": "1",
@@ -393,6 +413,7 @@
         },
         "reason": {
           "values": [
+            "agent_stop",
             "agent_turn_budget",
             "approval_stall",
             "autonudge_stop",
@@ -402,6 +423,7 @@
             "completion_evidence_unavailable",
             "consecutive_failures",
             "cycle_cap",
+            "interrupted_cycle",
             "invalid_monitor_record",
             "manual",
             "model_refused",
@@ -421,6 +443,7 @@
             "token_budget",
             "unspecified",
             "unsupported_monitor_version",
+            "unverified_row",
             "user_stop",
             "verdict_stall"
           ]
@@ -531,6 +554,7 @@
             "origin_not_dashboard",
             "other",
             "session_environment",
+            "session_workspace",
             "sharing_disabled"
           ]
         },
@@ -872,6 +896,157 @@
           ]
         },
         "trigger": {}
+      }
+    },
+    {
+      "name": "kirocrew.decisions.burst",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro_crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "at_least": {
+          "values": [
+            "ge_1",
+            "ge_10",
+            "ge_2",
+            "ge_20",
+            "ge_5",
+            "ge_50",
+            "other"
+          ]
+        },
+        "provider_kind": {
+          "values": [
+            "edition",
+            "hosted",
+            "local",
+            "other",
+            "session_llm"
+          ]
+        }
+      }
+    },
+    {
+      "name": "kirocrew.decisions.calls",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro_crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "lane": {
+          "values": [
+            "endpoint",
+            "llm",
+            "other"
+          ]
+        },
+        "outcome": {
+          "values": [
+            "invalid",
+            "ok",
+            "other",
+            "provider",
+            "refused",
+            "scrubbed",
+            "timeout"
+          ]
+        },
+        "point": {
+          "values": [
+            "browser.step",
+            "compaction.keep",
+            "memory.recall",
+            "message.steer",
+            "model.route",
+            "nudge.wake",
+            "other",
+            "skills.select",
+            "voice.addressed"
+          ],
+          "deprecated_values": [
+            "tool.risk"
+          ]
+        },
+        "provider_kind": {
+          "values": [
+            "edition",
+            "hosted",
+            "local",
+            "other",
+            "session_llm"
+          ]
+        }
+      }
+    },
+    {
+      "name": "kirocrew.feature.used",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro_crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "age": {
+          "values": [
+            "15m_1h",
+            "1d_2d",
+            "1h_1d",
+            "2d_7d",
+            "30d_90d",
+            "7d_30d",
+            "gt_90d",
+            "lt_15m",
+            "other",
+            "unknown"
+          ]
+        },
+        "days_28": {
+          "values": [
+            "1",
+            "15_28",
+            "2_3",
+            "4_7",
+            "8_14",
+            "other",
+            "unknown"
+          ]
+        },
+        "feature": {
+          "values": [
+            "app_install",
+            "app_open",
+            "artifact_create",
+            "bot_chat",
+            "channel_message",
+            "chat",
+            "crew_mode",
+            "followup_card",
+            "install",
+            "lesson",
+            "memory_recall",
+            "monitor_loop",
+            "other",
+            "own_harness",
+            "parallel_chats",
+            "schedule_create",
+            "schedule_run",
+            "skill_custom",
+            "subagent",
+            "voice_dictation",
+            "webhook",
+            "workflow_run"
+          ]
+        },
+        "use": {
+          "values": [
+            "again",
+            "first",
+            "other"
+          ]
+        }
       }
     },
     {
@@ -1435,6 +1610,57 @@
       }
     },
     {
+      "name": "kirocrew.tips.arm",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro_crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "arm": {
+          "values": [
+            "holdout",
+            "other",
+            "treatment"
+          ]
+        }
+      }
+    },
+    {
+      "name": "kirocrew.tips.context_pick",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro_crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "placement": {
+          "values": [
+            "card",
+            "other",
+            "thinking"
+          ]
+        },
+        "result": {
+          "values": [
+            "matched",
+            "no_match",
+            "other"
+          ]
+        },
+        "signal": {
+          "values": [
+            "first_use",
+            "none",
+            "not_used",
+            "other",
+            "rate_limited",
+            "turn_draft"
+          ]
+        }
+      }
+    },
+    {
       "name": "kirocrew.tips.feedback",
       "kind": "counter",
       "unit": "1",
@@ -1446,6 +1672,7 @@
           "values": [
             "ack",
             "dismiss",
+            "expanded",
             "helpful",
             "optin",
             "optout",
@@ -1458,6 +1685,21 @@
         "Feature": {
           "values": [
             "tips"
+          ]
+        },
+        "arm": {
+          "values": [
+            "holdout",
+            "other",
+            "treatment"
+          ]
+        },
+        "pick": {
+          "values": [
+            "context",
+            "holdout",
+            "other",
+            "rotation"
           ]
         },
         "source": {

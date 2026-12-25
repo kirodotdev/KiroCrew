@@ -27,9 +27,7 @@ from kiro_crew.acp.types import EVENT_COMPLETE, AcpEvent
 from kiro_crew.testing.wait import await_until
 from kiro_crew.webex import transport_dispatch as webex_dispatch
 
-# ------------------------------------------------------------------
 # Tests: group spaces
-# ------------------------------------------------------------------
 
 
 class TestGroupSpaceRouting:

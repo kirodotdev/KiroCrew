@@ -21,7 +21,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from conftest import requires_symlinks
+from conftest import make_dir_link, requires_symlinks
 from kiro_crew import agent_scratch_trees, artifacts
 from kiro_crew.artifacts import ArtifactError, ArtifactStore
 
@@ -223,6 +223,83 @@ def test_legacy_cleanup_failure_does_not_fail_a_published_write(
     assert legacy.read_text(encoding="utf-8") == "old content"
 
 
+@pytest.fixture(params=["pinned", "by_name"])
+def publish_path(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Run a test over both publish branches of ``_write_tmp_then_publish``."""
+    from kiro_crew import pinned_fs
+
+    if request.param == "pinned":
+        if not pinned_fs.supports_pinned_walk():
+            pytest.skip("this platform has no pinned walk")
+    else:
+        monkeypatch.setattr(pinned_fs, "supports_pinned_walk", lambda: False)
+    return str(request.param)
+
+
+def _legacy_cleanup_records(caplog: pytest.LogCaptureFixture) -> list[Any]:
+    return [r for r in caplog.records if "legacy staging file" in r.getMessage()]
+
+
+def test_a_write_with_no_legacy_staging_file_logs_nothing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, publish_path: str
+) -> None:
+    from kiro_crew import artifacts_disk
+
+    destination = tmp_path / "current.html"
+    with caplog.at_level("DEBUG", logger="kiro_crew.artifacts"):
+        artifacts_disk._write_tmp_then_publish(
+            destination, lambda fh: fh.write("published"), "w", encoding="utf-8"
+        )
+    assert destination.read_text(encoding="utf-8") == "published"
+    assert _legacy_cleanup_records(caplog) == []
+
+
+def test_a_write_removes_a_legacy_staging_file_quietly(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, publish_path: str
+) -> None:
+    from kiro_crew import artifacts_disk
+
+    destination = tmp_path / "current.html"
+    legacy = tmp_path / "current.html.tmp"
+    legacy.write_text("old content", encoding="utf-8")
+    with caplog.at_level("DEBUG", logger="kiro_crew.artifacts"):
+        artifacts_disk._write_tmp_then_publish(
+            destination, lambda fh: fh.write("published"), "w", encoding="utf-8"
+        )
+    assert not legacy.exists()
+    assert _legacy_cleanup_records(caplog) == []
+
+
+@pytest.mark.parametrize("failed_call", ["lstat", "unlink"])
+def test_a_legacy_cleanup_error_other_than_absence_is_logged_with_its_traceback(
+    caplog: pytest.LogCaptureFixture, failed_call: str
+) -> None:
+    from kiro_crew import artifacts_disk
+
+    denied = Mock(side_effect=PermissionError("legacy staging file is inaccessible"))
+    regular = Mock(return_value=os.stat_result((0o100600,) + (0,) * 9))
+    with caplog.at_level("DEBUG", logger="kiro_crew.artifacts"):
+        artifacts_disk._drop_legacy_tmp(
+            denied if failed_call == "lstat" else regular,
+            denied if failed_call == "unlink" else Mock(),
+        )
+    (record,) = _legacy_cleanup_records(caplog)
+    assert record.exc_info is not None and record.exc_info[0] is PermissionError
+
+
+def test_a_legacy_staging_file_gone_before_its_unlink_logs_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from kiro_crew import artifacts_disk
+
+    regular = Mock(return_value=os.stat_result((0o100600,) + (0,) * 9))
+    gone = Mock(side_effect=FileNotFoundError(errno.ENOENT, "No such file or directory"))
+    with caplog.at_level("DEBUG", logger="kiro_crew.artifacts"):
+        artifacts_disk._drop_legacy_tmp(regular, gone)
+    gone.assert_called_once()
+    assert _legacy_cleanup_records(caplog) == []
+
+
 class TestDiskFullFailsClosed:
     """A full disk leaves the last good version in place and says so.
 
@@ -422,6 +499,57 @@ class TestAWriteNeverLandsThroughALink:
         assert (
             target.read_text(encoding="utf-8") == "untouched"
         ), "the write followed a link and landed outside the store"
+
+
+class TestAReadNeverFollowsALinkOutOfTheStore:
+    """The read half of the row above: a store read refuses what the write refuses."""
+
+    def test_a_symlinked_content_file_is_refused_not_shown(
+        self, store: ArtifactStore, tmp_path: Path
+    ) -> None:
+        art = store.create(name="second.md", content="# second")
+        target = tmp_path / "outside.txt"
+        target.write_text("a made-up line outside the store", encoding="utf-8")
+        content_file = store._artifact_dir(art.slug) / "current.html"
+        content_file.unlink()
+        # A file link needs a real symlink: listed in test/requires-real-symlinks.txt.
+        content_file.symlink_to(target)
+
+        with pytest.raises(ArtifactError, match="refusing to read") as refused:
+            store.get(art.slug)
+        assert "made-up line" not in str(refused.value)
+        with pytest.raises(ArtifactError, match="refusing to read"):
+            store._read_bytes(content_file)
+        assert [a.slug for a in store.list()] == [art.slug]
+
+        # A store reached through a linked data home still reads its own files.
+        real_home = tmp_path / "real-home"
+        real_home.mkdir()
+        make_dir_link(tmp_path / "linked-home", real_home)
+        linked = ArtifactStore(root=tmp_path / "linked-home" / "artifacts")
+        first = linked.create(name="first.md", content="# first")
+        assert linked.get(first.slug).content == "# first"
+
+    def test_a_record_link_is_not_listed_through_a_linked_data_home(self, tmp_path: Path) -> None:
+        real_home = tmp_path / "real-home"
+        real_home.mkdir()
+        make_dir_link(tmp_path / "linked-home", real_home)
+        store = ArtifactStore(root=tmp_path / "linked-home" / "artifacts")
+        first = store.create(name="first.md", content="# first")
+        second = store.create(name="second.md", content="# second")
+        record = store._artifact_dir(second.slug) / "meta.json"
+        outside = tmp_path / "outside-record.json"
+        meta = json.loads(record.read_text(encoding="utf-8"))
+        meta["name"] = "a made-up record outside the store"
+        outside.write_text(json.dumps(meta), encoding="utf-8")
+        record.unlink()
+        # A file link needs a real symlink: listed in test/requires-real-symlinks.txt.
+        record.symlink_to(outside)
+
+        # The listing walks the root as configured, through the link.
+        assert [a.slug for a in store.list()] == [first.slug]
+        with pytest.raises(ArtifactError, match="refusing to read"):
+            store.get(second.slug)
 
 
 class TestScratchIndexReadFence:

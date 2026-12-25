@@ -12,6 +12,7 @@ import { i18nT } from '../../i18n/t'
  */
 export type AgentNotReadyReason =
   | 'not_offered'
+  | 'policy_denied'
   | 'missing'
   | 'restart_required'
   | 'unverified'
@@ -74,6 +75,13 @@ export function AgentNotReadyDetail({
           {i18nT('pages.developer.agentBackendTab.not_offered_by_this_build')}
         </p>
       )
+    case 'policy_denied':
+      // The server's own sentence, verbatim (as `sign_in_remedy`): the spawn's refusal.
+      return (
+        <p className="text-[13px] leading-relaxed text-text" role="status" data-testid="agent-policy-denied">
+          {probe.policy_refusal || i18nT('components.kiroPrerequisiteGate.agent_policy_denied')}
+        </p>
+      )
     case 'missing':
       return <AgentInstallDetail name={name} probe={probe} />
     case 'restart_required':
@@ -97,6 +105,14 @@ export function AgentNotReadyDetail({
         </p>
       )
     case 'sandbox_blocked':
+      // Native Windows cannot run this harness at all, so a host check or a
+      // host fix is no next step: the sentence names the ones there are.
+      if (probe.sandbox_refusal === 'platform')
+        return (
+          <p className="text-[13px] leading-relaxed text-text" role="status">
+            {i18nT('components.kiroPrerequisiteGate.sandbox_windows_agent_detail', { name })}
+          </p>
+        )
       return (
         <div className="space-y-2 text-[13px] leading-relaxed text-text" role="status">
           <p>

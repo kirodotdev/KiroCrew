@@ -18,7 +18,10 @@ The runtime also links native libraries into its own extension modules and
 ships no license file for them. Each one whose module ships in the bundle is
 listed with its license text from ``packaging/python-licenses/runtime/<folder>/``,
 copied from the license files of the python-build-standalone release, or from
-the library's own source release when that release ships none for it.
+the library's own source release when that release ships none for it. The code
+from other projects that Python's license documentation lists as part of the
+interpreter and its standard library follows the runtime's own entry, with its
+texts from ``runtime/cpython/``.
 """
 
 from __future__ import annotations
@@ -40,11 +43,13 @@ _LICENSE_NAMES = ("LICENSE", "LICENCE", "COPYING")
 _LICENSE_DIRS = ("licenses", "license_files")
 
 # The native libraries the runtime's extension modules link, per platform, by
-# module: (the library's name, its folder under ``runtime/``). A library whose
+# module: (the library's name, its folder under ``runtime/``), and the code from
+# other projects that CPython compiles into one module. A library whose
 # text the platform's own ``LICENSE.txt`` carries (bzip2, Tcl and Tk on Windows)
 # and an OS library (zlib, libedit and ncurses on macOS) have no entry.
 _RUNTIME_LIBRARIES: dict[str, dict[str, tuple[str, str]]] = {
     "linux": {
+        "_blake2": ("libb2", "libb2"),
         "_bz2": ("bzip2", "bzip2"),
         "_ctypes": ("libffi", "libffi"),
         "_curses": ("ncurses and its terminfo database", "ncurses"),
@@ -53,36 +58,65 @@ _RUNTIME_LIBRARIES: dict[str, dict[str, tuple[str, str]]] = {
         "_decimal": ("mpdecimal", "mpdecimal"),
         "_hashlib": ("OpenSSL", "openssl"),
         "_lzma": ("XZ Utils", "xz"),
+        "_md5": ("HACL*", "hacl-star"),
+        "_random": ("the Mersenne Twister", "mersenne-twister"),
+        "_sha1": ("HACL*", "hacl-star"),
+        "_sha2": ("HACL*", "hacl-star"),
+        "_sha3": ("HACL*", "hacl-star"),
         "_sqlite3": ("SQLite", "sqlite"),
         "_ssl": ("OpenSSL", "openssl"),
-        "_tkinter": ("Tcl/Tk, Itcl, Thread, libX11, libXau, libxcb and zlib", "tcl-tk-x11"),
+        "_tkinter": (
+            "Tcl/Tk, Itcl, Thread, libtommath, Henry Spencer's regex code, NetBSD code, Info-ZIP"
+            " code, TclX code, giftoppm, nanosvg, libX11, libXau, libxcb and zlib",
+            "tcl-tk-x11",
+        ),
         "_uuid": ("libuuid", "libuuid"),
+        "audioop": ("Sun's G.711 code from SoX", "sox-g711"),
         "binascii": ("zlib", "zlib"),
         "pyexpat": ("Expat", "expat"),
         "readline": ("libedit and ncurses", "libedit-ncurses"),
         "zlib": ("zlib", "zlib"),
     },
     "darwin": {
+        "_blake2": ("libb2", "libb2"),
         "_bz2": ("bzip2", "bzip2"),
         "_ctypes": ("libffi", "libffi"),
         "_decimal": ("mpdecimal", "mpdecimal"),
         "_hashlib": ("OpenSSL", "openssl"),
         "_lzma": ("XZ Utils", "xz"),
+        "_md5": ("HACL*", "hacl-star"),
+        "_random": ("the Mersenne Twister", "mersenne-twister"),
+        "_sha1": ("HACL*", "hacl-star"),
+        "_sha2": ("HACL*", "hacl-star"),
+        "_sha3": ("HACL*", "hacl-star"),
         "_sqlite3": ("SQLite", "sqlite"),
         "_ssl": ("OpenSSL", "openssl"),
-        "_tkinter": ("Tcl/Tk, Itcl, Thread and zlib", "tcl-tk"),
+        "_tkinter": (
+            "Tcl/Tk, Itcl, Thread, libtommath, Henry Spencer's regex code, NetBSD code, Info-ZIP"
+            " code, TclX code, giftoppm, nanosvg and zlib",
+            "tcl-tk",
+        ),
         "_uuid": ("libuuid", "libuuid"),
+        "audioop": ("Sun's G.711 code from SoX", "sox-g711"),
         "pyexpat": ("Expat", "expat"),
+        "select": ("the kqueue interface code", "kqueue"),
     },
     "win32": {
+        "_blake2": ("libb2", "libb2"),
         "_ctypes": ("libffi", "libffi"),
         "_decimal": ("mpdecimal", "mpdecimal"),
         "_elementtree": ("Expat", "expat"),
         "_hashlib": ("OpenSSL", "openssl"),
         "_lzma": ("XZ Utils", "xz"),
+        "_md5": ("HACL*", "hacl-star"),
+        "_random": ("the Mersenne Twister", "mersenne-twister"),
+        "_sha1": ("HACL*", "hacl-star"),
+        "_sha2": ("HACL*", "hacl-star"),
+        "_sha3": ("HACL*", "hacl-star"),
         "_sqlite3": ("SQLite", "sqlite"),
         "_ssl": ("OpenSSL", "openssl"),
-        "_tkinter": ("zlib", "zlib"),
+        "_tkinter": ("libtommath, Henry Spencer's regex code, giftoppm and zlib", "tcl-tk-windows"),
+        "audioop": ("Sun's G.711 code from SoX", "sox-g711"),
         "pyexpat": ("Expat", "expat"),
         "zlib": ("zlib", "zlib"),
     },
@@ -143,7 +177,12 @@ def render(
     if runtime_license is None:
         missing.append(f"{name}: no LICENSE.txt in its standard library or its prefix")
     else:
-        sections.append(f"{name}\n  {runtime_license.resolve().relative_to(root).as_posix()}\n")
+        incorporated = sorted((extra_licenses / "runtime" / "cpython").iterdir())
+        sections.append(
+            f"{name}\n  {runtime_license.resolve().relative_to(root).as_posix()}\n"
+            "  It also includes code from other projects; their license texts follow.\n\n"
+            + "\n".join(p.read_text(encoding="utf-8") for p in incorporated)
+        )
 
     modules_of: dict[tuple[str, str], list[str]] = {}
     for module, library in sorted(libraries.items()):
@@ -199,7 +238,7 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         required=True,
         help="license texts for distributions whose wheel has none, and under runtime/"
-        " for the runtime's native libraries",
+        " for the runtime's native libraries and the code it compiles in",
     )
     args = parser.parse_args(argv)
     text, missing = render(

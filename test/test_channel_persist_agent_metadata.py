@@ -3,7 +3,7 @@
 ``ConversationLog.append`` records the agent in the session file's metadata
 header only when the file-creating write supplies it — omit it and the
 dashboard lists the session as the "default" agent forever, and Discord's
-``_persisted_agent`` resume path reads back "" (falling back to the channel
+resume path reads back "" (falling back to the channel
 agent even when the session was created under an override).
 
 Every channel transport must write ``agent=`` on its persist writes. The

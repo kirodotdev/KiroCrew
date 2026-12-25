@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { render, screen, cleanup, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -72,7 +72,36 @@ describe('CrewWakeSection', () => {
     expect(await screen.findByText('gh-autofix-dispatcher')).toBeTruthy()
     expect(screen.getByText('every 15m')).toBeTruthy()
     expect(screen.getAllByTestId('wake-row')).toHaveLength(1)
-    expect(screen.queryByText('Uses Global Memory V1')).toBeNull()
+    expect(screen.queryByText('Uses Global memory')).toBeNull()
+  })
+
+  it('rounds a next run to the nearest unit from an hour up and keeps the number', async () => {
+    const T0 = Date.UTC(2026, 0, 15, 12)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(T0)
+    onTestFinished(() => vi.useRealTimers())
+    const now = T0 / 1000
+    H.crons.mockResolvedValue({ jobs: [
+      { ...JOB, id: 'j3', name: 'three days', last_run_ts: null, next_run_ts: now + 2 * 86400 + 23 * 3600 },
+      { ...JOB, id: 'j4', name: 'one day', last_run_ts: null, next_run_ts: now + 86400 + 5 * 3600 },
+    ] })
+    wrap(<CrewWakeSection crew="kirocrew-autofix" memberId="kirocrew-autofix" isDefaultCrew={false} />)
+    const row = async (name: string) => (await screen.findByText(name)).closest('[data-testid="wake-row"]')?.textContent
+    expect(await row('three days')).toContain('in 3d')
+    expect(await row('one day')).toContain('in 1d')
+  })
+
+  it('shows a cut-off schedule in the tip on keyboard focus, never in a native title', async () => {
+    const schedule = 'At 09:00 AM, Monday through Friday'
+    H.crons.mockResolvedValue({ jobs: [{ ...JOB, schedule }] })
+    wrap(<CrewWakeSection crew="kirocrew-autofix" memberId="kirocrew-autofix" isDefaultCrew={false} />)
+    const line = await screen.findByText(schedule)
+    expect(line.getAttribute('title')).toBe('')
+    expect(line.getAttribute('tabindex')).toBe('0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip').textContent).toBe(schedule)
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('shows the empty state when nothing is bound to this crew', async () => {
@@ -86,7 +115,7 @@ describe('CrewWakeSection', () => {
     H.crons.mockResolvedValue({ jobs: [{ ...JOB, member_id: '', agent: 'kirocrew-autofix' }] })
     wrap(<CrewWakeSection crew="kirocrew-autofix" memberId="kirocrew-autofix" isDefaultCrew={false} />)
     expect(await screen.findByText('gh-autofix-dispatcher')).toBeTruthy()
-    expect(screen.getByText('Uses Global Memory V1')).toBeTruthy()
+    expect(screen.getByText('Uses Global memory')).toBeTruthy()
   })
 
   it('keeps legacy sequence attribution without granting private member identity', async () => {
@@ -95,14 +124,14 @@ describe('CrewWakeSection', () => {
     }] })
     wrap(<CrewWakeSection crew="ops-triage" memberId="ops-triage" isDefaultCrew={false} />)
     expect(await screen.findByText('gh-autofix-dispatcher')).toBeTruthy()
-    expect(screen.getByText('Uses Global Memory V1')).toBeTruthy()
+    expect(screen.getByText('Uses Global memory')).toBeTruthy()
   })
 
   it('keeps an unnamed legacy schedule on a configured non-reserved default crew', async () => {
     H.crons.mockResolvedValue({ jobs: [{ ...JOB, member_id: '', agent: '' }] })
     wrap(<CrewWakeSection crew="my-assistant" memberId="my-assistant" isDefaultCrew />)
     expect(await screen.findByText('gh-autofix-dispatcher')).toBeTruthy()
-    expect(screen.getByText('Uses Global Memory V1')).toBeTruthy()
+    expect(screen.getByText('Uses Global memory')).toBeTruthy()
   })
 
   it("claims an agent-less cron for the default crew only", async () => {
@@ -390,6 +419,18 @@ describe('CrewWakeSection — draft accounting and the visible Create', () => {
     expect(onDraftChange).toHaveBeenLastCalledWith(true)
     unmount()
     expect(onDraftChange).toHaveBeenLastCalledWith(false)
+  })
+
+  it('a new job whose sign-in wait is turned off and back on holds no typed work', async () => {
+    H.crons.mockResolvedValue({ jobs: [], host_sign_in: true })
+    const onDraftChange = vi.fn()
+    wrap(<CrewWakeSection crew="oncall" memberId="oncall" isDefaultCrew={false} onDraftChange={onDraftChange} />)
+    fireEvent.click(await screen.findByTestId('crew-wake-add'))
+    const sw = await screen.findByRole('switch', { name: "Wait for this computer's sign-in" })
+    fireEvent.click(sw)
+    await waitFor(() => expect(onDraftChange).toHaveBeenLastCalledWith(true))
+    fireEvent.click(sw)
+    await waitFor(() => expect(onDraftChange).toHaveBeenLastCalledWith(false))
   })
 
   it('hides the Schedule-page jump while the form is open — it would discard the draft', async () => {

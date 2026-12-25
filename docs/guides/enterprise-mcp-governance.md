@@ -58,8 +58,9 @@ Registry servers a user installs from Kiro IDE or the Kiro CLI land in
 unchanged, so kiro-cli resolves it there exactly as it does for its own sessions,
 and the dashboard lists it as **Not verified** rather than starting it (Kiro Crew
 cannot read the catalog). A pointer goes through the same tool-ref and
-auto-approve rules as any other user server. Sessions on the Claude and KAS
-backends still withhold every marked entry.
+auto-approve rules as any other user server. Sessions on the Claude backend
+still withhold every marked entry, and so do KAS sessions unless the engine takes
+pointers (see "Your own MCP servers in registry mode" below).
 
 Governance also **fails closed**: if the client cannot reach the governance API,
 MCP is disabled entirely rather than falling open.
@@ -92,14 +93,55 @@ run `kirocrew restart` so the spec is written again with the marker.
 
 Verify with `kirocrew doctor`, which grows an `MCP Governance (enterprise)`
 section when the local identity is one an administrator's registry can govern
-(an IAM Identity Center or API-key sign-in), when `agent.mcp_registry_mode` is
-set, or when registry-marked entries are present. The identity comes from the
+(an IAM Identity Center or API-key sign-in), when `agent.mcp_registry_mode` or
+the security policy's `mcp_registry_mode` is set, or when registry-marked entries
+are present. The identity comes from the
 `auth.idc.*` rows in kiro-cli's local store or a `KIRO_API_KEY`. Some kiro-cli
 builds sign an Identity Center user in without writing those rows, so before
 telling you to turn registry mode off, doctor asks `kiro-cli whoami` for the
 account type. If whoami cannot answer either, the section says the identity is
-unknown and asks you to check with `kiro-cli whoami`, rather than assuming a
-personal account.
+unknown and asks you to check the Kiro Crew sign-in with `kirocrew kas whoami`,
+rather than assuming a personal account.
+
+Doctor reads the identity on this machine; the KAS start check reads the
+host's own answer, and that answer wins. Where KAS chats start, a chat started
+with registry mode off that fails at once, naming Crew's servers as filtered by
+this account's MCP registry, means the profile is registry-governed, whatever
+doctor says about the sign-in. Registry mode belongs on there, and Crew's servers
+run only once the registry's catalog lists them (section 2, and the KAS section
+below). So wherever doctor, the chat's registry-mode notice or the gateway log
+says how to turn the mode off on this machine, it says this too. Under a security
+policy that sets the mode, they name the policy instead.
+
+#### For a whole fleet: the security policy
+
+An administrator can declare registry mode once for every machine that reads the
+same security policy (`~/.kiro/crew/security_policy.json`, or the centrally
+distributed document) instead of on each machine. Set one field at the top level:
+
+```json
+{
+  "version": 1,
+  "boot": { "fail_closed": true },
+  "mcp_registry_mode": true
+}
+```
+
+- The machine's own `agent.mcp_registry_mode` cannot turn it off while the field
+  is `true`. `kirocrew config get agent.mcp_registry_mode` prints `True` and says
+  the security policy sets it; the machine's own value is kept, and taking the
+  field out of the policy gives it back.
+- It takes full effect at the next `kirocrew restart`, like the local setting.
+- Set it only for a fleet whose Kiro accounts are registry-governed. On a Builder
+  ID or social sign-in the filter inverts (see above), so Kiro Crew's marked servers
+  are dropped there, and the person on that machine cannot undo it.
+- It must be a JSON `true` or `false`; any other value fails the policy load, and
+  a per-surface profile that sets it is rejected. Only the top policy tier's value
+  counts: with a central document, a local one cannot supply it.
+- Releases older than the one that added this field (0.15.x and earlier) reject
+  `mcp_registry_mode` as an unknown governed key, and with `boot.fail_closed` set
+  Kiro Crew then does not start. Run `kirocrew policy validate` on each release
+  you run before you roll the field out.
 
 ### 2. Have the administrator allow-list the servers
 
@@ -117,7 +159,7 @@ Emitted for every agent:
 |---|---|
 | `kirocrew-core` | `spawn_run`, `learn_add`, artifacts, knowledge, monitoring — the bulk of the product |
 | `kirocrew-cron` | every scheduled job (`cron_add` and the whole cron surface) |
-| `kirocrew-computer` | desktop automation on supported macOS and Windows hosts (left out of the spec until Computer Use is turned on; once it is, filtered like the rest) |
+| `kirocrew-computer` | desktop automation on supported macOS, Windows and Linux hosts (left out of the spec until Computer Use is turned on; once it is, filtered like the rest) |
 | `kirocrew-guide` | the platform guide set: where-is answers (`find_ui`), the packaged docs (`search_docs`), dashboard guides and change cards |
 | `kirocrew-mate` | a Bot's tools over its own record (name, description, face; goal and tools asked through a change card) |
 
@@ -297,11 +339,13 @@ after it show:
 Set `version` to the Kiro Crew version your fleet runs.
 
 > **Without that index, `uvx` looks for `kirocrew` on public PyPI.**
-> `kiro-cli mcp list` shows each entry, and kiro-cli starts it as
+> The agent engine starts each entry as
 > `uvx kirocrew@<version> <subcommand>`. Kiro Crew is not on PyPI, and a
 > different project named `kirocrew` is, so `uvx` does not get Kiro Crew and the
-> session has none of the Kiro Crew tools those entries serve. Configure the
-> index on every client machine before you publish these entries.
+> session has none of the Kiro Crew tools those entries serve. Worse, a client
+> without the index may download and run that third-party package from public
+> PyPI in place of Kiro Crew, which is why the index must be configured on every
+> client machine before you publish these entries.
 
 Point `uvx` at the index through uv's own configuration on every client
 machine, for example in the user's `uv.toml` (`~/.config/uv/uv.toml` on macOS
@@ -351,6 +395,11 @@ data home aligned, but the code does not.
 
 Keep the registry `version` in step with your fleet's installed version. If your
 organisation pins Kiro Crew centrally, that pin now governs the MCP side too.
+
+The same holds for any other server in the catalog: for a package entry such
+as `pypi`, the catalog's `version` is the exact package version the engine
+installs and runs. Set it to a current release of that package, not a value
+copied from an example; an old release may no longer start.
 
 ## Session identity for Kiro Crew's own tools: an admin opt-in, off by default
 
@@ -415,7 +464,7 @@ catalog is a session-level element carrying `_meta.kiro.type: "registry"`, and
 for such a client pointer it runs the **catalog** entry of that name with the
 client's `env` and `headers` stripped. So no session token can travel with it.
 
-From engine **0.66.117** (the one Kiro Crew's bundle pins) Kiro Crew marks its
+From engine **0.66.117** Kiro Crew marks its
 own session-level elements that way, and only where registry mode is declared:
 `kirocrew config set agent.mcp_registry_mode true`, then `kirocrew restart` (the
 flag is read when the gateway starts). A host that does not declare it sends them
@@ -451,24 +500,34 @@ calling from the TCP peer:
 
 The peer lookup is `/proc` on Linux, `lsof` on macOS and the owner-pid table on
 Windows, and the owner it finds must be one of the engine pids the gateway
-recorded. To keep the one-session rule true, a gateway that holds the port
+recorded. On Windows the engine below kiro-cli is found in a process tree whose
+every parent link is checked against the start times (a process that names a
+parent it never had is left out) and by the image path the kernel records for
+each process. When any part of that tree cannot be read or proven, only the
+process Kiro Crew started is served, so that chat is refused. It runs off the event loop, once per TCP connection, at most four at
+a time; a connection waits up to three seconds for a turn and three more for
+the answer, and is refused past either. A
+recorded process is matched by its start id as well as its pid, and a pid
+whose start id cannot be read is refused, so a reused pid never inherits a
+chat's record. When the gateway cannot read the start id of a chat's engine,
+it records nothing for that chat, and the chat's start notice says Crew's own
+servers are not served to it and that a new session tries again. The listener is exclusive (`SO_EXCLUSIVEADDRUSE` on Windows), so
+no other program can bind 5470 beside it. To keep the one-session rule true, a gateway that holds the port
 starts every KAS chat, sub-agent, workflow step and task-run step in a process
 of its own (no runtime sharing), a new conversation in a chat restarts that
 chat's process, and the engine gets the loopback names in `NO_PROXY`.
 
+Crew's servers are marked only while this gateway holds the listener. When the
+port is taken at start (another program, or one that grabbed it during a
+restart), the gateway logs an error naming the holder's pid where it can read
+it, and every KAS session's start notice says Crew's own servers were not sent
+as registry entries and which process holds the port. Nothing is marked, so no
+call reaches the holder. On Windows, a port no process holds but the system still
+refuses (connections of the previous gateway that have not expired) is retried
+every few seconds for up to four minutes.
+
 What this does not cover:
 
-- a kiro-cli whose engine is older than 0.66.117. kiro-cli 2.34 relays engine
-  0.66.62, which ignores the session-level marker, so it keeps the limitation
-  tracked as [kirodotdev/Kiro#12231](https://github.com/kirodotdev/Kiro/issues/12231).
-  kiro-cli 3.6.2 and 3.7.1 unpack engines 0.66.127-hotfix.1 and 0.66.145, which
-  read it: their sessions are marked, and the site finds the engine below
-  kiro-cli;
-- the kiro-cli relay on Windows: the engine runs below kiro-cli there and is
-  not looked for, so the site cannot serve those sessions. Their Crew servers
-  keep the registry marker in the agent's own block; once the catalog lists the
-  entries above, an engine that resolves them is refused by the site (not run:
-  read from the code);
 - a second gateway on the same machine, or a port another program holds: only
   the gateway that holds the port marks its sessions, and the other one's start
   without Kiro Crew's servers, as before;
@@ -504,6 +563,33 @@ it could not read the organization's MCP settings, that this was the cause and
 a new session may get them. A gateway that does not hold the port keeps the
 notice it showed before, on every chat with the mode on.
 
+Your own MCP servers in registry mode: with `agent.mcp_registry_mode` on, Kiro
+Crew does not send the servers you added yourself to KAS, which in registry
+access mode drops every server a client declares; the chat's notice names them.
+An entry that carries the registry marker goes out as a pointer instead on an
+engine that says it takes one (`mcpRegistryPointers`). KAS itself starts a
+server that a Kiro `mcp.json` it reads (`~/.kiro/settings/mcp.json`, the one
+under `KIRO_HOME`, or the workspace's) declares as a `"type": "registry"` entry,
+once the registry's catalog lists it, and the notice says so. To keep one of
+your own servers under a registry, the administrator adds it to the registry's
+catalog and you install it from there: Kiro IDE and the Kiro CLI write that
+entry into `~/.kiro/settings/mcp.json`.
+
+The chat's agent must also load that server. On KAS, Kiro Crew excludes a
+`mcp.json` server that the agent does not name in its own `mcpServers`, unless
+the agent file sets `"includeMcpJson": true` (or its older spelling,
+`"useLegacyMcpJson": true`). The `kirocrew` agent names them: Kiro Crew copies
+the pointers in `~/.kiro/settings/mcp.json` into its `mcpServers`. For a custom
+agent, add the same `"<name>": {"type": "registry"}` entry to its `mcpServers`,
+or set the spelling its file already has (`includeMcpJson` when it has neither)
+to `true`, which lets it load every `mcp.json` server. Never set both: kiro-cli
+refuses an agent file with both keys. Either way, its `tools` must reach the
+server (`"*"` or `"@<name>"`). An agent file in `~/.kiro/agents` that already
+existed when Kiro Crew first ran a KAS session with this rule, and that sets
+neither `includeMcpJson` nor `useLegacyMcpJson`, keeps loading them (see
+`includeMcpJson` in
+[agent-spec-fields.md](../../src/kiro_crew/docs/agent-spec-fields.md)).
+
 ### When the organization requires Kiro's sandbox for MCP servers
 
 Kiro CLI 3.7 and later (engine 0.66.135 and later) refuses to start any stdio
@@ -522,7 +608,7 @@ sandbox. That is not new: the process the engine starts today is only a pipe to
 the gateway. Every server the engine does start itself, yours included, stays
 under the organization's rule. When the engine could not read the
 organization's rules, nothing changes and the chat stays stopped. It also stays
-stopped on Windows, where Kiro Crew does not look for the engine below kiro-cli.
+stopped on Windows, where this second start has not been run.
 
 A muted server is dropped on the same wire for a similar reason: the schema
 accepts `"disabled": true` and then discards it, so Kiro Crew does not declare a

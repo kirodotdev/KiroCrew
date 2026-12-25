@@ -118,6 +118,8 @@ _review_contract = _verdict._review_contract
 _green_age = _load_sibling("green_age.py", "_prepare_pr_green_age")
 # argv[0] resolution and the batch-launcher guard every runner below applies.
 _tool_argv = _load_sibling("_tool_argv.py", "_prepare_pr_status_tool_argv")
+# A timed run that a launcher's child cannot hold past its timeout on Windows.
+_bounded_run = _load_sibling("_bounded_run.py", "_prepare_pr_status_bounded_run")
 REVIEWED_STAMP_RE = _review_contract.REVIEWED_STAMP_RE
 BLOCK_MERGE_RE = _review_contract.BLOCK_MERGE_RE
 DEFAULT_MARKER_AUTHORS = _review_contract.DEFAULT_MARKER_AUTHORS
@@ -176,6 +178,7 @@ CTX_RUNNING = _verdict.CTX_RUNNING
 ROLLUP_HEAD_MOVED_NOTICE = _verdict.ROLLUP_HEAD_MOVED_NOTICE
 _host_id = _verdict._host_id
 classify_check = _verdict.classify_check
+ai_hold_gates = _verdict.ai_hold_gates
 superseded_key = _verdict.superseded_key
 _displaced = _verdict._displaced
 collapse_superseded = _verdict.collapse_superseded
@@ -373,6 +376,12 @@ def run(args):
     if refused:
         return refused
     try:
+        if "-z" in args:
+            # Bytes, and stdout unstripped: text mode turns a CR inside a name into a
+            # newline, and a strip drops a space the first name starts with.
+            raw = subprocess.run(argv, capture_output=True)
+            out = raw.stdout.decode("utf-8", "replace")
+            return raw.returncode, out, raw.stderr.decode("utf-8", "replace").strip()
         p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace")
         return p.returncode, p.stdout.strip(), p.stderr.strip()
     except OSError as exc:
@@ -520,6 +529,31 @@ def fetch_check_rollup(repo, number, expected_head):
         if not isinstance(cursor, str) or not cursor:
             return [], ROLLUP_UNAVAILABLE_NOTICE
     return [], ROLLUP_UNAVAILABLE_NOTICE  # page cap with pages left: UNKNOWN, never partial
+
+
+def check_annotations(repo, entry):
+    """The annotation messages of one CheckRun row, read from its job URL; None if unreadable."""
+    match = re.search(r"/job/(\d+)\b", entry.get("detailsUrl") or "")
+    if not repo or match is None:
+        return None
+    # Every page, as one array of pages; no jq filter, whose `|` a Windows .cmd
+    # launcher refuses.
+    rc, out, _ = run(
+        [
+            "gh",
+            "api",
+            "--paginate",
+            "--slurp",
+            "repos/{}/check-runs/{}/annotations?per_page=100".format(repo, match.group(1)),
+        ]
+    )
+    try:
+        pages = json.loads(out) if rc == 0 else None
+    except ValueError:
+        return None
+    if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+        return None
+    return [r.get("message") for page in pages for r in page if isinstance(r, dict)]
 
 
 def failing_check_identity(entry):
@@ -1083,7 +1117,7 @@ def bounded_run(args, timeout=_GATE_CALL_TIMEOUT_SECS):
     if refused:
         return refused
     try:
-        p = subprocess.run(
+        p = _bounded_run.run(
             argv,
             capture_output=True,
             text=True,
@@ -1284,6 +1318,7 @@ def main(argv):
     n_running = n_fail = 0
     failing_checks = []
     readiness_kind = None
+    held = ai_hold_gates(rollup, lambda entry: check_annotations(repo, entry))
     for e in rollup:
         kind = classify_check(e)
         if kind == "running":
@@ -1299,7 +1334,23 @@ def main(argv):
         if e.get("context") == readiness_context:
             readiness_kind = kind
         shown = (e.get("status") or "-") + "/" + (e.get("conclusion") or e.get("state") or "-")
-        print("  - {}: {}  [{}]".format(name, shown, kind))
+        print(
+            "  - {}: {}  [{}]".format(
+                name,
+                shown,
+                (
+                    "fail: AI Review Hold"
+                    if kind == "fail" and (e.get("name"), e.get("workflowRunId")) in held
+                    else kind
+                ),
+            )
+        )
+    if held:
+        print(
+            "  NOTICE: {}: {}".format(
+                ", ".join(sorted({name for name, _ in held})), _verdict.HOLD_NOTE
+            )
+        )
     print("  rollup: total={} running={} failing={}".format(len(rollup), n_running, n_fail))
     print("  aggregate readiness: {}".format(readiness_kind or "not published"))
     _closes = d.get("closingIssuesReferences") or []

@@ -10,11 +10,12 @@ is committed up to the commit point, the earliest of:
 - ``len - TAIL``, so a proper prefix of any anchor literal is never committed;
 - the start of any resolved hit crossing that point.
 
-Every hold is bounded by its unit's maximum length, so pending text is bounded. A
-unit that is decided while still running (an unterminated private-key block past
-``max_block``; a session-token run, or an encoded run with a text head, past 4 KiB) is
-replaced and the stream discards input to that unit's own end: the end of the text, or
-the end of the run.
+Every hold is bounded by its unit's maximum length, so pending text is bounded. Two
+tokens written with nothing between them are one unit, held up to both tokens'
+maximum lengths (two JWTs: about 32,000 characters). A unit that is decided while
+still running (an unterminated private-key block past ``max_block``; a session-token
+run, or an encoded run with a text head, past 4 KiB) is replaced and the stream
+discards input to that unit's own end: the end of the text, or the end of the run.
 The private-key scan of each window starts where the last committed block's END
 line ended, as whole text resumes it, so a BEGIN inside a block whose own BEGIN
 has left the look-behind is not read as a new header.
@@ -43,6 +44,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import kiro_crew.security.redaction as redaction
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE
 
 from .charsets import B64STD, run_end
@@ -60,10 +62,9 @@ CONTEXT = 1024
 TAIL = 47
 #: The characters each run tail drops.
 _RUN_TAILS = {TAIL_B64RUN: B64STD, TAIL_ENCRUN: RUN_CHARS}
-#: What :func:`line_tail` reads a dropped line for: the private-key BEGIN markers, the
-#: longest one's length less one, and the characters it reads them through.
+#: What :func:`line_tail` reads a dropped line for: the private-key BEGIN markers, and
+#: the characters it reads them through.
 _BEGINS = tuple({row.begin for row in TABLE.armour})
-_BEGIN_KEEP = max(map(len, _BEGINS)) - 1
 _IGNORABLE = dict.fromkeys(DEFAULT_IGNORABLE)
 #: The longest run of blanks, and of line breaks, :func:`left` keeps. A header is read
 #: through five such runs (after its name, its separator and its scheme, the line breaks
@@ -124,12 +125,14 @@ def line_tail(seen: str, dropped: str) -> tuple[str, str]:
     line, which the whole text masks it by, is dropped: the rest of the text goes too.
 
     The marker is read as the credential plan reads it, with default-ignorable
-    characters (``U+200B``) removed. *seen* is the end of the text dropped so far,
-    read that way and just long enough to hold a marker's start, so a marker split
-    across chunks, however many such characters lie inside it, is still found."""
+    characters (``U+200B``) removed, and in each reading of control codes. *seen* is the
+    last :data:`CONTEXT` characters of the text dropped so far with those characters
+    removed, so a marker split across chunks, however many of them lie inside it, is
+    still found while the marker, with the control codes inside it, fits in that length."""
     seen += dropped.translate(_IGNORABLE)
-    tail = TAIL_ALL if any(begin in seen for begin in _BEGINS) else TAIL_LINE
-    return tail, seen[-_BEGIN_KEEP:]
+    reads = (seen, *(reader.sub("", seen) for reader in redaction._CONTROL_READERS))
+    tail = TAIL_ALL if any(begin in read for read in reads for begin in _BEGINS) else TAIL_LINE
+    return tail, seen[-CONTEXT:]
 
 
 def _cut_runs(text: str) -> str:

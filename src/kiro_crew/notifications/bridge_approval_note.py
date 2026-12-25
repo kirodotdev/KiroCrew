@@ -53,6 +53,13 @@ ACTION_TOKEN_KEY = "bridge_action_token"
 #: given on what it runs. No other sink renders it.
 APPROVAL_DETAIL_KEY = "approval_detail"
 
+#: The meta key carrying the host's own high-risk line for the call
+#: (``person_ask.soft_card_text``), set beside the detail only when the host holds
+#: the call for one. A field of its own, never read back off the detail, so tool
+#: input that spells the same words is not shown as the host's line: a reply
+#: transport's sink shows it above ``INPUT_HIDDEN`` when it hides the detail.
+APPROVAL_RISK_KEY = "approval_risk"
+
 #: The meta keys naming the MCP server and tool the call goes to: the trusted
 #: ``_meta.kiro`` pair (``messaging.renderer.trusted_mcp_identity``), never the
 #: title. Set beside the detail only when a server is named. The Slack sink and a
@@ -105,6 +112,7 @@ def publish_pending_approval(
     action_token: str = "",
     approval_detail: str = "",
     mcp_identity: tuple[str, str] = ("", ""),
+    approval_risk: str = "",
 ) -> dict[str, Any] | None:
     """Hand one pending-approval note to the notification bridge. Never raises.
 
@@ -113,6 +121,8 @@ def publish_pending_approval(
     *approval_detail* is what the call will run, carried only beside a token.
     *mcp_identity* is the call's trusted ``(server, tool)`` pair, carried beside the
     detail only when it names a server (:data:`APPROVAL_MCP_SERVER_KEY`).
+    *approval_risk* is the host's high-risk line for the call, carried beside the
+    detail only when there is one (:data:`APPROVAL_RISK_KEY`).
 
     Returns the note handed over, or None when the preview is off, the gateway has
     no bridge, or the note could not be built.
@@ -134,6 +144,8 @@ def publish_pending_approval(
         if action_token and approval_detail:
             meta[ACTION_TOKEN_KEY] = action_token
             meta[APPROVAL_DETAIL_KEY] = approval_detail
+            if approval_risk:
+                meta[APPROVAL_RISK_KEY] = approval_risk
             server, tool = mcp_identity
             if server:
                 meta[APPROVAL_MCP_SERVER_KEY] = server

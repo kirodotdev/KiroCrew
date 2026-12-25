@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 from pipeline_conductor_fleet_probe_helpers import LOAD_NAME
 from skill_script_helpers import load_skill_script, skill_text
+from stray_line_helpers import too_deep_to_decode_depth
 
 from kiro_crew import agent, hooks, validation
 from kiro_crew.autonudge import NudgeLoop, nudge_cycle_header
@@ -426,6 +427,35 @@ class TestSpecCheckRefusesAnUndeclaredGate:
         listy.write_text("[]", encoding="utf-8")
         assert script.main(["--spec", str(listy)]) == 2
 
+    def test_a_spec_saved_with_a_utf8_byte_order_mark_is_checked_like_one_without(
+        self, tmp_path, capsys
+    ):
+        """Windows PowerShell 5.1's ``Set-Content -Encoding UTF8`` writes a mark."""
+        script = self._script()
+        good = tmp_path / "good-spec.json"
+        good.write_bytes(
+            b"\xef\xbb\xbf" + json.dumps({"verifier": {"repro_gate": "pod_required"}}).encode()
+        )
+        assert script.main(["--spec", str(good)]) == 0
+        bad = tmp_path / "bad-spec.json"
+        bad.write_bytes(
+            b"\xef\xbb\xbf" + json.dumps({"verifier": {"repro_gate": "pod-required"}}).encode()
+        )
+        assert script.main(["--spec", str(bad)]) == 2
+        assert "verifier.repro_gate 'pod-required'" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le"])
+    def test_a_utf16_spec_is_refused_with_its_encoding_named(self, tmp_path, capsys, encoding):
+        """PowerShell 5.1's ``>`` writes UTF-16 with a mark; saved without one it
+        decodes as UTF-8 and fails the parse instead. Both name the encoding."""
+        spec = tmp_path / "spec.json"
+        spec.write_bytes(json.dumps({"verifier": {"repro_gate": "pod_required"}}).encode(encoding))
+        assert self._script().main(["--spec", str(spec)]) == 2
+        err = capsys.readouterr().err
+        assert "malformed spec" in err
+        assert "it is saved as UTF-16; re-save it as UTF-8" in err
+        assert "codec" not in err
+
     def test_a_deeply_nested_spec_refuses_with_the_documented_code(self, tmp_path, capsys):
         """Every unusable spec leaves through exit 2, deep nesting included.
 
@@ -434,7 +464,7 @@ class TestSpecCheckRefusesAnUndeclaredGate:
         anyway, so the stack would never be the reason.
         """
         deep = tmp_path / "deep.json"
-        depth = sys.getrecursionlimit() * 20
+        depth = too_deep_to_decode_depth()
         deep.write_text('{"a":' * depth + "1" + "}" * depth, encoding="utf-8")
         assert self._script().main(["--spec", str(deep)]) == 2
         assert "malformed spec" in capsys.readouterr().err

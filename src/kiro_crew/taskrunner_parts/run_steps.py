@@ -17,10 +17,9 @@ Instance fields read: ``_auto_test``, ``_ctx``, ``_global_timeout``, ``_max_para
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import git_coord, platform_compat
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -37,16 +36,15 @@ from kiro_crew.task_models import (
     TaskStatus,
 )
 from kiro_crew.task_planner import group_parallel_tasks
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_reporting import decompose_recording_refusal
 from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
 from kiro_crew.workflow_memory import inherited_step_agent
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from kiro_crew.taskrunner import TaskRunner
-
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 
 _MAX_REPLAN = MAX_REPLAN
@@ -244,6 +242,16 @@ async def _step_agent(run: Project) -> str:
     return run.agent or await asyncio.to_thread(inherited_step_agent, run.execution_context)
 
 
+def _tool_approver(run: Project, approve: Callable[[Any], Awaitable[bool]] | None) -> Any:
+    """*approve* (a step's gate or tool prompt), asked with the run's
+    ``owner_grants_withheld`` mark set for the gateway."""
+    if approve is None:
+        return None
+    from kiro_crew.messaging import owner_grants
+
+    return lambda event: owner_grants.asked_about(run.owner_grants_withheld, approve(event))
+
+
 async def self_review(self: TaskRunner, run: Project, task: Task, session_key: str = "") -> bool:
     """Delegate to standalone self_review for backward compat."""
     agent = await _step_agent(run)
@@ -342,8 +350,8 @@ async def _execute_single_task(
             ctx=self._ctx,
             agent=await _step_agent(run),
             on_notify=self._notify,
-            on_approval=self._on_approval,
-            on_tool_approval=self._on_tool_approval,
+            on_approval=_tool_approver(run, self._on_approval),
+            on_tool_approval=_tool_approver(run, self._on_tool_approval),
             auto_test=self._auto_test,
             test_cmd=self._test_cmd,
             # Run-scoped workspace wins over the runner default: a run whose
@@ -357,6 +365,7 @@ async def _execute_single_task(
             extract_lesson_fn=self._extract_lesson,
             session_key=session_key,
             require_verification=self._require_verification,
+            stopping=self._stopping,
             **({"taskq": handle} if handle is not None else {}),
         )
     except asyncio.CancelledError:
@@ -379,7 +388,16 @@ async def _execute_single_task(
                 await handle.cancel_async(task.error or "run paused")
             else:
                 await handle.fail_async(task.error or "step failed")
-    if service is not None and run.workflow_run_id:
+    # A step back at PENDING did not finish: it paused the run (an [OPTIONS:] ask,
+    # a denied approval) and Resume runs it again under the same agent id, so it
+    # gets no ``agent_finished``, like a step a pause or a restart cut. So does a
+    # step that failed once the gateway began to stop: the run stays ``running``
+    # and the restart runs every step that did not pass again under the same agent
+    # id (``begin_shutdown``), so that run, not this one, decides its outcome.
+    cut = not success and (
+        task.status == TaskStatus.PENDING or (run.status == "running" and self._stopping())
+    )
+    if service is not None and run.workflow_run_id and not cut:
         try:
             await service.step(
                 run.workflow_run_id,
@@ -442,7 +460,7 @@ async def _try_replan(self: TaskRunner, run: Project, failed_task: Task) -> bool
         "You are a planning agent. A task in the pipeline failed.\n"
         "Re-plan ONLY the remaining work. Do not repeat completed tasks.\n"
         "Address the failure cause in your new plan.\n\n"
-        f"## Original Specification\n\n{run.spec_content}\n\n"
+        f"## Original Specification\n\n{run.spec_content or run.original_input}\n\n"
         f"## Completed Tasks\n{completed_summary}\n\n"
         f"## Failed Task\n- Error: {failed_task.title}: {err_detail}\n{may_have_run}\n"
         f"{memory_ctx}\n\nRe-plan the REMAINING work."
@@ -558,6 +576,8 @@ async def _watchdog_loop(self: TaskRunner, run: Project) -> None:
         if self._global_timeout > 0 and elapsed >= self._global_timeout:
             logger.warning("Watchdog: global timeout reached (%.0fs)", elapsed)
             return
+        if run.__dict__.get("_usage_limit_waiting"):
+            continue  # waiting out a spent usage limit's reset is not a stall
         since_last = progress.age(run.last_task_time)
         if since_last >= _STALL_CANCEL_TIMEOUT and run.task_id not in self._stall_cancelled_ids:
             self._stall_cancelled_ids.add(run.task_id)
@@ -567,10 +587,17 @@ async def _watchdog_loop(self: TaskRunner, run: Project) -> None:
                 f"No progress in {int(since_last / 60)} min",
                 run=run,
             )
-            try:
-                await self._sessions.reset(step_key)
-            except Exception:
-                logger.debug("Watchdog reset failed", exc_info=True)
+            # Every running step, not only the last starter: a parallel group stalls together.
+            keys = {step_key} | {
+                f"{_SESSION_PREFIX}:{run.task_id}:task{t.index}"
+                for t in run.tasks
+                if t.status == TaskStatus.IN_PROGRESS
+            }
+            for key in sorted(keys):
+                try:
+                    await self._sessions.reset(key)
+                except Exception:
+                    logger.debug("Watchdog reset failed", exc_info=True)
         elif since_last >= _STALL_TIMEOUT and not stall_notified:
             stall_notified = True
             logger.warning("Watchdog: no task progress in %d min", int(since_last / 60))

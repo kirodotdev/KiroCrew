@@ -81,6 +81,14 @@ describe('themeTriggerForNotification', () => {
   it('does not treat the all fallback as a choice for one category', () => {
     const generic = new Set(['notification'])
     expect(themeTriggerForNotification('cron', settings({ all: 'ding' }), generic)).toBe('notification')
+    expect(themeTriggerForNotification('cron', settings({ all: 'chime' }), generic)).toBe('notification')
+  })
+
+  it('stays silent for every category without its own choice when all is none', () => {
+    const both = new Set(['category:approval', 'notification'])
+    expect(themeTriggerForNotification('approval', settings({ all: 'none' }), both)).toBeNull()
+    expect(themeTriggerForNotification('cron', settings({ all: 'none' }), both)).toBeNull()
+    expect(themeTriggerForNotification(undefined, settings({ all: 'none' }), both)).toBeNull()
   })
 })
 
@@ -114,6 +122,34 @@ describe('useNotificationSound with an active theme', () => {
 
   it('plays the built-in tone when no theme sound is published', () => {
     expect(notifyAndCountTones('cron')).toBeGreaterThan(0)
+  })
+
+  it('plays nothing for a category without its own choice when all is none', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ perCategory: { all: 'none' } }))
+    release = publishThemeSoundTriggers(['category:approval', 'notification'])
+    const stored = loadSoundSettings()
+    expect(themeTriggerForNotification('cron', stored, activeThemeSoundTriggers())).toBeNull()
+    expect(notifyAndCountTones('cron')).toBe(0)
+  })
+
+  it('plays the category sound the user set explicitly when all is none', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ perCategory: { all: 'none', approval: 'ding' } }))
+    release = publishThemeSoundTriggers(['category:approval', 'notification'])
+    const stored = loadSoundSettings()
+    expect(themeTriggerForNotification('approval', stored, activeThemeSoundTriggers())).toBeNull()
+    expect(notifyAndCountTones('approval')).toBeGreaterThan(0)
+  })
+
+  it('without a theme sound, all none silences a category and an explicit one still plays', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ perCategory: { all: 'none', approval: 'ding' } }))
+    expect(notifyAndCountTones('cron')).toBe(0)
+    expect(notifyAndCountTones('approval')).toBeGreaterThan(0)
+  })
+
+  it('plays nothing when the notification sound is off', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ enabled: false, perCategory: { all: 'chime', approval: 'ding' } }))
+    expect(notifyAndCountTones('cron')).toBe(0)
+    expect(notifyAndCountTones('approval')).toBe(0)
   })
 
   it('plays the built-in tone for a category the user set explicitly', () => {

@@ -29,6 +29,7 @@ from types import ModuleType
 
 import pytest
 
+from kiro_crew.computer_use.responsible import ResponsibleApp
 from kiro_crew.computer_use.types import (
     PERMISSION_GRANTED,
     PERMISSION_UNKNOWN,
@@ -52,8 +53,13 @@ _DRIVER_MODULES = (
 _FAKE_GRANTED = {
     "accessibility": PERMISSION_GRANTED,
     "screen_recording": PERMISSION_GRANTED,
-    "responsible_hint": "fake backend",
 }
+#: The keys of the block whose value does not depend on the host the suite runs on.
+_GRANT_KEYS = ("accessibility", "screen_recording")
+
+
+def _grants(block: dict) -> dict:
+    return {key: block[key] for key in _GRANT_KEYS}
 
 
 @pytest.fixture(name="permission_probe")
@@ -71,7 +77,9 @@ def test_main_prints_the_block_the_handler_parses(capsys, permission_probe):
     assert permission_probe.main() == 0
     out = capsys.readouterr().out
     assert len(out.strip().splitlines()) == 1
-    assert cu_api._normalize_permissions(json.loads(out)) == _FAKE_GRANTED
+    block = cu_api._normalize_permissions(json.loads(out))
+    assert _grants(block) == _FAKE_GRANTED
+    assert block["responsible_hint"] == ""
 
 
 def test_a_driver_that_cannot_probe_answers_unknown_not_missing(monkeypatch, permission_probe):
@@ -80,9 +88,11 @@ def test_a_driver_that_cannot_probe_answers_unknown_not_missing(monkeypatch, per
             raise OSError("the accessibility frameworks could not be loaded")
 
     monkeypatch.setattr("kiro_crew.computer_use.backend.get_shared_backend", lambda: _Broken())
+    monkeypatch.setattr(permission_probe, "responsible_app", lambda _pid: ResponsibleApp())
     assert permission_probe.probe_payload() == {
         "accessibility": PERMISSION_UNKNOWN,
         "screen_recording": PERMISSION_UNKNOWN,
+        "responsible": {"kind": "unknown", "name": ""},
         "responsible_hint": "",
     }
 
@@ -116,5 +126,5 @@ def test_running_the_probe_never_loads_the_cli_or_the_spec_writer():
     )
     assert result.returncode == 0, result.stderr
     probe_line, loaded_line = result.stdout.strip().splitlines()[-2:]
-    assert cu_api._normalize_permissions(json.loads(probe_line)) == _FAKE_GRANTED
+    assert _grants(cu_api._normalize_permissions(json.loads(probe_line))) == _FAKE_GRANTED
     assert json.loads(loaded_line) == []

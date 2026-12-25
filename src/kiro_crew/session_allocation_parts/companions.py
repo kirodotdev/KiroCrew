@@ -21,7 +21,7 @@ at run time.
 
 Instance fields written: ``_starting_pids``, ``_subagent_runtime_locks``, ``_subagent_runtimes``.
 
-Instance fields read: ``_deps``, ``_owner``, ``_sessions``.
+Instance fields read: ``_deps``, ``_draining_subagent_runtimes``, ``_owner``, ``_sessions``.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.agent_sdk.kas_floor_wait import await_kas_floor_verdict
+from kiro_crew import agent_scratch_trees, platform_compat
 from kiro_crew.aws_project_profiles import configured_project_profiles, resolve_project_profile
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
 from kiro_crew.platform.governance import _ORDINAL_SCALES
@@ -115,13 +115,43 @@ def parent_work_scratch_dir(owner: _AllocationOwner, parent_session_key: str) ->
     caller passes it as ``shared_scratch`` to the spawn it makes on the
     parent's behalf -- a companion runtime here, a dedicated subagent process
     in ``subagent_manager/run_turn.py`` -- and the spawn re-validates it at mount
-    time (``agent_scratch.shared_scratch_window``).
+    time (``agent_scratch.shared_scratch_window``). No I/O: the caller checks
+    the directory's quarantine with :func:`admit_shared_scratch` before it
+    mounts it.
     """
     provider = owner.get_provider(parent_session_key)
     if provider is None:
         return None
     path = provider.work_scratch_dir
     return path if isinstance(path, Path) else None
+
+
+async def admit_shared_scratch(path: Path | None) -> Path | None:
+    """*path*, unless it is refused across session trees; checked off the loop.
+
+    The spawns made on a parent's behalf pass the parent's directory through
+    this before mounting it: a directory refused across session trees is never
+    handed to a new spawn, even by a parent still running in it, so the spawn
+    starts in its own.
+    """
+    if path is None:
+        return None
+    if not await agent_scratch_trees.resolve_open_ownership(path):
+        return None
+    refused = await asyncio.to_thread(agent_scratch_trees.refused_across_trees, path)
+    return None if refused else path
+
+
+async def parent_scratch(sessions: Any, parent_session_key: str) -> Path | None:
+    """The parent's directory a dedicated subagent process mounts, or None.
+
+    Read through ``parent_work_scratch_dir`` on *sessions* and admitted by
+    :func:`admit_shared_scratch`. The caller also records ``scratch_parent``, the
+    gateway's own record of who spawned the run, whatever this returns, so a
+    resume can still place the run after its record is pruned.
+    """
+    resolve = getattr(sessions, "parent_work_scratch_dir", None)
+    return await admit_shared_scratch(resolve(parent_session_key) if resolve is not None else None)
 
 
 async def get_subagent_runtime(
@@ -222,6 +252,10 @@ async def get_subagent_runtime(
             selected_agent = (
                 selected_agent or self._owner._get_session_agent(parent_session_key) or "kirocrew"
             )
+            if "shared_scratch" in kwargs:
+                admitted = await admit_shared_scratch(kwargs.pop("shared_scratch"))
+                if admitted is not None:
+                    kwargs["shared_scratch"] = admitted
             # Background work by role: it hosts the parent's sub-agents and task
             # runs, never the parent's own chat. Not when a person opened the
             # task run that starts it (FOREGROUND). shortcut: a person's task run
@@ -351,11 +385,6 @@ async def _get_or_bootstrap_run_runtime(
             parent_session_key, agent=agent, start_priority=start_priority
         )
 
-    # A defaulted KAS waits (bounded) for the kiro-cli floor's verdict, so a task
-    # run started at boot gets the backend the verdict decided.
-    from kiro_crew.members import is_member_session_key
-
-    await await_kas_floor_verdict(member=is_member_session_key(parent_session_key))
     if parent_session_key not in self._subagent_runtime_locks:
         self._subagent_runtime_locks[parent_session_key] = asyncio.Lock()
     lock = self._subagent_runtime_locks[parent_session_key]
@@ -406,6 +435,9 @@ async def _get_or_bootstrap_run_runtime(
                 )
         provider = owner._provider_factory(parent_session_key, agent=agent, cwd=cwd)
         provider.start_priority = start_priority
+        # Steps and sub-agents of other specs run on this process, so it never defers
+        # MCP tools behind KAS's loader (``founder_hosts_other_sessions``).
+        provider.hosts_other_sessions = True
         # A task run's own process: background unless a person opened the run.
         provider.background_qos = start_priority is StartPriority.BACKGROUND
         pre_spawn = await pre_spawn_identity(getattr(owner, "spawn_identity_reader", None))
@@ -502,7 +534,27 @@ def is_session_sharing_eligible(self: SessionAllocationService, parent_session_k
         return False
     if session.loaded_capabilities is not None:
         return False
+    # Marked to restart on the current sign-in: its process may hold the previous one.
+    if session.retire_on_identity_change:
+        return False
     return getattr(session.provider, "is_session_sharing_eligible", False)
+
+
+def session_sharing_refusal(self: SessionAllocationService, parent_session_key: str) -> str:
+    """Why :func:`is_session_sharing_eligible` answers no for the exact parent, in a few words.
+
+    ``""`` when it would not, or when the provider cannot say. Read only for a
+    sub-agent's placement log line.
+    """
+    session = self._sessions.get(parent_session_key)
+    if session is None:
+        return "the parent session is not open"
+    if session.loaded_capabilities is not None:
+        return "the parent session loaded member capabilities"
+    if session.retire_on_identity_change:
+        return "the parent session restarts on the current sign-in"
+    refusal = getattr(session.provider, "session_sharing_refusal", "")
+    return refusal if isinstance(refusal, str) else ""
 
 
 def _parent_aws_profile(self: SessionAllocationService, parent_session_key: str) -> str | None:
@@ -552,13 +604,54 @@ def aws_profile_differs_from_parent(
     return child_profile != self._parent_aws_profile(parent_session_key)
 
 
+#: ``getattr`` default for a runtime shape that has no process handle at all.
+_NO_HANDLE = object()
+
+
 def _runtime_pid(runtime: Any) -> int | None:
     pid = getattr(runtime, "pid", None)
     return pid if isinstance(pid, int) and pid > 0 else None
 
 
+def _live_runtime_pid(runtime: Any) -> int | None:
+    """*runtime*'s pid while that number still names its process; ``None`` after.
+
+    A pid number is recycled by the kernel once its process is reaped, and
+    readers map a row's pid to its session, so a reaped runtime's number may
+    already name another process. A runtime that recorded its start token at
+    spawn (``_spawn_start_token``) is judged by one in-process read of the pid's
+    token (``platform_compat.get_process_start_id``, no subprocess): the same
+    token keeps the pid, even for a root that survived its kill after the handle
+    was dropped, and another token drops it, even before the exit status is set.
+    An unreadable token is not a verdict, so it, and a runtime with no token,
+    fall to the process handle: an exit status set, or the handle dropped by the
+    teardown, means reaped. A live parent therefore never loses its row's pid to
+    one failed read. Neither rule is ``is_alive``, which also reads False
+    for a dead transport over a process that still runs and still owns the
+    number. A runtime with neither (another backend's shape) keeps its pid.
+    """
+    pid = _runtime_pid(runtime)
+    if pid is None:
+        return None
+    token = getattr(runtime, "_spawn_start_token", None)
+    if isinstance(token, str) and token:
+        live = platform_compat.get_process_start_id(pid)
+        if live is not None:
+            return pid if live == token else None
+    process = getattr(runtime, "_process", _NO_HANDLE)
+    if process is _NO_HANDLE:
+        return pid
+    if process is None or isinstance(getattr(process, "returncode", None), int):
+        return None
+    return pid
+
+
 def runtime_pids(self: SessionAllocationService) -> list[dict[str, object]]:
-    """Return process-identity snapshots without performing OS sampling."""
+    """Return process-identity snapshots without sampling process resources.
+
+    A session whose runtime process was reaped keeps its row with ``pid`` ``None``;
+    the only OS read is each session runtime's in-process start-id check.
+    """
     rows: list[dict[str, object]] = []
     for key, session in self._sessions.items():
         client = getattr(session.provider, "_client", None)
@@ -575,10 +668,12 @@ def runtime_pids(self: SessionAllocationService) -> list[dict[str, object]]:
                 # (the bound every other store of this id applies); an
                 # oversize or empty value is carried as None, not truncated.
                 "sid": bounded_session_id(getattr(session.provider, "session_id", None)),
-                "pid": self._runtime_pid(runtime),
+                "pid": _live_runtime_pid(runtime),
                 "owns_runtime": bool(getattr(client, "_owns_runtime", True)),
                 "created_at": session.created_at,
                 "prompts": session.prompt_count,
+                "config_mcp": list(getattr(runtime, "config_mcp_server_names", ())),
+                "config_mcp_more": getattr(runtime, "config_mcp_servers_unnamed", 0),
             }
         )
     self._owner._append_companion_runtime_rows(rows)
@@ -597,7 +692,7 @@ def subagent_runtime_row_key(parent_key: str) -> str:
 def _append_companion_runtime_rows(
     self: SessionAllocationService, rows: list[dict[str, object]]
 ) -> None:
-    """Append manager-owned background and subagent runtime process rows."""
+    """Append manager-owned background and subagent runtime process rows, parked ones too."""
     now_wall = time.time()
     now_monotonic = time.monotonic()
 
@@ -620,6 +715,8 @@ def _append_companion_runtime_rows(
                     "owns_runtime": True,
                     "created_at": created,
                     "prompts": None,
+                    "config_mcp": list(getattr(runtime, "config_mcp_server_names", ())),
+                    "config_mcp_more": getattr(runtime, "config_mcp_servers_unnamed", 0),
                 }
             )
         except Exception:
@@ -632,3 +729,14 @@ def _append_companion_runtime_rows(
     )
     for parent_key, runtime in list(self._subagent_runtimes.items()):
         add(subagent_runtime_row_key(parent_key), runtime, "")
+    # A runtime parked to drain is still a live process (``_companion_runtime_pids``
+    # counts it), so it keeps a row until it exits. Keyed by pid: two can be parked at
+    # once, and the key is the table's row id. ``getattr``: a double may carry neither.
+    for runtime in list(getattr(self._owner, "_draining_bg_runtimes", ())):
+        add(
+            f"Background runtime (draining, PID {self._runtime_pid(runtime)})",
+            runtime,
+            self._deps.constants.background_agent,
+        )
+    for runtime in list(getattr(self, "_draining_subagent_runtimes", ())):
+        add(f"Subagent runtime (draining, PID {self._runtime_pid(runtime)})", runtime, "")

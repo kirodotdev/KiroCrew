@@ -55,6 +55,39 @@ def _all_owned_by_this_account(paths: tuple[str, ...]) -> bool:
     return True
 
 
+def _doctor_data_home_open(issues: list[str]) -> None:
+    """The owner row where no uid is compared (Windows): can this account open the files.
+
+    ``check_data_home`` answers "nothing wrong" off POSIX, so its pass would claim an
+    ownership nobody checked. This row opens the same entries instead and fails on
+    the ones it cannot open. It names no owner and no root run, since neither is read.
+    A warning line under it names the trust-root files of a relocated home that
+    another account owns (``foreign_trust_roots``), as the gateway log does.
+    """
+    from kiro_crew.data_home_owner import (
+        FOREIGN_OWNER_REMEDY,
+        foreign_trust_roots,
+        unopenable_entries,
+    )
+
+    home = Path(cli_doctor.config_dir())
+    bad = unopenable_entries(home)
+    if not bad:
+        print("  owner:       ✅ this account can open its files")
+    else:
+        print("  owner:       ❌ this account can't open some Kiro Crew files:")
+        for path in bad:
+            print(f"               {path}")
+        print("               Give your account read access to them, then run this again.")
+        issues.append(f"data home files this account can't open: {', '.join(bad)}")
+    foreign = foreign_trust_roots(home)
+    if foreign:
+        print("  owner:       ⚠️  Kiro Crew reads these files as your own settings, but:")
+        for path, reason in foreign:
+            print(f"               {path}: {reason}")
+        render._print_wrapped(FOREIGN_OWNER_REMEDY)
+
+
 def _doctor_data_home_owner(issues: list[str]) -> None:
     """Report data-home entries another account owns, and where the docs explain them.
 
@@ -65,9 +98,13 @@ def _doctor_data_home_owner(issues: list[str]) -> None:
     skip and not an issue; files another account owns, or whose owner cannot be
     read, still fail there.
     """
+    from kiro_crew import platform_compat
     from kiro_crew.data_home_owner import HELP_URL, check_data_home
     from kiro_crew.doctor_checks import confinement
 
+    if not platform_compat.IS_POSIX:
+        _doctor_data_home_open(issues)
+        return
     access = check_data_home(Path(cli_doctor.config_dir()))
     if access.ok:
         print("  owner:       ✅ this account owns its files")
@@ -376,6 +413,32 @@ def _toolbox_launcher_runs_this_version(on_path: str) -> bool:
     return result.returncode == 0 and result.stdout.strip() == version_line()
 
 
+def _print_not_on_path() -> None:
+    """Print the ``kirocrew CLI`` row for a ``kirocrew`` that PATH does not find.
+
+    ``kirocrew setup`` links a launcher only on POSIX. On Windows pip's
+    ``Scripts\\kirocrew.exe`` is the launcher, so the row names the folder holding
+    this interpreter's copy. The desktop bundle's ``.exe`` names the build
+    machine's interpreter, so a bundle gets no folder.
+    """
+    from kiro_crew import env, platform_compat
+
+    if not platform_compat.IS_WINDOWS:
+        print("  kirocrew CLI: ⏹ not on PATH (run `kirocrew setup` to link it)")
+        return
+    scripts = env._INTERPRETER_SCRIPTS_DIR
+    if (
+        scripts
+        and not platform_compat.is_bundled_interpreter()
+        and os.path.isfile(os.path.join(scripts, "kirocrew.exe"))
+    ):
+        print("  kirocrew CLI: ⏹ not on PATH (add the folder below to PATH)")
+        # Unwrapped on its own line, so the folder pastes whole.
+        print(f"{render._INDENT}{scripts}")
+    else:
+        print("  kirocrew CLI: ⏹ not on PATH")
+
+
 def _doctor_path_launcher() -> None:
     """Report which install the ``kirocrew`` command on PATH actually belongs to.
 
@@ -393,7 +456,7 @@ def _doctor_path_launcher() -> None:
     if not found:
         # Not an error on its own: the desktop app runs its bundled backend
         # directly, and a user who never wanted a terminal command is fine.
-        print("  kirocrew CLI: ⏹ not on PATH (run `kirocrew setup` to link it)")
+        _print_not_on_path()
         return
     # An agent shell on Windows finds the crew home's entry first: a launcher
     # running an interpreter, compared with this one, or a forwarder to a launcher,
@@ -477,6 +540,9 @@ def _doctor_service_launch() -> None:
     # A link target is whatever its writer chose, so a path that carries a
     # control character is shown escaped; an ordinary one stays copyable.
     shown = real if real.isprintable() else render._safe_display(real)
+    if not os.path.exists(real):
+        print(f"  service runs: ⚠  {shown} (not found)")
+        return
     if checkout is None:
         print(f"  service runs: ✅ {shown}")
         return
@@ -611,10 +677,16 @@ def _doctor_source_checkout(repo: Path) -> None:
         print("  branch:      ⚠️  could not check (git failed)")
         return
 
-    # Default branch as recorded at clone time (refs/remotes/origin/HEAD).
+    # Default branch as recorded at clone time (refs/remotes/origin/HEAD), read in full:
+    # beside a local branch named `origin/main`, git shortens it to `remotes/origin/main`.
     # `git remote show` would be authoritative but hits the network.
-    default_ref = cli_doctor._git_line(repo, "rev-parse", "--abbrev-ref", "origin/HEAD")
-    default_branch = default_ref.split("/", 1)[1] if default_ref and "/" in default_ref else None
+    remote_prefix = "refs/remotes/origin/"
+    default_ref = cli_doctor._git_line(repo, "symbolic-ref", "--quiet", remote_prefix + "HEAD")
+    default_branch = (
+        default_ref[len(remote_prefix) :]
+        if default_ref and default_ref.startswith(remote_prefix)
+        else None
+    )
 
     if default_branch is None:
         # Fresh clones always have origin/HEAD; only manual remote surgery
@@ -623,7 +695,9 @@ def _doctor_source_checkout(repo: Path) -> None:
         print(f"  branch:      ⚠️  {branch} (could not determine default branch)")
         return
 
-    behind = cli_doctor._git_line(repo, "rev-list", "--count", f"HEAD..origin/{default_branch}")
+    behind = cli_doctor._git_line(
+        repo, "rev-list", "--count", f"HEAD..refs/remotes/origin/{default_branch}"
+    )
 
     if branch == default_branch:
         if behind is None or not behind.isdigit():

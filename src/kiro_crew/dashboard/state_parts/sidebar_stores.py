@@ -496,7 +496,7 @@ def load_chat_pins(self: DashboardState) -> None:
             and isinstance(pin.get("pinned_at"), str)
             and bool(pin.get("pinned_at"))
             # Enforce the create-time length caps at load, so an over-long
-            # record is partitioned into _unparsed rather than served. Guard
+            # record is partitioned into _unparsed_chat_pin_entries rather than served. Guard
             # each optional identity with isinstance before len(): a
             # hand-edited record can carry a non-string mid/message_ts (e.g.
             # a JSON number) while still being valid via the other identity,
@@ -883,14 +883,18 @@ def _load_tag_boards(self: DashboardState) -> None:
                 # facade would then serve.
                 from kiro_crew.dashboard.tag_vocabulary_read import (
                     known_tag_ids,
-                    prune_tag_ids,
+                    split_tag_ids,
                 )
 
                 known = known_tag_ids(self)
+                # Hidden, not dropped: written back by `_boards_to_persist`.
+                self._hidden_board_tag_ids = {}
                 for col in self._tag_boards:
                     tag_ids = col.get("tag_ids")
+                    hidden: list[str] = []
                     if isinstance(tag_ids, list):
-                        col["tag_ids"] = prune_tag_ids(tag_ids, known)
+                        col["tag_ids"], hidden = split_tag_ids(tag_ids, known)
+                    self._hidden_board_tag_ids.setdefault(col["id"], []).append(hidden)
         self._tag_boards_load_failed = not boards_ok
     except Exception:
         logger.warning("Failed to load sidebar columns", exc_info=True)
@@ -974,9 +978,27 @@ def save_tag_boards(self: DashboardState) -> None:
     unparsed = getattr(self, "_unparsed_tag_board_entries", [])
     self._atomic_write_json(
         config_dir() / self._TAG_BOARDS_FILE,
-        [*self._tag_boards, *unparsed],
+        [*_boards_to_persist(self, self._tag_boards), *unparsed],
     )
     self.bump_tags_generation()
+
+
+def _boards_to_persist(self: DashboardState, boards: list[dict]) -> list[dict]:
+    """*boards* with each column's hidden tag ids (see the boot load) written back."""
+    from kiro_crew.dashboard.tag_vocabulary_read import with_hidden
+
+    hidden = getattr(self, "_hidden_board_tag_ids", {})
+    occurrences: dict[str, int] = {}
+    persisted = []
+    for col in boards:
+        cid = col.get("id", "")
+        index = occurrences.get(cid, 0)
+        occurrences[cid] = index + 1
+        per_column = hidden.get(cid, [])
+        if index < len(per_column) and isinstance(col.get("tag_ids", []), list):
+            col = {**col, "tag_ids": with_hidden(col.get("tag_ids") or [], per_column[index])}
+        persisted.append(col)
+    return persisted
 
 
 def save_tag_boards_snapshot(self: DashboardState, snapshot: list[dict]) -> None:
@@ -998,7 +1020,10 @@ def save_tag_boards_snapshot(self: DashboardState, snapshot: list[dict]) -> None
     """
     _refuse_write_after_failed_load(self, "_tag_boards_load_failed", self._TAG_BOARDS_FILE)
     unparsed = getattr(self, "_unparsed_tag_board_entries", [])
-    self._atomic_write_json_strict(config_dir() / self._TAG_BOARDS_FILE, [*snapshot, *unparsed])
+    self._atomic_write_json_strict(
+        config_dir() / self._TAG_BOARDS_FILE,
+        [*_boards_to_persist(self, snapshot), *unparsed],
+    )
     self.bump_tags_generation()
 
 

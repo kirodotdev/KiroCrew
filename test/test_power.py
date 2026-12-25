@@ -83,7 +83,7 @@ def test_set_active_engages_once_and_releases(monkeypatch, force_posix):  # type
     _force_macos(monkeypatch)
     procs: list[_FakeProc] = []
     monkeypatch.setattr(
-        power, "_spawn_posix_inhibitor", lambda reason: procs.append(_FakeProc()) or procs[-1]
+        power, "_spawn_posix_inhibitor", lambda reason, **_: procs.append(_FakeProc()) or procs[-1]
     )
 
     inh = SleepInhibitor()
@@ -187,7 +187,7 @@ def test_windows_uses_execution_state(monkeypatch):  # type: ignore[no-untyped-d
     monkeypatch.setattr(
         power,
         "_set_windows_execution_state",
-        lambda keep_awake: calls.append(keep_awake) or True,
+        lambda keep_awake, **_: calls.append(keep_awake) or True,
     )
 
     inh = SleepInhibitor()
@@ -204,7 +204,7 @@ def test_respawn_when_posix_helper_dies(monkeypatch, force_posix):  # type: igno
     _force_macos(monkeypatch)
     procs: list[_FakeProc] = []
     monkeypatch.setattr(
-        power, "_spawn_posix_inhibitor", lambda reason: procs.append(_FakeProc()) or procs[-1]
+        power, "_spawn_posix_inhibitor", lambda reason, **_: procs.append(_FakeProc()) or procs[-1]
     )
 
     inh = SleepInhibitor()
@@ -223,7 +223,7 @@ def test_gives_up_after_repeated_immediate_exits(monkeypatch, force_posix):  # t
     _force_macos(monkeypatch)
     procs: list[_FakeProc] = []
 
-    def _spawn_dead(reason):  # type: ignore[no-untyped-def]
+    def _spawn_dead(reason, **_):  # type: ignore[no-untyped-def]
         p = _FakeProc()
         p._alive = False  # dead on arrival (e.g. systemd-inhibit with no logind session)
         procs.append(p)
@@ -249,7 +249,7 @@ def test_windows_engage_failure_preserves_prior_applied_state(monkeypatch):  # t
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
     monkeypatch.setattr(platform_compat, "IS_POSIX", False)
     # The execution-state request always fails on this run.
-    monkeypatch.setattr(power, "_set_windows_execution_state", lambda keep_awake: False)
+    monkeypatch.setattr(power, "_set_windows_execution_state", lambda keep_awake, **_: False)
 
     inh = SleepInhibitor()
     # Simulate a prior release that FAILED to clear (request still set + tracked).
@@ -266,7 +266,7 @@ def test_posix_release_retains_handle_when_kill_fails(monkeypatch, force_posix):
     _force_macos(monkeypatch)
     procs: list[_FakeProc] = []
     monkeypatch.setattr(
-        power, "_spawn_posix_inhibitor", lambda reason: procs.append(_FakeProc()) or procs[-1]
+        power, "_spawn_posix_inhibitor", lambda reason, **_: procs.append(_FakeProc()) or procs[-1]
     )
 
     inh = SleepInhibitor()
@@ -301,7 +301,7 @@ def _leader_died_leaving_its_pid_watch(proc: _FakeProc) -> None:
 def test_respawn_stops_the_dead_helpers_pid_watch(monkeypatch, force_posix):  # type: ignore[no-untyped-def]
     procs: list[_FakeProc] = []
     monkeypatch.setattr(
-        power, "_spawn_posix_inhibitor", lambda reason: procs.append(_FakeProc()) or procs[-1]
+        power, "_spawn_posix_inhibitor", lambda reason, **_: procs.append(_FakeProc()) or procs[-1]
     )
 
     inh = SleepInhibitor()
@@ -318,7 +318,7 @@ def test_respawn_stops_the_dead_helpers_pid_watch(monkeypatch, force_posix):  # 
 def test_release_stops_the_pid_watch_of_a_helper_that_already_exited(monkeypatch, force_posix):  # type: ignore[no-untyped-def]
     procs: list[_FakeProc] = []
     monkeypatch.setattr(
-        power, "_spawn_posix_inhibitor", lambda reason: procs.append(_FakeProc()) or procs[-1]
+        power, "_spawn_posix_inhibitor", lambda reason, **_: procs.append(_FakeProc()) or procs[-1]
     )
 
     inh = SleepInhibitor()

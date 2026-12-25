@@ -70,8 +70,10 @@ from kiro_crew.mcp_gateway.daemon.wire import (
     _StubProbe,
     _write_json_line,
 )
+from kiro_crew.mcp_gateway.hashing import queue_session_digest
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.mcp_gateway.prewarm import HotKeyStore
+from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
 from kiro_crew.start_priority import priority_from_wire
 
 if TYPE_CHECKING:
@@ -583,6 +585,11 @@ async def _handle_connection(
         return
     caller = conn.caller
 
+    def _queue_session() -> str:
+        # Read at each gate snapshot, not now: a claim can name this
+        # connection while its spawn queues.
+        return queue_session_digest(conn.caller.session_key if conn.caller else "")
+
     # Identity resolution already added conn to the claim index. Until bridge
     # takes ownership, a failed reply or cancelled task must undo that entry
     # and any probe this block created.
@@ -657,9 +664,12 @@ async def _handle_connection(
         # Warm-pool observation: tally this accepted register so the hottest
         # PoolKeys can be prewarmed on the next startup. In-memory only here —
         # O(1), no IO — so it never slows the handshake; persistence is batched
-        # by the flush sweeper. ``None`` when prewarming is disabled.
+        # by the flush sweeper. ``None`` when prewarming is disabled. A
+        # connection served privately is not tallied: no stub attaches to a
+        # pooled backend warmed for it.
         if hot_keys is not None:
-            hot_keys.record(register)
+            if not exclusive_stub_uuid:
+                hot_keys.record(register)
             # Hit-rate metric: a warm backend already pooled for this key (from a
             # prewarm or a prior chat) is a HIT; otherwise this register will fall
             # through to a lazy spawn below — a MISS. ``get`` is a non-mutating
@@ -869,6 +879,7 @@ async def _handle_connection(
                                 wait_deadline=deadline,
                                 on_queued=_on_queued if queue_aware else None,
                                 priority=start_priority,
+                                queue_session=_queue_session,
                             ),
                             stub_uuid=stub_uuid,
                         )
@@ -959,6 +970,7 @@ async def _handle_connection(
                                 else time.monotonic() + _LEGACY_SPAWN_WAIT_SECS
                             ),
                             priority=start_priority,
+                            queue_session=_queue_session,
                         ),
                         stub_uuid=stub_uuid,
                     )
@@ -985,6 +997,10 @@ async def _handle_connection(
             # Stash the initialize frame so a transparent respawn can re-prime
             # a fresh backend without kiro-cli re-sending initialize.
             if msg.get("method") == "initialize":
+                # Counted here so the stub never builds a recorder; the first
+                # ``initialize`` on a reconnect Register is the replayed handshake.
+                if register.get("reconnect") is True and captured_init is None:
+                    emit_counter(MCP_RECONNECTS, {"pool": not exclusive_stub_uuid})
                 captured_init = dict(msg)
                 session_describe.track_initialize(conn, captured_init)
 

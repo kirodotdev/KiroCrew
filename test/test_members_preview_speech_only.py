@@ -69,6 +69,42 @@ class TestRosterPreviewIsSpeechOnly:
         # "✅ done" row, one row older. Newer or equal, never older.
         assert speech_epoch >= default_epoch
 
+    def test_a_boots_trust_row_moves_no_recency(self, tmp_path: Path) -> None:
+        """The row a restart leaves about the thread's Trust is nobody's activity:
+        both reads keep the epoch of the row before it, and the roster's floor
+        (``last_speech_info``) agrees with the live ``member/message`` writer."""
+        log = _patrol_log(tmp_path)
+        _, before_speech, _ = log.last_speech_info(KEY)[:3]
+        before_default = log.last_message_info(KEY)
+        for kind in ("trust_kept_notice", "trust_reset_notice"):
+            log.append(
+                KEY,
+                "system",
+                "Trust mode is still on: Kiro Crew restarted without being stopped.",
+                extra_meta={"kind": kind, "approval_mode": "trust"},
+            )
+        fresh = ConversationLog(base_dir=tmp_path)
+        preview, speech_epoch, stopped = fresh.last_speech_info(KEY)[:3]
+        assert (preview, speech_epoch, stopped) == (
+            "Triaged 7 new issues; 2 need your call.",
+            before_speech,
+            False,
+        )
+        # The plain walk (the history list's preview) skips it the same way.
+        assert fresh.last_message_info(KEY) == before_default
+
+    def test_a_boots_trust_row_keeps_a_stopped_threads_chip(self, tmp_path: Path) -> None:
+        log = _patrol_log(tmp_path)
+        log.append(KEY, "system", '{"kind": "stop_event"}', extra_meta={"kind": "stop_event"})
+        log.append(
+            KEY,
+            "system",
+            "Trust mode is still on: Kiro Crew restarted without being stopped.",
+            extra_meta={"kind": "trust_kept_notice", "approval_mode": "trust"},
+        )
+        _, _, stopped = ConversationLog(base_dir=tmp_path).last_speech_info(KEY)[:3]
+        assert stopped is True
+
     def test_assistant_role_status_rows_are_not_speech(self, tmp_path: Path) -> None:
         """A compaction notice and a workflow envelope ride the assistant role
         but are status; the roster must not quote them over the last real reply."""

@@ -434,10 +434,9 @@ class TestScreenshotMapping:
     def test_the_element_frame_is_still_named_as_the_exact_source(self):
         # The conversion must not read as a replacement for element frames: it is a
         # measurement off a downscaled image and carries its rounding, while a frame is
-        # exact. Both sentences have to be present.
+        # exact. The frame comes first, and the conversion is for a canvas.
         text = render.render_tree(self._snap(), text_limit=200)
-        assert "Take coordinates from an element's own frame" in text
-        assert "An element's own frame is exact" in text
+        assert "Take coordinates from an element's frame; on a canvas, map or chart:" in text
 
     def test_a_secure_window_publishes_neither_image_nor_conversion(self):
         # The conversion is derived from an image that must not exist for this window,
@@ -446,3 +445,49 @@ class TestScreenshotMapping:
         text = render.render_tree(self._snap(has_secure=True), text_limit=200)
         assert "screen_x" not in text
         assert _FAKE_SHOT_PATH not in text
+
+
+class TestTheScreenshotNote:
+    """The screenshot line: path, size, scale, one rule and the conversion, short."""
+
+    @staticmethod
+    def _note(**kwargs) -> str:
+        text = render.render_tree(TestScreenshotMapping._snap(**kwargs), text_limit=200)
+        return text[text.index("Screenshot: ") :]
+
+    def test_a_downscaled_capture_reads_in_two_lines(self):
+        assert self._note() == (
+            f"Screenshot: {_FAKE_SHOT_PATH}\n"
+            "  (800x450 jpeg, 100 B, 0.500x the window's 1600x900) Open it only if the tree "
+            "is not enough. Take coordinates from an element's frame; on a canvas, map or "
+            "chart: screen_x = 200 + image_x / 0.500, screen_y = 100 + image_y / 0.500."
+        )
+
+    def test_the_note_is_short(self):
+        note = self._note().split("\n", 1)[1]
+        assert len(note) <= 250
+
+    def test_a_capture_at_the_window_size_says_one_to_one(self):
+        note = self._note(image_width=1600, image_height=900)
+        assert "1.000x the window's 1600x900" in note
+        assert "image_x / 1.000" in note
+        assert "downscaled" not in note.lower()
+
+    def test_a_retina_capture_says_how_much_larger_it_is(self):
+        note = self._note(window_bounds=(0.0, 25.0, 400.0, 225.0))
+        assert "2.000x the window's 400x225" in note
+        assert "screen_y = 25 + image_y / 2.000." in note
+
+    def test_the_scale_comes_from_the_width(self):
+        note = self._note(window_bounds=(200.0, 100.0, 1600.0, 1000.0))
+        assert "0.500x the window's 1600x1000" in note
+
+    def test_an_unknown_scale_leaves_only_the_rule(self):
+        assert self._note(window_bounds=None) == (
+            f"Screenshot: {_FAKE_SHOT_PATH}\n"
+            "  (800x450 jpeg, 100 B) Open it only if the tree is not enough. Take "
+            "coordinates from an element's frame."
+        )
+
+    def test_the_note_names_no_harness_tool(self):
+        assert "fs_read" not in self._note()

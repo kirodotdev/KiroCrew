@@ -119,8 +119,85 @@ MAX_SEL_SCAN_BYTES: Final[int] = 8 * 1024 * 1024
 #: refusal appears either as a ``tool_denial`` row or as a ``tool_invocation`` /
 #: ``api_access`` row whose outcome is denied or rejected. Reading the real
 #: vocabulary rather than the spec's wording is the approved reading; the spec is
-#: being corrected to match.
+#: being corrected to match. The batch write guard's, the transport floor's, the
+#: channel loop's and other subsystems' own rows are read too, under their own
+#: outcomes (:func:`_read_refusals`).
 REFUSAL_OUTCOMES: Final[frozenset[str]] = frozenset({"denied", "rejected"})
+
+#: The batch write guard's own audit row: its ``source``, ``outcome`` and metadata
+#: ``mechanism``. Literals, as the dashboard binds no ``kiro_crew.acp`` name; they
+#: are pinned against the guard's constants in ``test_mcp_debug.py``.
+GUARD_SOURCE: Final[str] = "batch_guard"
+GUARD_OUTCOME: Final[str] = "rejected_batch_guard"
+GUARD_MECHANISM: Final[str] = "batch_write_guard"
+
+#: The transport permission floor's own audit row (``permission_floor.audit_refusal``):
+#: its ``source`` and ``outcome``. Literals, which ``test_debug_refusals_floor.py``
+#: reads back from the floor's real row.
+FLOOR_SOURCE: Final[str] = "transport_floor"
+FLOOR_OUTCOME: Final[str] = "rejected_transport_floor"
+
+#: The Agent-Channels loop's own refusal outcomes (``channel.py``): its PreToolUse
+#: gate's deny and an agent spec hook's deny, each with its reason in
+#: ``metadata.reason``, and the refusal of a direct-to-user messaging tool or of a
+#: request too long for an approval card, which have none. Literals, which
+#: ``test_debug_refusals_channel.py`` reads back from the loop's real rows.
+CHANNEL_OUTCOMES: Final[frozenset[str]] = frozenset(
+    {
+        "rejected_hook_deny",
+        "rejected_spec_hook",
+        "rejected_blocked_tool",
+        "rejected_over_bound_title",
+    }
+)
+
+#: Other subsystems' own refusal outcomes. Each refusal is one ``tool_invocation``
+#: row, written by the subsystem that refused, under the refused caller's session:
+#:
+#: - sub-agent admission (``source=subagent``, the parent session):
+#:   ``subagent_manager/admission/gate.py``, ``subagent_parts/admission_surface.py``
+#:   and ``subagent_backend_guards.py``, some with a reason in ``metadata.reason``,
+#:   and a spawn whose task-store row could not be written with it in
+#:   ``metadata.error`` (:data:`TASK_STORE_OUTCOME`);
+#: - MCP server policy at dispatch (``source=mcp``, the reason in ``error``):
+#:   ``mcp_shared_dispatch.py``;
+#: - the session tools: ``mcp_tools/sessions.py`` (a private-memory refusal with its
+#:   reason in ``error``, the others with none) and
+#:   ``session_control_parts/session_create_guards.py`` (``metadata.reason``).
+#:
+#: Such a row is listed ``unclassified`` with its recorded reason. That reason is no
+#: gate's wording: it can quote a path, a configured root or an exception, so the
+#: keyword classifier would read a root named ``profile-service`` as a governance
+#: refusal. ``rejected_on_cancel`` is left out on purpose: an approval still pending
+#: when its session is cancelled is no policy refusal. Literals, which
+#: ``test_debug_refusals_subsystems.py`` pins to the refusers' source and reads back
+#: from their real rows.
+SUBSYSTEM_OUTCOMES: Final[frozenset[str]] = frozenset(
+    {
+        "rejected_spawn",
+        "rejected_depth_cap",
+        "rejected_batch_owner",
+        "rejected_empty_task",
+        "rejected_invalid_isolate",
+        "rejected_invalid_cwd",
+        "rejected_card_origin_turn",
+        "refused_task_store",
+        "rejected_policy_unresolved",
+        "rejected_excluded",
+        "rejected_not_included",
+        "rejected_bad_key",
+        "rejected_create",
+        "refused_incognito",
+        "denied_cross_workspace",
+        "denied_private_memory",
+    }
+)
+
+#: The spawn refusal whose reason, the task store's error, is in ``metadata.error``.
+TASK_STORE_OUTCOME: Final[str] = "refused_task_store"
+
+#: The outcomes whose refuser writes the only row, so it is listed once.
+_OWN_ROW_OUTCOMES: Final[frozenset[str]] = CHANNEL_OUTCOMES | SUBSYSTEM_OUTCOMES
 
 #: Event types whose rows can carry a refusal at all. ``tool_approval`` is excluded
 #: on purpose: an approval row with a refusal outcome would be a contradiction, and
@@ -697,7 +774,7 @@ def _head_commit_time() -> float | None:
         from kiro_crew.code_fingerprint import _PACKAGE_ROOT
 
         done = subprocess.run(
-            ["git", "log", "-1", "--format=%ct"],
+            ["git", "log", "-1", "--no-show-signature", "--format=%ct"],
             cwd=str(_PACKAGE_ROOT),
             capture_output=True,
             text=True,
@@ -726,12 +803,15 @@ def _systemd_drop_ins() -> list[str]:
     """
     names: list[str] = []
     try:
-        from kiro_crew.service.linux import SERVICE_NAME, USER_UNIT_SUBDIR
+        # The Make Live cutover's own unit directory and unit names, so this
+        # lists the drop-in where the cutover writes it.
+        from kiro_crew.gateway_cutover.service import _LIVE_GATEWAY_UNITS, _user_unit_dir
     except Exception:
         return names
     candidates = [
-        Path.home() / USER_UNIT_SUBDIR / f"{SERVICE_NAME}.service.d",
-        _SYSTEM_UNIT_ROOT / f"{SERVICE_NAME}.service.d",
+        root / f"{unit}.d"
+        for root in (_user_unit_dir(), _SYSTEM_UNIT_ROOT)
+        for unit in _LIVE_GATEWAY_UNITS
     ]
     for directory in candidates:
         try:
@@ -930,6 +1010,13 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
 
     ``keys`` of ``None`` means no session narrowing, which only the owner arm
     reaches; otherwise a row is kept when its ``caller_identity`` is in the set.
+
+    A batch-guard or transport-floor refusal is read from the refuser's own row
+    (:data:`GUARD_SOURCE`, :data:`FLOOR_SOURCE`), which names the session and the
+    reason; a consumer's row for the same request is skipped, so it is listed once.
+    A channel-loop refusal (:data:`CHANNEL_OUTCOMES`) and a sub-agent admission, MCP
+    server policy or session-tool refusal (:data:`SUBSYSTEM_OUTCOMES`) have only the
+    refuser's own row.
     """
     from datetime import datetime
 
@@ -962,7 +1049,17 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                 continue
             if str(row.get("event_type") or "") not in REFUSAL_EVENT_TYPES:
                 continue
-            if str(row.get("outcome") or "") not in REFUSAL_OUTCOMES:
+            outcome = str(row.get("outcome") or "")
+            if outcome == GUARD_OUTCOME:
+                # A batch-guard refusal is listed once, from the guard's own row,
+                # which names its reason; the consumer's row for it names none.
+                if row.get("source") != GUARD_SOURCE:
+                    continue
+            elif outcome == FLOOR_OUTCOME:
+                # The same for a transport-floor refusal, from the floor's own row.
+                if row.get("source") != FLOOR_SOURCE:
+                    continue
+            elif outcome not in REFUSAL_OUTCOMES and outcome not in _OWN_ROW_OUTCOMES:
                 continue
             identity = str(row.get("caller_identity") or "")
             if keys is not None and identity not in keys:
@@ -974,21 +1071,39 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                         continue
                 except ValueError:
                     continue
-            kind = _classify_refusal(row)
+            raw_metadata = row.get("metadata")
+            metadata: dict[str, Any] = raw_metadata if isinstance(raw_metadata, dict) else {}
+            guarded = metadata.get("mechanism") == GUARD_MECHANISM
+            # A guard, floor, channel-loop or subsystem row may keep its reason in its
+            # metadata, and a task-store refusal keeps the store's error there. A
+            # floor or channel-loop row is classed by that reason, a subsystem row is
+            # listed unclassified (:data:`SUBSYSTEM_OUTCOMES`), and every other row
+            # is classed by its ``error``.
+            reason = str(row.get("error") or metadata.get("reason") or "")
+            if not reason and outcome == TASK_STORE_OUTCOME:
+                reason = str(metadata.get("error") or "")
+            by_reason = outcome == FLOOR_OUTCOME or outcome in CHANNEL_OUTCOMES
+            judged = {**row, "error": reason} if by_reason else row
+            if guarded:
+                kind = "batch_guard"
+            elif outcome in SUBSYSTEM_OUTCOMES:
+                kind = "unclassified"
+            else:
+                kind = _classify_refusal(judged)
             entry: dict[str, Any] = {
                 "ts": stamp,
                 "session": identity,
                 "tool": str(row.get("operation") or ""),
                 "class": kind,
-                "outcome": str(row.get("outcome") or ""),
+                "outcome": outcome,
                 # Already redacted on write by SEL; redacted AGAIN on read because
                 # the two passes protect against different things -- the write pass
                 # against what was stored, this one against a pattern the current
                 # build recognizes and the build that wrote the row did not.
-                "reason": _redact_text(str(row.get("error") or ""))[:800],
+                "reason": _redact_text(reason)[:800],
             }
             if kind == "denied_rule":
-                diagnostic = _refusal_diagnostic_id(row)
+                diagnostic = _refusal_diagnostic_id(judged)
                 if diagnostic:
                     entry["refusal_diagnostic"] = diagnostic
             if kind == "unverifiable_path":
@@ -996,6 +1111,13 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
                 entry["action"] = (
                     "NOT a match: the path was never judged. Retry the identical "
                     "call after ~30s; do not re-spell it."
+                )
+            if kind == "batch_guard":
+                entry["retryable"] = True
+                entry["action"] = (
+                    "NOT a policy refusal: the batch write guard declined the call for "
+                    "the parallel batch it was sent in. Send it again on its own once "
+                    "that batch's other calls have returned."
                 )
             rows.append(entry)
     classes: dict[str, int] = {}
@@ -1008,10 +1130,7 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
         "truncated": truncated,
         "scanned_bytes": scanned,
         # The live path-gate counters (probes, cache hits, budget timeouts) are
-        # DEFERRED: security/paths.py is being changed concurrently by the TTL and
-        # positive-cache work, so an accessor added now would count the wrong thing.
-        # A follow-up PR adds path_gate_stats() once that lands, the recorder
-        # registers it as a source, and this block becomes real. Stated in the
+        # not reported yet. Stated in the
         # answer rather than omitted, so a caller is not left wondering whether the
         # gateway simply had nothing to report.
         "live": {"available": False, "reason": "path-gate counters land in a follow-up change"},

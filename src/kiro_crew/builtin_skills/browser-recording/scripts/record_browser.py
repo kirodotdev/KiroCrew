@@ -83,8 +83,9 @@ def _probe_playwright(project: Path) -> None:
     ).is_dir():
         _fail(
             f"playwright is not installed under {project}/node_modules. "
-            "Install it in the project first:\n"
-            "  npm i -D playwright && npx playwright install chromium\n"
+            "Install it in the project first, running each command on its own:\n"
+            "  npm i -D playwright\n"
+            "  npx playwright install chromium\n"
             "(this skill never installs packages on its own)"
         )
 

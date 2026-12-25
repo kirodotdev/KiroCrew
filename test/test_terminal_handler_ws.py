@@ -25,6 +25,7 @@ from terminal_handler_helpers import (  # noqa: F401 -- the autouse fixture regi
     _make_session,
 )
 
+from kiro_crew import supervised_tree
 from kiro_crew.dashboard.handlers import terminal
 from kiro_crew.testing.wait import await_until
 
@@ -570,7 +571,7 @@ class TestApiTerminalWs:
         spawn.assert_awaited_once()
         assert "preexec_fn" not in spawn.call_args.kwargs
         args = spawn.call_args.args
-        assert args[0] == sys.executable
+        assert args[0] == supervised_tree.supervisor_interpreter()
         assert "--ctty-fd=0" in args, "fd 0 is the PTY the child must claim"
         # start_new_session is the setsid the claim depends on, and it is applied
         # by _posixsubprocess in C rather than by Python in a fork child.
@@ -793,6 +794,53 @@ class TestApiTerminalWs:
         assert "win-closed" not in registry
         ws.send_str.assert_not_awaited()
         ws.close.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("shell", "keeps_module_path"),
+        [
+            (r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", False),
+            (r"C:\Program Files\PowerShell\7\pwsh.exe", True),
+        ],
+    )
+    async def test_windows_powershell_gets_no_module_path_from_the_gateway(
+        self, monkeypatch, shell, keeps_module_path
+    ):
+        """A gateway started from a PowerShell 7 window holds 7's ``PSModulePath``.
+        A Windows PowerShell 5.1 terminal gets the rest of the environment without
+        it and builds its own; a PowerShell 7 terminal keeps it."""
+        monkeypatch.setenv("PSModulePath", r"C:\Program Files\PowerShell\7\Modules")
+        monkeypatch.setenv("KC_TERMINAL_KEPT", "kept")
+        req = _make_request(registry={}, session_id="win-psmodulepath")
+        req.query = MagicMock()
+        req.query.get = lambda *a, **k: None
+        ws = AsyncMock()
+        ws.closed = False
+        envs: list[dict[str, str]] = []
+
+        def _pty(argv, **kwargs):
+            envs.append(kwargs["env"])
+            raise RuntimeError("no pseudo-console here")
+
+        with (
+            patch.object(terminal.platform_compat, "IS_POSIX", False),
+            patch.object(terminal.platform_compat, "IS_WINDOWS", True),
+            patch.object(
+                terminal, "_resolve_shell_with_fence_shells", return_value=(shell, None, {})
+            ),
+            patch("kiro_crew.conpty.WindowsPty", side_effect=_pty),
+            patch.object(terminal, "_get_config", return_value={"enabled": True}),
+            patch.object(terminal.ws_heartbeat, "LagTolerantWebSocketResponse", return_value=ws),
+            patch.object(terminal, "_sel") as mock_sel,
+        ):
+            mock_sel.return_value.log_api_access = MagicMock()
+            await terminal.api_terminal_ws(req)
+
+        assert len(envs) == 1
+        kept = [key for key in envs[0] if key.upper() == "PSMODULEPATH"]
+        assert bool(kept) is keeps_module_path
+        assert envs[0]["KC_TERMINAL_KEPT"] == "kept"
+        assert envs[0]["KIROCREW_TERMINAL"] == "1"
 
 
 # ── scrollback ring buffer ──

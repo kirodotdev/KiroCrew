@@ -42,8 +42,9 @@ _CANCEL_POLL_S = 1.0
 SUBSTEP_CREATING = "Creating the instance…"
 SUBSTEP_INSTALLING = "Installing Kiro Crew on the instance…"
 
-# Matches login.wait_until_logged_in's own default budget (30 × ~5s ≈ 150s), but
-# spent one attempt at a time so cancellation is observed between attempts.
+# Matches login.wait_until_logged_in's own default budget (30 checks, none started
+# after login.SIGNIN_WAIT_SECONDS), but spent one attempt at a time so cancellation is
+# observed between attempts; the last attempt's check and 5 s pause can end past it.
 _SIGNIN_ATTEMPTS = 30
 
 
@@ -58,7 +59,9 @@ def _end_deploy_on_cancel(
     deploy, each pinned to its start identity, and then the deploy itself: the
     sandbox launcher forks the CLI, and that child holds the pipes ``run_aws``
     reads until they close. The deploy then fails at once, so the launch's cancel
-    path deletes the stack while AWS is still creating it.
+    path deletes the stack while AWS is still creating it. The watch runs until
+    stopped, so each later spawn the sink is handed (``run_aws`` starting a refused
+    launch once more) is ended too.
     """
     procs: list[subprocess.Popen[Any]] = []
     stop = threading.Event()
@@ -74,7 +77,6 @@ def _end_deploy_on_cancel(
                 [(pid, platform_compat.get_process_start_id(pid) or "") for pid in tree]
             )
             proc.kill()
-            return
 
     threading.Thread(target=watch, name="launch-deploy-cancel", daemon=True).start()
     return procs.append, stop.set
@@ -147,6 +149,7 @@ class _RealSigninHandle:
             # wait_until_logged_in() with its default 30 attempts would ignore
             # cancellation for up to ~150s, leaving the UI showing "cancelling"
             # while the job keeps waiting on a device code nobody will approve.
+            deadline = login._now() + login.SIGNIN_WAIT_SECONDS
             for _ in range(_SIGNIN_ATTEMPTS):
                 if cancel.is_set():
                     return False
@@ -154,6 +157,8 @@ class _RealSigninHandle:
                     self._iid, self._profile, self._region, attempts=1, target=self._target
                 ):
                     return True
+                if login._now() >= deadline:
+                    return False
             return False
         except Exception:  # noqa: BLE001 - see below
             # Deliberately broad, not just AWSError: these helpers shell out to the
@@ -263,7 +268,15 @@ class RealLaunchEngine:
     def preflight(self, profile: str, region: str) -> None:
         reach = iam.reachability_check(profile, region)
         if not reach.get("reachable"):
-            detail = reach.get("detail") or reach.get("note") or "AWS credentials did not resolve"
+            # A named cause (no CLI, no such profile, Region not enabled) leads: its note
+            # carries the fix, where the CLI's own text does not.
+            plain = reach.get("note") if reach.get("cause") else ""
+            detail = (
+                plain
+                or reach.get("detail")
+                or reach.get("note")
+                or "AWS credentials did not resolve"
+            )
             raise AWSError(str(detail))
 
     def provision(
@@ -278,6 +291,63 @@ class RealLaunchEngine:
         on_network_fallback: Optional[Callable[[str], None]] = None,
         on_progress: Optional[Callable[[str], None]] = None,
         cancelled: Optional[Callable[[], bool]] = None,
+        on_tag_checked: Optional[Callable[[], None]] = None,
+        on_stack_id: Optional[Callable[[str], None]] = None,
+    ) -> str:
+        """Create the stack for a fresh *tag* and return its instance id.
+
+        *on_stack_id* gets the id of each stack this launch created (``ec2.deploy``), so
+        a later delete names that stack and never one rebuilt under the same name.
+
+        Until ``ec2.deploy``'s lookup has found no stack with the name, the tag may be
+        another launch's: a failure before then (in this setup, a check, the lookup, or a
+        name already in use) is marked ``tag_unverified`` and ``created_nothing``, so
+        ``run_launch`` deletes nothing by it. So is a create AWS refuses because the name
+        was taken after the lookup. *on_tag_checked* is called once the name is
+        checked free, before any create, so ``run_launch`` can write that down.
+        """
+        checked: list[bool] = []
+
+        def _checked() -> None:
+            checked.append(True)
+            if on_tag_checked is not None:
+                on_tag_checked()
+
+        try:
+            return self._create(
+                tag=tag,
+                size_key=size_key,
+                profile=profile,
+                region=region,
+                subnet_id=subnet_id,
+                instance_type=instance_type,
+                on_network_fallback=on_network_fallback,
+                on_progress=on_progress,
+                cancelled=cancelled,
+                on_tag_checked=_checked,
+                on_stack_id=on_stack_id,
+            )
+        except Exception as exc:
+            # Refused by the create after the lookup: the name went to another launch.
+            if not checked or isinstance(exc, ec2.TagInUse):
+                setattr(exc, "tag_unverified", True)
+                raise ec2._created_nothing(exc)
+            raise
+
+    def _create(
+        self,
+        *,
+        tag: str,
+        size_key: str,
+        profile: str,
+        region: str,
+        subnet_id: str = "",
+        instance_type: str = "",
+        on_network_fallback: Optional[Callable[[str], None]] = None,
+        on_progress: Optional[Callable[[str], None]] = None,
+        cancelled: Optional[Callable[[], bool]] = None,
+        on_tag_checked: Optional[Callable[[], None]] = None,
+        on_stack_id: Optional[Callable[[str], None]] = None,
     ) -> str:
         # A custom type is checked against the Region's offerings again here: the
         # job may have waited, and its architecture picks the AMI.
@@ -306,6 +376,11 @@ class RealLaunchEngine:
                 on_network_fallback=on_network_fallback,
                 cancelled=cancelled,
                 proc_sink=sink,
+                # ``run_launch`` drew this tag for this launch: a stack with the name
+                # is someone else's, and updating it would hand it to this job.
+                create_only=True,
+                on_tag_checked=on_tag_checked,
+                on_stack_id=on_stack_id,
             )
         finally:
             if unwatch is not None:
@@ -321,6 +396,7 @@ class RealLaunchEngine:
         profile: str,
         region: str,
         on_progress: Optional[Callable[[str], None]] = None,
+        stack_id: str = "",
     ) -> str:
         """The instance of the stack a launch stopped by a gateway restart had started.
 
@@ -328,13 +404,16 @@ class RealLaunchEngine:
         create, and a second stack for one launch bills twice. A stack AWS is still
         creating is waited on; one that is not complete with an instance after that
         raises, so the launch fails and its rollback runs as for any failed provision.
+        By *stack_id* when the launch kept one. Else by name, as before ids were kept;
+        the id that lookup finds is not recorded (the name may hold a stack rebuilt while
+        the gateway was down). ``run_launch`` never resumes an app's host that way.
         """
         halt = _start_progress_poller(tag, profile, region, on_progress) if on_progress else None
         try:
-            stack = ec2.describe(tag, profile, region)
+            stack = ec2.describe(tag, profile, region, **ec2.by_id(stack_id))
             if stack.get("stack_status") == "CREATE_IN_PROGRESS":
-                ec2.wait_for_create(tag, profile, region)
-                stack = ec2.describe(tag, profile, region)
+                ec2.wait_for_create(tag, profile, region, **ec2.by_id(stack_id))
+                stack = ec2.describe(tag, profile, region, **ec2.by_id(stack_id))
         finally:
             if halt is not None:
                 halt()
@@ -379,11 +458,11 @@ class RealLaunchEngine:
                 "crew, or delete it, so it does not sit idle."
             )
 
-    def resource_exists(self, *, tag: str, profile: str, region: str) -> bool:
+    def resource_exists(self, *, tag: str, profile: str, region: str, stack_id: str = "") -> bool:
         """Whether this launch's stack exists; raises when AWS cannot say."""
-        return ec2.find_stack(tag, profile, region) is not None
+        return ec2.find_stack(tag, profile, region, **ec2.by_id(stack_id)) is not None
 
-    def teardown(self, *, tag: str, profile: str, region: str) -> bool:
+    def teardown(self, *, tag: str, profile: str, region: str, stack_id: str = "") -> bool:
         """Delete a stack this launch created — the rollback for a cancelled setup.
 
         Returns True only when AWS CONFIRMS the stack is gone. Requesting the delete
@@ -394,6 +473,10 @@ class RealLaunchEngine:
         The request is issued with ``wait=False`` and confirmed separately so the
         caller can persist "cancelled" immediately and only then block on the
         (minutes-long) confirmation.
+
+        By *stack_id*, the stack this launch created, when it kept one; by name for a
+        launch that keeps no id (``LaunchJob.may_delete_unattended`` refuses an app's
+        host without one before this runs).
         """
-        ec2.destroy(tag, profile, region, wait=False)
-        return bool(ec2.wait_for_delete(tag, profile, region))
+        ec2.destroy(tag, profile, region, wait=False, stack_id=stack_id)
+        return bool(ec2.wait_for_delete(tag, profile, region, **ec2.by_id(stack_id)))

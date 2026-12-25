@@ -236,8 +236,7 @@ def _pinned_rows(conn: Any, where: str, params: list, pinned: chs.Pinned | None)
 
 
 def _hit(static: str, shown: str, html_files: int, labels: list[str], query: Any) -> dict[str, Any]:
-    hit = json.loads(static)
-    hit["snippet"] = chs.hit_snippet(shown, query)
+    hit = chs.with_snippet(json.loads(static), shown, query)
     return chs.with_html_labels(hit, html_files, labels)
 
 
@@ -454,7 +453,8 @@ async def cached_search(log: Any, key: str, **search: Any) -> dict[str, Any] | N
             # A count read (``history/counts``) lists no hit, so no layout to hold.
             return reply
         layout = await asyncio.to_thread(_unmoved_layout, log, key, snap)
-        return None if layout is None else {**reply, "row_layout": layout}
+        reply |= {"row_layout": layout, "revision": snap.revision}
+        return None if layout is None else reply
     except (
         OSError,
         ValueError,

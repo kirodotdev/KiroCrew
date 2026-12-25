@@ -11,6 +11,7 @@ type Manifest = {
   start_url: string
   icons: { src: string }[]
   screenshots?: { src: string }[]
+  share_target?: { action: string }
 }
 
 const manifest = async (): Promise<Manifest> =>
@@ -20,6 +21,9 @@ const urls = (m: Manifest): string[] => [
   m.start_url,
   ...m.icons.map((i) => i.src),
   ...(m.screenshots ?? []).map((s) => s.src),
+  // A share target outside the app's scope is dropped by the browser, so its
+  // action has to follow the base like the other URLs.
+  ...(m.share_target ? [m.share_target.action] : []),
 ]
 
 describe('PWA manifest URLs', () => {

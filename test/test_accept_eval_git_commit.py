@@ -33,6 +33,7 @@ from kiro_crew import mcp_core, mcp_work
 from kiro_crew import work_ledger as wl
 from kiro_crew import work_ledger_records as records
 from kiro_crew.skills import _BUILTIN_SKILLS_DIR
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 SCRIPT = Path(_BUILTIN_SKILLS_DIR) / "goal-conductor" / "scripts" / "accept_eval.py"
 
@@ -48,6 +49,7 @@ def _git(repo: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return proc.stdout.strip()
 

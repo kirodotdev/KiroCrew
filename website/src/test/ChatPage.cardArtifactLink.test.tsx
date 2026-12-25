@@ -155,13 +155,22 @@ const SEND = {
 }
 const ROWS = [SUBAGENT, SKILL, SKILLS, SEND]
 
-/** Opens every card whose markdown waits behind a disclosure. */
-const openCards = () => {
+/** Opens every card whose markdown waits behind a disclosure. A card can open a
+ *  render after its click (a row committed outside act() may not have subscribed
+ *  to its disclosure state yet), so the multi-skill row is awaited. */
+const openCards = async () => {
   const group = screen.queryByText(/^(Worked through \d+ steps?|\d+ tool calls?)$/)
   if (group) fireEvent.click(group)
   for (const toggle of screen.getAllByTestId('skill-load-card-toggle')) fireEvent.click(toggle)
-  fireEvent.click(screen.getByRole('button', { name: 'alpha' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'alpha' }))
 }
+
+/** The last render of the card body holding `marker`, once that card has opened. */
+const openedCardRender = (marker: string) => waitFor(() => {
+  const props = cardRender(marker)
+  expect(props).toBeDefined()
+  return props!
+})
 
 const CARDS = [
   { card: 'sub-agent completion card', marker: 'Subagent result' },
@@ -219,17 +228,16 @@ describe('agent and skill cards open their artifact link in the side panel', () 
   it.each(CARDS)('hands the $card renderer the artifact opener', async ({ marker }) => {
     renderChatPage()
     await act(async () => {})
-    openCards()
-    const props = cardRender(marker)
-    expect(props).toBeDefined()
-    expect(typeof props!.onArtifactOpen).toBe('function')
+    await openCards()
+    const props = await openedCardRender(marker)
+    expect(typeof props.onArtifactOpen).toBe('function')
   })
 
   it.each(CARDS)('a click on the $card link opens the artifact in place and does not navigate', async ({ marker }) => {
     renderChatPage()
     await act(async () => {})
-    openCards()
-    const props = cardRender(marker)!
+    await openCards()
+    const props = await openedCardRender(marker)
 
     const { default: RealMarkdownRenderer } = await vi.importActual<
       typeof import('../components/MarkdownRenderer')

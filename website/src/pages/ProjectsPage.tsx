@@ -3,7 +3,7 @@ import { useReducedMotion } from '../hooks/useReducedMotion'
 import { Hourglass, ClipboardList, ClipboardCheck, RefreshCw, CheckCircle, XCircle, Square, Sparkles, FileText, Settings, X, MessageSquare, Pencil, Clock, Pause, Play, RotateCcw, Plus, PanelLeftOpen, Zap } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAppSelector, useAppDispatch } from '../store'
-import { setPendingInput, openCreatedSlot } from '../store/chatSlice'
+import { openCreatedSlot } from '../store/chatSlice'
 import { api } from '../api/client'
 import type { TaskRunnerStatus, ProjectRun } from '../types'
 import { SendBtn, Btn, Checkbox, Input, Badge } from '../components/ui'
@@ -23,6 +23,8 @@ import { i18nT } from '../i18n/t'
 import { Trans } from 'react-i18next'
 import { useImeGuard } from '../hooks/useImeGuard'
 import ErrorNotice from '../components/ErrorNotice'
+import { useConfirm } from '../components/ConfirmDialog'
+import { useGuardedLeave, useMayLeaveForNavigation } from '../components/NavigationLeaveGuard'
 import StatusNotice from '../components/StatusNotice'
 import { RadioChipGroup, radioChip } from '../components/RadioChipGroup'
 import { pollWhileVisible } from '../lib/pollWhileVisible'
@@ -202,11 +204,23 @@ export default function ProjectsPage() {
   // scripts that break per character collapse into a ribbon at the same width and
   // report no overflow at all.
   const railBar = isMobile && rail.collapsed
-  const selectRun = useCallback((next: ProjectRun | null) => {
+  // The open run's detail page reports whether it holds unsaved task edits;
+  // opening another run or New task replaces it, so that asks first.
+  const detailDirtyRef = useRef(false)
+  const onDetailDirtyChange = useCallback((dirty: boolean) => { detailDirtyRef.current = dirty }, [])
+  const { confirm, confirmDialog } = useConfirm()
+  const guardedLeave = useGuardedLeave()
+  // Asked again after a Chat request resolves: edits typed while it ran are at stake too.
+  const mayLeave = useMayLeaveForNavigation()
+  const selectRun = useCallback(async (next: ProjectRun | null) => {
+    if (detailDirtyRef.current && next?.task_id !== selectedRun?.task_id && !(await confirm({
+      title: i18nT('pages.artifactDetailPage.discard_unsaved_changes'),
+      confirmLabel: i18nT('pages.artifactDetailPage.discard_changes_button'),
+    }))) return
     setSelectedRun(next)
     setEditingName(false)
     if (isMobile) rail.collapse()
-  }, [isMobile, rail])
+  }, [isMobile, rail, selectedRun?.task_id, confirm])
 
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
 
@@ -576,7 +590,7 @@ export default function ProjectsPage() {
 
   const composePanel = (
     <div className="px-4 md:px-6 py-4">
-      <RadioChipGroup className="flex flex-col sm:flex-row items-stretch gap-1.5 sm:gap-1 mb-4" ariaLabel={i18nT('pages.projectsPage.plan_mode_label')}>
+      <RadioChipGroup className="flex flex-col sm:flex-row items-stretch gap-1.5 sm:gap-1 mb-4 pl-rail-offset-0 pr-rail-offset-0" ariaLabel={i18nT('pages.projectsPage.plan_mode_label')}>
         <button type="button" onClick={() => setMode('compose')} disabled={anyPlanning} {...radioChip(mode === 'compose')} className={modeRowClass(mode === 'compose')}><ModeDot on={mode === 'compose'} /><Sparkles className="lucide-inline" /> {i18nT('pages.projectsPage.compose')}</button>
         <button type="button" onClick={() => setMode('spec')} disabled={anyPlanning} {...radioChip(mode === 'spec')} className={modeRowClass(mode === 'spec')}><ModeDot on={mode === 'spec'} /><FileText className="lucide-inline" /> {i18nT('pages.projectsPage.from_spec')}</button>
         <button type="button" onClick={() => setMode('yaml')} disabled={anyPlanning} {...radioChip(mode === 'yaml')} className={modeRowClass(mode === 'yaml')}><ModeDot on={mode === 'yaml'} /><Settings className="lucide-inline" /> {i18nT('pages.projectsPage.from_yaml')}</button>
@@ -665,15 +679,16 @@ export default function ProjectsPage() {
   const runBusy = !!selectedRun && busyRuns.has(selectedRun.task_id)
   return (
     <div className={`flex h-full bg-bg text-text ${railBar ? 'flex-col' : ''}`}>
+      {confirmDialog}
       {rail.collapsed ? (
         <CollapsedRail width={rail.width} onExpand={rail.expand} horizontal={railBar} />
       ) : (
         <aside style={{ width: mobileRailOpen ? '100%' : rail.width }} className="flex-shrink-0 flex flex-col min-h-0 border-r border-border">
-          <div className="shrink-0 h-11 px-3 flex items-center gap-2 border-b border-border">
+          <div className="shrink-0 h-11 pl-rail-offset-3 pr-rail-offset-3 flex items-center gap-2 border-b border-border">
             <ClipboardCheck className="lucide-inline text-accent" />
             <span className="text-[13px] font-semibold text-text-strong truncate min-w-0">{i18nT('pages.projectsPage.task_runner')}</span>
           </div>
-          <div className="shrink-0 px-3 pt-3">
+          <div className="shrink-0 pl-rail-offset-3 pr-rail-offset-3 pt-3">
             <button onClick={() => selectRun(null)} className="w-full px-3 py-2 rounded-lg text-[13px] font-semibold border cursor-pointer transition-all text-accent bg-accent/10 border-accent/30 hover:bg-accent/20"><Plus className="lucide-inline" /> {i18nT('pages.projectsPage.new_task')}</button>
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto p-3">
@@ -707,7 +722,7 @@ export default function ProjectsPage() {
         />
       )}
 
-      <main className={`flex-1 min-w-0 min-h-0 flex-col ${mobileRailOpen ? 'hidden' : 'flex'}`}>
+      <div className={`flex-1 min-w-0 min-h-0 flex-col ${mobileRailOpen ? 'hidden' : 'flex'}`}>
         {/* No hand-off: below this sit the `workspaceDir` override / `refined`
             edits (compose) or the run's task-edit drafts (`pendingEdits` in the
             detail pane) — unsaved local state the hand-off would unmount. */}
@@ -717,7 +732,7 @@ export default function ProjectsPage() {
         <span className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="project-rename-status">{projectRenameAnnouncement}</span>
         {selectedRun ? (
           <>
-            <div className="px-4 py-2 flex items-center gap-2 border-b border-border shrink-0">
+            <div className="pl-rail-offset-4 pr-rail-offset-4 py-2 flex items-center gap-2 border-b border-border shrink-0">
               {editingName ? (
                 <input
                   aria-label={i18nT('pages.projectsPage.project_name')}
@@ -791,14 +806,16 @@ export default function ProjectsPage() {
                   {i18nT('pages.projectsPage.auto_approve_tool_calls')}
                 </label>
                 <button className="btn-sweep bg-accent text-accent-fg border-none rounded-lg px-4 h-8 text-[13px] font-semibold cursor-pointer hover:bg-accent-hover transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.executePlan(selectedRun.task_id, agent, autoApprove), load)}><Play className="lucide-inline" /> {i18nT('pages.projectsPage.execute')}</button>
-                <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-accent hover:border-accent transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(async () => {
-                  const res = await api.planContext(selectedRun.task_id)
-                  // A body without the context is a failed hand-off, not a
-                  // different kind of success — there is nothing to open chat with.
-                  if (!res.ok || !res.context) return { ok: false, error: res.error }
-                  dispatch(setPendingInput("Let's optimize this plan:\n\n" + res.context)); navigate('/chat?autoSend=1&newSession=1')
+                <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-accent hover:border-accent transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => guardedLeave(() => runAction(async () => {
+                  // The plan is the task runner's text, not the person's words,
+                  // so the server writes it into the run's own chat and sends it
+                  // as context.
+                  const res = await api.taskRunToChat(selectedRun.task_id)
+                  if (!res.slot) return { ok: false, error: res.error }
+                  openCreatedSlot(dispatch, res.slot)
+                  if (mayLeave()) navigate('/chat')
                   return res
-                })}><MessageSquare className="lucide-inline" /> {i18nT('pages.projectsPage.chat')}</button>
+                }))}><MessageSquare className="lucide-inline" /> {i18nT('pages.projectsPage.chat')}</button>
                 <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-danger hover:border-danger transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.deleteTaskRun(selectedRun.task_id), () => { setSelectedRun(null); load() })}><X className="lucide-inline" /> {i18nT('pages.projectsPage.discard')}</button>
               </>}
               {selectedRun.status === 'planning' && <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-danger hover:border-danger transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.cancelPlan(), () => setSelectedRun(null))}><X className="lucide-inline" /> {i18nT('pages.projectsPage.cancel')}</button>}
@@ -815,14 +832,17 @@ export default function ProjectsPage() {
                   </>
                 )}
                 {(selectedRun.status === 'completed' || selectedRun.status === 'cancelled') && (
-                  <button className="px-3 h-8 rounded-md border border-accent bg-transparent text-accent text-[13px] font-semibold cursor-pointer hover:bg-accent hover:text-accent-fg transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(async () => {
+                  <button className="px-3 h-8 rounded-md border border-accent bg-transparent text-accent text-[13px] font-semibold cursor-pointer hover:bg-accent hover:text-accent-fg transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => guardedLeave(() => runAction(async () => {
                     const res = await api.taskRunToChat(selectedRun.task_id)
                     // No slot means the run was NOT moved — the user clicked and
                     // nothing happened, which is a failure, not a quiet no-op.
                     if (!res.slot) return { ok: false, error: res.error }
-                    openCreatedSlot(dispatch, res.slot); navigate('/chat')
+                    // The run is already moved to this chat, so the chat is opened either way;
+                    // only showing it waits on edits typed while the move ran.
+                    openCreatedSlot(dispatch, res.slot)
+                    if (mayLeave()) navigate('/chat')
                     return res
-                  })}><MessageSquare className="lucide-inline" /> {i18nT('pages.projectsPage.chat')}</button>
+                  }))}><MessageSquare className="lucide-inline" /> {i18nT('pages.projectsPage.chat')}</button>
                 )}
                 {selectedRun.status !== 'paused' && <button className="px-3 h-8 rounded-md border border-accent bg-transparent text-accent text-[13px] font-semibold cursor-pointer hover:bg-accent hover:text-accent-fg transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.retryTaskRun(selectedRun.task_id, 1), load)}><RotateCcw className="lucide-inline" /> {i18nT('pages.projectsPage.restart')}</button>}
                 <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-accent hover:border-accent transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => {
@@ -842,7 +862,7 @@ export default function ProjectsPage() {
               </>}
             </div>
             <div className="flex-1 min-h-0 min-w-0 flex">
-              <ProjectDetailPage run={selectedRun} onRetry={(idx) => runAction(() => api.retryTaskRun(selectedRun.task_id, idx), load)} onRefresh={load} />
+              <ProjectDetailPage run={selectedRun} onRetry={(idx) => runAction(() => api.retryTaskRun(selectedRun.task_id, idx), load)} onRefresh={load} onDirtyChange={onDetailDirtyChange} />
             </div>
           </>
         ) : (
@@ -850,7 +870,7 @@ export default function ProjectsPage() {
             {composePanel}
           </div>
         )}
-      </main>
+      </div>
     </div>
   )
 }
@@ -868,7 +888,7 @@ function CollapsedRail({ width, onExpand, horizontal = false }: {
 }) {
   if (horizontal) {
     return (
-      <aside className="w-full flex-shrink-0 px-2 pt-2">
+      <aside className="w-full flex-shrink-0 pl-rail-offset-2 pr-rail-offset-2 pt-2">
         <div className="overflow-hidden rounded-xl border border-border-strong bg-bg-elevated shadow-sm">
           <Btn
             onClick={onExpand}

@@ -316,6 +316,9 @@ class KiroPrerequisiteService:
         # Real-time cache bounding the store reads and their SEL audit events.
         self._identity_cache = _AUTH_FINGERPRINT_ABSENT
         self._identity_cache_at = 0.0
+        # The read cached callers that missed the cache share while it runs; see
+        # current_identity_fingerprint.
+        self._identity_shared_read: asyncio.Task[str] | None = None
         # Whether the read behind _identity_cache proved nobody is signed in; see
         # identity_absence_is_definitive.
         self._identity_cache_absence_definitive = False
@@ -412,10 +415,11 @@ class KiroPrerequisiteService:
         kiro-cli at all completes here. The install probe below answers from the same reader on that route.
         """
         from kiro_crew.acp_backends import selectable_backend_values
-        from kiro_crew.agent_sdk.backend_install import INSTALLED, probe_backend
+        from kiro_crew.agent_sdk.backend_install import probe_backend, startable_now
         from kiro_crew.agent_sdk.backends import (
             ACP_BACKEND_KAS,
             ACP_BACKENDS_INDEPENDENT_SETUP,
+            floor_denied_by_policy,
         )
 
         # Off the loop: the route reads the vault and kiro-cli's sign-in store.
@@ -454,8 +458,13 @@ class KiroPrerequisiteService:
             return False
         if backend not in selectable_backend_values():
             return False
+        if backend == ACP_BACKEND_KAS and floor_denied_by_policy():
+            # A policy that denies every harness leaves KAS listed only as the
+            # floor, and the KAS harness refuses every spawn
+            # (``FLOOR_DENIED_REFUSAL``): nothing here can start, so setup is not done.
+            return False
         state = await asyncio.to_thread(probe_backend, backend)
-        if state.installed != INSTALLED or state.restart_required:
+        if not startable_now(state, unknown_blocks=True):
             return False
         status = await self._dashboard_snapshot()
         kas_load_rejected: list[str] = []
@@ -507,6 +516,32 @@ class KiroPrerequisiteService:
         hints = await asyncio.to_thread(_resolve_config_set_hints)
         if hints is not None:
             result["config_set_hints"] = hints
+        from kiro_crew.edition import is_lts
+
+        if is_lts():
+            # An LTS build never offers kiro-cli, and KAS on Crew's own engine needs
+            # none, so the setup gate names the real reason a harness cannot start
+            # rather than a kiro-cli step (RFC crew-lts-edition D4). LTS only: an
+            # ``oss`` snapshot keeps its shape. Off-loop: the route reads config,
+            # the vault and kiro-cli's store.
+            result["kiro_cli_offered"] = False
+            result["kas_bundle_route"] = await asyncio.to_thread(self._kas_bundle_route)
+        elif await asyncio.to_thread(_probing._kiro_cli_outside_installation):
+            # Nothing this installation runs spawns kiro-cli, first run included:
+            # the gate skips every kiro-cli screen (an old copy's update, its probe
+            # failure) and shows the KAS card when KAS is configured. Only the LTS
+            # build also stops offering Kiro CLI, so ``kiro_cli_offered`` stays out.
+            result["kiro_cli_unused"] = True
+            result["kas_bundle_route"] = await asyncio.to_thread(self._kas_bundle_route)
+        from kiro_crew.agent_sdk.backends import FLOOR_DENIED_REFUSAL, floor_denied_by_policy
+
+        if floor_denied_by_policy():
+            # A policy that denies every harness keeps the floor listed only as a
+            # placeholder whose spawn refuses (``FLOOR_DENIED_REFUSAL``), so no setup
+            # surface may read the listed floor as success. Set at boot; no IO.
+            result["policy_denies_every_harness"] = True
+            # The spawn's own sentence, so the gate can name it with no backend row.
+            result["policy_refusal"] = FLOOR_DENIED_REFUSAL
         # A missing Kiro candidate cannot produce a sandbox_unavailable verdict,
         # and Kiro's delegated sandbox does not establish a Crew OS backend for
         # other harnesses. Use the runtime detector independently, off-loop because
@@ -517,7 +552,10 @@ class KiroPrerequisiteService:
 
         def sandbox_facts() -> tuple[bool, bool, list[str]]:
             from kiro_crew.agent_sdk.backends import registered_backends
-            from kiro_crew.agent_sdk.tool_gate import configured_harness_sandbox_mode, is_enforced
+            from kiro_crew.agent_sdk.tool_gate import (
+                configured_harness_sandbox_mode,
+                sandbox_floor_refusal,
+            )
 
             available = sandbox.detect_backend() != "none"
             # Whether a session could START with no OS backend: the platform
@@ -530,18 +568,17 @@ class KiroPrerequisiteService:
                 sandbox.unsandboxed_exec_permitted_by()
             ) and not sandbox._floor_mandates_sandbox(sandbox._governance_sandbox_floor())
             mask_applies = sandbox.credential_mask_applies(sandbox.configured_sandbox_mode())
-            # Where the configured tier drops the mask, a harness whose
-            # ``agent.harness_sandbox`` floor applies it is not held back.
+            # Where the configured tier drops the mask, a harness is held back only
+            # when the session start refuses it (``sandbox_floor_refusal``): one whose
+            # ``agent.harness_sandbox`` floor applies the mask, or one the Windows
+            # harness mask runs, is not.
             blocked = (
                 []
                 if mask_applies
                 else sorted(
                     backend
                     for backend in registered_backends()
-                    if is_enforced(backend)
-                    and not sandbox.credential_mask_applies(
-                        configured_harness_sandbox_mode(backend)
-                    )
+                    if sandbox_floor_refusal(backend, configured_harness_sandbox_mode(backend))
                 )
             )
             return available, unsandboxed_permitted, blocked

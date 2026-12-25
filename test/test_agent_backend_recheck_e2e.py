@@ -421,3 +421,69 @@ class TestGenerationFence:
         monkeypatch.setattr(client, "_self_served_bin_caches", {})
         driver.forget_cached_resolution(ACP_BACKEND_OPENCODE)
         assert client._resolution_epoch(ACP_BACKEND_CLAUDE) == 0
+
+
+class TestAMovedHarnessStartsFromItsNewPath:
+    """A row that reads installed is one the next session can start, with no re-check."""
+
+    @pytest.mark.parametrize("bare_override", [False, True])
+    async def test_a_self_served_harness(self, tmp_path, monkeypatch, bare_override):
+        from kiro_crew import env_node_windows
+        from kiro_crew.acp import client, launch
+        from kiro_crew.agent_sdk.backends import launch_for
+
+        old_dir, new_dir = tmp_path / "a", tmp_path / "b"
+        old_dir.mkdir()
+        new_dir.mkdir()
+        monkeypatch.setenv("PATH", os.pathsep.join([str(old_dir), str(new_dir)]))
+        monkeypatch.setattr(client, "augmented_path", lambda path: path)
+        # The host's own override, mise and npm folder could each answer for the fixture.
+        override_env = launch_for(ACP_BACKEND_DEEPSEEK).bin_env_var
+        monkeypatch.delenv(override_env, raising=False)
+        monkeypatch.setattr(client, "_mise_which", lambda _tool: None)
+        monkeypatch.setattr(env_node_windows, "npm_global_dirs", lambda _home: [])
+        old = _install(old_dir, "custom" if bare_override else _binary_name())
+        if bare_override:
+            # A name relative to the gateway's directory, not one PATH answers.
+            monkeypatch.chdir(old_dir)
+            monkeypatch.setenv(override_env, old.name)
+        first = (await launch.resolve_self_served_launch(ACP_BACKEND_DEEPSEEK))[0]
+        assert Path(first).samefile(old)
+
+        old.unlink()
+        # Gone everywhere: refused, and the miss is not cached, so a reinstall just works.
+        with pytest.raises(client.AcpError, match="not found"):
+            await launch.resolve_self_served_launch(ACP_BACKEND_DEEPSEEK)
+        new = _install(new_dir, _binary_name())
+
+        row = probe.probe_backend(ACP_BACKEND_DEEPSEEK)
+        assert row.installed == INSTALLED and probe.startable_now(row)
+        binary, argv, _label, _stderr = await launch.resolve_self_served_launch(
+            ACP_BACKEND_DEEPSEEK
+        )
+        assert argv[0] == binary and Path(binary).samefile(new)
+        assert launch._self_served_bin_caches[ACP_BACKEND_DEEPSEEK][0] == binary
+
+    async def test_the_claude_adapter(self, tmp_path, monkeypatch):
+        from kiro_crew.acp import client
+        from kiro_crew.acp.harness import claude
+        from kiro_crew.agent_sdk.drivers import acp as driver
+
+        stale = ([str(tmp_path / "gone" / "index.js")], "")
+        moved = tmp_path / "index.js"
+        moved.write_text("", encoding="utf-8")
+        monkeypatch.setattr(claude, "_claude_acp_argv_cache", stale)
+        monkeypatch.setattr(claude, "_resolve_claude_acp_bin", lambda: (None, "/searched"))
+        with pytest.raises(client.AcpError, match="not found"):
+            await claude._resolve_claude_argv()
+        assert claude._claude_acp_argv_cache is stale
+
+        monkeypatch.setattr(claude, "_resolve_claude_acp_bin", lambda: ([str(moved)], ""))
+        read = []
+        monkeypatch.setattr(
+            client, "_claude_adapter_known_version", lambda argv: read.append(argv) or "999.0.0"
+        )
+        assert driver.claude_adapter_honours_session_options() is True
+        assert read == [[str(moved)]]
+        assert await claude._resolve_claude_argv() == [str(moved)]
+        assert claude._claude_acp_argv_cache == ([str(moved)], "")

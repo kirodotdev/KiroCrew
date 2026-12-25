@@ -13,7 +13,7 @@ reaches every caller.
 
 Instance fields written: ``_agent_turn_callback``.
 
-Instance fields read: ``_agent_turn_callback``, ``_handle``.
+Instance fields read: ``_agent_turn_callback``, ``_handle``, ``essential_delivery``.
 """
 
 from __future__ import annotations
@@ -46,11 +46,16 @@ def agent_turn_pending(self: AcpSessionProvider) -> bool:
 async def stream_unsolicited(
     self: AcpSessionProvider, timeout: float | None = None
 ) -> AsyncGenerator[Any, None]:
-    """The turn the agent started on its own, under this chat's shared-turn claim."""
+    """The turn the agent started on its own, under this chat's shared-turn claim.
+
+    It sends nothing, but the agent can compact in it, which drops the blocks the
+    delivery receipts say the conversation holds.
+    """
     claim = self._claim_shared_turn()
     try:
         async with aclosing(self._handle.stream_unsolicited(timeout)) as events:
             async for event in events:
+                self.essential_delivery.note_event(event)
                 yield event
     finally:
         await self._end_shared_turn(claim)

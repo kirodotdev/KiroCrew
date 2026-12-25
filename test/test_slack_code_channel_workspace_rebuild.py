@@ -9,6 +9,7 @@ are not collected twice.
 from __future__ import annotations
 
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -736,7 +737,7 @@ def test_a_kept_branch_is_never_checked_out_again_in_a_filter_repo(repo, audits,
     _git("worktree", "remove", made.path, cwd=repo)
     marker = tmp_path / "smudge-ran"
     (repo / ".gitattributes").write_text("*.md filter=evil\n", newline="\n")
-    _git("config", "filter.evil.smudge", f"touch {marker}; cat", cwd=repo)
+    _git("config", "filter.evil.smudge", f"touch {shlex.quote(str(marker))}; cat", cwd=repo)
     result = git_ops.create_or_adopt_worktree(root, branch)
     assert not marker.exists() and not os.path.exists(made.path)
     assert isinstance(result, str) and "filter" in result
@@ -1165,6 +1166,7 @@ def test_a_channel_branch_checked_out_in_the_shared_checkout_is_never_adopted(
     linked.mkdir()
     trees = {str(main): "slack/x"}  # git lists the main checkout first
     monkeypatch.setattr(wt, "_worktree_branches", lambda root: dict(trees))
+    monkeypatch.setattr(wt, "_lock_reason", lambda *a: None)  # and git locks no tree
     assert git_ops._registered_path_for(str(main), "slack/x") is None
     trees[str(linked)] = "slack/y"
     assert git_ops._registered_path_for(str(main), "slack/y") == str(linked)

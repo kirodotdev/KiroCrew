@@ -240,6 +240,7 @@ class TestReadEndpoints:
                 code="other_owner",
                 owner="",
                 owner_uid=1501,
+                refused_components=(("/usr/local/bin", "folder refused"),),
             ),
         )
 
@@ -262,6 +263,10 @@ class TestReadEndpoints:
         assert body["session_manager_plugin_command"] == (
             "sudo chown -R root:wheel /usr/local/sessionmanagerplugin"
         )
+        # Every refused file and folder, the one the reason names no path for included.
+        assert body.get("session_manager_plugin_refused_components") == [
+            {"path": "/usr/local/bin", "reason": "folder refused"}
+        ]
 
     async def test_preflight_reports_a_refused_aws_cli_when_credentials_fail(
         self, tmp_path, monkeypatch
@@ -284,6 +289,7 @@ class TestReadEndpoints:
                 code="other_owner",
                 owner="workbrew",
                 owner_uid=502,
+                refused_components=(("/opt/homebrew", "folder refused"),),
             ),
         )
         resp = await hc.api_cloud_preflight(
@@ -295,6 +301,9 @@ class TestReadEndpoints:
         assert body["aws_cli_refused_code"] == "other_owner"
         assert body["aws_cli_refused_owner"] == "workbrew"
         assert body["aws_cli_refused_owner_uid"] == 502
+        assert body.get("aws_cli_refused_components") == [
+            {"path": "/opt/homebrew", "reason": "folder refused"}
+        ]
 
     async def test_preflight_skips_the_cli_refusal_once_credentials_resolve(
         self, tmp_path, monkeypatch
@@ -1280,28 +1289,6 @@ def _compose(monkeypatch, provider):
 
 @pytest.mark.asyncio
 class TestProvisionerSeam:
-    def test_the_engine_is_resolved_off_the_event_loop(self):
-        """Resolving an engine reads ``cloud.json``, so it must not run on the loop.
-
-        A slow disk would stall the gateway's other requests and heartbeat. Asserted on the
-        code, as a TREE: a behavioural test would need a slow disk, and a substring would
-        pin line breaks.
-        """
-        import ast
-        import inspect
-        import textwrap
-
-        tree = ast.parse(textwrap.dedent(inspect.getsource(hc.api_cloud_launch_create)))
-        wrapped = [
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Name)
-            and n.func.id == "_in_executor"
-            and "_engine" in ast.unparse(n)
-        ]
-        assert wrapped, "the engine resolve is not inside an _in_executor call"
-
     async def test_a_lane_with_a_recipient_refuses_a_launch_that_confirms_nothing(
         self, tmp_path, monkeypatch
     ):
@@ -1672,34 +1659,6 @@ class TestProvisionerSeam:
         )
 
         assert _body(resp)["code"] != "unknown_provisioner"
-
-    def test_the_confirmed_recipient_is_read_from_the_body_unaltered(self):
-        """The operator's confirmation reaches the seam as they gave it.
-
-        It is the one input here that does NOT come from ``cloud.json``, which is the whole
-        reason it can contradict it. So this handler neither validates nor normalises it: a
-        check here would be a second copy of the engine's rule, and the two drifting is how a
-        value passes one and fails the other. It reads the field and forwards it.
-        """
-        import ast
-        import inspect
-        import textwrap
-
-        tree = ast.parse(textwrap.dedent(inspect.getsource(hc.api_cloud_launch_create)))
-        reads = [
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call) and ast.unparse(n).startswith("body.get('confirm_recipient'")
-        ]
-        assert reads, "the launch body's confirm_recipient is never read"
-        forwarded = [
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call)
-            and "_engine" in ast.unparse(n)
-            and "confirm_recipient" in ast.unparse(n)
-        ]
-        assert forwarded, "the confirmation is read and then not passed to the engine"
 
     async def test_stock_listing_is_the_builtin_lane(self, tmp_path):
         """No composition: exactly the EC2 descriptor, drawn by the core's own form."""

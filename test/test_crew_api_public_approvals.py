@@ -375,7 +375,7 @@ async def test_records_that_cannot_be_read_are_unavailable(client, monkeypatch) 
 @pytest.mark.parametrize("operation", [LIST, READ], ids=["list", "read"])
 async def test_the_spec_says_what_is_served_and_what_is_not(client, operation) -> None:
     assert operation["x-crew-status"] == "available"
-    assert operation["x-crew-available-to"] == "owner"
+    assert operation["x-crew-available-to"] == ["owner", "app"]
     assert operation["x-crew-stability"] == "preview"
     mark = operation["x-crew-not-served-yet"]
     assert set(mark) == {"response-headers"}
@@ -392,9 +392,10 @@ async def test_the_spec_says_what_is_served_and_what_is_not(client, operation) -
     await running.release()
 
 
-def test_the_decision_route_is_still_planned() -> None:
+def test_the_decision_route_serves_only_the_embed_page() -> None:
+    # Its handler and cases: crew_api_embed_decision, test_crew_api_embed.py.
     decision = PATHS["/v1/crew/approvals/{approval_id}/decision"]["post"]
-    assert "x-crew-status" not in decision
+    assert (decision["x-crew-status"], decision["x-crew-available-to"]) == ("available", ["embed"])
 
 
 @pytest.mark.parametrize(

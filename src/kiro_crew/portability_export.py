@@ -59,10 +59,16 @@ if TYPE_CHECKING:
 
 
 def _wal_checkpoint(db_path: Path) -> None:
+    """Fold what the WAL can give up into *db_path* without waiting on anyone.
+
+    PASSIVE never takes the writer lock or waits for a reader, so an open read
+    transaction cannot stall the gateway's memory writes. The export's
+    backup reads committed WAL pages itself, so it does not need a full fold.
+    """
     if db_path.is_file():
         try:
             conn = sqlite3.connect(str(db_path))
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
             conn.close()
         except Exception:
             logger.debug("WAL checkpoint failed for %s", db_path)
@@ -287,7 +293,7 @@ def _walk_pinned(
 def _open_verified(target: str, root_real: str, *, fenced_ok: bool = False) -> int | None:
     """Open *target* without following a link at its name, and vet the descriptor.
 
-    Split out so :func:`_open_inside` can hold the ancestor pins across the whole
+    Split out so :func:`_open_contained_file` can hold the ancestor pins across the whole
     of it: the descriptor checks below are only worth anything while the path they
     were reached through is still the path that was verified.
 
@@ -389,7 +395,7 @@ def _add_from_fd(zf: zipfile.ZipFile, fd: int, arcname: str) -> None:
     """Stream the bytes behind *fd* into *zf* as *arcname*.
 
     ``ZipFile.write`` takes a NAME and opens it itself, which is the re-open
-    :func:`_open_inside` exists to remove, so the entry is built by hand instead.
+    :func:`_open_contained_file` exists to remove, so the entry is built by hand instead.
     Streaming rather than reading the file whole is deliberate: a workspace file
     has no size bound here, and the export copies one of any size.
 

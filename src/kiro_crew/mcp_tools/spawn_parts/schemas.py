@@ -2,7 +2,7 @@
 
 :func:`schemas` builds the descriptors ``tools/list`` answers from for the spawn domain,
 reading the live sub-agent cap for a description. :func:`_agent_roster_hint` is the short
-roster the ``spawn_run`` parameters carry, and :func:`_parent_allowlist_filter` narrows a
+roster ``spawn_run``'s description ends with, and :func:`_parent_allowlist_filter` narrows a
 roster to the agents the calling parent may spawn, for the hint and for ``spawn_list``.
 The handlers that run these tools are the other half:
 ``kiro_crew.mcp_tools.spawn.HANDLERS`` maps each name advertised here to one of them.
@@ -28,14 +28,12 @@ from kiro_crew import subagent_standalone
 from kiro_crew.agent_discovery import (
     SCOPE_GLOBAL,
     _kiro_agents_dir,
-    _read_agent_spec,
     is_internal_agent_spec,
     list_agents,
+    parsed_agent_specs,
     spec_is_toolless,
 )
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING
-from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_TURNS
 from kiro_crew.execution_context import read_session_execution
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key
 from kiro_crew.mcp_listing_relay import built_for_a_tool_server
@@ -47,7 +45,7 @@ from kiro_crew.validation import (
     SPAWN_STATUS_OFFSET_MAX,
 )
 
-# Roster carried in the spawn_run parameter descriptions. Kept small on purpose:
+# Roster carried in the spawn_run description. Kept small on purpose:
 # a tool description is always-on context in every session, so this buys
 # self-correction for a few dozen characters, not a full agent listing.
 _MAX_ROSTER_NAMES = 8
@@ -121,23 +119,24 @@ def _toolless_agent_names(rows: Iterable[Any]) -> set[str]:
 
     The spec judged is the one a spawn of that name runs: the declared-name resolver
     with ``agent.spec_pins`` applied (``declared_spec_claim``), not the file a roster
-    row kept, which may be another claimant's. Each file in the user-level folder is
-    read once through the hardened spec reader. A row with no file name, a name the
-    resolver refuses (an ambiguous or broken pin), or a spec that cannot be read, is
-    not tool-less (no mark is the safe answer). A name no file declares falls back to
-    the row's own file. A row of another scope is not judged and stays unmarked: the
-    rosters list the user-level folder only, and the resolver judges only specs in
-    that folder. Blocking: the caller holds the roster's own ``try``.
+    row kept, which may be another claimant's. The user-level specs come from the
+    hardened ``parsed_agent_specs`` snapshot, revalidated by the folder signature
+    ``list_agents`` uses, so a build while no spec changed opens no spec file. A row
+    with no file name, a name the resolver refuses (an ambiguous or broken pin), or a
+    spec that cannot be read, is not tool-less (no mark is the safe answer). A name no
+    file declares falls back to the row's own file. A row of another scope is not
+    judged and stays unmarked: the rosters list the user-level folder only, and the
+    resolver judges only specs in that folder. Blocking: the caller holds the roster's
+    own ``try``.
     """
     from kiro_crew.agent_discovery import (
         AgentSpecPinError,
         AmbiguousAgentSpecError,
         declared_spec_claim,
     )
-    from kiro_crew.agent_spec_format import iter_agent_spec_files
 
     agents_dir = _kiro_agents_dir()
-    parsed: list[tuple[Any, Any]] | None = None
+    parsed: list[tuple[dict[str, Any], Any]] | None = None
     by_file: dict[str, Any] = {}
     names: set[str] = set()
     for row in rows:
@@ -147,10 +146,7 @@ def _toolless_agent_names(rows: Iterable[Any]) -> set[str]:
         if getattr(row, "scope", SCOPE_GLOBAL) != SCOPE_GLOBAL:
             continue
         if parsed is None:
-            parsed = [
-                (_read_agent_spec(path, operation="spawn_roster", source="subagent"), path)
-                for path in iter_agent_spec_files(agents_dir)
-            ]
+            parsed = parsed_agent_specs(agents_dir, operation="spawn_roster", source="subagent")
             by_file = {path.name: spec for spec, path in parsed}
         try:
             claim = declared_spec_claim(
@@ -194,12 +190,12 @@ def _roster_with_tools_first(
 
 
 def _agent_roster_hint() -> str:
-    """Valid agent names, for the ``agent``/``agents`` parameter descriptions.
+    """Valid agent names, for the end of ``spawn_run``'s description.
 
     The roster is otherwise reachable only through ``spawn_list``'s OUTPUT, so a
     caller that goes straight to ``spawn_run`` never sees it and invents
-    plausible-sounding names instead. Putting it in the parameter
-    description puts it in front of exactly the caller that needs it.
+    plausible-sounding names instead. It is in the tool's description, not in the
+    ``agent`` parameter's: Codex shows no field text of a tool this size.
 
     ADVISORY only, and deliberately never a gate: this process scans the
     user-level agents directory, while the gateway ALSO accepts a project-scope
@@ -285,12 +281,13 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
     # high ceiling: free host memory bounds each start beneath it, which is what
     # the memory note says. A snapshot at tool-list time is fine: this is
     # advisory guidance, not an enforced limit, and SubagentManager
-    # auto-queues any overflow regardless.
+    # auto-queues any overflow regardless. That overflow rule is each tool's own
+    # description's to state, unconditionally ("past the cap it queues"), so a list
+    # whose config could not be read, which prints no cap, still says it.
     _queue_note = (
         "; each start also waits until host memory can hold it, so a wide batch "
-        "may start in waves. Submit only useful, ready independent tasks. Overflow "
-        "queues automatically; capacity is a ceiling, not a target. Keep dependent "
-        "tasks for a later batch."
+        "may start in waves. Submit only useful, ready independent tasks; capacity "
+        "is a ceiling, not a target. Keep dependent tasks for a later batch."
     )
     # A names-only caller discards every description, so none of the live cap,
     # the cwd roots or the roster scan below runs for it: the three values exist
@@ -303,9 +300,18 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         # Both spawn ``cwd`` descriptions end with the roots the admission gate hands
         # ``validate_cwd``, so the model sees the rule before a refusal teaches it. An
         # unreadable config names the setting and no roots: the gate then refuses
-        # every cwd too.
+        # every cwd too. A config that did not parse reads as no roots, the gate's
+        # rule (``subagent_backend_guards.allowed_cwd_roots``), spelled here so a tool
+        # server does not load that module for one line.
         try:
-            _roots = list(KiroCrewConfig.load().agent.subagent_cwd_allowed_roots)
+            from kiro_crew.config.unparsed import read_as_defaults
+
+            _loaded = KiroCrewConfig.load()
+            _roots = (
+                []
+                if read_as_defaults(_loaded)
+                else list(_loaded.agent.subagent_cwd_allowed_roots or [])
+            )
         except Exception:
             _cwd_hint = " Must be under an agent.subagent_cwd_allowed_roots entry."
         else:
@@ -329,80 +335,79 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 _max_sub = 0
             _cap_hint = (
                 f" Your configured sub-agent ceiling is {_max_sub}; the cap actually in "
-                "force may be lower (the adaptive controller is not readable from this "
-                "process -- resource_status reports it)" + _queue_note
+                "force may be lower (resource_status reports it)" + _queue_note
                 if _max_sub > 0
                 else ""
             )
-        # The valid agent names, read once and shared by every agent-taking field
-        # below, so a caller that never called spawn_list still sees them.
+        # The valid agent names, read once, so a caller that never called spawn_list
+        # still sees them. They ride once, at the end of spawn_run's description:
+        # every agent-taking field points there (and at spawn_list) instead of
+        # repeating the roster in a second always-on copy.
         _agent_hint = _agent_roster_hint()
     # Context-scope switches, shared by spawn_run and spawn_sub_agents so the
     # rule cannot drift between them. The model reads these descriptions at
     # call time, which is why the rule lives here and not only in the prompt.
+    # A parameter states its own semantics only; a cost the whole call shares (the
+    # dedicated process) is stated once, in the tool description.
     _context_group_props = {
         "include_memory": {
             "type": "boolean",
             "description": (
-                "Unset follows the agent.subagent_memory setting (on by default). Set "
-                "false when your task text fully specifies the work; put any fact the "
-                "child needs from your memory in the task. Keep true for open-ended "
-                "work on the user's own history."
+                "Unset follows agent.subagent_memory (on by default). False when your "
+                "task text fully specifies the work (put any fact the child needs from "
+                "your memory in it); true for open-ended work on the user's own history."
             ),
         },
         "include_lessons": {
             "type": "boolean",
             "description": (
-                "Default true. Set false ONLY when the sub-agent purely reads and "
-                "reports (search, summarize, analyze, review). Keep true whenever it "
-                "writes code, edits files, runs git, or pushes — the user's learned "
-                "corrections live here and a sub-agent without them repeats mistakes "
-                "the user already corrected."
+                "Default true. False ONLY when the sub-agent purely reads and reports "
+                "(search, summarize, analyze, review). Keep true whenever it writes "
+                "code, edits files, runs git or pushes: without the user's learned "
+                "corrections it repeats mistakes the user already corrected."
             ),
         },
         "include_project": {
             "type": "boolean",
             "description": (
-                "Default true. Set false when the work is outside the active project "
-                "tree: web research, a different repo, pure reasoning."
+                "Default true. False for work outside the active project tree: web "
+                "research, another repo, pure reasoning."
             ),
         },
     }
     # Shared by spawn_run and spawn_sub_agents so the rule cannot drift between
     # them, like the context-scope switches above.
     _SILENT_DESC = (
-        "Default false. Set true when YOU collect the results yourself (polling "
-        "spawn status, a blocking wait) and the user should not be notified per "
-        "completion: it drops the completion notifications (the dashboard bell "
-        "note, and under a cron the channel post of the cron's reply) — "
-        "failed and cancelled completions included. Delivery is unchanged — "
-        "results still arrive and remain readable — and approval and "
-        "injection-failure alerts still ring. Spawns under a silent cron are "
-        "always silent, with or without this flag."
+        "Default false. Set true when YOU collect the results (spawn_status, a "
+        "blocking wait): drops the per-completion notifications (the dashboard bell; "
+        "under a cron, its channel post), failed and cancelled ones included. Results "
+        "still arrive and stay readable; approval and injection-failure alerts still "
+        "ring. Spawns under a silent cron are always silent, with or without it."
     )
     return [
         {
             "name": "spawn_run",
             "description": (
-                "Spawn subagent(s) to run tasks in the background. "
+                "Run subagent task(s) in the background. "
                 "One task is almost always faster done yourself: spawn for two or more "
                 "independent tasks, or when a step would flood your context with bulk output. "
-                "Returns immediately — results arrive as [Subagent completion event] "
-                "messages in your conversation. For parallel work, use 'tasks' array. "
-                "Tasks are automatically batched if they exceed the concurrency limit."
+                "Returns immediately; results arrive as [Subagent completion event] "
+                "messages. If you are a subagent, none reach you: use spawn_sub_agents, "
+                "which returns results in your turn. "
+                "Parallel work goes in `tasks` (one wave; past the cap it queues)."
                 + _cap_hint
-                + " Validate all results before declaring the user task complete."
-                " Follow the returned parent-work boundary; do not poll or duplicate child work."
-                " If result batches from a previous spawn are still arriving,"
-                " do not start a new spawn until all of them have been"
-                " delivered and processed."
-                " A shared-session spawn costs about 200ms and little memory; a per-spawn"
+                + " Follow the returned parent-work boundary; do not poll or duplicate child"
+                " work. Validate all results before declaring the user task complete."
+                " A shared-session spawn takes ~200ms and little memory; a per-spawn"
                 " model or reasoning_effort can run each subagent in its own process"
                 " (~3-5s, ~0.55 GB), so check resource_status before a wide wave."
-                " A memory-pressure refusal means take a lighter path; an unknown agent"
-                " name means pick from the returned roster. awaiting_approval means the"
-                " run launched and waits on the parent's approval surface, not that it"
-                " failed: tell the user and end your turn."
+                " A memory-pressure refusal means take a lighter path."
+                " awaiting_approval means the run launched and waits on the parent's"
+                " approval surface, not that it failed: tell the user and end your turn."
+                " An unknown agent name is refused, never replaced by the default: do not"
+                " guess."
+                # Last, so a harness that cuts a long description cuts names only.
+                + _agent_hint
             ),
             "inputSchema": {
                 "type": "object",
@@ -435,157 +440,148 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                                 "backend": {"type": "string"},
                                 "label": {"type": "string"},
                                 "light": {"type": "boolean"},
+                                "task_kind": {
+                                    "type": "string",
+                                    "description": "Overrides task_kind for this task.",
+                                },
                             },
                             "required": ["task"],
                             "additionalProperties": False,
                         },
                         "description": (
-                            "Multiple tasks to run in parallel as one wave. Each entry is a "
-                            "prompt string, or an object {task, model?, "
-                            "reasoning_effort?, backend?, label?, light?} whose fields override the "
-                            "call's batch-wide value for that task only, e.g. the same review "
-                            "prompt on two models or two backends, delivered together."
+                            "Tasks for one parallel wave, whose results arrive together: "
+                            "each a prompt string, or an object of only these fields, "
+                            "{task, model?, reasoning_effort?, backend?, label?, light?, "
+                            "task_kind?}, which override this call's batch-wide value for "
+                            "that task (e.g. one review prompt on two models or two "
+                            "backends). Give `task` or `tasks`, never both."
                         ),
                     },
                     "agent": {
                         "type": "string",
-                        "description": (
-                            "Agent name for the subagent. An unknown name is REFUSED, "
-                            "never silently replaced by the default, so use a name from "
-                            "this list (or spawn_list) instead of guessing."
-                        )
-                        + _agent_hint,
+                        "description": "Agent name, from this tool's description or spawn_list.",
                     },
                     "crew": {
                         "type": "string",
                         "description": (
-                            "Bot name from select_crew or route_crew. "
-                            "Selects that member's memory and provider template; agent "
-                            "alone selects a template. Naming a member is enough; its "
-                            "Triggers only steer automatic selection. Omit to inherit the "
-                            "current member. Applies to every task."
+                            "Bot name from select_crew or route_crew: selects that "
+                            "member's memory and provider template (agent alone selects a "
+                            "template). Naming a member is enough; its Triggers only steer "
+                            "automatic selection. Omit to inherit the current member. "
+                            "Applies to every task."
                         ),
                     },
                     "target_member": {
                         "type": "string",
                         "description": (
-                            "Explicit target Bot. Uses its existing memory without "
-                            "copying the parent's learning. Omit to inherit the current member."
+                            "Explicit target Bot: uses its existing memory, not a copy of "
+                            "the parent's learning. Omit to inherit the current member."
                         ),
                     },
                     "agents": {
                         "type": "array",
                         "items": {"type": "string"},
                         "description": (
-                            "Agent names corresponding to each task in 'tasks' array. "
-                            "Same rule as 'agent', which lists the valid names: every "
-                            "name here must already exist."
+                            "Agent names corresponding to each task in 'tasks' array. Same "
+                            "rule as 'agent': every name here must already exist."
                         ),
                     },
                     "max_turns": {
                         "type": "integer",
                         "minimum": 0,
-                        "maximum": SUBAGENT_MAX_TURNS_CEILING,
                         "description": (
-                            "Override tool-call budget for this spawn "
-                            f"(0-{SUBAGENT_MAX_TURNS_CEILING}; 0 or omitted uses the "
-                            f"config default, {DEFAULT_SUBAGENT_MAX_TURNS} when unset)"
+                            "Tool-call limit; the partial result is kept (0 or more; 0 or "
+                            "omitted is no limit)"
                         ),
                     },
                     "cwd": {
                         "type": "string",
                         "description": (
-                            "Optional absolute path to launch the subagent subprocess in, "
-                            "instead of the default sandbox. Enables cwd-relative resource globs "
-                            "(.kiro/steering, AGENTS.md, CLAUDE.md) to resolve against this directory. "
-                            "Applies to all tasks in a batch spawn." + _cwd_hint
+                            "Absolute path to launch in instead of the default sandbox; "
+                            "cwd-relative globs (.kiro/steering, AGENTS.md, CLAUDE.md) "
+                            "resolve against it. Batch-wide." + _cwd_hint
                         ),
                     },
                     "isolate": {
                         "type": "string",
                         "enum": ["worktree"],
                         "description": (
-                            "Optional. 'worktree' gives each task its own git worktree of "
-                            "cwd's repository, detached at HEAD; uncommitted changes are "
-                            "not copied. Needs 'cwd'."
+                            "'worktree': each task gets its own git worktree of cwd's "
+                            "repository, detached at HEAD (uncommitted changes are not "
+                            "copied). Needs `cwd`. Without it, tasks in one cwd share its "
+                            "checkout and git index."
                         ),
                     },
                     "model": {
                         "type": "string",
                         "description": (
                             "Optional model override for the subagent (e.g. 'deepseek-3.2', "
-                            "'claude-haiku-4.5'). When set, the subagent runs on this model "
-                            "instead of the gateway default. Model ids are per backend: on "
-                            "the kiro backend list them with "
-                            "`kiro-cli chat --list-models --format json`; another backend "
-                            "(e.g. codex) accepts only ids from its own model list and "
-                            "refuses ids from kiro's catalog. Setting it can force the "
-                            "dedicated-process path (~3-5s start, ~0.55 GB per subagent)."
+                            "'claude-haiku-4.5'): ONE id, from the target backend's own list "
+                            "(`kirocrew models --json` lists the default harness's); two "
+                            "models go in `tasks`. Omitted: what the sub-agent settings "
+                            "pick, not necessarily your model. Setting it can force the "
+                            "dedicated-process path."
                         ),
                     },
                     "backend": {
                         "type": "string",
                         "description": (
-                            "Optional backend (agent harness) for the subagent(s), e.g. "
-                            "'kiro', 'claude', 'codex': the run starts on that harness "
-                            "instead of the gateway default, so one orchestrator can hand "
-                            "each task to the harness that suits it. A backend that is "
-                            "unavailable AT SPAWN TIME is REFUSED with the list of "
-                            "available ones (and its install command when it is only "
-                            "missing), never replaced by the default. Pass 'model' as an "
-                            "id from THAT backend's list. Batch-wide; a tasks[] object can "
-                            "override it per task. A spawn_continue follow-up asks for the "
-                            "run's backend. Omitted in a session that was created on a "
-                            "harness (session_create `backend`), the run starts on that "
-                            "same harness, unless it names `crew`."
+                            "Agent harness for the run, e.g. 'kiro', 'claude', 'codex'. "
+                            "One unavailable AT SPAWN TIME is REFUSED with the available "
+                            "list (and its install command when it is only missing), never "
+                            "replaced by the default. Batch-wide; a tasks[] object can "
+                            "override it. Omitted: the configured route (a Bot's pin, the "
+                            "member route or the gateway default); in a session created on "
+                            "a harness (session_create `backend`), that harness, unless "
+                            "`crew` is named. A spawn_continue follow-up asks for the "
+                            "run's backend."
                         ),
                     },
                     "reasoning_effort": {
                         "type": "string",
                         "description": (
-                            "Optional reasoning-effort override for the subagent(s): "
-                            "'low', 'medium', 'high', 'xhigh', or 'max' (empty/absent "
-                            "= unset). Batch-wide — applies to every task in this "
-                            "call and wins over the configured subagent role pin. "
-                            "Setting it forces the dedicated-process path: each "
-                            "subagent runs its own process (~3-5s start, ~0.55 GB) "
-                            "instead of session sharing (~200ms, near-zero memory), "
-                            "so weigh it on a wide fan-out. Models that do not "
-                            "support effort ignore the level, but the process cost "
-                            "is still paid."
+                            "'low', 'medium', 'high', 'xhigh' or 'max' (empty = unset). "
+                            "Batch-wide; wins over the configured subagent role pin. Forces "
+                            "the dedicated-process path; a model without effort ignores the "
+                            "level but the process is still paid for."
                         ),
                     },
                     "light": {
                         "type": "boolean",
                         "description": (
-                            "Mark a helper job (search, lookup, run-and-report, summarize) "
-                            "so it runs on the cheaper model and lower effort the user "
-                            "configured for helpers. Leave it off for design, "
-                            "review, and edits. Takes effect only when "
-                            "agent.subagent_light_tier is on, and only for a "
-                            "model or reasoning_effort this call leaves unset. Batch-wide; a "
-                            "tasks[] object's own true or false wins for that task."
+                            "A helper job (search, lookup, run-and-report, summarize): runs "
+                            "on the cheaper model and lower effort the user configured for "
+                            "helpers, when agent.subagent_light_tier is on, for a model or "
+                            "reasoning_effort this call leaves unset. Off for design, "
+                            "review and edits. Batch-wide; a tasks[] object's own value "
+                            "wins."
+                        ),
+                    },
+                    "task_kind": {
+                        "type": "string",
+                        "enum": ["coding", "research", "writing", "review"],
+                        "description": (
+                            "What the work is: picks the owner's default model and effort "
+                            "for that kind, if set; only this call's own pick outranks it."
                         ),
                     },
                     "label": {
                         "type": "string",
                         "description": (
-                            "Optional short name for the task, shown in the dashboard's "
-                            "task box and in this tool's result instead of the task text "
+                            "Short name for the task, shown in the dashboard's task box and "
+                            "in this tool's result instead of the task text "
                             f"(one line, at most {SPAWN_LABEL_MAX_CHARS} characters; longer "
-                            "is cut). Display only: the subagent still receives the task "
-                            "text. Batch-wide; a tasks[] object can set its own."
+                            "is cut). The subagent still receives the task text. "
+                            "Batch-wide; a tasks[] object can set its own."
                         ),
                     },
                     "keep": {
                         "type": "boolean",
                         "description": (
-                            "Optional. ALL runs are already continuable "
-                            "best-effort (~1h retention) via spawn_continue — "
-                            "keep=true additionally guarantees resumability "
-                            "(dedicated process) and extends retention to "
-                            "several hours upfront. Use for a run you know is "
-                            "a long-lived delegation workstream."
+                            "Every run is already continuable best-effort (~1h) via "
+                            "spawn_continue; keep=true guarantees resumability (dedicated "
+                            "process) and keeps it several hours. For a long-lived "
+                            "delegation workstream."
                         ),
                     },
                     "silent": {
@@ -634,11 +630,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     "max_turns": {
                         "type": "integer",
                         "minimum": 0,
-                        "maximum": SUBAGENT_MAX_TURNS_CEILING,
                         "description": (
-                            "Override tool-call budget for this turn "
-                            f"(0-{SUBAGENT_MAX_TURNS_CEILING}; 0 or omitted uses the "
-                            "config default)"
+                            "Tool-call limit for this turn; its partial result is kept "
+                            "(0 or more; 0 or omitted is no limit)"
                         ),
                     },
                     "model": {"type": "string", "description": "Model override"},
@@ -721,6 +715,27 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             },
         },
         {
+            "name": "spawn_stop",
+            "description": (
+                "Stop a subagent run YOU started that is running or still queued, "
+                "the same stop as the dashboard card's Stop; a queued run never "
+                "starts. The run's completion event carries its outcome. A run "
+                "another session started is refused, a finished run answers "
+                "not_running, and a harness-native sub-agent (native:*) answers "
+                "not_stoppable."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agent_id": {
+                        "type": "string",
+                        "description": "The run's id (from spawn_run/spawn_list)",
+                    },
+                },
+                "required": ["agent_id"],
+            },
+        },
+        {
             "name": "spawn_list",
             "description": (
                 "List all running, queued (accepted, not yet started) and completed "
@@ -731,16 +746,12 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         {
             "name": "spawn_status",
             "description": (
-                "Retrieve a subagent's live status and partial transcript while it runs, "
-                "or its full retained transcript after completion. The completion event "
-                "gives a summary plus the transcript path — use this tool (or the read/grep "
-                "tools on the path) to read the rest instead of re-running the subagent. "
-                "For large transcripts, page with offset/limit (line-based, like reading "
-                "code) or filter with grep (regex) rather than pulling the whole thing into "
-                "context. While a run is still going the partial transcript is a live view "
-                "that grows (and past the manager's bound is truncated from the front), so "
-                "line offsets can shift between polls and offset/limit paging is best-effort "
-                "until completion. Terminal responses include elapsed time and credit "
+                "Read a subagent's live status and partial transcript while it runs, or its "
+                "retained transcript after it ends, instead of re-running it (the completion "
+                "event's transcript path also works with the read and grep tools). Page a "
+                "large transcript with offset/limit (lines) or filter it with grep; while "
+                "the run is going the view grows and is cut from the front, so offsets can "
+                "shift until it completes. A finished run reports elapsed time and credit "
                 "usage when recorded."
             ),
             "inputSchema": {
@@ -784,13 +795,12 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         {
             "name": "spawn_sub_agents",
             "description": (
-                "Spawn one or more sub-agents and BLOCK until all complete. Each sub-agent "
-                "gets its own session with full tool access. Returns their collected results "
-                "in one reply; a sub-agent the spawn gate deferred is reported with why it "
-                "waits, and its result arrives later as a completion event. "
-                "Use spawn_run instead unless the user explicitly asks to wait for results "
-                "before continuing — spawn_run keeps the chat responsive and shows a task "
-                "card while sub-agents work in the background." + _cap_hint
+                "Spawn sub-agents (past the cap they queue) and BLOCK until all complete; "
+                "each runs in its own session with full tool access, and the reply collects "
+                "their results (one the spawn gate deferred is reported with why it waits; "
+                "its result arrives later as a completion event). Use spawn_run instead "
+                "unless you are a subagent or the user explicitly asks to wait for the "
+                "results: it keeps the chat responsive and shows a task card." + _cap_hint
             ),
             "inputSchema": {
                 "type": "object",
@@ -802,12 +812,18 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                             "properties": {
                                 "agent_or_mode": {
                                     "type": "string",
-                                    "description": "Agent name for the sub-agent. An "
-                                    "unknown name is refused, not defaulted." + _agent_hint,
+                                    # The roster rides once, in spawn_run's description.
+                                    "description": "Agent name, from spawn_list or "
+                                    "spawn_run's description. An unknown name is refused, "
+                                    "not defaulted.",
                                 },
                                 "prompt": {
                                     "type": "string",
-                                    "description": "Task/prompt for the sub-agent",
+                                    # A brief, held to the bound spawn_run's are: the
+                                    # handler refuses a longer prompt (``spawn_sub_agents``
+                                    # in ``wave.py``).
+                                    "maxLength": MAX_LONG_STRING,
+                                    "description": "Task/prompt for the sub-agent." + _BRIEF_LIMIT,
                                 },
                             },
                             "required": ["prompt"],
@@ -832,25 +848,17 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         {
             "name": "resource_status",
             "description": (
-                "Check current host resource headroom BEFORE starting a heavy "
-                "step — a full test suite, a large build, or a big parallel "
-                "sub-agent wave. Returns available memory, CPU load, and an "
-                "advisory posture (ample / tight / critical) plus the sub-agent "
-                "cap ACTUALLY in force right now against your configured max "
-                "(and why it is lower, when it is), so you can decide whether to "
-                "run the "
-                "heavy path now, switch to a lighter path (targeted tests, fewer "
-                "sub-agents, deferred build), or wait for memory to free. "
-                "It also reports YOUR OWN session's memory: its size, process "
-                "and MCP server counts, its sub-agents' shared runtime, and the "
-                "runs you started, as numbers only; other sessions are never "
-                "shown. "
-                "It also reports free space and inodes in /tmp and in your "
-                "$TMPDIR, since a full temp directory fails a test run with "
-                "ENOSPC however much memory is free. "
-                "Read-only and advisory — it does NOT reserve or enforce "
-                "anything, and headroom can change between the check and your "
-                "action, so treat it as guidance, not a guarantee."
+                "Check host headroom BEFORE a heavy step (a full test suite, a large "
+                "build, a wide sub-agent wave): free memory, CPU load, an advisory posture "
+                "(ample / tight / critical), and the sub-agent cap ACTUALLY in force "
+                "against your configured max (and why it is lower, when it is). Also YOUR "
+                "OWN session's memory (its size, process and MCP server counts, its "
+                "sub-agents' shared runtime, the runs you started; numbers only, never "
+                "other sessions) and free space and inodes in /tmp and $TMPDIR (a full temp "
+                "directory fails tests with ENOSPC whatever memory is free). On tight or "
+                "critical take a lighter path (targeted tests, fewer sub-agents, a "
+                "deferred build) or wait for memory to free. Read-only and advisory: it "
+                "reserves and enforces nothing, and headroom can change before you act."
             ),
             "inputSchema": {"type": "object", "properties": {}},
         },

@@ -4,6 +4,7 @@ import { renderWithProviders } from './helpers'
 import WelcomeView, { normalizeSuggestion, welcomeGreetingKeys, welcomeGreetings } from '../components/WelcomeView'
 import { i18nT } from '../i18n/t'
 import { MemoryModeChip } from '../components/MemoryModeChip'
+import { pressMouse } from './mousePress'
 
 const defaultProps = {
   setInput: vi.fn(),
@@ -86,7 +87,7 @@ describe('WelcomeView', () => {
       // fireEvent returns false when the (cancelable) event had preventDefault
       // called — i.e. focus stays in the textarea instead of moving to the pill,
       // so a follow-up Enter sends instead of re-activating this button.
-      const notCancelled = fireEvent.mouseDown(pill)
+      const notCancelled = pressMouse(pill)
       expect(notCancelled).toBe(false)
     })
 

@@ -83,13 +83,8 @@ test_dev_fleet_app_make_live.py    # POSIX app-runner assumptions
 test_dev_fleet_app_make_live_cutover.py # POSIX app-runner assumptions
 test_dev_fleet_app_trusted_helpers.py # POSIX app-runner assumptions
 test_dev_fleet_app_context.py      # POSIX app-runner assumptions
-test_dev_fleet_app_prune.py        # POSIX app-runner assumptions
 test_dev_fleet_app_fleet_cache.py  # POSIX app-runner assumptions
-test_dev_fleet_app_teardown.py     # POSIX app-runner assumptions
 test_dev_fleet_app_foreground.py   # POSIX app-runner assumptions
-test_dev_fleet_app_pull_build.py   # POSIX app-runner assumptions
-test_dev_fleet_app_worktrees.py    # POSIX app-runner assumptions
-test_dev_fleet_app_sync.py         # POSIX app-runner assumptions
 test_dev_fleet_app_guards.py       # POSIX app-runner assumptions
 
 # Runs ONLY as the dedicated pod-boot canary in ci.yml, never in a shard: it

@@ -7,6 +7,7 @@ answers on its port.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import shutil
@@ -14,7 +15,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew import cli_doctor
 from kiro_crew.doctor_checks import render
@@ -68,6 +69,8 @@ def _doctor_pod_session_bus(issues: list[str]) -> None:
     A host without a per-user manager unit is not applicable: enabling linger
     cannot start a unit that does not exist. This advisory check precedes the
     connection probe; the execution gate remains permissive when a bus exists.
+    Where ``pod up`` runs detached processes instead, only that backend's own gate
+    is reported, before any systemd probe.
 
     Advisory only. Pods are an optional development feature, so an unavailable
     backend never changes doctor's exit code. Doctor reports the action but does
@@ -80,6 +83,20 @@ def _doctor_pod_session_bus(issues: list[str]) -> None:
             f"  session bus: ⏹ not applicable ({sys.platform} — pods are "
             "Linux `systemd --user` only)"
         )
+        return
+    # Asked before any systemd probe: on a host where `pod up` starts detached
+    # processes, a user manager or a bus is not needed, so its advice would mislead.
+    from kiro_crew.pod import detached
+    from kiro_crew.pod.runtime import PodError
+
+    if detached.selected():
+        try:
+            detached.require_backend()
+        except PodError as exc:
+            print(f"  backend:     ❌ detached processes: {exc}")
+            return
+        print("  backend:     ✅ detached processes (no systemd user manager is needed)")
+        print("               Memory, CPU and task limits are not enforced on this backend.")
         return
     if shutil.which("systemctl") is None:
         print("  session bus: ⏹ not applicable (no `systemctl` on PATH)")
@@ -278,45 +295,6 @@ def _chat_delegate_target(kiro: str) -> str | None:
     return shutil.which("kiro-cli-chat", path=search_path) or ""
 
 
-def kas_relay_entry(kiro: str | None) -> str | None:
-    """The ``kiro-cli-chat`` a relay KAS spawn execs in place of *kiro*, or ``None``.
-
-    Mirrors the swap in ``KasHarness.resolve_spawn``: when Crew's vault holds a
-    usable identity, the relay enters through the ``kiro-cli-chat`` beside the
-    resolved launcher (:func:`kiro_cli.chat_sibling`) rather than through the
-    launcher, so the launcher's ``~/.local/bin`` delegate is not on that path.
-    ``None`` whenever the spawn keeps the launcher: no usable vault identity,
-    the operator's own ``KIROCREW_KIRO_BIN`` (never swapped), no executable
-    sibling, or a standalone ``kiro-cli`` 3.0.0 or later, which is the chat
-    binary itself (:func:`kiro_cli.resolved_kiro_cli_version`, the spawn's own
-    read). A plain read of the vault, a ``stat`` and that version; never raises.
-    """
-    if not kiro:
-        return None
-    try:
-        # Local imports: the vault reader pulls in cryptography, which the rest
-        # of doctor's import graph does not need. The override rule is the
-        # harness's own, so the two cannot drift.
-        from kiro_crew.agent_sdk.kas_bundle import kas_operator_override
-        from kiro_crew.auth.bridge import vault_holds_identity
-        from kiro_crew.kiro_cli import (
-            chat_sibling,
-            resolved_kiro_cli_version,
-            standalone_kiro_cli,
-        )
-
-        if kas_operator_override(kiro, os.environ):
-            return None
-        sibling = chat_sibling(kiro)
-        if not sibling or not vault_holds_identity(warn=False):
-            return None
-        if standalone_kiro_cli(resolved_kiro_cli_version(kiro, wait=True)):
-            return None
-    except Exception:  # noqa: BLE001 - a diagnostic probe must not fail doctor
-        return None
-    return sibling
-
-
 def _probe_chat_binary(probe: str) -> tuple[str | None, str]:
     """Run ``<probe> --version``: ``(None, version)`` when it launches, else ``(reason, "")``."""
     if not probe:
@@ -356,15 +334,15 @@ def _doctor_kiro_chat_delegate(
     backend or the crewmate backend) spawns kiro-cli at all. When one does, a
     broken delegate fails every session on that role, so it is appended to ``issues``
     and doctor exits non-zero. When it does not (Claude, a KAS bundle, any other
-    harness), the same failure is printed as advisory and left out of
-    ``issues``, like the ``kiro-cli --version`` row: failing doctor over an
+    harness), nothing is probed: no harness runs a leftover kiro-cli. The
+    advisory case below is a relay entry no role selects; failing doctor over an
     unused backend would make a working host red. Silent when there is no
     kiro-cli, on Windows, and for a wrapper whose delegate cannot be named
     (:func:`_chat_delegate_target`).
 
-    *relay_entry* is the binary relay KAS sessions exec when Crew's vault signs
-    them in (:func:`kas_relay_entry`), passed whenever relay KAS is selected for
-    either role. *kiro_role* is whether the Kiro CLI backend is selected too.
+    *relay_entry* is a second binary a selected role execs in place of the
+    launcher; no caller passes one, since KAS runs no kiro-cli. *kiro_role* is
+    whether the Kiro CLI backend is selected.
     Each binary a selected role runs is probed on its own: the launcher's
     delegate when *kiro_role* is set or there is no *relay_entry*, and
     *relay_entry* whenever it is given. Any of those failing is fatal, so a
@@ -373,7 +351,9 @@ def _doctor_kiro_chat_delegate(
     *relay_entry*) is reported as advisory, since only the launcher's own
     non-session paths still reach it.
     """
-    if not kiro:
+    # No harness runs kiro-cli unless a role selects it: probing a leftover install
+    # would only execute a binary nothing uses.
+    if not kiro or not (required or kiro_role or relay_entry):
         return
     target = _chat_delegate_target(kiro)
     if target is None:
@@ -433,9 +413,35 @@ class DashboardBinding(NamedTuple):
     creds_unreadable: bool = False
 
 
-def _doctor_configuration(cfg: KiroCrewConfig, issues: list[str]) -> DashboardBinding:
+def _doctor_bind_override() -> str:
+    """The address a valid, permitted ``KIROCREW_BIND`` makes the gateway bind in place
+    of ``127.0.0.1``, or ``""``: ``urls.bind_address_for``'s answer without the log
+    lines and the ``gateway_bind`` audit row of a real bind. Read from this shell's
+    environment, as the ``dashboard:`` row reads ``KIROCREW_PORT``.
+    """
+    # In-function: a family binds no project module at module scope (the facade rule).
+    from kiro_crew.dashboard.urls import _BIND_LOCAL, _ENV_BIND, bind_permitted
+
+    override = os.environ.get(_ENV_BIND, "").strip()
+    try:
+        ipaddress.ip_address(override)
+    except ValueError:
+        return ""
+    if override == _BIND_LOCAL or not bind_permitted(override):
+        return ""
+    return override
+
+
+def _doctor_configuration(
+    cfg: KiroCrewConfig, issues: list[str], *, platform_composed: bool = False
+) -> DashboardBinding:
     """Render the ``Configuration`` section: the config dir, the agent defaults, and
-    the dashboard's URL, bind and auth mode."""
+    the dashboard's URL, bind and auth mode.
+
+    Only a caller that holds a composed platform (*platform_composed*) has the bind
+    row ask the ``bind_address`` policy, so this section never composes the platform
+    itself; any other caller gets the loopback row.
+    """
     print("\nConfiguration")
     cfg_dir = cli_doctor.config_dir()
     if cfg_dir.exists():
@@ -491,7 +497,10 @@ def _doctor_configuration(cfg: KiroCrewConfig, issues: list[str]) -> DashboardBi
     _has_slack = bool(creds.get("SLACK_APP_TOKEN") and creds.get("SLACK_BOT_TOKEN"))
     _local = cli_doctor.is_local_only(_host, _has_slack)
     if _local:
-        print("  bind:        127.0.0.1 (local-only, SSH tunnel for remote)")
+        if platform_composed and (_bind := _doctor_bind_override()):
+            print(f"  bind:        {_bind} (set by KIROCREW_BIND; --headless binds 127.0.0.1)")
+        else:
+            print("  bind:        127.0.0.1 (local-only, SSH tunnel for remote)")
         print(
             "  auth:        token required — loopback is not exempt"
             " (CLI/MCP use the local secret)"
@@ -558,6 +567,56 @@ def _doctor_running_version(port: int, issues: list[str]) -> None:
         issues.append("gateway restart needed (running version differs from on-disk)")
 
 
+def _doctor_relay_key_set(port: int, issues: list[str]) -> None:
+    """The ``relay keys:`` row, only while the gateway cannot fetch its relay issuer's key set.
+
+    The gateway checks each relayed request's access token against the key set its
+    issuer publishes, and refuses the request when it holds no key for it. Its own
+    machine keeps working, so the gateway looks healthy here; this row reads the
+    owner ``/api/tunnel/status`` and, while it carries ``access_check``, names the
+    URL the gateway failed to reach and the egress it needs. Silent otherwise,
+    including when the read fails or the gateway hosts no relay.
+    """
+    # In-function: a family binds no project module at module scope (the facade rule).
+    from urllib.parse import urlsplit
+
+    from kiro_crew.cli_server import _owner_get
+
+    data = _owner_get(port, "tunnel/status", operation="gateway_tunnel_status")
+    check = data.get("access_check") if data else None
+    url = check.get("key_set_url") if isinstance(check, dict) else None
+    if not isinstance(url, str) or not url:
+        return
+    error = check.get("key_set_error") if isinstance(check, dict) else None
+    host = urlsplit(url).hostname or url
+    print(f"  relay keys:  ❌ cannot fetch {url} ({error or 'unknown error'})")
+    if isinstance(error, str) and "Timeout" in error:
+        # A path that drops or stalls traffic ends in the fetch's own deadline, so the
+        # refused request waits that long first: a slow first request after idle.
+        from kiro_crew.relay_client.access_token import KEY_SET_FETCH_TIMEOUT_SECONDS
+
+        print(
+            f"{render._INDENT}The fetch gave up after {KEY_SET_FETCH_TIMEOUT_SECONDS:g} s:"
+            " the path to it drops or stalls traffic."
+        )
+    if isinstance(check, dict) and check.get("key_set_ever_fetched") is True:
+        # Keys an earlier fetch returned are still held, so only a token signed
+        # by a key the Crew does not hold yet is refused.
+        print(
+            f"{render._INDENT}Requests signed by a key this Crew does not hold yet are"
+            " refused until it can; local use works."
+        )
+    else:
+        print(
+            f"{render._INDENT}Requests through the relay are refused until it can; local use works."
+        )
+    print(
+        f"{render._INDENT}Fix: allow outbound HTTPS (443) from where this Crew runs to"
+        f" {host} by name, or through the proxy named in HTTPS_PROXY"
+    )
+    issues.append(f"relay issuer key set unreachable ({host})")
+
+
 def _bundle_version_alignment() -> str:
     """The ``version_alignment:`` line ``kirocrew doctor --bundle`` puts in ``versions.txt``.
 
@@ -595,8 +654,11 @@ def _doctor_remote_access_hint(port: int) -> None:
         return
     server = urls.ssh_server_address()
     placeholder = "<the host you ssh to>" if is_ssh else "<the host you reach this box on>"
+    # The forward's target is resolved on this host: the literal the gateway holds
+    # while it holds one loopback family only (``urls.ssh_forward_spec``).
+    forward = urls.ssh_forward_spec(port)
     print("\n  💡 Remote access: Run on your LOCAL machine:")
-    print(f"     ssh -NL {port}:localhost:{port} {server or placeholder}")
+    print(f"     ssh -NL {forward} {server or placeholder}")
     if server is None and (mh := cli_doctor.machine_hostname()):
         print(f"     (this machine calls itself {mh})")
     if not is_ssh:
@@ -609,6 +671,13 @@ def _doctor_remote_access_hint(port: int) -> None:
     print("     Then run: kirocrew token")
 
 
+def _direct_urlopen(req: urllib.request.Request, timeout: float) -> Any:
+    """Open *req* straight to its host, never through ``http_proxy``: a proxy's 403 is
+    not the dashboard's. ``loopback_urlopen`` refuses a host off loopback."""
+    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- reaching the operator's OWN configured dashboard host is the test: this asserts token auth is enforced off loopback. The scheme is a literal and the host comes from dashboard.url, not from input  # noqa: E501
+    return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout)
+
+
 def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str]) -> None:
     """The ``Connectivity`` rows after the kiro-cli one: is the gateway up, and does
     it enforce token auth off loopback."""
@@ -617,11 +686,13 @@ def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str])
     # to avoid DNS resolution issues with the configured hostname.
     # Any HTTP response (even 401/403 from token auth) means the gateway is up.
     if _port:
+        # In-function: a family binds no project module at module scope (the facade rule).
+        # ``loopback_urlopen`` ignores any configured proxy, as the ``running:`` row does.
+        from kiro_crew.loopback_http import loopback_urlopen
+
         gateway_up = False
         try:
-            req = urllib.request.Request(f"http://127.0.0.1:{_port}/api/status")
-            # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- loopback host literal plus a fixed internal path; the only interpolated value is the gateway port from config/env, so no scheme or host is reachable from input  # noqa: E501
-            with urllib.request.urlopen(req, timeout=2) as resp:
+            with loopback_urlopen(f"http://127.0.0.1:{_port}/api/status", timeout=2) as resp:
                 data = json.loads(resp.read())
             print(f"  gateway:     ✅ running (uptime {data.get('uptime', '?')})")
             gateway_up = True
@@ -650,6 +721,7 @@ def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str])
 
         if gateway_up:
             _doctor_running_version(_port, issues)
+            _doctor_relay_key_set(_port, issues)
 
         _doctor_remote_access_hint(_port)
 
@@ -661,8 +733,7 @@ def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str])
             try:
                 ext_req = urllib.request.Request(f"http://{_host}:{_port}/api/status")
                 try:
-                    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- reaching the operator's OWN configured dashboard host is the test: this asserts token auth is enforced off loopback. The scheme is a literal and the host comes from dashboard.url, not from input  # noqa: E501
-                    with urllib.request.urlopen(ext_req, timeout=2) as resp:
+                    with _direct_urlopen(ext_req, timeout=2) as resp:
                         # 200 without token = auth is NOT enforced
                         print("  auth check:  ❌ external access allowed without token!")
                         issues.append("dashboard auth: no token required on external interface")

@@ -126,6 +126,18 @@ def _cron_copy_target_stem(stem: str) -> str:
     return target if target != stem and target.startswith("cron_") else ""
 
 
+def retired_copy_stem(stem: str) -> str:
+    """The stem a dashboard copy merged into transcript *stem* was named, or ``""``.
+
+    The merge keeps only the copy's live rows and retires it with
+    ``keep_archive=True``, so its archive segments stay under this stem. They are
+    the conversation's text, and deleting *stem* takes them too.
+    """
+    copy = _DASHBOARD_STEM_PREFIX + stem
+    targets = (_orphan_target_stem(copy), _cron_copy_target_stem(copy))
+    return copy if stem and stem in targets else ""
+
+
 #: Shared with the dashboard save path, which must interleave a channel's
 #: foreign appends into its own window in the right order. Same problem, same
 #: mixed-format timestamps, so it must be the same comparison — see
@@ -479,7 +491,7 @@ def _migrate_one(
         # loss can bring back the old channel transcript with the orphan gone. A
         # failed sync raises, so the orphan is kept for the next pass.
         fsync_dir(channel_path.parent)
-        return log.delete_session(orphan_stem)
+        return log.delete_session(orphan_stem, keep_archive=True)
 
 
 def migrate_channel_transcripts(

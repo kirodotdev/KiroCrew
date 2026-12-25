@@ -14,12 +14,14 @@ The store transaction around them -- lock, reload, save -- is the service's.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import time
 import uuid
 from typing import Any
 
 from kiro_crew import cron_script
+from kiro_crew.cron_service import approval_modes as job_modes
 from kiro_crew.cron_service.execution import _SUBPROC_CLEANUP_ALLOWANCE_SECS
 from kiro_crew.cron_service.identity import agent_sequence_dispatches
 from kiro_crew.cron_service.model import (
@@ -59,8 +61,9 @@ def resolve_project_path(raw: str) -> str:
     through the chat folder's own project-directory validator
     (``_validate_project_dir``: absolute or ``~``, ``realpath``, no
     ``canonical_path_refusal``, an existing directory), so the two fences cannot
-    drift. A UNC-shaped path, raw or resolved, is refused before and after it,
-    so a share is never probed. Raises ``ValueError`` naming the rule. Called on
+    drift. A UNC-shaped path is refused after it, and on Windows also before
+    it, so a share is never probed; elsewhere a raw ``//`` names no host.
+    Raises ``ValueError`` naming the rule. Called on
     every write AND at every fire, so a directory that was removed, or that a
     symlink now points somewhere sensitive, fails the run loudly instead of
     running it with no project rules.
@@ -72,7 +75,7 @@ def resolve_project_path(raw: str) -> str:
         return ""
     if not isinstance(raw, str):
         raise ValueError("project_path must be a string")
-    if is_unc_shape(raw):
+    if os.name == "nt" and is_unc_shape(raw):
         raise ValueError("project_path must be a local directory, not a network share")
     resolved, err = _validate_project_dir(raw)
     if err:
@@ -137,9 +140,22 @@ _NOTIFY_ONLY_MESSAGE_ONLY = (
     "A reminder (notify_only) delivers its message as written: it cannot also "
     "run a script, a command or several agents."
 )
+# ``silent`` leaves notifying to the agent's own ``send_message``; a reminder runs
+# no agent, so a silent one would reach nobody while its run reads as a success.
+_NOTIFY_ONLY_NOT_SILENT = (
+    "A reminder (notify_only) is delivered as written, and silent turns that "
+    "delivery off: it has no agent turn to notify instead. Leave silent off, or "
+    "make it a message job without notify_only and let the agent decide when to "
+    "notify."
+)
 _NEW_CHAT_PER_RUN_AGENT_ONLY = (
     "A new chat per run applies to a single-agent (message) job: a script, "
     "command or multi-agent job never opens a chat tab."
+)
+
+_APP_JOB_RENAME_REFUSED = (
+    "This schedule belongs to an app, which names it: renaming it would cut it off "
+    "from the chats it opened. Change the name in the app instead."
 )
 
 # Table-driven string-field caps for the persistence chokepoint. Every
@@ -161,6 +177,7 @@ _CRON_STRING_FIELD_CAPS: tuple[tuple[str, int], ...] = (
     ("source_template_prompt", MAX_CRON_MESSAGE),
     ("folder_id", MAX_SHORT_STRING),
     ("chat_folder_id", MAX_SHORT_STRING),
+    ("target_session_key", MAX_SHORT_STRING),
     # CLI-only today (no CRON_ADD_SCHEMA entry), so the general ID cap applies.
     ("project_path", MAX_SHORT_STRING),
     ("header", MAX_SHORT_STRING),
@@ -179,6 +196,13 @@ _CRON_STRING_FIELD_CAPS: tuple[tuple[str, int], ...] = (
     ("secret_env_pin", MAX_SHORT_STRING),
     ("secret_env_pending_pin", MAX_SHORT_STRING),
     ("secret_env_resurfaced_pin", MAX_SHORT_STRING),
+    # The owner's deny-rule allow route mints this digest; validity is the pin check.
+    ("deny_rule_allows_pin", MAX_SHORT_STRING),
+    # A Crew API schedule's ``conv_`` and ``resp_`` ids (``crew_api_schedules``), written
+    # by the gateway alone; no boundary FieldSpec, so the general ID cap applies.
+    ("crew_api_conversation", MAX_SHORT_STRING),
+    ("crew_api_response", MAX_SHORT_STRING),
+    ("crew_api_status", MAX_SHORT_STRING),
 )
 
 #: A character a job's ``name`` may not carry: every ``Cc`` control character but
@@ -311,29 +335,43 @@ def validate_create_timeouts(
     ``timeout`` must be within 0..86400 and ``timeout_secs`` within 1..86400
     (the same ranges :func:`apply_job_update` applies). On a command or script
     job ``timeout_secs`` must also cover the subprocess timeout (``timeout``,
-    else 30s for a script and 300s for a command) plus the cleanup allowance.
+    else 30s for a script and 300s for a command) plus the cleanup allowance;
+    an omitted ``timeout_secs`` is held to that as the default budget the job
+    will run under, as :func:`apply_job_update` holds a stored one.
     Raises ``ValueError``.
     """
     if timeout:
         _check_timeout_range(whole_seconds("timeout", timeout))
     if timeout_secs:
         _check_timeout_secs_range(whole_seconds("timeout_secs", timeout_secs))
-    if timeout_secs and (command or script):
-        if timeout:
-            _eff_sub = int(timeout)
-        elif script:
-            _eff_sub = 30
-        else:
-            _eff_sub = 300
-        if int(timeout_secs) < _eff_sub + _SUBPROC_CLEANUP_ALLOWANCE_SECS:
-            raise ValueError(
-                "timeout_secs (wake budget) must cover the command/script "
-                f"subprocess timeout plus cleanup: need >= "
-                f"{_eff_sub + _SUBPROC_CLEANUP_ALLOWANCE_SECS}, got {timeout_secs}. "
-                "A shorter wake budget cancels only the executor future — "
-                "the subprocess keeps running while the next wake launches "
-                "a duplicate."
-            )
+    if command or script:
+        # ``0`` is the default budget, which a run is held to all the same.
+        from kiro_crew import cron as seams  # the facade holds the patched names
+
+        check_wake_budget_covers(
+            int(timeout_secs) if timeout_secs else seams._JOB_TIMEOUT_SECS,
+            int(timeout) if timeout else 0,
+            script=bool(script),
+        )
+
+
+def check_wake_budget_covers(timeout_secs: int, timeout: int, *, script: bool) -> None:
+    """Refuse a command/script job whose wake budget cannot cover its subprocess.
+
+    *timeout_secs* is the budget the job runs under and *timeout* its subprocess
+    bound (``0`` is the per-kind default: 30s for a script, 300s for a command).
+    The one spelling of the rule for create, update and the CLI. Raises
+    ``ValueError``.
+    """
+    need = (timeout or (30 if script else 300)) + _SUBPROC_CLEANUP_ALLOWANCE_SECS
+    if timeout_secs < need:
+        raise ValueError(
+            "timeout_secs (wake budget) must cover the command/script "
+            f"subprocess timeout plus cleanup: need >= {need}, got {timeout_secs}. "
+            "A shorter wake budget cancels only the executor future — "
+            "the subprocess keeps running while the next wake launches "
+            "a duplicate."
+        )
 
 
 def _stored_timezone(timezone: str) -> str:
@@ -361,12 +399,14 @@ def build_job(
     timezone: str = "",
     skip_dates: list[str] | None = None,
     strict_schedule: bool = False,
+    wait_for_host_sign_in: bool = True,
     hide_in_chat: bool = False,
     new_chat_per_run: bool = False,
     notify_only: bool = False,
     on_tab_close: str = "resume",
     folder_id: str = "",
     chat_folder_id: str = "",
+    target_session_key: str = "",
     project_path: str = "",
     command: str = "",
     script: str = "",
@@ -388,7 +428,7 @@ def build_job(
     ``ValueError`` on an invalid schedule or approval mode.
 
     ``timeout_secs`` is the per-wake execution budget (the
-    ``asyncio.wait_for`` deadline in ``_execute_with_timeout``); ``0`` means
+    ``_wait_awake`` deadline in ``_execute_with_timeout``); ``0`` means
     the ``_JOB_TIMEOUT_SECS`` default. Distinct from ``timeout``, which
     bounds only script/command subprocesses.
 
@@ -404,9 +444,7 @@ def build_job(
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
-    valid_approval_modes = ("", "auto")
-    if approval_mode not in valid_approval_modes:
-        raise ValueError(f"Invalid approval_mode: {approval_mode!r}")
+    approval_mode = job_modes.normalize(approval_mode)
     refuse_policy_denied_auto(approval_mode)
     # Writer mirror of _job_from_record's representable-number type-shape
     # check: the reader may skip a record with a non-representable
@@ -435,6 +473,7 @@ def build_job(
             "created_by": created_by,
             "folder_id": folder_id,
             "chat_folder_id": chat_folder_id,
+            "target_session_key": target_session_key,
             "project_path": project_path,
             "header": header,
             "session_key": session_key,
@@ -458,6 +497,8 @@ def build_job(
         raise ValueError(_PROJECT_PATH_AGENT_ONLY)
     if notify_only and (command or script or agent_sequence_dispatches(agent_sequence or [])):
         raise ValueError(_NOTIFY_ONLY_MESSAGE_ONLY)
+    if notify_only and silent:
+        raise ValueError(_NOTIFY_ONLY_NOT_SILENT)
     project_path = resolve_project_path(project_path)
     validate_create_timeouts(timeout, timeout_secs, command=command, script=script)
     _auto_pause = (
@@ -513,12 +554,14 @@ def build_job(
         timezone=timezone,
         skip_dates=skip_dates,
         strict_schedule=strict_schedule,
+        wait_for_host_sign_in=wait_for_host_sign_in is not False,
         hide_in_chat=hide_in_chat,
         new_chat_per_run=bool(new_chat_per_run),
         notify_only=bool(notify_only),
         on_tab_close=on_tab_close,
         folder_id=folder_id,
         chat_folder_id=chat_folder_id,
+        target_session_key=target_session_key,
         project_path=project_path,
         command=command,
         script=script,
@@ -551,13 +594,16 @@ def apply_job_update(
     as the caller ran it before taking the store lock, so the filesystem probe
     stays outside that lock; ``None`` resolves it here.
     """
+    # An app's job is named by its app (``app.json``), and the chats it opens record
+    # that name (``identity.app_cron_creator``), so a rename would cut it off from them.
+    new_name = kwargs.get("name")
+    if new_name and new_name != job.name and str(job.created_by or "").startswith("app:"):
+        raise ValueError(_APP_JOB_RENAME_REFUSED)
     # Validate approval_mode if provided
     if "approval_mode" in kwargs:
-        valid_approval_modes = ("", "auto")
-        if kwargs["approval_mode"] not in valid_approval_modes:
-            raise ValueError(f"Invalid approval_mode: {kwargs['approval_mode']!r}")
-        if job.approval_mode != "auto":
-            # Refuse only a NEW ``auto``: an edit that resends the stored value must
+        kwargs["approval_mode"] = job_modes.normalize(kwargs["approval_mode"])
+        if job.approval_mode != kwargs["approval_mode"]:
+            # Refuse only a NEW grant: an edit that resends the stored value must
             # still save; the fire path already runs it as asking.
             refuse_policy_denied_auto(kwargs["approval_mode"])
     # Validate before any mutations
@@ -594,6 +640,8 @@ def apply_job_update(
         job.command or job.script or agent_sequence_dispatches(job.agent_sequence)
     ):
         raise ValueError(_NEW_CHAT_PER_RUN_AGENT_ONLY)
+    if bool(kwargs.get("silent")) and job.notify_only is True:
+        raise ValueError(_NOTIFY_ONLY_NOT_SILENT)
     if "on_tab_close" in kwargs:
         validate_on_tab_close(kwargs["on_tab_close"])
     if (
@@ -721,24 +769,12 @@ def apply_job_update(
     # the wake deadline cancels only the executor future, so a
     # shorter budget leaves the subprocess running while later
     # wakes launch duplicates.
-    if job.command or job.script:
-        _eff_secs = _tsecs if _tsecs is not None else job.timeout_secs
-        _eff_sub_new = _tsub if _tsub is not None else job.timeout
-        if _eff_sub_new:
-            _eff_sub = int(_eff_sub_new)
-        elif job.script:
-            _eff_sub = 30
-        else:
-            _eff_sub = 300
-        if (_tsecs is not None or _tsub is not None) and _eff_secs < (
-            _eff_sub + _SUBPROC_CLEANUP_ALLOWANCE_SECS
-        ):
-            raise ValueError(
-                "timeout_secs (wake budget) must cover the "
-                "command/script subprocess timeout plus cleanup: "
-                f"need >= {_eff_sub + _SUBPROC_CLEANUP_ALLOWANCE_SECS}, "
-                f"got {_eff_secs}"
-            )
+    if (job.command or job.script) and (_tsecs is not None or _tsub is not None):
+        check_wake_budget_covers(
+            _tsecs if _tsecs is not None else job.timeout_secs,
+            int(_tsub if _tsub is not None else job.timeout or 0),
+            script=bool(job.script),
+        )
     # Resolved before the first assignment so a refused directory leaves the
     # job untouched. ``""`` clears it (back to today's cwd).
     _project_path: str | None = None
@@ -790,6 +826,14 @@ def apply_job_update(
         job.target_id = kwargs["target_id"] or ""
     if "approval_mode" in kwargs:
         job.approval_mode = kwargs["approval_mode"] or ""
+        from kiro_crew.cron_service.auto_vouch import LEGACY_STRIPPED_NOTE, STRIPPED_NOTE
+
+        # The owner turned a grant back on: the "auto was turned off" note is answered.
+        if job_modes.is_grant(job.approval_mode) and job.last_error in (
+            STRIPPED_NOTE,
+            LEGACY_STRIPPED_NOTE,
+        ):
+            job.last_error = None
     if "silent" in kwargs:
         job.silent = bool(kwargs["silent"])
     if "header" in kwargs:
@@ -803,6 +847,8 @@ def apply_job_update(
         release_legacy_zone(job)
     if "strict_schedule" in kwargs:
         job.strict_schedule = bool(kwargs["strict_schedule"])
+    if "wait_for_host_sign_in" in kwargs:
+        job.wait_for_host_sign_in = kwargs["wait_for_host_sign_in"] is not False
     _was_persistent = job.persistent_session
     if "persistent_session" in kwargs:
         job.persistent_session = bool(kwargs["persistent_session"])
@@ -873,7 +919,11 @@ def apply_job_update(
             job.secret_env_pending_ts = 0.0
     if "secret_env_resurfaced_pin" in kwargs and kwargs["secret_env_resurfaced_pin"] is not None:
         job.secret_env_resurfaced_pin = str(kwargs["secret_env_resurfaced_pin"])
-    # Per-wake budget (the asyncio.wait_for deadline in
+    if "deny_rule_allows" in kwargs and kwargs["deny_rule_allows"] is not None:
+        # Only the owner's allow route writes these; the pin is minted there.
+        job.deny_rule_allows = [str(r) for r in kwargs["deny_rule_allows"]]
+        job.deny_rule_allows_pin = str(kwargs.get("deny_rule_allows_pin") or "")
+    # Per-wake budget (the _wait_awake deadline in
     # _execute_with_timeout). Distinct from ``timeout``, which
     # bounds only script/command subprocesses. This is the only
     # writer that changes the field after creation: with no branch
@@ -905,18 +955,19 @@ def apply_job_update(
 
 
 def refuse_policy_denied_auto(approval_mode: str) -> None:
-    """Refuse a job's ``auto`` when the ``permission_mode`` policy denies ``trust``.
+    """Refuse a job's grant when the ``permission_mode`` policy denies its session mode.
 
     ``auto`` approves every tool of the job's own session without asking, which is a
-    session Trust. The fire path re-checks (:func:`effective_job_approval_mode`), so a
-    job saved before the policy landed asks instead of auto-approving.
+    session Trust; ``trust_reads`` approves its read-only calls, a session Reads
+    (``approval_modes``). The fire path re-checks (:func:`effective_job_approval_mode`),
+    so a job saved before the policy landed asks instead of auto-approving.
 
     The refusal is a governance decision, not input validation, so it is audited
     here, once, for every writer (CLI, apps SDK, dashboard, import). The audit is
     best-effort: the refusal outranks it, as in ``mcp_cron._log_cron_denial``.
     """
-    if approval_mode == "auto" and not cron_job_auto_permitted():
-        msg = "approval_mode 'auto' is disabled by your organization's policy"
+    if job_modes.is_grant(approval_mode) and not job_mode_permitted(approval_mode):
+        msg = f"approval_mode {approval_mode!r} is disabled by your organization's policy"
         try:
             from kiro_crew import cron as seams  # the facade holds the patched names
 
@@ -925,7 +976,7 @@ def refuse_policy_denied_auto(approval_mode: str) -> None:
                 operation="cron.approval_mode",
                 outcome="denied",
                 source="cron",
-                resources="approval_mode=auto",
+                resources=f"approval_mode={approval_mode}",
                 error=msg,
             )
         except Exception:
@@ -937,16 +988,70 @@ def refuse_policy_denied_auto(approval_mode: str) -> None:
 
 def cron_job_auto_permitted() -> bool:
     """Whether a job's ``approval_mode="auto"`` may auto-approve now. From memory."""
+    return job_mode_permitted(job_modes.TRUST)
+
+
+def job_mode_permitted(approval_mode: str) -> bool:
+    """Whether the policy lets a job's stored grant *approval_mode* hold now. From memory."""
     from kiro_crew.approval_mode_policy import session_mode_permitted
 
-    return session_mode_permitted("trust")
+    return session_mode_permitted(job_modes.session_mode(approval_mode))
 
 
 def effective_job_approval_mode(approval_mode: str) -> str:
-    """The mode a job fires with: its own, minus an ``auto`` the policy now denies."""
-    if approval_mode == "auto" and not cron_job_auto_permitted():
+    """The mode a job fires with: its own, minus a grant the policy now denies,
+    or one the host cannot check against its approval record (``auto_vouch``)."""
+    from kiro_crew.cron_service.auto_vouch import auto_withheld
+
+    if job_modes.is_grant(approval_mode) and (
+        not job_mode_permitted(approval_mode) or auto_withheld()
+    ):
         return ""
     return approval_mode
+
+
+def job_session_approval_policy(approval_mode: str) -> str:
+    """The run session's stored policy: ``"auto"`` for the job's Trust, else ``""``.
+
+    A session's ``approval_policy`` knows only ``"auto"`` (its sub-agents inherit
+    it), so a Reads job's session keeps ``""``.
+    shortcut: a Reads job's spawn_run children ask for every call; carry Reads to
+    children once a session's stored policy can name it.
+    """
+    return "auto" if effective_job_approval_mode(approval_mode) == job_modes.TRUST else ""
+
+
+def settle_job_session_policy(sessions: Any, key: str, approval_mode: str) -> None:
+    """Give the run session *key* the stored policy the job's mode means now.
+
+    ``get_or_create`` writes a policy onto a retained session only when it is
+    non-empty, so a persistent job switched off Trust would keep the ``"auto"`` an
+    earlier fire stored, and children this run starts would inherit it. This
+    clears it for any job not on Trust (``set_approval_policy`` also stamps the
+    revocation a starting sub-agent reads); a Trust job's acquire already wrote it.
+    """
+    # Cleared unconditionally: the getter masks an "auto" the policy denies now,
+    # which a compare would miss and a later policy would show again.
+    if job_session_approval_policy(approval_mode) != job_modes.TRUST:
+        sessions.set_approval_policy(key, job_modes.NORMAL)
+
+
+def reads_job_holds(job: Any) -> bool:
+    """Whether *job*'s Reads still holds for the call being asked about. From memory."""
+    return effective_job_approval_mode(getattr(job, "approval_mode", "")) == job_modes.READS
+
+
+def current_job(cron_svc: Any, job: Any) -> Any:
+    """The scheduler's current record of *job*'s id, else None. From memory.
+
+    A run keeps the job object it fired with, and an edit swaps a new object into
+    the scheduler's snapshot, so a per-request grant check reads this record: a
+    job switched off its mode, or removed, stops approving at its next call.
+    """
+    try:
+        return cron_svc.get_job(job.id) if cron_svc is not None else None
+    except Exception:  # noqa: BLE001 - an unreadable record grants nothing
+        return None
 
 
 def auto_job_approver(fallback: Any, holds: Any = None) -> Any:
@@ -961,10 +1066,14 @@ def auto_job_approver(fallback: Any, holds: Any = None) -> Any:
     still = holds if holds is not None else cron_job_auto_permitted
 
     async def _approve(event: Any) -> bool:
-        from kiro_crew.mate_held_rules import call_is_held
+        from kiro_crew.mate_held_rules import current_held
+        from kiro_crew.person_ask import answered_by_mode, held_past_trust
 
-        # A call under a Bot limit held for a person always reaches the card.
-        if still() and not call_is_held():
+        # A call under a Bot limit held for a person always goes to the person; a plan
+        # approval and a first AWS use, held for nothing else, are approved as any other
+        # call is.
+        if still() and not held_past_trust(current_held()):
+            answered_by_mode(event, "trust")
             return True
         return bool(await fallback(event))
 

@@ -53,9 +53,14 @@ async def failover_successor(
     cache, not a re-parse of ``config.json``.
     """
     from kiro_crew.acp_backends import backend_from_stored
-    from kiro_crew.acp_failover import failover_policy, next_failover_backend
+    from kiro_crew.acp_failover import (
+        canonical_chain_name,
+        failover_policy,
+        next_failover_backend,
+    )
 
     policy = failover_policy(await asyncio.to_thread(_failover_block))
+    raw = canonical_chain_name(raw)
     if not policy.enabled or raw not in policy.chain or verdict not in policy.triggers:
         return None, ()
     current, seen = raw, {raw}
@@ -116,14 +121,18 @@ def runtime_hop_verdict(info: Any, exc: BaseException, *, shutting_down: bool) -
     could repeat or duplicate work; no continuation, because a conversation lives
     on the harness it first ran on; no pinned or routed model, because a model id
     belongs to one backend's catalogue (a pin is the per-call ``model`` or the
-    effective ``requested_model``, which carries an ``agent.role_models`` pin
+    effective ``requested_model``, which carries an applicable task-kind or
+    ``agent.role_models`` pin
     too); no stop, reap or shutdown; and an enabled
     block whose ``triggers`` hold the verdict and whose chain has a member after
     this backend. Synchronous: the config read is the fingerprint-checked cache
-    ``_should_use_session_sharing`` reads too.
+    ``_should_use_session_sharing`` reads too. A run that requires a harness
+    guarantee (``info.require``) never hops: the chain is not consulted for it.
     """
     from kiro_crew.agent_sdk.drivers.acp_vocab import is_unpinned_pick
 
+    if getattr(info, "require", ()):
+        return None
     verdict = runtime_verdict(exc)
     if verdict is None or info.backend is None:
         return None
@@ -165,11 +174,12 @@ def can_start(state: Any) -> bool:
 
     Installed (or not provably missing: an ``unknown`` probe does not block) and
     not installed after the gateway cached its absence (``restart_required``).
-    The spawn endpoint and the run-time hop read availability through this one rule.
+    The spawn endpoint and the run-time hop read availability through this one rule,
+    which lives in ``agent_sdk.backend_install.startable_now``.
     """
-    from kiro_crew.agent_sdk.backend_install import MISSING
+    from kiro_crew.agent_sdk.backend_install import startable_now
 
-    return bool(state.installed != MISSING and not state.restart_required)
+    return startable_now(state)
 
 
 def _available_backends() -> list[str]:
@@ -195,17 +205,23 @@ async def take_runtime_hop(info: Any, manager: Any) -> None:
     ``backend`` and ``resolved_model`` are written FIRST, through the run's own off-loop
     writer, so a continuation after a restart resumes on the harness that holds
     the conversation; a write that did not land ends the recovery instead. The raise names the members tried; the recovery's failure
-    path records it.
+    path records it. Nobody is asked at a hop, so a member that would run the run's
+    agent without a guard of its own file is passed over unless it is a backend
+    configuration gives (:func:`~kiro_crew.subagent_backend_guards.failover_members`).
     """
     from kiro_crew.acp_backends import backend_to_stored
+    from kiro_crew.subagent_backend_guards import failover_members
 
     verdict = info._failover_verdict
     current = backend_to_stored(info.backend)
-    available = await asyncio.to_thread(_available_backends)
+    probed = await asyncio.to_thread(_available_backends)
+    available = await asyncio.to_thread(failover_members, info, probed)
     hop, tried = await failover_successor(current, verdict, available)
     if hop is None:
+        guarded = "" if available == probed else " that runs the agent's own guards"
         raise RuntimeError(
-            f"no agent.acp_failover member after {current!r} can start (tried {list(tried)})"
+            f"no agent.acp_failover member after {current!r}{guarded} can start "
+            f"(tried {list(tried)})"
         )
     # Persist before publishing: a continuation after a restart reads
     # ``state.json`` ``backend``, so a hop the record does not hold must not run.

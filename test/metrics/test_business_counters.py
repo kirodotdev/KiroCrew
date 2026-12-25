@@ -201,7 +201,7 @@ class TestSpawnCounterPlacement:
 
 class TestCompactions:
     @staticmethod
-    def _fire(success, *, recycling=False):
+    def _fire(success, *, recycling=False, rotating=False):
         """Drive the production funnel with the minimum state it reads."""
         import asyncio
         from types import SimpleNamespace
@@ -226,7 +226,10 @@ class TestCompactions:
         # always has it and a double without it would pass by accident.
         # ``compaction_triggers`` likewise: empty means the threshold trigger.
         stub.state = SimpleNamespace(
-            on_compacted=None, uncompactable_recycles=set(), compaction_triggers={}
+            on_compacted=None,
+            uncompactable_recycles=set(),
+            compaction_triggers={},
+            rotating={"k": "soft"} if rotating else {},
         )
         asyncio.run(
             CompactionCoordinator._fire_compact_callback(coordinator, "k", 0.9, success=success)
@@ -264,6 +267,18 @@ class TestCompactions:
             "trigger": "threshold",
         }
 
+    def test_an_intentional_rotation_is_counted_successful(self, rec):
+        """A rotation method recycles ON PURPOSE through the same primitive.
+
+        The marker alone cannot tell it from a replaced provider; ``rotating``
+        is set for the same span and is what restores the success.
+        """
+        self._fire(True, recycling=True, rotating=True)
+        assert _named(rec, ev.CONTEXT_COMPACTIONS)[-1]["attrs"] == {
+            "success": True,
+            "trigger": "threshold",
+        }
+
     def test_a_surface_with_no_callback_is_still_counted(self, rec):
         """The early return below the emit would otherwise drop those surfaces."""
         self._fire(True)
@@ -279,9 +294,10 @@ class TestCallSitesAreWired:
         "ARTIFACTS_CREATED": "artifacts_writes.py",
         "WORKFLOW_RUNS": "workflows/runner.py",
         "CONTEXT_COMPACTIONS": "session_compaction.py",
-        "MCP_RECONNECTS": "mcp_gateway/stub_link.py",
+        "MCP_RECONNECTS": "mcp_gateway/daemon/connection.py",
         "APPROVAL_DECISIONS": "hook_runtime/hook_types.py",
         "ADAPTIVE_DECISIONS": "adaptive/controller.py",
+        "SUBAGENT_DEPENDENCY_WAITS": "subagent_manager/run_yields.py",
         # Overload-resilience series (RFC §10). Sampled ones are emitted by the
         # structured health sampler; the recovery ones by the ladder; the
         # completion counter at the one funnel every terminal task write crosses.
@@ -340,6 +356,7 @@ class TestAttributeValuesAreBounded:
             "mcp_gateway/stub_link.py",
             "mcp_gateway/stub_register.py",
             "mcp_gateway/manager.py",
+            "mcp_gateway/daemon/connection.py",
             "hook_runtime/hook_types.py",
             "adaptive/controller.py",
             "dashboard/session_health.py",
@@ -351,6 +368,7 @@ class TestAttributeValuesAreBounded:
             "recovery/ladder.py",
             "webhooks.py",
             "subagent_manager/terminal.py",
+            "subagent_manager/run_yields.py",
         ],
     )
     def test_no_emit_passes_an_f_string_or_a_concatenation(self, rel):

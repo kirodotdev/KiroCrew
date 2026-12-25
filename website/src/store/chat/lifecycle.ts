@@ -3,8 +3,9 @@
  *  notices a failed attempt leaves), and creating or forking a slot. `deleteSlot`
  *  stays in chatSlice.ts, where its fallback navigation dispatches `switchSlot`. */
 import type { PrivateForkMemoryMode } from '../../utils/forkMemoryModes'
-import { createAsyncThunk, type ActionReducerMapBuilder } from '@reduxjs/toolkit'
+import { createAsyncThunk, current, isDraft, type ActionReducerMapBuilder } from '@reduxjs/toolkit'
 import type { RootState } from '../index'
+import { jsonEqual } from '../../utils/structuralEqual'
 import type { ChatSlot, SessionInfo } from '../../types'
 import { api } from '../../api/client'
 import { isPermissionRefusal } from '../../api/apiError'
@@ -23,8 +24,9 @@ import type { HistoryDeleteRefusal } from '../../utils/historyDeleteRefusal'
 import { removePromptStashKeys, snapshotPromptStash } from '../../utils/promptStash'
 import { stripDashboardSessionPrefixes } from '../../monitoring/automation'
 import { entryActivityOpen, type ChatState } from './state'
-import { filterMessages, safeKey } from './wire'
-import { enterActiveSlot, pushHistory } from './runState'
+import { filterMessages, normalizeQueueEntries, safeKey, type SlotQueueItem } from './wire'
+import { hydrateQueuedBubbles } from './queue'
+import { enterActiveSlot, pushHistory, withoutKey } from './runState'
 import { parkActiveTranscript, setPagingCursor } from './slotCache'
 import { abortActiveOlderFetch } from './paging'
 
@@ -109,7 +111,7 @@ async function startNewChatInCrewMode(slot: ChatSlot, config: NewChatConfig | un
 
 export const createSlot = createAsyncThunk<
   ChatSlot,
-  { agent?: string; agent_kind?: 'member' | 'template'; appAgentOwner?: string; model?: string; mode?: string; memory_mode?: string; folder_id?: string | null; title?: string; color_index?: number | null; color_hex?: string | null; project?: string | null; projectAtCreate?: boolean; activate?: boolean; sessionFolder?: boolean; defaultFolder?: boolean; crewModeDefault?: boolean; startModeDefault?: boolean; previousProject?: boolean; conductor?: boolean; prefill?: string; automatic?: boolean; projectFromSlot?: string } | string | undefined,
+  { agent?: string; agent_kind?: 'member' | 'template'; appAgentOwner?: string; model?: string; mode?: string; memory_mode?: string; folder_id?: string | null; title?: string; color_index?: number | null; color_hex?: string | null; project?: string | null; projectAtCreate?: boolean; activate?: boolean; sessionFolder?: boolean; defaultFolder?: boolean; crewModeDefault?: boolean; startModeDefault?: boolean; previousProject?: boolean; conductor?: boolean; prefill?: string; prefillExternal?: boolean; automatic?: boolean; projectFromSlot?: string; sessionCreateItem?: { app: string; id: string } } | string | undefined,
   { fulfilledMeta: Required<OriginMeta> & { activate: boolean; prefillStaged?: boolean; automatic?: boolean; conductorFailed?: boolean } }
 >(
   'chat/createSlot',
@@ -189,7 +191,11 @@ export const createSlot = createAsyncThunk<
       ? lendingSlot
       : undefined
     const projectArgs: [string?, string?] = previousSlot ? [projectAtCreate ? project as string : undefined, previousSlot] : projectAtCreate ? [project as string] : []
-    const slot = await api.createChatSlot(undefined, agent, model, mode, memory_mode, title, undefined, folderId || undefined, agentKind, skipSessionFolder, appAgentOwner, useDefaultFolder, typeof opts === 'string' ? undefined : opts?.projectFromSlot, startModeDefault, ...projectArgs)
+    // The Sessions New row this create was dispatched from (`createAppSessionMutation`),
+    // sent only when there is one; the server checks it and may ignore it.
+    const sessionCreateItem = typeof opts === 'object' ? opts.sessionCreateItem : undefined
+    const tailArgs: [string?, string?, { app: string; id: string }?] = sessionCreateItem ? [projectArgs[0], projectArgs[1], sessionCreateItem] : projectArgs
+    const slot = await api.createChatSlot(undefined, agent, model, mode, memory_mode, title, undefined, folderId || undefined, agentKind, skipSessionFolder, appAgentOwner, useDefaultFolder, typeof opts === 'string' ? undefined : opts?.projectFromSlot, startModeDefault, ...tailArgs)
     // `crewModeDefault` is OPT-IN like `defaultFolder`: only the person's own New
     // chat entry points pass it, so an app's launch or a hand-off never lands on
     // the conductor.
@@ -228,7 +234,9 @@ export const createSlot = createAsyncThunk<
         }
       }
     } else {
-      const ci = explicitColor != null ? explicitColor : resolveDefaultColor(
+      // A chat created in a colored folder arrives in that folder's color,
+      // which the default-color policy does not replace.
+      const ci = explicitColor != null ? explicitColor : slot.color_hex ? null : resolveDefaultColor(
         dashState.sessionDefaultColor,
         dashState.slots.length,
         paletteSize(dashState.sessionColorsPalette),
@@ -301,7 +309,7 @@ export const createSlot = createAsyncThunk<
     // consumed. `prefillStaged` is false when storage refused the write, so the
     // caller can fall back to another channel.
     const prefill = typeof opts === 'string' ? undefined : opts?.prefill
-    const prefillStaged = !!prefill && writePrefill(slot.key, prefill)
+    const prefillStaged = !!prefill && writePrefill(slot.key, prefill, typeof opts !== 'string' && opts?.prefillExternal === true)
     return fulfillWithValue(slot, { ...originMeta(origin), activate, prefillStaged, automatic, conductorFailed })
   },
 )
@@ -315,8 +323,9 @@ export const createSlot = createAsyncThunk<
 export const PENDING_OPEN_LEASE_MS = 10_000
 
 export const resumeFromHistory = createAsyncThunk<
-  { ok: boolean; key: string; surface: string; nextBefore: number; messages: ReturnType<typeof filterMessages>; hasMore: boolean; total: number; folderId: string },
-  { key: string; title: string; leaveSplit?: boolean },
+  { ok: boolean; key: string; surface: string; nextBefore: number; messages: ReturnType<typeof filterMessages>; queue: SlotQueueItem[]; hasMore: boolean; total: number; folderId: string },
+  /** `opensTab`: as on `SwitchSlotArg`. */
+  { key: string; title: string; leaveSplit?: boolean; opensTab?: boolean },
   { pendingMeta: { startedAt: number }; fulfilledMeta: Required<OriginMeta> }
 >(
   'chat/resumeFromHistory',
@@ -341,7 +350,7 @@ export const resumeFromHistory = createAsyncThunk<
     // silently-unusable resume apart from a genuinely failed one (#3624) --
     // the request succeeds either way, so `ok` alone cannot distinguish them.
     return fulfillWithValue(
-      { ok: d.ok, key: d.key, surface: d.surface ?? d.mode, nextBefore: cursor ?? 0, messages: filterMessages(d.messages || []), hasMore: cursor !== null && (d.has_more || false), total: d.total || 0, folderId: typeof d.folder_id === 'string' ? d.folder_id : '' },
+      { ok: d.ok, key: d.key, surface: d.surface ?? d.mode, nextBefore: cursor ?? 0, messages: filterMessages(d.messages || []), queue: normalizeQueueEntries(d.queue), hasMore: cursor !== null && (d.has_more || false), total: d.total || 0, folderId: typeof d.folder_id === 'string' ? d.folder_id : '' },
       originMeta(origin),
     )
   },
@@ -633,7 +642,11 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
   builder
     .addCase(fetchHistory.fulfilled, (state, action) => {
       const { sessions, hasMore, offset, append } = action.payload
-      state.history = append ? [...state.history, ...sessions] : sessions
+      // A refetch that returns the rows already held keeps the array, so the
+      // pages selecting `history` are not re-rendered by a no-op refresh.
+      const held = state.history
+      if (append) state.history = [...held, ...sessions]
+      else if (!held || !jsonEqual(isDraft(held) ? current(held) : held, sessions)) state.history = sessions
       state.historyHasMore = hasMore
       state.historyOffset = offset + sessions.length
     })
@@ -685,6 +698,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       if (opened && opened.requestId !== action.meta.requestId && opened.seq === (state.activatedRequestSeq ?? 0)
         && opened.burst !== undefined && opened.burst === origin.burst) return
       if (!forkMayOpen({ chat: state }, origin)) return
+      const fromSlot = state.activeSlot
       if (state.activeSlot) {
         state.slotActivity[state.activeSlot] = { toolLog: state.toolLog, subagents: state.subagents, activityTab: state.activityTab, activityOpen: state.activityOpen }
         state.slotHistory = pushHistory(state.slotHistory, state.activeSlot)
@@ -700,7 +714,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
         // failure notice is about a click they moved past.
         state.switchSlotGone = null
       }
-      state.lastCreatedActivation = { slot: action.payload.key, requestId: action.meta.requestId, seq: origin.seq, burst: origin.burst }
+      state.lastCreatedActivation = { slot: action.payload.key, requestId: action.meta.requestId, seq: origin.seq, burst: origin.burst, fromSlot }
       // A default-folder create learns its folder only from this response, so
       // no caller can open a collapsed default folder (or a collapsed
       // ancestor) before the create, the way a folder "+" create does. The
@@ -761,14 +775,21 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       }
       state.requestSeq = (state.requestSeq ?? 0) + 1
       state.requestBurst = (state.requestBurst ?? 0) + 1
-      pendingResumes[action.meta.requestId] = { key: action.meta.arg.key, startedAt, origin: captureForkOrigin({ chat: state }) }
+      pendingResumes[action.meta.requestId] = { key: action.meta.arg.key, startedAt, ...(action.meta.arg.opensTab ? { opensTab: true } : {}), origin: captureForkOrigin({ chat: state }) }
       state.pendingResumes = pendingResumes
       state.unresumableResume = null
+      // Recorded as the resume starts, as a switch records it: a chat page that
+      // mounts while it is pending (an open from another page) takes this as
+      // handled, so the landing takes over the tab like any off-page open.
+      if (action.meta.arg.opensTab && state.activeSlot !== action.meta.arg.key) state.lastOwnTabOpen = { slot: action.meta.arg.key, requestId: action.meta.requestId }
     })
     .addCase(resumeFromHistory.fulfilled, (state, action) => {
       const latest = action.meta.requestId === state.lastResumeRequestId
       const entry = state.pendingResumes?.[action.meta.requestId]
       if (entry) delete state.pendingResumes![action.meta.requestId]
+      // Only the landing below may keep this resume's own-tab ask; an answer
+      // that does not take the view must not leave it for a later switch.
+      if (state.lastOwnTabOpen?.requestId === action.meta.requestId) state.lastOwnTabOpen = null
       // A resume that resolved to a surface ChatPage cannot display must not
       // mutate this slice at all: consuming the history row while the notice
       // says "can't be opened" reads as data loss, and switching activeSlot
@@ -781,8 +802,8 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       // tell, hence the `reason` split. Both are recorded rather than left
       // for each caller to re-derive: this is the one place that already
       // knows the resume did not leave the user in a usable session, so
-      // every entry point -- sidebar row, ChatPage's "Continue a previous
-      // chat" list, the notification panel, and the two palette providers
+      // every entry point -- sidebar row, the notification panel, and the
+      // two palette providers
       // that have no component to render into -- reads the same answer
       // (#5925).
       if (!action.payload.ok || !isChatPageSurface(action.payload.surface)) {
@@ -826,10 +847,12 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
         // The entry's origin moves with a repeated click; the thunk's own
         // capture covers an answer whose entry was pruned as hung.
         const origin = entry?.origin ?? originFromMeta(state, action.meta)
+        const opensTab = entry ? entry.opensTab : action.meta.arg.opensTab
         if (!latest || !forkMayOpen({ chat: state }, origin)) return
         noteRequestActivation(state, origin)
         state.lastResumeActivation = { requestId: action.meta.requestId, replaced: state.activeSlot, ...(action.meta.arg.leaveSplit ? { leaveSplit: true } : {}) }
-        state.slotHistory = state.slotHistory.filter(k => k !== action.payload.key)
+        if (opensTab && state.activeSlot !== action.payload.key) state.lastOwnTabOpen = { slot: action.payload.key, requestId: action.meta.requestId }
+        state.slotHistory = withoutKey(state.slotHistory, action.payload.key)
         if (state.activeSlot) {
           state.slotActivity[state.activeSlot] = { toolLog: state.toolLog, subagents: state.subagents, activityTab: state.activityTab, activityOpen: state.activityOpen }
           if (state.activeSlot !== action.payload.key) {
@@ -861,7 +884,9 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
           state.revealNonce += 1
           state.revealRequest = { kind: 'session', target: action.payload.key, nonce: state.revealNonce, openFoldersOnly: true, folderId: action.payload.folderId }
         }
-        state.messages = mergePreservedPastes(state.messages, action.payload.messages)
+        // The answer's queued cards ride with its rows, as a slot read's do: a revived
+        // chat's restored cards, or the live ones of a chat resumed while on screen.
+        state.messages = hydrateQueuedBubbles(mergePreservedPastes(state.messages, action.payload.messages), action.payload.queue)
         state.slotState = 'idle'
         state.pendingTurnSlot = null
         setPagingCursor(state, action.payload.hasMore, action.payload.nextBefore)
@@ -886,7 +911,11 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
           // The repeat is a click of its own, after every request started so far.
           state.requestSeq = (state.requestSeq ?? 0) + 1
           state.requestBurst = (state.requestBurst ?? 0) + 1
-          state.pendingResumes![repeated.requestId].origin = captureForkOrigin({ chat: state })
+          const pending = state.pendingResumes![repeated.requestId]
+          pending.origin = captureForkOrigin({ chat: state })
+          pending.opensTab = !!action.meta.arg.opensTab
+          if (pending.opensTab && state.activeSlot !== action.meta.arg.key) state.lastOwnTabOpen = { slot: action.meta.arg.key, requestId: repeated.requestId }
+          else if (!pending.opensTab && state.lastOwnTabOpen?.requestId === repeated.requestId) state.lastOwnTabOpen = null
           // A notice an in-between resume raised names a row the user has
           // moved past, as a fresh click would clear it.
           state.unresumableResume = null
@@ -894,6 +923,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
         return
       }
       if (state.pendingResumes) delete state.pendingResumes[action.meta.requestId]
+      if (state.lastOwnTabOpen?.requestId === action.meta.requestId) state.lastOwnTabOpen = null
       if (action.meta.requestId !== state.lastResumeRequestId) return
       state.unresumableResume = {
         key: action.meta.arg.key,

@@ -78,9 +78,7 @@ class TestResolveDependencies:
         assert result.to_dict() == {}
 
 
-# ---------------------------------------------------------------------------
 # Property tests
-# ---------------------------------------------------------------------------
 
 # An absolute path works with ``shutil.which`` and is guaranteed to exist on the
 # host running pytest, without assuming a Unix command set.
@@ -109,9 +107,7 @@ class TestDependencyProperties:
             assert cmd in result.missing
 
 
-# ---------------------------------------------------------------------------
 # Capability-seam resolution (replaces the former external-CLI shell-out)
-# ---------------------------------------------------------------------------
 
 
 class _FakeManager:

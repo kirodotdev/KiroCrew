@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { SettingsSection, SettingsCard } from '../../components/settings'
 import { Badge, Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import { api, type WebhooksView } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 
@@ -70,9 +71,6 @@ export function WebhooksPanel() {
                 <Badge variant="muted">{i18nT('pages.webhooksPage.no_credential_yet')}</Badge>
               )}
             </div>
-            <p className="text-[13px] text-muted">
-              {i18nT('pages.settings.webhooksPanel.lets_an_outside_system_start_one_agent_turn')}
-            </p>
             {!isLoading && !isError && tokenCount > 0 && (
               // Suppressed at zero: the badge already says "No tokens yet", and
               // "0 access tokens" under it just repeats that.
@@ -93,10 +91,13 @@ export function WebhooksPanel() {
               />
             )}
           </div>
-          <Btn onClick={() => navigate('/webhooks')} className="shrink-0">
-            {i18nT('pages.settings.webhooksPanel.manage_webhooks')}
-            <ArrowRight className="lucide-inline" />
-          </Btn>
+          <span className="flex items-center gap-1.5 shrink-0">
+            <Btn onClick={() => navigate('/webhooks')} className="whitespace-nowrap">
+              {i18nT('pages.settings.webhooksPanel.manage_webhooks')}
+              <ArrowRight className="lucide-inline" />
+            </Btn>
+            <InfoTip text={i18nT('pages.settings.webhooksPanel.lets_an_outside_system_start_one_agent_turn')} />
+          </span>
         </div>
       </SettingsCard>
     </SettingsSection>

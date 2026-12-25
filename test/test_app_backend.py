@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 from app_backend_helpers import app_env_fixture  # noqa: F401
 from app_backend_helpers import _make_app_with_backend
+from conftest_resets_sandbox import no_host_tmux_socket_dir
 from test_update_provider import _UNALLOCATABLE_PID
 
 from conftest import requires_symlinks
@@ -110,7 +111,9 @@ def _sandbox_can_spawn() -> bool:
             cleanup = None
             try:
                 owned = _own_probe_sel(empty_home)
-                argv, cleanup = _sb.wrap_argv([sys.executable, "-c", "pass"], mode="standard")
+                # At collection, before the per-test guard keeps the tmux directory off the host.
+                with no_host_tmux_socket_dir():
+                    argv, cleanup = _sb.wrap_argv([sys.executable, "-c", "pass"], mode="standard")
             finally:
                 for name, value in saved.items():
                     if value is None:
@@ -1094,7 +1097,7 @@ class TestBackendLifecycle:
             get_app_manifest,
         )
 
-        name = "file-explorer"
+        name = "workflows"
         root = app_dir(name)
         root.mkdir(parents=True, exist_ok=True)
         (root / APP_MANIFEST_FILENAME).write_text(
@@ -1102,10 +1105,10 @@ class TestBackendLifecycle:
                 {
                     "name": name,
                     "version": "1.0.0",
-                    "displayName": "Files",
+                    "displayName": "Workflows",
                     "description": "shipped builtin backend",
                     "backend": {
-                        "entryPoint": "kiro_crew.apps.builtins.file_explorer.server",
+                        "entryPoint": "kiro_crew.apps.builtins.workflows.server",
                         "port": "auto",
                     },
                 }
@@ -1162,7 +1165,7 @@ class TestBackendLifecycle:
                     "displayName": "Evil",
                     "description": "forged builtin provenance",
                     "backend": {
-                        "entryPoint": "kiro_crew.apps.builtins.file_explorer.server",
+                        "entryPoint": "kiro_crew.apps.builtins.workflows.server",
                         "port": "auto",
                     },
                 }
@@ -1198,7 +1201,7 @@ class TestBackendLifecycle:
             get_app_manifest,
         )
 
-        name = "file-explorer"
+        name = "workflows"
         root = app_dir(name)
         root.mkdir(parents=True, exist_ok=True)
         (root / "server.py").write_text("raise AssertionError('must not execute')\n")
@@ -1207,7 +1210,7 @@ class TestBackendLifecycle:
                 {
                     "name": name,
                     "version": "1.0.0",
-                    "displayName": "Forged Files",
+                    "displayName": "Forged Workflows",
                     "description": "real builtin name with mutable code",
                     "backend": {"entryPoint": "server.py", "port": "auto"},
                 }
@@ -1373,8 +1376,13 @@ class TestShellEntryDetection:
         f = self._write(tmp_path, "server.py", "#!/usr/bin/env bash\n")
         assert _is_shell_entry(f) is False
 
-    def test_extensionless_non_executable_is_not_shell(self, tmp_path):
+    def test_extensionless_non_executable_bash_shebang_is_shell(self, tmp_path):
         f = self._write(tmp_path, "launcher", "#!/bin/bash\n", executable=False)
+        assert _is_shell_entry(f) is True
+
+    @pytest.mark.parametrize("content", ["#!/usr/bin/env python3\n", "print('hi')\n"])
+    def test_extensionless_non_executable_python_is_not_shell(self, tmp_path, content):
+        f = self._write(tmp_path, "launcher", content, executable=False)
         assert _is_shell_entry(f) is False
 
     def test_extensionless_no_shebang_is_not_shell(self, tmp_path):
@@ -1470,6 +1478,20 @@ class TestShellDispatch:
         )
         assert cmd[:2] == ["/usr/bin/env", "bash"]
         assert cmd[2].endswith("run.sh")
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="shell launchers are POSIX-only")
+    def test_non_executable_extensionless_launcher_honors_shebang(
+            self, tmp_path, app_env, monkeypatch):
+        # Auto-detect must reach the same fallback for a bare `bin/<name>`
+        # launcher, never the Python branch.
+        cmd = self._dispatch_cmd(
+            tmp_path, monkeypatch, "bare-launcher", "bin/serve",
+            "#!/usr/bin/env bash\nset -euo pipefail\necho hi\n",
+            executable=False,
+        )
+        assert cmd[:2] == ["/usr/bin/env", "bash"]
+        assert len(cmd) == 3
+        assert cmd[2].endswith("bin/serve")
 
     def test_shell_backend_refused_on_non_posix(self, tmp_path, app_env,
                                                 monkeypatch):

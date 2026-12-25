@@ -49,6 +49,7 @@ from kiro_crew.skills_discovery import (
     _project_skills_dir,
     skills_dir,
 )
+from kiro_crew.skills_uninstalled import read_uninstalled
 
 #: The facade's logger, so a filter or a capture on ``kiro_crew.skills`` sees these records.
 logger = logging.getLogger("kiro_crew.skills")
@@ -539,8 +540,12 @@ def _copy_with_carried_skill_md(dest_dir: Path, carried: bytes) -> Callable[[str
     return _copy
 
 
-def _ensure_builtin_skills(base: Path) -> list[tuple[str, Path]]:
+def _ensure_builtin_skills(base: Path, only: str | None = None) -> list[tuple[str, Path]]:
     """Sync built-in skills: copy new/updated, remove known-stale ones.
+
+    ``only`` limits the pass to that one skill and skips the stale and relocated
+    cleanup, so restoring one deleted skill never sets aside or retires any other.
+    A gateway start passes nothing and syncs every skill.
 
     Returns ``(name, path)`` for each diverged skill directory (a user skill
     sharing a builtin's name, or a locally edited builtin) moved aside so the
@@ -571,11 +576,18 @@ def _ensure_builtin_skills(base: Path) -> list[tuple[str, Path]]:
     supplied: set[str] = set()
     set_aside: list[tuple[str, Path]] = []
     released = _released_skill_owners()
+    # A shipped skill the user deleted stays deleted: without this, the copy
+    # below sees a missing destination and reinstalls it on every start.
+    uninstalled = read_uninstalled(base)
     for src_root in (_project_skills_dir(), _BUILTIN_SKILLS_DIR):
         if not src_root or not src_root.exists():
             continue
         for name, src_file in _iter_skill_files(src_root):
             source_names.add(name)
+            if only is not None and name != only:
+                continue
+            if name in uninstalled:
+                continue
             # First source root to ship a name owns it for this run. Without
             # this, the second root races the copy the first just made: the
             # destination is this run's own output rather than user data, and
@@ -768,7 +780,7 @@ def _ensure_builtin_skills(base: Path) -> list[tuple[str, Path]]:
         # Not shipped: retire the installed copy.
         "kirocrew-dev/kirocrew-codebase-refactor",
     } - source_names
-    if base.exists():
+    if base.exists() and only is None:
         for name in stale_builtins:
             stale = base / name
             family = Path(name).parent

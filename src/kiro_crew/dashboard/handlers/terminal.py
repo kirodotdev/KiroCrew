@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 from aiohttp import web
 
 from kiro_crew import _facade_mirror, platform_compat
-from kiro_crew.dashboard import terminal_commands, ws_heartbeat
+from kiro_crew.dashboard import terminal_commands, terminal_run_wake, ws_heartbeat
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.files import _PathProbeBusy, _run_path_probe
 from kiro_crew.dashboard.handlers.terminal_complete import (
@@ -81,10 +81,13 @@ from kiro_crew.dashboard.handlers.terminal_session import (
     _TerminalSession,
 )
 from kiro_crew.dashboard.handlers.terminal_shell import (
+    _cmd_cwd,
     _is_bash_shell,
+    _is_windows_powershell,
     _pty_child_env,
     _resolve_cwd,
     _resolve_shell,
+    _windows_shell_argv,
 )
 from kiro_crew.dashboard.handlers.terminal_transport import (
     _TAKEOVER_READY_TIMEOUT_S,
@@ -486,6 +489,9 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
         - Client→Server: {"type":"resize","cols":N,"rows":N}
         - Client→Server: {"type":"ping"}
         - Server→Client: {"type":"pong"}
+        - Server→Client: {"type":"size","cols":N,"rows":N} -- before a
+          reconnect's replay: the PTY's size, which the replayed output was
+          drawn for.
         - Server→Client: {"type":"exit","status":N|null} -- the shell exited on
           its own; the socket closes with 4001 and the session is reaped, so
           the client closes the tab instead of redialing. ``status`` is null
@@ -735,7 +741,6 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             await _end_evicted_shell(request.app, ending, max_sessions)
 
         if existing:
-            # Reconnect to existing PTY.
             replaced = await _replace_terminal_ws(existing, ws)
             if not replaced:
                 _sel().log_api_access(
@@ -788,7 +793,10 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             if not request.query.get("cwd") and not os.path.isdir(cwd):
                 cwd = os.path.expanduser("~")
             env = _pty_child_env({"KIROCREW_TERMINAL": "1"})
-            argv = [shell, "-NoLogo"] if "powershell" in shell.lower() else [shell]
+            if _is_windows_powershell(shell):
+                env = platform_compat.windows_powershell_env(env)
+            cwd = await _cmd_cwd(shell, cwd)
+            argv = _windows_shell_argv(shell, cwd)
             if remote_argv is not None:
                 argv, cwd = remote_argv, os.path.expanduser("~")
                 env = _remote_pty_env({"KIROCREW_TERMINAL": "1"})
@@ -843,6 +851,9 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                 remote=remote_argv is not None,
                 chat_slot=local_chat_slot,
             )
+            chat = request.app["state"].get_slot(local_chat_slot) if local_chat_slot else None
+            if chat is not None:
+                sess.run = terminal_run_wake.open_run(request.app["state"], chat)
             ready_marker: bytes | None = None
             close_cancelled: asyncio.CancelledError | None = None
             spawn_error: BaseException | None = None
@@ -1616,10 +1627,20 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_terminal_list,
     )
     from kiro_crew.dashboard.handlers.terminal_session import (  # noqa: F401
+        PASTE_OFF,
+        PASTE_ON,
         _ConptyBackend,
         _enabled_cache,
         _policy_refuses_terminal,
         _read_terminal_config,
+        line_editor_reading,
+        run_editor_open,
+        shell_in_front,
+    )
+    from kiro_crew.dashboard.handlers.terminal_shell import (  # noqa: F401
+        _CMD_UNC_NOTICE,
+        _is_cmd_shell,
+        _is_unc,
     )
     from kiro_crew.dashboard.handlers.terminal_transport import (  # noqa: F401
         _CSI_QUERIES,
@@ -1629,10 +1650,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _STALE_OWNER_ERROR_MESSAGE,
         _TAKEOVER_CATCH_UP_ROUNDS,
         _TAKEOVER_REPLAY_SEND_TIMEOUT_S,
+        _TERMINAL_REPLY_PART,
         _TERMINAL_WS_CLEANUP_TIMEOUT_S,
         _consume_ready_marker,
         _csi_query_end,
         _is_colour_query,
+        _is_terminal_reply,
+        _note_line_editor,
         _string_end,
         _strip_terminal_queries,
         _write_all,

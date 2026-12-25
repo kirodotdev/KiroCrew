@@ -42,6 +42,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS
 from kiro_crew.cron import CronService
 from kiro_crew.subagent import _UNLEARNED_DEDICATED_START_GB
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import await_until, wait_until
 
 
@@ -1319,7 +1320,7 @@ def test_the_off_loop_agent_check_keys_on_the_canonical_cwd(
     real = tmp_path / "real"
     real.mkdir()
     link = tmp_path / "link"
-    os.symlink(real, link)
+    make_dir_link(link, real)
     threads: list[bool] = []
 
     def _validate(agent: str, cwd: str = "") -> tuple[str, str, str]:
@@ -1342,6 +1343,9 @@ def test_the_off_loop_agent_check_keys_on_the_canonical_cwd(
             mock_cfg.load.return_value.agent.spawn_min_memory_gb = 4.0
             mock_cfg.load.return_value.agent.subagent_cost_gb = 0.5
             mock_cfg.load.return_value.agent.subagent_cwd_allowed_roots = [str(tmp_path)]
+            loaded = mock_cfg.load.return_value  # a bare mock answers every flag as set
+            loaded._base_unreadable = loaded._overlay_unreadable = False
+            loaded._config_layer_unread = False
             check = await mgr._check_agent_off_loop("reviewer", str(link), prevalidated=False)
             info = await mgr.spawn_async(
                 "one", parent_session_key="sess-1", agent="reviewer", cwd=str(link)
@@ -1353,3 +1357,53 @@ def test_the_off_loop_agent_check_keys_on_the_canonical_cwd(
     assert check is not None and check[:2] == ("reviewer", os.path.realpath(real))
     assert info is not None and "cwd" not in (info.error or "")
     assert threads and not any(threads), threads
+
+
+def test_the_off_loop_agent_check_resolves_a_continuations_own_run_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A continuation's own run directory sits under no allowed root. The worker
+    resolves it as the gate does, so a continuation that names an agent is keyed
+    on the same directory and the gate never walks the agents directory on the
+    loop. With no conversation key, or another conversation's, it has no answer."""
+    import os
+
+    import kiro_crew.subagent as subagent_mod
+    from kiro_crew.subagent import SubagentManager
+
+    workspace = tmp_path / "ws"
+    own = workspace / "subagent_abc123"
+    own.mkdir(parents=True)
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    monkeypatch.setenv("KIROCREW_WORKSPACE", str(workspace))
+    threads: list[bool] = []
+
+    def _validate(agent: str, cwd: str = "") -> tuple[str, str, str]:
+        threads.append(threading.current_thread() is threading.main_thread())
+        return agent, "", ""
+
+    monkeypatch.setattr(subagent_mod, "_validate_agent", _validate)
+
+    async def run() -> Any:
+        sessions = MagicMock()
+        sessions.get_agent_selection.return_value = ("template", "")
+        mgr = SubagentManager(
+            sessions=sessions, ctx_builder=MagicMock(), on_done=MagicMock(), max_concurrent=3
+        )
+        with patch("kiro_crew.subagent.KiroCrewConfig") as mock_cfg:
+            mock_cfg.load.return_value.agent.subagent_cwd_allowed_roots = [str(allowed)]
+            loaded = mock_cfg.load.return_value  # a bare mock answers every flag as set
+            loaded._base_unreadable = loaded._overlay_unreadable = False
+            loaded._config_layer_unread = False
+            answers = [
+                await mgr._check_agent_off_loop("reviewer", str(own), conversation_key=key)
+                for key in ("subagent:abc123", "", "subagent:other9")
+            ]
+        await mgr.cancel_all()
+        return answers
+
+    own_check, no_key, other_key = asyncio.run(run())
+    assert own_check is not None and own_check[:2] == ("reviewer", os.path.realpath(own))
+    assert no_key is None and other_key is None
+    assert threads == [False], threads

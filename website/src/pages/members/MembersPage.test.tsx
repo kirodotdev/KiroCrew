@@ -805,6 +805,31 @@ describe('MembersPage thread', () => {
     }
   })
 
+  it('Import from file from the + menu gives the page its clicks back, and focus to +, once the dialog closes', async () => {
+    // The open menu and the dialog each lock the page with `pointer-events: none`
+    // on the body. A dialog that opens while the menu still holds its lock puts
+    // that lock back when it closes, and the page then takes no click.
+    // happy-dom does not enforce `pointer-events`, so the lock is read off the body.
+    await renderPage([row()])
+    await waitFor(() => expect(api.viewerOwnerOk).toHaveBeenCalled())
+    const add = await screen.findByTestId('member-add')
+    fireEvent.pointerDown(add, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    const menu = await screen.findByTestId('member-add-menu')
+    expect(document.body.style.pointerEvents).toBe('none')
+    // With focus inside the menu, happy-dom lets the menu's and the dialog's focus
+    // traps bounce focus between them until the stack overflows, which Chromium
+    // does not do. Taking focus off the menu first keeps the run on the lock.
+    const focused = document.activeElement
+    if (focused instanceof HTMLElement) focused.blur()
+    fireEvent.click(await within(menu).findByTestId('member-add-import'))
+    await screen.findByTestId('crewmate-import-dialog')
+    await waitFor(() => expect(screen.queryByTestId('member-add-menu')).toBeNull())
+    fireEvent.click(screen.getByTestId('crewmate-import-close'))
+    await waitFor(() => expect(screen.queryByTestId('crewmate-import-dialog')).toBeNull())
+    expect(document.body.style.pointerEvents).toBe('')
+    await waitFor(() => expect(add).toHaveFocus())
+  })
+
   it('a failed owner check is said in the open chat while the roster is folded', async () => {
     vi.mocked(api.viewerOwnerOk).mockRejectedValue(Object.assign(new Error('unavailable'), { status: 503 }))
     try {

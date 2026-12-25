@@ -1,8 +1,9 @@
-"""Tests for the two opt-in narrowings of ``GET /api/sessions``.
+"""Tests for the opt-in narrowings of ``GET /api/sessions``.
 
 ``exclude_open=1`` drops what a live slot holds; ``user_only=1`` drops the
 machine namespaces. Both serve the same pane and both are opt-in, so they are
-tested together.
+tested together, with ``folder_id``, which a folder menu's Recently closed
+submenu sends beside them.
 
 The Older-sessions pane shows the complement of the open tabs. Each property has a test:
 
@@ -443,3 +444,66 @@ async def test_the_full_inventory_leaves_the_published_keys_alone() -> None:
     await _call(request)
 
     assert state._published_slot_keys == frozenset({"dashboard:chat-2"})
+
+
+# A folder's rows: ``closed_at`` and ``modified`` deliberately disagree on the
+# order, a sub-folder and a sibling folder each hold a row, and one row in the
+# folder is open again (no ``closed_at``).
+_FOLDER_ROWS: list[dict] = [
+    {"key": "dashboard_a1", "folder_id": "alpha", "closed_at": 100.0, "modified": 900.0},
+    {"key": "dashboard_sub", "folder_id": "alpha-sub", "closed_at": 990.0, "modified": 990.0},
+    {"key": "dashboard_a2", "folder_id": "alpha", "closed_at": 300.0, "modified": 800.0},
+    {"key": "dashboard_beta", "folder_id": "beta", "closed_at": 995.0, "modified": 995.0},
+    {"key": "dashboard_reopened", "folder_id": "alpha", "modified": 200.0},
+    {"key": "dashboard_unfiled", "closed_at": 999.0, "modified": 999.0},
+    {"key": "dashboard_a3", "folder_id": "alpha", "closed_at": 500.0, "modified": 100.0},
+]
+
+
+def _folder_rows() -> list[dict]:
+    return [dict(r) for r in _FOLDER_ROWS]
+
+
+@pytest.mark.asyncio
+async def test_folder_id_keeps_only_that_folders_rows_newest_close_first() -> None:
+    """Not a sub-folder's row, not another folder's; ``closed_at`` else ``modified``."""
+    request = _make_request(_folder_rows(), query={"folder_id": "alpha"})
+
+    body = await _call(request)
+
+    assert _keys(body) == ["dashboard_a3", "dashboard_a2", "dashboard_reopened", "dashboard_a1"]
+    assert body["total"] == 4
+
+
+@pytest.mark.asyncio
+async def test_folder_id_pages_after_the_sort() -> None:
+    request = _make_request(_folder_rows(), query={"folder_id": "alpha", "limit": "2"})
+
+    body = await _call(request)
+
+    assert _keys(body) == ["dashboard_a3", "dashboard_a2"]
+    assert body["has_more"] is True
+
+
+@pytest.mark.asyncio
+async def test_folder_id_with_exclude_open_drops_a_session_open_in_a_tab() -> None:
+    request = _make_request(
+        _folder_rows(),
+        slots={"a3": _FakeSlot("a3")},
+        query={"folder_id": "alpha", "exclude_open": "1", "limit": "5"},
+    )
+
+    body = await _call(request)
+
+    assert _keys(body) == ["dashboard_a2", "dashboard_reopened", "dashboard_a1"]
+
+
+@pytest.mark.asyncio
+async def test_without_folder_id_the_rows_and_their_order_are_unchanged() -> None:
+    """Every other caller keeps the listing's own order, byte for byte."""
+    request = _make_request(_folder_rows())
+
+    body = await _call(request)
+
+    assert body["sessions"] == _FOLDER_ROWS
+    assert body["total"] == len(_FOLDER_ROWS)

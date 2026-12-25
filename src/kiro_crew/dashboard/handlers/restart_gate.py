@@ -5,7 +5,9 @@ from another machine (the Remote Crew "Update" and "Restart" actions run that
 command over SSH or SSM) waits for the turns, subagents and workflows that a
 restart would cut. A plain ask is a READ of the one quiescence census
 (:mod:`kiro_crew.quiescence`): it pauses nothing and holds nothing, so its
-answer is only a snapshot. The CLI's last ask sets ``commit``, which takes the
+answer is only a snapshot. It also names a worktree removal or a cutover in
+progress (``held_off``), which ``kirocrew stop`` and the CLI's stop and spawn
+read before they end the gateway. The CLI's last ask sets ``commit``, which takes the
 same pause, drain and fence as a dashboard restart
 (:func:`kiro_crew.restart_admission.admit_restart`, never forced): a turn that
 starts after the answer is spooled, not cut, and the restart that follows
@@ -40,11 +42,12 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, restart_pending
 from kiro_crew.config.loader import launched_as_managed_service
-from kiro_crew.dashboard.handlers.updates_apply import _start_gateway_restart
+from kiro_crew.dashboard.handlers.updates_apply import _cron_claims_now, _start_gateway_restart
 from kiro_crew.dashboard.handlers.updates_step_up import _loopback_peer
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.restart_admission import with_cron_claims
 from kiro_crew.service.gateway_identity import service_identity
 
 logger = logging.getLogger(__name__)
@@ -67,10 +70,17 @@ async def api_restart_when_idle(request: web.Request) -> web.Response:
     """POST /api/restart/when-idle — ``{idle, turns, background, service_managed}``.
 
     ``idle: true`` means nothing a restart would interrupt is running right now;
-    admission is left alone. ``idle: false`` carries the counts. The
+    admission is left alone. ``idle: false`` carries the counts. ``held_off``
+    names a worktree removal or a cutover's writes in progress, the work a stop of
+    this gateway would cut (:func:`kiro_crew.restart_pending.refusal` without the
+    committed latch), present only while one is. The
     optional body ``{"commit": true}`` makes an idle answer a promise: admission
     stays closed (paused and fenced) for the restart that follows, and the answer is
-    ``idle: false`` when that could not be taken. ``{"release": true}`` reopens it.
+    ``idle: false`` when that could not be taken. A commit answer also carries
+    ``cron_claims``, the cron runs a stop would cut that ``idle`` leaves out
+    (claimed runs, one waiting out its jitter included, and unfinished cron
+    fires); while the hold stands no new cron run is claimed, so that count
+    cannot grow. ``{"release": true}`` reopens it.
     ``{"restart": true}`` restarts the gateway in place, from the host owner's CLI
     only (:func:`_restart_in_place`: ``403 restart_caller_not_cli`` for a caller
     that declares a session or an app, ``403 restart_in_place_unsupported`` off
@@ -173,13 +183,16 @@ async def api_restart_when_idle(request: web.Request) -> web.Response:
         if admission.admitted:
             _arm_commit_hold(state)
         reason = admission.reason
-        census = admission.census or probe(quiet_window_secs=0.0)
+        census = admission.census or with_cron_claims(
+            probe(quiet_window_secs=0.0), _cron_claims_now(state)
+        )
         idle = admission.admitted
     else:
         # Same judgment as the commit ask and admit_restart: the explicit restart
         # is a person's act, so only running work refuses it. The typing window
-        # and the settle after busy work gate the unattended paths.
-        census = probe(quiet_window_secs=0.0)
+        # and the settle after busy work gate the unattended paths. A claimed cron
+        # run counts as background work, as admit_restart counts it.
+        census = with_cron_claims(probe(quiet_window_secs=0.0), _cron_claims_now(state))
         idle = census.busy == 0
     turns = census.turns
     background = census.background + census.queued_messages + census.pending_approvals
@@ -192,6 +205,15 @@ async def api_restart_when_idle(request: web.Request) -> web.Response:
         # pid), so the CLI can tell that a service restart would reach it.
         "service_managed": service_managed,
     }
+    cron_claims = getattr(state, "_cron_claims", None)
+    if body.commit and callable(cron_claims):
+        # Claimed cron runs (one waiting out its jitter included) and unfinished
+        # cron fires: a stop cuts them and nothing reruns them, and `idle` does
+        # not count them. The desktop app stops an idle older gateway with no
+        # dialog only when this is 0. Read after the hold is taken: from then on
+        # no new run is claimed (_arm_commit_hold), so the count cannot grow
+        # while the hold stands.
+        answer["cron_claims"] = max(0, int(cron_claims()))
     named = getattr(census, "named_holders", None)
     if not idle and callable(named) and _is_host_cli_caller(request):
         answer["holders"], answer["holders_more"] = named()
@@ -199,6 +221,9 @@ async def api_restart_when_idle(request: web.Request) -> web.Response:
         answer["service_identity"] = identity
     if reason:
         answer["reason"] = reason
+    held_off = restart_pending.refusal(committed=False)
+    if held_off is not None:
+        answer["held_off"] = held_off[0]
     return web.json_response(answer)
 
 
@@ -224,8 +249,9 @@ async def _restart_in_place(request: web.Request) -> web.Response:
     restart are read. A gateway in a terminal, a detached one or a service's keeps
     the CLI's stop and spawn, which starts the new gateway with the calling shell's
     environment and install.
-    A CLI this refuses falls back to its stop-and-spawn. Every decision is one SEL
-    record.
+    A CLI this refuses falls back to its stop-and-spawn, except for a worktree removal
+    or a cutover in progress (``removal_in_progress``, ``cutover_in_progress``): the CLI
+    reports those and stops nothing. Every decision is one SEL record.
     """
     if not _is_host_cli_caller(request):
         # The secret proves the call came from inside, not who made it: an
@@ -279,7 +305,7 @@ async def _restart_in_place(request: web.Request) -> web.Response:
         state,
         force=True,
         holds_admission=lambda: getattr(state, "_restart_commit_hold", None) is not None,
-        hand_over_admission=lambda: _cancel_commit_hold(state),
+        hand_over_admission=lambda: _hand_over_commit_hold(state),
         join_running=True,
     )
     _audit_restart_answer(answer, basis=provenance.basis)
@@ -348,8 +374,9 @@ def _audit_restart_answer(answer: web.Response, *, basis: str) -> None:
 def _audit_restart(caller: str, outcome: str, resources: str) -> None:
     # Best-effort, as ``/api/shutdown`` audits: a non-critical record is a
     # non-blocking enqueue on the loop. Refusing the restart because a record could
-    # not be written would not stop it, since the CLI answers a refusal with the
-    # stop and spawn through ``/api/shutdown``; it would only cost the supervisor.
+    # not be written would not stop it, since the CLI answers a refusal (but a
+    # removal's or a cutover's) with the stop and spawn through ``/api/shutdown``; it
+    # would only cost the supervisor.
     try:
         from kiro_crew.sel import sel
 
@@ -384,19 +411,59 @@ def _is_host_cli_caller(request: web.Request) -> bool:
         return False
 
 
+def _hold_cron_claims(state: DashboardState, held: bool) -> None:
+    """No new cron run is claimed while the committed hold stands (``hold_cron_claims``)."""
+    hold = getattr(state, "_hold_cron_claims", None)
+    if callable(hold):
+        hold(held)
+
+
 def _cancel_commit_hold(state: DashboardState) -> None:
     handle = getattr(state, "_restart_commit_hold", None)
     if handle is not None:
         handle.cancel()
         state._restart_commit_hold = None
+        _hold_cron_claims(state, False)
+
+
+def _hand_over_commit_hold(state: DashboardState) -> None:
+    """Hand the committed hold to the restart task ``_start_gateway_restart`` just started.
+
+    Turn admission passes to that restart, which reopens it if it stops short.
+    Cron claims stay held until the task ends: a restart that execs never ends
+    it (its cron stop ran first), so no run is claimed and then cut between the
+    hand-over and that stop; one that stops short lets claims through again,
+    unless a new commit hold stands by then.
+    """
+    handle = getattr(state, "_restart_commit_hold", None)
+    if handle is None:
+        return
+    handle.cancel()
+    state._restart_commit_hold = None
+
+    def _restart_ended(_task: object = None) -> None:
+        if getattr(state, "_restart_commit_hold", None) is None:
+            _hold_cron_claims(state, False)
+
+    task = getattr(state, "_gateway_restart_task", None)
+    if task is None:
+        _restart_ended()
+    else:
+        task.add_done_callback(_restart_ended)
 
 
 def _arm_commit_hold(state: DashboardState) -> None:
-    """Reopen admission after :data:`COMMIT_HOLD_SECS` if nobody restarts or releases."""
+    """Reopen admission after :data:`COMMIT_HOLD_SECS` if nobody restarts or releases.
+
+    New cron claims are held for as long as the hold stands, from before the
+    commit answer counts ``cron_claims``, so a 0 stays true until the hold ends.
+    """
     _cancel_commit_hold(state)
+    _hold_cron_claims(state, True)
 
     def _expire() -> None:
         state._restart_commit_hold = None
+        _hold_cron_claims(state, False)
         release = getattr(state, "_restart_release", None)
         if callable(release):
             task = asyncio.ensure_future(release())

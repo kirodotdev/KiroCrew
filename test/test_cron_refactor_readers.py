@@ -160,6 +160,23 @@ class TestCountsAndSkillReferences:
         assert cron.referenced_skill_names() == set()
 
 
+class TestStoreEncoding:
+    @pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16"])
+    def test_the_readers_see_the_jobs_the_scheduler_loads(
+        self, store, tmp_path: Path, encoding: str
+    ) -> None:
+        """A Windows editor saves the store with a byte-order mark or as UTF-16."""
+        path = store([_record("a", message="run $deploy-helper", agent_id="helper"), _record("b")])
+        path.write_bytes(path.read_text(encoding="utf-8").encode(encoding))
+        scheduler = cron.CronService(base_dir=tmp_path)
+        assert [job.id for job in scheduler.list_jobs(include_disabled=True)] == ["a", "b"]
+
+        assert scheduler.count_enabled_from_disk() == 2
+        assert cron.unhealthy_jobs_from_disk() == ([], [], True)
+        assert cron.referenced_skill_names() == {"deploy-helper"}
+        assert cron.dispatched_agents_from_disk(loadable_only=True) == [("a", "job a", "helper")]
+
+
 class TestRunIdentity:
     def test_a_persistent_key_is_stable_and_carries_the_last_result(self) -> None:
         from kiro_crew.cron_service.identity import cron_prior_result_context

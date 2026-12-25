@@ -68,7 +68,6 @@ _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS store_revision("
     " id INTEGER PRIMARY KEY CHECK (id = 1),"
     " n  INTEGER NOT NULL)",
-    "INSERT OR IGNORE INTO store_revision VALUES (1, 0)",
     *(
         f"CREATE TRIGGER IF NOT EXISTS {table}_{event.lower()}_revision AFTER {event} ON {table}"
         " BEGIN UPDATE store_revision SET n = n + 1 WHERE id = 1; END"
@@ -76,6 +75,10 @@ _SCHEMA = (
         for event in ("INSERT", "UPDATE", "DELETE")
     ),
 )
+
+#: The counter's one row, written only while it is missing. An insert takes the write
+#: lock even when the row is there, and an open must not wait for a running write.
+_SEED_REVISION = "INSERT OR IGNORE INTO store_revision VALUES (1, 0)"
 
 
 def _identity(st: os.stat_result) -> tuple[int, int, str, str]:
@@ -141,6 +144,8 @@ class SessionVectorStore:
             version = 0
         for statement in _SCHEMA:
             conn.execute(statement)
+        if conn.execute("SELECT 1 FROM store_revision WHERE id = 1").fetchone() is None:
+            conn.execute(_SEED_REVISION)
         if not version:
             conn.execute(f"PRAGMA user_version={_STORE_VERSION}")
 

@@ -163,6 +163,10 @@ class ScenarioResult:
     sessions: list[SessionResult] = field(default_factory=list)
     elapsed_secs: float = 0.0
     consolidation_failures: int = 0
+    #: The config key that kept a session's rows unconsolidated because automatic
+    #: memory writes are off (``memory.persistence_enabled`` or
+    #: ``memory.writes_enabled``); empty when they are on.
+    memory_writes_off: str = ""
     #: How many runs this result folds together (``merge_repeats``) and how many of
     #: them passed; ``passed`` is then true only when every run did (pass^k).
     runs: int = 1
@@ -233,6 +237,9 @@ def merge_repeats(rounds: list[list[ScenarioResult]]) -> list[ScenarioResult]:
                 ],
                 elapsed_secs=sum(r.elapsed_secs for r in runs),
                 consolidation_failures=sum(r.consolidation_failures for r in runs),
+                memory_writes_off=next(
+                    (r.memory_writes_off for r in runs if r.memory_writes_off), ""
+                ),
                 runs=len(runs),
                 runs_passed=sum(1 for r in runs if r.passed),
             )
@@ -365,9 +372,16 @@ def _redacted(text: str) -> str:
     return redact(text) if text else ""
 
 
+def _printed(text: str) -> str:
+    """*text* as the report prints it: redacted, one line, no terminal controls, and
+    redacted again as rendered. The renderer drops a carriage return or a NUL, which
+    the scan reads as content, so what stood on its two sides is one text after it."""
+    return _redacted(safe_terminal_line(_redacted(text)))
+
+
 def _tool_label(name: str) -> str:
-    """A tool name as the report prints it: redacted, one line, no terminal controls."""
-    return safe_terminal_line(_redacted(name)) if name else UNNAMED_TOOL_LABEL
+    """A tool name as the report prints it (:func:`_printed`), or the placeholder."""
+    return _printed(name) if name else UNNAMED_TOOL_LABEL
 
 
 # ── Tool permission ──
@@ -403,6 +417,19 @@ def _seed_profile(ws: Path, seed: SeedProfile) -> None:
             for rule in seed.lessons:
                 entry = {"ts": "seed", "rule": rule, "category": "knowledge"}
                 f.write(json.dumps(entry) + "\n")
+
+
+def _memory_writes_off_key() -> str:
+    """The config key that turned automatic memory writes off, or ``""``.
+
+    The consolidation pass refuses every span while it is off, which is the
+    person's own setting, not a failed pass. Reads the config, so call it in a
+    worker thread.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.memory_sections import memory_writes_off_key
+
+    return memory_writes_off_key(KiroCrewConfig.load().memory) or ""
 
 
 # ── Runner ──
@@ -494,6 +521,7 @@ class EvalRunner:
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.context import ContextBuilder
         from kiro_crew.history import ConversationLog, HistoryConsolidator
+        from kiro_crew.history_consolidation import _cursor_moved
         from kiro_crew.learn import LessonStore
         from kiro_crew.session import SessionManager
         from kiro_crew.vector_memory import VectorMemoryStore
@@ -602,11 +630,23 @@ class EvalRunner:
                 )
                 result.sessions.append(session_result)
 
-                # Persist turns into ConversationLog and consolidate
+                # Persist turns into ConversationLog and consolidate before the next session
                 log_key = f"eval_{session_def.name}"
-                for turn in session_result.turns:
-                    conv_log.append(log_key, "user", turn.user_message)
-                    conv_log.append(log_key, "assistant", turn.agent_response)
+
+                def _log_turns(key: str = log_key, turns: list = session_result.turns) -> None:
+                    for turn in turns:
+                        conv_log.append(key, "user", turn.user_message)
+                        conv_log.append(key, "assistant", turn.agent_response)
+
+                # Off the loop: an append takes the transcript's file lock, which on
+                # the loop is one non-blocking try and a refusal in strict mode.
+                # Awaited, so the pass below reads every row.
+                await asyncio.to_thread(_log_turns)
+                if idx == len(scenario.sessions) - 1:
+                    # The memory loop runs between sessions: no later session reads
+                    # what a pass after the last one would learn, so it is not billed
+                    # and cannot be reported as memory a session missed.
+                    continue
                 try:
                     # Use _consolidate directly instead of maybe_consolidate because
                     # eval sessions are short (1-7 turns) and won't exceed the
@@ -615,7 +655,29 @@ class EvalRunner:
                     # TODO: This bypasses offset tracking — use
                     # maybe_consolidate(log_key, force=True) when that API is
                     # available.
+                    _, _, before = await asyncio.to_thread(consolidator._history_position, log_key)
+                    # Read before the pass: the pass refuses while it is off, so a
+                    # switch turned off mid-pass is not taken as its cause.
+                    writes_off = await asyncio.to_thread(_memory_writes_off_key)
                     await consolidator._consolidate(log_key, include_history=True)
+                    # A refused pass, or one whose extraction turn failed (an
+                    # unusable or empty reply, a turn that raised inside the
+                    # stream), returns normally without moving the consolidation
+                    # cursor, so the next session gets no memory of these rows. A
+                    # pass that moved it consolidated one budget-sized chunk.
+                    left, _, after = await asyncio.to_thread(
+                        consolidator._history_position, log_key
+                    )
+                    if left and not _cursor_moved(before, after):
+                        if writes_off:
+                            result.memory_writes_off = writes_off
+                        else:
+                            logger.warning(
+                                "Consolidation left %d message(s) of %s unconsolidated",
+                                left,
+                                safe_terminal_line(log_key),
+                            )
+                            result.consolidation_failures += 1
                 except Exception:
                     logger.warning(
                         "Consolidation failed for %s", safe_terminal_line(log_key), exc_info=True
@@ -673,17 +735,17 @@ class EvalRunner:
             await provider.shutdown()
             raise ModelNotOffered(self.requested_model)
 
-        # Build memory context once for the first turn of non-first sessions
-        memory_context = ""
-        if ctx_builder is not None:
-            memory_context = await asyncio.to_thread(
-                ctx_builder.build_session_context,
-                session_key=session_key,
-                memory_store=DEFAULT_MEMORY_STORE,
-            )
-
         session_result = SessionResult(name=session_def.name)
         try:
+            # Build memory context once for the first turn of non-first sessions
+            memory_context = ""
+            if ctx_builder is not None:
+                memory_context = await asyncio.to_thread(
+                    ctx_builder.build_session_context,
+                    session_key=session_key,
+                    memory_store=DEFAULT_MEMORY_STORE,
+                )
+
             for i, turn_def in enumerate(session_def.turns):
                 # Prepend memory context to the first turn of non-first sessions
                 effective_turn = turn_def
@@ -999,6 +1061,11 @@ def format_results(results: list[ScenarioResult]) -> str:
                 f"Warning: {r.consolidation_failures} consolidation failure(s) — "
                 f"cross-session memory may be incomplete"
             )
+        if r.memory_writes_off:
+            lines.append(
+                f"Note: automatic memory writes are off ({r.memory_writes_off}), "
+                f"which stopped at least one consolidation pass"
+            )
         lines.append("")
 
         for si, sr in enumerate(r.sessions):
@@ -1010,7 +1077,7 @@ def format_results(results: list[ScenarioResult]) -> str:
                     lines.append(f"     Tools: {names}")
                 for i, (assertion, ok) in enumerate(tr.assertion_results):
                     a_status = "PASS" if ok else "FAIL"
-                    label = safe_terminal_line(_redacted(assertion.label))[:50]
+                    label = _printed(assertion.label)[:50]
                     note = tr.assertion_notes[i] if i < len(tr.assertion_notes) else ""
                     lines.append(
                         f"     {a_status} {assertion.type.value}: "

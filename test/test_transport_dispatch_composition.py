@@ -46,6 +46,7 @@ import owner_import_scan
 import pytest
 import source_corpus
 from test_discord import _dispatcher, _drop_live_config_snapshot  # noqa: F401
+from transport_dispatch_class_only_scan import _class_only_constructs
 
 import kiro_crew.discord.transport_dispatch as td
 from kiro_crew.discord.client import DiscordInteraction
@@ -152,6 +153,8 @@ BASE_NAMES = frozenset(
         "_origin_kwargs",
         "_queued_origin",
         "admit_inbound_callback",
+        # Added after the split, by the command-after-the-bot's-mention change.
+        "after_bot_mention",
         "annotations",
         "append_attachment_context",
         "asynccontextmanager",
@@ -291,6 +294,7 @@ MOVED_MEMBERS = {
         "_interaction_reply",
         "_on_autocomplete_interaction",
         "_on_command_interaction",
+        "_on_message_command",
         "on_interaction",
     ),
     "midturn": ("_handle_busy", "_handle_resumed_busy"),
@@ -414,6 +418,7 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         ("(self, user_id: 'str', thread_id: 'str') -> 'bool'"),
     ),
+    "_is_owner": ("function", False, "(self, user_id: 'str') -> 'bool'"),
     "_interaction_reply": (
         "function",
         False,
@@ -427,8 +432,8 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         "function",
         True,
         (
-            "(self, channel_id: 'str', scope_id: 'str', session_key: 'str', provider: 'Any') "
-            "-> 'None'"
+            "(self, channel_id: 'str', scope_id: 'str', session_key: 'str', provider: 'Any', "
+            "*, gen: 'int') -> 'None'"
         ),
     ),
     "_model_choices": (
@@ -442,6 +447,11 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         ("(self, itx: \"'DiscordInteraction'\") -> 'None'"),
     ),
     "_on_command_interaction": (
+        "function",
+        True,
+        ("(self, itx: \"'DiscordInteraction'\") -> 'None'"),
+    ),
+    "_on_message_command": (
         "function",
         True,
         ("(self, itx: \"'DiscordInteraction'\") -> 'None'"),
@@ -543,10 +553,10 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         (
             "(self, msg: 'InboundMessage', *, drain: 'bool' = True, interpret_commands: "
-            "'bool' = True, origin_tag: 'str' = '', monitor_completion: "
-            "'MonitorCompletionHook | None' = None, monitor_session_key: 'str | None' = "
-            "None, skill_trigger_text: 'str | None' = None, reply: 'ReplyFn | None' = None) -> "
-            "'MonitorDispatchResult | None'"
+            "'bool' = True, origin_tag: 'str' = '', resume_routing: 'bool' = False, "
+            "monitor_completion: 'MonitorCompletionHook | None' = None, monitor_session_key: "
+            "'str | None' = None, skill_trigger_text: 'str | None' = None, reply: "
+            "'ReplyFn | None' = None) -> 'MonitorDispatchResult | None'"
         ),
     ),
     "is_authorized": ("function", False, "(self, user_id: 'str') -> 'bool'"),
@@ -679,22 +689,6 @@ def test_every_owner_function_taking_self_is_a_bound_member() -> None:
         assert sorted(fn.name for fn in _self_functions(source)) == sorted(
             MOVED_MEMBERS.get(stem, ())
         ), stem
-
-
-def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
-    """What breaks when a method body leaves its class: ``super()`` with no arguments, the
-    ``__class__`` cell, and a name-mangled ``__attr`` (``__x`` without a trailing ``__``)."""
-    found: list[str] = []
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            if node.func.id == "super" and not node.args:
-                found.append("super()")
-        if isinstance(node, ast.Name) and node.id == "__class__":
-            found.append("__class__")
-        spelled = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", None)
-        if isinstance(spelled, str) and spelled.startswith("__") and not spelled.endswith("__"):
-            found.append(spelled)
-    return found
 
 
 def test_the_class_only_scan_can_fail() -> None:

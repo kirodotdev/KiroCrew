@@ -30,7 +30,7 @@ from aws_vend_fakes import (  # noqa: F401 - fixtures
     temp_data_home_fixture,
 )
 
-from kiro_crew import mediated_request_capability, person_ask
+from kiro_crew import deny_guidance, mediated_request_capability, person_ask
 from kiro_crew.acp import kas_aws_ask
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.types import OUTCOME_SELECTED
@@ -347,7 +347,7 @@ async def test_after_a_yes_another_chats_call_is_not_held_and_its_record_names_t
     row = audit.log_api_access.call_args.kwargs
     assert (row["caller"], row["outcome"]) == (OTHER_SESSION, "ok")
     assert f"confirmed_in={SESSION}" in row["resources"]
-    assert state.session_on(second) == OTHER_SESSION
+    assert state.sessions_on(second) == (OTHER_SESSION,)
     assert state.confirmed_in(KEY) == SESSION
 
 
@@ -561,16 +561,23 @@ async def test_a_yes_on_a_request_that_did_not_resolve_names_the_owners_step(fak
 
 
 @pytest.mark.asyncio
-async def test_a_yes_on_a_host_that_is_not_served_names_no_owners_step(
-    fake_aws, tmp_path, monkeypatch
+@pytest.mark.parametrize("seen_by_the_hold", [True, False], ids=["held_path", "kas_unasked"])
+async def test_on_a_host_that_is_not_served_each_call_is_refused_with_no_card(
+    fake_aws, monkeypatch, seen_by_the_hold
 ):
+    """Two calls in a row: neither waits for a person, both get the reason and the step."""
     monkeypatch.setattr(resolve, "host_is_served", lambda: False)
-    client, _sent = _client(tmp_path)
-    await _held_and_approved(client)
+    reason = f"{resolve.NOT_SERVED} {resolve.NOT_SERVED_STEP}"
 
-    answer = await access.answer(SESSION, ARGS)
+    for call_id in ("call-1", "call-2"):
+        if seen_by_the_hold:
+            event = event_from_wire("kas", call_id=call_id)
+            assert await person_ask.needs_person(event) == ""
+        answer = await access.answer(SESSION, ARGS)
 
-    assert answer == {"ok": False, "reason": resolve.NOT_SERVED, "code": "not_served"}
+        assert answer == {"ok": False, "reason": reason, "code": "not_served"}
+    assert resolve.OWNER_STEP not in reason
+    assert state._confirms == {}
     assert fake_aws.calls == []
 
 
@@ -682,6 +689,9 @@ def test_no_refusal_text_names_a_dashboard_page():
 
 # -- the tool's handler -------------------------------------------------------
 
+#: What follows a refusal: which tier shows `aws` what, then what not to try next.
+EXPLAINED = f"\n\n{deny_guidance.AWS_TIER_LINE} {deny_guidance.AWS_HIDDEN_LINE}"
+
 
 def _tool(monkeypatch, *, session: tuple[str, str], answer: Any) -> tuple[Any, list]:
     from kiro_crew import mcp_core
@@ -712,7 +722,7 @@ def test_the_handler_posts_the_two_arguments_for_the_verified_session(monkeypatc
 def test_the_handler_refuses_a_session_it_cannot_verify_and_posts_nothing(monkeypatch):
     tool_mod, posted = _tool(monkeypatch, session=("", "Refused: made-up reason"), answer={})
 
-    assert tool_mod.aws_access(ACCESS_TOOL, {}) == "Refused: made-up reason"
+    assert tool_mod.aws_access(ACCESS_TOOL, {}) == f"Refused: made-up reason{EXPLAINED}"
     assert posted == []
 
 
@@ -733,6 +743,16 @@ def test_the_handler_turns_every_other_answer_into_no_access(monkeypatch, answer
 
     assert out.startswith(("No AWS access: ", "Error: "))
     assert "AWS_CONFIG_FILE" not in out
+    # A chat's note leaves what hides the owner's AWS files to this reply.
+    assert out.endswith(EXPLAINED)
+
+
+@pytest.mark.parametrize("code", ["bad_arguments", "identity_changed"])
+def test_a_refusal_that_asks_for_another_call_ends_with_that_request(monkeypatch, code):
+    answer = {"ok": False, "reason": "made-up. Call it again.", "code": code}
+    tool_mod, _posted = _tool(monkeypatch, session=(SESSION, ""), answer=answer)
+
+    assert tool_mod.aws_access(ACCESS_TOOL, {}) == "No AWS access: made-up. Call it again."
 
 
 def test_the_tool_is_listed_titled_strict_and_local_only():
@@ -810,10 +830,11 @@ async def test_the_route_answers_for_the_attested_session_only(fake_aws, monkeyp
 # -- the KAS rule -------------------------------------------------------------
 
 
-def test_an_exact_ask_outranks_a_whole_server_allow():
+def test_an_exact_ask_outranks_a_whole_server_allow(monkeypatch):
     """The default agent allows every tool of the core server; this one must still ask."""
     from kiro_crew.acp import batch_guard
 
+    monkeypatch.setattr(resolve, "host_is_served", lambda: True)
     policy = {"rules": [{"capability": "mcp", "effect": "allow", "match": ["kirocrew-core/*"]}]}
     assert batch_guard._auto_approved(policy["rules"], kas_aws_ask.RESOURCE) is True
 
@@ -853,10 +874,19 @@ def test_a_policy_that_does_not_run_the_tool_unasked_is_left_alone(policy):
     assert kas_aws_ask.with_access_ask(policy) is policy
 
 
+def test_a_host_that_is_not_served_gets_no_ask_rule(monkeypatch):
+    """The tool then runs unasked and refuses; no card asks for a yes that grants nothing."""
+    monkeypatch.setattr(resolve, "host_is_served", lambda: False)
+    policy = {"rules": [{"capability": "mcp", "effect": "allow", "match": ["kirocrew-core/*"]}]}
+
+    assert kas_aws_ask.with_access_ask(policy) is policy
+
+
 @pytest.mark.parametrize("allow", ["kirocrew-core/aws_access", "kirocrew-core/*", "*"])
-def test_every_allow_that_reaches_the_tool_gets_the_ask(allow):
+def test_every_allow_that_reaches_the_tool_gets_the_ask(allow, monkeypatch):
     from kiro_crew.acp import batch_guard
 
+    monkeypatch.setattr(resolve, "host_is_served", lambda: True)
     policy = {"rules": [{"capability": "mcp", "effect": "allow", "match": [allow]}]}
 
     out = kas_aws_ask.with_access_ask(policy)

@@ -19,6 +19,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
 from redaction_structured_cases import github_classic
 
+from conftest import requires_symlinks
 from kiro_crew.dashboard.handlers import (
     _sanitize_blocks,
     api_file_read,
@@ -775,7 +776,7 @@ class TestFileWrite:
         )
 
     @pytest.mark.asyncio
-    @pytest.mark.skipif(os.name == "nt", reason="creating a symlink on Windows needs elevation")
+    @requires_symlinks
     async def test_write_follows_a_leaf_symlink_to_its_canonical_target(
         self, tmp_path, mock_sel, home_patch
     ):
@@ -851,7 +852,13 @@ class TestSendMessage:
             data = await resp.json()
             assert data == {"ok": True, "slack": False, "session": False, "delivered_to": "notification"}
             state.notify.assert_called_once_with(
-                "agent", "Agent Message", "hello", meta=None, member=None, publisher_session=None
+                "agent",
+                "Agent Message",
+                "hello",
+                meta=None,
+                member=None,
+                publisher_session=None,
+                dnd_exempt=False,
             )
 
     @pytest.mark.asyncio
@@ -869,7 +876,13 @@ class TestSendMessage:
             data = await resp.json()
             assert data == {"ok": True, "slack": True, "session": False, "delivered_to": "slack", "ts": "1712793600.000001"}
             state.notify.assert_called_once_with(
-                "agent", "Test", "hello", meta=None, member=None, publisher_session=None
+                "agent",
+                "Test",
+                "hello",
+                meta=None,
+                member=None,
+                publisher_session=None,
+                dnd_exempt=False,
             )
             slack.open_dm.assert_called_once_with("U123")
             slack.post_message.assert_called_once_with(

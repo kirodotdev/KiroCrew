@@ -24,9 +24,9 @@ from kiro_crew.dashboard.origin import check_origin, is_https_request
 from kiro_crew.dashboard.refresh_tokens import (
     MAX_REFRESH_TTL_SECS,
     _get_state,
-    cookie_jar_needs_pruning,
-    foreign_port_cookies,
     generate_refresh_token,
+    grace_clock_now,
+    prunable_foreign_port_cookies,
     refresh_cookie_name,
     refresh_cookie_path,
     refresh_token_ancestors,
@@ -307,15 +307,15 @@ def _expire_foreign_port_cookies(
     because ``/api/auth/refresh`` matches the access (``/``) and refresh
     (``/api/auth``) cookie paths, so one refresh cycle trims the whole jar.
 
-    No-op unless the jar is actually approaching the limit
-    (``cookie_jar_needs_pruning``) so co-existing live gateways in one browser
-    keep their sessions until accumulation genuinely threatens overflow.
+    Only cookies ``prunable_foreign_port_cookies`` picks (none on a small jar,
+    the longest-unissued ports first on a large one), so co-existing live
+    gateways in one browser keep their sessions.
     """
-    if not cookie_jar_needs_pruning(request.cookies):
-        return
     port = request.app.get("port", 7777)
     current = _cookie_port_from_host(request, port)
-    for name, path in foreign_port_cookies(request.cookies, current, refresh_cookie_path(request)):
+    for name, path in prunable_foreign_port_cookies(
+        request.cookies, current, refresh_cookie_path(request)
+    ):
         resp.set_cookie(name, "", max_age=0, path=path)
 
 
@@ -485,6 +485,7 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
 
     client_ip = _client_ip(request)
     now = time.time()
+    mono_now = grace_clock_now()
 
     # Per-IP rate limit. Defense-in-depth against an attacker pumping
     # rotations with a stolen refresh cookie.
@@ -603,7 +604,7 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
     # Reuse detection: if this jti is already consumed AND it is NOT
     # within the multi-tab grace window, treat as theft and revoke.
     if state.is_consumed(jti):
-        cached = state.grace_replacement(chain_id, jti, client_ip, now=now)
+        cached = state.grace_replacement(chain_id, jti, client_ip, now=now, mono_now=mono_now)
         if not cached:
             # A duplicate that lands while this jti's own rotation is still being written
             # is the benign race, not reuse: the replacement is installed only once the
@@ -613,7 +614,7 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
             pending = await asyncio.to_thread(
                 state.await_pending_rotation, chain_id, jti, client_ip
             )
-            cached = state.grace_replacement(chain_id, jti, client_ip, now=now)
+            cached = state.grace_replacement(chain_id, jti, client_ip, now=now, mono_now=mono_now)
             if not cached and (pending or not state.is_consumed(jti)):
                 _audit(user_id, "refresh_token_use", "rotation_in_flight", chain_id)
                 return web.json_response(

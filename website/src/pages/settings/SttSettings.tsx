@@ -719,11 +719,10 @@ function PushToTalkConfig() {
 
        The heading's explanation moves inside, where a reader who opened this has
        already said they want it. */
-    <SettingsSection title={i18nT('pages.settings.sttSettings.ptt_heading')} collapsible>
-      {/* The intro says the key "works out of the box"; that is only true while
-          the key is on, so once the user opts out it is hidden rather than left
-          claiming the key works. The toggle's own hint covers the off state. */}
-      {cfg.enabled && <p className="text-[12px] text-muted mb-1">{i18nT(headingDescKey)}</p>}
+    /* The intro says the key "works out of the box"; that is only true while
+       the key is on, so once the user opts out the heading's tip drops it rather
+       than claiming the key works. The toggle's own hint covers the off state. */
+    <SettingsSection title={i18nT('pages.settings.sttSettings.ptt_heading')} hint={cfg.enabled ? i18nT(headingDescKey) : undefined} collapsible>
 
       {/* The off switch. Default ON — the key trigger has always been on, and a
           T2 fix leaves that default alone — so this is purely an opt-out for the
@@ -743,7 +742,7 @@ function PushToTalkConfig() {
 
       <SettingsSelect
         label={i18nT('pages.settings.sttSettings.ptt_key')}
-        description={i18nT(keyDescKey)}
+        hint={i18nT(keyDescKey)}
         value={bare ? cfg.binding.code : '__chord__'}
         options={options}
         optionLabels={optionLabels}
@@ -751,21 +750,12 @@ function PushToTalkConfig() {
         disabled={!cfg.enabled}
       />
 
-      {/* Right Alt is AltGr on most non-mac layouts (reports ctrl+alt and
-          composes characters) and a lone left Alt reveals the window menu, so
-          those platforms cannot default to a bare Option. */}
-      {!IS_MAC && (
-        <p className="text-[12px] text-muted my-0.5">
-          {i18nT('pages.settings.sttSettings.ptt_altgr_note')}
-        </p>
-      )}
-
       {/* The description below the picker changes with the selection, because
           the option NAMES cannot carry the semantics on their own — a reviewer
           reading "Both" cold had no way to learn what it combined. */}
       <SettingsButtonGroup
         label={i18nT('pages.settings.sttSettings.ptt_mode')}
-        description={i18nT(PTT_MODE_DESC_KEY[cfg.mode])}
+        hint={i18nT(PTT_MODE_DESC_KEY[cfg.mode])}
         value={cfg.mode}
         options={PTT_MODES.map(m => ({ value: m, label: i18nT(PTT_MODE_LABEL_KEY[m]) }))}
         onChange={v => patch({ mode: v as PttMode })}
@@ -790,8 +780,10 @@ function PushToTalkConfig() {
           once the trigger is off — hidden rather than dimmed. */}
       {cfg.enabled && (
         <div className="flex flex-col gap-1.5 py-1.5">
-          <span className="text-[13px] font-semibold text-text">{i18nT('components.pttTestStrip.title')}</span>
-          <span className="text-[12px] text-muted">{i18nT('pages.settings.sttSettings.ptt_try_desc')}</span>
+          <span className="flex items-center gap-1.5">
+            <span className="text-[13px] font-semibold text-text">{i18nT('components.pttTestStrip.title')}</span>
+            <InfoTip text={i18nT('pages.settings.sttSettings.ptt_try_desc')} placement="top" />
+          </span>
           <PttTestStrip
             binding={cfg.binding}
             mode={cfg.mode}
@@ -1405,7 +1397,7 @@ export default function SttSettings({ cardIndex }: {
                 <SettingsInput
                   label={i18nT('pages.settings.sttSettings.custom_model_path')}
                   description={stt.custom_model_dir
-                    ? i18nT('pages.settings.sttSettings.custom_model_path_desc')
+                    ? undefined
                     : i18nT('pages.settings.sttSettings.custom_model_path_desc_no_dir')}
                   after={<>
                     {stt.custom_model_dir ? (
@@ -1454,7 +1446,6 @@ export default function SttSettings({ cardIndex }: {
                     syntax in it is copied as a literal argument and never runs. */}
                 <SettingsInput
                   label={i18nT('pages.settings.sttSettings.custom_model_sha256')}
-                  description={i18nT('pages.settings.sttSettings.custom_model_sha256_desc')}
                   hint={i18nT('pages.settings.sttSettings.custom_model_sha256_hint')}
                   after={
                     <div className="mt-1 text-[12px] text-muted">
@@ -1524,13 +1515,11 @@ export default function SttSettings({ cardIndex }: {
               // Offered BEFORE the first dictation on purpose. The alternative is
               // that the download starts when the user is already talking, where a
               // multi-hundred-megabyte transfer is indistinguishable from a hang.
-              <div className="-mt-1 mb-1 flex flex-col gap-1.5 items-start">
-                <p className="text-[12px] text-muted">
-                  {i18nT('pages.settings.sttSettings.model_download_prompt', { size: fmtBytes(selectedModel.size_bytes) })}
-                </p>
-                <Btn onClick={() => prepareMut.mutate(selectedModel.name)} disabled={prepareMut.isPending}>
+              <div className="-mt-1 mb-1 flex items-center gap-1.5">
+                <Btn className="whitespace-nowrap" onClick={() => prepareMut.mutate(selectedModel.name)} disabled={prepareMut.isPending}>
                   <Download className="lucide-inline" /> {i18nT('pages.settings.sttSettings.download_model')}
                 </Btn>
+                <InfoTip text={i18nT('pages.settings.sttSettings.model_download_prompt', { size: fmtBytes(selectedModel.size_bytes) })} placement="top" />
               </div>
             ) : null}
             {/* A finished-and-failed transfer (the job's own `error`). Status
@@ -1689,7 +1678,7 @@ export default function SttSettings({ cardIndex }: {
               // vocabulary list read under the previous answer is stale.
               onConsentChange={() => qc.invalidateQueries({ queryKey: ['sttVocabularies'] })}
             />
-            <SettingsInput label={i18nT('pages.settings.sttSettings.aws_profile_transcribe')} description={i18nT('pages.settings.sttSettings.aws_credentials_profile_for_transcribe_blank_def')} value={localProfile} onChange={setLocalProfile} onBlur={() => set({ transcribe_profile: localProfile.trim() })} placeholder={i18nT('pages.settings.sttSettings.default')} disabled={saving} />
+            <SettingsInput label={i18nT('pages.settings.sttSettings.aws_profile_transcribe')} hint={i18nT('pages.settings.sttSettings.aws_credentials_profile_for_transcribe_blank_def')} value={localProfile} onChange={setLocalProfile} onBlur={() => set({ transcribe_profile: localProfile.trim() })} placeholder={i18nT('pages.settings.sttSettings.default')} disabled={saving} />
             <SettingsInput label={i18nT('pages.settings.sttSettings.aws_region_transcribe')} value={localRegion} onChange={setLocalRegion} onBlur={() => set({ transcribe_region: localRegion.trim() })} placeholder={i18nT('pages.settings.sttSettings.us_east_1')} disabled={saving} />
             {/* Below the profile and region because it is read FROM them. Shown once
                 AWS may be asked for the list, or while a vocabulary is stored, so a
@@ -1749,16 +1738,16 @@ export default function SttSettings({ cardIndex }: {
                     used to sit beside is gone; whichever provider asked for the
                     extra, restarting is what makes it importable. */}
                 {stt.prereqs.some(c => c.includes('-m pip install')) && (
-                  <div className="flex flex-wrap items-center gap-2 mt-2">
-                    <p className="text-muted text-[13px]">{i18nT('pages.settings.sttSettings.then_restart_the_gateway_so_it_can_import_the_ne')}</p>
+                  <div className="flex items-center gap-1.5 mt-2">
                     {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
                     <RestartGatewayButton
-                      className="border-border-strong bg-bg-elevated"
+                      className="whitespace-nowrap border-border-strong bg-bg-elevated"
                       pending={restartMut.isPending}
                       restarting={restarting}
                       onConfirm={() => restartMut.mutate()}
                       testId="stt-restart-gateway"
                     />
+                    <InfoTip text={i18nT('pages.settings.sttSettings.then_restart_the_gateway_so_it_can_import_the_ne')} placement="top" />
                   </div>
                 )}
               </div>
@@ -1801,14 +1790,12 @@ export default function SttSettings({ cardIndex }: {
             ) : (
               <>
                 {ffmpeg.auto_fetch === FFMPEG_AUTO_FETCH_AVAILABLE && (
-                  <div className="flex flex-col gap-1.5 items-start">
-                    <p className="text-[12px] text-muted">
-                      {i18nT('pages.settings.sttSettings.decoder_fetch_prompt')}
-                    </p>
+                  <div className="flex items-center gap-1.5">
                     {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
-                    <Btn className="border-border-strong bg-bg-elevated" onClick={() => decoderMut.mutate()} disabled={decoderMut.isPending}>
+                    <Btn className="whitespace-nowrap border-border-strong bg-bg-elevated" onClick={() => decoderMut.mutate()} disabled={decoderMut.isPending}>
                       <Download className="lucide-inline" /> {i18nT('pages.settings.sttSettings.download_decoder')}
                     </Btn>
+                    <InfoTip text={i18nT('pages.settings.sttSettings.decoder_fetch_prompt')} placement="top" />
                   </div>
                 )}
                 {/* The manual route, for a platform with no pinned executable
