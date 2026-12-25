@@ -219,11 +219,18 @@ def _events_while_the_spawn_runs(harness: Any, mgr: Any) -> None:
     A started run outlives that task: ``asyncio.run`` cancels it, and its recovery
     and slot release emit queue-depth frames in the shutdown window, whose length
     is host load. Main's values hold no such frame; this keeps them out.
+
+    Its recovery run can stay suspended behind the closed loop, and the finalizer of that
+    run pumps the queue from whatever a later test is doing when garbage collection runs.
+    Inside ``ThreadPoolExecutor.submit`` a start there submits too and deadlocks on
+    submit's own lock, so nothing starts once the spawn's task is done.
     """
     spawn, sink = mgr.spawn, harness._queued_sink
     owner: list[Any] = []
 
     def _spawn(*a: Any, **k: Any) -> Any:
+        if owner and owner[0].done():
+            return None
         owner.append(asyncio.current_task())
         return spawn(*a, **k)
 
