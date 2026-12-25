@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { triggerCronRefresh } from '../store/dashboardSlice'
@@ -655,6 +655,64 @@ describe('SchedulePage job detail dialog', () => {
     const mineRow = screen.getByText('Paused by me').closest('tr')!
     expect(within(mineRow).getByText('Paused')).toBeInTheDocument()
     expect(within(mineRow).queryByText(/Paused after/)).not.toBeInTheDocument()
+  })
+
+  it('says a paused one-shot missed its time, and keeps its Run on', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(new Date('2026-11-30T04:01:00Z'))
+    const now = Date.now() / 1000
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [
+      // It ran: its last-run line already says when, so the row adds no note.
+      mkJob({ id: 'ran', name: 'Ran once', enabled: false, user_paused: false, at: now - 3600, last_run_ts: now - 500, last_status: 'error', consecutive_failures: 2 }),
+      mkJob({ id: 'failing', name: 'Failing loop', enabled: false, user_paused: false, last_run_ts: now - 500, last_status: 'error', consecutive_failures: 2 }),
+      mkJob({ id: 'missed', name: 'Missed one', enabled: false, user_paused: true, at: now - 120, last_run_ts: undefined, last_status: '' }),
+      mkJob({ id: 'later', name: 'Later one', enabled: false, user_paused: true, at: now + 600, last_run_ts: undefined, last_status: '' }),
+      mkJob({ id: 'loop', name: 'Paused loop', enabled: false, user_paused: true }),
+    ] })
+
+    renderWithProviders(<SchedulePage />)
+    const ranRow = (await screen.findByText('Ran once')).closest('tr')!
+    expect(within(ranRow).queryByTestId('cron-one-shot-note')).not.toBeInTheDocument()
+    expect(within(ranRow).getByRole('button', { name: 'Run' })).toBeEnabled()
+    // Only a recurring job that paused itself has Resume in Run's place.
+    expect(within(ranRow).queryByTestId('schedule-row-resume')).not.toBeInTheDocument()
+    const failingRow = screen.getByText('Failing loop').closest('tr')!
+    expect(within(failingRow).getByTestId('schedule-row-resume')).toBeEnabled()
+    const missedRow = screen.getByText('Missed one').closest('tr')!
+    expect(within(missedRow).getByTestId('cron-one-shot-note')).toHaveTextContent(/^Missed its time while paused$/)
+    expect(within(missedRow).getByRole('button', { name: 'Run' })).toBeEnabled()
+    const laterRow = screen.getByText('Later one').closest('tr')!
+    expect(within(laterRow).queryByTestId('cron-one-shot-note')).not.toBeInTheDocument()
+    // A paused recurring job still resumes to run.
+    const loopRow = screen.getByText('Paused loop').closest('tr')!
+    expect(within(loopRow).queryByTestId('cron-one-shot-note')).not.toBeInTheDocument()
+    expect(within(loopRow).getByRole('button', { name: 'Run' })).toBeDisabled()
+  })
+
+  it('says a paused one-shot missed its time when that time passes on a page left open', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const start = Date.UTC(2026, 10, 30, 4, 1, 0)
+    vi.setSystemTime(start)
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [
+      mkJob({ id: 'soon', name: 'Soon one', enabled: false, user_paused: true, at: start / 1000 + 5, last_run_ts: undefined, last_status: '' }),
+    ] })
+
+    renderWithProviders(<SchedulePage />)
+    const row = (await screen.findByText('Soon one')).closest('tr')!
+    expect(within(row).queryByTestId('cron-one-shot-note')).not.toBeInTheDocument()
+    const reads = vi.mocked(api).crons.mock.calls.length
+
+    // The shared clock re-reads the wall clock at once when the tab becomes visible.
+    act(() => {
+      vi.setSystemTime(start + 5000)
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(within(row).getByTestId('cron-one-shot-note')).toHaveTextContent(/^Missed its time while paused$/)
+    expect(vi.mocked(api).crons.mock.calls.length).toBe(reads)
   })
 
   it('?job=<unknown id> lands on the list with no dialog', async () => {

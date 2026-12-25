@@ -1,6 +1,6 @@
 ---
 name: living-ui
-description: "Use when building an animated or interactive widget, explainer or dashboard page: how motion feels, where the eye goes, where words sit, reduced motion, keyboard and screen readers. Style-neutral: it never picks colours, fonts or shapes. Pairs with the widgets skill."
+description: "Use when building an animated or interactive widget, explainer or dashboard page: motion feel, where eye and words go, reduced motion, keyboard and screen readers. Style-neutral; pairs with widgets."
 ---
 
 # Living UI

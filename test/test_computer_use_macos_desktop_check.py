@@ -20,7 +20,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from conftest_resets_computer_use import _fresh_computer_use_driver_runtime
+from conftest_resets_computer_use import _fresh_computer_use_process_state
 
 from kiro_crew.computer_use import backend as backend_mod
 from kiro_crew.computer_use import (
@@ -38,7 +38,6 @@ from kiro_crew.computer_use import (
 )
 from kiro_crew.computer_use.blank_frame import BlankFrame
 from kiro_crew.computer_use.capture_identity import WindowIdentity
-from kiro_crew.computer_use.driver_runtime import install as install_mod
 from kiro_crew.computer_use.types import (
     MIN_SCREENSHOT_MAX_PX,
     OMITTED_BLANK_FRAME,
@@ -297,7 +296,7 @@ class Mac:
     measured: list[Snapshot]
 
     def record(self) -> "check_record.CheckEntry | None":
-        root = install_mod.runtime_root(self.home)
+        root = check_record.leaf_dir(self.home)
         return check_record.lookup(root, self.session.check_identity, "0.16.0")
 
 
@@ -450,7 +449,7 @@ def test_a_pass_under_one_terminal_is_no_pass_under_another(mac: Mac, held: Held
 def test_a_pass_holds_under_the_holder_that_earned_it(mac: Mac, held: Held) -> None:
     _passed_under(mac, held, TERMINAL_BUNDLE)
     assert setup.get_setup_status(mac.home)["state"] == setup.READY
-    (entry,) = check_record.read_entries(install_mod.runtime_root(mac.home))
+    (entry,) = check_record.read_entries(check_record.leaf_dir(mac.home))
     assert dict(entry.identity)["holder"] == permissions.HOLDER_APP
     assert dict(entry.identity)["holder_path"] == TERMINAL_BUNDLE
 
@@ -471,7 +470,7 @@ def test_a_holder_macos_does_not_name_never_counts_a_named_holders_pass(
     assert setup.run_setup_action("verify", mac.home)["state"] == setup.READY
     holders = {
         (dict(e.identity)["holder"], dict(e.identity)["holder_path"])
-        for e in check_record.read_entries(install_mod.runtime_root(mac.home))
+        for e in check_record.read_entries(check_record.leaf_dir(mac.home))
     }
     assert (permissions.KIND_UNKNOWN, "") in holders
     held.under(ITERM_BUNDLE)
@@ -482,7 +481,7 @@ def test_a_pass_recorded_before_the_holder_was_keyed_never_counts(mac: Mac, held
     held.under(TERMINAL_BUNDLE)
     now = dict(desktop_session.macos_check_identity())
     earlier = tuple((name, now[name]) for name in ("host", "python", "macos"))
-    root = install_mod.runtime_root(mac.home)
+    root = check_record.leaf_dir(mac.home)
     check_record.record(root, earlier, "0.16.0", passed=True, detail="an earlier pass", at=1.0)
     assert setup.get_setup_status(mac.home)["state"] == setup.NOT_CONFIGURED
 
@@ -527,6 +526,37 @@ def test_a_check_that_does_not_answer_is_recorded_as_timed_out_and_a_late_answer
     found = mac.record()
     assert found is not None and found.passed and not found.waiting
     assert setup.get_setup_status(mac.home)["state"] == setup.READY
+
+
+@pytest.mark.parametrize("asked_again", [False, True])
+def test_a_reset_while_the_check_still_waits_is_not_undone_by_its_late_answer(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch, asked_again: bool
+) -> None:
+    release = threading.Event()
+
+    def waits_for_macos(snap: Snapshot) -> Snapshot:
+        assert release.wait(JOIN_SECS)
+        return replace(snap, image_jpeg=JPEG, image_width=320, image_height=200)
+
+    monkeypatch.setattr(capture_macos, "measure_snapshot_image", waits_for_macos)
+    monkeypatch.setattr(setup, "_wait_for_check", lambda finished, secs: False)
+    try:
+        setup.run_setup_action("verify", mac.home)
+        assert mac.record() is not None
+        setup.run_setup_action("reset", mac.home)
+        assert mac.record() is None
+        if asked_again:
+            # Run check after the reset asks for this answer again.
+            setup.run_setup_action("verify", mac.home)
+    finally:
+        release.set()
+    _join_worker()
+    found = mac.record()
+    if asked_again:
+        assert found is not None and found.passed
+    else:
+        assert found is None
+        assert setup.get_setup_status(mac.home)["state"] == setup.NOT_CONFIGURED
 
 
 def test_a_check_that_ends_in_time_is_never_read_as_waiting(mac: Mac) -> None:
@@ -652,9 +682,11 @@ def test_a_check_one_test_left_waiting_never_answers_the_next_tests_run_check(
     mac: Mac, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # An earlier test's click left a check that still waits on macOS.
-    left = setup._MacosCheck(finished=threading.Event(), settle=threading.Lock())
+    left = setup._MacosCheck(
+        finished=threading.Event(), settle=threading.Lock(), dropped=threading.Event()
+    )
     monkeypatch.setattr(setup, "_macos_check", left)
-    guard = _fresh_computer_use_driver_runtime()
+    guard = _fresh_computer_use_process_state()
     next(guard)
     # The next test's Run check runs a check of its own and passes.
     doc = setup.run_setup_action("verify", mac.home)

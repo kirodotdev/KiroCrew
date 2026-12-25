@@ -306,7 +306,9 @@ graph TB
   silently. The ACP transport's prompt timeout follows the configured ceiling
   (plus a margin) so the dashboard's card always fires first.
 - **Tool-approval window**: `agent.tool_approval_timeout_secs` defaults to
-  **600s** (10 min). It must expire *inside* the turn that opened it — otherwise
+  **600s** (10 min). In the owner's own chat the turn goes on after 30s of it and
+  the card stays open ([Tool-Approval Resolution Persistence](../system-specs/modules/learn-cron-dashboard.md#tool-approval-resolution-persistence)).
+  It must expire *inside* the turn that opened it — otherwise
   an unanswered prompt is reported as a turn timeout and the real cause is lost —
   so it is bounded twice: to 60s below the turn ceiling at config load, and at
   arm time to the budget actually remaining in the running turn. A prompt arming

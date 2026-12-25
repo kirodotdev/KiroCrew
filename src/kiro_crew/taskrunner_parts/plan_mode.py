@@ -171,7 +171,8 @@ async def plan(
             status="planned",
             task_id=task_id,
             work_dir=str(task_dir),
-            name=workflow_name or auto_name(spec_content or original_input, spec_path),
+            name=workflow_name
+            or await asyncio.to_thread(auto_name, spec_content or original_input, spec_path),
             workflow_id=workflow_id,
             workflow_slug=workflow_slug,
             workflow_revision=workflow_revision,
@@ -192,7 +193,9 @@ async def plan(
                 source=source,
                 spec_name=Path(spec_path).name if spec_path else "",
             )
-            run.name = workflow_name or auto_name(spec_content, spec_path, run.tasks[0].title)
+            run.name = workflow_name or await asyncio.to_thread(
+                auto_name, spec_content, spec_path, run.tasks[0].title
+            )
         else:
             try:
                 run.tasks = await asyncio.wait_for(

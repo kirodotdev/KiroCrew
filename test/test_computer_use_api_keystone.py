@@ -707,3 +707,17 @@ class TestThePrivateDesktopSwitchLivesInTheKeystone:
             json.dumps({"computer_use": {"virtual_desktop": True}}), encoding="utf-8"
         )
         assert enable_state.virtual_desktop() is False
+
+
+class TestTheRetiredDriverKey:
+    """No release reads ``driver`` now; a save keeps whatever an older release wrote."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("value", ["upstream", "auto", "native", "x", 3])
+    async def test_a_save_keeps_the_driver_key_unchanged(self, state_file: Path, value) -> None:
+        state_file.write_text(json.dumps({"enabled": False, "driver": value}), encoding="utf-8")
+        async with _client() as client:
+            resp = await client.put("/api/computer-use/config", json={"enabled": True})
+        assert resp.status == 200
+        saved = json.loads(state_file.read_text(encoding="utf-8"))
+        assert saved == {"enabled": True, "driver": value}

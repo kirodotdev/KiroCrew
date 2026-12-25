@@ -6,8 +6,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { useAppDispatch } from '../store'
 import { sseTodoUpdate, sseMcpReportUpdate, sseSlotTitle, triggerRefresh, triggerRefreshExceptCatalog, triggerLiveRefresh, triggerCronRefresh, fetchSlots, remoteSlotRead } from '../store/dashboardSlice'
-import { addNotification, ackNotificationByTs, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications } from '../store/notificationsSlice'
-import { dispatchMcNotification, dispatchLiveNotification } from './notificationEvent'
+import { addNotification, ackNotificationByTs, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications, refetchFullRing } from '../store/notificationsSlice'
+import { dispatchLiveNotification } from './notificationEvent'
+import { ringNote } from './smartSound'
 import { NOTIFICATION_DND_KEY, notificationDndQueryOptions, parseNotificationDnd } from './useNotificationDnd'
 import { quietsWorkerNote } from './quietWorkerChats'
 import {
@@ -117,6 +118,7 @@ export { resolvedSince } from './websocket/retiredIds'
 export { UPDATE_RESTART_LATCH_KEY, UPDATE_RESTART_LATCH_TTL_MS, consumeUpdateRestartLatch, handleUpdateProgress } from './websocket/bundleReload'
 export { emitSlotFocused, endSplitPaneFocus } from './websocket/attention'
 export { handleDesktopAgentOpenFrame, listenDesktopAgentOpen, type DesktopAgentOpenRequest } from './websocket/desktopAgentOpen'
+export { markGatewayConnected } from './websocket/gatewayConnectivity'
 // The revision ledger is module state, so it has one home and is reached through
 // this facade like every other owner binding.
 // The crew-log panel's cache key and frame applier, reached through this facade
@@ -178,7 +180,9 @@ export function useWebSocket() {
   // The reconnect catch-up window, closed by the new socket's connect snapshot.
   const reconnectSnapshotRef = useRef<ReconnectSnapshotWait | null>(null)
   if (reconnectSnapshotRef.current === null) {
-    reconnectSnapshotRef.current = createReconnectSnapshotWait(dispatch, reconnectingRef, queryClient)
+    reconnectSnapshotRef.current = createReconnectSnapshotWait(
+      dispatch, reconnectingRef, queryClient, () => socket.sendIfOpen({ type: 'slots_resync' }),
+    )
   }
   const reconnectSnapshot = reconnectSnapshotRef.current
   const voice = useVoicePlayback(dispatch)
@@ -377,6 +381,12 @@ export function useWebSocket() {
             queryClient.invalidateQueries({ queryKey: ['skills-audit'] })
             break
           }
+          case 'skills.drafting_changed':
+            // The pending read carries `drafting` (components/SkillDraftingStatus.tsx). Cancel first:
+            // an invalidate joins a first read still in flight, whose answer may predate this frame.
+            void queryClient.cancelQueries({ queryKey: ['skills-pending'] })
+            queryClient.invalidateQueries({ queryKey: ['skills-pending'] })
+            break
           case 'guide_update': {
             // Owner-only frame; folded into the pending-guides cache, which
             // is also re-read on reconnect (frames are one-shot).
@@ -436,6 +446,8 @@ export function useWebSocket() {
             const key = (data as { key?: string }).key
             if (key) {
               queryClient.invalidateQueries({ queryKey: ['session-summary', key] })
+              // The bell's inbox briefs carry the summary's intent.
+              queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
             }
             break
           }
@@ -485,7 +497,7 @@ export function useWebSocket() {
             // on, a note a worker chat published plays none either.
             if (!n.silenced && n.priority !== 'passive' && !n.quiet && !n.no_sound
               && !quietsWorkerNote(store.getState().dashboard.slots, n)) {
-              dispatchMcNotification(n.kind)
+              ringNote(n)
             }
             // The in-app banner hears LIVE arrivals only. A reconnect catch-up
             // replays every frame missed while the socket was down, and those
@@ -527,9 +539,11 @@ export function useWebSocket() {
             break
           case 'notification_ack':
             dispatch(ackNotificationByTs(data.ts))
+            dispatch(refetchFullRing())
             break
           case 'notification_unack':
             dispatch(unackNotificationByTs(data.ts))
+            dispatch(refetchFullRing())
             break
           case 'notification_dismiss':
             // The note's publisher withdrew it; every view drops it.
@@ -1249,6 +1263,8 @@ export function useWebSocket() {
               const retired = data.retired as { mids?: unknown; approval_ids?: unknown } | undefined
               if (retired) dispatch(retireSwappedRows({ slot: data.slot, mids: retired.mids, approvalIds: retired.approval_ids }))
               dispatch(refreshSlot(data.slot))
+              // The bell's briefs quote that chat's reply.
+              queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
             }
             break
           case 'chat_done': {

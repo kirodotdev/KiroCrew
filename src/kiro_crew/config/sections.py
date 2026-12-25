@@ -465,8 +465,10 @@ from kiro_crew.config.sections_limits import (  # noqa: F401
     IMPORT_CHUNK_BUDGET_MAX,
     KAS_DELETE_DELAY_SECS_MAX,
     KAS_DELETE_DELAY_SECS_MIN,
+    MAX_MEMORY_MB_MAX,
     MAX_PER_CREATOR_MAX,
     MAX_PER_CREATOR_MIN,
+    MAX_PROCESSES_MAX,
     MAX_SUBAGENTS_FIXED_FLOOR,
     MCP_PROBE_TIMEOUT_MAX,
     MCP_PROBE_TIMEOUT_MIN,
@@ -479,6 +481,7 @@ from kiro_crew.config.sections_limits import (  # noqa: F401
     RECONCILE_MAX_KILLS_MAX,
     SEARCH_SCAN_WINDOW_MAX,
     SEARCH_SCAN_WINDOW_MIN,
+    SEARCH_WINDOW_INDEX_MAX,
     SESSION_SORT_MODES,
     SESSION_START_TIMEOUT_MAX,
     SESSION_START_TIMEOUT_MIN,
@@ -612,6 +615,7 @@ from kiro_crew.config.sections_stt import (  # noqa: F401
     transcribe_language_options,
     transcribe_vocabulary_name,
     valid_stt_providers,
+    voice_input_on,
     warn_deferred_stt_providers,
 )
 from kiro_crew.config.sections_tailnet import (  # noqa: F401

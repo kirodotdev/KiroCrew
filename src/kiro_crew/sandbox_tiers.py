@@ -63,16 +63,24 @@ def _resolved_kiro_agents_targets() -> list[str]:
 
 
 def _resolved_mate_ledger_targets() -> list[str]:
-    """The RESOLVED Bot-move ledger (``mates/migrated.json``), sealed read-only as a file.
+    """The RESOLVED Bot records under ``mates/`` that gate an approval, sealed read-only
+    as files.
 
-    It holds a moved Bot's held limits, which the gateway's approval gates read, so a
-    sandboxed process that rewrites it stops those calls asking a person. Only the
-    unsandboxed gateway writes it. Resolved per spawn, as spelled and as its resolved
-    path when that differs (Seatbelt matches the resolved one). Never raises.
+    The Bot-move ledger (``migrated.json``) holds a moved Bot's held limits, and the
+    revoked-approvals record (``revoked-approvals.json``) and its recovery journal
+    (``revoked-approvals.next.json``) hold the approvals the owner took away from a
+    Bot's worker, so a sandboxed process that rewrites any of them stops those calls
+    asking a person. Only the unsandboxed gateway writes them, in place, so a seal
+    placed at spawn holds every later save. Resolved per spawn, as spelled and as the
+    resolved path when that differs (Seatbelt matches the resolved one). Never raises.
     """
     try:
-        ledger = os.path.normpath(str(mate_agents_dir().parent / "migrated.json"))
-        return list(dict.fromkeys((ledger, os.path.realpath(ledger))))
+        mates = mate_agents_dir().parent
+        targets: list[str] = []
+        for name in ("migrated.json", "revoked-approvals.json", "revoked-approvals.next.json"):
+            record = os.path.normpath(str(mates / name))
+            targets += (record, os.path.realpath(record))
+        return list(dict.fromkeys(targets))
     except Exception:
         return []
 
@@ -91,7 +99,9 @@ def install_root_targets_for(package_dir: str) -> list[str]:
     ``site-packages`` (or ``dist-packages``) directory: an installer copied it there (a wheel, the desktop
     bundle's embedded interpreter). The seal is the package directory itself, which
     holds the gateway's own sources and its served static assets (``static/dist`` with
-    the precompressed ``.br``/``.gz`` siblings). The surrounding ``site-packages`` and
+    the precompressed ``.br``/``.gz`` siblings). A universal macOS backend serves that
+    bundle from one copy beside both backends instead (:func:`served_dist.shared_dist_dir`),
+    so its seal names that directory too. The surrounding ``site-packages`` and
     the rest of the environment (its ``bin`` scripts, ``pyvenv.cfg``, other
     distributions, ``.pth`` files) stay writable to the child: sandboxed provisioning
     steps (an optional extra, an app's Python build) install into that same
@@ -111,10 +121,13 @@ def install_root_targets_for(package_dir: str) -> list[str]:
 
 def _install_root_targets_with(package_dir: str, paths: ModuleType) -> list[str]:
     """:func:`install_root_targets_for` against one platform's path module."""
+    from kiro_crew.served_dist import shared_dist_dir
+
     normalized = paths.normpath(paths.abspath(package_dir))
     parent = paths.basename(paths.dirname(normalized))
     if paths.normcase(parent) in _PACKAGED_INSTALL_DIR_NAMES:
-        return [normalized]
+        shared = shared_dist_dir(Path(normalized))
+        return [normalized] + ([paths.normpath(str(shared))] if shared is not None else [])
     return []
 
 

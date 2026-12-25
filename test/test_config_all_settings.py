@@ -515,6 +515,8 @@ _REPLACED_SAVES = [
     ("skills.auto_similarity_threshold", 1.5),
     ("resource_limits.cpu_weight", 0),
     ("resource_limits.cpu_weight", 10001),
+    ("resource_limits.max_processes", 2**32),
+    ("resource_limits.max_memory_mb", 2**44),
     ("resource_limits.scope_memory_high_pct", 101),
     ("resource_limits.slice_reclaim_trigger_pct", 100),
 ]

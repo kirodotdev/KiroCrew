@@ -88,9 +88,10 @@ def _clean_cron_env() -> dict[str, str]:
         # servers ``ctx.call_tool`` starts cannot find ``node`` or a tool in
         # ``~/.local/bin``. An absent PATH stays absent. Imported here,
         # as ``_publish_script_session_token`` does, so the facade serves no new name.
-        from kiro_crew.env import append_mcp_path_dirs, augmented_path
+        from kiro_crew.env import append_mcp_path_dirs, augmented_path, fit_child_path
 
-        env["PATH"] = append_mcp_path_dirs(augmented_path(env["PATH"]))
+        inherited = env["PATH"]
+        env["PATH"] = fit_child_path(append_mcp_path_dirs(augmented_path(inherited)), inherited)
     present = [k for k in CANONICAL_TEMP_KEYS if k in env]
     if present:
         temp_dir = _default_temp_dir()

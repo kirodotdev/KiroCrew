@@ -70,6 +70,19 @@ _SEEDED_CHANNELS = (MONITOR_CHANNEL, UPDATE_CHANNEL)
 _lock = threading.Lock()
 
 
+def _priority_override(channel: str, entry: dict[str, Any]) -> str | None:
+    """*entry*'s priority override for *channel* as delivery honours it, else ``None``.
+
+    Protected channels keep their attention floor even for rows that never went
+    through ``update`` (a hand-edited settings file): a non-critical override on
+    ``system.approval`` is ignored.
+    """
+    override = entry.get("priority") if entry else None
+    if override not in PRIORITIES or (channel in PROTECTED_CHANNELS and override != "critical"):
+        return None
+    return str(override)
+
+
 def _settings_path():
     return config_dir() / _SETTINGS_FILENAME
 
@@ -565,6 +578,12 @@ class ChannelSettings:
             self._loaded = True
             return True
 
+    def priority_override(self, channel: Any) -> str | None:
+        """The priority the person set for *channel* that :meth:`apply` honours, else ``None``."""
+        if not isinstance(channel, str) or not channel:
+            return None
+        return _priority_override(channel, self.get(channel))
+
     def apply(self, note: dict[str, Any]) -> dict[str, Any]:
         """Apply the note's channel settings in place and return it.
 
@@ -578,13 +597,8 @@ class ChannelSettings:
         entry = self.get(channel)
         if not entry:
             return note
-        override = entry.get("priority")
-        if override in PRIORITIES and not (
-            channel in PROTECTED_CHANNELS and override != "critical"
-        ):
-            # Protected channels keep their attention floor even for rows
-            # that never went through update() (hand-edited settings file):
-            # a non-critical override on system.approval is ignored.
+        override = _priority_override(channel, entry)
+        if override is not None:
             note["priority"] = override
         if entry.get("muted") and channel not in PROTECTED_CHANNELS:
             note["silenced"] = True

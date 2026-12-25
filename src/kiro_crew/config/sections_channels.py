@@ -1120,12 +1120,28 @@ class ChannelServersConfig:
             restart=True,
         ),
     )
+    inboxes: dict[str, dict[str, Any]] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Inboxes",
+            "Inbox name -> {session, address, path, account} for a local file, or "
+            "{session, address, url, token} for an inbox service. session is the "
+            "session key each message starts an untrusted turn in; address is what "
+            "python -m kiro_crew.portable_events create printed; token is a "
+            "secret://NAME reference to a Settings -> Secrets entry, never a value. "
+            "Empty (the default) runs nothing. A bad entry is skipped with a warning. "
+            "Takes effect after a restart.",
+            restart=True,
+            sensitive=True,
+        ),
+    )
 
 
 def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
     servers = data.get("servers")
     subs = data.get("auto_event_subscriptions")
     sessions = data.get("auto_event_sessions")
+    inboxes = data.get("inboxes")
     return ChannelServersConfig(
         servers=(
             {str(k): dict(v) for k, v in servers.items() if isinstance(v, dict)}
@@ -1139,5 +1155,10 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
         ),
         auto_event_sessions=(
             [str(k) for k in sessions if isinstance(k, str)] if isinstance(sessions, list) else []
+        ),
+        inboxes=(
+            {str(k): dict(v) for k, v in inboxes.items() if isinstance(v, dict)}
+            if isinstance(inboxes, dict)
+            else {}
         ),
     )

@@ -72,6 +72,17 @@ def _clean(monkeypatch):
     probe.clear_probe_cache()
 
 
+@pytest.fixture(autouse=True)
+def _no_host_saved_path(_floor_monkeypatch, tmp_path, tmp_path_factory):
+    """A Windows host's registry PATH, npm folder and working directory stay out of the search."""
+    # ``shutil.which`` looks here first on Windows. Not ``tmp_path``: it goes before the undo.
+    _floor_monkeypatch.chdir(tmp_path_factory.mktemp("cwd"))
+    _floor_monkeypatch.setattr("kiro_crew.env_windows_path.persisted_path_additions", lambda: ())
+    # Not ``tmp_path`` itself: its ``npm`` is a test's saved folder, found only through PATH.
+    _floor_monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    _floor_monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+
+
 @pytest.fixture
 def owner_middleware():
     """Stamp every request as the owner, the way the real auth layer would.
@@ -282,6 +293,54 @@ class TestRecheckOverHttp:
             rechecked = (await resp.json())["backend"]
             assert rechecked["installed"] == INSTALLED
             assert rechecked["restart_required"] is False
+        finally:
+            await client.close()
+
+    async def test_a_folder_saved_on_the_windows_path_after_start_is_found_on_recheck(
+        self, tmp_path, monkeypatch, owner_middleware, caplog
+    ):
+        """An installer added a folder to the PATH Windows saved, not to this process's.
+
+        The registry read is stubbed (this host may have none). A failed read fails only a
+        check that found nothing; a good one appends the new folder before the re-probe.
+        """
+        from kiro_crew import env_windows_path
+        from kiro_crew.acp import client as acp_client
+        from kiro_crew.agent_sdk.backends import launch_for
+
+        started = _bin_dir(tmp_path)
+        saved = tmp_path / "npm"
+        saved.mkdir()
+        reads = [None, (str(started), str(saved)), None]
+        monkeypatch.setenv("PATH", str(started))
+        monkeypatch.setattr(env_windows_path, "persisted_path_additions", lambda: reads.pop(0))
+        # Only the temp folders may resolve the binary: the host's own install dirs,
+        # mise and the explicit override could find a real ``dsh`` and flip the verdict.
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.setattr(acp_client, "augmented_path", lambda path: path)
+        monkeypatch.setattr(acp_client, "_mise_which", lambda _tool: None)
+        monkeypatch.delenv(launch_for(ACP_BACKEND_DEEPSEEK).bin_env_var, raising=False)
+
+        client = await _client(owner_middleware)
+        try:
+            url, body = "/api/acp-backends/recheck", {"backend": ACP_BACKEND_DEEPSEEK}
+            resp = await client.post(url, json=body)
+            assert resp.status == 503
+            failed = await resp.json()
+            assert failed["code"] == "saved_path_read_failed"
+            assert "Quit the terminal or desktop app" in failed["error"]
+            assert "Quit the terminal or desktop app" in caplog.text
+            assert os.environ["PATH"] == str(started)
+
+            _install(saved, _binary_name())
+            for _ in range(2):  # the good read, then a failed one that hides nothing
+                resp = await client.post(url, json=body)
+                assert resp.status == 200
+                rechecked = (await resp.json())["backend"]
+                assert rechecked["installed"] == INSTALLED
+                assert rechecked["restart_required"] is False
+                assert os.environ["PATH"].split(os.pathsep) == [str(started), str(saved)]
         finally:
             await client.close()
 

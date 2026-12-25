@@ -553,7 +553,7 @@ class TestAutoTitle:
             "C1",
             "slack:t1",
             None,
-            "hello",
+            "deploy the gateway to staging",
             "hi there",
             pin=_PRESENT_PIN,
         )
@@ -570,7 +570,7 @@ class TestAutoTitle:
             "C1",
             "slack:t1",
             log,
-            "hello",
+            "deploy the gateway to staging",
             "hi there",
             pin=_PRESENT_PIN,
         )
@@ -590,7 +590,7 @@ class TestAutoTitle:
             "C1",
             "slack:t1",
             None,
-            "hello",
+            "deploy the gateway to staging",
             "hi",
             pin=_PRESENT_PIN,
         )

@@ -248,6 +248,8 @@ class ConversationStore:
     _swept_at: float | None = None
     #: The instance streams a test's directory keeps; ``None``: the gateway's own.
     _instance: InstanceLog | None = None
+    #: Each caller's newest ``created_at``, keyed by grant: read once, then kept per create.
+    _newest_created: dict[str | None, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         # A test's directory keeps its streams inside it; the gateway's own are the
@@ -355,12 +357,40 @@ class ConversationStore:
         if workspace is not None:
             record[WORKSPACE_FIELD] = session_mounts.to_record(workspace)
         instance = self.instance
+        newest = self._newest_created_of(caller)
         with RETENTION_LOCK, instance.change():
+            # Read under the lock, so a create that waited for it is not taken as behind.
+            now = int(self.clock())
+            newest = self._newest_created.get(caller.grant, newest)
+            # After a backward clock step the clock's stamp would land behind every
+            # conversation a client holds, and the list, which pages after an id, would
+            # never return it: one second after the newest instead. A clock that reads
+            # the newest second is not behind; equal ages keep id order.
+            # shortcut: created_at is whole seconds, so a burst after a step runs ahead of
+            # the clock by a second per create; move to a finer stamp if bursts matter.
+            # With records that could not be read, the clock stamps as on main.
+            stamp = now if newest is None or now >= newest else newest + 1
+            record["created_at"] = stamp
+            record["updated_at"] = now
             # Written first: a record that is not written is announced to nobody.
             self._write(record)
+            if newest is not None:
+                self._newest_created[caller.grant] = max(newest, stamp)
             instance.announce(CONVERSATION_CREATED, str(record["id"]))
         self.sweep()
         return record
+
+    def _newest_created_of(self, caller: Caller) -> int | None:
+        """*caller*'s newest ``created_at`` (0 with none), read from the records once and
+        kept after, or ``None`` when a record cannot be read: nothing is kept then, so
+        the next create reads them again."""
+        if caller.grant in self._newest_created:
+            return self._newest_created[caller.grant]
+        try:
+            newest = max((record["created_at"] for record in self.listed(caller)), default=0)
+        except OSError:
+            return None
+        return self._newest_created.setdefault(caller.grant, newest)
 
     def load(self, conversation_id: str, caller: Caller) -> dict[str, Any] | None:
         """*caller*'s conversation *conversation_id*, or ``None``.

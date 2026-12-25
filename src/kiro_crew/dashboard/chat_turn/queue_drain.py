@@ -63,6 +63,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     REPORT_AGENT_KEY,
     RESTORED_QUEUE_KEY,
     RESTORED_SEND_CHOSEN_KEY,
+    batch_live_sender,
     source_channels_of,
 )
 from kiro_crew.dashboard.state import (
@@ -1689,6 +1690,7 @@ async def _start_next_queued_turn(
         # This is a loss-of-provenance marker, never authority recovered from disk.
         # Persist it on the row so auto-titling and refresh rebase both exclude it.
         _drained_meta[RESTORED_TURN_META_KEY] = True
+    responsive_chat.stamp_turn_began(slot, consumed)
     current_row = responsive_chat.reusable_row(slot, consumed, next_msg)
     if current_row is None:
         if row_role == "user" and "relay" in _drained_meta:
@@ -1777,6 +1779,8 @@ async def _start_next_queued_turn(
     _source_channels = tuple(sorted({ch for item in consumed for ch in source_channels_of(item)}))
     if _source_channels:
         _run_kwargs["_directive_source_channels"] = _source_channels
+    if _live_sender := batch_live_sender(consumed):
+        _run_kwargs["_live_sender_key"] = _live_sender
     if any(responsive_chat.priority_entry(item) for item in consumed):
         _run_kwargs["_responsive_human"] = True
         _run_kwargs["_responsive_protected"] = any(

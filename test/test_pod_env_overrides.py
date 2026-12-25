@@ -168,6 +168,16 @@ def test_the_service_env_drops_the_callers_engine_pins_and_takes_the_planes(
     assert env == {KEY: "/plane", "PATH": "/bin"}
 
 
+def test_the_service_env_keeps_the_pods_own_data_home(tmp_path: Path) -> None:
+    """The plane's ``KIROCREW_HOME`` is the service's data home, never the pod's."""
+    env = env_overrides.service_engine_env(
+        {"KIROCREW_HOME": "/pod-home"},
+        tmp_path / "absent-home",
+        {"KIROCREW_HOME": "/cli-home", KEY: "/plane"},
+    )
+    assert env == {"KIROCREW_HOME": "/pod-home", KEY: "/plane"}
+
+
 def test_the_kiro_cli_launcher_is_refused_with_the_engine_root_to_use(tmp_path: Path) -> None:
     # Chats never start kiro-cli, so a fake one would boot a pod that only looks
     # overridden; the refusal names the engine-root key and its writer.

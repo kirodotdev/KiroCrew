@@ -344,9 +344,13 @@ def _refuse_data_keys(obj: Mapping[str, Any], path: str) -> None:
 def _check_keys(obj: Mapping[str, Any], path: str, allowed: Sequence[str]) -> None:
     unknown = sorted(k for k in obj if k not in allowed)
     if unknown:
+        from kiro_crew.platform.context import redact_via_context
+
+        # Masked: the refusal goes back in the save's HTTP reply, and a caller's key
+        # may be a credential pasted in the wrong place.
         raise _refuse(
             path,
-            f"unknown key(s) {unknown}: allowed here are {sorted(allowed)}",
+            f"unknown key(s) {redact_via_context(str(unknown))}: allowed here are {sorted(allowed)}",
         )
 
 
@@ -892,18 +896,31 @@ def theme_stylesheet(raw: Any) -> str:
     return "\n".join(parts)
 
 
-def validate_package(raw: Any) -> dict[str, Any]:
+def validate_package(raw: Any, *, policy: bool = True) -> dict[str, Any]:
     """Return the CANONICAL form of a dashboard package, or raise saying why not.
 
-    Canonical means: the five top-level keys in a fixed order (and ``widgets``
-    when the package has any, :mod:`.dashboard_widgets`), model fields and
+    Canonical means: the five top-level keys in a fixed order (and ``widgets`` and
+    ``refresh`` when the package has any, :mod:`.dashboard_widgets`,
+    :mod:`.dashboard_refresh`), model fields and
     theme tokens in sorted key order, each field holding only the keys its catalog
     entry names, and the view as its one page. Two packages that mean the same thing therefore
     serialize to the same bytes, which is what makes
     :func:`layout_changed` able to answer by comparison.
     """
     package = _an_object(raw, "package")
-    _check_keys(package, "package", ("kind", "bound_to", "model", "view", "theme", "widgets"))
+    _check_keys(
+        package,
+        "package",
+        (
+            "kind",
+            "bound_to",
+            "model",
+            "view",
+            "theme",
+            "widgets",
+            "refresh",
+        ),
+    )
     kind = package.get("kind")
     if kind != DASHBOARD_KIND:
         raise _refuse("kind", f"must be {DASHBOARD_KIND!r}, got {kind!r}")
@@ -932,6 +949,13 @@ def validate_package(raw: Any) -> dict[str, Any]:
         widgets = validate_widgets(package["widgets"], model["types"])
         if widgets:
             out["widgets"] = widgets
+    if "refresh" in package:
+        from kiro_crew.artifact_store.dashboard_refresh import validate_refresh
+
+        # The page's own refresh scripts, versioned with it; an empty list stores no key.
+        refresh = validate_refresh(package["refresh"], policy=policy)
+        if refresh:
+            out["refresh"] = refresh
     return out
 
 
@@ -1027,8 +1051,19 @@ def _decode_package(content: str) -> Any:
 
 
 def parse_package(content: str) -> dict[str, Any]:
-    """Parse stored dashboard content into a canonical package, or raise."""
-    return validate_package(_decode_package(content))
+    """Parse stored dashboard content into a canonical package, or raise.
+
+    A READ: shape only, never today's edition policy (``validate_package(policy=
+    False)``), so a stored package stays readable, and can be rolled back or repaired,
+    after a policy change refuses something it holds. The write gate,
+    :func:`canonical_package_content`, keeps the policy checks."""
+    return validate_package(_decode_package(content), policy=False)
+
+
+def decode_package(content: str) -> Any:
+    """Stored dashboard content as plain decoded JSON, before any validator: what a
+    caller reads the binding from when the layout inside may be refused now."""
+    return _decode_package(content)
 
 
 def dump_package(package: Mapping[str, Any]) -> str:
@@ -1070,7 +1105,7 @@ def canonical_package_content(content: str) -> str:
     and the version history then read a package the author's whitespace cannot
     perturb.
     """
-    return dump_package(parse_package(content))
+    return dump_package(validate_package(_decode_package(content)))
 
 
 # --------------------------------------------------------------------------- #
@@ -1079,13 +1114,14 @@ def canonical_package_content(content: str) -> str:
 
 
 def _layout_fingerprint(package: Mapping[str, Any]) -> str:
-    """sha256 over the canonical ``model`` + ``view`` + ``theme`` (+ ``widgets``) of a package.
+    """sha256 over the canonical ``model`` + ``view`` + ``theme`` (+ ``widgets``, ``refresh``).
 
     ``bound_to`` is NOT in it, on purpose: a rebind moves the dashboard, it does
     not restyle it, and a version exists to let someone go back to a layout.
     Values are not in it because they were never in the package. ``widgets`` is
     layout too, so a widgets-only edit is a new version; it is hashed only when
     present, so a package without widgets keeps the fingerprint it always had.
+    ``refresh`` is hashed the same way: a script change is a new version.
     """
     layout = {
         "model": package.get("model"),
@@ -1094,6 +1130,8 @@ def _layout_fingerprint(package: Mapping[str, Any]) -> str:
     }
     if "widgets" in package:
         layout["widgets"] = package["widgets"]
+    if "refresh" in package:
+        layout["refresh"] = package["refresh"]
     blob = json.dumps(layout, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
@@ -1122,12 +1160,14 @@ def revert_package(stored_content: str, target_content: str) -> str:
     and a version from before a rebind carries the OLD binding, so a plain
     content restore would quietly hand this crewmate's page to whoever that
     stale binding names. The live binding therefore wins, and only
-    ``model`` / ``view`` / ``theme`` / ``widgets`` come back from the target.
+    ``model`` / ``view`` / ``theme`` / ``widgets`` / ``refresh`` come back from the target.
 
     Unparseable live content (nothing valid stored yet) falls back to the
     target's own binding: there is no live binding to preserve.
     """
-    target = parse_package(target_content)
+    # The bytes written are the target's, so they pass the write gate's policy: a
+    # revert's content arrives from its caller, not from a version this store holds.
+    target = validate_package(_decode_package(target_content))
     try:
         live = parse_package(stored_content)
     except ArtifactValidationError:

@@ -1194,8 +1194,7 @@ def _scan_verdict(kind: str, raw: bytes, scan: "Callable[[bytes], bool]") -> boo
     # generation and degrade guards already retire. CodeQL's ``py/weak-sensitive-
     # data-hashing`` flow heuristic flags the sink because a scanned buffer can
     # carry credential bytes (that is what these functions exist to FIND); the same
-    # false-positive class is suppressed the repo-standard ``lgtm`` way elsewhere
-    # (see ``auto_improvement/spine/archive.py``).
+    # false-positive class is suppressed the repo-standard ``lgtm`` way elsewhere.
     digest = hashlib.sha256(  # noqa: S324 -- content key, not a security digest
         raw, usedforsecurity=False
     ).digest()  # lgtm[py/weak-sensitive-data-hashing]
@@ -1390,8 +1389,7 @@ def redact_log_via_context(text: str) -> str:
       ``redact_via_context``'s fail-closed contract exists to forbid. The line's
       TEXT is withheld (:data:`LOG_WITHHELD_PLACEHOLDER`): strictly safer than
       either raising or downgrading, and the caller's own log call still records
-      that a line arrived and why its content is absent. Same shape as
-      ``auto_improvement.backend.mcp_server._redact_result``.
+      that a line arrived and why its content is absent.
     * **No context is installed at all.** Nothing here evidences a companion,
       the full OSS pass still runs, and this is byte-for-byte what the site did
       before it adopted this helper -- so withholding would DESTROY diagnostics

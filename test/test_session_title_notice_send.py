@@ -134,6 +134,30 @@ async def test_a_low_signal_title_sends_the_title_its_early_refresh_left(
     assert titling.sent == [sent_event(project, standing)]
 
 
+@pytest.mark.parametrize(
+    ("refreshed", "standing"),
+    [
+        ("S3 bucket policy triage", "S3 bucket policy triage"),
+        ("", "set up the workspace migration plan"),
+    ],
+    ids=["replace", "keep"],
+)
+@pytest.mark.asyncio
+async def test_a_skip_locked_first_message_is_refreshed_before_it_is_sent(
+    state, project, titling, refreshed, standing
+):
+    """The app hears one title, so this refresh does not wait for the second user turn.
+
+    Mutation: move the mark for every chat a SKIP locked -- red: the app is sent the
+    first message.
+    """
+    titling.title, titling.refreshed = "", refreshed
+    slot = await noted_slot(state, project)
+    await _chain(state, slot)
+    assert slot.title == standing
+    assert titling.sent == [sent_event(project, standing)]
+
+
 @pytest.mark.asyncio
 async def test_an_early_refresh_paused_under_the_rate_limit_keeps_the_record(
     state, project, titling, monkeypatch

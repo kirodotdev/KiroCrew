@@ -62,7 +62,7 @@ _BASE_MODULE_NAMES = frozenset("""
     _facade_stream_and_collect_json _fmt_message _frontmatter_value _head_exceeds_budget
     _head_slice_ceiling_reached _is_plausible_memory_file _lesson_extraction_disabled
     _merge_trigger_lists _persistence_disabled _prompt_rows _recency _reroute_lesson_semantic_keys _session_facets
-    _session_touched_sensitive _slice_boundary _slice_head_for_budget _strip_code_fence
+    _rotated_session_touched_sensitive _session_touched_sensitive _slice_boundary _slice_head_for_budget _strip_code_fence
     _strip_skill_frontmatter _time _withhold_unseen_deletes annotations asyncio
     authored_lesson_applies background_turn contextlib copy datetime
     extracted_lesson_applies frontmatter_value hashlib json live logging math re

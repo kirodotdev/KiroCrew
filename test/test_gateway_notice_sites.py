@@ -317,3 +317,127 @@ async def test_reasonless_rejection_notice_stays_tokenless() -> None:
     (row,) = slot.appended
     assert row["content"] == "Blocked: some other refusal"
     assert row["meta"] is None
+
+
+# --- Where a harness behind the Windows harness mask can write, said before its card.
+def _provider(backend: str):
+    from types import SimpleNamespace
+
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+
+    return SimpleNamespace(capabilities=capabilities_for(backend))
+
+
+def _ask(kind: str = "edit", server: str = ""):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(tool_kind=kind, mcp_server_name=server)
+
+
+def _saved_chat(base_dir, key: str = "dashboard:s1"):
+    """The log of a chat with a metadata line, as its first turn leaves it."""
+    from kiro_crew.history import ConversationLog
+
+    log = ConversationLog(base_dir=base_dir)
+    log.update_metadata(key, {"title": "probe"})
+    return log
+
+
+@pytest.mark.asyncio
+async def test_write_limit_is_said_once_per_chat_and_harness(tmp_path, monkeypatch) -> None:
+    import asyncio
+
+    from kiro_crew.dashboard.harness_notice_rows import note_write_limit
+
+    monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", True)
+    slot, log = _Slot(), await asyncio.to_thread(_saved_chat, tmp_path)
+    # OpenCode's own ask for a path outside the project arrives as kind "other".
+    for kind in ("other", "execute"):
+        await note_write_limit(slot, _provider("opencode"), _ask(kind), log, read_only=False)
+    # After a restart: a new log, and a slot whose loaded window lost the row.
+    restored, log = _Slot(), await asyncio.to_thread(_saved_chat, tmp_path)
+    for backend in ("opencode", "codex", "codex"):
+        await note_write_limit(restored, _provider(backend), _ask(), log, read_only=False)
+    assert [[(_notice(row), _args(row)) for row in s.appended] for s in (slot, restored)] == [
+        [(gn.GATEWAY_NOTICE_HARNESS_WRITE_LIMIT, {"harness": "OpenCode"})],
+        [(gn.GATEWAY_NOTICE_HARNESS_WRITE_LIMIT, {"harness": "OpenAI Codex"})],
+    ]
+    said = slot.appended[0]["content"]
+    assert "OpenCode is set up to write in this chat's project folder." in said
+    assert "Approving can't make a protected folder, such as your user folder, writable." in said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("windows", "backend", "ask", "read_only"),
+    [
+        (False, "opencode", _ask(), False),
+        (True, "goose", _ask(), False),
+        (True, "opencode", _ask("read"), False),
+        (True, "opencode", _ask(server="github"), False),
+        (True, "opencode", _ask("execute"), True),
+    ],
+)
+async def test_write_limit_is_silent_where_it_does_not_apply(
+    tmp_path, monkeypatch, windows, backend, ask, read_only
+) -> None:
+    import asyncio
+
+    from kiro_crew.dashboard.harness_notice_rows import note_write_limit
+
+    monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", windows)
+    slot, log = _Slot(), await asyncio.to_thread(_saved_chat, tmp_path)
+    await note_write_limit(slot, _provider(backend), ask, log, read_only=read_only)
+    assert slot.appended == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command", "writable", "expected"),
+    [
+        ("", True, ["notice", "permission"]),
+        ("git rev-parse HEAD", True, ["permission"]),
+        # The chat's metadata line cannot be written: no row, and the card still comes.
+        ("", False, ["permission"]),
+    ],
+)
+async def test_the_write_limit_row_comes_before_a_write_card_only(
+    tmp_path, monkeypatch, command, writable, expected
+) -> None:
+    import asyncio
+    import json
+    from unittest.mock import MagicMock
+
+    import dashboard_approval_helpers as h
+
+    from kiro_crew.dashboard.chat import _run_chat
+
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.harness_notice_rows.windows_write_limit", lambda b: b == "opencode"
+    )
+    state, client = h._make_state(tmp_path, context_builder=h._context_builder())
+    client.capabilities = _provider("opencode").capabilities
+    slot = h._make_slot("chat-1-limit")
+    state.conversation_log = await asyncio.to_thread(_saved_chat, tmp_path, f"dashboard:{slot.key}")
+    if not writable:
+        failing = MagicMock(side_effect=OSError("read-only"))
+        monkeypatch.setattr(state.conversation_log, "update_metadata_if", failing)
+    ask = h._permission_event()
+    if command:
+        # A git read: the card's read-only flag stays empty for it, the row still waits.
+        ask = h._permission_event(title=command, tool_kind="execute")
+        ask.is_shell, ask.tool_input = True, json.dumps({"command": command})
+    h._set_stream(client, [ask, h._complete_event()])
+    answer = asyncio.create_task(h._answer_approval(slot, "req-1", "approved"))
+    try:
+        with h._patch_stats():
+            await asyncio.wait_for(_run_chat(state, slot, "hello"), timeout=default_timeout())
+    finally:
+        await h._drain(answer)
+    shown = [
+        row["role"]
+        for row in slot.messages
+        if row["role"] == "permission"
+        or (row.get("meta") or {}).get("notice") == gn.GATEWAY_NOTICE_HARNESS_WRITE_LIMIT
+    ]
+    assert shown == expected

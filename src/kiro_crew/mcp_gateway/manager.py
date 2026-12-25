@@ -33,6 +33,7 @@ from kiro_crew import opt2_pycache, platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint, warm_code_fingerprint
 from kiro_crew.config.paths import config_dir
 from kiro_crew.env import (
+    fit_child_path,
     hand_registered_path_dirs,
     mcp_runtime_path,
     pinned_gateway_spec_path,
@@ -934,14 +935,13 @@ class GatewayManager:
         # inherited daemon PATH, not a spec-authored PATH; treating it as the
         # latter would move system entries ahead of managed launcher dirs.
         #
-        # Off the loop, like the other blocking calls in this method: on a cold
-        # cache ``mcp_runtime_path`` calls ``augmented_path``, which globs every
-        # version-manager root for Node bin dirs (``_node_all_bin_dirs``, whose
-        # own docstring calls repeating that glob a GIL-contention risk).
-        # Measured 5ms warm-cache against 35 such dirs, but it is filesystem work
-        # with no ceiling on a slow or remote home, and this method already
-        # offloads a single chmod.
-        env["PATH"] = await asyncio.to_thread(mcp_runtime_path, env.get("PATH", ""))
+        # Off the loop, like the other blocking calls in this method (it offloads even a
+        # single chmod): on a cold cache ``mcp_runtime_path`` calls ``augmented_path``, which
+        # globs every version-manager root for Node bin dirs (``_node_all_bin_dirs``, whose
+        # own docstring calls repeating that glob a GIL-contention risk). Measured 5ms
+        # warm-cache against 35 such dirs, but no ceiling on a slow or remote home.
+        kept = env.get("PATH", "")
+        env["PATH"] = fit_child_path(await asyncio.to_thread(mcp_runtime_path, kept), kept)
         # The agent socket this gateway was started with, for the shared backends
         # the operator named in ssh_auth_sock_consent.json: added after the scrub,
         # under a name the scrub matches, and only with a grant, so without one the
@@ -950,15 +950,15 @@ class GatewayManager:
         backend_agent_socket = await asyncio.to_thread(self._backend_agent_socket)
         if backend_agent_socket:
             env[agent_socket.DAEMON_ENV] = backend_agent_socket
-        # ``-P``: the daemon inherits this process's cwd -- the home directory
-        # under the service unit -- and ``-m`` would put it ahead of the stdlib.
+        own_start = await asyncio.to_thread(platform_compat.get_process_start_id, os.getpid())
+        # ``-P``: the daemon inherits our cwd (home, under the service unit); -m puts it on sys.path.
         argv = platform_compat.isolated_python_argv(
             "-P", "-m", _GATEWAYD_MODULE,
             "--socket", str(self._spec.socket_path),
-            # This process is the daemon's one owner: it exits when we are
-            # gone (start-time-checked, so a recycled PID does not count)
-            # instead of lingering for the next gateway to adopt.
+            # The daemon's one owner: it exits once we are gone, and our start token
+            # (read above, off the loop) keeps a recycled pid from passing as us.
             "--owner-pid", str(os.getpid()),
+            *(("--owner-start", own_start) if own_start else ()),
             "--idle-timeout-secs", str(self._spec.idle_timeout_secs),
             "--max-backends", str(self._spec.max_backends),
         )
