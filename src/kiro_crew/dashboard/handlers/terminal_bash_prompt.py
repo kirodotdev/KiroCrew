@@ -244,7 +244,7 @@ _LEAVES_WORK = re.compile(rb"[<>]\(|(?<![&<>|])&(?![&>])")
 def lines_to_mark(data: bytes) -> int:
     """How many end marks a run sent as *data* waits for: one for each line.
 
-    None for a command that may leave work behind: the end of its line is not the end of
+    0 for a command that may leave work behind: the end of its line is not the end of
     its output, so our marks count for nothing and what the terminal shows decides.
     Bash takes a line at CR and at LF, so CRLF is two, the second blank.
     """
