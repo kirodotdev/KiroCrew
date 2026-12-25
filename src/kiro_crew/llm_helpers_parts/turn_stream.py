@@ -144,7 +144,7 @@ def _call_fingerprint(event: LLMEvent) -> str:
             (
                 event.title or "",
                 event.tool_kind or "",
-                event.tool_input or "",
+                getattr(event, "tool_input_scan", "") or event.tool_input or "",
                 getattr(event, "diff_path", "") or "",
                 repr(raw) if raw is not None else "",
             )

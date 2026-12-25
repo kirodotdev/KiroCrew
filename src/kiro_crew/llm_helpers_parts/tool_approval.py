@@ -318,7 +318,8 @@ def tool_input_screen(
     # the same three predicates. The title usually carries the full path/command
     # (kiro-cli convention), but tool_input may contain additional arguments or
     # the actual path when the title is a generic tool name (e.g. "Read", "Bash").
-    _tool_input = event.tool_input or ""
+    # An edit diff with lines masked for display is judged as it was before the masks.
+    _tool_input = getattr(event, "tool_input_scan", "") or event.tool_input or ""
     # A file EDIT's tool_input is the document being written, not a command
     # line; its gate is the target path (see _edit_target_denial). The reroute is
     # taken only on TRUSTED provenance, never on the payload's own word:

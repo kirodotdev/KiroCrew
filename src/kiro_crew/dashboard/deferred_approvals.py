@@ -140,7 +140,7 @@ def call_key(event: Any) -> str:
     A call that may act on what a screen shows has none either (:func:`_may_act_on_a_screen`).
     """
     raw = getattr(event, "raw_tool_params", None)
-    shown = getattr(event, "tool_input", "") or ""
+    shown = getattr(event, "tool_input_scan", "") or getattr(event, "tool_input", "") or ""
     if not isinstance(raw, Mapping) or getattr(event, "raw_params_trusted", False) is not True:
         return ""
     if _may_act_on_a_screen(event, raw):

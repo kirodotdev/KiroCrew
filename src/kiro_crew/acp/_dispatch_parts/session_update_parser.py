@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from kiro_crew.acp._dispatch_parts.surfaced_text import (
+    MaskedToolInput,
     _dumps_degraded,
     _redact,
     derive_edit_diff,
@@ -274,6 +275,11 @@ def _build_tool_call_event(
     is_shell = identity.is_shell
     if tool_call_id and shell_cache is not None and identity.kind_resolved:
         shell_cache[_ck] = is_shell
+    # A key line the hunk cut from its block is masked for a person; the cache entry
+    # stays the unmasked text. A shell call's text is its command: as it was.
+    input_scan, input_entry = "", input_str
+    if found_diff and not is_shell:
+        input_str, input_scan, input_entry = MaskedToolInput.for_diff(input_str, cb, _redact)
     # Capture the TRUSTED MCP server identity (_meta.kiro.mcpServerName, or the
     # codex marker's adapter-resolved server) so the later permission_request —
     # the dashboard's gate path, which carries no _meta — can inherit it via
@@ -365,7 +371,7 @@ def _build_tool_call_event(
     # The rendered input retained here is the string the gate above measured:
     # no rendering happens between the two.
     if tool_call_id and input_str and tool_input_cache is not None:
-        tool_input_cache[_ck] = input_str
+        tool_input_cache[_ck] = input_entry
         if tool_input_redacted_cache is not None:
             tool_input_redacted_cache[_ck] = input_redacted
     if purpose:
@@ -382,7 +388,8 @@ def _build_tool_call_event(
         tool_kind=kind,
         tool_purpose=purpose,
         tool_input=input_str,
-        tool_input_redacted=input_redacted,
+        tool_input_scan=input_scan,
+        tool_input_redacted=input_redacted or bool(input_scan),
         tool_call_id=tool_call_id,
         raw_tool_params=raw_input if isinstance(raw_input, dict) else None,
         tool_facts=read_tool_call_facts(update),
@@ -547,6 +554,11 @@ def _build_tool_refinement_event(
         is_shell = shell_cache.get(_rk, False)
     else:
         is_shell = _identity.is_shell if _identity.kind_resolved else False
+    input_scan = ""  # the unmasked text when the diff had lines masked (as the initial tool_call)
+    if found_diff and not is_shell:
+        input_str, input_scan, input_entry = MaskedToolInput.for_diff(input_str, cb, _redact)
+        if input_scan and tool_input_cache is not None:
+            tool_input_cache[_rk] = input_entry
     # A refinement carrying a title but no rawInput still overwrites the pill,
     # so the command has to be recoverable from the params the initial
     # tool_call cached — otherwise a backend that sends a generic title on both
@@ -572,7 +584,8 @@ def _build_tool_refinement_event(
         tool_kind=kind_str,
         tool_purpose=purpose,
         tool_input=input_str,
-        tool_input_redacted=input_redacted,
+        tool_input_scan=input_scan,
+        tool_input_redacted=input_redacted or bool(input_scan),
         tool_call_id=tool_use_id,
         raw_tool_params=raw_input if isinstance(raw_input, dict) else None,
         tool_facts=read_tool_call_facts(update),

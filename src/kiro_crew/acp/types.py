@@ -936,6 +936,11 @@ class AcpEvent:
     #: the original bytes never ride this display event.  Approval surfaces use
     #: it to refuse a durable command grant for a value the user could not see.
     tool_input_redacted: bool = False
+    #: ``tool_input`` before the lines of an edit's ``diff`` block were masked for
+    #: display (``surfaced_text.mask_diff_lines``); ``""`` when none was. What judges
+    #: the call reads ``tool_input_scan or tool_input``, so a mask never hides a line
+    #: from a gate. Never shown, logged or stored.
+    tool_input_scan: str = field(default="", compare=False, repr=False)
     #: The tool's result text. One consumer reads a control marker out of this
     #: string rather than out of a structured field: the MCP App render marker
     #: (``mcp_apps_render.find_marker``). A session directive is NOT selected

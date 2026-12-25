@@ -11,6 +11,7 @@ instead of raising.
 
 from __future__ import annotations
 
+import collections.abc
 import difflib
 import json
 import re
@@ -257,6 +258,67 @@ def redact_text(text: str) -> str:
 def fits_tool_result(text: str, limit: int) -> bool:
     """Whether *text* stays within *limit* after the tool-row scrub, so it lands uncut."""
     return len(_redact(text)) <= limit
+
+
+#: Longest ``oldText`` / ``newText`` :func:`mask_diff_lines` redacts whole. The pass runs
+#: on the event loop; a longer side keeps the diff as its own redaction left it.
+DIFF_SIDE_REDACT_CAP = 12288
+
+
+def mask_diff_lines(
+    safe_diff: str, block: dict[str, Any], redact: collections.abc.Callable[[str], str]
+) -> str:
+    """*safe_diff*, the redacted diff of a ``diff`` content *block*, with more lines masked.
+
+    A redactor that reads the diff alone misses a secret whose markers fall outside its
+    context (an interior line of a PEM block), so each side is redacted whole too and a diff
+    line that its redacted side does not hold reads ``[REDACTED]``.
+    """
+    old, new = block.get("oldText") or "", block.get("newText") or ""
+    if max(len(old), len(new)) > DIFF_SIDE_REDACT_CAP:
+        return safe_diff
+    safe_old, safe_new = redact(old), redact(new)
+    if (safe_old, safe_new) == (old, new):
+        return safe_diff
+    # shortcut: matched by line text, not by span; a line also held outside a span stays.
+    was, now = ({ln.rstrip() for ln in s.splitlines()} for s in (safe_old, safe_new))
+    kept = {"-": was, "+": now, " ": was & now}
+    lines = safe_diff.splitlines(keepends=True)
+    for i, line in enumerate(lines[2:], 2):
+        body = "".join(line[1:].splitlines())
+        if line[0] in kept and body.rstrip() not in kept[line[0]]:
+            lines[i] = line[0] + "[REDACTED]" + line[1 + len(body) :]
+    return "".join(lines)
+
+
+class MaskedToolInput(str):
+    """A tool-input cache entry whose shown form has lines :func:`mask_diff_lines` masked.
+
+    The value is the text before the masks, which the permission screen judges
+    (``AcpEvent.tool_input_scan``); ``shown`` is the text a person reads. One entry
+    holds both, so every rule that clears or evicts the cache covers both, and a
+    reader that knows only ``str`` gets the text it got before.
+    """
+
+    shown: str
+
+    def __new__(cls, scan: str, shown: str) -> MaskedToolInput:
+        entry = super().__new__(cls, scan)
+        entry.shown = shown
+        return entry
+
+    def __reduce__(self) -> tuple[Any, ...]:  # a copy or a pickle keeps both texts
+        return type(self), (str(self), self.shown)
+
+    @classmethod
+    def for_diff(
+        cls, safe_diff: str, block: dict[str, Any], redact: collections.abc.Callable[[str], str]
+    ) -> tuple[str, str, str]:
+        """``(shown, scan, cache entry)`` for a ``diff`` *block*; ``""`` and a ``str`` when no mask."""
+        shown = mask_diff_lines(safe_diff, block, redact)
+        if shown == safe_diff:
+            return safe_diff, "", safe_diff
+        return shown, safe_diff, cls(safe_diff, shown)
 
 
 # Display cap for a backend-authored JSON-RPC id in a log line / exception

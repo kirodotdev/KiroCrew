@@ -142,7 +142,8 @@ def _screen_event(event: Any, params: Mapping[str, Any] | None) -> Any | None:
     consent = kiro.get("consent") if isinstance(kiro, Mapping) else None
     locations = tool_call.get("locations")
     inputs = {
-        "input": event.tool_input or "",
+        # as the chat path's screen reads it: before any line was masked for display
+        "input": getattr(event, "tool_input_scan", "") or event.tool_input or "",
         "rawInput": tool_call.get("rawInput"),
         "locations": [
             loc.get("path")
@@ -157,6 +158,7 @@ def _screen_event(event: Any, params: Mapping[str, Any] | None) -> Any | None:
         return None
     screened = copy.copy(event)
     screened.tool_input = rendered
+    screened.tool_input_scan = ""
     return screened
 
 
