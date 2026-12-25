@@ -587,6 +587,9 @@ def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
         # The ``work`` fold's rule: a verdict belongs to the bar it measured, and the
         # new bar starts with none.
         item["verdict"] = None
+    elif action == "bind":
+        item["status"] = None
+        item["reason"] = None
     fields = _WORK_CONDUCTOR_FIELDS.get(action, ())
     for name in fields:
         if name not in data or name not in item:
