@@ -723,11 +723,10 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
     vocabulary commit leaves only dangling tag ids on slots/boards, which
     are harmless and hidden on the next load (see ``split_tag_ids``).
     """
-    # Only the owner check: an app or a channel agent is served as before.
-    refused = _refuse_non_owner_session(request, "chat.tag_delete")
+    state: DashboardState = request.app["state"]
+    refused = _refuse_vocabulary_write(state, request, "chat.tag_delete")
     if refused is not None:
         return refused
-    state: DashboardState = request.app["state"]
     tid = request.match_info["id"]
     if not _tag_by_id(state, tid):
         return web.json_response({"error": "not found", "code": "not_found"}, status=404)
