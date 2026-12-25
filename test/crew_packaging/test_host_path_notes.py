@@ -61,8 +61,8 @@ OWNER_KEYS = [  # (account, spec): every key an earlier shape printed, each over
 
 
 @pytest.fixture(autouse=True)
-def _build_account(monkeypatch):  # ``getpass.getuser`` reads LOGNAME first
-    monkeypatch.setenv("LOGNAME", ACCOUNT)
+def _build_account(_floor_monkeypatch):  # ``getpass.getuser`` reads LOGNAME first
+    _floor_monkeypatch.setenv("LOGNAME", ACCOUNT)
 
 
 def _notes(spec: dict) -> list[str]:
@@ -121,7 +121,7 @@ def test_a_field_is_named_by_known_names_positions_and_indexes():
 @pytest.mark.parametrize(("account", "spec"), OWNER_KEYS)
 def test_a_note_prints_no_text_the_owner_wrote(monkeypatch, account, spec):
     monkeypatch.setattr(getpass, "getuser", lambda: account)
-    spec = {**spec, account: "/root", "/home/sentinel/x": [f"by {account}"]}  # both as keys too
+    spec = {**spec, account: "/root", "/home/a/key": [f"by {account}"]}  # both as keys too
     notes = _notes(spec)
     assert notes
     assert all(_field_name_re().fullmatch(note.rpartition(": ")[0]) for note in notes), notes
