@@ -7398,7 +7398,9 @@ carries `host_auth=False` and `machine_auth`, and the engine reads the token fil
 itself; Crew only checks the path with `access(2)` and `stat(2)`. The engine's
 environment loses Crew's API key and every name in `agent.kas_machine_env_drop`.
 A missing cell or token file refuses the spawn before any install
-(`machine_cell_missing`, `machine_token_missing`). The dashboard's KAS sign-in
+(`machine_cell_missing`, `machine_token_missing`). The token refusal's text, which
+a 503 body carries to HTTP callers, names the `agent.kas_token_path` setting, never
+the path; the gateway log names the path once per path. The dashboard's KAS sign-in
 prompts (`chat_needs_sign_in`, the Agent Harness line's `bots_need_sign_in`) are not
 raised in machine mode (`kas_route.bundle_route_lacks_sign_in`, `crew_sign_in_lapsed`).
 The other is `agent.kas_api_key_sign_in` (on by default) with machine mode off, an empty
