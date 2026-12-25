@@ -227,6 +227,21 @@ describe('BrowserPanel - main card', () => {
     expect(screen.queryByTestId('browser-engine-install-error')).toBeNull()
   })
 
+  it('shows the gateway’s reason for falling back to Kiro’s Chromium, verbatim', async () => {
+    const reason = 'This gateway runs inside WSL, which uses a Linux Chrome only: the Windows Chrome and Edge are not used.'
+    mocked.getBrowserStatus.mockResolvedValue(status({ browser: { kind: 'kiro_chromium', headless: true, reason }, connection: 'disconnected' }))
+    renderWithProviders(<BrowserPanel />)
+    const card = await screen.findByTestId('browser-status-card')
+    expect((await within(card).findByTestId('browser-choice-reason')).textContent).toBe(reason)
+  })
+
+  it('shows no fallback reason when the gateway gives none', async () => {
+    mocked.getBrowserStatus.mockResolvedValue(status({ browser: { kind: 'kiro_chromium', headless: true }, connection: 'disconnected' }))
+    renderWithProviders(<BrowserPanel />)
+    const card = await screen.findByTestId('browser-status-card')
+    expect(within(card).queryByTestId('browser-choice-reason')).toBeNull()
+  })
+
   it('an interrupted install on an uninstalled engine reads as failed, with its detail', async () => {
     mocked.getBrowserStatus.mockResolvedValue(status({ installed: false, version: null, connection: 'disconnected', browser: null, install_job: { status: 'interrupted', error_detail: 'interrupted: the gateway stopped this install' } }))
     renderWithProviders(<BrowserPanel />)

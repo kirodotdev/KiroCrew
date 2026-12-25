@@ -290,6 +290,8 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         ),
         "agent.completion_keep",
         "agent.completion_keep_chars",
+        # Which notifications announce themselves: display only, never what a chat can reach.
+        "dashboard.smart_notification",
         # Whether a long call moves to a background job on its own: when a call
         # runs, never what a chat can reach.
         "agent.kas_auto_background",
@@ -338,6 +340,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # Which surface the quick-search shortcut opens; both show only what the
         # dashboard already shows this person.
         "dashboard.command_bar_enabled",
+        # Whether a page load starts in focus mode: it only hides the shell's own
+        # chrome behind hover and shows nothing new.
+        "dashboard.focus_mode_default",
         # Only whether Channels has a sidebar row; its page and `/api/channels`
         # are served either way.
         "dashboard.channels_enabled",
@@ -433,6 +438,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # The weekly repeated-failures bell note: a reminder to the owner, which
         # writes no memory and grants nothing.
         "memory.repeated_failures_notice",
+        # The chat line naming a lesson the contradiction sweep removed: display
+        # only; the sweep and the agent's own notice run either way.
+        "memory.show_lesson_sweep_notice",
         # How long the idle embedding model stays loaded: memory use only, grants nothing.
         "memory.embedding_idle_evict_secs",
         # Local recording only: the write route refuses the enable on a host

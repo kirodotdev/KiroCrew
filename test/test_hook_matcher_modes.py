@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew.hooks import (
+    HOOK_EVENT_STOP,
     HOOK_EVENT_USER_PROMPT_SUBMIT,
     ScriptHook,
     ScriptHookStore,
@@ -195,6 +196,36 @@ class TestSkillsOnlyFire:
         )
         results = await store.fire(HOOK_EVENT_USER_PROMPT_SUBMIT, "hello world")
         assert len(results) == 0
+
+    @pytest.mark.asyncio
+    async def test_a_matcher_still_filters_an_empty_text(self, store: ScriptHookStore):
+        """A Stop turn that ends on a tool call has no final text."""
+        store.create(
+            {
+                "name": "deploy-gate",
+                "event": HOOK_EVENT_STOP,
+                "command": "echo continue",
+                "matcher": "*deploy*",
+            }
+        )
+        results = await store.fire(HOOK_EVENT_STOP, "")
+        assert len(results) == 0
+
+    @pytest.mark.asyncio
+    async def test_a_match_everything_matcher_still_runs_on_an_empty_text(
+        self, store: ScriptHookStore
+    ):
+        store.create(
+            {
+                "name": "every-prompt",
+                "event": HOOK_EVENT_USER_PROMPT_SUBMIT,
+                "command": "",
+                "matcher": "*",
+                "skills": ["kirocrew-dev/kirocrew-prepare-pr"],
+            }
+        )
+        results = await store.fire(HOOK_EVENT_USER_PROMPT_SUBMIT, "")
+        assert len(results) == 1
 
     @pytest.mark.asyncio
     async def test_skills_with_command_runs_command(self, tmp_path: Path):

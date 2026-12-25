@@ -44,6 +44,7 @@ import { desktopCapabilityLine, knownDesktopCapabilities } from './desktopCapabi
 import type { DeclaredAgentTool } from './agentTools'
 import { browserVerbLine, knownBrowserVerbs } from './browserVerbs'
 import { knownHarnessRequirements } from './harnessRequirements'
+import { PODS_GRANT_ENTRIES } from './stagedGrants'
 import { usePreviewFlag } from '../../hooks/usePreviewFlag'
 import { PREVIEW_APP_BROWSER_SDK } from '../../utils/previewFlags'
 
@@ -121,7 +122,7 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   unattended?: boolean
   /** The app declares `permissions.slack`: its own messages in the Slack channels you set up. */
   slack?: boolean
-  /** The app declares `permissions.pods`: a pod's API, and its sign-in link, for a checkout it names. */
+  /** The app declares `permissions.pods`: a pod's API, and its sign-in link, for a checkout it names; on a Linux host without systemd also pod start, restart and delete. */
   pods?: boolean
   /** The app declares `permissions.pullRequests`: reads of a pull request and its checks under the owner's code site sign-in. */
   pullRequests?: boolean
@@ -560,7 +561,7 @@ export function hostApiPaths(name: string, api: unknown): string[] {
  */
 export function listedGrantsConsent(name: string, permissions: { pods?: unknown; api?: unknown; hosts?: unknown } | undefined): Record<string, string[]> {
   return {
-    pods: permissions?.pods === true ? ['pinnedCheckouts'] : [],
+    pods: permissions?.pods === true ? [...PODS_GRANT_ENTRIES] : [],
     api: hostApiPaths(name, permissions?.api),
     hosts: permissions?.hosts === true ? ['ownLaunches'] : [],
   }
@@ -1218,7 +1219,7 @@ export default function TrustAppModal({
               </p>
             </div>
           )}
-          {/* Declared too: a running pod's API, and its sign-in link for the owner. */}
+          {/* Declared too: a running pod's API, and its sign-in link for the owner; where pods are detached, their start, restart and delete. */}
           {app.pods && (
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-pods">
               <div className="flex items-center gap-2 font-semibold text-text">
@@ -1227,6 +1228,12 @@ export default function TrustAppModal({
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.pods_desc')}
+              </p>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.pods_lifecycle_desc')}
+              </p>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.pods_lifecycle_files')}
               </p>
             </div>
           )}

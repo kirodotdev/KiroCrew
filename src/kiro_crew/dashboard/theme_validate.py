@@ -14,7 +14,7 @@ import hashlib
 import json
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from kiro_crew.config.loader import config_dir
@@ -511,6 +511,25 @@ _THEME_AUDIO_SRC_RE = re.compile(r"^(?:audio/)?([a-z0-9_-]{1,64}\.(?:mp3|ogg|wav
 def _installed_theme_dir(slug: str) -> Path:
     """Directory for an *installed* theme: ``_themes_dir()/<slug>/``."""
     return _themes_dir() / slug
+
+
+#: Packs that ship with Kiro Crew, read-only, under ``kiro_crew/official_themes/<slug>/``.
+_OFFICIAL_THEMES_DIR = Path(__file__).resolve().parent.parent / "official_themes"
+_OFFICIAL_THEME_SLUGS = ("kiro-christmas", "kiro-new-year")
+
+
+def _theme_pack_dir(slug: str) -> Path:
+    """Directory to READ a pack from: the person's own copy, else the official one.
+
+    A pack installed under an official slug wins, so installing one keeps working
+    and deleting it brings the official pack back. Their copy counts when it has a
+    manifest, as in the theme list, so a half-deleted one does not. Writes use
+    :func:`_installed_theme_dir`, never this.
+    """
+    own = _installed_theme_dir(slug)
+    if slug in _OFFICIAL_THEME_SLUGS and not (own / _THEME_MANIFEST_NAME).is_file():
+        return _OFFICIAL_THEMES_DIR / slug
+    return own
 
 
 def _read_json_file(path: Path, max_bytes: int) -> tuple[Any, str | None]:
@@ -1923,14 +1942,19 @@ def _resolve_theme_asset(slug: str, subpath: str) -> tuple[Path | None, str | No
 
     Returns ``(path, None)`` for an existing regular file inside the theme dir,
     or ``(None, error)``. Rejects unsafe slugs, absolute/`..` paths, symlinks,
-    and anything resolving outside the theme directory.
+    and anything resolving outside the theme directory. A subpath that names a
+    root, a drive or a UNC share on either platform is refused before any
+    filesystem call, by the rule the dist resolver's ``_is_anchored`` applies:
+    on Windows, resolving a UNC subpath would already reach for that share.
     """
     safe = _safe_theme_slug(slug)
     if not safe:
         return None, "invalid theme slug"
+    if subpath.startswith(("/", "\\")) or PureWindowsPath(subpath).anchor:
+        return None, "invalid path"
     if not subpath or subpath.startswith("/") or ".." in subpath.split("/"):
         return None, "invalid path"
-    base = _installed_theme_dir(safe).resolve()
+    base = _theme_pack_dir(safe).resolve()
     if not base.is_dir():
         return None, "not found"
     target = (base / subpath).resolve()

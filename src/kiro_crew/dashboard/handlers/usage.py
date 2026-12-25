@@ -36,6 +36,7 @@ from aiohttp import web
 
 from kiro_crew import _facade_mirror
 from kiro_crew import platform_compat as _platform_compat
+from kiro_crew import sel as _sel_mod
 from kiro_crew import wrapper_chain as _wrapper_chain
 from kiro_crew.acp.types import TurnUsage
 from kiro_crew.dashboard.handlers.codex_usage import read_codex_rate_limits
@@ -872,8 +873,32 @@ def get_usage_cache() -> dict:
 
 
 async def api_kiro_usage(request: web.Request) -> web.Response:
-    """GET /api/usage/kiro — local session analytics, cached billing and Codex's windows."""
+    """GET /api/usage/kiro — local session analytics, cached billing and Codex's windows.
+
+    Dashboard-only: the payload is the whole install's billing, plan and spend, so an
+    app token is answered 404 and the refusal is SEL-audited, as ``/api/usage/series``
+    does. An app reads its own rows from ``/api/usage/turns``.
+    """
     global _CACHE, _CACHE_TS
+    request_app = str(request.get("app", "") or "")
+    if request_app:
+
+        def _audit_denied() -> None:
+            # A failed audit (a log whose start keeps failing) must not turn the
+            # refusal into a 500; the app still gets the 404.
+            try:
+                _sel_mod.sel().log_api_access(
+                    caller=request_app,
+                    operation="usage_kiro",
+                    outcome="denied",
+                    source="app_isolation",
+                    error="dashboard-only endpoint",
+                )
+            except Exception:  # audit must never change the outcome
+                logger.debug("SEL audit for app usage refusal failed", exc_info=True)
+
+        await asyncio.to_thread(_audit_denied)
+        return web.json_response({"error": "not found", "code": "not_found"}, status=404)
     now = time.time()
 
     # Fast path — lock-free read is intentional; worst case is one extra

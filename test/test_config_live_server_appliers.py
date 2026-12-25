@@ -228,6 +228,44 @@ class TestServerAppliers:
         assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
 
     @pytest.mark.asyncio
+    async def test_the_smart_notification_switch_written_outside_the_dashboard_pushes_a_refresh(
+        self, cfg_file: Path
+    ) -> None:
+        """`kirocrew config set dashboard.smart_notification true` or the switch flipped in
+        another dashboard redraws every open bell: it reads the key through the config
+        query, which only a `config` refresh frame invalidates."""
+        state = SimpleNamespace(
+            workflow_service=None,
+            channel_manager=None,
+            push_refresh=MagicMock(),
+            dismiss_notification=AsyncMock(return_value=(False, True)),
+        )
+        subs = self._register(state)
+        w = live.watch()
+        w.prime(KiroCrewConfig.load())
+        assert KiroCrewConfig.load().dashboard.smart_notification is False
+        _write(
+            cfg_file,
+            {
+                "agent": {"model": "model-a", "log_level": "INFO"},
+                "dashboard": {"smart_notification": True},
+            },
+        )
+        change = await w.refresh_now()
+        assert change is not None
+        assert change.changed == frozenset({"dashboard.smart_notification"})
+        assert [c.args for c in state.push_refresh.call_args_list] == [("config",)]
+        sub = subs["dashboard.smart_notification"]
+        cfg = KiroCrewConfig()
+        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"overnight_update"})))
+        assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
+        # Session summaries feed the bell's briefs, so a change of theirs reaches it too.
+        assert sub.prefixes == ("dashboard.smart_notification", "session_summary.enabled")
+        changed = frozenset({"session_summary.enabled"})
+        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=changed))
+        assert state.push_refresh.call_count == 2
+
+    @pytest.mark.asyncio
     async def test_a_workspace_made_outside_this_dashboard_pushes_a_refresh(
         self, cfg_file: Path
     ) -> None:
@@ -705,6 +743,27 @@ class TestServerAppliers:
         state.push_refresh.assert_not_called()
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.command_bar_enabled"})))
         state.push_refresh.assert_called_once_with("config")
+
+    @pytest.mark.parametrize(
+        "key", ["decisions.bucket", "decisions.nudge_wake.provider", "decisions.provider.endpoint"]
+    )
+    def test_a_decisions_setting_change_tells_every_dashboard_to_refresh(self, key: str) -> None:
+        """A share, a judge or an address set outside the card reaches its lines.
+
+        They are written from reads that never go stale on their own. An unrelated write
+        pushes nothing.
+        """
+        state = SimpleNamespace(
+            workflow_service=None, channel_manager=None, push_refresh=MagicMock()
+        )
+        sub = self._register(state)["decisions.card"]
+        assert sub.prefixes == ("decisions",)
+        apply = sub.callback()
+        cfg = KiroCrewConfig()
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"agent.model"})))
+        state.push_refresh.assert_not_called()
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({key})))
+        state.push_refresh.assert_called_once_with("decisions")
 
     @pytest.mark.parametrize("key", ["agent.sandbox", "agent.sandbox_allow_unsandboxed_exec"])
     def test_a_sandbox_setting_change_tells_every_dashboard_to_refresh(self, key: str) -> None:

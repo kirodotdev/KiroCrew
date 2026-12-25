@@ -366,3 +366,17 @@ def _no_backend_sandbox(request, _floor_monkeypatch):
         return argv, None, False
 
     _floor_monkeypatch.setattr(backend, "_sandboxed_backend_argv", _unwrapped)
+
+
+@per_test_guard
+def _no_call_meta_provider_kept(_floor_monkeypatch):
+    """No test inherits the gateway's call-meta provider another test composed.
+
+    ``backend_wire`` keeps the edition's MCP tooling provider and its
+    once-per-process warning flag as module values (gatewayd composes the provider
+    once at start); left set, a later test would read an earlier test's patched provider.
+    """
+    from kiro_crew.mcp_gateway import backend_wire
+
+    _floor_monkeypatch.setattr(backend_wire, "_CALL_META_PROVIDER", None)
+    _floor_monkeypatch.setattr(backend_wire, "_CALL_META_FAILED_SAID", False)

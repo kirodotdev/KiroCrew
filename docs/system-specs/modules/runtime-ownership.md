@@ -41,7 +41,7 @@ reads the name. New work goes to the owner of its responsibility:
 | Module | Owns |
 |---|---|
 | `src/kiro_crew/session_pid.py` | the reaper's passes over the tracking files (`cleanup_orphaned_sessions`, `_sweep_pid_entries`, `_periodic_pid_sweep`, `_kill_confirmed_and_writeback`, `_cleanup_orphaned_mcp_servers`, `cleanup_orphaned_session_roots`), the kill phase of the orphan sweep (`kill_orphan_mcps`), and the two tree kills that walk descendants through the ACP layer (`_kill_pid_tree`, `_kill_orphan_work_tree`) |
-| `src/kiro_crew/session_pid_tracking.py` | `kiro_pids.txt` and `kiro_session_pids.txt`: paths, locks, reads, atomic rewrites, track and untrack; the start-token and age probes; the sweep-protected pid registry |
+| `src/kiro_crew/session_pid_tracking.py` | `kiro_pids.txt` and `kiro_session_pids.txt`: paths, locks, reads, atomic rewrites, track and untrack (each entry is added through `atomic_write.append_line`, so an append a full disk cuts short is taken back; a last entry with no newline, left by a writer that died, is removed before the next one is added, since its pid may be cut short); the start-token and age probes; the sweep-protected pid registry |
 | `src/kiro_crew/session_pid_harness.py` | whether a pid is a managed agent runtime, read from its command line (`_is_managed_agent_process` and the marker sets) |
 | `src/kiro_crew/session_pid_orphan_scan.py` | the untracked-orphan predicates, the environ markers they read, the tracked-pid snapshot, the untracked-runtime report, and the find phase (`find_orphan_mcp_candidates`) |
 | `src/kiro_crew/session_pid_provider_kill.py` | the synchronous teardown of a leaked provider (`_sync_kill_provider`: the gate, the commit, the identity-pinned group and descendant signals, then on Linux the leftovers of the root's session), the orphaned spawn-group signalling (`signal_orphaned_spawn_group`, `_signal_orphaned_runtime_group`), and `_tracked_child_has_runtime_identity`, the argv check that the vouched members of the ACP runtime's group signalling must pass, and so must a tracked `kiro_pids.txt` child reparented to a `systemd` subreaper in the facade's `_cleanup_orphaned_mcp_servers` |
@@ -395,6 +395,14 @@ A convention site that drops its gate call is not caught: the primitive call it
 still makes stays counted, so `BYPASS_SITES` does not move and the suite stays
 green. Adding a site to `ATTRIBUTED_KILL_PATHS` is what promotes it.
 
+The scope reaper (`session_scope_reap._pidfd_signal_owned`) and the group-member
+signal (`session_pid_provider_kill._signal_pid_by_identity`) pin the process
+through `_process_group_supervisor`'s pidfd calls, which make the raw syscalls on
+a Python built without `os.pidfd_open` and `signal.pidfd_send_signal`. Where no
+pidfd opens, the scope reaper signals nothing. The group-member signal re-checks
+the start id and signals by number only off Linux or where the kernel answers
+ENOSYS or EPERM; any other refused open signals nothing.
+
 Releasing before the signal is shared rather than re-implemented:
 `process_identity.release_teardown_lease` releases the lease held by the teardown's
 OWN subject — matched by the handle's pid and start identity, from the manager's
@@ -530,6 +538,18 @@ death reaches its command alone. No start runs while such a session has members,
 start folder is kept, and locked, until then, so a second gateway on the same data home
 leaves it as well. The owner signals no process and adds no kill site; an in-place restart stops
 it first through `pre_exec_stops`, and the gateway exiting closes every pipe in the kernel.
+
+A pod is the opposite case: it must outlive the `kirocrew pod up` that started it, so no
+descriptor of its starter can own it. Where a pod is a `systemd --user` unit, launchd agent
+or scheduled task, that manager owns it. On a Linux host with no user manager the pod is a
+detached process (`pod/detached.py`, [pod README](../../../src/kiro_crew/pod/README.md),
+"Linux without systemd"), owned by a run record the starter writes while the child is
+still its unreaped child: pid, start id, incarnation and a random run id the child carries
+in its exec-time environment. `pod down` signals only the recorded process while its
+incarnation matches and its environment carries that run id, through
+`platform_compat.signal_pid_pinned`, then the processes carrying the run id through
+`terminate_pids_pinned`. No pod process is an agent runtime, so `authorize_runtime_kill` is
+not asked, and these calls add no kill site to the ratchet below.
 
 ## A death is a process event
 
@@ -825,7 +845,8 @@ raw count as an attribute value opens a new series on nearly every pass.
 
 The kernel side of the unowned direction is Linux-only. It reads
 `session_scope_reap.instance_slice_pids`, which enumerates `cgroup.procs` of this
-install's per-instance child slice and each transient scope beneath it; an
+install's per-instance child slice and each transient scope beneath it, those in a
+Shared Crew per-principal slice included (`session_scope_reap.agent_scope_dirs`); an
 unresolvable slice returns the EMPTY set and the pass then has nothing to compare.
 Scoping to the per-instance child slice, not the shared parent, is what stops a
 co-resident gateway's process reading here as one of ours with no record.

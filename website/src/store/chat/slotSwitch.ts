@@ -25,7 +25,7 @@ import { publishCrewItems } from './crewApiItems'
 import { deduplicateByMid, endsInRunningCall, finalizePageStreaming, floorForGen, isDurableRow, olderHeadAbovePage, pageAnswersLocalPrompt, pageRegressesSupersededSteer, rowIdentities, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, sameTranscript, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, transcriptTsMs, unconfirmedSendOf } from './transcript'
 import { abortActiveOlderFetch, pagingCursorAfterKeptHead, slotCoverageShortfall, slotSwitchFetchLimit } from './paging'
 import { mergePreservedThinking, reinsertThinkingOrphans, type ThinkingAnchor } from './thinking'
-import { keepPendingCoordinatorApprovals } from './coordinatorApprovals'
+import { cardOutlivesTurn, keepPendingCoordinatorApprovals } from './coordinatorApprovals'
 import { endBootChat, isBootChat } from './bootChat'
 import {
   bumpRunEpoch,
@@ -64,7 +64,7 @@ import { deliveryWarningsFor } from '../../utils/deliveryWarning'
  *    naming a row the sidebar no longer lists. It is opt-IN because the remaining
  *    caller classes self-handle their 404 — the side-chat re-bind and
  *    worktree-open paths render their own in-page error, creation and
- *    recovery paths (auto-improvement, issue-radar, cold-boot restore, the
+ *    recovery paths (an app's own page, cold-boot restore, the
  *    Slack-token reconnect) silently fall back to a fresh session — so
  *    announcing there would double-report or contradict a successful
  *    recovery.
@@ -93,8 +93,10 @@ import { deliveryWarningsFor } from '../../utils/deliveryWarning'
  *    itself (an in-app session link). Other failures are still announced.
  *  - `opensTab`: an open from outside the chat page (the Command Bar) that
  *    gets its own session tab when "Open Sessions in Their Own Tab" is on, as
- *    a sidebar click does. Recorded as `ChatState.lastOwnTabOpen`. */
-export type SwitchSlotArg = string | { key: string; keepTargetOnMissing?: boolean; announceOnMissing?: boolean; automatic?: boolean; requestSeq?: number; pick?: boolean; gesture?: boolean; leaveSplit?: boolean; quietOnMissing?: boolean; opensTab?: boolean }
+ *    a sidebar click does. Recorded as `ChatState.lastOwnTabOpen`.
+ *  - `identity`: the conversation meant. A key that holds another one now is
+ *    missing, as a 404. */
+export type SwitchSlotArg = string | { key: string; keepTargetOnMissing?: boolean; announceOnMissing?: boolean; automatic?: boolean; requestSeq?: number; pick?: boolean; gesture?: boolean; leaveSplit?: boolean; quietOnMissing?: boolean; opensTab?: boolean; identity?: string }
 
 /** The slot key of a `switchSlot` argument, in either spelling. Non-object
  *  values pass through untouched: a hand-rolled test dispatch can omit
@@ -398,7 +400,8 @@ export const switchSlot = createAsyncThunk<
       const limit = slotSwitchFetchLimit({ cached })
       // Inside `asFrontRead`: the person is waiting on this page, so it takes the
       // next free place among the reads (api/readGate).
-      const first = await asFrontRead(() => fetchSlotDetail(key, limit, { crewApi: true }))
+      const identity = typeof arg === 'object' && arg !== null ? arg.identity : undefined
+      const first = await asFrontRead(() => fetchSlotDetail(key, limit, { crewApi: true, ...(identity ? { identity } : {}) }))
       endBootChat()
       // Coverage, MEASURED from the rows the window returned against the rows this
       // tab already holds. The older count-based check had to assume a hole whenever
@@ -420,7 +423,7 @@ export const switchSlot = createAsyncThunk<
         if (inspectorOn()) {
           devLog('SWITCH', `short=${shortfall} lim=${limit ?? '-'} cached=${cached} total=${first.total ?? '?'}`)
         }
-        const walked = await walkWindowBackTo(key, first, cachedRows)
+        const walked = await walkWindowBackTo(key, first, cachedRows, undefined, undefined, identity)
         // Emit only while this request still owns the slot switch: a rapid
         // A->B switch leaves A's fetch resolving after B took over, and A's
         // transcript never rendered — relaying its read would clear sibling
@@ -765,7 +768,7 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
       // Mark stale permissions as resolved so ApprovalBar ignores them
       if (!running) {
         for (const m of messages) {
-          if (m.role === 'permission' && !m.meta?.resolved) m.meta = { ...m.meta, resolved: 'stale' }
+          if (m.role === 'permission' && !m.meta?.resolved && !cardOutlivesTurn(m)) m.meta = { ...m.meta, resolved: 'stale' }
         }
       }
       // If WS already delivered newer streaming content, append it to fetched messages

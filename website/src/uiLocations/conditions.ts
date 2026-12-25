@@ -40,6 +40,7 @@ export const UI_CONDITIONS = {
   has_unread_notifications: 'at least one notification is unread',
   notification_selected: 'a notification is open in the detail panel (select it in the list)',
   notification_read: 'the open notification is already read (opening one marks it read; an unread one shows Mark read here instead)',
+  smart_notification_on: 'Smart notification is on (Settings → Notifications)',
   // Crewmates
   crewmate_selected: 'a Bot is selected in the list',
   no_crewmates: 'no Bot exists yet',
@@ -113,6 +114,8 @@ export const UI_CONDITIONS = {
   mcp_launch_awaiting_approval: "an MCP server's launch waits for approval (it was listed in a config file by hand, or its command changed), so the page shows a card naming it",
   // Settings > Developer > Feature Previews: the Decisions card
   model_route_derive_on: "decisions.model_route_derive is true in config.json (it is false unless someone sets it there; the Settings page does not set it), so the Model for the turn's difficulty panel draws this switch",
+  decisions_consent_stands: "the Decisions switch on Feature Previews is on, its agreement still holds for the address the config names, and the administrator's policy does not refuse that model, so the point's panel draws its consent switch",
+  decisions_browser_outlines_on: "Send outlines of the agent's browser tab is on in the Browser steps: pick and check panel (it is on once consent stands, unless someone turned it off), so the panel draws the screenshot switch",
 } as const
 
 export type UiConditionId = keyof typeof UI_CONDITIONS
@@ -192,6 +195,7 @@ export const UI_RUNTIME_PREDICATES = [
   'phone_connect_available',
   'goal_loop_running',
   'monitor_running',
+  'smart_notification_on',
 ] as const satisfies readonly UiConditionId[]
 
 export type UiRuntimePredicateId = typeof UI_RUNTIME_PREDICATES[number]
@@ -201,10 +205,12 @@ export type UiRuntimePredicateId = typeof UI_RUNTIME_PREDICATES[number]
  * monitor button knows whether a loop or monitor runs). The generator moves
  * one on a location onto its opener's step, and the guide does not point at
  * that opener while it is unmet: it says there is nothing to stop instead of
- * opening an empty panel. Mirrors `OPENER_FACT_PREDICATES` in
+ * opening an empty panel. The bell reports whether its sheet draws the inbox
+ * list (the Smart notification setting), so the guide does not open it onto
+ * the ordinary feed instead. Mirrors `OPENER_FACT_PREDICATES` in
  * `scripts/lib/ui-index-guide.mjs`.
  */
-export const UI_OPENER_FACT_PREDICATES = ['goal_loop_running', 'monitor_running'] as const satisfies readonly UiRuntimePredicateId[]
+export const UI_OPENER_FACT_PREDICATES = ['goal_loop_running', 'monitor_running', 'smart_notification_on'] as const satisfies readonly UiRuntimePredicateId[]
 
 /**
  * Selection scopes: a condition that holds once the person picks one entity

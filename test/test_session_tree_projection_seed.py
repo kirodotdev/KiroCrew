@@ -11,6 +11,7 @@ on a clock or a thread.
 
 from __future__ import annotations
 
+import os
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -147,6 +148,30 @@ def test_a_unit_whose_log_cannot_be_read_keeps_its_evidence_and_mark_and_is_susp
     }, "the next boot reads from the same mark"
     assert incomplete is True
     assert sorted(faults.sids) == ["s-list", "s-read"]
+
+
+def test_cap_ranks_a_unit_by_its_newest_nonempty_segment(
+    proj: SessionTreeProjection, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root = _unit_root(tmp_path, "s-rolled", "s-other")
+    for name, path, stamp in (
+        ("s-rolled", "log.jsonl", 200),
+        ("s-rolled", "log.2.jsonl", 100),
+        ("s-other", "log.jsonl", 150),
+    ):
+        file = root / _store_name(name) / path
+        file.write_bytes(b"" if path == "log.2.jsonl" else b"{}\n")
+        os.utime(file, (stamp, stamp))
+    monkeypatch.setattr(crew_store, "_checked_crew_log_root", lambda kind: root)
+    monkeypatch.setattr("kiro_crew.crew_log.session_tree.TREE_UNIT_CAP", 1)
+    monkeypatch.setattr(
+        "kiro_crew.crew_log.session_tree_projection_seed._read_unit", _raise(OSError("skip"))
+    )
+    held = {"s-rolled": _record("s-rolled", "slot-a"), "s-other": _record("s-other", "slot-b")}
+
+    records, *_rest = proj._replay_tail(held, {})
+
+    assert sorted(records) == ["s-rolled"]
 
 
 def test_spawns_are_kept_and_reported_when_the_root_cannot_be_resolved(

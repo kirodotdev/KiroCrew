@@ -210,6 +210,19 @@ EVENT_MODEL_FALLBACK = "model_fallback"
 #: :attr:`AcpEvent.harness_notice`: ``acp/harness_notices.py``, ``acp/raw_sdk_tasks.py``.
 EVENT_HARNESS_NOTICE = "harness_notice"
 
+#: The events that answer a prompt: text, a tool call, a sub-agent's dispatch or
+#: activity, or the turn's end. A prompt that got one is answered, so its KAS row
+#: is not a failed prompt to rewind.
+PROMPT_ANSWER_EVENTS = frozenset(
+    (
+        EVENT_TEXT_CHUNK,
+        EVENT_TOOL_CALL,
+        EVENT_SUBAGENT_LIST,
+        EVENT_SUBAGENT_ACTIVITY,
+        EVENT_COMPLETE,
+    )
+)
+
 # ── ACP Protocol Methods ──
 
 METHOD_INITIALIZE = "initialize"
@@ -332,6 +345,11 @@ METHOD_SESSION_CLOSE = "session/close"
 #: unlinking pi's session file and dropping the id from its own session map
 #: (pi-acp 0.0.34), so it is how a disposable pi session's record goes.
 METHOD_SESSION_DELETE = "session/delete"
+#: The standard ACP title verb (unstable), advertised as ``sessionCapabilities.title``.
+#: A REQUEST with ``{"sessionId": ..., "title": ...}``, answered ``{"title": ...}``.
+#: claude-agent-acp (0.115.0) takes it as the client's own name for the session, which
+#: no title it generates replaces (``client_claude_session_name``).
+METHOD_SESSION_SET_TITLE = "session/set_title"
 METHOD_COMPACTION_STATUS = "_kiro.dev/compaction/status"
 METHOD_CLEAR_STATUS = "_kiro.dev/clear/status"
 METHOD_AGENT_SWITCHED = "_kiro.dev/agent/switched"
@@ -718,6 +736,10 @@ class JsonRpcMessage:
     #: when it arrived: a frame held until its session is known keeps its arrival
     #: time. Not part of the wire format.
     received_at: float = field(default_factory=time.monotonic, compare=False, repr=False)
+    #: The number of the turn this frame starts, when the engine or the agent starts one by
+    #: itself (``live_source.wake_began``); 0 once a queue asked and it starts none. Not part
+    #: of the wire format.
+    live_turn: int | None = field(default=None, compare=False, repr=False)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "JsonRpcMessage":

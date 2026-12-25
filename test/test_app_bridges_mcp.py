@@ -981,7 +981,7 @@ class TestLifecycleWritersShareTheHealthSerialization:
             "_read_mcp_json_unlocked",
             lambda strict=False: (held.append(self._lock_held()), {"mcpServers": {}})[1],
         )
-        monkeypatch.setattr(brmod, "_write_mcp_json_unlocked", lambda data: None)
+        monkeypatch.setattr(brmod, "_write_mcp_json_unlocked", lambda data, *, removal=False: None)
 
         # A non-empty manifest: the function returns before the lock when there is
         # nothing to register, so an empty one would pass this test vacuously.

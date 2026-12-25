@@ -351,13 +351,16 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
         """
         if not batch_id:
             return True
+        # Imported here: this runs only when a batch is lost, not on the helper's first calls.
+        from kiro_crew.credential_cut import cut_head
+
         try:
             reply = mcp_core._post(
                 "/api/spawn/lost",
                 {
                     "batch_id": batch_id,
                     "batch_total": len(task_list),
-                    "reason": reason[:300],
+                    "reason": cut_head(reason, 300),
                     "parent_session": parent_session,
                 },
                 timeout=_LOST_REPORT_TIMEOUT_SECS,

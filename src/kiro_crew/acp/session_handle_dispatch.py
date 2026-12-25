@@ -17,7 +17,7 @@ Instance fields written: ``_awaiting_permission``, ``_cancel_unacked``,
 Instance fields read: ``_awaited_responses``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``chat_shared``, ``_engine_fallback``, ``_ingress_seq``, ``_kas_compact_turn``,
 ``_keepalive_parked``, ``_keepalive_ts``, ``_own_ingress_seq``, ``_parked_total``, ``_queue``,
-``_runtime``, ``_session_id``, ``_skill_reads``, ``_steers_proven``,
+``_runtime``, ``_session_id``, ``_session_key``, ``_skill_reads``, ``_steers_proven``,
 ``_tool_call_diff_path``, ``_tool_call_harness_tool_name``, ``_tool_call_input_redacted``,
 ``_tool_call_inputs``, ``_tool_call_is_shell``, ``_tool_call_mcp_server``,
 ``_tool_call_raw_params``, ``_tool_call_tool_name``, ``_turn_done``, ``_watchdog``,
@@ -106,6 +106,8 @@ from kiro_crew.acp.types import (
     claude_steer_runs,
 )
 from kiro_crew.acp.types_stop import engine_stop_reason
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.computer_use.live_source import own_turn
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -163,6 +165,12 @@ async def _dispatch_events(
     # Observed-turn state. Unread on a prompted turn (observe_idle is None).
     _observe_t0 = last_data_ts
     _observe_started = False
+    # A backend that names no end for a turn it starts has it closed by a frame that
+    # follows. KAS closes a job's wake with a ``turn_end``: a stray response there (a steer's
+    # answer) or a usage_update says nothing about its end.
+    closes_by_frame = (
+        req_id == AGENT_STARTED_REQUEST_ID and not self._runtime.acp_backend == ACP_BACKEND_KAS
+    )
     # Cleared per turn: armed by the compaction branch below on a
     # `failed` status, then read by the post-failure budget check at the
     # loop top (mirrors AcpClient._prompt_loop).
@@ -216,9 +224,7 @@ async def _dispatch_events(
     # Whether this is the dashboard turn that draws the session's background work.
     # The readers take the per-chat client; they read the fields this handle names alike.
     _raw_reader: Any = self
-    _draws_background = raw_sdk_tasks.begin_draw(
-        _raw_reader, prompted=req_id != AGENT_STARTED_REQUEST_ID
-    )
+    _draws_background = raw_sdk_tasks.begin_draw(_raw_reader)
     try:
         while time.monotonic() < deadline:
             remaining = deadline - time.monotonic()
@@ -412,6 +418,8 @@ async def _dispatch_events(
                     none_is_silence=False,
                     agent_turn_id=req_id if req_id == AGENT_STARTED_REQUEST_ID else None,
                 )
+                if req_id == AGENT_STARTED_REQUEST_ID or observe_idle is not None:
+                    own_turn(getattr(self, "_session_key", ""), msg)
             except asyncio.TimeoutError:
                 if (
                     observe_idle is not None
@@ -981,7 +989,7 @@ async def _dispatch_events(
                 if msg.id in self._awaited_responses:
                     self._queue.put_nowait(msg)
                     await asyncio.sleep(0)
-                elif req_id == AGENT_STARTED_REQUEST_ID and _ends_agent_started_turn(msg):
+                elif closes_by_frame and _ends_agent_started_turn(msg):
                     # A turn the agent started reads no response of its own, so a
                     # response nobody waits on is a prompt's late answer: the
                     # backend finished, and that ends this turn as its own
@@ -1265,7 +1273,7 @@ async def _dispatch_events(
                             tool_interrupted=True,
                         )
                         return
-                if req_id == AGENT_STARTED_REQUEST_ID and _ends_agent_started_turn(msg):
+                if closes_by_frame and _ends_agent_started_turn(msg):
                     # The usage_update that closes a cycle Claude Code ran on its
                     # own: no response comes for a turn nobody prompted.
                     self._tool_dispatched = False

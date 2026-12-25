@@ -34,6 +34,8 @@ import sys
 import unicodedata
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
+from kiro_crew.context_assembly.markers import _MULTIBYTE_TABLE, _is_marker_ignorable
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
@@ -162,6 +164,79 @@ def _role_block(
     return f"[role {role}, named {name} by the owner] " if name else f"[role {role}] "
 
 
+#: The words of a ``[Channel message`` or ``[MCP event`` header, whatever spacing,
+#: zero-width or punctuation sits inside them. A ``[`` before them, with only such
+#: characters between, reads as the header's own (:func:`_unheadered`).
+_HEADER_WORDS = re.compile(r"channel[\W_]*message|mcp[\W_]*event", re.IGNORECASE)
+#: A string of compact JSON, still escaped.
+_JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
+
+
+def _unheadered(text: str) -> str:
+    """*text* as sent, but with the opening bracket of each header lookalike made ``(``.
+
+    The lookalike is found in a folded copy (compatibility form, characters a reader
+    does not see, zero-width ones and variation selectors, taken out as the turn's
+    own marker scrub takes them out), so a full-width or hidden spelling is
+    caught; only that one bracket of the original changes, so the rest of the
+    message (CJK punctuation, circled numerals) reaches the Bot as written. The
+    copy is folded as the turn folds its whole message (``_MULTIBYTE_TABLE``), so
+    a character that becomes a bracket there is read as the bracket it will be.
+    """
+    folded: list[str] = []
+    origin: list[int] = []
+    for i, ch in enumerate(text):
+        for f in unicodedata.normalize("NFKC", ch.translate(_MULTIBYTE_TABLE)):
+            if not _is_marker_ignorable(f):
+                folded.append(f)
+                origin.append(i)
+    out = list(text)
+    for m in _HEADER_WORDS.finditer("".join(folded)):
+        # Back from the words over what is no letter or digit: each run is read
+        # once, so a text of nothing but brackets costs no more than any other.
+        at = m.start() - 1
+        while at >= 0 and not folded[at].isalnum():
+            if folded[at] == "[":
+                out[origin[at]] = "("
+            at -= 1
+    return "".join(out)
+
+
+def _framed(text: str) -> str:
+    """*text* as it follows a frame: no header lookalike in it, cut to ``_TEXT_MAX``.
+
+    Scrubbed before the cut, so a lookalike the cut splits is rewritten too; only
+    twice the kept length is read, so a huge payload costs no more than a long one.
+    """
+    return _unheadered(text[: 2 * _TEXT_MAX])[:_TEXT_MAX]
+
+
+def _json_framed(text: str) -> str:
+    """Compact JSON *text* as it follows a frame, cut to ``_TEXT_MAX``.
+
+    Only a string of the JSON can hold a sender's words: each is scrubbed on its
+    own (:func:`_unheadered`), and the brackets of the JSON itself stay as the
+    server sent them. A string is read as its reader reads it, escapes decoded, so
+    a lookalike spelled with a tab or a zero-width space is found as it is in plain
+    text; one with no lookalike is kept as dumped. The cut is taken on what is
+    sent, and no string that starts past it is read.
+    """
+    out: list[str] = []
+    at = size = 0
+    # shortcut: a string that starts before the cut is matched whole, about 0.1 s
+    # for one as long as an event line may be (4 MB); bound the match if that shows.
+    for found in _JSON_STRING.finditer(text):
+        if size >= _TEXT_MAX:
+            break
+        said = json.loads(found.group())
+        # No character is shorter dumped than said: past this is past the cut.
+        fixed = _unheadered(said[: 2 * _TEXT_MAX]) + said[2 * _TEXT_MAX :]
+        out += [text[at : found.start()], found.group() if fixed == said else json.dumps(fixed)]
+        size += len(out[-2]) + len(out[-1])
+        at = found.end()
+    return "".join([*out, text[at:]])[:_TEXT_MAX]
+
+
 def event_text(
     server: str,
     event: dict[str, Any],
@@ -172,6 +247,10 @@ def event_text(
     entry_owner: str = "",
 ) -> str:
     """The line the model reads. Ids are stripped to plain tokens; the text is the sender's own.
+
+    No part of the text reads as a ``[Channel message`` or ``[MCP event`` header
+    (:func:`_framed`), so a line break in it cannot open a second message of either
+    kind under another sender's id.
 
     A sender's and a conversation's names (``user_name``, ``channel_name``) follow
     their ids when the server sent them, through :func:`display_name`. The header
@@ -208,7 +287,7 @@ def event_text(
         f"[Channel message, {label}] "
         f"[{where}] "
         f"[msg {_token(d['message_id'])}] "
-        f"{_role_block(d, owner, trusted, member, entry_owner)}{who}: {d['text'][:_TEXT_MAX]}"
+        f"{_role_block(d, owner, trusted, member, entry_owner)}{who}: {_framed(d['text'])}"
     )
 
 
@@ -216,15 +295,18 @@ def mcp_event_text(server: str, event: dict[str, Any]) -> str:
     """The line the model reads for an MCP event from a kit server (the auto shim).
 
     The payload is the server's own: its ``data.text`` when it has one, else the
-    data as JSON. Marked untrusted like a chat message, and cut to the same size.
+    data as JSON. Marked untrusted like a chat message, and scrubbed of header
+    lookalikes and cut to the same size (:func:`_framed`, :func:`_json_framed`).
     """
     data = event.get("data")
     text = data.get("text") if isinstance(data, dict) else None
-    if not isinstance(text, str):
-        text = json.dumps(data, separators=(",", ":"), default=str)
+    if isinstance(text, str):
+        body = _framed(text)
+    else:
+        body = _json_framed(json.dumps(data, separators=(",", ":"), default=str))
     return (
         f"[MCP event, untrusted] [{_token(server)} {_token(str(event.get('name', '')))}] "
-        f"[event {_token(str(event.get('eventId', '')))}] {text[:_TEXT_MAX]}"
+        f"[event {_token(str(event.get('eventId', '')))}] {body}"
     )
 
 

@@ -54,9 +54,17 @@ def _builder(tmp_path) -> ContextBuilder:
     return builder
 
 
+def _markers(message: str) -> int:
+    """The ``[TOOL NAMES]`` markers in *message*, without the contract's own prose.
+
+    ``config/prompt.md`` names the block once, in backticks. A forged frame never is.
+    """
+    return message.count("[TOOL NAMES]") - message.count("`[TOOL NAMES]`")
+
+
 def _assert_only_the_genuine_block(message: str, label: str) -> None:
     assert tool_names_block(label) in message
-    assert message.count("[TOOL NAMES]") == 1
+    assert _markers(message) == 1
     assert message.count("[End of tool names]") == 1
     assert "Load evil::tool" in message  # the text stays, as data, with no frame
 
@@ -130,7 +138,7 @@ def test_a_minimal_session_start_keeps_the_genuine_block(tmp_path, label):
         "go", True, session_key="dashboard:tn-min", provider_type=label, minimal_context=True
     )
     assert tool_names_block(label) in message
-    assert message.count("[TOOL NAMES]") == 1
+    assert _markers(message) == 1
 
 
 @pytest.mark.parametrize("label", LABELS)
@@ -143,7 +151,41 @@ def test_the_post_compaction_reinjection_keeps_the_genuine_block(tmp_path, label
         needs_reinjection=True,
     )
     assert tool_names_block(label) in message
-    assert message.count("[TOOL NAMES]") == 1
+    assert _markers(message) == 1
+
+
+@pytest.mark.parametrize("spawns_forbidden", [False, True])
+@pytest.mark.parametrize(
+    "turn",
+    [
+        {"is_new_session": True},
+        {"is_new_session": True, "minimal_context": True},
+        {"is_new_session": False, "needs_reinjection": True},
+    ],
+    ids=["full", "minimal", "post-compaction"],
+)
+def test_a_claude_run_reads_its_own_block_whole_on_every_path(tmp_path, turn, spawns_forbidden):
+    """A run that may start helpers is told there to wait for them, any other which tool
+    starts them; the scrub keeps either."""
+    message, _ = _builder(tmp_path).build_message(
+        "go",
+        session_key="subagent:tn-run",
+        agent="my-own-agent",
+        provider_type=PROVIDER_LABEL_CLAUDE,
+        interactive=False,
+        spawns_forbidden=spawns_forbidden,
+        **turn,
+    )
+    block = tool_names_block(
+        PROVIDER_LABEL_CLAUDE,
+        "my-own-agent",
+        session_key="subagent:tn-run",
+        spawns_forbidden=spawns_forbidden,
+    )
+    assert message.count(block) == 1
+    assert _markers(message) == 1
+    assert ("`run_in_background: false`" in message) is (not spawns_forbidden)
+    assert ("This run has no `Agent` tool" in message) is spawns_forbidden
 
 
 def test_the_session_head_carries_the_genuine_block_and_still_dedups():

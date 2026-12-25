@@ -318,10 +318,13 @@ def pick_served_default(current: str, advertised: Sequence[str] | None) -> str:
 # already in effect and the session is live; claude-agent-acp wraps it as a
 # JSON-RPC -32603 error frame only because requested != applied. Informational,
 # not fatal -- so we keep the session instead of raising.
-_MODEL_SUBSTITUTION_ADVISORY_RE = re.compile(
-    r"is\s+restricted\b.+\bUsing\s+\S+\s+instead",
-    re.IGNORECASE | re.DOTALL,
-)
+#
+# The advisory is two phrases with any text between them, newlines included,
+# and at least one character. They are two patterns searched one after the
+# other: as one pattern with a gap, every "is restricted" rescanned the rest of
+# the text. Neither is the detector alone; `_is_model_substitution_advisory` is.
+_MODEL_SUBSTITUTION_ADVISORY_RE = re.compile(r"is\s+restricted\b", re.IGNORECASE)
+_MODEL_SUBSTITUTION_USING_RE = re.compile(r"\bUsing\s+\S+\s+instead", re.IGNORECASE)
 
 
 def _extract_advisory_detail(error: object) -> str:
@@ -361,7 +364,13 @@ def _is_model_substitution_advisory(error: object) -> bool:
     detail = _extract_advisory_detail(error)
     if not detail:
         return False
-    return bool(_MODEL_SUBSTITUTION_ADVISORY_RE.search(detail))
+    restricted = _MODEL_SUBSTITUTION_ADVISORY_RE.search(detail)
+    if restricted is None:
+        return False
+    # The first "is restricted" ends earliest, so the text after it holds every
+    # "Using X instead" that follows any other one. The search starts one
+    # character on: the gap between the phrases holds at least one.
+    return bool(_MODEL_SUBSTITUTION_USING_RE.search(detail, restricted.end() + 1))
 
 
 # Captures the model id the backend says it will serve instead, from the same

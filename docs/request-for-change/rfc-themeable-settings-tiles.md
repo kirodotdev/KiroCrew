@@ -1,6 +1,6 @@
 ---
 title: Themeable Settings icon tiles — a theme pack opts its tiles into palette roles it already sets
-status: accepted
+status: implemented
 author: leozhad
 created: 2026-11-02
 last-audited: 2026-11-08
@@ -14,11 +14,11 @@ superseded-by: []
 
 # RFC: Themeable Settings Icon Tiles
 
-> **Status:** `accepted` on 2026-12-23 by maintainer bolichen97, in
+> **Status:** `implemented`. Accepted on 2026-12-23 by maintainer bolichen97, in
 > [the decision on #28765](https://github.com/kirodotdev/KiroCrew/pull/28765#issuecomment-8015345325):
 > the mapping is opt-in per pack, as designed here. That decision leaves Open
-> questions 1 and 2 open. The design and its implementation ship together in
-> [#28765](https://github.com/kirodotdev/KiroCrew/pull/28765). The baseline below
+> questions 1 and 2 open. The design and its implementation are on main from
+> [#28765](https://github.com/kirodotdev/KiroCrew/pull/28765) (`d98ceb1ed3`). The baseline below
 > was verified at `25c084866d`. Tracks [#23670](https://github.com/kirodotdev/KiroCrew/issues/23670).
 
 ## Summary

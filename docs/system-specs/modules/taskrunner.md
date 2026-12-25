@@ -371,7 +371,7 @@ visible_sources = {"text", "spec", "file", "chat", "dashboard", "mcp", "yaml"}
 | MCP `task_run` tool | `"mcp"` | ✅ |
 | CLI `kirocrew run` | `""` (`runner.run` without `source`, in a process-local runner) | ❌ (not the gateway's runner) |
 | `plan()` API | `"text"`, `"spec"`, `"file"` | ✅ |
-| Cron job | must pass `source="cron"` | ❌ (filtered out) |
+| Cron job | must pass `source="cron"` | ❌ (filtered out, unless Smart notification is on and a stored note says the run was paused, or said so when the page last listed it: `task_run_notices.runs_the_bell_leads_to`) |
 
 The status response derives its top-level `running` flag from the runs that remain
 visible after the source filter. Hidden cron work cannot make an otherwise idle
@@ -424,6 +424,12 @@ reader.
 A YAML plan with no workflow name, no `# ` line and no path is named after its first
 step's title (`auto_name`'s `first_step`), not after its first line, a YAML key such as
 `agents:`.
+Credentials are taken out of the spec and the step title before a line is chosen
+(`credential_cut.without_credentials`), and the name is cut by `credential_cut.cut_head`
+at 60 characters. A long run with no space (a file name, a link), which that cut drops
+whole, keeps its first 60 characters instead: it was already cleaned with the whole
+text. A spec with no usable line gives an empty name, and a run is then shown by its task
+id or spec file name.
 
 ### Data Types
 
@@ -732,6 +738,7 @@ A graceful gateway stop or restart ends active runs the same way a crash does. `
 `task_executor.execute_single_task()` evaluates task-level approval before agent execution.
 
 - With an `on_approval` callback, either `requires_approval` or `force_approval` prompts the owning surface; a denial pauses the project for editing, and `_try_replan` plans nothing for a `paused` run.
+- A plan reply, a plan edit and a pending-task edit read both flags with `task_planner.approval_flag`: the texts `true` and `false`, in any case, are the booleans, and any other value keeps its truthiness, so an unclear flag asks for the approval.
 - `on_approval` is called as `on_approval(task)`. Before the call the executor sets `task.run_task_id` to its run's `task_id`, so a gate can name which run it holds: up to three runs execute at once and their task indexes overlap.
 - Without that callback, `requires_approval` logs a warning and continues, while `force_approval` fails closed and prevents replanning around the gate: it fails the run, and `_try_replan` plans nothing for a run that is already `failed`.
 - `cli_server.py` constructs the standalone `kirocrew run TASK.md` runner without an approval callback. Use `force_approval`, not `requires_approval`, for an action that must not execute unattended.
@@ -1069,7 +1076,9 @@ result right after the declared status file, before verification, so a test comm
 never runs for it, and this covers the review-rejected retry too: the step returns to
 `PENDING` with `task.error` = `Waiting on input: <question>` (the reply's last paragraph
 and its choices) plus "Edit this step with your answer, then Resume.", which the Task
-Runner page shows on the step; a `running` run turns `paused` with the question in
+Runner page shows on the step (with Smart notification on, "To answer, add your answer to
+the task description, save it, then press Resume.", since the bell's card leads to that
+editor); a `running` run turns `paused` with the question in
 `run.error` (`kirocrew run` prints it and exits 1); and a `Task N needs input` notice
 names the question. No failure notice or lesson follows, and, as for a denied approval,
 the workflow run gets no finish for the step: Resume runs it again under the same agent
@@ -1114,7 +1123,8 @@ a different command; a list with an empty-string element is malformed too, and
 loads as empty without a warning.
 
 The exit status alone is the verdict. `run_tests` keeps only the tail of a
-failing log, so output text never decides it. A runner that exits 0 without
+failing log (2,000 characters, cut by `credential_cut.cut_tail` in a worker thread, so
+the kept end holds no part of a credential), so output text never decides it. A runner that exits 0 without
 running a test (pytest with every test skipped, for example) therefore reads
 `passed`; choose a command that fails on zero tests. A `failed` verdict takes the
 existing bounded retry path (`MAX_RETRIES`, loop detection).
@@ -1164,7 +1174,7 @@ Notifications with a run are prefixed with `[run.name]`, falling back to the spe
 | Plan ready | Plan ready | Step list |
 | Task passed | Done: Task N/M | Title + bounded result preview |
 | Task failed | Error: Task N/M failed | Title + error |
-| Step asked the user | Task N needs input | Title + the question + "Edit this step with your answer, then Resume." |
+| Step asked the user | Task N needs input | Title + the question + "Edit this step with your answer, then Resume." (Smart notification on: "In Task Runner, add your answer to the task description, save it, then press Resume.") |
 | Task completed | Task completed | Steps passed/failed, elapsed, tokens, folder (for a git run, the repository its branch is in: the run's worktree is removed as it ends; a worktree `finalize` keeps for uncommitted work (§ Git Coordination, Finalize) is named instead, with a `Not committed:` line and the branch marked as checked out there), full step list |
 | Task error | Error: Task error | Exception message |
 | Stall warning | Warning: Task may be stalled | Minutes since last activity |
@@ -1377,11 +1387,13 @@ Independent review using separate session (`taskrunner:{task_id}:review`):
 - Step set to `REVIEWING` status before review starts (visible in UI as 🔍)
 - Only set to `PASSED` after review succeeds
 - Reads the step's actual diff (`git_coord.get_step_diff`, first 8000 characters), not the LLM's self-report
-- Reads the reviewer's verdict, not JSON its reply quotes from the diff: in a reply with prose around its JSON the first object with a falsy `ok` and an `issue` decides wherever it stands; with none, the first object shaped like the asked-for answer (a boolean `ok`, at most an `issue`); a reply with neither, and a pure-JSON reply, read their first object as before. So in a reply that carries a verdict, a quoted config line or API response like `{"ok": false, "error": ...}` does not decide the step, and a quoted `{"ok": true}` does not outrank a rejection that names its issue; a quoted bare `{"ok": false}` before an approval, or a quoted `{"ok": false, "issue": ...}` anywhere, rejects the step (one re-run)
+- Reads the reviewer's verdict, not JSON its reply quotes from the diff: in a reply with prose around its JSON the first object with a falsy `ok` and an `issue` decides wherever it stands; with none, the first object shaped like the asked-for answer (a boolean `ok`, at most an `issue`); with none, and no boolean `ok` in the reply's first object, the first object whose `ok` cannot be read (below); a reply with none of these, and a pure-JSON reply, read their first object as before. So in a reply that carries a verdict, a quoted config line or API response like `{"ok": false, "error": ...}` does not decide the step, and a quoted `{"ok": true}` does not outrank a rejection that names its issue; a quoted bare `{"ok": false}` before an approval, or a quoted `{"ok": false, "issue": ...}` anywhere, rejects the step (one re-run)
+- Reads an `ok` sent as the text `true` or `false`, in any case and trimmed, as exactly that boolean, before the rules above apply (`llm_helpers.read_llm_flag`), so a reply decides the same way in either form. A null, zero or empty `ok` is a rejection. Any other `ok` is no verdict: the step fails as unverified (below), with the reply's `issue` in the error
+- Redacts the reviewer's `issue` (`platform.redact_via_context`, so a companion's credential policy applies) before it reaches `task.error`, the log or the run's blockers, because it can quote a secret from the diff
 - Separate session = no bias from having written the code
 - The generic review prompt is used only for a non-git run, or a git run whose commit failed
-- **Fails closed.** A review that raises, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
-- Only a real `{"ok": false}` verdict → revert commit → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
+- **Fails closed.** A review that raises (one whose turn was cut at `max_tokens` or `max_turn_requests` included; its usage row is still written), a verdict whose `ok` cannot be read, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
+- Only a rejection (`{"ok": false}`, or an `ok` read as one) → revert commit → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
 - A step whose declared status file fails it never reaches the review (see Declared step status)
 
 ## Tool Approval
@@ -1531,7 +1543,8 @@ reading, no clarifying questions — just a fast spec rewrite.
 only job is to produce a better-written spec from the user's input.
 
 **WS events**: `refine` type with `{status, text, error}` fields. A refine whose turn the
-backend never finished (stop reason `timeout` or `stale_recover`) ends with status `error`
+backend never finished (stop reason `timeout` or `stale_recover`) or cut at a limit
+(`max_tokens` or `max_turn_requests`) ends with status `error`
 and an error that names the stop reason, with the partial text still sent beside it, so it
 cannot pass for a finished spec. However the turn ends, the final `refine` event and the GET
 status carry the text without kiro-cli's complete `[STEERING steer-…]` acks

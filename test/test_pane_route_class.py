@@ -44,8 +44,10 @@ Route = tuple[str, str]
 #: pane never reaches them (they stay deny-other in the baseline). The Computer Use
 #: live view's two routes start and pace a stream whose frames reach the host owner's
 #: own sockets only, so a pane relayed from another crew must not start one there. The
-#: desktop agent panel's eight routes start and stop work on the host's desktop, which
-#: only the person at that machine can watch.
+#: desktop agent panel's nine routes start and stop work on the host's desktop, or answer
+#: that its main window came forward, which only the person at that machine can watch. The
+#: agent's own session routes (``/api/desktop-agent-sessions/*``) have no call here: they
+#: read the owner's sessions and raise that window, so they too stay deny-other.
 _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
     {
         ("GET", "/api/security/config-pending"),
@@ -65,6 +67,7 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/computer-use/desktop-agent/resume"),
         ("POST", "/api/computer-use/desktop-agent/panel-input"),
         ("POST", "/api/computer-use/desktop-agent/addressed"),
+        ("POST", "/api/computer-use/desktop-agent/opened"),
         # A Bot's chat app token is set on the machine running the gateway only, as
         # every channel settings save is (handlers/bot_channels.py).
         ("PUT", "/api/members/{slug}/channels/{kind}"),
@@ -153,6 +156,8 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"),
         ("DELETE", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"),
         ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen"),
+        # A Bot's home channel open, the stream on its Bot page.
+        ("PUT", "/v1/crew/bot-messaging/bots/{bot}/home"),
         (
             "PUT",
             "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}"
@@ -1066,3 +1071,39 @@ def test_every_pane_read_of_a_file_diff_is_owner_only() -> None:
 )
 def test_an_ordinary_read_is_not_owner_only(path: str) -> None:
     assert not is_owner_only_read("GET", path)
+
+
+def test_the_webhook_list_is_owner_only_for_its_token_previews() -> None:
+    """``GET /api/webhooks`` lists the first and last four random characters of every
+    webhook token, a credential's preview like a channel config's, so it is an
+    owner-only read; its own writes are not reads."""
+    assert ("GET", "/api/webhooks") in OWNER_ONLY_READS
+    for read in ("GET", "HEAD"):
+        assert is_owner_only_read(read, "/api/webhooks")
+    for write in ("POST", "PUT", "PATCH", "DELETE"):
+        assert not is_owner_only_read(write, "/api/webhooks")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/webhooks/tokens",
+        "/api/webhooks/tokens/wht_x",
+        "/api/webhooks/contexts",
+        "/api/webhooks/contexts/x",
+        "/api/webhooks/test",
+        "/api/webhooks/switch",
+        "/api/webhooks/x",
+        "/api/webhooksx",
+        "/api/webhooks-x",
+        "/api/webhook",
+        "/api/x/webhooks",
+        "/api/hooks/agent",
+        "/api/automations",
+    ],
+)
+def test_only_the_webhook_list_itself_is_owner_only(path: str) -> None:
+    """The entry is the one route: every route under it, and every route spelled near
+    it, is read as it was before the entry."""
+    for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
+        assert not is_owner_only_read(method, path), (method, path)

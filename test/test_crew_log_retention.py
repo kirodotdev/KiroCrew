@@ -188,12 +188,15 @@ def test_remove_unit_refuses_while_another_process_owns_the_unit():
     log = _closed_session()
     del log
     lease_path = _unit_dir(lg.KIND_SESSION, SESSION) / LEASE_FILE
-    ready = multiprocessing.Event()
-    done = multiprocessing.Event()
-    holder = multiprocessing.Process(target=_hold_lease, args=(str(lease_path), ready, done))
+    # ``spawn`` by name: Linux's default from Python 3.14 (``forkserver``) keeps a server
+    # process and its temp directory until this worker exits.
+    ctx = multiprocessing.get_context("spawn")
+    ready = ctx.Event()
+    done = ctx.Event()
+    holder = ctx.Process(target=_hold_lease, args=(str(lease_path), ready, done))
     holder.start()
     try:
-        assert ready.wait(timeout=10)
+        assert ready.wait(timeout=FALLBACK_TIMEOUT_SECS)
         assert _remove() == store.REMOVE_OWNED
         assert lg.crew_log_path(lg.KIND_SESSION, SESSION).exists()
     finally:

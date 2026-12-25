@@ -41,8 +41,10 @@ Endpoints an app calls with a credential the user granted it.
 | [`POST /v1/crew/bots/{bot_id}/wake`](public-bots.md#post-v1crewbotsbot_idwake) | Wake a Bot | Available now: owner and apps | preview |
 | [`GET /v1/crew/chats`](public-chats.md#get-v1crewchats) | List the user's chats, metadata only | Available now: owner and apps | preview |
 | [`POST /v1/crew/chats`](public-chats.md#post-v1crewchats) | Create an empty chat in the owner's dashboard | Available now: owner only | preview |
+| [`PATCH /v1/crew/chats/{chat_id}`](public-chats.md#patch-v1crewchatschat_id) | Rename a chat, or change its language model | Available now: owner only | preview |
 | [`GET /v1/crew/chats/{chat_id}/items`](public-chats.md#get-v1crewchatschat_iditems) | Read one chat's messages and tool calls, paged | Available now: owner only | preview |
 | [`GET /v1/crew/chats/{chat_id}/stream`](public-chats.md#get-v1crewchatschat_idstream) | Follow the running turn of one of the user's chats | Available now: owner only | preview |
+| [`POST /v1/crew/chats/{chat_id}/messages`](public-chats.md#post-v1crewchatschat_idmessages) | Send a message to one of the user's chats | Available now: owner only | preview |
 | [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |
 | [`GET /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#get-v1crewartifactsartifact_id) | Read an artifact (with body) | Available now: owner and apps | preview |
@@ -126,6 +128,7 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 | [`PATCH /v1/crew/owner/bots/{slug}`](owner-bots.md#patch-v1crewownerbotsslug) | Change one Bot's configuration (Owner view) | Available now: owner only | experimental |
 | [`DELETE /v1/crew/owner/bots/{slug}`](owner-bots.md#delete-v1crewownerbotsslug) | Remove one Bot (Owner view) | Available now: owner only | experimental |
 | [`POST /v1/crew/owner/bots/{slug}/avatar`](owner-bots.md#post-v1crewownerbotsslugavatar) | Stage a picture for one Bot (Owner view) | Available now: owner only | experimental |
+| [`POST /v1/crew/owner/bots/{slug}/wake`](owner-bots.md#post-v1crewownerbotsslugwake) | Wake a Bot in its own chat (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/bots/{slug}/goals`](owner-bots.md#get-v1crewownerbotssluggoals) | A Bot's goal record (Owner view) | Available now: owner only | experimental |
 | [`PUT /v1/crew/owner/bots/{slug}/goals/long-term`](owner-bots.md#put-v1crewownerbotssluggoalslong-term) | Add or change one of a Bot's goals (Owner view) | Available now: owner only | experimental |
 | [`DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}`](owner-bots.md#delete-v1crewownerbotssluggoalsitemsgoal_id) | Remove one of a Bot's goals (Owner view) | Available now: owner only | experimental |

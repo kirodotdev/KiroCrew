@@ -65,7 +65,7 @@ surfaces, and `X-Session-Key: dashboard:ui` stays correlation metadata.
 | Proactive rotation before the access cookie expires, and the cold-start `GET /api/auth/me` → `POST /api/auth/refresh` recovery | `website/src/hooks/useRefreshScheduler.ts`, mounted by `DashboardBootstrap` outside the prerequisite gate |
 | The one in-flight `POST /api/auth/refresh` that every trigger shares, which runs until it settles (no deadline, so a late rotation still installs its cookies and a late 401 still reaches the scheduler); the count of rotations it made in this page; and `waitForRefresh`, which a read waiting on it gives up on after `RENEWAL_WAIT_MS`, letting go of the refresh then, and calling the reader back once per key if that refresh rotates the session later. A refresh carries one handler for all its waits, however many time out | `website/src/api/refreshOnce.ts` |
 | One more try for a read that opts out of the default retry and was refused with a 403 `X-Auth-Required` (the phone-connection methods, the milestones read, the first-run owner check): only once a refresh rotated the session after the read went out: at once when one already has, even while another refresh runs, else after waiting for one still in flight for at most `RENEWAL_WAIT_MS`. With the banner up no refresh runs, so the read is not sent again; a failed refresh, none at all, a second refusal or a proxy's sign-in page leaves the read failed. When the wait ran out and that refresh rotates the session later, `readQueryAfterRenewal` reads its query once more if it is still failed (the phone-connection methods, the milestones read, the owner check), once until a read of it answers, so a late read the gateway refuses again, whose own refresh also answers late, does not start the next | `website/src/api/readAfterRenewal.ts` |
-| The `X-Session-Key` default, the request helpers and the `j`/`jNullable`/`jInstancesDisabled`/`jCrewBoard`/`jSlotEnvironment`/`jSharedCrewPreview` parsers (the last four read one route each and do not journal its expected denial: `/api/instances`' 403 from a disabled control plane, `/api/crew-board`'s 404 `no_ledger`, and the 403 `owner_only` that the slot-environment read and the Shared Crew preview read answer a caller that is not the dashboard owner, which their readers do not retry); the warm-path silent refresh on a 403 `X-Auth-Required`; the embedded-pane hand-off; the re-auth banner with its in-place `GET /api/auth/me?token=` exchange; the 401 `stale_session_reauth` prompt; and the sign-in instruction shown in place of the gateway's own refusal reason, which for a refused pasted link answered with `code: "invalid_signature"` is its own instruction (`api.client.sign_in_url_not_verified_here`: this address may reach a different Kiro Crew, for example through a forwarded port, or the URL may not have been copied in full, so make sure the address reaches the Kiro Crew meant and run `kirocrew token` there; for that refusal alone the banner also reads the public same-origin `GET /api/health`, and when the reply carries a `gateway_id` of 32 lowercase hex characters, which the gateway sends only to a caller it sees as direct-local, one more sentence, `api.client.sign_in_page_gateway_id`, names the first 8 characters of the id of the Kiro Crew serving the page beside the one `kirocrew token` printed with the URL, built in `website/src/api/signInGatewayId.ts`; the first sentence shows at once and the read, which has no deadline, never holds it or the next pasted URL; no id, a non-JSON reply or a failed read leaves the first sentence alone) and for every other refusal, which fetches nothing more, a non-JSON body included, `api.client.token_not_accepted` | `website/src/api/client.ts` |
+| The `X-Session-Key` default, the request helpers and the `j`/`jNullable`/`jInstancesDisabled`/`jCrewBoard`/`jSlotEnvironment`/`jSharedCrewPreview` parsers (the last four read one route each and do not journal its expected denial: `/api/instances`' 403 from a disabled control plane, `/api/crew-board`'s 404 `no_ledger`, and the 403 `owner_only` that the slot-environment read and the Shared Crew preview read answer a caller that is not the dashboard owner, which their readers do not retry); the warm-path silent refresh on a 403 `X-Auth-Required`; the embedded-pane hand-off; the re-auth banner with its in-place `GET /api/auth/me?token=` exchange; the 401 `stale_session_reauth` prompt; and the sign-in instruction shown in place of the gateway's own refusal reason, which for a refused pasted link answered with `code: "invalid_signature"` is its own instruction (`api.client.sign_in_url_not_verified_here`: this address may reach a different Kiro Crew, for example through a forwarded port, or the URL may not have been copied in full, so make sure the address reaches the Kiro Crew meant and run `kirocrew token` there; for that refusal alone the banner also reads the public same-origin `GET /api/health`, and when the reply carries a `gateway_id` of 32 lowercase hex characters, which the gateway sends only to a caller it sees as direct-local, one more sentence, `api.client.sign_in_page_gateway_id`, names the first 8 characters of the id of the Kiro Crew serving the page beside the one `kirocrew token` printed with the URL, built in `website/src/api/signInGatewayId.ts`; the first sentence shows at once and the read, which has no deadline, never holds it or the next pasted URL; no id, a non-JSON reply or a failed read leaves the first sentence alone) and for every other refusal, which fetches nothing more, a non-JSON body included, `api.client.token_not_accepted`; a pasted or scanned URL with no `token` sends no exchange and gets `api.client.not_a_sign_in_url` (the URL has no sign-in token, so paste the sign-in URL `kirocrew token` prints), worded once in the helper the paste field and the QR scan share | `website/src/api/client.ts` |
 | The `api` object's endpoint methods, grouped by domain under `website/src/api/client/`, each module built on the transport above rather than its own; the mobile sign-in mint `POST /api/auth/mobile-link` is `mobileLoginLink` in `website/src/api/client/remoteAccess.ts`, beside `mobileLinkStatus`, the read of whether that link has been opened. Four methods stay defined in `client.ts`: three that other docs or the i18n gate pin there, and `wakatimeExportDownload`, which reads a sibling through `api` at call time | the domain endpoint modules |
 | The words for an interposed proxy's sign-in page, and the generic error text other failures render with | `website/src/api/edgeAuthChallenge.ts` and `website/src/api/apiError.ts` |
 | The sign-in command the banner and the other sign-in sentences name: the catalog's `kirocrew token`, or, on a container gateway, the status payload's `sign_in_command` (`docker exec kirocrew kirocrew token`, set from the baked distribution stamp), put in each sentence in place of the catalog's command. Fed from the boot status read and every `dashboard` WebSocket frame, so a tab that boots with no session keeps `kirocrew token` | `website/src/api/signInCommand.ts` |
@@ -199,6 +199,9 @@ check (a 403 it audits itself), the per-slot checkpoint (a
 404, plus its own `app_isolation` row for a slot that exists) and the two appended
 gates (`_workflow_ready`, `_crewmate_prune_gate`, each a 503). With the shared Crew
 preview on, `team_config` is one more (a 403 it audits itself).
+`sel_audit` writes no row for a request that a handler marked counted with
+`origin.AUDIT_COUNTED_KEY`. It returns the response at once. The window's summary
+row records a repeated app token refusal, as § *A refusal repeated is counted* says.
 
 `relay_ingress` sits OUTER to `deny_audit`, on both entrypoints, so every layer
 inside it (the boundary's forwarded binding included) sees the request it hands
@@ -817,6 +820,106 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      entitlement with one bearer verification, then checks installed kind and the
      admitted App identity on that same credential before running the command.
 
+     The owner can take access away while a request is open, so `owner_route`
+     judges an app's credential again by the route's own row
+     (`crew_api_auth.route_refusal_now`; any one of the row's scopes is still
+     enough). An app route it serves is judged once its body is read, before the handler
+     can change anything (`POST /v1/files`, which reads its body part by part,
+     asks for itself). A token that ran out while the body came refuses a change there,
+     and not a route that only reads. Two changes are judged again under the lock they wait
+     for (`POST /v1/crew/schedules`, `DELETE /v1/crew/artifacts/{artifact_id}`), and a
+     change that takes an `Idempotency-Key` just before its work, once it holds the key it
+     was sent with (`crew_api_idempotency.run_once`), there by the Bot the route already asked for too,
+     so a keyed wake, turn or schedule for a Bot taken away meanwhile is not counted, not
+     started and keeps no result; one that
+     reads no body and waits for nothing is judged when it arrives.
+
+     The answer is judged once more before it leaves (`crew_api_owner.judged_answer`),
+     where a token that merely ran out meanwhile refuses nothing
+     (`GET /v1/crew/events` also judges itself, and there it still does). For a route that only
+     reads (`crew_api_auth.only_reads`: `GET`, memory recall and knowledge search) that
+     is every answer, a failure included, since a failure tells what exists. For a
+     change it is a 4xx alone: nothing was changed, so the refusal in its place hides no
+     change. A change that was made is answered as made, never as a refusal, so the app
+     does not repeat it. A change's 5xx is not judged: it is a fixed sentence with
+     nothing read in it, and the change may have been made. Four answers of a change
+     leave content out when the app may no longer read it: a turn's and a turn cancel's
+     output and the text of its error (`crew_api_turn_withdrawal`,
+     `crew_api_response_cancel`), and the output of a `gh` command, which also takes that
+     the App may still make this very call (`crew_api_github_commands`), and the error text
+     of a workflow run cancelled because its app lost access while it started
+     (`crew_api_workflows`). A workflow start whose grant record cannot be read
+     starts nothing: it is `503 instance_unavailable`, or the credential's own
+     `401 invalid_token` when the judgement that follows cannot read it either.
+     Once the run is registered, a grant record that cannot be read or a start that
+     cannot be recorded cancels the run, and the start is answered 202 with it, so its
+     `Idempotency-Key` keeps that run.
+     Two answers are not judged again as they leave: the kept
+     result a retried `Idempotency-Key` gets (`crew_api_idempotency`; a kept turn's scopes
+     are asked again once, after its read) and the run a workflow cancel answers with (`crew_api_workflows`).
+
+     A route that needs more than its row, a Bot, a folder, a switch or an entitlement
+     of the grant, leaves that check on the request (`crew_api_scopes.LAST_CHECK_KEY`),
+     and `judged_answer` asks it last, of every answer it judges. So a Bot's goals and reports (`crew_api_bot_goals`)
+     answer a Bot taken away meanwhile as one never given, a refused `after` and a failed
+     read included; memory recall (`crew_api_memory`) does the same with its switch; and a
+     4xx of a turn, a schedule create, a schedule run or a wake that came after the Bot
+     was admitted is the Bot's refusal when the Bot was taken away since
+     (`crew_api_turn_withdrawal.admitted`, `crew_api_schedules`, `crew_api_bot_wake`). The
+     same holds for the work folder of a turn (`crew_api_turn_withdrawal.judged_as`) and
+     of a conversation create (`crew_api_conversations._folder_refusal`), for the members
+     grant of a Bot create (`crew_api_bot_create._app_refused_now`), for a refused `gh`
+     command (`crew_api_github_commands`), and for
+     `schedules.manage` where `schedules:manage` alone reads a turn
+     (`crew_api_response_reads._refusal_of`). A `gh` call is judged again by the reads
+     that let it in (`GithubCliSDK._admit`): the App's enable, the declared and approved
+     command, the arguments, the listed hosts and the approved branch prefix. A prefix
+     that changed since leaves the ownership unverified, as no pull request is read again.
+     A write held to the App's own pull requests is judged that way, and by its credential
+     (`crew_api_auth.credential_holds`), after the gateway's own read of the pull request
+     too: it is not sent when either went during that read. Each time an update of the App in
+     flight is waited out, so it hides neither a command's output nor why it was refused.
+     An event read asks last for the scopes its stream uses (`crew_api_events._judged`).
+     Each such later refusal, a Bot or a command taken away included, writes one `denied`
+     row; the gh code's own row for a write it did not send stands beside it. A Bot or a
+     folder that reads as gone because the grant was paused or lost a scope is answered as
+     that pause or scope (`crew_api_auth.refused_again`). A grant record that cannot be read
+     at such a later check (the Bot lists, `GET /v1/crew/grant`, a wake's or a goal's Bot
+     check) is `503 instance_unavailable` through the same exit, or the plain 401 when the
+     credential itself cannot be checked then either, with its one `denied` row.
+     A later check asks first what the credential lacks and then whether the grant is paused,
+     in the order of the table above, so an open request and a new one get the same answer.
+     As in `judged_answer`, a token that was valid when the request came in and merely ran
+     out meanwhile does not change the refusal such an exit already gives: the exit is a
+     refusal either way, so it gives nothing more. A change still refuses a token that ran
+     out while its body came, as above, and a token already expired on arrival is the 401 of
+     step 4.
+
+     While an update of an installed App is in flight its approval reads as empty, and
+     `judged_answer` waits it out, up to about 5 seconds (`UNSETTLED_TRIES` times
+     `UNSETTLED_PAUSE_SECS`, `crew_api_response_background`). The three lists of the grant's
+     Bots (`GET /v1/crew/bots`, `GET /v1/models`, `GET /v1/crew/capabilities`;
+     `crew_api_owner._BOT_LISTS`) are read again after the judgement, and judged again
+     when they or the grant changed, until two reads in a row are the same but for whether
+     a Bot is busy, and the grant's record is too: a pause during the second read is
+     refused. The answer, a page's cursor
+     and `has_more` included, is the list as it was when the credential was judged. A route
+     whose row asks for no scope (`GET /v1/crew/capabilities`,
+     `GET /v1/models`, `GET /v1/crew/grant`) does not wait: during the update it can state
+     the App's scopes and Bots as empty.
+
+     A live turn's stream, the `stream=true` read of a turn and the events stream judge before each of their writes.
+     `test_crew_api_open_request_scopes.py` asks what the wrapper judges, the body and the
+     answer, for every row an app can call. A route served without
+     `owner_route` judges itself.
+
+     `GET /v1/crew/bots` makes its page again without a Bot taken away while the page's
+     files were read, so the page, `has_more` included, is that of a list that never held
+     it. An `after` that is not an id of the caller's list is one and the same
+     `400 invalid_request`, whether it names a Bot taken away, one that never existed or
+     one the caller was not given; the message tells the client to read the list again
+     from the first page.
+
      This table is not `route_access.ROUTES`, which labels every gateway route with
      an action name and a stability tier and is read by no request.
 
@@ -1026,9 +1129,34 @@ makes, and answers `403 owner_only` when it would not: the sender is a person th
 does not recognize as the owner. It then calls the dashboard's own `POST /api/chat/slots` handler on a clone of the request that keeps the
 caller's identity and `request.remote`, so a caller the Kiro relay named is still a
 remote one there.
-`GET /v1/crew/grant` is the one Public route not behind `owner_route`: its handler
-calls `crew_api_scopes.require_scope` with its own key, reads the grant named by the
-verified credential, and answers a first-party session `404 not_found`.
+`PATCH /v1/crew/chats/{chat_id}` (`crew_api_chat_edit`) is in `OWNER_ONLY_PUBLIC_ROUTES`
+under `crew_api.chats.update`, with the same two checks and no scope in its row.
+
+`POST /v1/crew/chats/{chat_id}/messages` (`crew_api_chat_send`) has the same two checks
+under `crew_api.chats.messages.create`. It then calls the dashboard's own `POST /api/chat`
+handler on a clone of the request that keeps the caller's identity and `request.remote`,
+so a caller the Kiro relay named is still a remote one there.
+Three app routes are not behind `owner_route`: `POST /v1/crew/bots`,
+`POST /v1/crew/github/commands/{command_id}` and `GET /v1/crew/grant`. Their handlers judge
+their callers themselves, and each is registered through `crew_api_owner.app_route`, which
+serves an app's request to it as `owner_route` does: the credential is judged again once the
+body is read, and again before the answer leaves (`judged_answer`: every answer of the read,
+a 4xx of a change). A request writes at most one `denied` row, and only the shell lets it
+out: a `denied` row the handler or the SDK it calls writes (`crew_api_owner.denied_row`, the
+`on_denied` hook of `GithubCliSDK` and `AppMembersSDK`) is held, and written as the request
+ends on every exit, an unexpected error's too; a refusal of a judgement, the last check's
+included, drops the held rows and carries its own one row. An unexpected `HTTPException`
+is answered as a contract error. A row of what really happened (a command that ran, a Bot
+made) is never held. An answer `judged_answer` already judged, or a refusal a judgement
+gave, is not judged again. `crew_api_auth.refused_again` judges the credential first, by
+the judgement the shell left on the request or else by the row of the route it matched. Every app-served `/v1` route in
+`crew_api_scopes.ROUTES` is served through one of the two shells
+(`test_crew_api_app_route_shell.py`). The grant read's handler
+calls `crew_api_scopes.require_scope` with its own key, answers a first-party session
+`404 not_found`, finds the grant's work folders, judges an app's credential again, and
+then reads the grant named by that credential. Status, scopes, entitlements, Bots, limit
+and which folders are given come from this last read; an installed App's work folder, which
+goes only with its grant, comes from the earlier one.
 
 #### SSM listener: a Crew invite instead of a token
 
@@ -1650,6 +1778,24 @@ The stored grant
 is unchanged, so access recovers when approval is readable again. This rule does not
 change local (non-installed) grants.
 
+**A refusal repeated is counted, not written again** (`dashboard/app_token_denials.py`). A refused exchange at `POST /api/apps/<name>/token` starts a streak. The request has no `X-App-Secret`, or `validate_app_secret` rejects its secret. The streak key is the app name, the reason and `forwarded`. The first refusal of a streak writes its `app_token_exchange` `denied` row. Each later refusal in the streak is counted and writes no row. Each 300 s window that counted a refusal writes one summary row. That row has the same operation, outcome, source and error, `resources` `repeated <n> times`, and `metadata.repeated`, `first_at` and `last_at`. A window with no refusal ends the streak.
+
+Every refusal at the secret check gets the same 403. The body has `code` `missing_secret` or `invalid_secret`, its `error` and `hint`, and `retryAfter` 60, and the header is `Retry-After: 60`. The route needs no dashboard token, thus the answer must not change with what other callers sent. A 429 for a repeat can show a caller that someone else was refused, or that the real app signed in since. The streaks decide only which refusals are written. `refuse` marks a counted request with `origin.mark_audit_counted`, key `origin.AUDIT_COUNTED_KEY`, and both chains' `sel_audit` then write no request row for it. The first refusal and a grant keep their request rows, and `sel_audit` still records an exception.
+
+Only a warm SEL singleton counts, as `sel_is_warm` tells. On a cold SEL each refusal writes its own row on a worker thread and counts nothing. A cold `sel()` runs its blocking file setup on the calling thread. Thus that write runs the setup off the event loop before `sel_audit` writes its request row. A setup that fails leaves SEL cold, and the next `sel()` runs the setup again. Thus on a cold SEL both chains' `sel_audit` also write the request row on a worker thread, as `_audit_denied` does, for every request that they record. SEL does not go cold again after it is warm. Thus a summary write from a refusal, a grant, the timer or the exit only puts its row in the queue.
+
+A minted token ends the streaks of its name and writes their pending summaries before the row of the App Kit or Crew API token. A valid secret that is still refused, for a paused Crew API grant, ends no streak. The check after the body read refuses when the App was turned off or reinstalled during the read. That check is not counted. It writes its own row and answers 403 with no `Retry-After`, as before. The secret check comes before the streak, thus a corrected secret gets a token at once, and wrong secrets from another caller cannot lock the app out.
+
+`app_token_denials.install` connects `app_token_denials.close` to every planned end of the process. `close` writes the pending summaries and stops the counts. A normal shutdown runs it from `on_cleanup`. The in-place restart and an exit whose shutdown ran out of time skip that hook, run it from the pre-exec seam `pre_exec_stops`, and then drain the SEL queue. The owner's `/kirocrew restart` runs it before its own drain. `install` adds no `on_startup` hook, thus the refusal audit adds no work before the socket accepts requests.
+
+The routes serve until the process ends. Thus a refusal after that write gets its own row like a first refusal, and the exit drops no count. The in-place restart drains SEL after its half-second pause, thus the row of a refusal during the pause gets to the log. A row in the queue after the last drain of an exit ends with the process, on this route or on another route. An exit drain that ends at its deadline loses the summaries in the queue, as it loses every other row in the queue. Only a crash or the second-signal force exit loses counts, at most one window of them.
+
+The name comes from the URL, thus a caller can send a new name with every request. Each name gets its own key while the streak table holds fewer than 1,024 keys. The longest name that an installed app can have is 128 characters, `APP_NAME_MAX_LENGTH`. A longer name is counted under the fixed name `OVERLENGTH_KEY`, `(name over 128 characters)`, so no cut of it shares the streak or the summary row of a real app. No grant ends the streak of that fixed name, and it takes a key under the bound like any new name. A name sent one time keeps its key for at least one window, and only a grant of that app removes the key sooner. Thus in a 300 s window at most 1,024 names write a first row under their own key, plus one for each key that a grant removed. No bound removes or changes a live streak.
+
+At the bound, a new name first ends the streaks whose last refusal is one window old, and each of them writes its pending summary. If no streak ends, the new name is counted under the fixed name `TABLE_FULL_KEY`, `(refusal table full)`. That summary records that the table was full, and it does not carry the names that it counted. The bound admits the fixed name, thus the table holds at most 6 more keys, which is 2 reasons times 3 `forwarded` values. Each fixed name is a member of `_Bucket`, and a name from the URL is always a string. Thus a caller that sends a label as the name gets the key of that name. Only the summary of a fixed name has `metadata.bucket`, which is `table_full` or `overlength`.
+
+The in-tree client, `kirocrew_client.client._exchange_app_token`, holds its next exchange after a refusal. The hold is the `Retry-After` in seconds, at least 1 s that doubles to 30 s, and never more than 300 s. The client reads only delta-seconds, thus an HTTP date or another value adds no wait. A refusal that arrives late never makes a hold shorter. An exchange that the client sent and the Gateway refused raises `AUTH_EXPIRED` for every status, as before. Only an exchange that the hold stops before the client sends it raises `RATE_LIMITED`. A grant does not change a hold, thus a late grant cannot clear the hold of a later refusal. Each exchange and each refusal first removes the idle holds, thus the key of a replaced secret goes when its hold is idle. Clients on several event-loop threads share the holds, and one lock, `_exchange_holds_lock`, guards each read and update.
+
 An **app token** (payload carries a non-empty `app` claim, minted by the `X-App-Secret` exchange at `POST /api/apps/<name>/token`) must not have the same reach as a dashboard-user token. `_enforce_app_scope(request, app_name, path)` applies least privilege, **deny-by-default**:
 
 - An app token may access **only** (1) its **own namespace** — `/apps/<name>/...` and `/api/apps/<name>/...`, matched on a path boundary so app `foo` cannot reach app `foo-bar`, less any exact entry the app's host-grants row holds for its owner (`builtin_host_grants.held_api_entries`, the live row's `owner_held_api_entries` or a pin row's), which `app_token_path_allowed` refuses ahead of that admit until the allowlist read below shows the owner's approval, and refuses when that read fails; while the pin rows cannot be read, an app a pin row could name keeps only the paths of its namespace that allowlist names ([app-kit-platform](app-kit-platform.md) § 34) — and (2) the API path prefixes the app declared in its manifest `permissions.api` allowlist (`_app_api_allowlist`, cached ~30s; any load failure returns an empty tuple → confined to its own namespace only; entries an update added stay out until the owner approves them, see `approved-grants.json` in app-kit-platform §13). Everything else is a 403 with an `app_scope_check` SEL audit event.
@@ -1922,7 +2068,11 @@ either auth flavor can grant (see `_verify_unix_peer`):
    only after the signature verifies, so it is the publisher's attested statement
    that the pid moved on rather than ambiguity about who is calling, an agent
    cannot plant a signed one, and the orphan sweep leaves one for every live
-   recycled pid — so it goes to step 7.
+   recycled pid — so it goes to step 7. The demand also holds when an ANCESTOR
+   answers past such a mapping: the walk keeps the `unverifiable` flag, and a
+   declared key that the ancestor's 1:1 mapping admits still needs a token
+   naming it, because the closer pid may be a runtime of its own whose record is
+   mid-republication.
 7. Nothing resolved on disk, so the **live session manager** is asked which
    sessions the peer's ancestry hosts. Exactly one, equal to the declared key →
    proceed with `request["peer_verified"] = True` and no token: the manager
@@ -2571,7 +2721,7 @@ already names where to sign in.
 
 1. Persistent HMAC secret (`token_signing.key`, owner-restricted) — signed access and refresh cookies survive a process restart; `token_secret` supplies an ephemeral fallback only when the key cannot be persisted. A persisted key that exists but is shorter than 32 bytes is never accepted and is not repaired in place: the gateway boot preflight (`slack.gateway.signing_key_preflight`, backed by `token_secret.signing_key_health` and, for the bytes actually loaded, `token_secret.load_boot_secret`) refuses to start, logs CRITICAL and prints manual repair steps (stop the gateway and any restore, check the length, delete the file by hand, restart), and `kirocrew doctor` reports the same state, so a truncated key is a loud operator action instead of an ephemeral secret that logs every session out at each restart.
 2. Dual expiry: link click expiry plus configured cookie-session expiry, enforced by `validate_token()`
-3. Peer-keyed session pinning on first use — prevents token theft across networks. The pin binds to the client address (`ip:<addr>`), or — when the operator opted into `dashboard.tailscale.trust_identity`, the kernel proved the loopback client socket belongs to `tailscaled` (`tailnet_proxy_proof.loopback_client_is_daemon`: on Linux the `/proc/net/tcp{,6}` owner uid of the client end is root's and a `tailscaled` runs as root; every other platform proves nothing), and the local daemon verified the forwarded peer — to the tailnet identity (`ts:node:<login>|<node>` or `ts:login:<login>` per `pin_scope`, ACL-tagged nodes always node-scoped). A verified login outside `allowed_logins` is denied outright. Without the Shared Crew preview an unresolved peer falls through to the token+IP path (fail-closed on identity, fail-open on availability, `rfc-tailnet-dashboard-access`). Under the preview (`KIROCREW_SHARED_CREW_PREVIEW=1`) the allowlist fails closed when no peer resolves (`tailnet.forwarded_peer_refusal`): a forwarded tailnet request (loopback peer, a tailnet address in `X-Forwarded-For`) is admitted only when the daemon's `whois` of its single forwarded address names an allowlisted login and no `Tailscale-User-Login` header disagrees; a chain, an address the daemon cannot name, a disagreeing header or a login off the list is refused (`tailnet identity unverified` or `tailnet login not allowed`). A loopback client the kernel does not prove is the daemon (every platform but Linux, a same-user daemon, a proof that raised) is such a case: its forwarded address can only refuse the request or admit it as Unknown with the address pin, never name a person, so a local token holder cannot name a tailnet person (`test_shared_crew_identity_spoof.py`, `test_shared_crew_allowlist_fail_closed.py`). A request with no forwarding header is never refused here. A `require_peer` QR link instead fails closed, enrolls one verified allowed peer on its main exchange path, and carries that HMAC-signed original `peer_key` through access cookies, refresh rotation/grace replay, and child mints. A session pinned to a tailnet identity is denied (`tailnet identity unverified`) while the daemon cannot answer and denied on signed-key mismatch after restart — never satisfiable by an unverified proxied request or whichever allowed node presents a stolen cookie first. Transient daemon failures are cached briefly. Behind a non-Tailscale tunnel the pin binds to the tunnel's loopback address and is therefore shared (reported by Security Posture).
+3. Peer-keyed session pinning on first use — prevents token theft across networks. The pin binds to the client address (`ip:<addr>`), or — when the operator opted into `dashboard.tailscale.trust_identity` and the local daemon verified the forwarded peer — to the tailnet identity (`ts:node:<login>|<node>` or `ts:login:<login>` per `pin_scope`, ACL-tagged nodes always node-scoped). Under the Shared Crew preview, the kernel must also prove the loopback client socket belongs to `tailscaled` (`tailnet_proxy_proof.loopback_client_is_daemon`: on Linux the `/proc/net/tcp{,6}` owner uid of the client end is root's and a `tailscaled` runs as root; on macOS `netstat -anv` and `platform_compat.darwin_uid_for_pid` give the same owner uid and the daemon is a root `tailscaled` or Tailscale network-extension process; every other platform proves nothing). Without the preview, the allowlisted `whois` identity binds a `require_peer` session across restarts; the gateway does not verify the loopback socket owner. A verified login outside `allowed_logins` is denied outright. Without the Shared Crew preview an unresolved peer falls through to the token+IP path (fail-closed on identity, fail-open on availability, `rfc-tailnet-dashboard-access`). Under the preview (`KIROCREW_SHARED_CREW_PREVIEW=1`) the allowlist fails closed when no peer resolves (`tailnet.forwarded_peer_refusal`): a forwarded tailnet request (loopback peer, a tailnet address in `X-Forwarded-For`) is admitted only when the daemon's `whois` of its single forwarded address names an allowlisted login and no `Tailscale-User-Login` header disagrees; a chain, an address the daemon cannot name, a disagreeing header or a login off the list is refused (`tailnet identity unverified` or `tailnet login not allowed`). A loopback client the kernel does not prove is the daemon (every platform but Linux and macOS, a same-user daemon, a proof that raised) is such a case: its forwarded address can only refuse the request or admit it as Unknown with the address pin, never name a person, so a local token holder cannot name a tailnet person (`test_shared_crew_identity_spoof.py`, `test_shared_crew_allowlist_fail_closed.py`). A request with no forwarding header is never refused here. A `require_peer` QR link instead fails closed, enrolls one verified allowed peer on its main exchange path, and carries that HMAC-signed original `peer_key` through access cookies, refresh rotation/grace replay, and child mints. A session pinned to a tailnet identity is denied (`tailnet identity unverified`) while the daemon cannot answer and denied on signed-key mismatch after restart — never satisfiable by an unverified proxied request or whichever allowed node presents a stolen cookie first. Transient daemon failures are cached briefly. Behind a non-Tailscale tunnel the pin binds to the tunnel's loopback address and is therefore shared (reported by Security Posture).
 4. Link re-exchange is allowed during the signed link window; each query-param use mints a distinct session cookie (`test_link_token_still_reusable_via_query_param_after_exchange`; `test_url_token_exchanged_for_distinct_session_cookie`)
 5. Dashboard link sent via DM only — never posted in channels
 6. Ordinary loopback routes require token authentication (`token_auth.token_auth_middleware()`; `test_loopback_requires_token`); internal routes have separate secret and mixed-cookie branches

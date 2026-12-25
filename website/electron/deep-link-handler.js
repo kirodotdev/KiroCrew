@@ -230,6 +230,12 @@ function applied(route) {
  *   `process.execPath`, which there is the bare electron binary, so on Windows it
  *   would overwrite the installer's per-user handler with one that starts
  *   Electron without this app.
+ * - On Windows the registration carries `--` before the link (`"<exe>" "--"
+ *   "%1"`). Windows pastes the link text raw into `%1`, so a double quote in a
+ *   link a caller did not encode would end the argument and let the rest become
+ *   switches; after `--` Chromium reads no switch. macOS and Linux register as
+ *   before (macOS routes through `open-url`; on Linux the `.desktop` entry is
+ *   the handler and `execPath` inside an AppImage is not the launcher).
  * - `open-url` MUST be registered before `app.whenReady()` resolves on macOS:
  *   a URL that launched the app is delivered during startup and is dropped if
  *   no listener is attached yet. The handler's pending buffer is what makes an
@@ -251,6 +257,8 @@ function applied(route) {
  * @param {string} [deps.platform]
  * @param {boolean} [deps.defaultApp] whether this is a dev run of the stock
  *   electron binary; defaults to `process.defaultApp`
+ * @param {string} [deps.execPath] the binary Windows starts for a link;
+ *   defaults to `process.execPath`
  */
 function installDeepLinks({
   app,
@@ -258,13 +266,17 @@ function installDeepLinks({
   log = () => {},
   platform = process.platform,
   defaultApp = Boolean(process.defaultApp),
+  execPath = process.execPath,
 }) {
   let registered = false;
   if (defaultApp) {
     log(`deep link: dev run (process.defaultApp), not registering ${SCHEME}:// so the installed handler is kept`);
   } else {
     try {
-      registered = app.setAsDefaultProtocolClient(SCHEME);
+      registered =
+        platform === "win32"
+          ? app.setAsDefaultProtocolClient(SCHEME, execPath, ["--"])
+          : app.setAsDefaultProtocolClient(SCHEME);
     } catch (err) {
       log(`deep link: setAsDefaultProtocolClient threw: ${err && err.message}`);
     }
@@ -305,19 +317,27 @@ function installDeepLinks({
  * @param {import('electron').IpcMain} deps.ipcMain
  * @param {ReturnType<typeof createDeepLinkHandler>} deps.handler
  * @param {(contents: object) => boolean} deps.isDashboardContents
+ * @returns {(contents: object) => boolean} whether the document that *contents*, any
+ *   window's, shows now has acked. It loses that when another document commits, so a
+ *   navigation that becomes a download keeps it.
  */
 function installNavigateReady({ app, ipcMain, handler, isDashboardContents }) {
+  const acked = new WeakSet();
   ipcMain.on("navigate-ready", (event) => {
+    if (event && event.sender) acked.add(event.sender);
     if (!event || !isDashboardContents(event.sender)) return;
     handler.navigateReady();
   });
   app.on("web-contents-created", (_event, contents) => {
+    // The main frame's, and never a same-document one.
+    contents.on("did-navigate", () => acked.delete(contents));
     contents.on("did-start-navigation", (_navEvent, _url, isInPlace, isMainFrame) => {
       if (isMainFrame !== true || isInPlace) return;
       if (!isDashboardContents(contents)) return;
       handler.navigationStarted();
     });
   });
+  return (contents) => acked.has(contents);
 }
 
 module.exports = { createDeepLinkHandler, installDeepLinks, installNavigateReady };

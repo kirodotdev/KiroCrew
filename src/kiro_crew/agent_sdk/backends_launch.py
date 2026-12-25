@@ -158,6 +158,10 @@ class SelfServedLaunch:
     A row whose ``install_command`` is ``npm i -g`` needs no entry for npm's own
     folder: :attr:`installs_with_npm_global` covers every such row.
 
+    ``linux_install_tool`` is a command-line tool ``install_command`` needs and a stock
+    Linux image can lack. The install probe looks for it, so the card names it before
+    the command that would fail without it.
+
     ``npm_bin_entries`` are the files, relative to ``node_modules``, that the harness's
     npm package names as its bin (or that its bin starts), preferred first. On Windows
     a ``.cmd`` shim npm wrote for one of them is started as that file instead
@@ -181,6 +185,7 @@ class SelfServedLaunch:
     protocol_version: int
     missing_hint: str
     install_dirs: tuple[str, ...] = ()
+    linux_install_tool: str = ""
     npm_bin_entries: tuple[str, ...] = ()
     ships_native: bool = False
 
@@ -312,6 +317,8 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         ),
         protocol_version=1,
         missing_hint="No adapter package is needed: this harness serves ACP itself.",
+        # The script downloads a .tar.bz2 on Linux and stops when it cannot unpack it.
+        linux_install_tool="bzip2",
         ships_native=True,
     ),
     ACP_BACKEND_DEEPSEEK: SelfServedLaunch(

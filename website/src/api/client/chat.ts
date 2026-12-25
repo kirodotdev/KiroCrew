@@ -140,8 +140,11 @@ export interface ChatHistoryPromptsResponse {
   prompts: PromptHistoryItem[]
 }
 
-/** Shared Crew first-submit-wins fields of one send (see `api/sendRace.ts`). */
+/** First-submit-wins fields of one send: Shared Crew's (see `api/sendRace.ts`), and
+ *  `answers`, the wait a card outside the chat answers (a reply's `options_ts` or a
+ *  question card's `card_id`). The gateway refuses it with `wait_over` once that wait ended. */
 export interface SendRaceFields {
+  answers?: string
   baseRevision?: number
   sendNow?: boolean
   idempotencyKey?: string
@@ -251,11 +254,12 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
   // A bounded page also asks for the newest prompt above it (`prompt_above=1`)
   // and records the answer for the pinned-prompt banner (api/promptAbove). The
   // whole-history read has nothing above it, so it does not ask.
-  const plainSlotDetail = async (slot: string, limit?: number, before?: number, signal?: AbortSignal): Promise<ChatSlotDetailResponse> => {
+  const plainSlotDetail = async (slot: string, limit?: number, before?: number, signal?: AbortSignal, identity?: string): Promise<ChatSlotDetailResponse> => {
     const p = new URLSearchParams()
     if (limit) p.set('limit', String(limit))
     if (before !== undefined) p.set('before', String(before))
     if (limit) p.set('prompt_above', '1')
+    if (identity) p.set('identity', identity)
     const seq = nextPromptAboveRead()
     const page: ChatSlotDetailResponse = await fetch(chatSlotDetailPath(slot) + '?' + p, { signal }).then(j)
     notePromptAbove(slot, page, seq)
@@ -434,11 +438,13 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     unlinkSourceLink: (slot: string, identity: string, expect: string): Promise<{ ok?: boolean; dismissed?: boolean; source_links_total?: number; error?: string; code?: string }> =>
       del('/api/chat/slots/' + encodeURIComponent(slot) + '/source-links/' + encodeURIComponent(identity)
         + '?expect=' + encodeURIComponent(expect)).then(j),
-    chatSlotDetail: async (slot: string, limit?: number, before?: number, signal?: AbortSignal): Promise<ChatSlotDetailResponse> => {
+    /** With *identity*, only a page of that very conversation: a 404 when the
+     *  slot's key holds another one now. */
+    chatSlotDetail: async (slot: string, limit?: number, before?: number, signal?: AbortSignal, identity?: string): Promise<ChatSlotDetailResponse> => {
       if (isLookPreviewFrame()) return { key: slot, ...lookPreviewSlotDetail() }
       // Only the newest bounded page is incremental: an older page (`before`) or
       // the whole-history read has no cursor to echo.
-      if (before !== undefined || !limit) return plainSlotDetail(slot, limit, before, signal)
+      if (before !== undefined || !limit) return plainSlotDetail(slot, limit, before, signal, identity)
       const seq = nextPromptAboveRead()
       const page = await readNewestPage(slot, limit, async (query, etag) => {
         // `page_bytes=1`: a cursor page is cut by the server's byte budget like a
@@ -451,6 +457,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
           q.set('page_bytes', '1')
           q.set('prompt_above', '1')
         }
+        if (identity) q.set('identity', identity)
         const r = await fetch(chatSlotDetailPath(slot) + '?' + q, {
           signal, ...(etag ? { headers: { 'If-None-Match': etag } } : {}),
         })
@@ -463,7 +470,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     },
     /** A slot-detail page read past the held newest page, so a one-off scan cannot
      *  change how the transcript's own refreshes read. */
-    chatSlotPage: (slot: string, limit: number, before?: number): Promise<ChatSlotDetailResponse> => plainSlotDetail(slot, limit, before),
+    chatSlotPage: (slot: string, limit: number, before?: number, identity?: string): Promise<ChatSlotDetailResponse> => plainSlotDetail(slot, limit, before, undefined, identity),
     /** Create a chat slot on this machine. A session on a connected crew is
      *  created on that crew and opened through its window, never here. */
     createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string, previous_slot?: string, session_create_item?: { app: string; id: string }) => {
@@ -685,7 +692,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       // gateway never steers it), and the per-send Idempotency-Key a retry
       // reuses so the host answers it once.
       const raceHeaders: Record<string, string> = race?.idempotencyKey ? { 'Idempotency-Key': race.idempotencyKey } : {}
-      return fetch('/api/chat?ws=1', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Guide-Tab': TAB_ID, 'X-UI-Lang': activeLocale(), ..._sk, ...raceHeaders }, body: JSON.stringify({ message, slot, ...(colorTheme ? { color_theme: colorTheme } : {}), ...(themeConsent ? { theme_consent_sha: themeConsent } : {}), ...(meta ? { meta } : {}), ...(steer && !race?.sendNow ? { steer: steer === 'auto' ? 'auto' : true } : {}), ...(responsive ? { responsive: true } : {}), ...(race?.baseRevision !== undefined ? { base_revision: race.baseRevision } : {}), ...(race?.sendNow ? { send_now: true } : {}), ...(origin ? { origin } : {}), ...(launchOrigin ? { launch_origin: launchOrigin } : {}) }), signal }).then(sendResponseAuthRecovery)
+      return fetch('/api/chat?ws=1', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Guide-Tab': TAB_ID, 'X-UI-Lang': activeLocale(), ..._sk, ...raceHeaders }, body: JSON.stringify({ message, slot, ...(colorTheme ? { color_theme: colorTheme } : {}), ...(themeConsent ? { theme_consent_sha: themeConsent } : {}), ...(meta ? { meta } : {}), ...(steer && !race?.sendNow ? { steer: steer === 'auto' ? 'auto' : true } : {}), ...(responsive ? { responsive: true } : {}), ...(race?.baseRevision !== undefined ? { base_revision: race.baseRevision } : {}), ...(race?.sendNow ? { send_now: true } : {}), ...(race?.answers ? { answers: race.answers } : {}), ...(origin ? { origin } : {}), ...(launchOrigin ? { launch_origin: launchOrigin } : {}) }), signal }).then(sendResponseAuthRecovery)
     },
   }
 

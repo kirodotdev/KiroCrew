@@ -752,7 +752,7 @@ class TestTheProvenanceCachesShareOneBound:
             )
         queue = handle._queue
 
-        async def _send_request(method, params):
+        async def _send_request(method, params, **_kwargs):
             for f in frames:
                 queue.put_nowait(f)
             queue.put_nowait(JsonRpcMessage(id=7, result={"stopReason": "end_turn"}))

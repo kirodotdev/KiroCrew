@@ -6,8 +6,14 @@
  *  Decoupled by a window CustomEvent so neither side imports the other. */
 
 import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { smartNotificationOn } from '../utils/smartNotification'
 
 export const MC_THEME_SOUND_EVENT = 'mc-theme-sound' as const
+
+/** Triggers for an event that needs nothing from the person (an agent reply
+ *  arriving). With Smart notification on they never play: the only sound then is
+ *  the one for what waits on the person, through `mc-notification`. */
+const NO_ACTION_TRIGGERS: ReadonlySet<string> = new Set(['message-received'])
 
 export interface ThemeSoundDetail {
   /** A theme.json audio trigger name, e.g. 'message-received' / 'notification'. */
@@ -18,6 +24,7 @@ export interface ThemeSoundDetail {
  *  has no such trigger, or audio is muted/consent-absent, the listener ignores
  *  it. Never throws into the caller's event path. */
 export function emitThemeSound(trigger: string): void {
+  if (NO_ACTION_TRIGGERS.has(trigger) && smartNotificationOn()) return
   try {
     const detail: ThemeSoundDetail = { trigger }
     window.dispatchEvent(new CustomEvent(MC_THEME_SOUND_EVENT, { detail }))

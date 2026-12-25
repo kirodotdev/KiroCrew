@@ -59,7 +59,7 @@ in the **same commit** when you change what it documents.
 | `stt/`, `transcribe.py` and its `transcribe_*.py` owners, `voice_reply.py`, the mic, dictation, TTS | [stt-streaming](docs/system-specs/modules/stt-streaming.md) + [voice-streaming](docs/system-specs/modules/voice-streaming.md) |
 | cron, learn, dashboard handlers | [learn-cron-dashboard](docs/system-specs/modules/learn-cron-dashboard.md) |
 | Slack, Discord, any channel, messaging, approvals | [messaging](docs/system-specs/modules/messaging.md) + [slack-gateway](docs/system-specs/modules/slack-gateway.md) |
-| `channel_host/`, `kirocrew_channel_slack/`, a chat app served as a channel MCP server | [channel-host](docs/system-specs/modules/channel-host.md) |
+| `channel_host/`, `kirocrew_channel_kit/`, `kirocrew_channel_slack/`, a chat app served as a channel MCP server | [channel-host](docs/system-specs/modules/channel-host.md) |
 | subagents, spawn, orphan recovery | [subagent](docs/system-specs/modules/subagent.md) |
 | crews, `select_crew`, crew bindings, conductor mode slots | [crew-mode](docs/system-specs/modules/crew-mode.md) |
 | the pipeline conductor agent or its skill | [pipeline-conductor](docs/system-specs/modules/pipeline-conductor.md) |
@@ -119,8 +119,12 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   pins the union of the three dispositions equal to the crew-home half of
   `security.sensitive_home_dirs()`, so a new leaf cannot land in none of them — that
   pin, not a regex, is what keeps the ceiling un-disableable. One residual worth
-  carrying: `sel_hmac.key` is `VISIBLE`, so the SEL audit key has no OS fence; closing
-  that means moving its in-sandbox reader behind the gateway, never another matcher.
+  carrying: `sel_hmac.key` is `VISIBLE`, so the SEL audit key has no OS fence for the
+  agent tiers; closing that means moving its in-sandbox reader behind the gateway, never
+  another matcher. An app backend that has the gateway route (the owner-enable marker, an origin and a secret, which the gateway signals with the one variable `KIROCREW_SEL_ROUTE`)
+  is the first reader moved: its spawn masks the key (on macOS, until caller masks get
+  ancestor rename guards) and its rows go through `_sel` (`apps/sel_client.py`). A backend without the route (no valid bound port, a gateway
+  bound to a specific interface, no secret, or no owner-enable marker, which the app token needs) keeps the key and a warning. The origin and its proof go to every app as before, marker or not; only the route and the mask read `KIROCREW_SEL_ROUTE`.
   An ENFORCED harness is the one exception — `tool_gate`'s credential mask keeps that
   leaf, and the other credential-bearing crew leaves, from a foreign child
   (`sandbox._CREW_CHILD_WITHHELD_LEAVES`), which is why the features whose

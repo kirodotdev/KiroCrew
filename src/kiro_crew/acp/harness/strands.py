@@ -1433,10 +1433,19 @@ class StrandsLaunch(ProcessAdapter):
         self._state_dir = _state_dir(ctx.home)
         await asyncio.to_thread(os.makedirs, self._state_dir, 0o700, True)
         try:
+            # A relaunch sees ``_model`` after the prior launch replaced a foreign
+            # pin with its fallback. Keep judging the original pin recorded by that
+            # launch, so retries, respawns and reconnects cannot erase the refusal.
+            requested = getattr(session, "model_pin_scoped_out", "") or ctx.model or session._model
             model_args = await asyncio.to_thread(
-                strands_launch_model_args, ctx.model or session._model, _strands_configured_model
+                strands_launch_model_args, requested, _strands_configured_model
             )
             picked = strands_launched_model(model_args)
+            # A pin is launched verbatim or not at all, so any other pick means this
+            # launch left the pin off: recorded for a sub-agent that named it.
+            session.model_pin_scoped_out = (
+                requested if requested and requested not in (DEFAULT_MODEL, picked) else ""
+            )
             entry = await asyncio.to_thread(_strands_provider_entry_for, picked)
             if entry is None:
                 self._preset_flags, self._entry_names, self._entry_id = {}, {}, ""

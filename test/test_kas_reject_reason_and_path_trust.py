@@ -31,6 +31,7 @@ from kiro_crew.acp.types import (
     AcpEvent,
     JsonRpcMessage,
 )
+from kiro_crew.dashboard import chat_handlers
 from kiro_crew.dashboard.chat_handlers import api_chat_slot_approve
 from kiro_crew.dashboard.chat_turn.deny_chokepoints import _reject_attributed
 from kiro_crew.dashboard.state import SlotOrigin
@@ -183,6 +184,44 @@ async def test_slot_approve_keeps_the_reason_for_the_runner(state):
     assert slot.take_rejection_reason("r1", asyncio.get_running_loop().create_future()) == ""
     assert slot.take_rejection_reason("r1", fut) == "wrong file"
     assert slot.take_rejection_reason("r1", fut) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by", ["owner", "app", "teammate"])
+@pytest.mark.parametrize("went_on", [True, False])
+async def test_only_the_owners_words_reach_the_agent_once_it_went_on(
+    state, monkeypatch, by: str, went_on: bool
+):
+    """Past the card's own wait they would open a turn that has the owner's Trust or YOLO."""
+    slot, fut, mid = _pending(state, "r3")
+    if went_on:
+        slot._deferred_approvals["r3"] = MagicMock()
+    allowed = AsyncMock(return_value=None)
+    monkeypatch.setattr(chat_handlers, "deny_app_session_control", allowed)
+    monkeypatch.setattr(chat_handlers, "deny_session_approval_caller", allowed)
+    monkeypatch.setattr(chat_handlers, "_shared_crew_teammate", lambda _request: by == "teammate")
+
+    @web.middleware
+    async def caller(request: web.Request, handler):
+        request["app"] = "some-app" if by == "app" else ""
+        return await handler(request)
+
+    app = _app(state)
+    app.middlewares.append(caller)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            "/api/chat/slots/selected/approve",
+            json={
+                "action": "rejected_once",
+                "request_id": "r3",
+                "origin": "native",
+                "request_mid": mid,
+                "reason": "do this instead",
+            },
+        )
+    assert resp.status == 200 and fut.result() == "rejected_once"
+    kept = by == "owner" or not went_on
+    assert slot.take_rejection_reason("r3", fut) == ("do this instead" if kept else "")
 
 
 @pytest.mark.asyncio

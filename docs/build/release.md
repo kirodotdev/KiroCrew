@@ -571,10 +571,12 @@ to npm as `@aws/kiro-crew` by `publish-crew-sdk-ts.yml`. A maintainer releases i
 by pushing a `kiro-crew-ts-v<version>` tag; the run fails unless the tag version
 equals the `version` in `packages/crew-sdk/typescript/package.json`. The `build`
 job, which holds only `contents: read`, runs the offline tests, copies the
-repository's `LICENSE` and `NOTICE` into the package, packs it, and fails unless
+repository's `LICENSE` into the package, packs it, and fails unless
 the tarball holds only `package.json`, `README.md`, `LICENSE`, `NOTICE` and the
-built `dist/src` files, with `LICENSE` and `NOTICE` byte for byte the
-repository's own and no source maps. The `publish` job holds only
+built `dist/src` files, with `LICENSE` byte for byte the repository's own,
+`NOTICE` byte for byte the package's own and no source maps. Each client
+package keeps its own `NOTICE` beside its manifest. It names only what that
+package ships, and `test/test_client_package_notices.py` checks it. The `publish` job holds only
 `id-token: write`, runs in the `npm` environment, never checks out code, and
 publishes that tarball with `--provenance`. npm keeps the README that the
 package page shows only from a publish to `latest`; a publish to another
@@ -695,8 +697,8 @@ so a release bumps them with `pyproject.toml`;
 `publish-client-py.yml` runs on a pushed `kirocrew-client-v<version>` tag, and
 fails unless the tag version equals the `version` in
 `packages/kirocrew-client-py/pyproject.toml`. It copies the repository's
-`LICENSE` and `NOTICE` into the package, builds the sdist and the wheel, fails
-unless both carry those two files unchanged, runs `twine check --strict`, and uploads them with PyPI Trusted
+`LICENSE` into the package, beside the package's own `NOTICE`, builds the sdist
+and the wheel, fails unless both carry those two files unchanged, runs `twine check --strict`, and uploads them with PyPI Trusted
 Publishing from the `pypi` environment. No API token is stored. To retry a
 failed upload, a maintainer uses "Re-run failed jobs" on the original run, which
 reuses the files the `build` job checked. The upload sets `skip-existing`, so a
@@ -725,8 +727,8 @@ crates.io as `kiro-crew` by `publish-crew-sdk-rs.yml`. A maintainer releases it
 by pushing a `kiro-crew-rs-v<version>` tag; the run fails unless the tag version
 equals the `version` in `packages/crew-sdk/rust/Cargo.toml`. The `build` job,
 which holds only `contents: read`, runs the offline tests, copies the
-repository's `LICENSE` and `NOTICE` into the crate, fails unless those two are
-the only uncommitted files and the crate holds only the library sources, the
+repository's `LICENSE` into the crate, beside the crate's own `NOTICE`, fails
+unless that copy is the only uncommitted file and the crate holds only the library sources, the
 spec stamp and the top-level files, packages it (which also builds the packaged
 copy), and records the `.crate`'s SHA-256. The `publish` job runs in the
 `crates-io` environment with `id-token: write`. It packages the same commit
@@ -1255,9 +1257,10 @@ Two Windows details do not generalise from the other platforms:
   it also has to contend with `Provider.findFile()` disambiguating entries by
   matching `process.arch` against the URL path.
 - **Windows updates are visible but non-interactive.** `quitAndInstall` passes
-  `isSilent=false` and `isForceRunAfter=false` (see "Updates install on the
-  user's quit" below), so the installer does not start the app again; the one
-  exception is a Restart now the user asked for. The assisted installer
+  `isSilent=false`. On a plain quit `autoRunAppAfterInstall` is false (see
+  "Updates install on the user's quit" below), so the installer does not start
+  the app again; on a quit that is a restart (Restart now, a scheduled overnight
+  restart) it is true, and the installer brings the app back. The assisted installer
   (`nsis.oneClick: false`) uses update-only hooks in `installer.nsh` to skip the
   Welcome, install-mode, and Finish decisions, leaving only the native
   extraction page and its real progress visible. At completion it exits
@@ -1387,11 +1390,15 @@ update installs when the user quits, and a Restart now action calls
 `updateAPI.relaunch()`. An armed stage installs even when the auto-download preference is off,
 because the user chose it. The install itself runs only from the `before-quit`
 handler, after the gateway has fully stopped, and that handler calls
-`quitAndInstall(false, false)`: the app is not relaunched by it. Squirrel.Mac
-brings the app back after its swap whatever that argument says; that is the
-platform's behavior. `updateAPI.relaunch()` (Restart now) is a plain quit and
-relaunch: with an armed stage the quit's install runs and then relaunches
-(`quitAndInstall(false, true)`), otherwise it is `app.relaunch()`. The maintainer's
+`quitAndInstall(false, false)`: the app is not relaunched by it. With
+`isSilent=false` electron-updater ignores the second argument and reads
+`autoRunAppAfterInstall` (default true), so the handler sets that property to the
+same value first. On macOS it stays true: Squirrel.Mac brings the app back after
+its swap anyway, and electron-updater hands Squirrel the update only when it is
+true. `updateAPI.relaunch()` (Restart now) is a plain quit and
+relaunch: with a stage, armed or automatic, the quit's install runs and then
+relaunches (`quitAndInstall(false, true)`); when the quit installs nothing it is
+`app.relaunch()`. The maintainer's
 rulings are
 the 2026-11-10 decision "updates never restart a running gateway".
 The managed lane follows the same rule with its own commands; see

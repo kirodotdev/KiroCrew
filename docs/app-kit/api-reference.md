@@ -1542,7 +1542,9 @@ You may call it from several components. The page stays while any of them passes
 `useClaimChatLinks(claim)` lets your routed page show a chat itself when the person
 clicks a chat link (`/chat?sid=<key>`) in a hover card, for example in your own
 `ChatEmbed`, instead of the dashboard moving to `/chat`. It needs
-`APP_SDK_LEVEL >= 86` and no `permissions.api` entry of its own.
+`APP_SDK_LEVEL >= 86` and no `permissions.api` entry of its own. From level 108 it
+also gets a chat link clicked in a chat message's text, such as a reply in your
+`ChatPanel`.
 
 ```tsx
 import * as sdk from '@kirocrew/app-sdk'
@@ -1560,10 +1562,12 @@ const claiming = sdk.useClaimChatLinks?.((sessionKey) => {
 - It returns whether the claim is registered. It is only on the routed page while it is
   on screen: never on a side-panel tab, a startup module or a desktop window, and not
   while a kept page is hidden (`useKeepAlive`). It ends when the page unmounts.
-- Only a card's links reach it, and only links the dashboard would open in place as a
-  chat. A middle or modified click, which asks for a new tab, skips it. The click checks
-  that guard every card link still run first, so a card cannot call it without the
-  person's own click.
+- Only a card's links and, from level 108, a message's links reach it, and only links
+  the dashboard would open in place as a chat. A middle or modified click, which asks for
+  a new tab, skips it. The click checks that guard every card link still run first, so a
+  card cannot call it without the person's own click. In a message it is asked before
+  the chat's own session switcher, so a link to an open chat reaches it too; a link to a closed chat does not. A link
+  outside chat message text, such as one in a notification, never does.
 - Several components may call it. The newest registration is asked first; the first one
   that returns `true` takes the link.
 - Showing the chat still needs your declared chat paths, as for any `ChatEmbed`.
@@ -1887,6 +1891,10 @@ a frontend consumer to extract:
 | `[OPTION: a \| b]` | follow-up choices, one only |
 | `[STEERING steer-<id>: …]` | the agent acknowledging a mid-turn steer |
 | `[GRILL: {json}]` | a conductor's proposed worker discussion, drawn by the dashboard as an editable card (one line of its own; invalid JSON, a field over its cap or a second marker leaves the line as prose) |
+
+`|` separates choices. A marker with no `|` splits at its commas only when every part starts
+with a capital letter and has at most 8 words: `[OPTIONS: Merge, Rebase, Hold]` gives three
+choices, and `[OPTIONS: Updated it, check the install]` gives one.
 
 A marker line inside a closed code fence is a sample shown as code: `parseOptions` leaves it in
 `text` and offers no choices from it, as the gateway reads a finished reply. One in an unclosed
@@ -2539,7 +2547,22 @@ ctx.audit.record("publish", "denied", resources=doc_id, error="no edit access")
 ```
 
 `record(operation, outcome, *, resources="", error="")` **never raises** — an audit
-sink that is unwritable must not fail the user's publish.
+sink that is unwritable must not fail the user's publish. A failed write is logged
+at warning level.
+
+In a spawned backend that has a route to the gateway (the gateway is bound to the
+loopback address, and the app is enabled), the row is sent to the gateway, which signs
+it as `app:<your-app>`. The route decides where the row is written. Whether the backend
+can read the signing key is a separate question, which the sandbox mask decides: the
+spawn hides the key from the backend's sandbox, so with a sandbox in force the backend
+cannot read it. With the sandbox off, or on a host with no sandbox backend, the command
+runs unconfined and the key stays readable even though the rows go through the gateway.
+`operation` is normalized on the route path and the row is kept: every
+character outside letters, digits and `_ . -` becomes `_`, the result is clipped to 64
+characters, and an empty one is stored as `unnamed` (`Publish Doc` is stored as
+`Publish_Doc`). A backend with no route (a gateway bound to a specific interface, or an
+app not yet enabled) keeps the key readable and signs its own rows, as before, and logs
+a warning.
 
 `record_or_raise(operation, outcome, *, resources="", error="")` (level 17) is the
 fail-closed form, for an action that must not run unrecorded (an unattended agent
@@ -2588,17 +2611,34 @@ state what it did.
 **From a spawned backend.** A backend process does not run your hooks and never holds
 the log's signing key, so it asks the gateway to write the row:
 `POST /api/apps/<name>/_sel` with your app token (from `POST /api/apps/<name>/token`)
-and a JSON body of exactly `{"method": "log_api_access", "kwargs": {...}}`. `kwargs`
+and a JSON body of `{"method": "log_api_access", "kwargs": {...}}`, with an optional
+`"id"` (a 32-character lowercase hex row id, so a retried row is written once) and an
+optional `"relative": true`. `kwargs`
 takes `operation` and `outcome` (both required strings), and optionally `resources`
 and `error` (strings) and `critical` (a boolean); any other field, including
 `caller`, `source` or `session_key`, is a 400. The gateway writes the row as
-`app:<name>` with source `app`, and prefixes `operation` with `<name>.` when it does
-not already start with it. The route is in your own namespace, so it needs no
+`app:<name>` with source `app`. With `"relative": true` (the shipped Python client always
+sends it) the gateway always prefixes `operation` with `<name>.`, even when it already
+starts with the name: `docs.publish` from app `docs` is stored as `docs.docs.publish`, so
+it stays apart from `publish`. Without it an `operation` that already starts with `<name>.`
+is kept as it is (`docs.publish` is stored as `docs.publish`), and any other is prefixed.
+A longer `operation` than 200
+characters, counted as you send it and before the prefix is added, is refused with a
+`400`; the stored name is normalized (every character outside letters, digits and
+`_ . -` becomes `_`) and clipped to 64 characters before the prefix. The route is in your own namespace, so it needs no
 `permissions.api` entry, and a token for another app gets `403 app_token_required`.
 A success is `204` with no body. A refusal is a fixed `{"error", "code"}` that never
 echoes your body: `sel_invalid_body` (400, a wrong shape or an `operation` over 200
-characters), `sel_body_too_large` (413, over 16 KiB), `sel_rate_limited` (429, past
-50 rows a second with a burst of 200, per app) or `sel_write_failed` (500).
+characters, not counting the prefix), `sel_body_too_large` (413, over 16 KiB), `sel_rate_limited` (429, past
+50 rows a second with a burst of 200, per app), `sel_busy` (503 with `Retry-After: 1`, while 200 writes
+are still running across all apps; the shipped client retries it) or `sel_write_failed` (500).
+
+**While the gateway is starting.** The gateway spawns app backends before it serves HTTP, so a
+backend that audits during its first seconds finds the route not answering yet. The shipped
+client keeps retrying a queued row (once a second) for 60 seconds after it is built, instead
+of dropping it after two retries. A `critical` write is never retried that way: it raises at
+once and the action it guards is refused until the gateway serves. Do not make a critical
+audited call from a startup path that must succeed at boot.
 
 ### Background agents (`ctx.spawn`)
 
@@ -3026,8 +3066,12 @@ app that runs pods for checkouts of its own, so your app never mints a pod crede
 itself.
 Declare [`permissions.pods`](manifest-reference.md) as `true`; the trust prompt and the
 CLI's install summary show it, an update that adds it waits for the owner's approval on
-your app's page, and `ctx.pods` is `None` without it. Every call checks the declaration,
-the owner's approval and the owner's enable again. It is the Gateway's only: your backend
+your app's page, and `ctx.pods` is `None` without it. On a Linux host without systemd the
+same permission also covers `ctx.pods.cli` (level 107): listing pods, reading any pod's
+status and logs, starting a pod for a checkout you name, and restarting and deleting a
+pod pinned to the checkout you name; an approval given before level 107 does not, so those calls refuse with
+`not_approved` until the owner approves it again on your app's page, while the reads go
+on. Every call checks the declaration, the owner's approval and the owner's enable again. It is the Gateway's only: your backend
 SDK has no pod name.
 
 ```python
@@ -3044,8 +3088,8 @@ async def pod_status(ctx, pod, checkout):
 
 | Method | Returns | Description |
 |---|---|---|
-| `await api(name, method, path, body=None, *, expected_checkout)` | `PodApiAnswer(status, body)` | Sends one read to pod *name*'s API and returns its HTTP status and body text, a non-2xx answer included. *method* is exactly `"GET"` or `"HEAD"`; both reach the pod as `GET`, and a `HEAD` answer has an empty body: a write would act as the pod's owner over the whole pod (its config, its files, the MCP servers and hooks it starts), so writes have no seam and no write switch, and the owner keeps `kirocrew pod api --allow-write`. Leave *body* `None`: a read with a body is refused. No header of yours is sent. *path* is rooted under `/api` as `kirocrew pod api` roots it, and a `token` query parameter is refused, as is a route that mints, returns or manages a credential (a sign-in link, an invite, a secret, a terminal, a cron job) and a read whose answer no redaction can bound (a file's content, a channel's stored credential, an MCP server's stored values, the config's env maps). The Gateway mints the pod's credential, spends it on this one request over the pod's private socket and drops it, and the answer never carries it. Like every text the Gateway hands your app, the answer passes its credential redaction first. The whole answer must arrive within 60 seconds, so a route that streams (`/api/stream`, an events or log stream) cannot be read here: it raises `ctx.pods.Failed` |
-| `await mint_token(name, *, expected_checkout, request)` | `PodSignIn(token, base_url)` | For the machine owner alone: a two-hour sign-in token for pod *name* and its URL, to hand back in the one response to *request*, the dashboard request your app's route is answering. The Gateway runs the owner gate on *request* itself; a request with an app's token, a Shared Crew teammate's and a missing one are refused. The pod must answer within 60 seconds, or the call raises `ctx.pods.Failed`. Never store or log the token |
+| `await api(name, method, path, body=None, *, expected_checkout)` | `PodApiAnswer(status, body)` | Sends one request to pod *name*'s API and returns its HTTP status and body text, a non-2xx answer included. *method* is exactly one of `"GET"`, `"HEAD"`, `"POST"`, `"PUT"`, `"PATCH"` or `"DELETE"`. Both reads reach the pod as `GET`, a `HEAD` answer has an empty body, and a read with a *body* is refused. A write is sent as named, with *body* (JSON text, or `None`) as its JSON body, and acts as the pod's owner, only to drive the pod's chats: `POST /api/chat` (`message`, `slot`; sent with `ws=1`, `launch_origin: "software"`, `turn_origin: "agent"` and a fresh `meta.sendId`, so the answer is its receipt and the pod's open tabs show the message; a new `slot` key opens the chat), `PATCH /api/chat/slots/{slot}/title` (`title`) and `POST /api/chat/mode` (`mode`, required, one of `normal`, `trust_reads`, `trust` or `yolo`; `slot`) and `POST /api/chat/yolo-scope` (`scope`, only `gateway`: YOLO for the whole pod, which `/api/chat/mode` refuses with `yolo_off` while YOLO is off in the pod's Settings). The path must be exactly that (no query, no other spelling) and the body a JSON object of strings naming only those fields; any other write or field is refused as `"write_not_allowed"`: a pod runs with its owner's home. A message that opens with `/` (a slash command) or `@` (a saved prompt) is refused too, and so is a message to a pod whose gateway is older than 0.15.0 or does not say its version: such a pod would run it with a person's rights or read a picture it names. Writes need level 106: read `ctx.sdk_level` first, since an older host refuses every write as `"write_not_allowed"`; reads need level 79. Approving `permissions.pods` is the owner's one consent; no click per write follows. No header of yours is sent. *path* is rooted under `/api` as `kirocrew pod api` roots it, and a `token` query parameter is refused, as is a route that mints, returns or manages a credential (a sign-in link, an invite, a secret, a terminal, a cron job) and a read whose answer no redaction can bound (a file's content, a channel's stored credential, an MCP server's stored values, the config's env maps). The Gateway mints the pod's credential, spends it on this one request over the pod's private socket and drops it, and the answer never carries it. Like every text the Gateway hands your app, the answer passes its credential redaction first. The whole answer must arrive within 60 seconds, so a route that streams (`/api/stream`, an events or log stream) cannot be read here: it raises `ctx.pods.Failed` |
+| `await mint_token(name, *, expected_checkout, request)` | `PodSignIn(token, base_url)` | For the machine owner alone: a two-hour sign-in token for pod *name* and its link, `http://kc-pod-<port>.localhost:<port>`, to hand back in the one response to *request*, the dashboard request your app's route is answering. The Gateway runs the owner gate on *request* itself; a request with an app's token, a Shared Crew teammate's and a missing one are refused. The pod must answer within 60 seconds, or the call raises `ctx.pods.Failed`. Never store or log the token |
 
 Both act only on a pod pinned to *expected_checkout*, the absolute real path of the
 checkout your app checked, such as the `checkout` of the handle
@@ -3060,8 +3104,9 @@ never a link to it.
 
 A refused call raises `ctx.pods.Refused` (a `PermissionError`) with nothing sent or
 minted, with `code` `"checkout_mismatch"` (the pod is pinned elsewhere, or its pin is
-absent or unreadable), `"invalid_argument"` (a read with a body among them),
-`"write_not_allowed"` (any method but exactly `"GET"` or `"HEAD"`: no case folding),
+absent or unreadable), `"invalid_argument"` (a read with a body, or a write body that
+is not text, among them), `"write_not_allowed"` (any method but exactly one of the six
+above, no case folding; or a write that does not only drive the pod's chats),
 `"credential_route"` (the route mints, returns or manages a credential, or reads a file,
 a stored credential or the config's env maps, which only the owner reaches, through
 `kirocrew pod api`), `"ownership_unproven"` (the Gateway could not prove which process holds the pod's port),
@@ -3862,6 +3907,12 @@ inside a link too, replaced by a `[REDACTED: ...]` placeholder, whatever the own
 redaction setting, so an agent that repeats a secret it read hands your app the
 placeholder, never the value. Other text comes back as the model wrote it. A host that
 cannot run its redactor raises instead of returning the reply.
+The error a failed turn raises (`ctx.members.run` too) is a copy of the host's own: the
+same type, so your `except` clauses work, with the same placeholders in its message and
+text attributes; a dict, list, tuple or set is `None`, and another object is `None` as an
+attribute and its masked text in the message. It has no `__cause__` or `__context__`, and
+its traceback ends at the call; the
+gateway log has the full error (a cancelled call's at debug level).
 
 #### A bounded pool of tasks (`ctx.turns.pool`, level 38)
 
@@ -4335,7 +4386,8 @@ route all the same.
     whether or not the restart was automatic, or `null`.
   - `reason`: why a restart is manual, worded for the person; `null` while it is
     automatic.
-  - `manual_restart_command`: `"kirocrew restart"`, the command the person runs instead.
+  - `manual_restart_command`: `"kirocrew restart"`, the command the person runs instead,
+    or `null` when it would restart another Gateway.
 
   The facts come from the Gateway's cached probes (up to 30 seconds old, the start
   identity up to 2), so `?fresh=1` does not refresh them. An older host answers no
@@ -5437,6 +5489,26 @@ it must be an app token or a session the Gateway issued: a sign-in link
 (`kirocrew token`) is refused there until it is traded for a session with one
 `GET /api/status?token=<link>` (redirects off; keep the `mc_token_<port>`
 `Set-Cookie` value).
+
+When the Gateway refuses the app secret exchange with 401, 403 or 429, the client
+waits before it asks again. The wait is the refusal's `Retry-After` in seconds, and at
+least 1 s doubling to 30 s over refusals in a row, never more than 300 s. The client
+reads only a number of seconds, so an HTTP date or another value adds no wait. Any other
+failed answer, a 5xx included, holds nothing. An exchange that the client sends and the
+Gateway refuses raises `AUTH_EXPIRED` for every status, as in earlier versions. Inside
+the wait, `authenticate()` returns
+`False` and a 401 or 403 is raised without a new exchange, so an app whose secret went
+stale stops asking on every request. The wait is per Gateway, app and secret, so a
+corrected secret is tried at once, and a new client in the same process shares it. A
+refusal that arrives after a longer wait was set never shortens it. A grant does not
+change any wait, so a grant that arrives late cannot clear the wait of a later
+refusal. At each exchange and each refusal the client first forgets the waits that ended
+300 s ago or more, so a replaced secret leaves no entry behind for long, also while its
+replacement is refused, and it keeps at most 256 waits. Clients
+on several threads share the waits, and one lock keeps each change whole. The Gateway answers every refusal
+at the secret check with a 403 with `code` `missing_secret` or `invalid_secret`, `Retry-After: 60`, and
+`retryAfter` 60 in the body. The answer is the same for a first refusal and a repeat,
+so it does not show that another caller was refused.
 
 Token authentication uses the Gateway's port-scoped `mc_token_<port>` cookie. If
 `base_url` omits the port, the client uses the scheme default (443 for HTTPS/WSS,

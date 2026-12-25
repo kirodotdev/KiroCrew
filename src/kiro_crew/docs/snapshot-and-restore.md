@@ -304,6 +304,8 @@ When it is on:
   that restores complete.
 - Databases are rewritten value-by-value through SQL rather than over their bytes, and
   every outbound database is rebuilt afterwards so no old value survives in page slack.
+- A Python cache file (`.pyc`) is left out when its script stands beside its folder. It
+  is not text, and Python writes it again. The report says how many were left out.
 - A pass that cannot complete **refuses the send**. "Could not redact" never falls through
   to "send it unredacted", so a redaction failure costs you that upload, not your secrets.
 - Content that cannot be proven safe is refused rather than shipped: a file whose bytes are
@@ -379,6 +381,18 @@ back disabled or paused, and the
 command warns that the bundle may not come from this install and that its config can
 change sandbox, approval and channel settings. The dashboard import says the same in its
 result.
+
+A restored `mcp.json` (a replace, or a merge into an install that has none) comes back
+with every server entry that can run a command, connect to a URL or change a server
+another file declares switched off. The command
+names them; turn each one back on from the MCP Servers page after reading it. A server
+you already have with the same settings stays on or off as it is, so on a new computer
+every server comes back switched off, and on the same one only what changed. The restore can
+also replace a file that such a server runs, for example a script in your workspace, so the
+result names each server that is still on: check the ones that run a file of yours. The
+dashboard import does the same when a replace installs the file and lists the names in
+`disabled_mcp_servers`. If switching a server off would discard comments or trailing
+commas, the restore or import refuses the bundle before installing it.
 
 ### What merge does per component
 

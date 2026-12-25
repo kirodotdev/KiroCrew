@@ -25,7 +25,6 @@ _INTERNAL_PYTHON_SPAWN_SITES = (
     ("apps/backend.py", "_start_app_backend_body"),
     ("apps/bridges_mcp.py", "_pin_host_cli_command"),
     ("apps/bridges_mcp.py", "resolve_stdio_command"),
-    ("apps/builtins/auto_improvement/backend/deps.py", "install_deps"),
     ("apps/registry.py", "_run_app_build"),
     ("cli_jail.py", "_child_argv"),
     ("embeddings_child.py", "_ChildState.spawn"),

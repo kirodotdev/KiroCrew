@@ -21,6 +21,7 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
 from windows_sim import replace_sharing_violation
@@ -74,16 +75,25 @@ def test_weixin_state_write_removes_its_temp_when_the_hold_outlasts_the_retry(
     assert _temps(path.parent) == []
 
 
-def test_auto_improvement_json_write_survives_a_contended_rename(tmp_path: Path) -> None:
-    from kiro_crew.apps.builtins.auto_improvement.backend import store
+def test_register_hook_write_survives_a_contended_rename() -> None:
+    # The tool publishes through ``webhooks.write_json_atomic`` -> ``atomic_write``,
+    # whose rename is the same retry, so no rename call is left in its own body.
+    from kiro_crew.mcp_tools import control
 
-    path = tmp_path / "ruler.json"
-    with replace_sharing_violation(match="ruler.json", times=2) as sim:
-        store.write_json_atomic(path, {"calibrated": True})
+    path = control.mcp_core.config_dir() / "hooks.json"
+    with (
+        patch.object(control.mcp_core, "sel", return_value=MagicMock()),
+        patch.object(control.mcp_core, "_resolve_session_key_strict", return_value=""),
+        replace_sharing_violation(match=path.name, times=2) as sim,
+    ):
+        result = control.register_hook(
+            "register_hook", {"hook_id": "ci-green", "context_summary": "wait for CI"}
+        )
 
     assert sim["n"] == 3
-    assert json.loads(path.read_text("utf-8")) == {"calibrated": True}
-    assert _temps(tmp_path) == []
+    assert result.splitlines()[0] == "Hook registered: ci-green"
+    assert json.loads(path.read_text("utf-8"))["ci-green"]["session_key"] == "hook:ci-green"
+    assert _temps(path.parent) == []
 
 
 def test_resolved_launch_record_survives_a_contended_rename(tmp_path: Path) -> None:
@@ -244,14 +254,12 @@ _CONVERTED: list[tuple[str, str]] = [
     ("subagent_cost.py", "compact_cost_log"),
     ("acp/harness/pi.py", "_publish_gate_artifact"),
     ("decisions/local_runtime.py", "_write_receipt"),
-    ("mcp_tools/control.py", "register_hook"),
     ("snapshot_restore.py", "_save"),
     ("eval/bench/safepath.py", "write_text_atomic_nofollow"),
     ("eval/bench/provider_run.py", "_atomic_write"),
     ("eval/tasks.py", "_copy_transcript"),
     ("eval/tasks.py", "_write_record"),
     ("memory_provider/migration.py", "_atomic_write"),
-    ("apps/builtins/auto_improvement/backend/store.py", "write_json_atomic"),
     ("embeddings_download.py", "_install_file"),
     ("sel_rotation.py", "_prune_live_locked"),
     ("crewmate_stage.py", "_write_private"),

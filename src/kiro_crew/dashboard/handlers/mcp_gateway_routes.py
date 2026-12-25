@@ -30,7 +30,7 @@ from kiro_crew.dashboard.handlers.mcp_probe import _probe_view
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.mcp_discovery import managed_server_is_session_bound, probe_metadata
-from kiro_crew.mcp_gateway import hazards, is_gateway_supported, launch_resolve
+from kiro_crew.mcp_gateway import hazards, is_gateway_supported, launch_resolve, live_manager
 from kiro_crew.mcp_gateway.hashing import hash_command
 from kiro_crew.mcp_gateway.launch_approval import (
     load_approvals,
@@ -62,7 +62,7 @@ async def api_mcp_gateway_status(request: web.Request) -> web.Response:
 
     state: DashboardState = request.app["state"]
     manager = getattr(state, "_mcp_gateway_manager", None)
-    running = manager is not None and manager.is_running
+    running = await live_manager.broker_serving(manager)
     ping_ok = manager is not None and running and await manager.ping()
     cfg = KiroCrewConfig.load().mcp_gateway
     launch_refused = await asyncio.to_thread(refused_servers)
@@ -98,13 +98,18 @@ async def api_mcp_gateway_metrics(request: web.Request) -> web.Response:
 
     Returns ``{running, size, max_backends, backends:[{server, pid, alive,
     sessions, idle_s, rss_kb}]}``.  ``running=false`` (empty backends) when
-    the broker isn't up.
+    the broker isn't up; 503 when a spawned or adopted one gave no snapshot.
     """
     state: DashboardState = request.app["state"]
     manager = getattr(state, "_mcp_gateway_manager", None)
-    if manager is None or not manager.is_running:
+    # No ping first: a slow one would report an adopted daemon's pool as empty.
+    if manager is None or not (manager.is_running or getattr(manager, "_adopted", False) is True):
         return web.json_response({"running": False, "backends": []})
     snap = await manager.stats()
+    if not isinstance(snap.get("backends"), list):
+        return web.json_response(
+            {"error": "MCP gateway metrics unavailable", "code": "gateway_unavailable"}, status=503
+        )
     snap.pop("type", None)
     return web.json_response({"running": True, **snap})
 

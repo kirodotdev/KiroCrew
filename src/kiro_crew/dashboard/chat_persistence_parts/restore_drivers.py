@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.state import SlotOrigin
@@ -125,11 +125,13 @@ _TAIL_CLS_BOUND = 1024
 #: boot's Trust row's ``approval_mode``, by which ``is_restart_notice`` knows a kept
 #: row an earlier release wrote with no ``kind``, and a note chip's
 #: ``optionAction`` (``is_option_note_row``), without which the ask the chip
-#: answered reads as waiting on the person. Each is kept only as a short scalar;
-#: a posted note's ``noteSession`` stamp (``is_posted_note_row``) is kept as
-#: ``True``, since the summary reads it as a flag and a session key can run past
-#: the bound. Every other key (tool payloads, variants, records) is left out of
-#: the tail.
+#: answered reads as waiting on the person, and the mark of a row the person wrote
+#: (``human``), by which the notification inbox names what they asked, and of one that
+#: joined a running turn (``steer``), by which it finds where the turn began. Each is kept
+#: only as a short scalar; a posted note's ``noteSession`` stamp
+#: (``is_posted_note_row``) is kept as ``True``, since the summary reads it as a flag
+#: and a session key can run past the bound. Every other key (tool payloads,
+#: variants, records) is left out of the tail.
 _TAIL_META_KEYS = (
     "kind",
     "injectKind",
@@ -139,6 +141,8 @@ _TAIL_META_KEYS = (
     "ends_turn",
     "approval_mode",
     "optionAction",
+    "human",
+    "steer",
 )
 _TAIL_SCALAR_BOUND = 128
 
@@ -695,7 +699,9 @@ def restore_open_slots(state: DashboardState) -> int:
     return restored
 
 
-async def restore_open_slots_async(state: DashboardState) -> int:
+async def restore_open_slots_async(
+    state: DashboardState, on_restored: "Callable[[], None] | None" = None
+) -> int:
     """:func:`restore_open_slots`, with the disk reads off the loop.
 
     A blocked loop cannot pet the ``LoopStallWatchdog`` (``_loop_heartbeat`` is a
@@ -711,8 +717,16 @@ async def restore_open_slots_async(state: DashboardState) -> int:
 
     ``restoring_open_slots`` is held throughout so the 5s periodic flush cannot
     snapshot a half-restored slot set over open_slots.json.
+
+    *on_restored* is called on the loop after each tab that has its slot.
+
+    Inside the startup restore (``restore_progress`` set by
+    ``begin_slot_list_rebuild``) the loop counts ``(tabs done, tabs to do)`` there,
+    and the finally sets it back to ``(0, 0)``: the passes after this one still add
+    chats. Any other call leaves it alone.
     """
     restored = 0
+    counting = getattr(state, "restore_progress", None) is not None
     state.restoring_open_slots = True
     # Whether this restore reached the END of the seed, which is the only thing that
     # makes ``_slots`` the authoritative open-tab set. Set at each exit that really
@@ -783,6 +797,8 @@ async def restore_open_slots_async(state: DashboardState) -> int:
             )
             for reached, raw in _restore_queue(state, keys):
                 key = _sanitize_open_slot_key(raw)
+                if counting:
+                    state.restore_progress = (reached, len(keys))
                 if key is None or key in state._slots:
                     continue
                 # Same budget as the inline driver, with the pin read off the loop.
@@ -859,6 +875,10 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                 # A sidebar row recovers its claims when its window loads.
                 if _recovered_slot is not None and not _recovered_slot.window_pending:
                     await _recover_mcp_app_claims_async(_recovered_slot)
+                if on_restored is not None and _recovered_slot is not None:
+                    if counting:
+                        state.restore_progress = (reached + 1, len(keys))
+                    on_restored()
                 # sleep(0) yields to the ready queue without adding wall-clock delay.
                 # Reached on EVERY outcome, including a failing tab (see the
                 # generator's note) — and still needed with the reads offloaded,
@@ -895,6 +915,8 @@ async def restore_open_slots_async(state: DashboardState) -> int:
         # Always clear, even if a rehydrate raises — a stuck flag would silently
         # disable open-tab persistence for the rest of the process's life.
         state.restoring_open_slots = False
+        if counting:
+            state.restore_progress = (0, 0)
         # ``_slots`` is the authoritative open-tab set only once this restore has
         # ENUMERATED the whole seed and the seed was knowable in the first place.
         # Both halves are necessary and neither implies the other: a cancellation
@@ -995,7 +1017,11 @@ def restore_recent_sessions(
 
 
 async def restore_recent_sessions_async(
-    state: DashboardState, window_minutes: int = 30, *, folders_only: bool = False
+    state: DashboardState,
+    window_minutes: int = 30,
+    *,
+    folders_only: bool = False,
+    on_restored: "Callable[[], None] | None" = None,
 ) -> int:
     """:func:`restore_recent_sessions`, with the disk reads off the loop.
 
@@ -1128,6 +1154,8 @@ async def restore_recent_sessions_async(
             _recovered_slot = state._slots.get(slot_name)
             if _recovered_slot is not None and not _recovered_slot.window_pending:
                 await _recover_mcp_app_claims_async(_recovered_slot)
+            if on_restored is not None and _recovered_slot is not None:
+                on_restored()
             await asyncio.sleep(0)
         _sync_dashboard_slots(state)
         # Committed BEFORE returning; see _commit_tab_id_backfills.

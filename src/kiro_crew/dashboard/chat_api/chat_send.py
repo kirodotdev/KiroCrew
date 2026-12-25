@@ -55,6 +55,8 @@ if TYPE_CHECKING:
         _send_writes_persona,
         _settle_send_race,
         _start_next_queued_turn,
+        _sweep_stale_permissions,
+        _wait_over_refusal,
         _wake_pending_reset_retry,
         app_slot_is_local_user_session,
         attachment_meta,
@@ -73,6 +75,7 @@ if TYPE_CHECKING:
         is_claude_code,
         is_registered_agent_name,
         knowledge_meta,
+        late_wait_over_refusal,
         load_window_off_loop,
         logger,
         mark_crew_steer,
@@ -95,6 +98,7 @@ if TYPE_CHECKING:
         resolve_agent_bindings,
         resolve_session_agent_bindings,
         restore_agent_selection,
+        retire_answered_card,
         row_mid,
         schedule_fork_title,
         sel,
@@ -104,6 +108,7 @@ if TYPE_CHECKING:
         start_queue_persist,
         steer_into_running_turn,
         steer_is_auto,
+        steered_answer,
         string_field_error,
         subagents_hold_user_messages,
         teardown_hold_active,
@@ -111,44 +116,6 @@ if TYPE_CHECKING:
         warn_if_not_durable,
         write_sse_or_abort,
     )
-
-
-def _sweep_stale_permissions(slot: "_ChatSlot") -> None:
-    """Mark unresolved permissions from prior turns as stale.
-
-    Called once at turn-start, before the new user message is appended.
-    Safe: if we're starting a new turn, any prior unresolved permission
-    is definitionally orphaned — the LLM that requested it is gone.
-
-    Note: if the same slot is open in multiple tabs, an in-flight pending
-    approval in tab A may be marked stale by a turn-start in tab B. The
-    failure mode is benign (user re-clicks approve); single-tab use is
-    unaffected.
-    """
-    for msg in slot.messages:
-        if msg.get("role") != "permission":
-            continue
-        try:
-            cls = json.loads(msg.get("cls", "{}"))
-        except (json.JSONDecodeError, TypeError):
-            continue
-        if not isinstance(cls, dict):
-            # Valid JSON but not an object (e.g. [], "x", 123, null) — cannot
-            # carry a "resolved" key; skip rather than raise TypeError and
-            # abort the whole sweep. Mirrors parse_cls_meta() in state_parts/transcript_rows.py.
-            continue
-        if "resolved" in cls:
-            continue
-        cls["resolved"] = "stale"
-        msg["cls"] = json.dumps(cls)
-        slot._dirty = True
-        sel().log_api_access(
-            caller="gateway",
-            operation="permission.resolve_stale",
-            outcome="allowed",
-            source="turn_start_sweep",
-            resources=cls.get("request_id", ""),
-        )
 
 
 async def _send_harness_command(message: str, state: DashboardState, slot: _ChatSlot) -> str:
@@ -237,6 +204,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     """The send itself; :func:`api_chat` adds the Crew Mode worker steer record."""
     # Imported here: this module's bodies run in the chat_handlers namespace.
     from kiro_crew.dashboard import card_send, channel_prompt, draft_hold, redaction_audience
+    from kiro_crew.dashboard.crew_api_chat_send import named_chat_gone, sent_meta
 
     _timing_t0 = turn_timing.now()
     state: DashboardState = request.app["state"]
@@ -322,6 +290,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             for k, v in user_meta.items()
             if k not in RESERVED_ROW_META_KEYS and k != MESSAGE_AUTHOR_META_KEY
         }
+        user_meta = sent_meta(request, user_meta)
         # The whole-message quote is bounded HERE, once, for every path below:
         # the immediate row persists `user_meta` verbatim, so a bound applied
         # only where the queue paths read it would leave that row unbounded.
@@ -547,12 +516,21 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         )
         if denied is not None:
             return denied
+    # A Crew API send reaches the listed chat it named or none: the chat can close or be
+    # replaced during the awaits above. No await sits between this and the slot read below.
+    if named_chat_gone(request):
+        return slot_not_found()
     created_in_send = slot_name is None or _normalize_slot_key(slot_name) not in state._slots
     if created_in_send and slot_name and slot_name.reuse_only:  # its chat closed meanwhile
         return chat_names.refuse("chat_send", request_app)
     if created_in_send and not message:
         # Refused before the mint, so an empty send leaves no new chat behind.
         return message_required_error()
+    # Text, or the gate refuses it. A chat that closed waits for nothing, and an answer to
+    # it opens no new one.
+    _answers: Any = body.get("answers")
+    if created_in_send and (_wait_over := _wait_over_refusal(None, _answers)) is not None:
+        return _wait_over
     # A History delete in flight on this key (a row delete, an untouched session's
     # discard) unlinks the transcript a slot minted now would write; refuse
     # retryably, as resume does.
@@ -936,6 +914,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     if _race_answer is not None:
         return _race_answer
 
+    if (_wait_over := _wait_over_refusal(slot, _answers)) is not None:
+        return _wait_over
+
     if _send_writes_persona(body):
         slot.color_theme = color_theme
         slot.theme_consent = theme_consent
@@ -971,9 +952,15 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             return _committed_if_accepted(
                 request,
                 await responsive_chat.accept(
-                    request, slot, message, user_meta, text_injected=_text_injected
+                    request,
+                    slot,
+                    message,
+                    user_meta,
+                    text_injected=_text_injected,
+                    answers=_answers,
                 ),
                 user_meta,
+                answered=(state, slot, _answers),
             )
 
     # Shared Crew: a retry under a key already accepted answers its recorded work
@@ -1013,6 +1000,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         _late_refusal = card_send.pending_decision_refusal(request, state, slot)
         if _late_refusal is not None:
             return _late_refusal
+    # Asked again after the replay await, and once more after each admission below.
+    if (_wait_over := _wait_over_refusal(slot, _answers)) is not None:
+        return _wait_over
     if slot.turn_running or slot._turn_admission_reserved or _crew_paused:
         # Mid-turn steer: inject into the RUNNING turn instead of queueing for
         # the next turn. Gated on an explicit `steer` flag + a live, steer-capable
@@ -1052,6 +1042,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             if slot.task is not _turn_before:
                 _auto_queues = False
                 _auto_strip = None
+            # Another answer may have taken the card while the decision was made.
+            if (_wait_over := _wait_over_refusal(slot, _answers)) is not None:
+                return _wait_over
         # Only a person's send steers. A steer narrows the slot's
         # `_turn_user_sent` but not the running turn's own `_directive_user_origin`,
         # which its directives read, so an app's or an agent-origin send queues
@@ -1089,7 +1082,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             from kiro_crew.shared_crew.attribution import author_meta as _steer_author_meta
             from kiro_crew.shared_crew.identity import actor_of as _steer_actor_of
 
-            outcome = await steer_into_running_turn(
+            steering = steer_into_running_turn(
                 state,
                 slot,
                 message,
@@ -1118,6 +1111,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 text_injected=_text_injected,
                 **_responsive_steer_kwargs,
             )
+            outcome = await steered_answer(slot, _answers, steering)
             if _crew_owns_hold and outcome not in (STEER_STEERED, STEER_REQUEUED):
                 # Refused outright: drop it. A requeued steer keeps its hold, which
                 # the teardown's requeue moves onto the entry (or the turn's read
@@ -1126,6 +1120,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             if outcome in (STEER_STEERED, STEER_REQUEUED):
                 # A person's text reached the session: end the loop's approval hold.
                 responsive_chat.note_person_steer(request, slot, person=_person_send)
+                retire_answered_card(state, slot, _answers)
             if outcome == STEER_STEERED:
                 _send_race.commit_request(request, message_id=_send_id_of(user_meta))
                 return web.json_response({"ok": True, "steered": True})
@@ -1144,8 +1139,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                         user_meta,
                         steer_first=False,
                         text_injected=_text_injected,
+                        answers=_answers,
                     ),
                     user_meta,
+                    answered=(state, slot, _answers),
                 )
             # steer requested but unavailable -> fall through to queue below.
         # Queue the message - return JSON immediately (no SSE needed).
@@ -1184,6 +1181,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             _closed := await _sc_entry.refuse_if_slot_closed(state, slot, _queued_admission)
         ) is not None:
             return _closed
+        if (
+            _wait_over := await late_wait_over_refusal(slot, _answers, _queued_admission)
+        ) is not None:
+            return _wait_over
         qid = queue_for_next_turn(
             state,
             slot,
@@ -1223,6 +1224,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             queued_work=_queued_admission,
             text_injected=_text_injected,
         )
+        retire_answered_card(state, slot, _answers)
         channel_prompt.stamp_queued(slot, qid, body)
         if _sender_outside:
             outside_text.note_queued(slot, qid)
@@ -1300,6 +1302,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             _closed := await _sc_entry.refuse_if_slot_closed(state, slot, _held_admission)
         ) is not None:
             return _closed
+        if (
+            _wait_over := await late_wait_over_refusal(slot, _answers, _held_admission)
+        ) is not None:
+            return _wait_over
 
         # Same entry-meta contract as the busy-slot branch: the client's `sendId`
         # and attachment lists ride on the queue entry so the drained row
@@ -1353,6 +1359,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             directive_user_origin=_person_send,
             directive_owner_origin=_host_owner_sent,
         )
+        retire_answered_card(state, slot, _answers)
         if _sender_outside:
             outside_text.note_queued(slot, qid)
         _sc_entry.stamp_queued_work(slot, qid, _held_admission)
@@ -1644,6 +1651,12 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 {"error": paused_text(slot, "send"), "code": "crew_paused"}, status=409
             )
 
+        # The admission awaits may outlive the wait too: it is refused as above.
+        if (_wait_over := _wait_over_refusal(slot, _answers)) is not None:
+            slot._has_reader = False
+            await turn_admission.abandon()
+            return _wait_over
+
         # A dashboard's busy snapshot can suppress its optimistic user bubble even
         # when this send starts a turn. Echo correlated sends BEFORE starting the
         # reply so every pane sees the user row in order, independently of when the
@@ -1876,10 +1889,14 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 # the turn's task published (or known not to come): both wait for
                 # that turn's prompt handoff before they use the background kiro-cli
                 # session. No-ops once titled / in-flight; the instant 60-char
-                # provisional stays as the fallback if the LLM SKIPs or errors. Not
-                # from an app's text on a user's session: the user's turns name it.
+                # provisional stays as the fallback if the LLM SKIPs or errors, or
+                # if the opener is only a greeting and its turn reached the
+                # engine (``on_send``: that turn's chat_done names it). Not from an
+                # app's text on a user's session: the user's turns name it.
                 if may_configure and not slot._titled and not slot._title_in_flight:
-                    _tt = asyncio.create_task(_maybe_auto_title(state, slot))
+                    _tt = asyncio.create_task(
+                        _maybe_auto_title(state, slot, on_send=turn_dispatched)
+                    )
                     # The handle lets chat_done's chained title→refresh pass wait
                     # for this attempt to settle (see title_then_refresh).
                     slot._title_task = _tt

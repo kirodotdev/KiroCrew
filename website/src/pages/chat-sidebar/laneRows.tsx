@@ -46,7 +46,7 @@ export function createLaneRows(shell: SidebarScope) {
   const { collapsedCrews, collapsedSpaces, connected, crewEnable, historyOpen, hoverPinRef, isStaleExempt, kindSections,
     listNarrowed, openHistoryPane, rowActions, rowAnimEnabled, rowMotionHeld, rowViews, setStaleExpanded, shownCrewGroups,
     shownCrewRows, sidebarRows, staleCollapseMs, staleExpanded, staticRows, toggleCrewCollapsed,
-    toggleSpaceCollapsed } = shell
+    toggleSpaceCollapsed, slotListLoading } = shell
   // The two halves render either side of the expander, so a held row crossing it
   // leaves the sub-list the anchor was measured against. Freeze the side instead.
   const holdStaleSide = (split: StaleSplit<Slot>): StaleSplit<Slot> => {
@@ -126,9 +126,10 @@ export function createLaneRows(shell: SidebarScope) {
   // evicted from the open-tab list (idle eviction, restart, cleanup, a closed
   // tab) has gone. A new user has no other cue that sessions move anywhere, so
   // the row is what connects "my chat is gone" to "it is one click below".
-  // Hidden while the pane is open: the pane itself is then the continuation.
+  // Hidden while the pane is open: the pane itself is then the continuation. Hidden
+  // too while chats are still loading: the list has not run out of rows yet.
   const renderOlderSessionsHint = (lane: string): React.ReactNode => {
-    if (historyOpen) return null
+    if (historyOpen || slotListLoading) return null
     return (
       <button
         type="button"

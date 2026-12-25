@@ -39,7 +39,8 @@ from kiro_crew.dashboard.chat_utils import (
     payload_for_replay,
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
-from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS
+from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS, retry_wait
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.llm_helpers import (
     CREDENTIAL_RELOAD_RETRY_NOTICE,
     acp_error_is_connection_failure,
@@ -172,7 +173,8 @@ async def _recover_posttoken_transient(
         # the model resumes from the preserved context and appends the
         # continued answer as a new message below. Consume the one-shot
         # allowance HERE — only a real enqueue burns it.
-        await _recovery_delay(_delay)
+        with retry_wait(slot, _delay):
+            await _recovery_delay(_delay)
         # Re-read every interrupt signal after the backoff: `_will_recover`
         # was decided before it, and an interrupt arriving during the wait
         # resolves while no prompt is active, so nothing downstream drops
@@ -188,9 +190,7 @@ async def _recover_posttoken_transient(
         # have it resume the abandoned turn on a LATER drain, when the
         # intervention signal is gone. Dropping costs nothing: the partial
         # stands and the give-up row's Continue affordance is the way on.
-        _posttoken_took_over = bool(
-            _has_user_queued_followup(slot) or getattr(slot, "_pending_steers", None)
-        )
+        _posttoken_took_over = bool(_has_user_queued_followup(slot) or person_pending_steers(slot))
         if _should_suppress_requeue(slot) or _stop_pressed() or _posttoken_took_over:
             # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure -- the rule matches the word "token" in "Post-token" (this arm runs on `_turn_emitted`, i.e. after the turn streamed its first token); the format string holds no secret and every interpolated value is non-sensitive: a session slot key, a float delay and a bool  # noqa: E501
             logger.info(
@@ -259,7 +259,7 @@ async def _binding_rebuild_allowed(turn) -> bool:
             not _should_suppress_requeue(slot)
             and not _stop_pressed(turn)
             and not _has_user_queued_followup(slot)
-            and not getattr(slot, "_pending_steers", None)
+            and not person_pending_steers(slot)
         )
 
     if (
@@ -410,6 +410,8 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
             "msg msg-err",
             meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CONNECTION_LOST_GIVE_UP),
         )
+        if turn._agent_started:
+            turn.died_notice = "chat_stopped_error"
 
 
 async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
@@ -669,6 +671,7 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
                 detail=credential_give_up_detail(exc),
             ),
         )
+        turn.died_notice = "chat_stopped_error"
     else:
         slot.append(
             "error",
@@ -676,6 +679,7 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
             "msg msg-err",
             meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SESSION_RECONNECT_GIVE_UP),
         )
+        turn.died_notice = "chat_stopped_error"
 
 
 async def _on_acp_binding_mismatch(turn: _ChatTurn, exc) -> None:
@@ -960,7 +964,8 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
                     TRANSIENT_NOTICE_META_KEY: _notice,
                 },
             )
-        await _recovery_delay(_delay)
+        with retry_wait(slot, _delay):
+            await _recovery_delay(_delay)
         # The rewind awaits a KAS answer, so it runs BEFORE the Stop
         # re-read below: a Stop landing during it still drops the re-send.
         if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):

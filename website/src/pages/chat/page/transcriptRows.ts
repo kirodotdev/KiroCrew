@@ -7,6 +7,8 @@ import { getCrewItemsPreviewGeneration, mcpAppKey } from '../../../store/chatSli
 import type { RootState } from '../../../store'
 import type { ChatMessage } from '../../../types'
 import { anchorAltIdFor, stableAnchorIdFor, uniqueRowKeys, virtualKeyFor } from '../ChatPageMessageContent'
+import type { DrivingRun } from '../../../types/drivingRun'
+import { useTurnLive } from '../turnLiveCards'
 import { applyRunningState, createTurnGrouper, isTurnEnd, opensDisplayTurn, opensRunTurn } from '../groupDisplayItems'
 import type { DisplayItem, TurnItem } from '../types'
 import { useBubbleVanishProbe } from '../useBubbleVanishProbe'
@@ -73,6 +75,8 @@ export function isFirstTurnOfEmptyChat(
   return true
 }
 
+const NO_DRIVING_RUNS: readonly DrivingRun[] = []
+
 interface TranscriptRowsOptions {
   messages: ChatMessage[]
   /** False while the active session's transcript is still loading. */
@@ -86,6 +90,8 @@ interface TranscriptRowsOptions {
   crewItemsOverlay?: RootState['chat']['crewItemsOverlay']
   /** Tool-call ids with a live MCP App payload in this slot. */
   appToolCallIds: ReadonlySet<string>
+  /** This slot's sub-agents that drove a window (`useDrivingRuns`). */
+  drivingRuns?: readonly DrivingRun[]
   /** Kept on the rendered rows for the pinned-prompt recompute. */
   displayItemsRef: MutableRefObject<DisplayItem[]>
   scrollerRef: ReturnType<typeof useScrollManager>['scrollerRef']
@@ -97,7 +103,7 @@ interface TranscriptRowsOptions {
  * typing responsive while a landed page renders, and the promotion that keeps an
  * MCP App iframe in one stable turn.
  */
-export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, activeSlot, crewItemsPreview, crewItemsOverlay, appToolCallIds, displayItemsRef, scrollerRef }: TranscriptRowsOptions) {
+export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, activeSlot, crewItemsPreview, crewItemsOverlay, appToolCallIds, drivingRuns = NO_DRIVING_RUNS, displayItemsRef, scrollerRef }: TranscriptRowsOptions) {
   // Grouping depends ONLY on `messages`; `slotRunning` decides one boolean on the
   // trailing turn. Bundling both in one memo re-ran the whole O(N) grouping pass on
   // every turn start/stop just to flip that flag, and the new identity cascaded into
@@ -231,7 +237,9 @@ export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, act
     [displayItemsRef],
   )
   useBubbleVanishProbe(scrollerRef, bubbleProbeCounts, activeSlot)
-  return { renderedTranscript, renderedDisplayItems }
+  // The live cards that outlive their own rows' turn, or that a sub-agent's window has.
+  const turnLive = useTurnLive(renderedDisplayItems, runningLatched, drivingRuns)
+  return { renderedTranscript, renderedDisplayItems, turnLive }
 }
 
 /**
