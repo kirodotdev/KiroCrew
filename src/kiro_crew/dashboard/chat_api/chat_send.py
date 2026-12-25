@@ -362,8 +362,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
 
     _owner_sent = _person_send and _sp.is_owner_dashboard_request(request)
     _host_owner_sent = _person_send and _sp.is_host_owner_dashboard_request(request)
-    # A teammate's send carries its own mark, the owner's turn rights in a session, as
-    # who sent it: each tool call asks again whether that person is still admitted.
+    # A teammate's send names them: each tool call asks again whether they are admitted.
     from kiro_crew.shared_crew.turn_sender import NO_SENDER, sender_of
 
     _teammate_sent = sender_of(request) if _owner_sent and not _host_owner_sent else NO_SENDER
