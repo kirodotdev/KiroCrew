@@ -283,6 +283,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/members/{slug}/briefing"),
         ("GET", "/api/members/{slug}/channels"),
         ("GET", "/api/members/{slug}/dashboard"),
+        ("GET", "/api/members/{slug}/dashboard/refresh"),
         ("GET", "/api/members/{slug}/goals"),
         ("GET", "/api/members/{slug}/held-limits"),
         ("GET", "/api/members/{slug}/projections"),
@@ -320,6 +321,10 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/notifications"),
         ("GET", "/api/notifications/channels"),
         ("GET", "/api/notifications/dnd"),
+        # Smart notification's waiting list: every source it reads is a pane read
+        # already (approvals, pending questions, notifications, the slot list and
+        # the chat transcript), so it shows a pane nothing that pane cannot read.
+        ("GET", "/api/notifications/inbox"),
         ("GET", "/api/notifications/own"),
         ("GET", "/api/notifications/push/vapid-public-key"),
         ("GET", "/api/onboarding/import/scan"),
@@ -780,6 +785,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/members/{slug}/dashboard/preview/apply"),
         ("POST", "/api/members/{slug}/dashboard/preview/discard"),
         ("POST", "/api/members/{slug}/dashboard/refetch"),
+        ("POST", "/api/members/{slug}/dashboard/refresh"),
         ("POST", "/api/members/{slug}/export"),
         ("POST", "/api/members/{slug}/export/lessons-draft"),
         ("POST", "/api/members/{slug}/fresh-start"),

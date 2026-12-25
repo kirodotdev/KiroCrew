@@ -10,16 +10,6 @@
 src/kiro_crew/acp/worker_pool.py
 src/kiro_crew/apps/app_storage.py
 src/kiro_crew/apps/backend.py
-src/kiro_crew/apps/builtins/auto_improvement/spine/gate.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_data_home_isolation.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_finding_detail.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_github_profile.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_lint_findings.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_pr_checks.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_profile_capture.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_runner.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_spine_scope_cov80.py
 src/kiro_crew/apps/builtins/workflows/server.py
 src/kiro_crew/apps/cron_sdk.py
 src/kiro_crew/apps/dependencies.py
@@ -106,7 +96,6 @@ src/kiro_crew/service/macos.py
 src/kiro_crew/skills_dedupe.py
 src/kiro_crew/skills_script_validator.py
 src/kiro_crew/testing/channel_fixtures.py
-src/kiro_crew/webhooks.py
 src/kiro_crew/weixin/client.py
 src/kiro_crew/workflows/context.py
 test/fake_mcp_app_server.py
@@ -413,7 +402,6 @@ test/test_quick_send.py
 test/test_read_bounded_json.py
 test/test_redact_meta_snapshot.py
 test/test_redaction_mirror_parity.py
-test/test_refresh_tokens.py
 test/test_registry_hero_fields.py
 test/test_release_promotion.py
 test/test_remote_artifacts.py
@@ -458,7 +446,6 @@ test/test_skill_script_validator.py
 test/test_slack_dashboard_live_sync.py
 test/test_slack_linked_approval.py
 test/test_slack_pins_reactions.py
-test/test_slack_scope_probe.py
 test/test_slack_sessions_view.py
 test/test_slack_thread_session_binding.py
 test/test_slack_transport_integration.py

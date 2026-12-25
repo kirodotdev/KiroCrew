@@ -85,7 +85,7 @@ def test_every_operation_name_is_a_listed_verb_then_a_noun() -> None:
     assert len(NAMES) == len(set(NAMES.values()))
     assert {op.spec_id: op.id for op in api.OPERATIONS.values()} == NAMES
     for new in NAMES.values():
-        assert re.match(r"^(list|get|create|update|delete|decide|revoke|cancel|resume|run|search)[A-Z][A-Za-z]+$", new), new
+        assert re.match(r"^(list|get|create|update|delete|decide|revoke|cancel|resume|run|search|rotate)[A-Z][A-Za-z]+$", new), new
 
 
 @pytest.mark.parametrize(("where", "name", "example"), _examples(), ids=lambda v: v if isinstance(v, str) else "")
@@ -328,6 +328,63 @@ def test_a_refused_create_carries_the_error_the_spec_gives(status: int, code: st
     error = caught.value
     assert (error.status, error.code, error.request_id) == (status, code, body["error"]["request_id"])
     assert isinstance(error.body, models.Error)
+
+
+def test_a_chat_message_sends_the_text_and_the_key_and_reads_the_202() -> None:
+    seen: list[httpx.Request] = []
+    ids = {"id": "msg_" + "0" * 32, "chat": "chat_" + "0" * 32}
+    answer = {**ids, "object": "chat.message", "status": "queued", "response_id": None}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(202, json=answer)
+
+    crew = _crew(handler, token="tok-1")
+    message = api.create_chat_message(crew, "chat_1", {"text": "hello"}, idempotency_key="key-1")
+    assert (message.status, message.response_id) == ("queued", None)
+    [request] = seen
+    assert (request.method, request.url.path) == ("POST", "/v1/crew/chats/chat_1/messages")
+    assert request.headers["idempotency-key"] == "key-1"
+    assert json.loads(request.content) == {"text": "hello"}
+
+
+def test_an_inbound_webhook_is_created_and_rotated_and_the_secrets_are_read() -> None:
+    seen: list[httpx.Request] = []
+    webhook = {
+        "id": "wht_1",
+        "object": "inbound_webhook",
+        "label": "CI",
+        "url": "http://127.0.0.1:5476/api/hooks/send",
+        "target": {"kind": "new", "id": None, "label": None},
+        "instruction": "",
+        "enabled": True,
+        "require_signature": False,
+        "created_by": "owner",
+        "created_at": 1,
+        "last_used_at": None,
+        "expires_at": None,
+        "rotated_at": None,
+        "previous_token_expires_at": None,
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        status = 200 if request.url.path.endswith("/rotate") else 201
+        body = {"webhook": webhook, "token": f"tok-{status}", "signing_secret": None}
+        return httpx.Response(status, json=body)
+
+    crew = _crew(handler, token="tok-1")
+    sent = {"label": "CI", "target": {"kind": "new"}}
+    made = api.create_inbound_webhook(crew, sent, idempotency_key="key-1")
+    assert (made.token, made.webhook.id, made.webhook.target.kind) == ("tok-201", "wht_1", "new")
+    rotated = api.rotate_inbound_webhook(crew, "wht_1", {"overlap_seconds": 60})
+    assert rotated.token == "tok-200"
+    assert [(r.method, r.url.path) for r in seen] == [
+        ("POST", "/v1/crew/inbound-webhooks"),
+        ("POST", "/v1/crew/inbound-webhooks/wht_1/rotate"),
+    ]
+    assert seen[0].headers["idempotency-key"] == "key-1"
+    assert json.loads(seen[0].content) == sent
 
 
 def test_a_file_upload_goes_out_as_multipart_with_its_name() -> None:
@@ -655,6 +712,16 @@ def test_stream_chat_ends_without_an_error_after_its_terminal_event() -> None:
     with _crew(lambda request: _sse(_ENDED)) as crew:
         types = [event.type for event in stream_chat(crew, "chat_1")]
     assert types == ["response.created", "response.output_text.delta", "response.completed"]
+
+
+def test_stream_chat_reads_crew_message_ids_as_a_list() -> None:
+    running = {**_run("in_progress"), "crew": {"message_ids": ["msg_a", "msg_b"]}}
+    body = _frame("response.created", 0, response=running)
+    body += _frame("response.completed", 1, response=_run("completed"))
+    with _crew(lambda request: _sse(body)) as crew:
+        created = next(iter(stream_chat(crew, "chat_1")))
+    assert created.type == "response.created" and created.response and created.response.crew
+    assert created.response.crew.message_ids == ["msg_a", "msg_b"]
 
 
 def test_astream_chat_raises_stream_closed_when_the_stream_ends_before_a_terminal_event() -> None:

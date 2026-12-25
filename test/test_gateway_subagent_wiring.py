@@ -599,10 +599,20 @@ async def test_an_event_without_a_dashboard_is_dropped(done: _Done) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_event_frame_carries_the_wave_and_the_tab_queued_depth(done: _Done) -> None:
+async def test_an_event_frame_carries_the_wave_and_the_tab_queued_depth(
+    done: _Done, monkeypatch: pytest.MonkeyPatch
+) -> None:
     on_event = done.manager_kwargs["on_event"]
 
+    placed: list[str] = []
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.computer_use_live_runs.run_started",
+        lambda _state, info: placed.append(info.id),
+    )
+
     await on_event("subagent_spawn", make_info(batch_id="w1", batch_total=2), {"x": 1})
+    # The live view of the run stands under the row that is the chat's newest one now.
+    assert placed == ["a1"]
     await on_event("subagent_queued", make_info(), {"queued": "unknown"})
 
     assert done.frames("subagent_spawn") == [

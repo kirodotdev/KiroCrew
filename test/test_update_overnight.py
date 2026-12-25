@@ -979,6 +979,7 @@ class TestSettleLastNight:
         # The bell reads it in the dashboard's language: the copy's English is the stored note.
         _, title, body, kw = notes[0]
         assert kw["i18n"] == {"id": "overnight_update_not_installed", "params": {"version": "2.0"}}
+        assert kw["waits_on_person"] is True
         catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
         notes_copy = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
         for part, stored in (("title", title), ("body", body)):

@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import hmac as _hmac
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from kiro_crew import artifacts_source_link as _source_link
@@ -64,6 +65,97 @@ if TYPE_CHECKING:
 #: The store's own logger, shared with :mod:`kiro_crew.artifacts`, so a log filter or
 #: capture keyed on that name sees this code's records.
 logger = logging.getLogger("kiro_crew.artifacts")
+
+#: The newest ``created_at`` each artifact root holds, keyed by the resolved root as
+#: the store lock is, and read and written only under that lock. Seeded from the
+#: records on disk the first time a root creates in this process, and moved on only
+#: once a create's record is written.
+#: shortcut: one process's view; a create by another process on the same root
+#: is not seen until this one restarts. Upgrade to a stored mark if one appears.
+_created_high_water: dict[str, datetime] = {}
+
+#: The mark of a root whose records carry no stamp: every clock reading is after it.
+_NO_STAMP = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _instant(stamp: str) -> datetime | None:
+    """*stamp* as an aware UTC instant (a naive one is read as UTC), or ``None``."""
+    try:
+        when = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def _mark_key(store: ArtifactStore) -> str:
+    return str(store._root.resolve(strict=False))
+
+
+def _newest_created_at(store: ArtifactStore) -> tuple[datetime, bool]:
+    """The newest ``created_at`` among *store*'s records, and whether every record
+    was read. Caller holds its lock."""
+    newest, complete = _NO_STAMP, True
+    # Each folder's record is read, never probed first: a probe such as
+    # ``Path.exists`` answers ``False`` for a folder it may not enter on some
+    # Pythons, which would make a scan that missed a record look complete.
+    try:
+        children = list(store._root.iterdir())
+    except FileNotFoundError:
+        return newest, True
+    except OSError:  # a root it may not list: the clock stands, as with no mark
+        return newest, False
+    for child in children:
+        try:
+            art = store._read_meta_file(child / "meta.json")
+        except (FileNotFoundError, NotADirectoryError):  # not an artifact folder
+            continue
+        except OSError:  # denied, held open or unreadable for now: it may be the newest
+            complete = False
+            continue
+        except Exception:  # a malformed record has no stamp to keep ahead of
+            continue
+        when = _instant(art.created_at)
+        if when is not None and when > newest:
+            newest = when
+    return newest, complete
+
+
+def _creation_stamp(store: ArtifactStore) -> str:
+    """The ``created_at`` of a new artifact: the clock, kept after every earlier one.
+
+    The lists sort by ``created_at`` and page after an id, so a stamp at or before a
+    row a caller already holds would land behind its cursor and never be returned.
+    When the clock does not read later than the newest stamp (a tie, or a backward
+    step), the new one is that stamp plus one microsecond. Caller holds *store*'s
+    lock, and calls :func:`_note_created` once the record is written.
+    """
+    now = _now_iso()
+    key = _mark_key(store)
+    mark = _created_high_water.get(key)
+    if mark is None:
+        mark, complete = _newest_created_at(store)
+        if complete:
+            _created_high_water[key] = mark
+    when = _instant(now)
+    if when is None or when > mark:
+        return now
+    try:
+        stepped = mark + timedelta(microseconds=1)
+    except OverflowError:  # a stamp at the last instant has no later one: the clock stands
+        return now
+    return stepped.isoformat(timespec="microseconds")
+
+
+def _note_created(store: ArtifactStore, stamp: str) -> None:
+    """Make *stamp*, the ``created_at`` of a record now on disk, its root's newest.
+
+    A root whose first scan missed a record keeps no mark, so its next create scans
+    again. Caller holds *store*'s lock.
+    """
+    key = _mark_key(store)
+    mark, when = _created_high_water.get(key), _instant(stamp)
+    if mark is not None and when is not None and when > mark:
+        _created_high_water[key] = when
 
 
 def _checked_fields(
@@ -217,7 +309,7 @@ def create(
     with self._lock:
         slug, collided_with = self._claim_slug(slug, name)
 
-        now = _now_iso()
+        now = _creation_stamp(self)
         art = Artifact(
             slug=slug,
             name=name,
@@ -253,6 +345,7 @@ def create(
         )
         art.events_backfilled = True
         self._write_artifact(art, content)
+        _note_created(self, now)
         if self._is_live_pointer(art):
             art.content_token = None
         logger.info("artifact created: slug=%s name=%s kind=%s", slug, name, kind)
@@ -337,7 +430,7 @@ def create_image(
     with self._lock:
         slug, collided_with = self._claim_slug(slug, name)
 
-        now = _now_iso()
+        now = _creation_stamp(self)
         art = Artifact(
             slug=slug,
             name=name,
@@ -374,6 +467,7 @@ def create_image(
             except Exception:  # pragma: no cover — cleanup is best-effort
                 logger.warning("could not clean up partial image artifact %s", slug)
             raise
+        _note_created(self, now)
         logger.info(
             "image artifact created: slug=%s name=%s mime=%s bytes=%d",
             slug,
@@ -402,7 +496,9 @@ def update(
     snapshot: bool = False,
     expected_token: str | None = None,
     snapshot_token: str | None = None,
+    expected_kind: str | None = None,
     expect_created_at: str | None = None,
+    refuse_if_linked: bool = False,
 ) -> Artifact:
     """Update an artifact in place. Content writes always update the live
     state (source_path on disk for file-backed artifacts, current.html
@@ -441,6 +537,10 @@ def update(
     change, as it does for :meth:`ArtifactStore.delete`: when the slug now holds
     another one (deleted and made again meanwhile), this raises
     :class:`ArtifactReplacedError` and writes nothing.
+
+    ``refuse_if_linked`` raises :class:`ArtifactConflictError` and writes nothing
+    when the artifact is a live file-backed one, where ``expected_token`` is
+    ignored: for a caller whose token must never lead to a write of the file.
     """
     slug = _validate_slug(slug)
     for label, value in (
@@ -453,6 +553,13 @@ def update(
             )
     with self._lock:
         art = self._load_meta(slug)
+        if expected_kind is not None and art.kind != expected_kind:
+            # Under the lock that writes: the caller authorized its write against a
+            # record of this kind, and one converted since is not written.
+            raise ArtifactConflictError(
+                f"artifact {slug!r} is no longer a {expected_kind}; nothing was written",
+                current_token=art.content_token or "",
+            )
         if expect_created_at is not None and art.created_at != expect_created_at:
             raise ArtifactReplacedError(
                 f"artifact {slug} was created at {art.created_at!r}, not "
@@ -499,6 +606,10 @@ def update(
         # deploy route writes `webapp_metadata`, neither can move a page to another
         # owner, and neither reads the record first.
         live_pointer = self._is_live_pointer(art)
+        if refuse_if_linked and live_pointer:
+            raise ArtifactConflictError(
+                f"artifact {slug!r} is linked to a file; nothing was written", current_token=""
+            )
         dashboard_fence = (
             not live_pointer
             and art.kind == _dashboard.DASHBOARD_KIND
@@ -674,6 +785,10 @@ def update(
                 live = self._try_read_source_path(art.source_path, art.source_root)
                 if live is not None:
                     art.content = live
+                    # The file's text replaces the store's copy below. Without a new
+                    # token, one read before the link would match again once the link
+                    # is cleared, and its save would overwrite this text.
+                    art.content_token = self._rotate_content_token_locked(slug)
                 else:
                     # Same dead-pointer flag as get(): a snapshot taken off
                     # the fallback must not look like it captured live state.

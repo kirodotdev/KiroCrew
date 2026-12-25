@@ -309,7 +309,7 @@
       "label": "Code channels (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=key%3Aslack.code_channels",
-      "description": "On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name. Your Slack app gets 6 permissions for this. Off: nothing changes, and you can remove the permissions in Slack later. Slack is rolling code channels out gradually, so your workspace may not have them yet.",
+      "description": "On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name. Your Slack app gets 7 permissions for this. Off: nothing changes, and you can remove the permissions in Slack later. Slack is rolling code channels out gradually, so your workspace may not have them yet.",
       "configKey": "slack.code_channels",
       "guidable": true
     },
@@ -2192,19 +2192,19 @@
       "guidable": true
     },
     {
+      "id": "developer.three-starter-cards-on-a-new-chat",
+      "label": "Three starter cards on a new chat",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.three-starter-cards-on-a-new-chat",
+      "hint": "A click on a card sends its text at once.",
+      "guidable": true
+    },
+    {
       "id": "developer.visual-refresh",
       "label": "Visual refresh",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.visual-refresh",
       "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
-      "guidable": true
-    },
-    {
-      "id": "developer.webhooks",
-      "label": "Webhooks",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.webhooks",
-      "hint": "Inbound webhook tokens, registered contexts, and run history. The API works; the page is not finished.",
       "guidable": true
     },
     {
@@ -2563,6 +2563,15 @@
       "guidable": true
     },
     {
+      "id": "general.start-in-focus-mode",
+      "label": "Start in Focus Mode",
+      "tab": "general",
+      "route": "/settings/general?highlight=key%3Adashboard.focus_mode_default",
+      "hint": "Hides the top bar and nav rail until the pointer reaches the window edge. The top bar's Focus mode button brings them back until the next reload. Applies from the next load. Not on a phone or touch screen.",
+      "configKey": "dashboard.focus_mode_default",
+      "guidable": true
+    },
+    {
       "id": "general.touch-screen-layout",
       "label": "Touch screen layout",
       "tab": "general",
@@ -2625,6 +2634,15 @@
       "route": "/settings/memory?focus=settings&highlight=key%3Amemory.pinned_memory",
       "description": "Ask the agent in a chat to pin a memory. The agent then sees that memory for the whole chat.",
       "configKey": "memory.pinned_memory",
+      "guidable": true
+    },
+    {
+      "id": "memory.show-removed-lesson-notice-in-chat",
+      "label": "Show removed-lesson notice in chat",
+      "tab": "memory",
+      "route": "/settings/memory?focus=settings&highlight=key%3Amemory.show_lesson_sweep_notice",
+      "hint": "Your agent still learns about each removal.",
+      "configKey": "memory.show_lesson_sweep_notice",
       "guidable": true
     },
     {
@@ -2778,6 +2796,16 @@
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-skills",
       "description": "New skill candidates awaiting your approval",
+      "guidable": true
+    },
+    {
+      "id": "notifications.smart-notification",
+      "label": "Smart notification",
+      "tab": "notifications",
+      "route": "/settings/notifications/sources?highlight=key%3Adashboard.smart_notification",
+      "description": "Hides and silences everything that needs nothing from you, including failed scheduled jobs and failed tasks. Failures still show on the Schedule and Task Runner pages, and turning this off shows the hidden notifications again.",
+      "hint": "The bell lists only what waits on you from every chat, such as approvals, questions and choices. You can answer most of them there. What a scheduled job itself sends to a chat app still arrives.",
+      "configKey": "dashboard.smart_notification",
       "guidable": true
     },
     {
@@ -3346,6 +3374,14 @@
       "tab": "voice",
       "route": "/settings/voice?highlight=voice.voice-2",
       "hint": "Amazon Polly voice for TTS",
+      "guidable": true
+    },
+    {
+      "id": "webhooks.accept-webhooks",
+      "label": "Accept webhooks",
+      "tab": "webhooks",
+      "route": "/settings/webhooks?highlight=webhooks.accept-webhooks",
+      "hint": "When off, every webhook is refused. Connections and tokens are kept.",
       "guidable": true
     }
   ]

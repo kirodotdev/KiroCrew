@@ -53,6 +53,7 @@ from kiro_crew.config.loader_builders import (
 from kiro_crew.config.loader_config import KiroCrewConfig
 from kiro_crew.config.loader_document import (
     _SIDECAR_AGENTS_REPAIRED,
+    _SIDECAR_BASE_READ,
     _SIDECAR_BASE_SHADOW,
     _SIDECAR_BASE_UNREADABLE,
     _SIDECAR_OVERLAY_KEYS,
@@ -98,6 +99,7 @@ from kiro_crew.config.resolution import (
     _deep_merge,
     _fail_closed_project_skills_config,
     _mark_file_degraded,
+    log_unread_config,
 )
 from kiro_crew.config.section_builders import (
     _build_computer_use_config,
@@ -172,6 +174,7 @@ from kiro_crew.config.superseded_defaults import (
 from kiro_crew.config.validation import _CONFIG_CACHE
 from kiro_crew.config.validation import validate_config_data as _validate_config_data
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, memory_store_name_defect
+from kiro_crew.user_json import log_repeated_keys
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
@@ -182,16 +185,13 @@ def _drop_unsafe_agent_rows(data: dict) -> None:
     The row is dropped, not repaired: blanking a ``member_id`` would read as "no identity
     yet" and let the upgrade mint a new one. One log line per row names the key, cut short.
     """
-    from kiro_crew.path_component import is_single_path_component
+    from kiro_crew.path_component import agent_row_has_safe_names
 
     agents = data.get("agents")
     if not isinstance(agents, dict):
         return
     for key, row in list(agents.items()):
-        member_id = row.get("member_id") if isinstance(row, dict) else None
-        if is_single_path_component(key) and not (
-            isinstance(member_id, str) and member_id and not is_single_path_component(member_id)
-        ):
+        if agent_row_has_safe_names(key, row):
             continue
         del agents[key]
         logger.warning(
@@ -397,6 +397,8 @@ class ConfigDocument:
     content_digest: str | None
     #: ``config.json`` was present but unreadable or not a JSON object.
     base_unreadable: bool = False
+    #: ``config.json`` was there to read (its endorsed copy counts), readable or not.
+    base_read: bool = False
     #: ``config.local.json`` was present but unreadable or not a JSON object.
     overlay_unreadable: bool = False
     #: ``config.json`` or ``config.local.json`` exists as a name (``lstat`` finds it)
@@ -506,6 +508,7 @@ def read_config_document() -> ConfigDocument:
             loaded=True,
             content_digest=content_digest,
             base_unreadable=bool(sidecar.get(_SIDECAR_BASE_UNREADABLE, False)),
+            base_read=bool(sidecar.get(_SIDECAR_BASE_READ, False)),
             overlay_unreadable=bool(sidecar.get(_SIDECAR_OVERLAY_UNREADABLE, False)),
             base_shadow=sidecar.get(_SIDECAR_BASE_SHADOW, {}),
             overlay_keys=sidecar.get(_SIDECAR_OVERLAY_KEYS, frozenset()),
@@ -554,7 +557,7 @@ def read_config_document() -> ConfigDocument:
         config_source_unreadable = True
         base_unreadable = True
         digestible = False
-        logger.warning("Failed to load config from %s: %s", path, e)
+        log_unread_config(logger, f"Failed to load config from {path}", e)
         _mark_file_degraded(path)
     if base_doc is None and not base_unreadable and os.path.lexists(path):
         # Present as a name that reads as absent (a link whose target is gone): every
@@ -573,6 +576,7 @@ def read_config_document() -> ConfigDocument:
             if isinstance(raw, dict):
                 data = raw
                 loaded_base = True
+                log_repeated_keys(logger, "config.json", base_doc)
             else:
                 config_source_unreadable = True
                 base_unreadable = True
@@ -641,7 +645,7 @@ def read_config_document() -> ConfigDocument:
         config_source_unreadable = True
         overlay_unreadable = True
         digestible = False
-        logger.warning("Failed to load config.local.json: %s", e)
+        log_unread_config(logger, "Failed to load config.local.json", e)
         _mark_file_degraded(local_path)
     if local_doc is None and not overlay_unreadable and os.path.lexists(local_path):
         # As for the base file.
@@ -656,6 +660,7 @@ def read_config_document() -> ConfigDocument:
             raw_local = json.loads(local_doc)
             if isinstance(raw_local, dict):
                 local_data = raw_local
+                log_repeated_keys(logger, "config.local.json", local_doc)
             else:
                 config_source_unreadable = True
                 overlay_unreadable = True
@@ -873,6 +878,7 @@ def read_config_document() -> ConfigDocument:
                 _SIDECAR_BASE_SHADOW: base_shadow,
                 _SIDECAR_OVERLAY_KEYS: frozenset(local_data),
                 _SIDECAR_BASE_UNREADABLE: base_unreadable,
+                _SIDECAR_BASE_READ: base_doc is not None,
                 _SIDECAR_OVERLAY_UNREADABLE: overlay_unreadable,
                 _SIDECAR_AGENTS_REPAIRED: agents_repaired,
             },
@@ -887,6 +893,7 @@ def read_config_document() -> ConfigDocument:
         loaded=True,
         content_digest=content_digest,
         base_unreadable=base_unreadable,
+        base_read=base_doc is not None,
         overlay_unreadable=overlay_unreadable,
         layer_unread=layer_unread,
         base_shadow=base_shadow,
@@ -1174,12 +1181,14 @@ def build_config(
     files_data = _coerced_section(data, "files", _degraded)
     resource_limits_data = _coerced_section(data, "resource_limits", _degraded)
 
+    from kiro_crew.path_component import agent_row_loads, store_row_loads
+
     # Parse agents section into dict[str, KiroCrewAgentConfig]
     raw_agents = data.get("agents", {})
     agents: dict[str, KiroCrewAgentConfig] = {}
     if isinstance(raw_agents, dict):
         for name, entry in raw_agents.items():
-            if isinstance(entry, dict):
+            if agent_row_loads(name, entry):
                 crew = _sections.SectionReader(KiroCrewAgentConfig, entry)
                 # config.json is hand-editable (and agent-writable), so a
                 # non-string model (e.g. `model: 123`) must not survive the
@@ -1365,7 +1374,7 @@ def build_config(
     memory_stores: dict[str, MemoryStoreConfig] = {}
     if isinstance(raw_stores, dict) and raw_stores:
         for name, entry in raw_stores.items():
-            if not isinstance(entry, dict):
+            if not store_row_loads(entry):
                 continue
             defect = memory_store_name_defect(name)
             if defect is not None:

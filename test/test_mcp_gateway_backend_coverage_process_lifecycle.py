@@ -648,6 +648,19 @@ class TestSpawnBackend:
         assert backend.initialize_timeout_secs == higher
 
     @pytest.mark.asyncio
+    async def test_the_launch_hash_is_the_command_the_spawn_ran(
+        self, fake_spawn: dict[str, Any]
+    ) -> None:
+        """A name-only target mapping serves a stub's requested launch with another;
+        the backend's launch identity is what the spawn ran, not the pool key's hash."""
+        from kiro_crew.mcp_gateway.hashing import hash_command
+
+        fake_spawn["with_stderr"] = False
+        backend = await spawn_backend(_pool_key(), "srv", ["--stdio"], {}, "/nonexistent-work-dir")
+        assert backend.launch_hash == hash_command("srv", ["--stdio"])
+        assert backend.launch_hash != backend.pool_key.command_args_hash
+
+    @pytest.mark.asyncio
     async def test_no_stderr_pipe_means_no_drain_task(self, fake_spawn: dict[str, Any]) -> None:
         fake_spawn["with_stderr"] = False
         backend = await spawn_backend(_pool_key(), "cmd", [], {}, "/nonexistent-work-dir")

@@ -188,7 +188,7 @@ export function createFeatureDiscoveryEndpoints({ get, post, j, jfetch: fetch, j
   const tips = {
     // Tips
     // `explore`: this browser shows the Explore panel, so a tip that introduces a feature whose row is open waits for it.
-    tipsNext: (explore = false) => get(explore ? '/api/tips/next?explore=1' : '/api/tips/next').then(jNullable) as Promise<{ tip: { id: string; feature: string; title: string; body: string; why: string; doc: string; doc_link?: string; cta_prompt: string; action?: { kind: 'route'; label: string; route: string } | null } | null; glow: boolean } | null>,
+    tipsNext: (explore = false) => get(explore ? '/api/tips/next?explore=1' : '/api/tips/next').then(jNullable) as Promise<{ tip: { id: string; feature: string; title: string; body: string; why: string; doc: string; doc_link?: string; cta_prompt: string; action?: { kind: 'route'; label: string; route: string } | null } | null; glow: boolean; doc_link_urls?: boolean } | null>,
     tipsStatus: () => get('/api/tips/status').then(j) as Promise<{ enabled_config: boolean; opted_out: boolean; cadence_hours: number }>,
     // `pick` is how the Thinking row chose its tip; sent only when contextual tips are on.
     tipsFeedback: (id: string, action: 'shown' | 'ack' | 'dismiss' | 'snooze' | 'helpful' | 'expanded' | 'optout' | 'optin', pick?: 'context' | 'rotation') => post('/api/tips/feedback', pick ? { id, action, pick } : { id, action }).then(j),

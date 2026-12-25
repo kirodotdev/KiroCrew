@@ -14,6 +14,7 @@ import pytest
 from test_crew_api_responses import _hermetic_home  # noqa: F401 -- autouse fixture
 from test_crew_api_schedules import (  # noqa: F401 -- client and grants are fixtures
     ASK,
+    BOT,
     GRANT,
     OTHER_GRANT,
     _as_grant,
@@ -27,9 +28,12 @@ from test_crew_api_schedules import (  # noqa: F401 -- client and grants are fix
 )
 
 from kiro_crew.cron_service.execution import run_parks_one_shot
+from kiro_crew.dashboard import crew_api_auth, crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_schedule_runs as runs
 from kiro_crew.dashboard import crew_api_schedules as schedules
 from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard.crew_api_conversations import CONVERSATIONS_KEY
+from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 
@@ -264,3 +268,140 @@ async def test_a_paused_grant_preserves_the_last_completed_run(
         response, kept = await _call(client, "GET", f"/v1/responses/{response_id}")
         assert response.status == 200, kept
         assert kept["error"]["message"] == runs.GRANT_PAUSED_SKIP
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "taken, status, code",
+    [
+        ("scopes", 403, "insufficient_scope"),
+        ("entitlements", 403, "entitlement_required"),
+        ("bots", 404, "model_not_found"),
+    ],
+)
+async def test_a_create_that_waited_for_the_lock_is_judged_by_what_its_grant_holds_then(
+    client, monkeypatch, taken, status, code  # noqa: F811
+) -> None:
+    lock = _CountedLock()
+    monkeypatch.setattr(runs.runs_of(client.state), "create_lock", lock)
+    await lock.acquire()
+    create = asyncio.ensure_future(_create(client))
+    await async_wait_until(lambda: lock.asked == 2)
+    row = client.grants.rows[GRANT]
+    row[taken] = [held for held in row[taken] if held == "bots:chat"]
+    lock.release()
+    response, body = await asyncio.wait_for(create, timeout=default_timeout())
+    _error(response, body, status, code)
+    assert client.state.crons.list_jobs(include_disabled=True) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("taken", [True, False])
+@pytest.mark.parametrize("asked", ["create", "run"])
+async def test_a_refusal_for_a_bot_taken_away_meanwhile_is_that_the_bot_is_not_there(
+    client, monkeypatch, asked, taken  # noqa: F811
+) -> None:
+    """The create finds no place left, the run finds one running: by then the Bot the
+    schedule runs is not in the grant."""
+    _, created = await _create(client)
+    row, held = client.grants.rows[GRANT], runs.runs_of(client.state)
+
+    def _take() -> None:
+        if taken:
+            row["bots"] = []
+
+    if asked == "create":
+        monkeypatch.setattr(schedules, "GRANT_SCHEDULES_MAX", 1)
+        listed = client.state.crons.list_jobs_async
+
+        async def _listed(**kwargs: Any) -> Any:
+            _take()
+            return await listed(**kwargs)
+
+        monkeypatch.setattr(client.state.crons, "list_jobs_async", _listed)
+        response, body = await _create(client)
+        kept = (403, "schedule_limit_reached")
+    else:
+
+        def _running(_job_id: str) -> None:
+            _take()
+
+        monkeypatch.setattr(held, "expect", _running)
+        response, body = await _call(client, "POST", _item(created["id"], run=True))
+        kept = (409, "schedule_running")
+    _error(response, body, *((404, "model_not_found") if taken else kept))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", ["create", "run"])
+async def test_a_grant_paused_as_its_bot_is_asked_for_is_one_refusal(
+    client, monkeypatch, asked  # noqa: F811
+) -> None:
+    """A paused grant holds no Bot. The answer is the pause, whose judgement writes the
+    ``denied`` row, and no second row names a missing Bot."""
+    _, created = await _create(client)
+    paused = []
+
+    async def _judged(request: Any, *_args: Any, **_kwargs: Any) -> Any:
+        if not paused:
+            return None
+        return contract_error(403, "grant_paused", "paused", request_id_for(request))
+
+    def _paused_then_asked(*_args: Any) -> Any:
+        paused.append(True)
+        raise crew_api_grant_turn.TurnRefused(404, "model_not_found", "no such Bot")
+
+    monkeypatch.setattr(crew_api_auth, "credential_refusal", _judged)
+    monkeypatch.setattr(crew_api_grant_turn, "admit", _paused_then_asked)
+    client.sel.reset_mock()
+    if asked == "create":
+        response, body = await _create(client)
+    else:
+        response, body = await _call(client, "POST", _item(created["id"], run=True))
+    _error(response, body, 403, "grant_paused")
+    seen = [call.kwargs for call in client.sel.log_api_access.call_args_list]
+    assert [row["error"] for row in seen if row["outcome"] == "denied"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("taken", [True, False])
+@pytest.mark.parametrize("found", ["served", "missing", "unreadable", "not_a_run"])
+async def test_a_run_read_is_judged_by_its_entitlement_whatever_was_found(
+    client, monkeypatch, found, taken  # noqa: F811
+) -> None:
+    """The owner takes ``schedules.manage`` away, and leaves the scope, during the read."""
+    row = client.grants.rows[GRANT]
+    only = _as_grant(scopes="schedules:manage bots:chat")
+    if found == "not_a_run":
+        _, turn = await _call(client, "POST", "/v1/responses", {"model": BOT, "input": "Hi"})
+        response_id = turn["id"]
+    else:
+        _, created = await _create(client, headers=only)
+        _, started = await _call(client, "POST", _item(created["id"], run=True), {}, only)
+        await _settled(client, created["id"], headers=only)
+        response_id = started["response"]
+    row["scopes"] = ["schedules:manage", "bots:chat"]
+    conversations = client.app[CONVERSATIONS_KEY]
+    kept_turn = conversations.kept_turn
+
+    def _taken_meanwhile(*args: Any) -> Any:
+        if taken:
+            row["entitlements"] = []
+        if found == "unreadable":
+            raise OSError("private detail")
+        return None if found == "missing" else kept_turn(*args)
+
+    monkeypatch.setattr(conversations, "kept_turn", _taken_meanwhile)
+    response, body = await _call(client, "GET", f"/v1/responses/{response_id}", headers=only)
+    if taken:
+        _error(response, body, 403, "entitlement_required")
+        assert body["error"]["entitlement"] == "schedules.manage"
+    elif found == "served":
+        assert (response.status, body["id"]) == (200, response_id)
+    else:
+        status, code = {
+            "missing": (404, "not_found"),
+            "unreadable": (503, "instance_unavailable"),
+            "not_a_run": (403, "insufficient_scope"),
+        }[found]
+        _error(response, body, status, code)

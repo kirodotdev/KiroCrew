@@ -48,6 +48,7 @@ import asyncio
 import importlib as _importlib
 import logging
 import math
+import ntpath
 import os
 import sys as _sys
 from pathlib import Path
@@ -555,7 +556,42 @@ def sensitive_path_refusal(path_str: str, base_dir: str | None = None) -> str | 
 
     A spelling the gate expands is judged by its expansions alone; Kiro Crew's own readers,
     which open it as written, add :func:`as_written_refusal`.
+
+    On Windows a stream of a file (:func:`_without_named_stream`) is refused when the file is.
     """
+    refusal = _sensitive_path_refusal_as_named(path_str, base_dir)
+    if refusal is None and (file_str := _without_named_stream(path_str)) != path_str:
+        return _sensitive_path_refusal_as_named(file_str, base_dir)
+    return refusal
+
+
+def _without_named_stream(path_str: str) -> str:
+    r"""*path_str* with a ``:stream`` or ``:stream:$TYPE`` suffix dropped from its last name.
+
+    Windows opens ``C:\d\f:s`` as a stream of ``C:\d\f`` and creates ``f`` when it is
+    absent, so the deny gates also judge the file the stream belongs to. Only a deny
+    gate calls this: what a stream spelling is ALLOWED to reach is still matched as
+    written. The drive (``C:``, a namespace prefix) is split off first, so it is never
+    read as a stream. Identity off Windows, where ``:`` is an ordinary name byte.
+    """
+    # Aliased: the bare name is a facade-mirror export, served by __getattr__ not bound
+    # as a global, and importing it unaliased redefines that export.
+    from .paths_resolver import _ON_WINDOWS as _on_windows
+    from .paths_resolver import _WIN_DEFAULT_STREAM_RE as _default_stream
+
+    if not _on_windows:
+        return path_str
+    drive, rest = ntpath.splitdrive(path_str)
+    cut = max(rest.rfind("\\"), rest.rfind("/")) + 1
+    name, colon, stream = rest[cut:].partition(":")
+    # A default stream (``::$DATA``) is the namespace fold's to drop, not this one's.
+    if not name or not colon or _default_stream.fullmatch(colon + stream):
+        return path_str
+    return drive + rest[:cut] + name
+
+
+def _sensitive_path_refusal_as_named(path_str: str, base_dir: str | None) -> str | None:
+    """:func:`sensitive_path_refusal` for *path_str* exactly as named (no stream drop)."""
     try:
         matched = _matches_gate_rows(path_str, _SENSITIVE_HOME_DIRS, base_dir, strict=True)
     except PathResolutionStalled as exc:
@@ -668,7 +704,16 @@ def _held_roots() -> tuple[str, ...]:
 def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> str | None:
     """:func:`is_sensitive_write_path` as reason-or-``None``: same decision except the
     as-written half that boolean adds (:func:`as_written_refusal`); a stall still refuses,
-    worded as the stall :func:`sensitive_path_refusal` words it."""
+    worded as the stall :func:`sensitive_path_refusal` words it. On Windows a stream of a
+    protected file (:func:`_without_named_stream`) is refused as the file is."""
+    refusal = _sensitive_write_path_refusal_as_named(path_str, base_dir)
+    if refusal is None and (file_str := _without_named_stream(path_str)) != path_str:
+        return _sensitive_write_path_refusal_as_named(file_str, base_dir)
+    return refusal
+
+
+def _sensitive_write_path_refusal_as_named(path_str: str, base_dir: str | None) -> str | None:
+    """:func:`sensitive_write_path_refusal` for *path_str* exactly as named (no stream drop)."""
     if _is_device_namespace(path_str):
         return f"Blocked: access to sensitive path: {path_str}"  # before any candidate is built
     try:
@@ -999,7 +1044,7 @@ def credential_rule_targets() -> tuple[str, ...]:
     """:func:`sandbox_credential_targets`, then :func:`_profile_folder_written_targets`, from ONE
     root lookup: the paths Claude's credential rules and a Side Chat's denied paths name.
     Blocking (resolves the roots); call it off the loop."""
-    roots = _resolve_root_anchors(str(Path.home()))
+    roots = _resolve_root_anchors(str(Path.home()), profiles=False)  # these rows take none
     masked = _anchored_home_targets((), _SENSITIVE_HOME_DIRS, roots=roots)
     return (*masked, *_profile_folder_written_targets(roots))
 
@@ -1042,8 +1087,8 @@ def _anchored_home_targets(
     # interpreter, since no bounded-call deadline is armed (``_outside_bounded_call``),
     # so it neither holds a resolver child nor queues ahead of the loop; the spawn
     # side bounds that wait (``_run_preflight_bounded``, 60 s) and refuses the
-    # adapter on expiry rather than starting it unmasked.
-    resolved = roots or _resolve_root_anchors(str(Path.home()))
+    # adapter on expiry rather than starting it unmasked. The mask takes no WSL profile.
+    resolved = roots or _resolve_root_anchors(str(Path.home()), profiles=False)
     # BOTH home spellings, reusing the two anchors the read gate already keys on.
     # On a host whose home is itself a symlink (``/home/u`` -> ``/local/home/u``) the
     # resolved and logical spellings differ, and the read gate can absorb that because
@@ -1323,6 +1368,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PATH_RESOLVE_WAIT_CAP_SECS,
         _PATH_RESOLVE_WAIT_FLOOR_SECS,
         _PATH_RESOLVE_WAIT_WINDOW_SECS,
+        _SHARE_PREFIX,
+        _SYSTEM_ROOT_RE,
+        _SYSTEM_ROOT_SHARE_RE,
         _UNC_DEVICE_PREFIX_RE,
         _UNC_PREFIX_RE,
         _WIN_DEFAULT_STREAM_RE,
@@ -1373,6 +1421,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _short_names_open,
         _spelling_joins,
         _stall_prefix,
+        _system_root,
         _tool_expandvars,
         _trim_windows_name_ends,
         bounded_judgment,
@@ -1425,18 +1474,33 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ANY_PROFILE,
         _MOUNTINFO,
         _WSL_LISTING_LOCK,
+        _WSL_LISTING_LOST_SECS,
+        _WSL_LISTING_TTL_SECS,
+        _WSL_LOST_LISTINGS_MAX,
         _WSL_WINDOWS_USERS,
         _anchored_under,
         _Anchors,
         _Answer,
         _answered,
+        _answers,
+        _fixed_job,
+        _fixed_listed,
+        _fixed_ran,
+        _fixed_waited,
         _folded,
+        _listed,
         _Profiles,
         _profiles_under,
+        _recorded,
         _started,
+        _table_read,
         _wsl_drive_targets,
         _wsl_fences,
+        _wsl_fixed,
+        _wsl_listed,
         _wsl_listing,
+        _wsl_lost,
+        _wsl_seq,
         _wsl_users_folders,
         _wsl_windows_profiles,
     )

@@ -1,6 +1,6 @@
 ---
 name: artifacts
-description: Persist, version, and iterate on LLM-generated UI (widgets, HTML, markdown). Load for Dynamic Dashboards on long workflows and conductor runs, or when saving, finding or updating a previously-rendered widget.
+description: "Load when saving, finding or updating a rendered widget, or for Dynamic Dashboards on long workflows and conductor runs: persist, version and iterate on LLM-generated UI (widgets, HTML, markdown)."
 triggers: artifact, save widget, save this, iterate, iterate on, update the widget, change the widget, widget version, library, find widget, iterate again, redo the
 ---
 
@@ -230,6 +230,9 @@ The user says "iterate on artifact <slug> — change X". Flow:
 2. Modify the HTML to address the change
 3. `artifact_update(slug, content=new_html)` → version bumps to vN+1
 4. Re-emit the same widget body in chat (so the user sees the result inline)
+
+A `content: masked` line in the reply means stop after step 1: saving that copy
+writes placeholders over the hidden values. Tell the user.
 
 ### Companion chat sessions
 

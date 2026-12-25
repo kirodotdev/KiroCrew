@@ -21,13 +21,12 @@ from __future__ import annotations
 import errno
 import logging
 import os
-import signal
 import sys
 import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew.runtime_ownership import (
     authorize_runtime_kill,
     commit_runtime_teardown,
@@ -575,18 +574,17 @@ def _signal_pid_by_identity(pid: int, sig: int, start: str) -> bool:
         os.kill(pid, sig)
         return True
 
-    opener = getattr(os, "pidfd_open", None)
-    sender = getattr(signal, "pidfd_send_signal", None)
-    if opener is None or sender is None:
+    if not platform_compat.IS_LINUX:
         return _by_number()
     try:
-        fd = opener(pid)
+        # Works on a Python built without the os and signal wrappers too.
+        fd = _process_group_supervisor._pidfd_open(pid)
     except ProcessLookupError:
         return False
     except OSError as exc:
         if exc.errno in _PIDFD_ABSENT_ERRNOS:
-            # The attribute exists on any Linux build, but the SYSCALL answers
-            # ENOSYS before 5.3 (and a seccomp filter can hide it with EPERM).
+            # The SYSCALL answers ENOSYS before 5.3 (and a seccomp filter can hide
+            # it with EPERM).
             # The capability is absent on this host, which is precisely the case
             # the numeric path is for.
             return _by_number()
@@ -610,7 +608,7 @@ def _signal_pid_by_identity(pid: int, sig: int, start: str) -> bool:
         if platform_compat.get_process_start_id(pid) != start:
             return False
         try:
-            sender(fd, sig)
+            _process_group_supervisor._pidfd_send_signal(fd, sig)
         except OSError as exc:
             # pidfd_send_signal landed in 5.1 and pidfd_open in 5.3, so the two
             # can disagree; the same split applies.
@@ -835,11 +833,12 @@ def _reap_provider_root(pid: int, recorded_start: str | None, *, gated: bool) ->
     """Reap *pid* if it is still the process whose identity was recorded.
 
     A zombie answers every liveness probe as present until someone waits on it.
+    Not called for a root ``KqueueChildWatcher`` tracks: that watcher alone reaps it.
     ``ChildProcessError`` means the process is not ours to reap (or asyncio's
     child watcher got there first), which is not a failure here.
 
     Identity is re-checked immediately before the wait, for the same reason every
-    signal re-checks it: that watcher can reap the leader zombie on its own, which
+    signal re-checks it: any other watcher can reap the leader zombie on its own, which
     frees the pid, and ``waitpid`` on a recycled pid consumes an UNRELATED child's
     exit status. That loss is silent and nothing detects or repairs it, so this
     reads the identity here rather than trusting the one taken at entry.
@@ -1173,6 +1172,12 @@ def _sync_kill_provider(provider: object) -> None:
     # scan: that scan is unbounded in the width of the tree, and the watcher can
     # reap the leader while it runs, which would cost a verified root its group.
     pgid = _isolated_provider_group(pid) if root_verified else None
+    # Asked once, while the root still runs: a child the kqueue watcher tracks is the
+    # watcher's alone to reap. After it delivered the exit the pid is free, so asking
+    # later could send a wait at another child. Looked up, never imported: the module
+    # stays unloaded where another watcher is in use.
+    watcher_module = sys.modules.get("kiro_crew.kqueue_child_watcher")
+    watcher_reaps = watcher_module is not None and watcher_module.tracks(pid)
     records = _provider_descendant_records(
         provider,
         pid,
@@ -1276,7 +1281,8 @@ def _sync_kill_provider(provider: object) -> None:
                     # SIGKILL. The root's exit is read from its zombie state instead,
                     # and it is reaped only once no further group signal can be sent.
                     if _provider_tree_gone(pid, pgid, records):
-                        _reap_provider_root(pid, recorded_start, gated=pid_from_client)
+                        if not watcher_reaps:
+                            _reap_provider_root(pid, recorded_start, gated=pid_from_client)
                         logger.warning(
                             "_sync_kill_provider: killed PID %d for leaked provider "
                             "(SIGTERM, scope=%s, descendants=%d)",
@@ -1288,7 +1294,8 @@ def _sync_kill_provider(provider: object) -> None:
                     if time.monotonic() >= deadline:
                         break
                     time.sleep(_PROVIDER_TERM_POLL_SECONDS)
-        _reap_provider_root(pid, recorded_start, gated=pid_from_client)
+        if not watcher_reaps:
+            _reap_provider_root(pid, recorded_start, gated=pid_from_client)
         logger.warning(
             "_sync_kill_provider: killed PID %d for leaked provider "
             "(SIGKILL, scope=%s, descendants=%d)",

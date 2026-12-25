@@ -109,7 +109,9 @@ The samples leave these cases to the caller:
 - A newer turn of that chat is already running: the stream carries that one. To tell, compare
   `response.metadata.turn` of the `response.created` event, a string, with `data.turn` of the
   start event, a number. A regenerated turn runs again under the same number, so equal numbers
-  do not prove it is the same run; `response.id` is new for each run.
+  do not prove it is the same run; `response.id` is new for each run. A message you queued
+  with `createChatMessage` is in this turn when its `id` is in `response.crew.message_ids`, a
+  list of every id the turn took, in order.
 - The event stream ends before a turn starts, as when the gateway stops: the loop ends with no
   turn followed. Open the event stream again.
 - The chat is closed while its turn streams: the reply is cut off. The stream ends with
@@ -129,11 +131,33 @@ in TypeScript, `stream_events(crew, chat=chat_id, since=seq)` in Python, and
 server cannot continue from raises `CrewApiError` with status `410` and code
 `resync_required`. All three refuse `conversation` and `chat` together before sending.
 
+To send a dashboard chat a message, the machine owner uses `createChatMessage`
+(`create_chat_message` in Python and Rust) with `{ text }`, then follows the turn its
+`response_id` names. Give each message its own `Idempotency-Key`, so that a retry within 24
+hours does not send it twice. When a retry answers `404 idempotency_result_gone`, the message
+can still wait in the chat, where the chat's items do not show it: within the 24 hours retry
+with the same key, not with a new one. After them the same key sends the message again.
+
+To let a program send text to one chat or Bot, the machine owner makes an inbound webhook with
+`createInboundWebhook`:
+
+```ts
+const { webhook, token } = await createInboundWebhook({
+  client: crew.client,
+  body: { label: "CI", target: { kind: "chat", id: chatId } },
+});
+```
+
+The token is in this answer and the answer of `rotateInboundWebhook` alone, also when the request
+carried an `Idempotency-Key`: a retry is `404 idempotency_result_gone`. The program needs no SDK and
+no Crew API credential: `curl -H "Authorization: Bearer $TOKEN" -d "the build failed" $URL`, with
+`webhook.url` as the address.
+
 ## Names
 
 Each operation's function name is a verb and a noun (snake case in Python, `list_models`), set in `tools/operation_names.json`. The
 verbs are `list`, `get`, `create`, `update`, `delete`, `decide` (answer a waiting request),
-`revoke`, `cancel` (stop a running turn) and `resume` (`POST /v1/crew/owner/grants/{grant_id}/resume`,
+`revoke`, `rotate` (replace a secret), `cancel` (stop a running turn) and `resume` (`POST /v1/crew/owner/grants/{grant_id}/resume`,
 which sets a paused or throttled grant's `status` back to `active`). Owner operations put `Owner` before the
 noun. `build_spec.py` refuses a name outside this rule and an operation with no name.
 

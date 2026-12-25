@@ -553,7 +553,9 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("             the checkout it names, never another clone's pod.")
         lines.append("             On a Linux host without systemd it also lists pods, reads")
         lines.append("             any pod's status and logs, starts a pod for a checkout it")
-        lines.append("             names, and restarts and deletes a pod running that checkout")
+        lines.append("             names, and restarts and deletes a pod running that checkout.")
+        lines.append("             The pod runs the code in that checkout outside the sandbox,")
+        lines.append("             so that code can read and change your files")
     if perms.pullRequests:
         lines.append("  Pull requests: reads a pull request your code site sign-in can see,")
         lines.append("             with its checks and review comments; never changes one")
@@ -561,6 +563,10 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("  Hosts:     launches remote machines in your AWS account with a profile you")
         lines.append("             registered, and removes the ones it launched, within your")
         lines.append("             app_hosts limits; never your own machines")
+    if perms.webhookConnections:
+        lines.append("  Webhook connections: makes webhook tokens for its own Bots and chats;")
+        lines.append("             a program with one sends messages there, and a message can")
+        lines.append("             start work; never to another chat")
     host_data = [_HOST_DATA_WORDS[e] for e in host_data_grants.declared_host_data(perms.hostData)]
     if host_data:
         lines.append("  Your data: the gateway, for it:")

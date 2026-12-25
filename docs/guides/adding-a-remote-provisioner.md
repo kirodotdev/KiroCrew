@@ -4,7 +4,7 @@ A **remote instance** registry record names an execution target this gateway can
 
 The stock build always ships the EC2 provisioner, exposes the Fargate provisioner when `cloud.json` contains a complete `fargate` block, and exposes the MicroVM provisioner when it contains a complete `microvm` block. This guide is for the case where you need another lane — a managed dev-environment service, a fleet API, a different container platform — and it answers three questions in order: how a remote instance is reached today, which parts of that are an interface you may implement, and what a new lane actually has to write.
 
-The short version: you supply a **descriptor** and a **`LaunchEngine`**, and nothing else. The launch loop, cancellation, rollback, one-launch-at-a-time and orphan reaping stay in core and apply to your lane whether you thought about them or not. Everything you add belongs in an edition or companion package, never in core.
+The short version: you supply a **descriptor** and a **`LaunchEngine`**, and nothing else. The launch loop, cancellation, rollback, one-launch-at-a-time and orphan reaping stay in core and apply to your lane whether you thought about them or not. Everything you add belongs in an edition or companion package, never in core. A lane whose hosts should carry an app's pods adds one small transport; see [F. Carrying pods](#f-carrying-pods).
 
 ## A. How a remote instance is reached today
 
@@ -80,6 +80,10 @@ A descriptor says which lanes exist and how to draw each one. It never says how 
 | `posix_only` | Whether a launch may run on a Windows gateway | `api_cloud_launch_create`, per descriptor | Yours; the built-in shells to `bash` and `aws`, so it is `True` |
 | `step_labels` | Overrides the user-facing label of any of the four launch steps | `default_steps` | Labels are yours, keys are not |
 | `confirm_before_launch` | Exact credential recipient the operator must see and confirm, or `""` | Provisioner list, launch handler, and `engine_for` | Yours; use it when configuration chooses where a model credential is delivered |
+| `pod_transport` | What your hosts offer an app's pods: `()`, `("run",)` or `("run", "forward")` | `ctx.hosts.pod*` and `providers()` | Yours; see [F. Carrying pods](#f-carrying-pods) |
+| `billed_to_owner` | Whether a machine of this lane is billed to the owner; `False` when you do not say | `providers()` (`bills`) | Yours; a plain fact for an app's dialog, nothing in core acts on it |
+| `short_label` | A few words for where `label` does not fit, or `""` to use `label` | `providers()` (`short_label`) | Yours; edition-owned copy like `label` |
+| `attaches` | Whether the lane's hosts are machines the owner already has, attached rather than launched; `False` when you do not say | `ctx.hosts.launch` (refuses `attach_only`), `providers()` (`attach`, `removal`) | Core's own `ssh_attach` lane sets it; see [Example 3](#example-3-a-machine-the-owner-already-has-the-attach-lane) |
 
 ### `RemoteProvisionerProvider` — the provider
 
@@ -265,6 +269,98 @@ The two things people get wrong here:
 **Skipping `begin_signin` because "the image has everything".** It has the software. It does not have the user's credential, and a machine that comes up unsigned-in looks like a successful launch and behaves like a broken one. `run_launch` already handles the cheap path: set `already_logged_in` on the handle and the step completes immediately. What it does not handle is a raise here — see the rollback blind spot in section B: raising out of `begin_signin` leaves a leased environment that is neither registered nor released.
 
 **Assuming a light bootstrap means a light `teardown`.** A prebuilt image makes `provision` fast; it does nothing for the confirmation `teardown` owes. A leased environment that was never released keeps billing exactly like an EC2 instance would.
+
+### Example 3: a machine the owner already has (the attach lane)
+
+`cloud/attach_engine.py` is core's own lane, `ssh_attach`, and the one in this repository
+whose hosts are not launched. The owner types an ssh destination on an app's page
+(`POST /api/hosts/attached`), and the machine becomes a host of that app. It shows how
+little a lane needs when it only carries pods:
+
+| Piece | What it does |
+|---|---|
+| Descriptor | `attaches=True`, `billed_to_owner=False`, `pod_transport=("run", "forward")`. `hosts_sdk.offered_lanes` adds it whatever provider is composed, so no provider lists it |
+| `provision` | Raises: `ctx.hosts.launch` refuses `attach_only` before it is reached |
+| `pod_transport` | `cloud/ssh_pod_transport.SshPodTransport`: `run` is `ssh -T ... -- <destination> 'exec sh -s'` with the script on stdin, `forward` a loopback `ssh -N -L` |
+| Removal | Detach (`apps/hosts_attach.detach`): stop this product's pods there and forget the record. The machine is never deleted, stopped or changed |
+
+The record is still a `LaunchJob` (`status=done`, `profile` the destination, `attach`
+holding the port, the remote user and the last preflight), so the launch lock, `app_pods`
+and every pod call work as on a launched host. It counts against its own limit,
+`app_hosts.max_attached_per_app`. What differs, and why: the owner's ssh configuration and
+host keys are used as they are, never weakened; the job never runs `sudo` there
+(`KCHP_SUDO=no`), so it uses a systemd unit only when lingering is already on; and the host
+may have no Kiro Crew at all, so the pod driver is picked by what the host can do (below).
+
+## F. Carrying pods
+
+An app that launched a host on your lane can run a pod of an unfinished commit there
+(`ctx.hosts.pod`, `pod_api`, `pod_open`, `pod_close`). Core does all of that work. Your lane
+supplies a way to run a command on the host and, optionally, a way to reach a loopback port
+on it. Nothing else.
+
+### What you write
+
+| Piece | What it is |
+|---|---|
+| `RemoteProvisioner.pod_transport` | What your hosts offer: `()` (no pods; the default), `("run",)` or `("run", "forward")`. It sits on the descriptor, so an app reads it without anything being called |
+| `LaunchEngine.pod_transport(*, instance_id, tag, profile, region)` | Optional. Returns a `PodTransport` (`platform/interfaces_pods.py`) for one host of this lane, from the launch job's own fields |
+| `PodTransport.run(script, *, timeout_secs) -> PodRunResult` | Run core's script with a POSIX shell on the host, as the user that runs Kiro Crew there, with that user's `HOME`. Return once it ends or `timeout_secs` pass (then `timed_out=True`). Raise `PodTransportError` only when it could not be run at all |
+| `PodTransport.forward(remote_port, *, local_port, ready_secs) -> PodForward` | Carry `127.0.0.1:local_port` here to `127.0.0.1:remote_port` on the host, listening on `127.0.0.1` only. Core checked `local_port` free (for a `pod_open`, a free port behind core's link relay, which listens at the pod's own port on `127.0.0.1` and `[::1]`). Return once that port is your forward's listener, within `ready_secs`; raise `PodTransportError` otherwise |
+| `PodForward` | `local_port`, `alive()`, and `close()`, which is idempotent and never raises |
+
+The built-in lane is the reference: `cloud/ec2_pod_transport.py` is Run Command for `run` and
+a Session Manager port forward for `forward`, about 80 lines.
+
+### What core does, on every lane
+
+- It writes every script and parses every answer. A script holds the job's source and
+  arguments matched to fixed patterns, never a secret, so it is safe for your lane to keep
+  the script text and its output where others can read them. Core assumes you do.
+- It sends the commit over a `forward` to a receiver the host job runs on its loopback, and
+  takes the pod's sign-in token over a second short `forward`. Only the SHA-256 of a
+  one-time secret is in a script.
+- It bounds every call into your lane: a `run` gets its timeout plus 15 s, a `forward` its
+  ready time plus 5 s, a `close` 5 s. A call past that fails the app's call as
+  `host_failed` with `transport_timed_out` on the audit row, and its thread is abandoned, so
+  honour the timeout yourself. A forward that comes back late is closed.
+- Anything your lane raises fails the app's call as `host_failed`, with the exception's type
+  name on the audit row and its redacted text for the app.
+- It reads the first 24,000 characters of output and no further.
+
+### What the host needs
+
+- A POSIX shell, `base64`, `gunzip` and `git` (else the script answers `no_tools` and runs
+  nothing).
+- A Python 3.7 or later: `python3`, the interpreter of the host's own `kirocrew` launcher, or
+  a `python3.X` (else `no_python`).
+- A pod driver. The host's own `kirocrew` (in `~/.local/bin` or on `PATH`) is used only when
+  its help lists every option and verb the job runs and its own interpreter finds the runner
+  this host needs; otherwise a Python 3.12 or later installs the sent checkout into its own
+  worktree (`bootstrap`). An installed one that fails naming a missing option or runner is
+  replaced by that install once. The pod's state and the attach preflight say which driver
+  ran and why.
+- Egress to the repository the host clones; a host that cannot fetch fails `fetch_failed`.
+- Nothing about systemd. On a host booted with systemd the job runs as a user unit and
+  needs lingering for its user (`no_linger` otherwise); on any other host it runs as a
+  detached process of its own that stops itself at its deadline.
+  `KIROCREW_POD_BACKEND=detached` or `systemd` in the host's environment forces one.
+
+### A lane with `run` only
+
+It runs pods of a commit the host can fetch itself, restarts and stops them. It cannot
+receive a bundle or answer a pod's `status`, `logs` or `pod_api` (`pod_send_unsupported`),
+or open a pod in a browser (`pod_open_unsupported`): a forward carries the bundle, the
+pod's token and every answer that holds the pod's own text, and core has no other way to
+send any of them without a script's output carrying it. An app reads which from the lane's `providers()`
+row (`pods`: `false`, or `{"send", "open"}`).
+
+### Test it
+
+`test/fake_pod_lane.py` is a whole second lane in under 300 lines: a host in a temp folder,
+`run` as `sh -c`, `forward` as a loopback relay thread, and a stub `kirocrew`.
+`test/test_host_pod_fake_lane.py` drives an app's pod up, through status, `pod_api`,
+`pod_open` and `pod_close`, and down on it. Copy both, then swap the transport for yours.
 
 ## Where to look next
 

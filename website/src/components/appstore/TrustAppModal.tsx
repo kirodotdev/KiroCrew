@@ -128,6 +128,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   pullRequests?: boolean
   /** The app declares `permissions.hosts`: it launches and removes its own remote hosts, inside the owner's limits. */
   hosts?: boolean
+  /** The app declares `permissions.webhookConnections`: it makes webhook tokens for its own Bots and chats. */
+  webhookConnections?: boolean
   /** The `permissions.hostData` entries: the person's own records the gateway reads or edits for it. */
   hostData?: string[]
   /**
@@ -576,6 +578,40 @@ export function callsChat(paths: string[]): boolean {
     const path = entry.startsWith('=') ? entry.slice(1) : entry
     return path === '/api/chat' || path.startsWith('/api/chat/')
   })
+}
+
+/**
+ * Whether a listed host path names the attached-host endpoints (`/api/hosts/attached`
+ * or a path below it, plain or `=` exact), so the box can say in plain words that
+ * the app may attach a machine the owner already has and run pods there.
+ */
+export function callsHostsAttach(paths: string[]): boolean {
+  // A POST to `/api/hosts/attached` attaches a machine; the paths below it act on one
+  // already attached.
+  return paths.some(entry => admitsApiPath(entry, '/api/hosts/attached'))
+}
+
+/** Whether host-API *entry* admits *path*, read as the gateway reads it
+ *  (`token_auth_app_scope._api_pattern_matches`): `=` exact; a `*` part before the last
+ *  one is one segment; a trailing `/*` or `*` is a prefix; else the path or one below it. */
+function admitsApiPath(entry: string, path: string): boolean {
+  let pattern = entry.trim()
+  if (!pattern) return false
+  if (pattern.startsWith('=')) return pattern.length > 1 && path === pattern.slice(1)
+  const parts = pattern.split('/')
+  const segments = path.split('/')
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (parts[i] !== '*') continue
+    if (i >= segments.length || !segments[i]) return false
+    parts[i] = segments[i]
+  }
+  pattern = parts.join('/')
+  if (pattern.endsWith('/*')) {
+    const base = pattern.slice(0, -2)
+    return path === base || path.startsWith(`${base}/`)
+  }
+  if (pattern.endsWith('*')) return path.startsWith(pattern.slice(0, -1))
+  return path === pattern || path.startsWith(`${pattern}/`)
 }
 
 /**
@@ -1146,6 +1182,9 @@ export default function TrustAppModal({
               {callsChat(hostApi) && (
                 <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_chat')}</p>
               )}
+              {callsHostsAttach(hostApi) && (
+                <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_hosts_attach')}</p>
+              )}
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_paths')}</p>
               <ul className="flex flex-wrap gap-1">
                 {hostApi.map(path => (
@@ -1232,6 +1271,9 @@ export default function TrustAppModal({
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.pods_lifecycle_desc')}
               </p>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.pods_lifecycle_files')}
+              </p>
             </div>
           )}
           {/* Declared too: reads of a pull request and its checks under the owner's sign-in. */}
@@ -1255,6 +1297,18 @@ export default function TrustAppModal({
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.hosts_desc', appHostCost())}
+              </p>
+            </div>
+          )}
+          {/* Declared too: webhook tokens it makes for its own Bots and chats. */}
+          {app.webhookConnections && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-webhook-connections">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Webhook size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.webhook_connections_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.webhook_connections_desc')}
               </p>
             </div>
           )}

@@ -17,6 +17,7 @@ import { predicateState, reportPredicate } from '../guide/guidePredicates'
 import { reportScope, scopeOpen } from '../guide/liveRegistry'
 import { probeTargets, registerProbeTarget } from '../guide/probeRegistry'
 import { loadChatCompleteNotify, setChatCompleteHostReader } from '../hooks/chatCompleteNotify'
+import { editionPanelTabDescriptors, registerPanelTabs } from '../hooks/panelTabRegistry'
 import { sendActivity, setSharedCrewSender } from '../hooks/sharedCrew/sharedCrewSocket'
 import { activeThemeSoundTriggers, publishThemeSoundTriggers } from '../hooks/themeSound'
 import { isTerminalErrorRow, noteTurnErrorRow, takeTurnErrored } from '../hooks/turnError'
@@ -89,6 +90,17 @@ describe('hooks/chatCompleteNotify', () => {
 
   it('the next test reads the default opt-out', () => {
     expect(loadChatCompleteNotify()).toBe(false)
+  })
+})
+
+describe('hooks/panelTabRegistry', () => {
+  it('a test registers an edition panel tab', () => {
+    registerPanelTabs([{ id: 'probe-tab', title: () => 'Probe', menuLabel: () => 'Probe', icon: 'Cloud', component: () => null }])
+    expect(editionPanelTabDescriptors().some((d) => d.tabId === 'probe-tab')).toBe(true)
+  })
+
+  it('the next test finds no such tab', () => {
+    expect(editionPanelTabDescriptors().some((d) => d.tabId === 'probe-tab')).toBe(false)
   })
 })
 

@@ -41,8 +41,7 @@ from kiro_crew.memory_stores import (
 from kiro_crew.skill_usage import SKILL_USAGE_FILENAME
 from kiro_crew.snapshot_archive import (
     _bundle_carries_named_stores,
-    _recorded_skips,
-    _records_omission_of,
+    _could_not_carry,
     _safe_name,
 )
 from kiro_crew.snapshot_components import (
@@ -72,6 +71,7 @@ from kiro_crew.snapshot_components import (
     is_product_tree_database,
     safe_tree_root,
 )
+from kiro_crew.snapshot_left_out import brings_no_memory, never_missed, why_not_replace
 from kiro_crew.snapshot_restore_files import (  # noqa: F401 -- re-exported
     _OWNER_ONLY_SETTINGS_FILES,
     _endorse_restored,
@@ -301,6 +301,10 @@ class SourceComponentUnsound(Exception):
     Raised before any live state moves, because the point of the check is that it still
     costs nothing to decline.
     """
+
+
+class LeftOutFilesHere(SourceComponentUnsound):
+    """The home still has files that the bundle goes without, so a Replace would lose them."""
 
 
 def _trees_absent_from_bundle(snap: Path, names: list[str], mc: Path) -> list[str]:
@@ -1026,6 +1030,46 @@ def _discard_partial_rollback(*dirs: Path | None) -> None:
             )
 
 
+def _refuse_left_out_files(snap: Path, mc: Path, components: list[str] | None) -> None:
+    """Refuse a Replace that would remove a live file the bundle goes without.
+
+    Only what this Replace clears counts, as `_do_replace_mutations` does it: of a
+    locked-document tree its document, a memory tree always, but the named stores only from
+    a bundle that carries them, and any other tree only when the bundle has it.
+    """
+    cleared = []
+    for comp in COMPONENTS:
+        for tree in component_trees(comp) if _want(components, comp) else ():
+            if tree in _LOCKED_DOCUMENT_TREES:
+                if not _could_not_carry(snap, _LOCKED_DOCUMENT_TREES[tree]):
+                    cleared.append(_LOCKED_DOCUMENT_TREES[tree])
+            elif tree == MEMORY_STORES_DIR_NAME:
+                if _bundle_carries_named_stores(snap):
+                    cleared.append(tree)
+            elif comp == "memory" or (snap / tree).is_dir():
+                cleared.append(tree)
+    if refusal := why_not_replace(snap, mc, cleared):
+        raise LeftOutFilesHere(refusal)
+    # Its manifest does not declare memory, so the guard for a bundle that declares it and
+    # holds none does not see this one. Memory below a tree that goes would go with it.
+    held = [
+        tree
+        for tree in component_trees("memory")
+        if brings_no_memory(snap)
+        and any(PurePosixPath(tree).is_relative_to(path) for path in cleared)
+        and any(
+            os.path.isfile(p) and not never_missed(p.relative_to(mc).as_posix())
+            for p in (mc / tree).rglob("*")
+        )
+    ]
+    if held:
+        raise LeftOutFilesHere(
+            f"This backup brings no memory, and this home has some in {', '.join(held)}. A "
+            "replace would remove it. Nothing has been changed. Move it out of the home, run "
+            "the replace again, and put it back."
+        )
+
+
 def _do_replace(
     snap: Path,
     mc: Path,
@@ -1060,6 +1104,7 @@ def _do_replace(
     # Before anything is created or copied: a destination tree root that does not resolve
     # inside the data home would have the restore write outside it.
     facade._refuse_unsafe_destination_roots(mc, components)
+    _refuse_left_out_files(snap, mc, components)
     backup = facade._allocate_rollback_dir(mc)
     print("🔄 Replace mode — backing up current state...")
 
@@ -1262,7 +1307,9 @@ def _do_replace(
     print("✅ Replace complete.")
 
 
-def _component_payload_absent(snap: Path, component: str) -> bool:
+def _component_payload_absent(
+    snap: Path, component: str, *, besides: Callable[[str], bool] = lambda _name: False
+) -> bool:
     """Does *snap* carry nothing this component could actually restore?
 
     Declared-but-hollow: the manifest says a component rode and the bundle holds none of its
@@ -1271,7 +1318,7 @@ def _component_payload_absent(snap: Path, component: str) -> bool:
     A DERIVED index is not payload. A tree counts only when it holds at least one FILE: the
     staging walk can leave an empty directory (``memory_stores/`` holding only sandbox
     runtime state), which is nothing to restore. Derived from `COMPONENTS`, never a
-    hand-written list.
+    hand-written list. A file that *besides* says yes to counts as nothing.
     """
     spec = COMPONENTS.get(component)
     if spec is None:
@@ -1285,7 +1332,9 @@ def _component_payload_absent(snap: Path, component: str) -> bool:
     bundle_trees = component_trees(component)
     for rel in bundle_trees:
         root = snap / rel
-        if root.is_dir() and any(p.is_file() for p in root.rglob("*")):
+        if root.is_dir() and any(
+            p.is_file() and not besides(p.relative_to(snap).as_posix()) for p in root.rglob("*")
+        ):
             return False
         if root.exists() and not root.is_dir():
             return False  # a non-directory at a tree's name is judged by the soundness check
@@ -1427,7 +1476,7 @@ def _do_replace_mutations(
                 # so this is not gated on `sd.is_dir()`. Only the document moves, under its
                 # owner's lock; the directory is never swapped.
                 rel = _LOCKED_DOCUMENT_TREES[dirname]
-                if not (snap / rel).is_file() and _records_omission_of(_recorded_skips(snap), rel):
+                if _could_not_carry(snap, rel):
                     # Except where the bundle's own manifest says it could not carry the
                     # document (a sandboxed run, an unreadable tree): its absence then says
                     # nothing about the live document, and removing that would lose it.

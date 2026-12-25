@@ -33,6 +33,7 @@ from kiro_crew.executors import discovery_executor
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
 from kiro_crew.skills import SkillHasNestedSkills
 from kiro_crew.skills_uninstalled import UninstallNotRecorded
+from kiro_crew.user_json import NOT_UTF8_REASON, wide_bom_reason
 
 from ._shared import (
     _capability_manager,
@@ -350,6 +351,15 @@ async def api_skill_restore_builtin(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+def _skill_not_utf8(raw: bytes) -> web.Response:
+    """The 404 a skill the loader cannot read answers, for a SKILL.md that is not UTF-8
+    text (a UTF-16 save on Windows), with the repair the prompt routes name."""
+    reason = wide_bom_reason(raw) or NOT_UTF8_REASON
+    return web.json_response(
+        {"error": f"SKILL.md cannot be read: {reason}", "code": "skill_not_found"}, status=404
+    )
+
+
 async def api_skill_detail(request: web.Request) -> web.Response:
     """GET/PUT/DELETE /api/skills/{name} — get, update, or delete a skill.
 
@@ -516,6 +526,8 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
             )
         base_hash: str | None = raw_hash
 
+        unreadable: list[bytes] = []
+
         def _compare_and_update() -> str:
             # Serialized so two dashboard saves cannot both verify the same
             # base before either writes. A writer outside this process takes
@@ -523,7 +535,11 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
             # to one thread hop rather than closed.
             with _SKILL_WRITE_LOCK:
                 if base_hash is not None:
-                    current = skills.load_skill(name)
+                    try:
+                        current = skills.load_skill(name)
+                    except UnicodeDecodeError as exc:
+                        unreadable.append(bytes(exc.object))  # not UTF-8 text: not readable
+                        current = None
                     if current is None:
                         # An unreadable or refused file cannot be verified
                         # against the base, so it is not written.
@@ -567,6 +583,8 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
         except Exception:  # noqa: BLE001 — the mutation is committed; never 500 on an audit write
             logger.debug("Could not audit skill update outcome", exc_info=True)
         if not ok:
+            if unreadable:
+                return _skill_not_utf8(unreadable[0])
             return web.json_response({"error": "not found", "code": "skill_not_found"}, status=404)
         return web.json_response({"ok": True})
 
@@ -579,7 +597,10 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
     # The text comes back newline-folded; ``crlf`` records whether the file on
     # disk is all CRLF, so the editor can save it with the ending it has.
     crlf: list[bool] = []
-    content = skills.load_skill(name, crlf_out=crlf)
+    try:
+        content = skills.load_skill(name, crlf_out=crlf)
+    except UnicodeDecodeError as exc:
+        return _skill_not_utf8(exc.object)
     package_row_missed = name.startswith("package/")
     if content is None and name.startswith("package/"):
         pkg_name = name[len("package/") :]  # strip "package/" prefix

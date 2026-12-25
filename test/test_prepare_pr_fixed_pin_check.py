@@ -121,6 +121,24 @@ def test_an_outcome_prefixed_fix_is_in_scope() -> None:
     assert _found(body) == (head, "bbbbbbbbbbbb", [FLAGGED])
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"BLOCKING -- `{FLAGGED}:60` -- The loop never stops",
+        f"BLOCKING -- **`{FLAGGED}:60`** -- The loop never stops",
+        f"**BLOCKING** \u2014 `{FLAGGED}:60` \u2014 The loop never stops",
+    ],
+)
+def test_a_span_hashed_from_a_backticked_location_names_the_bare_path(line: str) -> None:
+    head = "a" * 40
+    lane = {"body": f"<!-- codex-ai-review -->\n{line}\n[GPT-REVIEWED] {head}"}
+    bindings = dict(contract.DEFAULT_MARKER_BINDINGS)
+    [finding] = contract.extract_findings([lane], head, bindings)
+    assert finding["span"] == _span("`" + FLAGGED)
+    body = _disposition(head, finding["span"], "fixed in bbbbbbbbbbbb: stop on cancel")
+    assert _found(body) == (head, "bbbbbbbbbbbb", [FLAGGED])
+
+
 def test_a_rebuttal_is_out_of_scope() -> None:
     head = "a" * 40
     body = _disposition(head, _span(FLAGGED), "Rebutted: the loop stops on cancel already")

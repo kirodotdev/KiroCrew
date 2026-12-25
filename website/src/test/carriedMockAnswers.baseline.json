@@ -472,7 +472,6 @@
     "src/pages/settings/ComputerUsePanel.test.tsx": [
       "api.getComputerUseConfig",
       "api.getComputerUseSetup",
-      "api.runComputerUseSetupAction",
       "api.saveComputerUseConfig"
     ],
     "src/pages/settings/ComputerUseSetupDialog.test.tsx": [
@@ -1928,10 +1927,6 @@
     ],
     "src/test/SnipOverlay.test.tsx": [
       "canvasToFile"
-    ],
-    "src/test/SteeringTab.test.tsx": [
-      "mockApi.steeringFile",
-      "mockApi.updateSteering"
     ],
     "src/test/SttSettings.customModelGuard.test.tsx": [
       "mockApi.saveSttConfig"

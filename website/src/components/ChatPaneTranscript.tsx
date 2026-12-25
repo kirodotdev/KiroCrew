@@ -28,7 +28,7 @@ type Messages = Parameters<typeof foldEarlierConversation>[0]
  *  says this surface offers Kiro Crew's sign-in, so there is nothing to call. */
 const SIGN_IN_IN_PLACE = () => {}
 
-export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, messages, foldBefore, noSignIn = false, revealActions = false, linkPreviews = false, onSwitchProject, onOpenProjectPicker, readOnly = false, resume: { continuable, interrupted, continuing, onContinue } }: {
+export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, appInPanel, onOpenApp, onSessionOpen, sessions, activeSession, messages, foldBefore, noSignIn = false, revealActions = false, linkPreviews = false, onSwitchProject, onOpenProjectPicker, readOnly = false, resume: { continuable, interrupted, continuing, onContinue } }: {
   slotKey: string
   busyMode: ComposerBusyMode
   onFileOpen?: ChatPaneProps['onFileOpen']
@@ -37,6 +37,8 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
   onOpenCapabilities?: ChatPaneProps['onOpenCapabilities']
   crewmate?: CrewmateIdentity
   crewmateTranscript: TranscriptRendererOptions['crewmateTranscript']
+  appInPanel?: ChatPaneProps['appInPanel']
+  onOpenApp?: ChatPaneProps['onOpenApp']
   onSessionOpen?: (key: string) => void
   sessions?: ReadonlyMap<string, string>
   activeSession?: string
@@ -134,12 +136,13 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
   )
   const renderers = useMemo(() => {
     // A crewmate's chat keeps each turn's browser and Computer Use call as a card
-    // row (crewmateLiveCards); read only, the browser card is view-only.
-    const rows = crewmate ? [...crewmateLiveCardRenderers(slotKey, readOnly), ...baseRenderers] : baseRenderers
+    // row, and each MCP App (crewmateLiveCards); read only, the browser card is
+    // view-only and no app runs.
+    const rows = crewmate ? [...crewmateLiveCardRenderers(slotKey, readOnly, { appInPanel, onOpenApp }), ...baseRenderers] : baseRenderers
     return foldBefore
       ? [earlierConversationRenderer(foldOpen, () => setOpenFold(foldOpen ? undefined : foldBefore)), ...rows]
       : rows
-  }, [baseRenderers, foldBefore, foldOpen, crewmate, slotKey, readOnly])
+  }, [baseRenderers, foldBefore, foldOpen, crewmate, slotKey, readOnly, appInPanel, onOpenApp])
 
   // Every other chat the pane shows draws the Computer Use card through its turns, as
   // the chat page does, so each session that drives the desktop shows it in its chat.

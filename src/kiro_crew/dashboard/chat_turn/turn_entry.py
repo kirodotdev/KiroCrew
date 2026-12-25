@@ -24,6 +24,7 @@ from kiro_crew.dashboard.background_tasks import (
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
 from kiro_crew.dashboard.chat_utils import RecoveryProvenance, has_recovery_provenance
 from kiro_crew.dashboard.deny_override import note_turn_opener, opener_is_outside
+from kiro_crew.dashboard.external_turns import turn_saves_nothing
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
         _keep_background_open_at_release,
         _native_flush_cut_short,
         _native_subagent_close_all,
+        _open_native_output,
         _retain_terminal_native,
     )
     from kiro_crew.dashboard.chat_turn.queue_cycle import _send_chat_done
@@ -379,17 +381,24 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # the depth-1 re-entry runs inside the same turn and must keep a narrowing
         # the turn already took.
         slot._turn_channel_narrowed = False
+        slot._turn_out_of_memory = turn._saves_nothing = turn_saves_nothing(turn)
         slot._turn_run_from_channel = False
         slot._turn_foreign_steered = False
+        slot._turn_steered = False
         # One of a Bot's own check-ins, from this turn's own dispatch
         # (``mate_welcome.dispatch_hidden_turn``), never from the slot.
         slot._turn_goal_checkin = turn._goal_checkin is True
         bind_turn_slot(slot)
         slot._turn_channel_origin = bool(_directive_channel_origin)
         slot._turn_user_sent = bool(_directive_user_origin) and not _directive_channel_origin
-        # A retry or continuation the runner queued carries user origin but is
-        # not a new message; a cron's turn is never counted, whatever it carries.
-        if slot._turn_user_sent and not _synthetic_recovery_turn and _turn_actor != "cron":
+        # A retry or continuation the runner queued, or a late approval passed on,
+        # carries user origin but is not a new message; a cron's turn is never
+        # counted, whatever it carries.
+        if (
+            slot._turn_user_sent
+            and not (_synthetic_recovery_turn or turn._approval_opener)
+            and _turn_actor != "cron"
+        ):
             Stats().inc_message_admitted()
         # The owner mark comes from THIS turn's own call (`_directive_owner_origin`,
         # passed by a dashboard handler or the queue drain), never from the slot: a
@@ -408,12 +417,14 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         elif not (_kas_wake_turn or _synthetic_recovery_turn):
             # A recovery goes on with the work of the turn before it, an outside one's too.
             end_outside_mark(state, slot, turn.message)
+        _vouched = creator_vouches(state, slot, turn._live_sender_key)
+        turn._vouched_sender = turn._live_sender_key if _vouched else ""
         note_turn_opener(
             slot,
             _crew_log_actor,
             slot._turn_owner_sent,
             background=_kas_wake_turn,
-            creator_sent=creator_vouches(state, slot, turn._live_sender_key),
+            creator_sent=_vouched,
             outside_text=opener_is_outside(turn),
         )
         if _kas_wake_turn and wake_withholds_grants(slot):
@@ -436,6 +447,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         from kiro_crew.autonudge import release_approval_hold_for
 
         release_approval_hold_for(slot.key, why="a new turn started in the session", arm=False)
+    else:
+        # The outermost frame asked whether the sender is the creator, and handed it on.
+        turn._vouched_sender = turn._live_sender_key
     # Dispatch appends the triggering row before entering this runner. Freeze
     # that row now, before await points, prompt expansion or new deliveries.
     _current_replay_message = _current_message
@@ -986,6 +1000,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # ``_pending_steers``, so they do not lift it.
     _person_steered_turn = False
     turn._person_steered_turn = _person_steered_turn
+    turn._steer_break_owed = None
     # Post-terminal text chunks that arrived while a steer was pending: streamed by
     # _release_held_text (stream_chunks) at the steer's echo or before the next tool
     # call, dropped if the turn ends and requeues the steer.
@@ -1030,10 +1045,13 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # native card id -> accumulated activity feed (tool calls + outputs). The
     # published frontend replaces a card's live `streaming` text with `result`
     # on done, so we persist the feed here and send it as the done `result`.
-    _native_card_output: dict[str, list[str]] = {}
+    # It starts with what the cards an earlier turn left open have shown.
+    _native_card_output: dict[str, list[str]] = _open_native_output(slot)
     turn._native_card_output = _native_card_output
     slot._native_subagent_output = _native_card_output
-    _native_card_output_len: dict[str, int] = {}
+    _native_card_output_len: dict[str, int] = {
+        card: sum(map(len, out)) for card, out in _native_card_output.items()
+    }
     turn._native_card_output_len = _native_card_output_len
     needs_session_reset = False
     turn.needs_session_reset = needs_session_reset
@@ -1312,7 +1330,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
         )
     finally:
         slot._native_subagent_tracker = _retain_terminal_native(_native_tracker)
-        slot._native_subagent_output = {}
+        slot._native_subagent_output = _open_native_output(slot)
     slot._batch_rejected = False
     slot._batch_rejected_cause = ""
     # A top-level turn ends its retry cycle unless a retry still waits to continue it
@@ -1388,8 +1406,9 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
 async def _turn_flush_file_changes(turn: _ChatTurn) -> asyncio.CancelledError | None:
     """Surface the turn's file changes on every exit, cancel and error included.
 
-    The one phase of the ``finally`` before ``_turn_release_session`` that
-    suspends: the after-content reads run off the loop. A cancellation landing
+    One of the two phases of the ``finally`` before ``_turn_release_session`` that
+    suspend (``_close_event_stream`` is the other): the after-content reads run off the
+    loop. A cancellation landing
     on this await comes back up only after the attach, and is HELD and
     returned rather than let through -- raised here it would pass every
     ``except Exception`` in the turn's finally, skip the session permit release

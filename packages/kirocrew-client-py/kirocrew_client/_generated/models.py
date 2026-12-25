@@ -211,6 +211,10 @@ class Features(BaseModel):
     Whether POST /v1/files can be used (phase 2).
     """
     fork: bool | None = None
+    inbound_webhooks: bool | None = None
+    """
+    Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be used. False to an app credential: only the machine owner manages them.
+    """
     instance_events: bool | None = None
     mcp_tools: bool | None = None
     mid_turn_question: bool | None = None
@@ -243,6 +247,44 @@ class ChatInstance(BaseModel):
     state: str
     """
     An open set: ok (read), unreachable, not_connected, peer_too_old. Only ok is sent yet.
+    """
+
+
+class ChatMessage(BaseModel):
+    """
+    What became of a message sent to a chat. Amendment, 2026-12-23, proposed.
+    """
+
+    chat: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
+    """
+    The chat the message was sent to.
+    """
+    id: Annotated[str, Field(pattern="^msg_[0-9a-f]{32}$")]
+    """
+    The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream.
+    """
+    object: Literal["chat.message"]
+    response_id: str | None
+    """
+    The turn the message started or joined, the id in response.created of GET /v1/crew/chats/{chat_id}/stream; null when no turn is known.
+    """
+    status: Annotated[str, Field(examples=["started", "steered", "queued", "no_turn", "accepted"])]
+    """
+    An open set; a client reads a value it does not know as accepted. started: a turn opened for the message. steered: it joined the running turn; outside a Bot's own chat, an approval that turn was waiting on is declined. In a Bot's own chat that turn is stopped when its agent does not confirm the message within 3 seconds, and the next turn takes it. queued: it waits in the chat's queue for a later turn, whether or not a turn runs now. no_turn: it is settled and no turn will ever open for it, such as /clear answered by Kiro Crew itself, a turn that failed before it started, or a chat that refused to run it. Kiro Crew's own answer is in the chat's items; the error of the other two is only in the chat's own record in the dashboard. Do not send the message again for it. accepted: it was taken, and no turn is confirmed to have opened for it; one can still open. response_id is then null: wait on the chat's stream for the turn whose crew.message_ids hold id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. The status is what was true when the gateway looked at the chat, right after its last save of the message; the chat's stream and items tell what happens later.
+    """
+
+
+class ChatMessageRequest(BaseModel):
+    """
+    The message to send. Amendment, 2026-12-23, proposed.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    text: Annotated[str, Field(min_length=1)]
+    """
+    The message, as typed in the dashboard. Not only white space.
     """
 
 
@@ -374,6 +416,33 @@ class CreateFileRequest(BaseModel):
     One file, at most 20 MB.
     """
     purpose: Literal["user_data"]
+
+
+class Target(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str | None = None
+    """
+    chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists; left out, the default agent. An agent that is a Bot is refused: use bot.
+    """
+    kind: Literal["chat", "bot", "new"]
+
+
+class CreateInboundWebhookRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    instruction: Annotated[str | None, Field(max_length=2000)] = None
+    """
+    What the agent is told about these messages, before each one.
+    """
+    label: Annotated[str, Field(max_length=64, min_length=1)]
+    require_signature: bool | None = False
+    """
+    Whether a message must also be signed. The answer then holds a signing secret.
+    """
+    target: Target
 
 
 class CreateNotificationRequest(BaseModel):
@@ -617,6 +686,25 @@ class Bots(BaseModel):
     mode: str | None = None
     """
     Known values: selected, app_created, all. Open set: a later server may send others.
+    """
+
+
+class InboundWebhookTarget(BaseModel):
+    """
+    The one place an inbound webhook sends to.
+    """
+
+    id: str | None
+    """
+    chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists. Null when the chat is not listed now or no Bot has the name any more, so a message is refused until it is back, and for a new chat that uses the default agent.
+    """
+    kind: str
+    """
+    chat: one dashboard chat. bot: the Bot's own chat. new: a new chat for each message. Known values: chat, bot, new. Open set: a later server may send others.
+    """
+    label: str | None
+    """
+    The name of the chat, Bot or agent, redacted as the chat list redacts a title.
     """
 
 
@@ -1226,6 +1314,25 @@ class OwnerBotRemoved(BaseModel):
     ok: bool
 
 
+class OwnerBotWake(BaseModel):
+    bot: str
+    """
+    The Bot's name, as bot in bot.turn.completed.
+    """
+    id: str
+    object: Literal["bot.wake"]
+    ref: str
+    slug: str
+    status: str
+    """
+    started when the Bot was idle and its turn starts now; queued when the ref waits, because the Bot is busy, stopped or paused. Known values: started, queued. Open set: a later server may send others.
+    """
+    waiting: int
+    """
+    How many refs wait for this Bot, this one included; 0 when status is started.
+    """
+
+
 class Plan(BaseModel):
     apply: list[dict[str, Any]]
     undo: list[dict[str, Any]] | None = None
@@ -1403,6 +1510,10 @@ class Crew2(BaseModel):
     """
 
     ignored_parameters: list[str] | None = None
+    message_ids: list[str] | None = None
+    """
+    Amendment, 2026-12-23, proposed: only in GET /v1/crew/chats/{chat_id}/stream. The ids POST /v1/crew/chats/{chat_id}/messages answered for the messages this turn took, all of them, in order; empty when it took none. No other route gives it.
+    """
     omitted_tool_items: Annotated[int | None, Field(ge=0)] = None
     """
     How many tool calls and approvals the turn made that the live output leaves out, because the turn passed the most tool items one answer gives. Present only when not zero, and only in the live answer; the response is then `incomplete` with reason `tool_call_limit`, unless the turn failed, was cancelled or hit another limit first. A stored response holds no count.
@@ -1421,7 +1532,17 @@ class Error2(BaseModel):
 class IncompleteDetails(BaseModel):
     reason: str | None = None
     """
-    Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch. Open set: a later server may send others.
+    Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch. Open set: a later server may send others.
+    """
+
+
+class RotateInboundWebhookRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    overlap_seconds: Annotated[int | None, Field(ge=0, le=3600)] = 0
+    """
+    How long the previous token also works.
     """
 
 
@@ -1462,6 +1583,10 @@ class UpdateArtifactRequest(BaseModel):
 
     content: str | None = None
     description: str | None = None
+    expected_token: str | None = None
+    """
+    The content_token of the read this content was made from. When the content changed since, the answer is 409 artifact_conflict and nothing is written. Goes with content only. Without it, the content is replaced whatever it is now.
+    """
     name: str | None = None
     tags: list[str] | None = None
 
@@ -1671,6 +1796,10 @@ class Artifact(BaseModel):
     """
     Returned only when reading a single artifact.
     """
+    content_token: str | None = None
+    """
+    Names the current content. Returned with a read of the current content, a create and a change of content; never for an artifact linked to a file. Send it back as expected_token.
+    """
     created_at: int
     """
     Unix seconds.
@@ -1806,7 +1935,7 @@ class ChatSummary(BaseModel):
     crew: ChatSummaryCrew | None = None
     id: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
     """
-    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, PATCH /v1/crew/chats/{chat_id}, GET /v1/crew/chats/{chat_id}/items, GET /v1/crew/chats/{chat_id}/stream, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it.
+    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it.
     """
     instance: str
     """
@@ -1933,6 +2062,7 @@ class Error1(BaseModel):
                 "method_not_supported",
                 "response_in_progress",
                 "chat_busy",
+                "chat_read_only",
                 "approval_already_resolved",
                 "grant_request_already_resolved",
                 "resync_required",
@@ -1977,7 +2107,7 @@ class Error1(BaseModel):
     """
     limit: str | None = None
     """
-    Only on concurrency_limit and on a wake's rate_limited: which limit was hit. event_streams: too many event streams, and the client should close the ones it does not use; turns: running and queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant's wakes of this Bot in this hour are used up; grant_wakes: this grant's total wakes in this hour are used up. Open enum: later limits use this field too, and a client treats a value it does not know as turns. Known values: event_streams, turns, bot_wakes, grant_wakes. Open set: a later server may send others.
+    Only on concurrency_limit and on a wake's rate_limited or wake_queue_full: which limit was hit. event_streams: too many event streams, and the client should close the ones it does not use; turns: running and queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant's wakes of this Bot in this hour are used up; grant_wakes: this grant's total wakes in this hour are used up. On the owner's own wake (createOwnerBotWake, amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713): bot_wakes is the wakes of this Bot in the last 5 minutes, and waiting_wakes is the wakes that already wait for this Bot. Open enum: later limits use this field too, and a client treats a value it does not know as turns. Known values: event_streams, turns, bot_wakes, grant_wakes, waiting_wakes. Open set: a later server may send others.
     """
     message: str
     oldest_seq: int | None = None
@@ -2225,6 +2355,81 @@ class Pause1(BaseModel):
     Known values: monitor, user, reconsent, entitlement, app_off. Open set: a later server may send others.
     """
     reason: str | None = None
+
+
+class InboundWebhook(BaseModel):
+    """
+    A token that sends text to one place, without the token itself (amendment, 2026-12-25, proposed).
+    """
+
+    created_at: int
+    """
+    Unix seconds.
+    """
+    created_by: str
+    """
+    owner: the owner made it. chat: an agent made it for its own chat, for a limited time. app: an installed app made it for a chat or a Bot of its own; an approval in the turns it starts waits for the owner, whatever the chat's Trust or YOLO says. Known values: owner, chat, app. Open set: a later server may send others.
+    """
+    enabled: bool
+    """
+    False while the owner has it off; a message is then refused.
+    """
+    expires_at: int | None
+    """
+    When the token stops working. Null when it does not expire.
+    """
+    id: Annotated[str, Field(pattern="^wht_")]
+    instruction: str
+    """
+    What the agent is told about these messages, before each one. Empty when there is none.
+    """
+    label: str
+    """
+    The name the owner gave it. A message in the chat shows it.
+    """
+    last_used_at: int | None
+    """
+    When the token was last accepted.
+    """
+    object: Literal["inbound_webhook"]
+    previous_token_expires_at: int | None
+    """
+    Until when the token before the last rotate also works.
+    """
+    require_signature: bool
+    """
+    Whether a message must also be signed with the signing secret.
+    """
+    rotated_at: int | None
+    target: InboundWebhookTarget
+    url: str
+    """
+    Where a program sends to, at the address this request reached Kiro Crew at.
+    """
+
+
+class InboundWebhookList(BaseModel):
+    data: list[InboundWebhook]
+    first_id: str | None
+    has_more: Literal[False]
+    last_id: str | None
+    object: Literal["list"]
+
+
+class InboundWebhookSecrets(BaseModel):
+    """
+    The answer of a create and of a rotate. Nothing returns the two secrets again.
+    """
+
+    signing_secret: str | None
+    """
+    Null unless require_signature is true.
+    """
+    token: str
+    """
+    Sent as Authorization Bearer to the webhook's url. Keep it as a password is kept.
+    """
+    webhook: InboundWebhook
 
 
 class HistoryItem(BaseModel):
@@ -2835,7 +3040,7 @@ class Response(BaseModel):
 
 class ResponseStreamEvent(BaseModel):
     """
-    SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know. Amendment, 2026-12-18, proposed: each item of the turn's output has its own `output_index`, in turn order. A `message` item is `response.output_item.added`, its `response.content_part.added`, its deltas, then `response.output_text.done`, `response.content_part.done` and `response.output_item.done`; a tool call or an approval ends it first. An `mcp_call` item is `response.output_item.added` (`in_progress`) and `response.mcp_call.in_progress`, then, when its result came, `response.mcp_call.completed` and `response.output_item.done` (`completed`), or at the turn's end `response.output_item.done` alone (`incomplete`). An `mcp_approval_request` item is `response.output_item.added` and `response.output_item.done` at once. The text the `message` items carry is the turn's reply as earlier builds gave it. Not sent: `response.mcp_call.failed` and `response.mcp_call_arguments.*`. `sequence_number` increases but can jump: in the stream of `POST /v1/responses` it jumps to 2097152 at the first event that a stream of the reply alone does not send (a tool call or an approval); a turn with neither is numbered from 0 to its end, and all text with no tool item between it is one `message` item. A response keeps its reply alone, so `GET /v1/responses/{id}?stream=true` sends the reply's events, and a `starting_after` past its last event, as a cursor taken after that jump is, gets the whole reply stream again from `response.created`, ending with the terminal event: the client drops the text it gathered and rebuilds it.
+    SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know. Amendment, 2026-12-18, proposed: each item of the turn's output has its own `output_index`, in turn order. A `message` item is `response.output_item.added`, its `response.content_part.added`, its deltas, then `response.output_text.done`, `response.content_part.done` and `response.output_item.done`; a tool call or an approval ends it first. An `mcp_call` item is `response.output_item.added` (`in_progress`) and `response.mcp_call.in_progress`, then, when its result came, `response.mcp_call.completed` and `response.output_item.done` (`completed`), or at the turn's end `response.output_item.done` alone (`incomplete`). An `mcp_approval_request` item is `response.output_item.added` and `response.output_item.done` at once. The text the `message` items carry is the turn's reply as earlier builds gave it. Not sent: `response.mcp_call.failed` and `response.mcp_call_arguments.*`. `sequence_number` increases but can jump: in the stream of `POST /v1/responses` it jumps to 2097152 at the first event that a stream of the reply alone does not send (a tool call or an approval); a turn with neither is numbered from 0 to its end, and all text with no tool item between it is one `message` item. A response keeps its reply alone, so `GET /v1/responses/{id}?stream=true` sends the reply's events, and a `starting_after` past its last event, as a cursor taken after that jump is, gets the whole reply stream again from `response.created`, ending with the terminal event: the client drops the text it gathered and rebuilds it. Amendment, 2026-12-23, proposed: an app's access is judged before each write of its live stream and of the stream `GET /v1/responses/{id}?stream=true` sends. One write holds the events that are ready, up to 64 KiB, or one larger event alone, and waits for no more. When the access was taken away the rest is not sent: one `error` event with the code and message of the app's next request ends the stream. Access taken away while a write is on its way lets at most that write out.
     """
 
     arguments: str | None = None
@@ -2943,7 +3148,7 @@ class CreateResponseRequest(BaseModel):
 
     background: bool | None = False
     """
-    Returns queued at once. A background run started by a delegated credential holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified.
+    Returns queued at once. A run started by a delegated credential, background or not, holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified.
     """
     conversation: Annotated[str | None, Field(pattern="^conv_")] = None
     """

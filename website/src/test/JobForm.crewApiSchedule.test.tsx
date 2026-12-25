@@ -29,11 +29,13 @@ vi.mock('../api/client', () => ({
 const UNUSED_CONTROLS = [
   'Model', 'Channel ID', 'Approval', 'Hide in chat', 'Start each run in a new chat',
   'Reopen the chat tab empty after you close it', 'Chat folder', 'Minimal context',
+  'Fresh session each run',
 ]
 /** The fields those controls save. */
 const UNUSED_FIELDS = [
   'model', 'channel', 'channel_type', 'target_id', 'approval_mode', 'hide_in_chat',
   'new_chat_per_run', 'on_tab_close', 'chat_folder_id', 'minimal_context',
+  'persistent_session',
 ]
 
 function makeJob(overrides: Partial<CronJob> = {}): CronJob {

@@ -586,6 +586,7 @@ async def _do_deploy(
         # Resolve the SHARED base-stack bucket (same as deploy.sh / reaper)
         # BEFORE deploying — if ttl_hours > 0 the reaper MUST exist.
         manifest_bucket = ""
+        base_domain = ""
         try:
             base_rc, base_out, _ = await asyncio.to_thread(
                 engine.run_aws,
@@ -607,6 +608,7 @@ async def _do_deploy(
             if base_rc == 0 and base_out:
                 base_outputs = {o["OutputKey"]: o["OutputValue"] for o in json.loads(base_out)}
                 manifest_bucket = base_outputs.get("BucketName", "")
+                base_domain = base_outputs.get("DistributionDomainName", "")
         except Exception:  # noqa: BLE001
             pass
 
@@ -681,6 +683,18 @@ async def _do_deploy(
 
         result = await asyncio.to_thread(engine.deploy, site_id, src_dir, profile, region)
         _audit("deploy", site_id, "ok")
+        # The host AWS returned for this deploy, artifact or local_dir alike: the
+        # only proof a webapp card may frame it (deployed_hosts). Best-effort.
+        # Imported here: a module-level name in a facade owner changes what
+        # kiro_crew.deploy.handlers serves (code-style.md).
+        from kiro_crew.deploy import deployed_hosts
+
+        # The shared base-stack distribution is this owner's too (deploy.sh and
+        # deploy-app.sh publish through it).
+        await asyncio.to_thread(
+            deployed_hosts.record_deployed_urls,
+            [str(result.get("url", "")), f"https://{base_domain}/" if base_domain else ""],
+        )
 
         # Write the .kirocrew-deploy.json manifest (same shape that deploy.sh
         # writes) so the reaper knows the TTL. Dashboard deploys persist
@@ -945,6 +959,43 @@ async def _do_destroy(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return 502, {"error": _safe_err(e), "missing_statement": e.missing_statement}
 
 
+async def _record_base_stack_host(profile: str, region: str) -> None:
+    """Record the shared base-stack distribution of ``profile`` as deployed.
+
+    ``deploy.sh`` / ``deploy-app.sh`` publish through it, and ``engine.list_sites``
+    skips it (it carries no site tag), so the listing backfill would miss it.
+    Best-effort: a failed lookup records nothing and never fails the listing.
+    """
+    from kiro_crew.deploy import deployed_hosts
+
+    try:
+        rc, out, _ = await asyncio.to_thread(
+            engine.run_aws,
+            [
+                "cloudformation",
+                "describe-stacks",
+                "--stack-name",
+                "kirocrew-deploy-base",
+                "--query",
+                "Stacks[0].Outputs",
+                "--output",
+                "json",
+                "--region",
+                region,
+            ],
+            profile,
+            15,
+        )
+        if rc != 0 or not out:
+            return
+        outputs = {o["OutputKey"]: o["OutputValue"] for o in json.loads(out)}
+    except Exception:  # noqa: BLE001 -- best-effort backfill
+        return
+    domain = str(outputs.get("DistributionDomainName", ""))
+    if domain:
+        await asyncio.to_thread(deployed_hosts.record_deployed_urls, [f"https://{domain}/"])
+
+
 async def _do_list() -> tuple[int, dict[str, Any]]:
     """List sites across ALL registered profiles, tagging each with its profile.
 
@@ -973,6 +1024,9 @@ async def _do_list() -> tuple[int, dict[str, Any]]:
 
     async def _fetch_one(entry: dict[str, Any]) -> tuple[list[dict[str, Any]], str | None]:
         async with _SEM:
+            # First and on its own: a profile that cannot list tags may still read
+            # its base stack (best-effort; it never raises).
+            await _record_base_stack_host(entry["name"], entry["region"] or DEFAULT_REGION)
             try:
                 sites = await asyncio.to_thread(
                     engine.list_sites, entry["name"], entry["region"] or DEFAULT_REGION
@@ -1000,6 +1054,16 @@ async def _do_list() -> tuple[int, dict[str, Any]]:
                 continue
             seen.add(key)
             merged.append(s)
+    # Sites read live under the owner's own profiles are this install's to frame:
+    # this backfills hosts deployed before the record existed (deployed_hosts).
+    from kiro_crew.deploy import deployed_hosts
+
+    await asyncio.to_thread(
+        # Every successful profile's rows, not only the deduped ones shown: a
+        # profile that could not read a distribution lists it with no URL.
+        deployed_hosts.record_deployed_urls,
+        [str(s.get("url", "")) for sites, err in results if not err for s in sites],
+    )
     payload: dict[str, Any] = {"sites": merged, "configured": True}
     if errors:
         # The listing names at most ten failing profiles; past that it says

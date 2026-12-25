@@ -328,7 +328,8 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.session-environments': ['remote workspace', 'cloud workspace', 'coder', 'sprites', 'run a chat in a container'],
   'developer.shared-crew': ['share my crew', 'invite people', 'people tab', 'team crew', 'multi user'],
   'developer.visual-refresh': ['new look', 'new design', 'redesign', 'new ui'],
-  'developer.webhooks': ['webhook', 'incoming webhook', 'http hook', 'external triggers'],
+  'developer.three-starter-cards-on-a-new-chat': ['first run cards', 'start screen cards', 'new chat suggestions', 'show more ideas'],
+  'webhooks.accept-webhooks': ['webhook', 'incoming webhook', 'http hook', 'external triggers'],
   'developer.which-judge-answers': ['judge', 'pick a judge', 'judge choice', 'small model or decision model'],
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
 
@@ -387,6 +388,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'general.touch-screen-layout': ['tablet layout', 'touch mode', 'ipad layout', 'bigger tap targets'],
   'display.translucent-panels': ['transparency', 'blur', 'see-through panels', 'frosted glass'],
   'general.use-command-bar': ['cmd k', 'ctrl k', 'command palette', 'quick open'],
+  'general.start-in-focus-mode': ['focus mode by default', 'open in focus mode', 'hide the top bar', 'hide the nav rail', 'distraction free', 'zen mode'],
   'display.zoom-level': ['magnification', 'scale', 'bigger', 'smaller', 'bigger text', 'smaller text', 'accessibility', 'zoom in', 'zoom out'],
 
   // Display: the Bot status mark on avatars.
@@ -404,6 +406,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Memory
   'memory.pinned-memory': ['pin memories', 'pinned memories', 'pin a memory to a chat', 'keep memories after compaction', 'turn on pinned memory'],
+  'memory.show-removed-lesson-notice-in-chat': ['removed lesson notice', 'lesson removed message', 'contradicting lesson removed', 'hide lesson removal notice', 'lesson sweep notice'],
   'memory.weekly-note-in-the-bell': ['repeated failures', 'repeated tool failures', 'tool keeps failing', 'failure notice', 'weekly failure note'],
 
   // Notifications
@@ -417,6 +420,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'notifications.play-sound-on-new-notifications': ['alert', 'audio', 'mute', 'silent', 'notification sound', 'ding', 'turn off notification sound', 'beep'],
   'notifications.play-sounds-only-during-set-hours': ['quiet hours', 'night mode for sounds', 'sound schedule'],
   'notifications.show-a-banner-while-this-window-is-open': ['in-app banner', 'toast', 'popup notification'],
+  'notifications.smart-notification': ['notifications that wait on me', 'hide noisy notifications', 'only important notifications', 'quieter notifications'],
   'notifications.sound-category-agent': ['agent message sound', 'proactive message sound'],
   'notifications.sound-category-all': ['default notification sound', 'fallback sound'],
   'notifications.sound-category-approval': ['approval sound', 'question sound', 'needs approval sound'],

@@ -72,6 +72,8 @@ export interface ThemeEntry {
   custom?: boolean
   /** True for themes installed from a folder/GitHub (read-only), vs editor-created customs. */
   installed?: boolean
+  /** True for a pack that ships with Kiro Crew: it can be picked, not edited or deleted. */
+  official?: boolean
   /**
    * True when `label` came from the catalog (`THEME_LABEL_KEY`). Every other name
    * is a verbatim proper noun, so a picker marks it `translate="no"` and
@@ -699,6 +701,8 @@ export interface ThemeContextValue {
   themeBootReady: boolean
   /** The boot read answered. `themeBootReady` also turns true when it failed. */
   themeBootRead: boolean
+  /** Ask for the boot read again, after it failed. */
+  retryThemeBoot: () => void
   markOnboarded: () => void
   markImportOnboarded: () => void
   addCustomTheme: (data: Omit<CustomThemeData, 'slug'> & { slug?: string }) => Promise<CustomThemeData>
@@ -881,7 +885,7 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
         })
         .catch(() => null)
     : Promise.resolve(null)
-  let res: { themes?: Array<{ slug: string; name: string; emoji: string; source?: string }> }
+  let res: { themes?: Array<{ slug: string; name: string; emoji: string; source?: string; official?: boolean }> }
   try {
     res = await api.themes()
   } catch (e) {
@@ -902,6 +906,7 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
     label: `${t.emoji} ${t.name}`,
     custom: true,
     installed: t.source === 'installed',
+    official: t.official === true,
   }))
   const catalogSlugs = new Set<string>(entries.map((t) => t.slug))
   const early = await earlyDetail
@@ -1244,7 +1249,7 @@ function useThemeState(): ThemeContextValue {
 
   // Fetch workspace theme config from server on boot.
   // Server is the source of truth; localStorage is a render cache.
-  const { data: bootData, isFetched: themeBootFetched } = useQuery({
+  const { data: bootData, isFetched: themeBootFetched, refetch: retryThemeBoot } = useQuery({
     queryKey: ['theme-boot'],
     queryFn: () => api.themeBoot(),
     staleTime: Infinity,  // only need it once on mount
@@ -1799,6 +1804,7 @@ function useThemeState(): ThemeContextValue {
     importOnboarded,
     themeBootReady,
     themeBootRead: !!bootData,
+    retryThemeBoot,
     markOnboarded,
     markImportOnboarded,
     addCustomTheme,

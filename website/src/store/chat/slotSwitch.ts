@@ -25,7 +25,7 @@ import { publishCrewItems } from './crewApiItems'
 import { deduplicateByMid, endsInRunningCall, finalizePageStreaming, floorForGen, isDurableRow, olderHeadAbovePage, pageAnswersLocalPrompt, pageRegressesSupersededSteer, rowIdentities, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, sameTranscript, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, transcriptTsMs, unconfirmedSendOf } from './transcript'
 import { abortActiveOlderFetch, pagingCursorAfterKeptHead, slotCoverageShortfall, slotSwitchFetchLimit } from './paging'
 import { mergePreservedThinking, reinsertThinkingOrphans, type ThinkingAnchor } from './thinking'
-import { keepPendingCoordinatorApprovals } from './coordinatorApprovals'
+import { cardOutlivesTurn, keepPendingCoordinatorApprovals } from './coordinatorApprovals'
 import { endBootChat, isBootChat } from './bootChat'
 import {
   bumpRunEpoch,
@@ -64,7 +64,7 @@ import { deliveryWarningsFor } from '../../utils/deliveryWarning'
  *    naming a row the sidebar no longer lists. It is opt-IN because the remaining
  *    caller classes self-handle their 404 — the side-chat re-bind and
  *    worktree-open paths render their own in-page error, creation and
- *    recovery paths (auto-improvement, issue-radar, cold-boot restore, the
+ *    recovery paths (an app's own page, cold-boot restore, the
  *    Slack-token reconnect) silently fall back to a fresh session — so
  *    announcing there would double-report or contradict a successful
  *    recovery.
@@ -768,7 +768,7 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
       // Mark stale permissions as resolved so ApprovalBar ignores them
       if (!running) {
         for (const m of messages) {
-          if (m.role === 'permission' && !m.meta?.resolved) m.meta = { ...m.meta, resolved: 'stale' }
+          if (m.role === 'permission' && !m.meta?.resolved && !cardOutlivesTurn(m)) m.meta = { ...m.meta, resolved: 'stale' }
         }
       }
       // If WS already delivered newer streaming content, append it to fetched messages

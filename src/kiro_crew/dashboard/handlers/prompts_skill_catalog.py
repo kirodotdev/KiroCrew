@@ -337,15 +337,16 @@ async def api_skills(request: web.Request) -> web.Response:
             )
             if action == "read":
                 from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
-                from kiro_crew.skills_body_reads import kas_read_capacity
+                from kiro_crew.skills_body_reads import kas_read_capacity, key_of_row_file
 
+                skill_key = key_of_row_file(skills, key, only=only, project_dir=project_dir)
                 read_capacity = (
                     kas_read_capacity(key, capacity)
                     if is_kas_provider_label(served_provider_label(served))
                     else capacity
                 )
                 outcome = skills.read_scoped_skill_page(
-                    key,
+                    skill_key,
                     only=only,
                     project_dir=project_dir,
                     offset=offset if paging else None,
@@ -366,10 +367,10 @@ async def api_skills(request: web.Request) -> web.Response:
                     # line credits it. Search and list rows are candidates, not
                     # a chosen load, so they credit nothing, even a confined
                     # project row that carries its body.
-                    skills.credit_skill_reads([key])
+                    skills.credit_skill_reads([skill_key])
                 match: dict[str, Any] = {
-                    "key": key,
-                    "name": key,
+                    "key": skill_key,
+                    "name": skill_key,
                     "description": outcome.description,
                     "content": outcome.content,
                 }
@@ -395,8 +396,20 @@ async def api_skills(request: web.Request) -> web.Response:
             remaining = PROJECT_SKILL_BODY_CAP
             for row in matches:
                 item = {k: row[k] for k in ("key", "name", "description")}
+                if row.get("user_only"):
+                    item["user_only"] = True
                 if row.get("confine_root"):
-                    body = skills.load_skill(row["key"], project_dir, max_bytes=remaining)
+                    if row.get("user_only") and action == "list":
+                        # Browsing is not the user asking for it, so no body here.
+                        result.append(item)
+                        continue
+                    body = skills.load_selected_skill(
+                        row["key"],
+                        row["path"],
+                        row["confine_root"],
+                        project_dir=project_dir,
+                        max_bytes=remaining,
+                    )
                     item["content"] = (
                         body
                         or "Body unavailable or over budget; retry skill_search with this exact skill key."

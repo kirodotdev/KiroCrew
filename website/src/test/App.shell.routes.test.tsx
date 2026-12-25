@@ -3,10 +3,15 @@
  * route-scoped error card with a retry that re-imports, and a reload) and the
  * redirects that keep an old bookmark's query string.
  */
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, onTestFinished } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
-import { lazyPage, ConnectionsRedirect, McpRedirect, TasksRedirect, ChatRedirect, OrchestratedRedirect } from '../shell/routes'
+import { api } from '../api/client'
+import { lazyPage, ConnectionsRedirect, McpRedirect, TasksRedirect, ChatRedirect, OnboardingRoute, OrchestratedRedirect } from '../shell/routes'
+import { requestOnboardingReplay } from '../shell/boot/firstRun'
+
+vi.mock('../shell/boot/firstRun', () => ({ requestOnboardingReplay: vi.fn() }))
 
 function Where() {
   const { pathname, search } = useLocation()
@@ -52,6 +57,21 @@ describe('shell route redirects', () => {
 
   it('an unmatched path lands on /chat with its query', async () => {
     expect(await at('/nowhere?sid=a', '/nowhere', <ChatRedirect />)).toHaveTextContent(/^\/chat\?sid=a$/)
+  })
+
+  it.each([
+    ['replays first run over the chat for the owner', () => Promise.resolve(true), 1],
+    ['lands a teammate on the chat with no replay', () => Promise.resolve(false), 0],
+    ['lands on the chat with no replay when the gateway does not say who owns it', () => Promise.resolve(null), 0],
+    ['asks for the replay when the owner check failed, for its retry to serve', () => Promise.reject(new Error('down')), 1],
+  ])('/onboarding %s', async (_name, ownerOk, asked) => {
+    vi.mocked(requestOnboardingReplay).mockClear()
+    const check = vi.spyOn(api, 'viewerOwnerOk').mockImplementation(ownerOk)
+    onTestFinished(() => { check.mockRestore() })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const route = <QueryClientProvider client={client}><OnboardingRoute /></QueryClientProvider>
+    expect(await at('/onboarding?sid=a', '/onboarding', route)).toHaveTextContent(/^\/chat\?sid=a$/)
+    expect(requestOnboardingReplay).toHaveBeenCalledTimes(asked)
   })
 
   it('/orchestrated keeps its slug and query, and drops the segment without one', async () => {

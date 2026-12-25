@@ -58,6 +58,11 @@ from kiro_crew import member_goals
 from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.control_chars import _named_dropped
+from kiro_crew.dashboard.external_turns import (
+    EXTERNAL_TURN_CODE,
+    EXTERNAL_TURN_ERROR,
+    external_turn_active,
+)
 from kiro_crew.dashboard.guide_runs import GuideError
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 
@@ -909,6 +914,10 @@ async def api_member_self_notes(request: web.Request) -> web.Response:
     if isinstance(who, web.Response):
         return who
     sk, slug, _member = who
+    if external_turn_active(request.app["state"], sk):
+        # The notes ride every later prompt, so they are memory by another name.
+        _audit(sk, OP_GOAL_WRITE, "denied", EXTERNAL_TURN_CODE)
+        return _deny(403, EXTERNAL_TURN_CODE, EXTERNAL_TURN_ERROR)
     body = await _agent_body(request)
     try:
         written = await asyncio.to_thread(

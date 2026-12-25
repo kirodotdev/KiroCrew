@@ -96,7 +96,7 @@ def warn_plaintext_credentials() -> None:
     if legacy:
         advice.append(
             "hooks.webhook_token is a legacy bearer-only token: create a signed "
-            "source on the Webhooks page, then delete the key."
+            "source in Settings > Webhooks > Advanced, then delete the key."
         )
     # The format string names no secret on purpose; the paths and advice are args.
     logger.warning(

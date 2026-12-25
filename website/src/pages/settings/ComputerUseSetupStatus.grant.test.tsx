@@ -41,7 +41,7 @@ function withBridge(ask: (grant: string) => Promise<unknown>, started = true) {
   return spy
 }
 
-const MAC = { platform: 'macos' as const, session: { kind: 'aqua' as const }, driver: { kind: 'native' as const, version: '' } }
+const MAC = { platform: 'macos' as const, session: { kind: 'aqua' as const }, driver: { kind: 'native' as const } }
 /** The desktop app: the holder macOS names on a gateway that app started. */
 const THIS_APP = { kind: 'this_app', name: 'Kiro Crew' }
 /** The built-in macOS driver at its desktop check: where the grant rows ask for a grant. */
@@ -49,9 +49,9 @@ const AT_CHECK = setupDoc('not_configured', { ...MAC, steps: [{ id: 'verify', st
 
 async function renderCard(
   permissions: ComputerUsePermissions = grants({ accessibility: 'missing', responsible: THIS_APP }),
-  { driver = 'native', onOpenSystemSettings = vi.fn() }: { driver?: 'native' | 'upstream'; onOpenSystemSettings?: () => void } = {},
+  { driver = 'native', onOpenSystemSettings = vi.fn() }: { driver?: 'native' | 'none'; onOpenSystemSettings?: () => void } = {},
 ) {
-  getSetup.mockResolvedValue(driver === 'native' ? AT_CHECK : setupDoc('ready', { ...MAC, driver: { kind: driver, version: '' } }))
+  getSetup.mockResolvedValue(driver === 'native' ? AT_CHECK : setupDoc('ready', { ...MAC, driver: { kind: driver, installed: false } }))
   const rendered = renderWithProviders(
     <ComputerUseSetupStatus part="details" onOpenSetup={vi.fn()} onOpenSystemSettings={onOpenSystemSettings} permissions={permissions} />,
   )
@@ -165,9 +165,9 @@ describe('ComputerUseSetupStatus asks macOS for Accessibility only from its butt
     expect(grantLabels()).toEqual(['Open System Settings'])
   })
 
-  it('has no ask on the open-source driver', async () => {
+  it('has no ask on a document that names no driver', async () => {
     withBridge(async () => 'asked')
-    await renderCard(grants({ accessibility: 'missing', responsible: THIS_APP }), { driver: 'upstream' })
+    await renderCard(grants({ accessibility: 'missing', responsible: THIS_APP }), { driver: 'none' })
     expect(screen.queryByTestId('cu-status-ask-accessibility')).not.toBeInTheDocument()
   })
 

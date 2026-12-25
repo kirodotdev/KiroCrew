@@ -173,7 +173,11 @@ export function RedactionAllowedHostsCard() {
   })
   const revoke = useMutation({
     mutationFn: ({ workspace, host }: { workspace: string; host: string }) => api.redactionRevokeHost(workspace, host),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['redaction-allowed-hosts'] }),
+    onSuccess: () => {
+      // The bell's briefs carry the links the gateway blocked, so they are read again.
+      void queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
+      return queryClient.invalidateQueries({ queryKey: ['redaction-allowed-hosts'] })
+    },
   })
   const rows = Object.entries(data?.workspaces ?? {}).flatMap(([workspace, hosts]) => hosts.map(host => ({ workspace, host })))
   return (
