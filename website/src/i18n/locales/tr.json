@@ -13987,6 +13987,7 @@
         "in_use": "Kullanımda.",
         "in_use_status": "Kullanımda. {{status}}",
         "install_check_failed": "Bunun bu makinede kurulu olup olmadığı denetlenemedi.",
+        "saved_path_unread": "Yeni bir kurulum olup olmadığı denetlenemedi. {{productName}} uygulamasını başlatan terminalden veya masaüstü uygulamasından çıkın, ardından {{productName}} uygulamasını yeniden başlatın.",
         "install_check_failed_can_still_switch": "Bunun bu makinede kurulu olup olmadığı denetlenemedi. Yine de buna geçebilirsiniz. Kurulu değilse oturum başlarken bunu bildirir.",
         "kas_kiro_agent": "Kiro Agent",
         "kas_kiro_agent_description": "Kiro Agent, Kiro'nun en yeni ajanıdır. Kiro hesabınızla giriş yapar.",

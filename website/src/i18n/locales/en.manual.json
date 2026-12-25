@@ -11911,6 +11911,7 @@
         "mimocode": "MiMo Code",
         "opencode": "OpenCode",
         "pi": "Pi",
+        "saved_path_unread": "Could not check for a new install. Quit the terminal or desktop app that started {{productName}}, then start {{productName}} again.",
         "strands": "Strands"
       }
     },

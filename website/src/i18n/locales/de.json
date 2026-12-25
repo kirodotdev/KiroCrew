@@ -13170,6 +13170,7 @@
         "in_use": "In Verwendung.",
         "in_use_status": "In Verwendung. {{status}}",
         "install_check_failed": "Es konnte nicht geprüft werden, ob dies auf diesem Rechner installiert ist.",
+        "saved_path_unread": "Es konnte nicht nach einer neuen Installation gesucht werden. Beende das Terminal oder die Desktop-App, von der {{productName}} gestartet wurde, und starte {{productName}} dann erneut.",
         "install_check_failed_can_still_switch": "Es konnte nicht geprüft werden, ob dies auf diesem Rechner installiert ist. Du kannst trotzdem darauf umschalten. Fehlt es, sagt die Sitzung es beim Start.",
         "kas_kiro_agent": "Kiro Agent",
         "kiro_cli": "Kiro CLI",

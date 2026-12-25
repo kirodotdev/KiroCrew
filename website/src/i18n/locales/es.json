@@ -13508,6 +13508,7 @@
         "in_use": "En uso.",
         "in_use_status": "En uso. {{status}}",
         "install_check_failed": "No se pudo comprobar si esto está instalado en esta máquina.",
+        "saved_path_unread": "No se pudo comprobar si hay una instalación nueva. Cierra el terminal o la app de escritorio que inició {{productName}} y vuelve a iniciar {{productName}}.",
         "install_check_failed_can_still_switch": "No se pudo comprobar si esto está instalado en esta máquina. Aún puedes cambiar a este agente. Si no está instalado, la sesión lo indicará al iniciarse.",
         "kas_kiro_agent": "Kiro Agent",
         "kiro_cli": "Kiro CLI",

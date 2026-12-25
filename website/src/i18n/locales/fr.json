@@ -13508,6 +13508,7 @@
         "in_use": "Utilisé.",
         "in_use_status": "Utilisé. {{status}}",
         "install_check_failed": "Impossible de vérifier si ceci est installé sur cette machine.",
+        "saved_path_unread": "Impossible de rechercher une nouvelle installation. Quitte le terminal ou l’application de bureau qui a lancé {{productName}}, puis relance {{productName}}.",
         "install_check_failed_can_still_switch": "Impossible de vérifier si ceci est installé sur cette machine. Tu peux quand même basculer dessus. S'il n'est pas installé, la session le dira au démarrage.",
         "kas_kiro_agent": "Kiro Agent",
         "kiro_cli": "Kiro CLI",
