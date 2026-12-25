@@ -72,6 +72,16 @@ describe('PortabilityTab switched-off lines', () => {
     expect(link?.getAttribute('href') ?? null).toBe(href)
   })
 
+  it('a Merge names the Bots whose page scripts arrived, and links Schedule', async () => {
+    // Unlike the cron lists, this one is exact in a Merge: it holds only what the import put in force.
+    await importWith({ mode: 'merge', items: ['config (merged)'], bot_page_scripts_off: ['Atlas (2)', 'Nova (1)'] })
+
+    expect(warningLines()).toEqual([PAGE_SCRIPTS.replace('nightly and sync', 'Atlas (2) and Nova (1)')])
+    const link = screen.getByTestId('portability-import-warning').querySelector('a')
+    expect(link?.textContent ?? null).toBe('Schedule')
+    expect(link?.getAttribute('href') ?? null).toBe('/schedule')
+  })
+
   it.each([{ mode: 'merge', paused_crons: ['mine', 'new-job'] }, {}])('a Merge (%o) names its hooks but no cron job: its lists also hold skipped jobs', async (lists) => {
     // `mine` is already here by that name, so the merge skipped it and it still runs.
     // The server sends `disabled_hooks` only when it installed the archive's hooks file.

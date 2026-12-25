@@ -539,24 +539,42 @@ def _write_page(slug: str, content: str) -> str:
     return ""
 
 
-def _note_page_scripts(bot: ImportedBot, content: str, counts: dict[str, int] | None) -> None:
-    """Count the refresh scripts of the page just written for *bot* into *counts*.
+def _scripts_in_force(slug: str) -> int | None:
+    """How many refresh scripts the page in force for *slug* declares.
 
-    *content* is the canonical page :func:`_page_of` passed and :func:`_write_page`
-    wrote, so its ``refresh`` key, when present, is the validated list
-    (``dashboard_refresh.validate_refresh``). Called only where the page's record or
-    its package came from the archive; a page rebuilt for a kept record from a package
-    this install already had is not counted. A page that declares none adds no entry.
+    ``None`` when the page record, or the page it pins, cannot be read: no pinned page
+    is in force then. ``0`` for a Bot with no record, a template page and a page that
+    declares none. Asks the function the gateway's page sync acts by
+    (``dashboard.page_refresh.applied_refresh``), so the import and the sync read one
+    answer.
+    """
+    from kiro_crew.dashboard.page_refresh import PageUnreadable, applied_refresh
+    from kiro_crew.dashboard_templates import instance
+
+    try:
+        _version, entries = applied_refresh(slug)
+    except (PageUnreadable, instance.InstanceError, OSError, ValueError, RecursionError):
+        return None
+    return len(entries)
+
+
+def _note_page_scripts(bot: ImportedBot, counts: dict[str, int] | None) -> None:
+    """Count the refresh scripts of the page now in force for *bot* into *counts*.
+
+    Called where no page was in force before this step and the page's record or its
+    package came from the archive. When none is in force after it either, nothing is
+    counted. Which file this step wrote does not decide it: a page that was in force
+    already is not counted, and a page a snapshot still here serves is. A page that
+    declares none adds no entry.
     Nothing here runs a script or adds a cron job for one: the gateway's page sync
     (``dashboard.page_refresh``) adds a job, switched off, for a script that is new or
     changed here, and keeps the on or off state of a job that runs the same script.
     """
     if counts is None:
         return
-    raw = _decoded(content)
-    refresh = raw.get("refresh") if isinstance(raw, dict) else None
-    if isinstance(refresh, list) and refresh:
-        counts[bot.name] = len(refresh)
+    scripts = _scripts_in_force(bot.slug)
+    if scripts:
+        counts[bot.name] = scripts
 
 
 def _page_missing(slug: str, digest: str) -> bool:
@@ -1277,9 +1295,10 @@ def _restore_kept_records_artifact(
     brought something back. A retained page that could not be is only the
     ``older_pages_not_restored`` notice.
 
-    A current page written from the package the archive carried has its refresh
-    scripts counted into *page_scripts* (:func:`_note_page_scripts`); a page rebuilt
-    from an ``artifacts/<P>/`` already here, and a retained version's page, are not.
+    A current page that the package the archive carried put in force (none was in force
+    before it) has its refresh scripts counted into *page_scripts*
+    (:func:`_note_page_scripts`); a page that was in force already, a page rebuilt from
+    an ``artifacts/<P>/`` already here, and a retained version's page, are not.
     """
     from kiro_crew.artifacts import slug_is_well_formed
     from kiro_crew.dashboard_templates import instance
@@ -1325,8 +1344,9 @@ def _kept_pinned_record(
 ) -> PartOutcome:
     """The kept record pinning *pin*: bring back its package, or its page, when missing.
 
-    Only the page written from the package the archive carried is counted into
-    *page_scripts* (:func:`_note_page_scripts`).
+    The page is counted into *page_scripts* (:func:`_note_page_scripts`) only when the
+    package the archive carried put it in force: no page was in force before that
+    package was published, and one is after.
     """
     package, version, digest = pin
     kept = PartOutcome(bot.name, "dashboard", "kept")
@@ -1346,6 +1366,8 @@ def _kept_pinned_record(
         return from_here()
     if not _archive_carries(snap, package, version):
         return kept
+    # Asked before the package is published: a page in force already is not this step's.
+    was_in_force = _scripts_in_force(bot.slug) is not None
     art_dir = stage / "artifacts" / package
     try:
         _stage_artifact(snap, stage, package)
@@ -1362,9 +1384,9 @@ def _kept_pinned_record(
             # An artifacts/<P> appeared since there was none: judged as one here.
             return from_here()
     reason = reason or _write_page(bot.slug, content)
-    if not reason:
-        # The page in force now holds the archive's bytes, so its scripts are named.
-        _note_page_scripts(bot, content, page_scripts)
+    if not was_in_force:
+        # No page was in force before. One that is now came with the archive's package.
+        _note_page_scripts(bot, page_scripts)
     return outcome(reason)
 
 
@@ -1536,10 +1558,11 @@ def _install_dashboard(
     published add-only first. Neither changes the row; a page that could not be
     brought back is the Bot's ``older_pages_not_restored`` notice.
 
-    Once the installed record's page is written, its refresh scripts are counted into
-    *page_scripts* (:func:`_note_page_scripts`): the record came from the archive,
-    whichever package the page was written from. A kept record is counted as
-    :func:`_restore_kept_records_artifact` says.
+    A page that the installed record puts in force has its refresh scripts counted into
+    *page_scripts* (:func:`_note_page_scripts`): the record came from the archive and
+    none was here before it, whichever package the page was written from, and also when
+    the page was not rebuilt and a snapshot still here serves it. A kept record is
+    counted as :func:`_restore_kept_records_artifact` says.
     """
     slug = bot.slug
     dest_member = (MEMBERS_DIR_NAME, slug)
@@ -1607,9 +1630,12 @@ def _install_dashboard(
         return row("restored") if served else row("page_not_rebuilt", "artifact_missing")
     content = staged.checked or staged.here
     page = staged.page or _write_page(slug, content)
+    # No record was here before this one, so no page was in force. One that is now came
+    # with the record, also when this step could not rebuild the page: a snapshot of it
+    # that was still here serves it.
+    _note_page_scripts(bot, page_scripts)
     if page:
         return row("page_not_rebuilt", page)
-    _note_page_scripts(bot, content, page_scripts)
     _retained_pages(snap, mc, bot, stage, index, staged.pin, owned=owned, notices=notices)
     return row("restored")
 
@@ -1807,9 +1833,9 @@ def install_bot_stores(
     brought back); the caller merges them into each row.
 
     *page_scripts*, when given, is filled by Bot name with the number of refresh
-    scripts the dashboard page this step wrote declares, for a page whose record or
-    package came from the archive (:func:`_note_page_scripts`); a Bot whose page
-    declares none has no entry. The caller reports it as the ``page_scripts_off``
+    scripts the dashboard page this step put in force declares, for a page whose
+    record or package came from the archive (:func:`_note_page_scripts`); a Bot whose
+    page declares none has no entry. The caller reports it as the ``page_scripts_off``
     notice.
     """
     from kiro_crew.snapshot import _staging_is_pinned

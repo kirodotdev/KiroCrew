@@ -2628,8 +2628,8 @@ is in place (or it runs its template) and some retained version of the Bot's das
 pins a page the import could not rebuild, so a rollback to it shows
 the template page (`install_bot_stores(notices=...)`, see
 [dashboard instances](dashboard-instances.md)); `page_scripts_off` when the stores
-step wrote, from a record or a package the archive carried, a dashboard page that
-declares refresh scripts (`install_bot_stores(page_scripts=...)`, see
+step put in force, with a record or a package the archive carried, a dashboard page
+that declares refresh scripts (`install_bot_stores(page_scripts=...)`, see
 [dashboard instances](dashboard-instances.md))) adds one `items` line, does not make
 the Bot not whole and does not touch `refused_merges`; the steps' notices reach the
 row through `_notices_for`, crewmate-file notices first, and `_write_summary` appends

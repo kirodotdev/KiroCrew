@@ -765,14 +765,18 @@ The import's page gate
 (`portability_bot_stores._page_of`) validates them with the rest of the package, under
 today's policy (`validate_package`), and the digest it compares covers them, so a page
 is written with the scripts its record pinned or not at all. The import runs no script
-and adds no cron job for one. Where the stores step writes a Bot's current page from a
-record or a package the archive carried (`_install_dashboard`, and
-`_kept_pinned_record` after it published the carried package), it counts the page's
-`refresh` entries (`_note_page_scripts`) and the import names them: the Bot's
+and adds no cron job for one. Where the stores step puts a Bot's current page in force
+with a record or a package the archive carried, it counts the `refresh` entries of the
+page in force (`_note_page_scripts`, which asks the page sync's own
+`page_refresh.applied_refresh`) and the import names them: the Bot's
 `page_scripts_off` notice, `page_scripts` on its row, one `items` line with the count
-and the summary's `bot_page_scripts_off` (see [config](config.md)). A page rebuilt for
-a kept record from a package already here is not counted, and neither is a retained
-version's page. The jobs are the page sync's to add (`dashboard.page_refresh.sync`):
+and the summary's `bot_page_scripts_off` (see [config](config.md)). That is
+`_install_dashboard` for a record that was not here, also when its page was not
+rebuilt and a snapshot still here serves it, and `_kept_pinned_record` for a carried
+package when no page was in force before it. A page that was in force before the step
+is not counted, whatever the step wrote. Neither is a page rebuilt for a kept record
+from a package already here, nor a retained version's page. The jobs are the page
+sync's to add (`dashboard.page_refresh.sync`):
 a script this install's cron store has no job for, or a changed one, gets a job that is
 off until the owner turns it on in Schedule, and a job that already runs the same
 script keeps its on or off state, with the interval the page gives. A cron job the

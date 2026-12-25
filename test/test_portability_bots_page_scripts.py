@@ -267,18 +267,144 @@ def test_a_record_from_the_archive_over_a_package_already_here_names_its_scripts
 def test_a_kept_record_whose_package_comes_back_from_the_archive_names_its_scripts(
     homes, tmp_path
 ) -> None:
-    # The record is this install's own and the package it pins is lost: the archive's
-    # package is published, and the page is written from it.
+    # The record is this install's own. The package it pins and the page's snapshot are
+    # lost, so no page is in force. The archive's package is published and the page is
+    # written from it: the import put that page in force.
     homes.use("a")
     atlas = create_bot("Atlas")
     board = _apply(atlas, [_entry("ci", _CI), _entry("tickets", _TICKETS)])
     archive = export_archive(tmp_path / "a.zip")
     shutil.rmtree(data_home() / "artifacts" / board.package)
+    instance._page_snapshot_path(atlas.slug, board.digest).unlink()
+    with pytest.raises(page_refresh.PageUnreadable):
+        page_refresh.applied_refresh(atlas.slug)
 
     summary = apply_import_zip(archive, mode="merge")
 
     _assert_named(summary, 2)
     assert (data_home() / "artifacts" / board.package).is_dir()
+    assert len(page_refresh.applied_refresh(atlas.slug)[1]) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_kept_record_whose_page_stayed_in_force_names_nothing(homes, tmp_path) -> None:
+    # Only the package is lost. The record and the page's snapshot are here, so the page
+    # was in force all along, with both jobs on. The import brings the package back and
+    # puts no page in force.
+    homes.use("a")
+    atlas = create_bot("Atlas")
+    board = _apply(atlas, [_entry("ci", _CI), _entry("tickets", _TICKETS)])
+    crons = _crons()
+    assert await page_refresh.sync(crons, atlas.slug, atlas.name) == {
+        "kept": 0,
+        "added": 2,
+        "removed": 0,
+    }
+    for job in await page_refresh.refresh_jobs(crons, atlas.slug):
+        assert await crons.enable_job_async(job.id, True)  # the owner's yes
+    archive = export_archive(tmp_path / "a.zip")
+    shutil.rmtree(data_home() / "artifacts" / board.package)
+    assert len(page_refresh.applied_refresh(atlas.slug)[1]) == 2
+
+    summary = apply_import_zip(archive, mode="merge")
+
+    row = _row(summary, "Atlas")
+    assert row["dashboard"] == "restored", row
+    assert (data_home() / "artifacts" / board.package).is_dir()
+    assert "page_scripts_off" not in row["notices"], row
+    assert "page_scripts" not in row, row
+    assert "bot_page_scripts_off" not in summary
+    assert _script_lines(summary) == []
+    crons = _crons()
+    assert await page_refresh.sync(crons, atlas.slug, atlas.name) == {
+        "kept": 2,
+        "added": 0,
+        "removed": 0,
+    }
+    jobs = await page_refresh.refresh_jobs(_crons(), atlas.slug)
+    assert [job.enabled for job in jobs] == [True, True]
+
+
+@pytest.mark.asyncio
+async def test_a_record_from_the_archive_whose_page_an_old_snapshot_serves_names_its_scripts(
+    homes, tmp_path
+) -> None:
+    # The Bot's dashboard folder is lost and the page's snapshot is not. A second package
+    # here is bound to the same Bot, so the import does not rebuild the page from the
+    # first one. The record it installs still puts that page in force: the snapshot
+    # serves it.
+    homes.use("a")
+    atlas = create_bot("Atlas")
+    board = _apply(atlas, [_entry("ci", _CI)])
+    archive = export_archive(tmp_path / "a.zip")
+    shutil.rmtree(data_home() / "members" / atlas.slug / "dashboard")
+    other = dashboard_package(atlas.slug, "<p>other</p>")
+    ArtifactStore(data_home() / "artifacts").create(
+        name="other board",
+        content=dp.dump_package(dp.validate_package(other)),
+        kind=dp.DASHBOARD_KIND,
+        source="dashboard",
+    )
+
+    summary = apply_import_zip(archive, mode="merge")
+
+    row = _row(summary, "Atlas")
+    assert row["dashboard"] == "page_not_rebuilt", row
+    assert row["reasons"] == ["another_package_of_this_bot"], row
+    assert "page_scripts_off" in row["notices"], row
+    assert row["page_scripts"] == 1, row
+    assert _script_lines(summary) == [_LINE.format(count=1)]
+    assert summary["bot_page_scripts_off"] == ["Atlas (1)"]
+    assert instance.read(atlas.slug).package_digest == board.digest
+    # The page sync then adds the job for the script, off.
+    crons = _crons()
+    assert await page_refresh.sync(crons, atlas.slug, atlas.name) == {
+        "kept": 0,
+        "added": 1,
+        "removed": 0,
+    }
+    [job] = await page_refresh.refresh_jobs(crons, atlas.slug)
+    assert job.enabled is False
+
+
+@pytest.mark.asyncio
+async def test_a_replace_over_the_same_bot_names_its_job_as_paused_and_no_page(
+    homes, tmp_path
+) -> None:
+    # The destination has the Bot, its page in force and its job on. A Replace keeps the
+    # Bot's record, so it puts no page in force. It installs the archive's cron store, in
+    # which the job is paused, and names the job among the paused ones.
+    homes.use("a")
+    atlas = create_bot("Atlas")
+    _apply(atlas, [_entry("ci", _CI)])
+    crons = _crons()
+    assert await page_refresh.sync(crons, atlas.slug, atlas.name) == {
+        "kept": 0,
+        "added": 1,
+        "removed": 0,
+    }
+    [job] = await page_refresh.refresh_jobs(crons, atlas.slug)
+    assert await crons.enable_job_async(job.id, True)  # the owner's yes
+    archive = export_archive(tmp_path / "a.zip")
+
+    summary = apply_import_zip(archive, mode="replace")
+
+    row = _row(summary, "Atlas")
+    assert "page_scripts_off" not in row["notices"], row
+    assert "page_scripts" not in row, row
+    assert _script_lines(summary) == []
+    assert "bot_page_scripts_off" not in summary
+    assert job.name in summary["paused_crons"], summary
+    crons = _crons()
+    [after] = await page_refresh.refresh_jobs(crons, atlas.slug)
+    assert after.enabled is False
+    assert await page_refresh.sync(crons, atlas.slug, atlas.name) == {
+        "kept": 1,
+        "added": 0,
+        "removed": 0,
+    }
+    [after] = await page_refresh.refresh_jobs(_crons(), atlas.slug)
+    assert after.enabled is False
 
 
 #: Every top-level key a dashboard package may hold, and what the import does with it.
