@@ -28,6 +28,10 @@ pytestmark = [
     pytest.mark.skipif(
         terminal.platform_compat.IS_WINDOWS or not shutil.which("zsh"), reason="needs zsh"
     ),
+    # zsh reads the system's own start file whatever a test sets.
+    pytest.mark.skipif(
+        not terminal._zsh_start_env("t", {}), reason="this host's zshenv may deal with ZDOTDIR"
+    ),
 ]
 LOOP3 = "for i in 1 2\ndo echo $i\ndone"
 
@@ -54,8 +58,12 @@ async def _ready(tab) -> None:
         ("f() {\necho in f\n}\nf\n\n(exit 5)", 5, "in f"),
         ("echo a \\\n b", 0, "a b"),
         ("echo a\n)\necho b", 0, "a\nzsh: parse error near `)'\nb"),
-        ("ls /nope > log 2>&1; cat < log > out 2>/dev/null; wc -l < out; (exit 4)", 4, "1"),
-        ("x=$(ls /nope 2>&1 | wc -l) && echo $x 2>&1 | cat 2>/dev/null", 0, "1"),
+        (
+            "ls /nope > log 2>&1; cat < log > out 2>/dev/null; echo $(( $(wc -l < out) )); (exit 4)",
+            4,
+            "1",
+        ),
+        ("x=$(ls /nope 2>&1 | wc -l) && echo $((x)) 2>&1 | cat 2>/dev/null", 0, "1"),
         ("echo x!y; false", 1, "zsh: event not found: y"),
     ],
 )
@@ -90,7 +98,7 @@ async def test_a_hidden_answer_stays_hidden(real_tab):
         "trap 'true' DEBUG",
         "emulate sh",
         "alias -g local=nope s=nope; alias printf=nope builtin=nope return=nope",
-        "sleep 30 &!",
+        "true &!",
         "job() { sleep 0.1 & }; precmd_functions+=(job); setopt no_monitor",
     ],
 )
@@ -210,8 +218,8 @@ def _watch_marks(monkeypatch, note) -> None:
 @pytest.mark.parametrize(
     "rc,command",
     [
-        ("", "sleep 30 &"),
-        ("later() { sleep 30 & }", "for i in 1; do later; done"),
+        ("", "true &"),
+        ("later() { true & }", "for i in 1; do later; done"),
         ("exec > >(cat)", "for i in 1; do echo x; done"),
         ("exec 2> >(cat)", "for i in 1; do echo x >&2; done"),
     ],
@@ -337,6 +345,7 @@ async def test_a_command_stopped_from_elsewhere_has_not_ended(real_tab):
         await async_wait_until(lambda: sess.run_suspended)
         assert (sess.run_end, sess.run_lines, b"LATER" in tab.seen) == (None, 0, False)
         await tab.ws.send_bytes(b"kill -KILL %1\n")
+        await async_wait_until(lambda: b"killed" in tab.seen)
 
 
 async def test_a_slow_browser_does_not_end_a_block_half_way(real_tab, monkeypatch):

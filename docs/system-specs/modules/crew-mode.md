@@ -7033,6 +7033,7 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | State | For |
   |---|---|
   | The text may leave work behind: a lone `&`, `>(`, `<(` | the run |
+  | The text names a terminal device (`/dev/tty`, `/dev/pts`, `/dev/std…`, `/dev/fd`, `/proc/`): for `>log >/dev/tty` zsh copies the output with a helper it does not wait for | the run |
   | The command changed `$!` (a function that starts a job) | the rest of the tab |
   | The shell's own output or errors go elsewhere (`exec >file`) | the rest of the tab |
   | Paste marks are off (`unset zle_bracketed_paste`, `unsetopt zle`): nothing tells the typed line from the output, and as before no turn starts | the rest of the tab |
@@ -7042,7 +7043,7 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | No `zsh/system` or no `/dev/urandom` | the tab |
 
   Known limits: when one command sends the same output to a file and to the terminal
-  (`cmd > log > /dev/tty`), zsh copies it in the background, so the last lines can come after
+  (`cmd > log >&2`), zsh copies it in the background, so the last lines can come after
   the end mark. The terminal shows them and the exit code is right; the report lacks them. When one line of a block empties `preexec_functions` and a later line of it puts it back,
   the report can miss the first line's output; the exit code is right. A job a prompt hook starts does not count as
   the command's. A `preexec` hook that puts itself last at every prompt and prints text adds

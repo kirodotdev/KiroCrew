@@ -25,6 +25,7 @@ from kiro_crew.dashboard.handlers.terminal_session import run_editor_open
 from kiro_crew.dashboard.handlers.terminal_shell import _is_bash_shell
 from kiro_crew.dashboard.handlers.terminal_zsh_prompt import (
     _ZSH_MARK,
+    _ZSH_TERMINAL,
     _zsh_output,
     _zsh_start_env,
     is_zsh,
@@ -275,13 +276,15 @@ def _note_end_mark(sess: _TerminalSession, at: int, status: int | None, said: by
 _LEAVES_WORK = re.compile(rb"[<>]\(|(?<![&<>|])&(?![&>])")
 
 
-def lines_to_mark(data: bytes) -> int:
+def lines_to_mark(data: bytes, *, zsh: bool = False) -> int:
     """How many end marks a run sent as *data* waits for: one for each line.
 
     0 for a command that may leave work behind: the end of its line is not the end of
     its output, so our marks count for nothing and what the terminal shows decides.
     Bash takes a line at CR and at LF, so CRLF is two, the second blank.
     """
+    if zsh and _ZSH_TERMINAL.search(data):
+        return 0
     return 0 if _LEAVES_WORK.search(data) else data.count(b"\r") + data.count(b"\n")
 
 

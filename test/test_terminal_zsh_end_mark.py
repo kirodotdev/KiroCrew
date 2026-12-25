@@ -122,6 +122,21 @@ TABLE = [
     ("cmd &", "sleep 9 &", "s{off}\n{C}[1] 7\n{0}" + NEXT, NO),
     ("cmd &!", "sleep 9 &!", "s{off}\n{C}{0}" + NEXT, NO),
     ("> >()", "make > >(tee l)", "m{off}\n{C}a\n{2}" + NEXT, NO),
+    # A terminal device in the text: zsh may copy the output to it behind the prompt's back.
+    (">file >/dev/tty", "seq 9 >l >/dev/tty; :", "m{off}\n{C}a\n{0}" + NEXT, (True, None, "a")),
+    ("loop to stderr's file", "for i in 1; do a >/dev/stderr; done", "m{off}\n{C}{0}" + NEXT, NO),
+    (
+        ">file 2>&1, and >&2",
+        "for i in 1; do a >x 2>&1 || b >&2; done",
+        "m{off}\n{C}{2}" + NEXT,
+        (True, 2, ""),
+    ),
+    (
+        "2>/dev/null",
+        "for i in 1; do a 2>/dev/null; done",
+        "m{off}\n{C}a\n{0}" + NEXT,
+        (True, 0, "a"),
+    ),
     # Its output cannot be told from the rest (no paste marks, no fill of zsh's own).
     ("paste marks off", "ls", "ls\n{C}a\n{3}" + P, NO),
     ("paste marks off, loop", LOOP3, "for\ndo\ndone\n{C}1\n2\n{0}" + P, NO),
@@ -261,6 +276,7 @@ async def test_a_bash_tab_knows_nothing_of_zshs_marks(instant):
     await terminal._record_and_forward_terminal_output(sess, SP + _mark(3))
     assert sess.run_end[1:] == (3, b"me@host:~$ cat\r\n" + theirs + SP)
     assert sess.run_marks == 1
+    assert terminal.lines_to_mark(b"make >l >/dev/tty\n") == 1
 
 
 # -- the start file ------------------------------------------------------------------
@@ -284,7 +300,8 @@ def test_the_start_file_is_shipped_and_nothing_else():
     [({}, "t0k:0"), ({"ZDOTDIR": ""}, "t0k:1:"), ({"ZDOTDIR": "/a b:c"}, "t0k:1:/a b:c")],
     ids=["unset", "empty", "set"],
 )
-def test_the_users_zdotdir_is_handed_over(inherited, want):
+def test_the_users_zdotdir_is_handed_over(monkeypatch, tmp_path, inherited, want):
+    monkeypatch.setattr(terminal, "_SYSTEM_ZSHENV", (tmp_path / "zshenv",))
     assert terminal._zsh_start_env("t0k", inherited) == {
         "ZDOTDIR": str(terminal._ZSH_START_DIR),
         "_KIROCREW_ZSH": want,

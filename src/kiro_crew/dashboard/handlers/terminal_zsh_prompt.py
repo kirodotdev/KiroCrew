@@ -29,7 +29,7 @@ _ZSH_START_DIR = Path(__file__).parent / "zsh_start"
 
 #: The files zsh reads before ours. One may choose the user's folder by whether ``ZDOTDIR``
 #: is set, so ours must not be there then.
-_SYSTEM_ZSHENV = (Path("/etc/zshenv"), Path("/etc/zsh/zshenv"))
+_SYSTEM_ZSHENV = (Path(os.sep, "etc", "zshenv"), Path(os.sep, "etc", "zsh", "zshenv"))
 
 #: Our start mark (no status, no count) or end mark: (status, id).
 _ZSH_MARK = re.compile(rb"\x1b\]133;(?:C|D;(\d{1,3}));aid=([0-9a-f]{32})\x07")
@@ -39,6 +39,10 @@ _ZSH_MARK = re.compile(rb"\x1b\]133;(?:C|D;(\d{1,3}));aid=([0-9a-f]{32})\x07")
 _PROMPT_SP = re.compile(
     rb"(?:\x1b\[[\d;]*m|\x1b\(B|\x0f)+[%#](?:\x1b\[[\d;]*m|\x1b\(B|\x0f)+ +\r *\r"
 )
+
+#: A terminal device in a command's text. For ``>log >/dev/tty`` zsh copies the output with a
+#: helper that it does not wait for, so the last of it can come after the end mark.
+_ZSH_TERMINAL = re.compile(rb"/dev/(?:tty|pts|std|fd)|/proc/")
 
 #: The output kept of one run, as much as the scrollback holds.
 _KEPT_MAX = 50 * 1024

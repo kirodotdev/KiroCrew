@@ -1581,6 +1581,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SYSTEM_ZSHENV,
         _ZSH_MARK,
         _ZSH_START_DIR,
+        _ZSH_TERMINAL,
         _zsh_output,
         _zsh_start_env,
         is_zsh,
