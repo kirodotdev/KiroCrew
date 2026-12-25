@@ -178,6 +178,9 @@ def _find_launched(
     listed: Sequence[tuple[AppRef, str, str]],
     who: LaunchIdentity,
     target: str,
+    sessions: Sequence[tuple[int, int]] = (),
+    started_at: float | None = None,
+    refuse: Callable[[AppRef], str | None] | None = None,
 ) -> AppRef | None:
     """The window of the app a launch resolved to, by its executable or Flatpak id.
 
@@ -194,6 +197,15 @@ def _find_launched(
     program saved as ``gnome-calculator`` in the user's home has that name, so
     the process must also run a file only root can have written, as the
     catalog requires of the program it launches.
+
+    *sessions* are the sessions this launch's own start created
+    (:func:`launch_linux.spawned_session`). For a launch no name or script may find
+    (:func:`launch_linux.identified_only_by_session`: a shell wrapper that execs the
+    program, an entry that runs a module or a class), when nothing matched by name or
+    script, a process in one that runs a trusted file is the launched app, in the last
+    poll of the wait after the start (*started_at*, :func:`launch_linux.session_match_due`)
+    only: until then the name or script may still find the window. Only this call's
+    start is known, so a copy started earlier is not found that way.
     """
     keys = _launch_keys(who, target)
     hits = [
@@ -201,7 +213,21 @@ def _find_launched(
         for app, exe_name, flatpak_id in listed
         if _runs_launched(self, who, keys, app.pid, exe_name, flatpak_id)
     ]
-    apps = _per_process(hits)
+    if not hits and sessions and _session_match_due(who, started_at):
+        # Only when no name or script matched, for a launch they may never match, so
+        # every launch they find takes the same window, and gets the same refusal. A
+        # process the policy would refuse is left out, so the session never turns
+        # "no window appeared" into a refusal; it is judged by the window that stands
+        # for it, as run_launch judges one, so it is dropped whole, never one window.
+        from kiro_crew.computer_use import launch_linux
+
+        in_session = [
+            app for app, _exe, _flatpak in listed if _in_launched_session(self, app.pid, sessions)
+        ]
+        own = launch_linux.launched_session_windows(in_session, {pid for pid, _ in sessions})
+        apps = [app for app in _per_process(own) if refuse is None or not refuse(app)]
+    else:
+        apps = _per_process(hits)
     if not apps:
         return None
     return apps[0] if len(apps) == 1 else floors.representative_window(apps)
@@ -236,6 +262,28 @@ def _runs_launched(
     return (
         bool(keys & {exe_name.casefold(), flatpak_id.casefold()})
         or launch_linux.runs_script(who.script, pid, proc_root=backend._proc_root)
+    ) and backend._exe_trusted(os.path.join(backend._proc_root, str(pid), "exe"))
+
+
+def _session_match_due(who: LaunchIdentity, started_at: float | None) -> bool:
+    """Whether a launch's session may be asked now: see :meth:`_find_launched`."""
+    from kiro_crew.computer_use import launch_linux
+
+    return (
+        started_at is not None
+        and launch_linux.identified_only_by_session(who.script)
+        and launch_linux.session_match_due(started_at)
+    )
+
+
+def _in_launched_session(
+    backend: LinuxBackend, pid: int, sessions: Sequence[tuple[int, int]]
+) -> bool:
+    """Whether process *pid* is in a session this launch's start led, and runs a trusted file."""
+    from kiro_crew.computer_use import launch_linux
+
+    return launch_linux.in_spawned_session(
+        pid, sessions, proc_root=backend._proc_root
     ) and backend._exe_trusted(os.path.join(backend._proc_root, str(pid), "exe"))
 
 
@@ -288,6 +336,11 @@ def launch_app(
         cells: list[tuple[int, int]] = []
         deadline = self._clock() + LAUNCH_WINDOW_TIMEOUT_SECS + DISPATCH_DEADLINE_SECS
         vetted: list[str] = []
+        # The session this call's own start led (one per start), for the wait after it,
+        # and the started process, held so its exited leader stays unreaped until then.
+        spawned: list[tuple[int, int]] = []
+        started: list[float] = []
+        held: list[object] = []
 
         # The last listing a lookup read, on routes ``wa`` and ``wx``: what it could
         # not read in full may hold the app's window.
@@ -297,7 +350,17 @@ def launch_app(
             if private and owner is not None:
                 cells.append(owner.spawn_app(target, env))
             else:
-                launch_linux.spawn_detached(target, spawn_env)
+                child = launch_linux.spawn_detached(target, spawn_env)
+                held.append(child)
+                pid: object = getattr(child, "pid", child)
+                session = (
+                    launch_linux.spawned_session(pid, proc_root=self._proc_root)
+                    if isinstance(pid, int)
+                    else None
+                )
+                if session is not None:
+                    spawned.append(session)
+                    started.append(launch_linux._monotonic())
 
         def identity(target: str, display: str) -> LaunchIdentity:
             vetted.append(target)
@@ -339,7 +402,12 @@ def launch_app(
             return launch(
                 lambda name: _find_in(self._apps(deadline)[0], name),
                 lambda who: self._find_launched(
-                    kept(self._listed_frames(deadline)).windows, who, vetted[-1]
+                    kept(self._listed_frames(deadline)).windows,
+                    who,
+                    vetted[-1],
+                    spawned,
+                    started[-1] if started else None,
+                    refuse_launched,
                 ),
             )
         from kiro_crew.computer_use import linux_session, linux_wayland
@@ -355,6 +423,9 @@ def launch_app(
                         [(_app_ref(w), w.exe_name, w.flatpak_id) for w in self._list(sess)],
                         who,
                         vetted[-1],
+                        spawned,
+                        started[-1] if started else None,
+                        refuse_launched,
                     ),
                 )
             else:
@@ -364,7 +435,12 @@ def launch_app(
                         name,
                     ),
                     lambda who: self._find_launched(
-                        kept(self._observed(sess, deadline)).windows, who, vetted[-1]
+                        kept(self._observed(sess, deadline)).windows,
+                        who,
+                        vetted[-1],
+                        spawned,
+                        started[-1] if started else None,
+                        refuse_launched,
                     ),
                 )
             app = result.app

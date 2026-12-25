@@ -29,7 +29,8 @@ import shutil
 import socket
 import stat
 import subprocess
-from collections.abc import Mapping
+import time
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,8 +38,11 @@ from kiro_crew import platform_compat
 from kiro_crew.bounded_read import bounded_read_regular_file
 from kiro_crew.computer_use import desktop_env, desktop_session, x11_wire
 from kiro_crew.computer_use.types import (
+    LAUNCH_POLL_INTERVAL_SECS,
+    LAUNCH_WINDOW_TIMEOUT_SECS,
     TOOL_LIST_APPS,
     AmbiguousLaunchTarget,
+    AppRef,
     ComputerUseError,
     LaunchIdentity,
     LaunchScript,
@@ -506,6 +510,86 @@ def exe_name(pid: int, *, proc_root: str = "/proc") -> str:
     return os.path.basename(target)
 
 
+def spawned_session(pid: int, *, proc_root: str = "/proc") -> tuple[int, int] | None:
+    """``(pid, start ticks)`` of a process :func:`spawn_detached` just started, or None.
+
+    It leads a session of its own (``start_new_session``), so its session id is its pid;
+    the start time tells it from a later process that reuses the number.
+    """
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    stat = platform_compat.read_proc_stat(pid, proc_root=Path(proc_root))
+    if stat is None or stat.session != pid or stat.start_ticks is None:
+        return None
+    return pid, stat.start_ticks
+
+
+#: Interpreters of a ``#!`` wrapper that execs the real program: once it has, no
+#: process names the wrapper, so the launch's name and script never match.
+_SHELL_INTERPRETERS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "mksh"})
+
+
+def identified_only_by_session(script: "LaunchScript | None") -> bool:
+    """Whether a launch running *script* may be found by no name or script.
+
+    True for an interpreter entry whose script identifies nothing (a module, a class,
+    a relative path) and for a ``#!`` shell wrapper, which may exec a program by
+    another name. Only such a launch, when nothing matched by name or script, is found
+    by the session its own start led (:func:`in_spawned_session`).
+    """
+    if script is None:
+        return False
+    if script.interpreter_led:
+        return not script.words
+    return bool(script.interpreters & _SHELL_INTERPRETERS)
+
+
+#: The clock the post-start window wait reads (``backend.await_launched_window``).
+_monotonic = time.monotonic
+
+
+def session_match_due(started_at: float, timeout: float = LAUNCH_WINDOW_TIMEOUT_SECS) -> bool:
+    """Whether the window wait a start at *started_at* began is in its last poll.
+
+    The session is asked only then: until the wait ends, the name or script may still
+    find the window, and must, as it would without the session.
+    """
+    return _monotonic() >= started_at + timeout - LAUNCH_POLL_INTERVAL_SECS
+
+
+def launched_session_windows(apps: "Sequence[AppRef]", leaders: "Collection[int]") -> list[AppRef]:
+    """Which of *apps* (windows in a launch's session) stand for the launched app.
+
+    The leader's own windows when it has one: it is the process the launch started, or
+    the program it execs. Else the windows of the one other process with any, and none
+    when several processes have windows: another app the launched one started (a
+    browser it opened) is not taken for it by listing order.
+    """
+    own = [app for app in apps if app.pid in leaders]
+    if own:
+        return own
+    return list(apps) if len({app.pid for app in apps}) == 1 else []
+
+
+def in_spawned_session(
+    pid: int, sessions: "Collection[tuple[int, int]]", *, proc_root: str = "/proc"
+) -> bool:
+    """Whether *pid* belongs to one of *sessions* (from :func:`spawned_session`).
+
+    The session's leader must still be the process that was started: once it is gone,
+    its session does not stand for the launch.
+    """
+    if not sessions or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    stat = platform_compat.read_proc_stat(pid, proc_root=Path(proc_root))
+    if stat is None or stat.session is None:
+        return False
+    return any(
+        stat.session == leader and spawned_session(leader, proc_root=proc_root) == (leader, started)
+        for leader, started in sessions
+    )
+
+
 def flatpak_app_id(pid: int, *, proc_root: str = "/proc") -> str:
     """The Flatpak app id *pid* runs as (``name=`` in its ``.flatpak-info``), or ``""``.
 
@@ -603,8 +687,12 @@ def _flatpak_display_refusal(target: str, env: Mapping[str, str]) -> str:
     return ERR_FLATPAK_DISPLAY.format(name=launch_key(target.split("\0")[1:]), detail=detail)
 
 
-def spawn_detached(target: str, env: Mapping[str, str]) -> None:
+def spawn_detached(target: str, env: Mapping[str, str]) -> "subprocess.Popen[bytes]":
     """Start *target* (from :func:`resolve_target`) detached, with no extra arguments.
+
+    Returns the started process, which leads a session of its own. A caller that keeps
+    the object while it waits for the window keeps an exited leader unreaped, so its
+    ``/proc`` entry still names the session (:func:`in_spawned_session`).
 
     *env* is the whole environment the app gets (:func:`spawn_env`); nothing of the
     gateway's own environment is inherited. A Flatpak app whose X11 display socket
@@ -614,7 +702,7 @@ def spawn_detached(target: str, env: Mapping[str, str]) -> None:
     if refusal:
         raise ComputerUseError(refusal)
     program, *argv = target.split("\0")
-    subprocess.Popen(  # noqa: S603 - argv is a vetted, root-owned desktop entry
+    child = subprocess.Popen(  # noqa: S603 - argv is a vetted, root-owned desktop entry
         argv or [program],
         executable=program,
         stdin=subprocess.DEVNULL,
@@ -625,6 +713,7 @@ def spawn_detached(target: str, env: Mapping[str, str]) -> None:
         cwd=os.path.expanduser("~"),
         env=env,
     )
+    return child
 
 
 __all__ = [
@@ -633,16 +722,21 @@ __all__ = [
     "exe_name",
     "executed_name",
     "flatpak_app_id",
+    "identified_only_by_session",
+    "in_spawned_session",
     "installed_apps",
     "launch_key",
     "launched_script",
+    "launched_session_windows",
     "parse_entry",
     "resolve_program",
     "resolve_target",
     "runs_own_sandbox",
     "runs_script",
+    "session_match_due",
     "spawn_detached",
     "spawn_env",
+    "spawned_session",
     "strip_field_codes",
     "target_identity",
 ]
