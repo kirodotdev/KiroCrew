@@ -7048,7 +7048,11 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   the report can miss the first line's output; the exit code is right. A job a prompt hook starts does not count as
   the command's. A `preexec` hook that puts itself last at every prompt and prints text adds
   that text to the output; the end and the exit code stay right (powerlevel10k's is such a
-  hook and prints none). Their `DEBUG` trap fires for our hooks. `set` shows the id.
+  hook and prints none). The user's `.zshenv` is read from ours with `source`, as kitty and
+  VS Code do it. Inside it, `$0`, `ZSH_EVAL_CONTEXT` and the call stack differ, so one that
+  picks its folder by one of these can load other files. (Turning `function_argzero` off
+  around it gives the right `$0` there and a wrong one in every plugin it loads.) Their
+  `DEBUG` trap fires for our hooks. `set` shows the id.
 - **One turn starts for it** (decided in `docs/decisions/2026-12-24-the-agent-continues-by-itself-when-a-terminal-command-the-user-ran-ends.md`;
   `dashboard/terminal_run_wake.py`, the same
   `enqueue_or_run_prompt` path as a workflow's follow-up: an `inject` row,
