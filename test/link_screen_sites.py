@@ -207,6 +207,7 @@ DECLARED_SITES = frozenset(
         ("history.py", "ConversationLog.delete_memory_consolidation_session"),
         ("history_archive_text.py", "finish_staged_archives"),
         ("history_projection.py", "SessionMetadataProjection.delete_session"),
+        ("history_rewrite.py", "_keep_undecodable_copy"),
         ("history_search_listing.py", "listing_row"),
         ("history_threads.py", "_write_thread_sidecar"),
         ("history_threads.py", "read_threads"),

@@ -70,7 +70,7 @@ from kiro_crew.history import (
     transcript_stem,
 )
 from kiro_crew.history_projection import DISPLAY_ONLY_ROLES
-from kiro_crew.history_rewrite import rewrite_transcript
+from kiro_crew.history_rewrite import is_utf8_file, rewrite_transcript, undecodable_copies
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -452,6 +452,20 @@ def _migrate_one(
             log, channel_stem, channel_meta, orphan_stem, orphan_meta
         ):
             return False
+        # The merge rewrites both files' rows and retires the orphan with its
+        # folder, so bytes that are not UTF-8 (read as U+FFFD) would be lost for
+        # good, and so would a byte-exact copy a repair kept in the orphan's
+        # folder: both files stay.
+        for path in (channel_path, orphan_path):
+            if not is_utf8_file(path) or (path == orphan_path and undecodable_copies(path)):
+                logger.warning(
+                    "channel transcript migration: %s holds bytes that are not UTF-8 "
+                    "or keeps a copy of them; leaving %s and %s unmerged",
+                    path.name,
+                    channel_stem,
+                    orphan_stem,
+                )
+                return False
         orphan_messages = list(log.read_messages(orphan_stem))
         channel_messages = list(log.read_messages(channel_stem))
         if cron_copy and not _leads_with_cron_row(channel_messages, orphan_messages):
