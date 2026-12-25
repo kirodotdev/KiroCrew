@@ -281,15 +281,42 @@ def _windows_fs(monkeypatch, symlink=""):
     One regular file ``C:\\w\\Proj\\Allow.txt`` and a junction ``C:\\w\\jlink``
     to ``C:\\w\\Proj``. Case is folded to match a name, never to spell it.
     *symlink*, when given, is one more path that is a symlink to that file.
+    ``PROJ~1`` and ``ALLOW~1.TXT`` are the 8.3 short names of the folder and the
+    file: ``realpath`` and ``GetLongPathNameW`` answer their long names.
     """
     on_disk = "C:\\w\\Proj\\Allow.txt"
     junction, junction_target = "C:\\w\\jlink", "C:\\w\\Proj"
+    on_disk_names = {"w": "w", "proj": "Proj", "allow.txt": "Allow.txt", "jlink": "jlink"}
+    short = {"proj~1": "Proj", "allow~1.txt": "Allow.txt"}
+    short_of = {long.lower(): name.upper() for name, long in short.items()}
+    in_junction = junction + "\\Allow.txt"
+    present = {
+        ntpath.normcase(p)
+        for p in ("C:\\", "C:\\w", junction_target, on_disk, junction, in_junction)
+    }
+
+    def expand(path: str) -> str:
+        """The Win32 layer's reading: a trailing dot or space dropped, names as on disk."""
+        drive, rest = path[:3], path[3:]
+        parts = []
+        for part in rest.split("\\"):
+            name = part.rstrip(". ").lower()
+            parts.append(short.get(name) or on_disk_names.get(name) or part)
+        return drive + "\\".join(parts)
+
+    def shorten(path: str) -> str:
+        drive, rest = path[:3], path[3:]
+        return drive + "\\".join(short_of.get(part.lower(), part) for part in rest.split("\\"))
 
     def realpath(path: str) -> str:
+        path = expand(path)
         folded = ntpath.normcase(path)
         if folded.startswith(ntpath.normcase(junction) + "\\"):
             return junction_target + path[len(junction) :]
         return on_disk if folded == ntpath.normcase(on_disk) else path
+
+    def lexists(path: str) -> bool:
+        return ntpath.normcase(expand(path)) in present
 
     def first_linked_ancestor(path: str) -> str | None:
         parents = []
@@ -298,8 +325,22 @@ def _windows_fs(monkeypatch, symlink=""):
             parents.append(path)
         return next((p for p in reversed(parents) if p == symlink), None)
 
-    fake_path = SimpleNamespace(realpath=realpath, normcase=ntpath.normcase)
+    fake_path = SimpleNamespace(
+        realpath=realpath,
+        normcase=ntpath.normcase,
+        lexists=lexists,
+        dirname=ntpath.dirname,
+        basename=ntpath.basename,
+        join=ntpath.join,
+    )
     monkeypatch.setattr(trust_patterns, "os", SimpleNamespace(path=fake_path))
+    monkeypatch.setattr(
+        trust_patterns, "_long_path_name", lambda p: expand(p) if lexists(p) else None
+    )
+    monkeypatch.setattr(
+        trust_patterns, "_short_path_name", lambda p: shorten(expand(p)) if lexists(p) else None
+    )
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
     monkeypatch.setattr(platform_compat, "is_link_or_junction", lambda path: path == symlink)
     monkeypatch.setattr(platform_compat, "first_linked_ancestor", first_linked_ancestor)
 
@@ -337,6 +378,55 @@ def test_a_folder_link_to_a_case_variant_sibling_withholds_the_grant_on_windows(
     _windows_fs(monkeypatch, symlink="C:\\w\\proj")
     assert path_trust_unresolved("C:\\w\\proj\\Allow.txt")
     assert not path_trust_unresolved("C:\\w\\Proj\\Allow.txt")
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "C:\\w\\PROJ~1\\Allow.txt",  # a short folder name, as a short %TEMP% spells it
+        "C:\\w\\Proj\\ALLOW~1.TXT",  # a short file name
+        "c:\\w\\proj~1\\allow~1.txt",  # both, in another case
+        "C:\\w\\PROJ~1\\new.txt",  # a file still to be written under a short folder name
+    ],
+)
+def test_an_8dot3_short_spelling_is_not_a_link_on_windows(monkeypatch, spelling):
+    _windows_fs(monkeypatch)
+    assert not path_trust_unresolved(spelling)
+
+
+def test_a_link_under_a_short_spelling_still_withholds_the_grant_on_windows(monkeypatch):
+    _windows_fs(monkeypatch, symlink="C:\\w\\PROJ~1")
+    assert path_trust_unresolved("C:\\w\\PROJ~1\\Allow.txt")
+
+
+def test_a_short_spelling_that_cannot_be_expanded_withholds_the_grant(monkeypatch):
+    _windows_fs(monkeypatch)
+    monkeypatch.setattr(trust_patterns, "_long_path_name", lambda p: None)
+    assert path_trust_unresolved("C:\\w\\PROJ~1\\Allow.txt")
+
+
+def test_a_junction_under_a_short_file_name_still_withholds_the_grant(monkeypatch):
+    _windows_fs(monkeypatch)
+    assert path_trust_unresolved("C:\\w\\jlink\\ALLOW~1.TXT")
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "C:\\w\\PROJ.\\Allow.txt",  # a trailing dot the Win32 layer drops
+        "C:\\w\\Proj \\Allow.txt",  # a trailing space it drops
+        "C:\\w\\Proj\\Allow.txt.",
+    ],
+)
+def test_a_spelling_win32_normalises_is_not_taken_for_a_short_name(monkeypatch, spelling):
+    _windows_fs(monkeypatch)
+    assert path_trust_unresolved(spelling)
+
+
+def test_a_short_spelling_withholds_the_grant_off_windows(monkeypatch):
+    _windows_fs(monkeypatch)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    assert path_trust_unresolved("C:\\w\\PROJ~1\\Allow.txt")
 
 
 def test_path_scope_trust_needs_harness_provenance():

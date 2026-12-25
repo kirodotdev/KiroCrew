@@ -171,6 +171,82 @@ def path_trust_key(tool_name: str, path: str) -> str:
     return f"{_PATH_TRUST_KEY_PREFIX}{tool}:{target}"
 
 
+def _win_path_name(api: str, path: str) -> str | None:
+    """``GetLongPathNameW`` or ``GetShortPathNameW`` (*api*) of an existing *path*.
+
+    Each only swaps 8.3 short and long names of the components; no link is followed.
+    Windows only; ``None`` on any failure.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        call = getattr(kernel32, api)
+        call.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+        call.restype = wintypes.DWORD
+        needed = call(path, None, 0)
+        if not needed:
+            return None
+        buf = ctypes.create_unicode_buffer(needed)
+        written = call(path, buf, needed)
+        if not 0 < written < needed:
+            return None
+        return str(buf.value)
+    except Exception:  # noqa: BLE001 - an unexpandable spelling stays unexplained
+        logger.debug("path grant: %s failed", api, exc_info=True)
+        return None
+
+
+def _long_path_name(path: str) -> str | None:
+    """*path* with each 8.3 short name expanded to its on-disk long name."""
+    return _win_path_name("GetLongPathNameW", path)
+
+
+def _short_path_name(path: str) -> str | None:
+    """*path* with each component spelled by its 8.3 short name, where it has one."""
+    return _win_path_name("GetShortPathNameW", path)
+
+
+def _only_short_names(path: str, long_form: str) -> bool:
+    """Whether *path* differs from *long_form* only by 8.3 short names of its folders and file.
+
+    Each component that differs (letter case aside) must be exactly the short name
+    the file system gives that entry, so no other spelling the Win32 layer would
+    also normalise to it (a trailing dot or space, say) passes.
+    """
+    parts, long_parts = path.split("\\"), long_form.split("\\")
+    if len(parts) != len(long_parts):
+        return False
+    for i, (part, long_part) in enumerate(zip(parts, long_parts)):
+        if os.path.normcase(part) == os.path.normcase(long_part):
+            continue
+        short = _short_path_name("\\".join(long_parts[: i + 1]))
+        if short is None or os.path.normcase(short.split("\\")[-1]) != os.path.normcase(part):
+            return False
+    return True
+
+
+def _long_spelling(path: str) -> str | None:
+    """*path* with the 8.3 short names of its existing part expanded, or ``None``.
+
+    A file about to be written need not exist yet, so the deepest existing ancestor
+    is expanded and the rest of *path* appended as spelled.
+    """
+    head, tail = path, ""
+    while not os.path.lexists(head):
+        parent = os.path.dirname(head)
+        if parent == head:
+            return None
+        name = os.path.basename(head)
+        tail = os.path.join(name, tail) if tail else name
+        head = parent
+    long_head = _long_path_name(head)
+    if long_head is None:
+        return None
+    return os.path.join(long_head, tail) if tail else long_head
+
+
 def path_trust_unresolved(path: str) -> bool:
     """Whether *path* names a link, or sits under one, on this host.
 
@@ -178,6 +254,8 @@ def path_trust_unresolved(path: str) -> bool:
     is offered and honoured only when this is False, so a link swapped in under a
     granted path makes the call ask again rather than write where the link points.
     """
+    from kiro_crew import platform_compat
+
     try:
         real = os.path.realpath(path)
         if real == path:
@@ -188,9 +266,17 @@ def path_trust_unresolved(path: str) -> bool:
         # link to a sibling whose name differs only in case (a case-sensitive
         # NTFS directory), so the path and its ancestors are checked for a link.
         if os.path.normcase(real) != os.path.normcase(path):
-            return True
-        from kiro_crew import platform_compat
-
+            # Windows gives a file an 8.3 short spelling too (a short %TEMP%), and
+            # realpath answers the long one. Only that difference is explained here:
+            # with its short names expanded (no link followed), the path must then
+            # spell the same file as realpath does, and the link checks below still run.
+            long_form = _long_spelling(path) if platform_compat.IS_WINDOWS else None
+            if (
+                long_form is None
+                or os.path.normcase(real) != os.path.normcase(long_form)
+                or not _only_short_names(path, long_form)
+            ):
+                return True
         return (
             platform_compat.is_link_or_junction(path)
             or platform_compat.first_linked_ancestor(path) is not None
