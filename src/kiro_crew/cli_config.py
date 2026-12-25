@@ -41,6 +41,7 @@ from kiro_crew.config.loader import (
 from kiro_crew.config.paths import config_dir
 from kiro_crew.config.resolution import (
     _SECTION_KEYS_EMITTED_ELSEWHERE,
+    _canonical_renamed_keys,
     _deep_merge,
     drop_extra_section_keys,
     overlay_keys_not_in_effect,
@@ -551,11 +552,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # Per top-level key, as the keyed writes judge theirs: for ``--local``
             # the value that loads, merged over config.json. A top-level key with a
             # literal dot names no section the loader reads, so it moves nothing.
-            moves = [
-                (top, file_before[0].get(top, _MISSING), data.get(top, _MISSING))
-                for top in dict.fromkeys([*file_before[0], *data])
-                if "." not in top
-            ]
+            moves = _document_moves(file_before[0], data)
             if use_local:
                 moves = [
                     (top, _loaded_at(top, old), _loaded_at(top, new)) for top, old, new in moves
@@ -956,6 +953,9 @@ def _edit_config_endorsed(editor: str) -> None:
             sys.exit(1)
         keep = False
         print(f"✅ Saved {config_path()}")
+        # As a ``--file`` install judges its document: the top-level keys of the
+        # file before the edit and after it.
+        _print_restart_hint(_document_moves(original_doc, data), base=True)
     finally:
         if not keep:
             shutil.rmtree(staging, ignore_errors=True)
@@ -1265,9 +1265,10 @@ def _read_overlay() -> dict:
     # endorsed (or a deleted file with an endorsed copy) answers like the load.
     try:
         raw = json.loads(read_endorsed_config_text(config_local_path()))
-    except (OSError, ValueError):
-        # ValueError covers malformed JSON and invalid UTF-8 alike; either way the
-        # overlay is treated as carrying nothing.
+    except (OSError, ValueError, RecursionError):
+        # ValueError covers malformed JSON and invalid UTF-8 alike, RecursionError a
+        # document nested past the decoder's limit; as for the loader, the overlay
+        # is treated as carrying nothing.
         return {}
     return raw if isinstance(raw, dict) else {}
 
@@ -1276,7 +1277,7 @@ def _read_base() -> dict:
     """Return ``config.json`` as a dict, or ``{}`` when absent or unreadable."""
     try:
         raw = json.loads(read_endorsed_config_text(config_path()))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return raw if isinstance(raw, dict) else {}
 
@@ -1382,6 +1383,24 @@ def _print_overlay_shadowed_keys(keys: list[str]) -> None:
         )
 
 
+def _document_moves(before: dict, after: dict) -> list[tuple[str, object, object]]:
+    """The moves of a write that replaced document *before* with document *after*.
+
+    One ``(key, before, after)`` per top-level key that holds no literal dot, with
+    ``_MISSING`` where a document does not hold the key, in the order the keys first
+    appear (the old document's, then the new one's). A top-level key with a literal
+    dot names no section the loader reads, so it is left out. An older spelling of a
+    renamed key (``agent.yolo``) also moves its current name, as the loader reads it,
+    so that name's restart mark is checked.
+    """
+    before, after = _canonical_renamed_keys(before), _canonical_renamed_keys(after)
+    return [
+        (top, before.get(top, _MISSING), after.get(top, _MISSING))
+        for top in dict.fromkeys([*before, *after])
+        if "." not in top
+    ]
+
+
 def _print_restart_hint(
     moves: list[tuple[str, object, object]],
     base: bool = False,
@@ -1389,7 +1408,8 @@ def _print_restart_hint(
     """Say that a running gateway keeps the old value of the ``restart=True`` keys a set moved.
 
     *moves* holds one ``(key, before, after)`` per key the write replaced: one for a
-    keyed ``config set``, one per top-level key for a ``--file`` document. The config
+    keyed ``config set``, and for a ``--file`` document or a ``config edit`` save one
+    per top-level key (:func:`_document_moves`). The config
     watcher reloads such a key but no applier adopts it, so each leaf the
     write set or dropped whose value moved and that the overlay does not shadow (a
     shadowed one never loads) is checked on its own, as ``config defaults --adopt``
