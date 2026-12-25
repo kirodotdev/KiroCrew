@@ -226,11 +226,13 @@ def test_a_failed_retry_still_lets_the_waiting_completion_in(tmp_path: Path) -> 
     run = _Run(tmp_path, _lost_session(), retry_error=RuntimeError("boom"))
     run.fire()
     assert run.status == "error"
-    _first, retry = run.turns
-    # The gap closed with the failed retry, and the completion took the session the
-    # retry left to its sub-agents instead of waiting for good.
-    assert run.injected == {"child-1": retry}
-    assert len(run.started) == 2
+    # The gap closed with the failed retry, so the completion did not wait for good.
+    # The run failed for good, so the retry ended its conversation with its sub-agents
+    # (``_end_failed_cron_turn``): the woken completion's claim comes back as a new
+    # session, which it resets as a gone parent, and nothing is injected.
+    assert len(run.turns) == 2
+    assert run.injected == {}
+    assert len(run.started) == 3
     assert not run.sessions.has_open_replay_gap(_KEY)
 
 
