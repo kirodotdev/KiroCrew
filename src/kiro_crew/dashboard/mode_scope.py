@@ -740,9 +740,6 @@ async def api_all_chats_mode(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     state: DashboardState = request.app["state"]
-    loading = refuse_while_restoring(state)
-    if loading is not None:
-        return loading
     body, err = await read_bounded_json(request)
     if err is not None:
         return err
@@ -782,6 +779,10 @@ async def api_all_chats_mode(request: web.Request) -> web.Response:
             },
             status=409,
         )
+    # After every refusal above, so a denied press keeps its own answer.
+    loading = refuse_while_restoring(state)
+    if loading is not None:
+        return loading
     # One press at a time, saved and applied whole: a newer press never finishes
     # before an older one is still writing its chats.
     shown = body.get("shown")
@@ -1069,8 +1070,12 @@ async def api_yolo_scope(request: web.Request) -> web.Response:
         return web.json_response(
             {"ok": False, "error": "unknown scope", "code": "unknown_yolo_scope"}, status=400
         )
-    # Turning YOLO off narrows every chat at once, so it is never held back.
-    loading = refuse_while_restoring(state) if scope != chat_yolo.SCOPE_OFF else None
+    from kiro_crew.safety_override import yolo_policy_permits
+
+    # Turning YOLO off narrows every chat at once, so it is never held back. The
+    # policy refusal comes first, so a forbidden pick keeps its own answer.
+    held = scope != chat_yolo.SCOPE_OFF and yolo_policy_permits()
+    loading = refuse_while_restoring(state) if held else None
     if loading is not None:
         return loading
     code = await set_yolo_scope(state, scope)

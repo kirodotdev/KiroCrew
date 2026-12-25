@@ -1030,11 +1030,6 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "enabled must be true or false", "code": "invalid_value"}, status=400
         )
-    from kiro_crew.dashboard.mode_scope import refuse_while_restoring
-
-    loading = refuse_while_restoring(state)
-    if loading is not None:
-        return loading
     mode = APPROVE_FOR_ME_MODE
     async with contextlib.AsyncExitStack() as _stack:
         await _stack.enter_async_context(slot._lock)
@@ -1083,6 +1078,10 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             )
         from kiro_crew.dashboard import mode_scope
 
+        # After the policy refusal, so a denied pick keeps its own answer and audit.
+        loading = mode_scope.refuse_while_restoring(state)
+        if loading is not None:
+            return loading
         # Before this pick's first write: an All chats press in flight yields to it.
         undo_pick = mode_scope.begin_pick(state, slot, own=enabled)
         keys = approve_for_me_keys(state)

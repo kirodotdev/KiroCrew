@@ -144,7 +144,7 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         # An old YOLO the YOLO restore moved to Trust on all chats, once the chats
         # are back (whichever of the two finishes last applies it).
         await yolo_migration.apply_pending(state)
-        # Every kept mode is back: a mode pick no longer races the restore.
+        # Every kept mode is back: from here a mode pick cannot race the restore.
         state.mode_picks_held = False
 
         from kiro_crew.dashboard.member_slot_retry import schedule_member_slot_retry

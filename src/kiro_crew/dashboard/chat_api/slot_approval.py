@@ -259,11 +259,6 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     cron_refused = await cron_mode_refusal(request, cron_creator, mode, body.get("slot"))
     if cron_refused is not None:
         return cron_refused
-    from kiro_crew.dashboard.mode_scope import refuse_while_restoring
-
-    loading = refuse_while_restoring(state)
-    if loading is not None:
-        return loading
     # The grant is per-slot: Normal, Reads and Trust on ONE named user session.
     # YOLO is process-global and stays dashboard-only.
     if request_app and mode == "yolo":
@@ -368,6 +363,10 @@ async def api_chat_mode(request: web.Request) -> web.Response:
             "mode_change:yolo",
             slot_key if isinstance(slot_key, str) else "",
         )
+    # After every refusal above, so a denied pick keeps its own answer and audit.
+    loading = mode_scope.refuse_while_restoring(state)
+    if loading is not None:
+        return loading
     from kiro_crew.dashboard.deny_override import slot_is_owners, wake_foreign_writes
 
     # The owner's pick on a chat they drive vouches for it as of now: a foreign write
