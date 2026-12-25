@@ -384,18 +384,17 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
                 "next": str(d.get("next") or "This change is already made."),
             }
         )
-    if name in ("set_goal", "set_key_results") and d.get("transport_error"):
-        # The owner may let this Bot apply it without a card: the gateway can have
-        # made the change before the reply was lost.
-        return (
-            _write_refused(
-                name,
-                d,
-                "",
-                "Read your goals with goal_read and look at this chat before you ask again.",
-            )
-            or "Error: the outcome is unknown."
+    if d.get("transport_error"):
+        # The gateway can have raised the card (or, for a goal change the owner lets
+        # this Bot apply, made it) before the reply was lost. "No card was shown"
+        # would make the Bot ask again and give the owner a second card.
+        check = (
+            "Read your goals with goal_read and look at this chat before you ask again."
+            if name in ("set_goal", "set_key_results")
+            else "Look at this chat for the card before you ask again; if it is there, "
+            "do not propose it again."
         )
+        return _write_refused(name, d, "", check) or "Error: the outcome is unknown."
     if d.get("code") == "card_not_returned":
         # The card was shown; only handing it back to the owner could not be saved.
         return redact(

@@ -74,7 +74,8 @@ Moved verbatim from the pipeline-conductor `SKILL.md` core; the core says when t
   on its first probe, not on its first intervention.
 - Credit metering covers dashboard-session turns; `spawn_run` inspector turns
   and non-chat sessions burn invisibly (`unmetered` verdict exists for a
-  reason).
+  reason). A turn its harness bills in dollars or tokens is recorded with no
+  credits and is not converted: its slot reads `unmetered` too.
 - You cannot detect your own patrol loop's death from the inside — see outage
   recovery for what the procedure bounds and what it cannot close.
 - One spec = one repo (M0). Multi-repo is a per-repo spec each, per the design
