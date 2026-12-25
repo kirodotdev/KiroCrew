@@ -527,6 +527,10 @@ class SkillsLoader:
             _discovery._read_edition_paths(self._extra_paths) or []
         )
         self._extra_paths.extend(self._edition_extra_paths)
+        # The edition roots an installed agent owns, read on first use and at each
+        # edition refresh (``skills_discovery._agent_owned_keys``).
+        self._agent_owned_roots: list[Path] | None = None
+        self._agent_owned_keys_memo: tuple[object, list[Path], set[str]] | None = None
 
         # Persistent usage ledger for hotness-ranked lazy skill injection.
         # Co-located with the skills root's parent (the KiroCrew home) so it
@@ -609,6 +613,8 @@ class SkillsLoader:
     _screen_extra_paths = staticmethod(_discovery._screen_extra_paths)
     _adopt_extra_paths = _discovery._adopt_extra_paths
     _refresh_edition_paths = _discovery._refresh_edition_paths
+    _agent_owned_keys = _discovery._agent_owned_keys
+    _agent_owned_path = _discovery._agent_owned_path
     # ── Skill body reads: ``kiro_crew.skills_body_reads`` ──
     _trusted_project_key = _body_reads._trusted_project_key
     _audit_project_skill_enforcement = _body_reads._audit_project_skill_enforcement
