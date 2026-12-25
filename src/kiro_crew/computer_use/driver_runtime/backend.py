@@ -45,7 +45,7 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +67,7 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_GLOBAL,
     CLICK_METHOD_SKY_CLICK,
     DRAG_PATH_STRAIGHT,
+    LAUNCH_WINDOW_TIMEOUT_SECS,
     PERMISSION_UNSUPPORTED,
     PLATFORM_LINUX,
     PLATFORM_WINDOWS,
@@ -603,7 +604,13 @@ class CuaBackend(ComputerUseBackend):
                 return floors.representative_window(hits)
         return None
 
-    def _find_launched(self, who: LaunchIdentity) -> "AppRef | None":
+    def _find_launched(
+        self,
+        who: LaunchIdentity,
+        sessions: "Sequence[tuple[int, int]]" = (),
+        started_at: "float | None" = None,
+        refuse: "Callable[[AppRef], str | None] | None" = None,
+    ) -> "AppRef | None":
         """The on-screen window of the app a launch resolved to, by its OS identity.
 
         Matches ``who.key`` (Linux: the vetted program's basename, or the wrapped
@@ -613,7 +620,10 @@ class CuaBackend(ComputerUseBackend):
         the display name: a window of another app whose title or name merely
         equals "Calculator" is not the app that was launched. A Linux script is known
         by the script its process's command line names (``who.script``), and by that
-        alone when ``who.key`` is only the interpreter's name.
+        alone when ``who.key`` is only the interpreter's name. On Linux, when none
+        matched for a launch they may never match (:func:`launch_linux.identified_only_by_session`), a
+        process in a session this launch's own start led (*sessions*) that runs a trusted
+        file is taken, in the last poll of the wait after the start (*started_at*) only.
         """
         key = who.key.strip().casefold()
         if not key:
@@ -631,9 +641,33 @@ class CuaBackend(ComputerUseBackend):
             or launch_linux.runs_script(who.script, a.pid)
             and exe_is_trusted(f"/proc/{a.pid}/exe")
         ]
+        if (
+            not hits
+            and sessions
+            and started_at is not None
+            and self._os == OS_LINUX
+            and launch_linux.identified_only_by_session(who.script)
+            and launch_linux.session_match_due(started_at, self._window_timeout())
+        ):
+            # Only when no name or script matched, for a launch they may never match, so
+            # every launch they find takes the same window, and gets the same refusal.
+            in_session = [
+                a
+                for a in self._per_process(self._windows())
+                if launch_linux.in_spawned_session(a.pid, sessions)
+                and exe_is_trusted(f"/proc/{a.pid}/exe")
+            ]
+            own = launch_linux.launched_session_windows(in_session, {pid for pid, _ in sessions})
+            # A process the policy would refuse is left out, so the session never
+            # turns "no window appeared" into a refusal.
+            hits = [a for a in own if refuse is None or not refuse(a)]
         if not hits:
             return None
         return hits[0] if len(hits) == 1 else floors.representative_window(hits)
+
+    def _window_timeout(self) -> float:
+        """How long the window wait after a start lasts (``run_launch``'s *window_timeout*)."""
+        return LAUNCH_WINDOW_TIMEOUT_SECS if self._launch_timeout is None else self._launch_timeout
 
     def _flatpak_id(self, pid: int) -> str:
         """*pid*'s Flatpak app id (Linux), casefolded, or ``""``."""
@@ -707,12 +741,30 @@ class CuaBackend(ComputerUseBackend):
             kwargs: dict[str, Any] = {}
             if self._launch_timeout is not None:
                 kwargs["window_timeout"] = self._launch_timeout
+            # The session this call's own start led (Linux), for the wait after it.
+            spawned: list[tuple[int, int]] = []
+            started: list[float] = []
+            # The started process, held so its exited leader stays unreaped for the wait.
+            held: list[object] = []
+
+            def spawn(target: str) -> None:
+                child = fns["spawn"](target)
+                held.append(child)
+                pid = getattr(child, "pid", child)
+                if self._os == OS_LINUX and isinstance(pid, int):
+                    session = launch_linux.spawned_session(pid)
+                    if session is not None:
+                        spawned.append(session)
+                        started.append(launch_linux._monotonic())
+
             return run_launch(
                 query,
                 resolve=fns["resolve"],
                 find=lambda name: self._find(name),
-                find_launched=self._find_launched,
-                spawn=fns["spawn"],
+                find_launched=lambda who: self._find_launched(
+                    who, spawned, started[-1] if started else None, refuse_launched
+                ),
+                spawn=spawn,
                 permit=permit,
                 identity=fns.get("identity"),
                 refuse_launched=refuse_launched,
