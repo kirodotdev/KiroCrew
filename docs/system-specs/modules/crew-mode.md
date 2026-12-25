@@ -5123,7 +5123,9 @@ an error row), and the live `streaming` row. No `tool` row is drawn, a
 `spawn_run` launch included: a Bot's chat runs on its conductor, which
 hands work to worker sessions and starts no sub-agents ("Conductor and
 worker" below), so delegated work shows as those sessions in the sidebar
-(the 2026-10-17 crewmate-chat decision entry).
+(the 2026-10-17 crewmate-chat decision entry). What a call offers the person
+is drawn without its row: the live browser and Computer Use cards, and an MCP
+App (`components/chat/crewmateLiveCards.tsx`, "Bot chat" in `mcp-apps.md`).
 Runtime `notice` rows and
 compaction status cards are hidden rather than removed from history. When the
 filter leaves NOTHING to draw although the transcript is not empty (a patroller

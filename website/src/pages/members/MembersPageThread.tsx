@@ -53,6 +53,7 @@ import ErrorBoundary from '../../components/ErrorBoundary'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { useConnected } from '../../hooks/useConnected'
+import { closeAppTabs } from '../../hooks/usePanelTabs'
 import { hasNoCrewmates } from './rosterFilter'
 import { useShellSlot } from '../../hooks/useShellSlot'
 import { useMeasuredHeight } from '../../hooks/useMeasuredHeight'
@@ -64,6 +65,7 @@ import { type MembersPageSidePanelState } from './MembersPageSidePanel'
 import { MembersPageThreadHeader } from './MembersPageThreadHeader'
 import { createDraftFromHref, type GoneNotice, type PostCreateFailure, type ProfileCardOpen, type TFn } from './membersPageModel'
 import { type MembersPageCrewEditing } from './useMembersPageCrewEditor'
+import { type useMembersPageAppPanel } from './useMembersPageAppPanel'
 import { type MembersPageDrawers } from './useMembersPageDrawers'
 import { type MembersPageLayout } from './useMembersPageLayout'
 import { type MembersPageNavigation } from './useMembersPageNavigation'
@@ -259,6 +261,13 @@ export function useMembersPageThread({
       queryClient.setQueryData<MemberThreadOutcome>(memberThreadQueryKey(name), update),
     [queryClient],
   )
+  // A refused thread's apps stop, also when the person has left that Bot. Called
+  // before the outcome is written: the cached key is the one the tabs hang off.
+  const stopApps = useCallback(
+    (name: string, rosterSlot = '') =>
+      closeAppTabs(queryClient.getQueryData<MemberThreadOutcome>(memberThreadQueryKey(name))?.slot_key || rosterSlot),
+    [queryClient],
+  )
   // Per-member sequence of thread POSTs. Within ONE member only the LATEST
   // request may write its verdict back: an older answer arriving after a newer
   // one (a re-click on a slow link) is dropped whole, because letting a stale
@@ -294,6 +303,7 @@ export function useMembersPageThread({
         // The slug's thread belongs to another crew (lossy-slug collision,
         // first-bound-wins). Mounting it would be a silent misroute — the
         // defining failure for a page whose premise is identity.
+        stopApps(m.name)
         setThreadOutcome(m.name, () => ({ slot_key: '', collision: r.member }))
         if (pendingOpens.current.delete(m.name)) releaseFollowUp(m.name)
         return
@@ -314,6 +324,7 @@ export function useMembersPageThread({
       // still owed, so its next successful open (the re-click repair gesture,
       // the reconnect re-POST) asks for it then.
       if (pendingOpens.current.delete(m.name)) releaseFollowUp(m.name)
+      stopApps(m.name, m.slot_key)
       setThreadOutcome(m.name, (prev) => ({
         slot_key: prev?.slot_key ?? '',
         failed: true,
@@ -613,6 +624,7 @@ interface MembersPageThreadColumnProps {
   rosterView: MembersPageRosterView
   thread: MembersPageThreadState
   sidePanel: MembersPageSidePanelState
+  appPanel: ReturnType<typeof useMembersPageAppPanel>
   threadView: MembersPageThreadView
   rosterSignals: MembersPageRosterSignals
   profileFlight: MembersPageProfileFlight
@@ -647,7 +659,7 @@ interface MembersPageThreadColumnProps {
 
 /** The page's main column: the thread, the team view, or an empty state. */
 export function MembersPageThreadColumn({
-  rosterRead, crewEditing, teamsRead, layout, profileCard, drawers, rosterView, thread, sidePanel, threadView,
+  rosterRead, crewEditing, teamsRead, layout, profileCard, drawers, rosterView, thread, sidePanel, appPanel, threadView,
   rosterSignals, profileFlight, navigation, teamView, navigate, location, activeName, setSearchParams,
   editingCrew, profile, gone, openCreate, openAdvanced, openQuick, threadColumnRef, postCreateError,
   setPostCreateError, postCreateDismissable, createHeld, importHeld, ownerCheckFailed, threadOutcome, slotsLoaded, active, leftCreateFailure,
@@ -991,6 +1003,10 @@ export function MembersPageThreadColumn({
                     testId="member-fresh-start-error"
                   />
                 )}
+                {/* No hand-off: the ChatPane below holds the DM composer draft. */}
+                {appPanel.settingUnread && (
+                  <ErrorNotice message={t('components.kiroSignInNotice.config_unavailable')} askAgent={false} variant="inline" className="mx-4 mb-2" testId="member-app-panel-error" />
+                )}
                 {actionError && (
                   <ErrorNotice
                     message={actionError}
@@ -1261,6 +1277,9 @@ export function MembersPageThreadColumn({
                         crewmate={crewmateIdentity}
                         crewmateShown={threadView.chatUncovered}
                         onOpenCrewWorkLog={openCrewWorkLog}
+                        // An unconfirmed thread's cached rows show, but start no app.
+                        appInPanel={activeThreadFailed ? 'refused' : appPanel.appInPanel || (thread.confirmedSlot ? false : 'pending')}
+                        onOpenApp={appPanel.revealAppInPanel}
                         onOpenCapabilities={openBotCapabilities}
                         // The roster row, already in memory, says whether this
                         // thread holds a message; absent (an older gateway)
