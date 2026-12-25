@@ -221,6 +221,14 @@ _FATAL_ADD_ERROR_SIGNS = (
 _LS_FILES_CHUNK_ITEMS = 100
 _LS_FILES_CHUNK_BYTES = 24_000
 
+#: Streaming read shape for ``git ls-files -z``. The listing is parsed record by
+#: record instead of going through ``_git``'s bounded output buffer, so a
+#: repository with more than ``git_coord_output.MAX_KEPT_BYTES`` of tracked
+#: paths still completes. The wall-clock bound matches the worktree git calls.
+_LS_FILES_STREAM_CHUNK_BYTES = 64 * 1024
+_LS_FILES_STDERR_BYTES = 64 * 1024
+_LS_FILES_TIMEOUT_SECS = 120.0
+
 
 def _is_recoverable_add_error(exc: Exception) -> bool:
     """True when *exc* is git's per-file add failure, not a fatal add abort.
@@ -510,6 +518,99 @@ async def _stage0_entries(work_dir: str, paths: list[str]) -> dict[str, tuple[st
     return stage0
 
 
+async def _stream_ls_files_z(work_dir: str) -> list[str]:
+    """Tracked paths from ``git --literal-pathspecs ls-files -z``, streamed.
+
+    ``_git`` keeps stdout only up to ``git_coord_output.MAX_KEPT_BYTES`` and
+    raises rather than return part of a value. A repository whose tracked-path
+    listing exceeds that would otherwise block every step commit, even with no
+    rename to fix. Here each NUL-delimited record is decoded as its chunk arrives
+    (a path split across reads stays buffered until its NUL), while the spawned
+    process keeps ``_git``'s sandbox, locale and Windows long-path settings and is
+    killed and reaped on timeout, error or cancellation.
+    """
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    args = ("--literal-pathspecs", "ls-files", "-z")
+    command = " ".join(("git", *args))
+    long_paths = ("-c", "core.longpaths=true") if platform_compat.IS_WINDOWS else ()
+    locale_env = wt._c_locale_env()
+    argv, proc_env, cleanup = await sandboxed_spawn_argv_async(
+        ["git", *long_paths, *args],
+        env=locale_env,
+        _prepare=sandboxed_spawn_argv,
+    )
+    proc_env = {
+        **proc_env,
+        "LC_ALL": locale_env["LC_ALL"],
+        "LANGUAGE": locale_env["LANGUAGE"],
+    }
+    paths: list[str] = []
+    seen: set[str] = set()
+    stderr = bytearray()
+    try:
+        proc = await create_subprocess_limited(
+            *argv,
+            cwd=work_dir,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=proc_env,
+        )
+        try:
+            async with asyncio.timeout(_LS_FILES_TIMEOUT_SECS):
+                assert proc.stdout is not None and proc.stderr is not None
+                stderr_task = asyncio.create_task(_drain_ls_files_stderr(proc.stderr, stderr))
+                try:
+                    pending = b""
+                    while chunk := await proc.stdout.read(_LS_FILES_STREAM_CHUNK_BYTES):
+                        records = (pending + chunk).split(b"\0")
+                        pending = records.pop()
+                        for record in records:
+                            if record:
+                                _record_ls_files_path(record, paths, seen)
+                    if pending:
+                        _record_ls_files_path(pending, paths, seen)
+                    await proc.wait()
+                    await stderr_task
+                finally:
+                    if not stderr_task.done():
+                        stderr_task.cancel()
+                    await asyncio.gather(stderr_task, return_exceptions=True)
+        except BaseException as exc:
+            await platform_compat.kill_and_reap(proc)
+            if isinstance(exc, TimeoutError):
+                raise RuntimeError(
+                    f"{command} in {work_dir} timed out after {_LS_FILES_TIMEOUT_SECS:g}s"
+                ) from None
+            raise
+        if proc.returncode != 0:
+            said = bytes(stderr).decode(errors="replace")
+            raise _GitCommandError(
+                f"{command} failed: {said}",
+                returncode=proc.returncode if proc.returncode is not None else 1,
+                stderr=said,
+                command=command,
+            )
+        return paths
+    finally:
+        if cleanup:
+            Path(cleanup).unlink(missing_ok=True)
+
+
+def _record_ls_files_path(record: bytes, paths: list[str], seen: set[str]) -> None:
+    path = record.decode("utf-8", "surrogateescape")
+    if path not in seen:
+        seen.add(path)
+        paths.append(path)
+
+
+async def _drain_ls_files_stderr(stream: asyncio.StreamReader, stderr: bytearray) -> None:
+    while chunk := await stream.read(_LS_FILES_STREAM_CHUNK_BYTES):
+        room = _LS_FILES_STDERR_BYTES - len(stderr)
+        if room > 0:
+            stderr.extend(chunk[:room])
+
+
 async def _replace_case_only_renames(run: Project) -> None:
     """Move tracked index entries to the case variants actually on disk.
 
@@ -522,14 +623,7 @@ async def _replace_case_only_renames(run: Project) -> None:
     """
     if not await _core_ignorecase(run.work_dir):
         return
-    listed = await _git(
-        run.work_dir,
-        "--literal-pathspecs",
-        "ls-files",
-        "-z",
-        errors="surrogateescape",
-    )
-    tracked = list(dict.fromkeys(name for name in listed.split("\0") if name))
+    tracked = await _stream_ls_files_z(run.work_dir)
     renames = await asyncio.to_thread(_disk_case_only_renames, run.work_dir, tracked)
     stage0 = await _stage0_entries(run.work_dir, [old for old, _new in renames])
     payload = bytearray()

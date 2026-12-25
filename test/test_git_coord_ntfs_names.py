@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from conftest import requires_git
-from kiro_crew import git_coord
+from kiro_crew import git_coord, git_coord_output
 from kiro_crew.task_models import Project, Task, TaskStatus
 
 
@@ -287,6 +287,93 @@ class TestGitCoordNtfsNames:
         index = (await _git(worktree, "ls-files")).splitlines()
         assert "README.md" in index
         assert "readme.md" in index
+        await git_coord.finalize(run)
+
+    @pytest.mark.asyncio
+    async def test_case_rename_streams_large_ls_files_listing_across_chunk_boundaries(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        run = await _repo(tmp_path, "streamed_ls_files", ignore_case=True)
+        worktree = Path(run.work_dir)
+        (worktree / "OldName.txt").write_bytes(b"tracked\n")
+        await _git(worktree, "add", "OldName.txt")
+        (worktree / "alpha.txt").write_bytes(b"collision\n")
+        alpha_blob = (await _git(worktree, "hash-object", "-w", "alpha.txt")).strip()
+        await _git(
+            worktree, "update-index", "--add", "--cacheinfo", f"100644,{alpha_blob},Alpha.txt"
+        )
+        await _git(
+            worktree, "update-index", "--add", "--cacheinfo", f"100644,{alpha_blob},ALPHA.txt"
+        )
+        await _git(worktree, "commit", "-q", "-m", "tracked names")
+        (worktree / "OldName.txt").rename(worktree / "oldname.txt")
+        _emulate_ntfs_case_lookup(monkeypatch)
+
+        chunk = 16
+        monkeypatch.setattr(git_coord, "_LS_FILES_STREAM_CHUNK_BYTES", chunk)
+        monkeypatch.setattr(git_coord_output, "MAX_KEPT_BYTES", 512)
+        long_name = "split-" + "s" * 80 + ".txt"
+        records = [
+            "README.md",
+            long_name,
+            "Alpha.txt",
+            "gap-" + "g" * 80 + ".txt",
+            "ALPHA.txt",
+            "OldName.txt",
+            *[f"unused/path-{n:04d}.txt" for n in range(80)],
+        ]
+        listing = b"".join(f"{name}\0".encode() for name in records)
+        assert len(listing) > git_coord_output.MAX_KEPT_BYTES
+        alpha_at = listing.index(b"Alpha.txt")
+        upper_at = listing.index(b"ALPHA.txt")
+        assert alpha_at // chunk != upper_at // chunk
+        assert (listing.index(long_name.encode()) // chunk) < (
+            (listing.index(long_name.encode()) + len(long_name)) // chunk
+        )
+
+        class _FakeProc:
+            def __init__(self) -> None:
+                self.stdout = asyncio.StreamReader()
+                self.stdout.feed_data(listing)
+                self.stdout.feed_eof()
+                self.stderr = asyncio.StreamReader()
+                self.stderr.feed_eof()
+                self.returncode = 0
+
+            async def wait(self) -> int:
+                return self.returncode
+
+        real_spawn = git_coord.create_subprocess_limited
+
+        async def spawn(*argv: str, **kwargs: object) -> object:
+            if (
+                "--literal-pathspecs" in argv
+                and "ls-files" in argv
+                and "-z" in argv
+                and "--stage" not in argv
+            ):
+                return _FakeProc()
+            return await real_spawn(*argv, **kwargs)
+
+        real_git = git_coord._git
+        git_calls: list[tuple[str, ...]] = []
+
+        async def recording_git(work_dir: str, *args: str, **kwargs: object) -> str:
+            git_calls.append(args)
+            return await real_git(work_dir, *args, **kwargs)
+
+        monkeypatch.setattr(git_coord, "_git", recording_git)
+        monkeypatch.setattr(git_coord, "create_subprocess_limited", spawn)
+        await git_coord._replace_case_only_renames(run)
+
+        assert not any(args == ("--literal-pathspecs", "ls-files", "-z") for args in git_calls)
+        index = sorted((await _git(worktree, "ls-files")).splitlines())
+        assert "oldname.txt" in index
+        assert "OldName.txt" not in index
+        # The collided pair spans read chunks, and both spellings stay tracked.
+        assert "Alpha.txt" in index
+        assert "ALPHA.txt" in index
+        assert "alpha.txt" not in index
         await git_coord.finalize(run)
 
     @pytest.mark.asyncio
