@@ -10645,6 +10645,8 @@
       "recoveryCard": {
         "action_not_taken": "Ação não realizada",
         "announced_no_action_continuing": "anunciado mas não realizado · continuação enviada automaticamente",
+        "approval_answered_no": "Rejeitado",
+        "approval_answered_yes": "Aprovado",
         "backend_error_continuing": "erro de backend · continuação enviada automaticamente",
         "cancelled_continuing": "chamada de ferramenta paralisada cancelada · continuação enviada automaticamente",
         "command_finished": "Comando concluído",
@@ -11036,6 +11038,7 @@
       },
       "toolCallLine": {
         "answers_load_failed": "Não foi possível carregar as respostas. Verifique a conexão com o gateway e tente novamente.",
+        "did_not_run_waiting_for_approval": "Não executado: aguardava aprovação",
         "diff_truncated": "diff truncado",
         "edit_count_many": "{{count}} edições",
         "edit_count_one": "{{count}} edição",

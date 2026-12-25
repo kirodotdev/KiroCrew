@@ -10237,6 +10237,8 @@
       "recoveryCard": {
         "action_not_taken": "未执行操作",
         "announced_no_action_continuing": "已声明但未执行 · 已自动发送续接指令",
+        "approval_answered_no": "已拒绝",
+        "approval_answered_yes": "已批准",
         "backend_error_continuing": "后端错误 · 已自动发送续接指令",
         "cancelled_continuing": "已取消停滞的工具调用 · 已自动发送续接指令",
         "command_finished": "命令已结束",
@@ -10556,6 +10558,7 @@
       },
       "toolCallLine": {
         "answers_load_failed": "无法加载回答。请检查与网关的连接，然后重试。",
+        "did_not_run_waiting_for_approval": "未运行：当时正在等待审批",
         "diff_truncated": "diff 已截断",
         "edit_count_other": "{{count}} 处编辑",
         "edit_n_of_m": "第 {{n}} 处编辑，共 {{total}} 处",
