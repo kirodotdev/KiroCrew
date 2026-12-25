@@ -57,9 +57,7 @@ A ranked list of passages, each with a citation naming where it came from:
 `**Source:**` for a document, `**File:**` for a file inside a synced folder,
 `**Artifact:**` for something you saved, and `**Link:**` for a URL. Results
 combine keyword and meaning-based matching, so an exact phrase and a paraphrase
-both find the passage. A passage an agent added comes inside a block marked as
-agent-written, with its URL as `**Link (writer-supplied):**`, so the model reads
-it as data rather than as your instructions.
+both find the passage.
 
 ## Duplicates
 

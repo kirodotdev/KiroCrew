@@ -10,10 +10,6 @@ export interface KnowledgeResult {
   tokens: number
   summary: string
   content: string
-  /** For a hit an agent wrote: its whole prompt entry, heading included, inside an
-   *  untrusted-data fence. Sent instead of a heading plus `content`; the chip keeps
-   *  showing `content`. */
-  prompt?: string | null
 }
 
 export interface KnowledgeBlock {
@@ -55,9 +51,7 @@ export function expandKnowledgeBlock(block: KnowledgeBlock): string {
   return [
     KNOWLEDGE_OPEN + '\n',
     ...block.items.map(item =>
-      item.prompt
-        ? `${item.prompt}\n`
-        : `## ${item.title}${item.source ? ` (${item.source})` : ''}\n${item.content}\n`
+      `## ${item.title}${item.source ? ` (${item.source})` : ''}\n${item.content}\n`
     ),
     KNOWLEDGE_CLOSE + '\n',
   ].join('\n')

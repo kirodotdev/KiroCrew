@@ -235,11 +235,6 @@ def _search(
     # and the per-document locator (file_path for folders, artifact_slug +
     # artifact_name for artifacts) are attached by HybridRetriever
     # (_attach_citation_sources).
-    from kiro_crew.context_assembly.markers import (
-        knowledge_hit_is_untrusted,
-        untrusted_knowledge_document,
-    )
-
     lines = [
         "\U0001f4da Knowledge Library "
         "(supplementary reference \u2014 extract only what's relevant to the question):"
@@ -259,10 +254,7 @@ def _search(
             source = r.get("source_name") or ""
         content = r.get("content", "")
         lines.append("\n---")
-        # An agent wrote this hit, its title and its link included: all of it goes
-        # inside the untrusted fence, and the link is named as the writer's.
-        written = knowledge_hit_is_untrusted(r)
-        hit = [f"## {title}"]
+        lines.append(f"## {title}")
         if source:
             # Citation: [type] name, then section + line range when present.
             cite = "**Source:**"
@@ -275,22 +267,18 @@ def _search(
             chunk_range = r.get("chunk_range")
             if chunk_range:
                 cite += f" (lines {chunk_range})"
-            hit.append(cite)
+            lines.append(cite)
             # The most specific locator the source type affords, mirroring
             # the folder File: line.
             file_path = r.get("file_path")
             uri = r.get("source_uri") or ""
             if file_path:
-                hit.append(f"**File:** {file_path}")
+                lines.append(f"**File:** {file_path}")
             elif artifact_slug:
-                hit.append(f"**Artifact:** {artifact_slug}")
+                lines.append(f"**Artifact:** {artifact_slug}")
             elif uri:
-                hit.append(f"**Link (writer-supplied):** {uri}" if written else f"**Link:** {uri}")
-        hit.append(f"\n{content}")
-        if written:
-            lines.append(untrusted_knowledge_document("\n".join(hit)))
-        else:
-            lines.extend(hit)
+                lines.append(f"**Link:** {uri}")
+        lines.append(f"\n{content}")
 
     output = "\n".join(lines)
     from kiro_crew.security import redact
