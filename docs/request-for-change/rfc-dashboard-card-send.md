@@ -227,8 +227,9 @@ on its own. The code records that in one place and reads it in one place:
   as `meta.cardOrigin` (a reserved key, section 3.4), and on a recovery requeue of the
   same turn (the entry's meta, kept across a restart; a stamp added by an edited file
   can only add prompts), so a retry stays a card turn. The same holds for Resume,
-  Continue and `session_retry` or `session_continue` on a thread whose newest user row
-  is a card's (the queued continuation carries the mark), and for Regenerate.
+  Continue and `session_retry` or `session_continue` on a thread whose newest request
+  is a card's (the queued continuation carries the mark), and for Regenerate. A steer
+  joins the turn above it, so it is not a request of its own.
 - **The crew log.** Its `actor` field has no value for this and records `user`, the
   value for any turn no dispatch claimed. This RFC does not add one. The vocabulary is
   a telemetry export contract, and `user` also decides model routing and the

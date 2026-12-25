@@ -13,7 +13,10 @@
  * Every other API call answers an empty object. A click on Sign in answers with
  * a waiting mint whose approval URL is a placeholder.
  *
- *   ?theme=dark|light
+ * `scene=failing` serves two failing servers with cached tools instead: one whose
+ * probe just ran, and one the latest pass skipped.
+ *
+ *   ?theme=dark|light&scene=failing
  */
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -40,7 +43,13 @@ const row = (name: string, extra: Record<string, unknown>) => ({
   ...extra,
 })
 
-const SERVERS = [
+const failing = (name: string, lastError: string, extra: Record<string, unknown>) =>
+  row(name, { authChallenge: false, probeFailures: 3, probeFailing: true, lastError, lastFailedAt: Date.now() / 1000 - 120, ...extra })
+
+const SERVERS = params.get('scene') === 'failing' ? [
+  failing('probed-server', 'Connect call failed', { status: 'error', error: 'Connect call failed', tools: ['a', 'b', 'c'] }),
+  failing('skipped-server', 'timeout', { status: 'outdated', error: '', lastErrorHint: 'timeout', tools: ['a', 'b', 'c', 'd'] }),
+] : [
   row('docs-internal', { authGrantPresent: false }),
   row('wiki-internal', { authGrantPresent: true }),
   row('tickets-internal', { status: 'error', error: 'HTTP 401' }),

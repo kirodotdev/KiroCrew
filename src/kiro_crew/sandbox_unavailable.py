@@ -912,8 +912,7 @@ SandboxUnavailableError.__module__ = "kiro_crew.sandbox"
 #: it is the ONE definition every consumer keys on — :func:`launcher_exit_line`
 #: (which :func:`launcher_refusal`, ``kiro_cli``'s probes and the sandboxed hook
 #: scan's runner in ``git_config_hooks.py`` read it through) and the clone
-#: probe's exit classifier in
-#: ``apps/builtins/auto_improvement/backend/clone_setup.py`` — and each prefix
+#: probe's exit classifier in the Auto-Improvement app — and each prefix
 #: is pinned against the generated launcher by a round-trip test so the tuple
 #: cannot drift from the script that emits it. ``sandbox: WARNING`` is
 #: deliberately absent: the launcher warns and then still runs the child.

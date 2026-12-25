@@ -319,6 +319,28 @@ def _downloaded_driver(
     )
 
 
+def test_a_program_in_a_macos_bundle_is_audited_and_listed_by_its_name(
+    monkeypatch, keystone, register
+) -> None:
+    """The id of its ``.bundle`` reaches a deny entry, and no audit row or list line."""
+    fake = register(FakeComputerUseBackend())
+    fake.apps = (AppRef("helperd", 11, window_id=111, program_bundle_id="org.example.other"),)
+    audited: list[tuple[str, str]] = []
+    real = tools.gate.require_computer_use
+
+    def spy(action: str, **kwargs: Any) -> "str | None":
+        audited.append((kwargs["app_bundle_id"], kwargs["app_display_name"]))
+        return real(action, **kwargs)
+
+    monkeypatch.setattr(tools.gate, "require_computer_use", spy)
+    _call(TOOL_GET_STATE, {"app": "helperd"})
+    assert audited == [("", "helperd")]
+    assert "- helperd [pid 11]" in _call(TOOL_LIST_APPS, {})
+    keystone(denied=("org.example.other",))
+    assert "added to the blocked list by the operator" in _call(TOOL_GET_STATE, {"app": "helperd"})
+    assert "pid 11" not in _call(TOOL_LIST_APPS, {})
+
+
 def _listed_and_checked(backend: cu_backend.ComputerUseBackend, cfg: PolicyConfig) -> list:
     svc = cu_service.ComputerUseService(backend=backend)
     verify = svc.anchor_verifier()

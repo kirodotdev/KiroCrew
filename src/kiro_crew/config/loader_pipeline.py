@@ -99,6 +99,7 @@ from kiro_crew.config.resolution import (
     _deep_merge,
     _fail_closed_project_skills_config,
     _mark_file_degraded,
+    log_unread_config,
 )
 from kiro_crew.config.section_builders import (
     _build_computer_use_config,
@@ -173,6 +174,7 @@ from kiro_crew.config.superseded_defaults import (
 from kiro_crew.config.validation import _CONFIG_CACHE
 from kiro_crew.config.validation import validate_config_data as _validate_config_data
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, memory_store_name_defect
+from kiro_crew.user_json import log_repeated_keys
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
@@ -555,7 +557,7 @@ def read_config_document() -> ConfigDocument:
         config_source_unreadable = True
         base_unreadable = True
         digestible = False
-        logger.warning("Failed to load config from %s: %s", path, e)
+        log_unread_config(logger, f"Failed to load config from {path}", e)
         _mark_file_degraded(path)
     if base_doc is None and not base_unreadable and os.path.lexists(path):
         # Present as a name that reads as absent (a link whose target is gone): every
@@ -574,6 +576,7 @@ def read_config_document() -> ConfigDocument:
             if isinstance(raw, dict):
                 data = raw
                 loaded_base = True
+                log_repeated_keys(logger, "config.json", base_doc)
             else:
                 config_source_unreadable = True
                 base_unreadable = True
@@ -642,7 +645,7 @@ def read_config_document() -> ConfigDocument:
         config_source_unreadable = True
         overlay_unreadable = True
         digestible = False
-        logger.warning("Failed to load config.local.json: %s", e)
+        log_unread_config(logger, "Failed to load config.local.json", e)
         _mark_file_degraded(local_path)
     if local_doc is None and not overlay_unreadable and os.path.lexists(local_path):
         # As for the base file.
@@ -657,6 +660,7 @@ def read_config_document() -> ConfigDocument:
             raw_local = json.loads(local_doc)
             if isinstance(raw_local, dict):
                 local_data = raw_local
+                log_repeated_keys(logger, "config.local.json", local_doc)
             else:
                 config_source_unreadable = True
                 overlay_unreadable = True

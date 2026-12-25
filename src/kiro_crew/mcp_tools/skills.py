@@ -27,6 +27,7 @@ from kiro_crew.mcp_tools.catalog.skills import (  # noqa: F401
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.skills import SKILL_READ_CAPACITY, SkillReadRefusal
+from kiro_crew.skills_body_reads import key_of_row_file
 from kiro_crew.validation import (
     SKILL_DISCOVER_SCHEMA,
     SKILL_FETCH_SCHEMA,
@@ -149,8 +150,9 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
             try:
                 incomplete = False
                 if action == "read":
+                    skill_key = key_of_row_file(loader, key)
                     outcome = loader.read_scoped_skill_page(
-                        key,
+                        skill_key,
                         offset=offset if paging else None,
                         limit=page_limit,
                         capacity=capacity,
@@ -162,8 +164,8 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
                         refusal = outcome._asdict()
                     else:
                         match: dict[str, Any] = {
-                            "key": key,
-                            "name": key,
+                            "key": skill_key,
+                            "name": skill_key,
                             "description": outcome.description,
                             "content": outcome.content,
                         }
@@ -217,7 +219,7 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
             if worker_scope and (refusal or {}).get("reason") == "outside_scope":
                 refused += _WORKER_SCOPE_NOTE
             return refused
-        return _render_read(key, matches[0], offset)
+        return _render_read(str(matches[0].get("key") or key), matches[0], offset)
     if not matches and action == "list":
         end = "End of this agent's available skill list."
         return end + _WORKER_SCOPE_NOTE if worker_scope else end
@@ -329,7 +331,7 @@ def _refused_read(key: str, refusal: dict[str, Any] | None, offset: int) -> str:
         return (
             f"Error: the exact key `{key}` is outside this agent's scope: no skill here "
             "has it. Use a full key as skill_search prints it (search or action='list'); "
-            "a leaf name or a file path is not a key."
+            "a leaf name is not a key."
         )
     if reason == "unreadable":
         return (

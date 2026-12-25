@@ -424,6 +424,12 @@ reader.
 A YAML plan with no workflow name, no `# ` line and no path is named after its first
 step's title (`auto_name`'s `first_step`), not after its first line, a YAML key such as
 `agents:`.
+Credentials are taken out of the spec and the step title before a line is chosen
+(`credential_cut.without_credentials`), and the name is cut by `credential_cut.cut_head`
+at 60 characters. A long run with no space (a file name, a link), which that cut drops
+whole, keeps its first 60 characters instead: it was already cleaned with the whole
+text. A spec with no usable line gives an empty name, and a run is then shown by its task
+id or spec file name.
 
 ### Data Types
 
@@ -1115,7 +1121,8 @@ a different command; a list with an empty-string element is malformed too, and
 loads as empty without a warning.
 
 The exit status alone is the verdict. `run_tests` keeps only the tail of a
-failing log, so output text never decides it. A runner that exits 0 without
+failing log (2,000 characters, cut by `credential_cut.cut_tail` in a worker thread, so
+the kept end holds no part of a credential), so output text never decides it. A runner that exits 0 without
 running a test (pytest with every test skipped, for example) therefore reads
 `passed`; choose a command that fails on zero tests. A `failed` verdict takes the
 existing bounded retry path (`MAX_RETRIES`, loop detection).

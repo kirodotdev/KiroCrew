@@ -949,7 +949,11 @@ async def _shutdown_and_exit(
     elapsed = loop.time() - started
     # Only the bound's own expiry is a timeout: a TimeoutError a step raised
     # before it (a lock or pool wait giving up) is an error like any other.
-    if graceful_bound.expired():
+    if graceful_bound.expired() and deadline_step == "stopping the MCP broker":
+        # Every other step is done. The broker's own bound is longer than this
+        # one, and its stop is shielded, so it goes on beside the steps below.
+        logger.info("MCP broker still stopping after %.1fs; the exit goes on beside it", elapsed)
+    elif graceful_bound.expired():
         logger.warning(
             "Graceful shutdown timed out after %.1fs in step %r — force exiting",
             elapsed,
@@ -1076,6 +1080,10 @@ async def _shutdown_and_exit(
     marking = getattr(self, "_ctrl_c_marking", None)
     if marking is not None:
         await asyncio.to_thread(marking.join, _CTRL_C_MARK_WAIT_SECS)
+    if self.dashboard_state:
+        from kiro_crew.dashboard import kept_wake_marks  # loaded with the dashboard
+
+        await kept_wake_marks.save_at_exit(self.dashboard_state)
     await self._park_if_force_exit_claimed()
     os._exit(exit_code)
 

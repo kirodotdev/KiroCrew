@@ -496,10 +496,15 @@ unavailable and the gateway holds the message as a pending steer
 of the same turn; the held attempt skips the key's refusal, marks the steer
 delivered before the injection (`slot._deferred_steer_delivered`), and the turn's
 teardown requeue skips a marked steer. A marked steer the Claude Code client only
-buffered behind an open tool call, then dropped unwritten or had refused
+buffered behind an open tool call, then dropped unwritten or had refused, or sent as a
+queued prompt that ended with no receipt and is shown to have run no tool
 (`held_steers_unsent`), loses its mark when the turn releases its client: the
 teardown queues it and its receipt reads `queued@<time>`, and a hard stop tells its
-sender it will not run. On the Claude Code and Codex paths it is
+sender it will not run. A queued prompt that nothing shows ran no tool, the default,
+keeps its mark and its sender is told it may not have run; a person's is queued with a
+note that tells Claude to check first what was done. That is the steer Claude works on
+in a turn that ran a Workflow, one never answered, and one with a tool call among the
+frames a failed turn reads after its end. On the Claude Code and Codex paths it is
 therefore injected at most once and never queued back; on the Goose, request and
 concurrent-prompt (Pi, OpenCode) paths a steer the adapter took just as its turn
 ended is reported False and can run once more from the queue. A turn that ends
@@ -3056,7 +3061,9 @@ replies, on exactly the sessions that need it most. Positions are based on the
 **durable-only** frozen-prefix counter (`_disk_older_durable_count`), which
 counts only trimmed rows a durable read returns — never the all-rows
 `_disk_older_count`, which also counts transient rows and would shift every
-position as soon as one was trimmed. A trimmed session therefore keeps an exact
+position as soon as one was trimmed. The rows a size rotation archived count too, in
+an open slot and in one rebuilt after a restart, so a cursor saved before either names
+the same row. A trimmed session therefore keeps an exact
 cursor: `next_since` is returned as usual. The one trim-related refusal left is
 a `since` **below** the trimmed prefix (409 `cursor_unavailable`): those rows
 exist only on disk now, and starting the read at the window instead would

@@ -47,6 +47,13 @@ LOG_FILE = "log.jsonl"
 _SEGMENT_STEM = "log"
 _SEGMENT_SUFFIX = ".jsonl"
 _SEGMENT_GLOB = f"{_SEGMENT_STEM}.*{_SEGMENT_SUFFIX}"
+
+#: Size at which a session unit's writer starts its next segment. Checked under the
+#: append lock before each write, against the newest segment's size on disk, so a
+#: segment ends at most one write past it. Only a session unit rolls
+#: (:func:`kiro_crew.crew_log.store_handle.CrewLog._roll`): every other kind's reader
+#: still treats ``log.jsonl`` as the file that moves when the unit is written.
+SEGMENT_ROLL_BYTES = 8 * 1024 * 1024
 _LOCK_FILE = ".lock"
 
 
@@ -257,8 +264,9 @@ def segment_paths(kind: str, unit_id: str) -> list[Path]:
     line byte-identical, so retention costs a reader the old entries and costs
     the format nothing.
 
-    ``log.jsonl`` is the segment that starts at seq 1 and is the only one a
-    writer creates today; a later segment is ``log.<first_seq>.jsonl``. The
+    ``log.jsonl`` is the segment that starts at seq 1; a later segment is
+    ``log.<first_seq>.jsonl``, which a session unit's writer starts once the newest
+    segment passes :data:`SEGMENT_ROLL_BYTES`. The
     first-seq is IN the name so ordering needs no file read, and so a reader can
     tell a gap at the front (retention) from a gap in the middle (damage).
     """
@@ -277,6 +285,13 @@ def segment_paths(kind: str, unit_id: str) -> list[Path]:
         found.append((first, candidate))
     found.sort(key=lambda pair: pair[0])
     return [path for _first, path in found]
+
+
+def segment_path_for(directory: Path, first_seq: int) -> Path:
+    """The path of the segment in *directory* whose first entry is *first_seq*."""
+    return directory / (
+        LOG_FILE if first_seq == 1 else f"{_SEGMENT_STEM}.{first_seq}{_SEGMENT_SUFFIX}"
+    )
 
 
 def segment_first_seqs(kind: str, unit_id: str) -> list[int]:
@@ -323,12 +338,14 @@ def oldest_segment(directory: Path) -> Path | None:
     return found[0][1]
 
 
-def newest_segment(directory: Path) -> Path | None:
+def newest_segment(directory: Path, *, nonempty: bool = False) -> Path | None:
     """The surviving segment of *directory* with the HIGHEST first seq, or ``None``.
 
     Where a unit's history ENDS today, which is the half :func:`oldest_segment`
     cannot answer: a decision recorded after the session opened lands at the end of
     the newest segment, not behind the header of the oldest one.
+
+    With *nonempty*, skip empty or vanished files.
 
     No name shortcut. ``log.jsonl`` is the oldest segment while it survives, so the
     newest is only knowable from the listing -- and a unit that has never been
@@ -345,10 +362,14 @@ def newest_segment(directory: Path) -> Path | None:
         for child in directory.iterdir()
         if (first := _segment_first_seq(child)) is not None
     ]
-    if not found:
-        return None
     found.sort(key=lambda pair: pair[0])
-    return found[-1][1]
+    for _, path in reversed(found):
+        try:
+            if not nonempty or path.stat().st_size:
+                return path
+        except FileNotFoundError:
+            continue
+    return None
 
 
 def _is_segment_name(name: str) -> bool:

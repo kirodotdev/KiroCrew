@@ -219,6 +219,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.config.overlay_owners import OverlayPin  # noqa: F401
     from kiro_crew.config.overlay_owners import overlay_pin  # noqa: F401
     from kiro_crew.cron import stop_cron_before_restart  # noqa: F401
+    from kiro_crew.dashboard import kept_wake_marks  # noqa: F401
     from kiro_crew.dashboard import restart_resume  # noqa: F401
     from kiro_crew.dashboard.app_credential_cutoff import app_credential_issued_at  # noqa: F401
     from kiro_crew.dashboard.chat_utils import run_config_write  # noqa: F401

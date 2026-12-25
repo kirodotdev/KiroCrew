@@ -1875,9 +1875,10 @@ class AppResult:
     #: left the app disabled pending consent). Serialized as ``notice`` so it can
     #: never be mistaken for the failure ``code``.
     notice: str = ""
-    #: What a SUCCESSFUL operation left for the owner to do by hand, each also in
-    #: ``message`` for the CLI. Not serialized here: the dashboard route that ran the
-    #: operation adds each to its own ``warnings`` list, which the dashboard shows.
+    #: What a SUCCESSFUL uninstall left for the owner to do by hand, each also in
+    #: ``message`` for the CLI, or the unknown ``permissions`` keys an enable or update
+    #: ignored. Not serialized here: the dashboard route that ran the operation adds
+    #: each to its own ``warnings`` list, which the dashboard and the CLI show.
     warnings: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:

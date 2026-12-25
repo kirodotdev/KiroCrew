@@ -192,6 +192,7 @@ class TestUninstallHandlerStopsAndObservesTheBackend:
         recorded_port: int | None = 9137,
         declares_backend: bool = True,
         left_by_hand: tuple[str, ...] = (),
+        deregister_errors: tuple[str, ...] = (),
     ) -> tuple[dict[str, Any], list[str], MagicMock]:
         """Drive the handler and return (response body, call order, deregister mock)."""
         calls: list[str] = []
@@ -239,7 +240,10 @@ class TestUninstallHandlerStopsAndObservesTheBackend:
             patch("kiro_crew.apps.routes.recorded_backend_port", side_effect=_recorded),
             patch("kiro_crew.apps.routes.stop_app_backend", side_effect=_stop),
             patch("kiro_crew.apps.routes.unstopped_backend_port", side_effect=_unstopped),
-            patch("kiro_crew.apps.routes.deregister_app", return_value=None) as deregister,
+            patch(
+                "kiro_crew.apps.routes._deregister_app_off_loop",
+                new=AsyncMock(return_value=MagicMock(errors=list(deregister_errors))),
+            ) as deregister,
             patch("kiro_crew.apps.routes.sel", return_value=MagicMock()),
             patch(
                 "kiro_crew.apps.routes.classify_and_clean_for_uninstall",
@@ -283,7 +287,18 @@ class TestUninstallHandlerStopsAndObservesTheBackend:
         body, _, deregister = await self._run(resources="gateway", live_port=None)
 
         assert body["ok"] is True
-        deregister.assert_called_once_with("test-app")
+        deregister.assert_awaited_once_with("test-app")
+
+    async def test_deregistration_errors_reach_the_uninstall_warning_and_log(self) -> None:
+        error = (
+            "cannot verify ownership of /home/tester/.kiro/agents; app entries were left in place"
+        )
+        body, _, _ = await self._run(
+            resources="gateway", live_port=None, deregister_errors=(error,)
+        )
+
+        assert body["warnings"] == [error]
+        assert body["uninstall_log"] == error
 
     async def test_the_scheduler_is_cleaned_even_for_a_self_managed_app(self) -> None:
         """An ``app:<name>`` job lives in the GATEWAY's cron store and is fired by

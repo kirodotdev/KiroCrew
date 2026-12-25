@@ -267,6 +267,13 @@ def enable_app(
 
     current_grants = _effective_approved_grants(name, meta) if grants_consent is not None else None
     approve_grants = grants_consent is not None and current_grants is not None
+    # Deferred: an MCP helper's boot path imports this module, not the redaction one.
+    from kiro_crew.apps.app_redaction import unknown_permissions_warnings  # noqa: PLC0415
+
+    declared_by = get_app_manifest(name)
+    warnings = unknown_permissions_warnings(
+        declared_by.permissions.unknown_keys if declared_by else []
+    )
     # A pending record still needs the consent written, even when it reads
     # enabled (one from before the consent marker existed).
     if meta.enabled and not approve_grants and not meta.sessionApprovalConsentPending:
@@ -283,7 +290,9 @@ def enable_app(
 
         if unwritten := after_enable(name):
             return _enable_without_grant(name, unwritten, _STILL_ON)
-        return AppResult(ok=True, name=name, message=f"{name} is already enabled")
+        return AppResult(
+            ok=True, name=name, message=f"{name} is already enabled", warnings=warnings
+        )
 
     still_staged = False
     approval_saved = False
@@ -476,6 +485,7 @@ def enable_app(
         ok=True,
         name=name,
         message=f"enabled {name}",
+        warnings=warnings,
     )
 
 

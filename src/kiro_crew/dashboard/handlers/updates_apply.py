@@ -30,7 +30,7 @@ from kiro_crew import (
     work_holders,
 )
 from kiro_crew.cron import stop_cron_before_restart
-from kiro_crew.dashboard import restart_resume
+from kiro_crew.dashboard import kept_wake_marks, restart_resume
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.updates_check import _do_update_check
 from kiro_crew.dashboard.state import DashboardState
@@ -392,16 +392,19 @@ async def _restart_gateway(
         if cli_module is not None:
             await cli_module.flush_log_queue_before_exec()
         # The exec skips the orderly exit that marks the crash dump clean, so it
-        # is marked here, with nothing left between the mark and the exec.
+        # is marked here, with only one bounded write left before the exec.
         from kiro_crew.dashboard import crash_dump_store
 
         await crash_dump_store.mark_clean_exit()
+        await kept_wake_marks.save_at_exit(state)
         try:
             if launcher is not None:
                 reexec_launcher(launcher, sys.argv[1:])
             else:
                 reexec_python_module("kiro_crew", sys.argv[1:], executable=exe)
         except OSError:
+            # The loop runs again until this process exits, so the marks may change.
+            await kept_wake_marks.withdraw()
             await crash_dump_store.unmark_clean_exit()
             await exit_after_failed_restart_exec(launcher or exe)
         return True

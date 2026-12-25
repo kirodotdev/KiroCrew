@@ -365,11 +365,21 @@ def _member_normalized_view(text: str) -> str:
 
     Every pass leaves an ASCII character as it is (no ASCII character is
     ignorable, none is in ``_MULTIBYTE_TABLE``, and ``-`` is the only ASCII
-    ``Pd``), so only the non-ASCII characters of the NFKC form are visited.
+    ``Pd``), so only the non-ASCII characters of the NFKC form are folded. The
+    fold of a character does not depend on its neighbours, so each distinct
+    one is folded once and its reading is reused at every later position.
     """
     if text.isascii():
         return text
-    return _VIEW_SPECIAL_RE.sub(_member_view_fold, unicodedata.normalize("NFKC", text))
+    folds: dict[str, str] = {}
+
+    def fold(match: re.Match[str]) -> str:
+        char = match.group()
+        if char not in folds:
+            folds[char] = _member_view_fold(match)
+        return folds[char]
+
+    return _VIEW_SPECIAL_RE.sub(fold, unicodedata.normalize("NFKC", text))
 
 
 def _member_view_fold(match: re.Match[str]) -> str:
@@ -381,6 +391,31 @@ def _member_view_fold(match: re.Match[str]) -> str:
         "-" if unicodedata.category(folded) == "Pd" else folded
         for folded in ch.translate(_MULTIBYTE_TABLE)
     )
+
+
+def _member_view_without_marks_is_clean(text: str) -> bool:
+    """Whether *text* holds no combining mark and no member marker as the span scan reads it.
+
+    The span scan (``_member_marker_spans``) reads a base character together
+    with its combining marks. In text without a mark every such sequence is one
+    character, so the scan's view is *text* with each non-ASCII character
+    replaced by the normalized view of that character alone. That is one
+    translated copy, and when no marker pattern matches it the scan has no span
+    to return. Text that holds a mark, or whose copy matches a pattern, answers
+    False and is left to the scan. A mark is looked for before any character is
+    folded, so text that holds one costs at most one category call for each of
+    its distinct non-ASCII characters here.
+    """
+    outside = [char for char in set(text) if not char.isascii()]
+    if any(unicodedata.category(char).startswith("M") for char in outside):
+        return False
+    view = text.translate(
+        {
+            ord(char): _VIEW_SPECIAL_RE.sub(_member_view_fold, unicodedata.normalize("NFKC", char))
+            for char in outside
+        }
+    )
+    return not any(pattern.search(view) for pattern in _MEMBER_MARKER_RES)
 
 
 def _scrub_member_payload(text: str) -> str:
@@ -405,7 +440,9 @@ def _scrub_member_payload(text: str) -> str:
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
-    scrubbed = _apply_marker_spans(text, ctx._member_marker_spans(text))
+    scrubbed = text
+    if text.isascii() or not _member_view_without_marks_is_clean(text):
+        scrubbed = _apply_marker_spans(text, ctx._member_marker_spans(text))
     residue = _member_normalized_view(scrubbed)
     if any(pattern.search(residue) for pattern in _MEMBER_MARKER_RES):
         for pattern in _MEMBER_MARKER_RES:
@@ -870,6 +907,48 @@ def _marker_spans(
     if special is _VIEW_SPECIAL_RE and text.isascii():
         # pure ASCII cannot contain confusables — match directly
         raw = [m.span() for pattern in patterns for m in pattern.finditer(text)]
+    elif special is _VIEW_SPECIAL_RE:
+        # No control character is dropped from this view, so what a non-ASCII
+        # character reads as does not depend on its neighbours: each distinct
+        # one is folded once, where it first appears, and its reading is
+        # reused at every later position, however much of a large prompt is
+        # non-ASCII. Runs of ASCII are copied as they are.
+        readings: dict[str, str] = {}
+
+        def read(match: re.Match[str]) -> str:
+            char = match.group()
+            if char not in readings:
+                readings[char] = (
+                    ""
+                    if drop_controls and unicodedata.category(char) == "Cs"
+                    else _VIEW_SPECIAL_RE.sub(
+                        _member_view_fold, unicodedata.normalize("NFKC", char)
+                    )
+                )
+            return readings[char]
+
+        norm_str = _VIEW_SPECIAL_RE.sub(read, text)
+        lookalike = any(
+            ord(candidate) in _LOOKALIKE_LATIN_TABLE
+            for reading in readings.values()
+            for candidate in reading
+        )
+        views = (norm_str, norm_str.translate(_LOOKALIKE_LATIN_TABLE)) if lookalike else (norm_str,)
+        found = [m.span() for view in views for pattern in patterns for m in pattern.finditer(view)]
+        raw = []
+        if found:
+            # View character i came from original index ``came_from[i]``; the
+            # map is built only for a text in which a pattern matched.
+            came_from: list[int] = []
+            cursor = 0
+            for match in special.finditer(text):
+                idx = match.start()
+                came_from.extend(range(cursor, idx))
+                came_from.extend([idx] * len(readings[match.group()]))
+                cursor = idx + 1
+            came_from.extend(range(cursor, len(text)))
+            # Through the last matched char, in original coordinates.
+            raw = [(came_from[start], came_from[end - 1] + 1) for start, end in found]
     else:
         # Compatibility-normalized matching view + origin map (normalized char
         # i came from original index ``origin[i]``). NFKC folds fullwidth and

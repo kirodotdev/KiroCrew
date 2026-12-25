@@ -439,6 +439,11 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
     # A crewmate's worker withholds exactly the entries its stubs replace, from
     # that one lookup: the by-name ``injection_server_names`` answers nothing for it.
     stubs = self._pooled_broker_stubs()
+    # A session of the default agent that no kirocrew-mate tool answers takes no stub
+    # of it, as on KAS (``member_mate_tools.session_uses_mate_tools``).
+    from kiro_crew.member_mate_tools import without_idle_mate_elements
+
+    stubs = without_idle_mate_elements(stubs, self._agent, self._session_key)
     # Every stub kept, without the per-tool grant (``whole_server_stubs``): a mirror
     # mounts a server ``tools`` names whole, so its stub lists what a declared one does.
     stubs = whole_server_stubs(stubs)
@@ -524,6 +529,8 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
 
         withdrawn = withdrawn_worker_stubs(projection.agent_spec or {}, worker_stubbed)
         out = _drop_withdrawn_stubs(out, withdrawn)
+    # Nor the element the spec declares for it.
+    out = without_idle_mate_elements(out, self._agent, self._session_key)
     from kiro_crew.acp.runtime_session_setup import withheld_not_delivered
 
     # Before the bridge and seed-lag steps below, which withhold for reasons of their

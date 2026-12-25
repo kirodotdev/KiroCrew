@@ -123,7 +123,9 @@ from typing import Any, Mapping, Sequence
 
 from kiro_crew import decisions as core
 from kiro_crew.credential_cut import MARK, cut_head, cut_tail
+from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
+from kiro_crew.decisions import provider as _provider
 from kiro_crew.decisions.points import as_text
 from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.scan_text import redact_readings
@@ -996,8 +998,8 @@ async def score_compaction(
 
     The return value is for tests and logging; nothing branches on it, since the
     compaction is already decided and there is no apply path. ``None`` means "no card
-    line" for any reason (seam off, unsampled, unconsented, unreadable, too large,
-    partial, timeout, refused row).
+    line" for any reason (seam off, unsampled, unconsented, local preset, unreadable,
+    too large, partial, timeout, refused row).
 
     *before* is the boundary captured when the compaction was decided; it is passed in
     because this runs beside the compaction (see :func:`read_rows`).
@@ -1015,6 +1017,13 @@ async def score_compaction(
         # goes first: an unconsented machine must not read a megabyte of transcript
         # to find out it is not sending anything.
         if not await off_loop(core.is_enabled, POINT, session_key=session_key):
+            return None
+        answering = _provider.select(
+            _provider.LANE_ENDPOINT,
+            endpoint=_gate.configured_endpoint(),
+            model=_gate.configured_provider_model(None),
+        )
+        if answering.kind == _provider.KIND_LOCAL:
             return None
         return await asyncio.wait_for(
             _run(

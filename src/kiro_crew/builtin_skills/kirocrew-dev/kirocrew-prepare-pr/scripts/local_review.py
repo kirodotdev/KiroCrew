@@ -929,7 +929,10 @@ def build_prompt_file_lane(
     staged_prompts: list[str],
 ) -> Lane:
     """The Opus lane: contract lives in base-ref prompt files + inline wrappers."""
-    wrappers = [s for s in scalars if s.key == "prompt"]
+    # A step that resumes an earlier session runs only when that call ended
+    # early, so it is a continuation of that stage, not a stage of its own.
+    resumes = {s.step for s in scalars if s.key == "claude_args" and "--resume " in s.text}
+    wrappers = [s for s in scalars if s.key == "prompt" and s.step not in resumes]
     if not wrappers:
         raise ParityError(
             "no inline `prompt: |` block found in {} - the workflow no longer "

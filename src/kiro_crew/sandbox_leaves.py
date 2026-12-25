@@ -198,12 +198,12 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # unsandboxed gateway reads or writes it. Deliberately NOT under ``trust/``,
     # which stays read-write for the SEL log.
     "vouched-executions",
-    # Quarantine markers for auto-improvement clones whose provisional rollback AND
+    # Quarantine markers for Auto-Improvement app clones whose provisional rollback AND
     # retirement both failed. Each marker is the only durable record that a clone still
     # carrying a REFUSED, unscanned commit must never be reused, and the process it has to
     # outlive is an agent's: masked so a reviewer's shell cannot plant, rewrite or delete
     # one. Nothing in-sandbox reads it -- the marker is written and consulted host-side by
-    # `auto_improvement.backend.clone_setup` -- so HIDDEN rather than READONLY. A TOP-LEVEL
+    # the app's `backend/clone_setup.py` -- so HIDDEN rather than READONLY. A TOP-LEVEL
     # leaf for the `aws-control-staging` reason: a mask covers the leaf, not its ancestors,
     # and a marker under `apps/auto-improvement/data/` would sit below a directory an agent
     # can rename out from under the mount.

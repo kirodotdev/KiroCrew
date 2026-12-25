@@ -23,7 +23,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery import SOUND_AUTOMATION_META_KEY
+from kiro_crew.dashboard.slot_queue_repository import stamp_live_sender
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable
@@ -93,9 +95,9 @@ class Origin:
     #: the queue, ahead of or behind anything, so no later drain starts it.
     start_only: bool = False
     #: The caller slot key the gateway resolved for this live send
-    #: (``refuse_caller_identity``). It reaches only the turn the send starts now or
-    #: the steer it makes, in memory, so the wake mark can tell the chat's verified
-    #: creator (``background_tasks.creator_vouches``); never a queue entry.
+    #: (``refuse_caller_identity``). It reaches the turn the send starts, the steer it
+    #: makes or, for the chat's verified creator (``background_tasks.creator_vouches``),
+    #: the entry it queues (``slot_queue_repository.LIVE_SENDER_KEY``): in memory only.
     caller_key: str = ""
     #: The owner's crew did not write the text, so its turn, and the running turn it steers,
     #: takes no chat mode (``deny_override.opener_is_outside``): it came through a channel
@@ -637,8 +639,6 @@ async def _deliver_peer(
                 _directive_owner_origin=True,
             )
         else:
-            # Only this run arm hands the sender on: a queued entry is drained without
-            # it, so a creator's queued send marks the chat as anyone's does.
             await _run_chat(
                 run_state,
                 run_slot,
@@ -673,6 +673,9 @@ async def _deliver_peer(
             at_head=origin.at_head,
             behind_waiting=not origin.start_only,
         )
+    if not started and creator_vouches(state, slot, origin.caller_key):
+        for queue_id in {item["id"] for item in slot._queue} - ids_before:
+            stamp_live_sender(slot, queue_id, origin.caller_key)
     if not started and not slot.running:
         started = await drain_behind_waiting(state, slot, ids_before)
     return DELIVERED_TURN if started else DELIVERED_QUEUED

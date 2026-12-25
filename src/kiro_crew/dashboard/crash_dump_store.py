@@ -48,6 +48,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from kiro_crew import install_liveness, platform_compat
 from kiro_crew.atomic_write import atomic_write
@@ -924,7 +925,7 @@ async def unmark_clean_exit() -> None:
 MARKER_STEP_BOUND_SECS = 1.0
 
 
-async def _off_loop_bounded(step: Callable[..., None], *args: int) -> None:
+async def _off_loop_bounded(step: Callable[..., object], *args: Any) -> None:
     with contextlib.suppress(asyncio.TimeoutError):
         await asyncio.wait_for(asyncio.to_thread(step, *args), timeout=MARKER_STEP_BOUND_SECS)
 

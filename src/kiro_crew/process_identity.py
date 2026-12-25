@@ -634,6 +634,9 @@ async def _finish_gone_leader(handle: ProcessHandle, *, who: str, key: str) -> s
     * Verified, but no identity-verified member still in it vouches for it
       (:func:`_group_member_vouches`): once our members are gone the number is
       free for another tree, so the group is not signalled -- reported.
+    * Either of those two first gets a moment to end by itself
+      (:func:`_group_emptied`): the members of a leader that just exited are
+      often exiting too, and a group that ends is a finished tree.
     * Vouched for: ``os.killpg`` on the retained id, behind the same broadcast
       guard ``kill_process_tree`` carries. ``ProcessLookupError`` from it is the
       group emptying between the probe and the signal -- nothing to kill; any
@@ -711,6 +714,13 @@ async def _finish_gone_leader(handle: ProcessHandle, *, who: str, key: str) -> s
     if not platform_compat.pgroup_exists(number):
         logger.debug("%s: process group %d of exited pid %d is empty for %s", who, number, pid, key)
         return None
+    if pgid is not None and await asyncio.get_running_loop().run_in_executor(
+        subprocess_executor(), _group_member_vouches, handle
+    ):
+        return await _signal_retained_group(handle, who=who, key=key, leader_alive=False)
+    if await _group_emptied(number):
+        logger.debug("%s: process group %d of exited pid %d ended for %s", who, number, pid, key)
+        return None
     if pgid is None:
         logger.error(
             "%s: pid %d exited but process group %d still has members and was not verified "
@@ -724,22 +734,36 @@ async def _finish_gone_leader(handle: ProcessHandle, *, who: str, key: str) -> s
             f"pid {pid} exited but its process group {number} still has members and could not "
             "be verified as this run's; not signalled"
         )
-    if not await asyncio.get_running_loop().run_in_executor(
-        subprocess_executor(), _group_member_vouches, handle
-    ):
-        logger.error(
-            "%s: process group %d of exited pid %d still has members but none could be "
-            "verified as this run's; not signalled (%s)",
-            who,
-            pgid,
-            pid,
-            key,
-        )
-        return (
-            f"pid {pid} exited and its process group {pgid} still has members, but none could "
-            "be verified as this run's; not signalled"
-        )
-    return await _signal_retained_group(handle, who=who, key=key, leader_alive=False)
+    logger.error(
+        "%s: process group %d of exited pid %d still has members but none could be "
+        "verified as this run's; not signalled (%s)",
+        who,
+        pgid,
+        pid,
+        key,
+    )
+    return (
+        f"pid {pid} exited and its process group {pgid} still has members, but none could "
+        "be verified as this run's; not signalled"
+    )
+
+
+#: How long a gone leader's group that may not be signalled has to end by itself.
+_GROUP_SETTLE_READS = 20
+_GROUP_SETTLE_SECS = 0.05
+
+
+async def _group_emptied(pgid: int) -> bool:
+    """Whether process group *pgid* ends by itself within the settle time.
+
+    A leader that exits takes its children with it, but not in the same instant: one
+    that is still exiting, or that nobody has reaped yet, is a member for the probe.
+    """
+    for _ in range(_GROUP_SETTLE_READS):
+        await asyncio.sleep(_GROUP_SETTLE_SECS)
+        if not platform_compat.pgroup_exists(pgid):
+            return True
+    return False
 
 
 async def _signal_retained_group(

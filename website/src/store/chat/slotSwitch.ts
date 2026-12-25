@@ -64,7 +64,7 @@ import { deliveryWarningsFor } from '../../utils/deliveryWarning'
  *    naming a row the sidebar no longer lists. It is opt-IN because the remaining
  *    caller classes self-handle their 404 — the side-chat re-bind and
  *    worktree-open paths render their own in-page error, creation and
- *    recovery paths (auto-improvement, issue-radar, cold-boot restore, the
+ *    recovery paths (an app's own page, cold-boot restore, the
  *    Slack-token reconnect) silently fall back to a fresh session — so
  *    announcing there would double-report or contradict a successful
  *    recovery.
