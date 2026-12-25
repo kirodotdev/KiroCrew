@@ -9274,7 +9274,11 @@ and reads each one, and which also asks the scope the turn finds by the agent's 
 since a project agent of that name wins there while KAS runs the user's; every KAS scan of a skill glob is `skill_glob.matches`, which ends at a
 link back to a folder above it): that catalog refuses a link that leaves the folders
 it admits, and holds `~/.kiro/skills` for a whole-catalog agent only below an extra skill
-path, and a deny on a skill nothing else can load would take it from the user. A custom agent that
+path, and a deny on a skill nothing else can load would take it from the user. `skill_search`
+reads a project's skills only for a chat, whose tab names the project
+(`requesting_slot_project`), so in a sub-agent's or a scheduled job's session that catalog is
+asked without a project and KAS keeps a user-only skill that only the project holds
+(`session_reach`). A custom agent that
 maps no skill has none in its KAS turn's scope, so KAS keeps offering it such a skill,
 and it keeps a file over the size `$name` loads whole, one with a line longer than a KAS
 read page (`kas_read_capacity`), or one no `$` token starts

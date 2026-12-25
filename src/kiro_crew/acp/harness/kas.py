@@ -943,6 +943,7 @@ class KasHarness(MembershipHarness):
                 work_dir,
                 spec_notices,
                 session_dir=session_cwd,
+                session_key=session_key,
                 took_out=took,
             )
             if required is not None:
@@ -1111,6 +1112,7 @@ class KasHarness(MembershipHarness):
                                 prompt_dir,
                                 work_dir,
                                 session_dir=session_cwd,
+                                session_key=session_key,
                                 kas_subagent=True,
                             ),
                         )

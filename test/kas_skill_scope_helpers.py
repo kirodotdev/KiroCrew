@@ -29,8 +29,10 @@ class KasSkillHome:
             f"---\nname: {name or folder}\ndescription: d\n{extra}---\nbody\n", encoding="utf-8"
         )
 
-    async def entry(self, agent: str) -> dict:
-        extras = await KasHarness().session_extras(agent, work_dir=str(self.checkout))
+    async def entry(self, agent: str, session_key: str = "") -> dict:
+        extras = await KasHarness().session_extras(
+            agent, work_dir=str(self.checkout), session_key=session_key
+        )
         [entry] = extras.custom_agents or []
         return entry
 

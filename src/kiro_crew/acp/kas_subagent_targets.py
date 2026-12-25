@@ -1048,6 +1048,7 @@ def _project_target(
         work_dir,
         own_notices,
         session_dir=settings_dir,
+        session_key=session_key,
         kas_subagent=True,
     )
     projected = spec

@@ -385,6 +385,7 @@ def _skill_scope(
     notices: list[str] | None = None,
     *,
     session_dir: str | Path | None = None,
+    session_key: str,
     kas_subagent: bool = False,
     took_out: list[str] | None = None,
 ) -> tuple[tuple[dict[str, Any], ...], tuple[str, ...]]:
@@ -400,6 +401,8 @@ def _skill_scope(
     copies already made, the error is logged, and *notices* gets one line.
     *session_dir* is the session's own ``cwd``, whose workspace skills KAS loads
     (``skill_scope_rules``); the scope itself is still read against *work_dir*.
+    *session_key* tells whether Crew reads that folder's skills for the session
+    (``session_reach``).
     *kas_subagent* is an agent KAS runs inside its parent's session, which keeps the
     skills only the user may start (``session_reach``). *took_out* gains *agent* when its
     rules or copies leave such a skill out.
@@ -434,6 +437,7 @@ def _skill_scope(
             agents_dir=spec_dir,
             work_dir=work_dir,
             session_dir=session_dir,
+            session_key=session_key,
             kas_subagent=kas_subagent,
         )
     except Exception:  # see the docstring: no scope, so no copies and no skill

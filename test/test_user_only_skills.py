@@ -552,6 +552,7 @@ def test_the_session_folder_decides_what_crew_reads(monkeypatch, kas_skill_home)
         agents_dir=paths_mod.kiro_agents_dir(),
         work_dir=home.checkout,
         session_dir=session,
+        session_key="dashboard:t1",
     )
     path = str(home.skills / "held" / "SKILL.md")
 
@@ -583,6 +584,7 @@ async def test_a_skill_the_turn_leaves_out_stays_with_kas(
         agents_dir=paths_mod.kiro_agents_dir(),
         work_dir=home.checkout,
         session_dir=home.checkout,
+        session_key="dashboard:t1",
     )
 
     served = reach.crew_loads(str(home.skills / "handoff" / "SKILL.md"))
@@ -616,6 +618,7 @@ def test_kas_loses_a_skill_only_where_the_turn_finds_it(
         agents_dir=paths_mod.kiro_agents_dir(),
         work_dir=home.checkout,
         session_dir=home.checkout,
+        session_key="dashboard:t1",
     )
 
     assert reach.crew_loads(str(home.skills / "held" / "SKILL.md")) is found
@@ -1130,6 +1133,34 @@ async def test_a_workspace_skill_is_denied_only_where_the_project_walk_serves_it
     [rule] = skill_rules(await home.entry("kirocrew-worker"))
 
     assert rule["match"] == ["inside"]
+
+
+@pytest.mark.skipif(
+    not skill_trust._PROJECT_SKILL_TRAVERSAL_SUPPORTED, reason="Crew reads no project skill here"
+)
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key", ["dashboard:t1", "subagent:run-1", "cron:nightly", "slack:C1:2", ""]
+)
+async def test_a_project_skill_stays_with_kas_where_no_chat_names_the_project(
+    monkeypatch, kas_skill_home, key  # noqa: F811
+):
+    """``skill_search`` finds a project's skill only through a chat's tab, so in a sub-agent's
+    or a scheduled job's session a deny would take it from the user. A chat linked to Slack
+    runs under the thread's key and still has its tab. A skill that Crew finds without the
+    project is denied in every one."""
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    monkeypatch.setattr(skill_trust, "is_key_trusted", lambda _key: True)
+    home.skill("everywhere", FLAG)
+    tree = home.checkout / ".kiro" / "skills"
+    _create_skill(tree, "handoff", HELD.format("handoff", FLAG))
+    _kas_agent("kirocrew-worker", {"tools": ["*"]})
+
+    [rule] = skill_rules(await home.entry("kirocrew-worker", key))
+
+    no_chat = key.startswith(("subagent:", "cron:"))
+    assert sorted(rule["match"]) == (["everywhere"] if no_chat else ["everywhere", "handoff"])
 
 
 @pytest.mark.asyncio

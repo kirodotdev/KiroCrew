@@ -189,16 +189,26 @@ def session_reach(
     agents_dir: Path,
     work_dir: str | Path | None,
     session_dir: str | Path | None,
+    session_key: str,
     kas_subagent: bool = False,
 ) -> SkillReach:
     """The one :class:`SkillReach` a session's skill copies and rules share.
+
+    ``skill_search`` reads a project's skills only for a chat, whose tab names the project
+    (``requesting_slot_project``), and only a chat's turn gets a ``$name`` body. A sub-agent's
+    or a scheduled job's session (*session_key*) has neither, so there Crew is asked without
+    a project, and a skill that only the project holds stays with KAS.
 
     A *kas_subagent* runs inside its parent's session, so Crew answers its
     ``skill_search`` in the parent's scope, and one KAS mounts by default has no Crew
     server at all. Crew delivers neither of them its own skills.
     """
     from kiro_crew.acp.kas_skill_scope import _resource_globs, _spec_globs
+    from kiro_crew.agent_sdk.kas_project_hooks import CRON_SESSION_KEY_PREFIX
+    from kiro_crew.subagent_persistence_layout import SUBAGENT_CONVERSATION_PREFIX
 
+    # Not "no dashboard key": a chat linked to a channel runs under the channel's key.
+    no_chat = session_key.startswith((SUBAGENT_CONVERSATION_PREFIX, CRON_SESSION_KEY_PREFIX))
     path, project = agents_dir / f"{agent}.json", session_dir or work_dir
     # The turn's scope (``session_skill_globs``), which gives a KAS session no inherited tree.
     scope = _spec_globs(agent, spec, path, project)
@@ -208,7 +218,7 @@ def session_reach(
         scope=scope,
         agent=agent,
         spec=spec,
-        project=project,
+        project=None if no_chat else project,
         workspaces=(project, work_dir),
         resources=_resource_globs(spec, path, work_dir),
         crew_delivers=not kas_subagent,
