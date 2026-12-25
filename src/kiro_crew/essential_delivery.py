@@ -24,6 +24,7 @@ from kiro_crew.agent_sdk import (
 )
 from kiro_crew.agent_sdk.context import CONTEXT_EVENT_TOOL_RESULT, CONTEXT_TOOL_OPEN_STATUSES
 from kiro_crew.prompt_segments import replace_in_injected
+from kiro_crew.session_head import note_replayed
 
 EventT = TypeVar("EventT", bound=ContextStreamEvent)
 
@@ -44,10 +45,36 @@ RECEIPT_RESETTING_COMMANDS = frozenset({"/compact", "/clear"})
 ESSENTIALS_SLOT = "essentials"
 #: The slot of the reply-format rules block, which any interactive turn carries.
 RULES_SLOT = "reply-format-rules"
-#: The slot of a follow-up's ``[RUNTIME]`` line, which names the turn's surface.
+#: The slot of the rules' ``suggest_followup`` paragraph, which only a turn a person
+#: sent carries: apart from :data:`RULES_SLOT`, so a turn that leaves it out does
+#: not change the rules block's digest.
+FOLLOWUP_SLOT = "followup-guidance"
+#: The slot of a follow-up's ``[RUNTIME]`` line, which names the turn's surface (with
+#: the diff rule a channel's line brings), and of a start's ``[RUNTIME]`` header, bound
+#: as the line it stands for.
 RUNTIME_SLOT = "runtime"
 #: The slot of the ``[PROJECT]`` line, which names the turn's project.
 PROJECT_SLOT = "project"
+#: The slot of a caller's standing guidance at the head of its request prefix
+#: (a Bot conversation's reply-first paragraph).
+PREFIX_GUIDANCE_SLOT = "prefix-guidance"
+#: The slot of what the ``[APPROVAL MODE]`` note says beside its first line, which
+#: goes out on every turn the mode is on.
+APPROVAL_SLOT = "approval-mode-rules"
+#: The slot of the ``[SLACK THREAD CONTEXT]`` block that only names the thread.
+THREAD_SLOT = "slack-thread-ids"
+#: Every send-once slot ``build_message`` binds beside a member's essentials.
+SEND_ONCE_SLOTS = frozenset(
+    {
+        RULES_SLOT,
+        FOLLOWUP_SLOT,
+        RUNTIME_SLOT,
+        PROJECT_SLOT,
+        PREFIX_GUIDANCE_SLOT,
+        APPROVAL_SLOT,
+        THREAD_SLOT,
+    }
+)
 
 #: Kept beside the receipts, never acknowledged: the files the conversation's last full
 #: send left out because the harness loads them itself (:meth:`EssentialDelivery.note_left_out`).
@@ -121,11 +148,13 @@ class EssentialDelivery:
     """One provider's current candidates and last acknowledged conversation state.
 
     Each candidate sits in its own slot (:data:`ESSENTIALS_SLOT`,
-    :data:`RULES_SLOT`, :data:`RUNTIME_SLOT`, :data:`PROJECT_SLOT`), with its own
-    acknowledgment, so a member turn can carry its essentials, the reply-format
-    rules and the context lines and the conversation is sent each once. A forced
-    bind drops only its own slot's acknowledgment; anything that can drop what
-    the conversation holds drops every slot's.
+    :data:`RULES_SLOT`, :data:`FOLLOWUP_SLOT`, :data:`RUNTIME_SLOT`,
+    :data:`PROJECT_SLOT`, :data:`PREFIX_GUIDANCE_SLOT`, :data:`APPROVAL_SLOT`,
+    :data:`THREAD_SLOT`), with its own
+    acknowledgment, so a member turn can carry its essentials, the reply-format rules and
+    the context lines and the conversation is sent each once. A forced bind drops only
+    its own slot's acknowledgment, and :meth:`forget` only the slots it names; anything
+    that can drop what the conversation holds drops every slot's.
 
     A bind may name one *volatile* span of its envelope (a member's briefing).
     While the rest is acknowledged, a send that changed only that span carries
@@ -159,6 +188,9 @@ class EssentialDelivery:
         self._left_out: tuple[frozenset[str], str] | None = None
         #: A resumed conversation may lack steering that no message since has landed with.
         self.steering_owed = False
+        #: What the messages that landed here show of the agent prompt, in the record keys
+        #: a replayed history uses (:func:`kiro_crew.session_head.note_replayed`).
+        self.shown: dict[str, str] = {}
 
     def note_left_out(self, files: frozenset[str], context: str) -> None:
         """Say which *files* the message that carries *context* counts on the harness to load.
@@ -218,8 +250,11 @@ class EssentialDelivery:
         compacted since those receipts were earned: each slot this delivery has not
         acknowledged itself takes the kept digest for *incarnation*, so a send whose
         content is unchanged carries none of it, and a changed one goes out as a
-        warm turn's would. The ``[RUNTIME]`` line's receipt is not taken (below).
-        Returns whether anything was adopted.
+        warm turn's would. The ``[RUNTIME]`` line's receipt is not taken (below):
+        the resume's own header stands for it instead (``build_message`` binds it
+        with *stands_for*). The approval note's is not either, so a resumed chat is
+        told in full what it may do without asking. Returns whether anything was
+        adopted.
         """
         with self._lock:
             if self._conversation is None:
@@ -232,7 +267,7 @@ class EssentialDelivery:
                 # header names the resume's own surface: an adopted digest from the
                 # earlier provider would strip the next turn's line when that turn
                 # is back on the earlier surface.
-                if slot in (RUNTIME_SLOT, LEFT_OUT_SLOT):
+                if slot in (RUNTIME_SLOT, APPROVAL_SLOT, LEFT_OUT_SLOT):
                     continue
                 if slot not in self._acknowledged:
                     self._acknowledged[slot] = (incarnation, digest, self._epoch, volatile_digest)
@@ -300,22 +335,29 @@ class EssentialDelivery:
         native_envelope: str | None = None,
         slot: str = ESSENTIALS_SLOT,
         volatile: str = "",
+        stands_for: str | None = None,
     ) -> None:
         """Stage trusted builder output in *slot*; retain complete text until wire dispatch.
 
         *force* drops *slot*'s acknowledgment, so the next send carries it.
         *volatile* names a span of *envelope* acknowledged on its own; it is
         ignored unless it occurs in *envelope*, and in *native_envelope*, once.
+        *stands_for* is the text whose digest this receipt records, when the
+        message states the same fact in another wording (a session start's
+        ``[RUNTIME]`` header for the follow-up line): a later bind of that text in
+        this slot then finds it acknowledged. It is not combined with *volatile*.
         Callers must serialize builds/sends with their existing session lease.
         Previews omit the delivery object and cannot change live receipts.
         """
         native = native_envelope or envelope
+        if stands_for is not None:
+            volatile = ""
         if not volatile or envelope.count(volatile) != 1 or native.count(volatile) != 1:
             volatile = ""
         stable = envelope.replace(volatile, "\0", 1) if volatile else envelope
         receipt = EssentialReceipt(
             envelope,
-            _digest(scope, stable),
+            _digest(scope, stands_for if stands_for is not None else stable),
             native,
             incarnation,
             self._epoch,
@@ -339,6 +381,24 @@ class EssentialDelivery:
             for slot in slots:
                 self._pending.pop(slot, None)
 
+    def forget(self, *slots: str) -> None:
+        """Drop *slots*' acknowledgments, here and in ``_RETAINED``.
+
+        For a build that consumed a compaction mark without binding these slots:
+        the compaction it reports may have taken them, so the next send that
+        carries one sends it in full. Pending candidates stay (:meth:`withdraw`
+        takes those).
+        """
+        with self._lock:
+            for slot in slots:
+                self._acknowledged.pop(slot, None)
+            if self._conversation is not None:
+                with _RETAINED_LOCK:
+                    kept = _RETAINED.get(self._conversation)
+                    if kept:
+                        for slot in slots:
+                            kept.pop(slot, None)
+
     def invalidate(self) -> None:
         """Compaction, clear or replacement makes prior delivery evidence unusable."""
         with self._lock:
@@ -346,6 +406,16 @@ class EssentialDelivery:
             self._acknowledged.clear()
             self._settled.clear()
             self._forget_retained()
+
+    def note_event(self, event: ContextStreamEvent) -> None:
+        """Invalidate when *event* shows that the conversation lost or rewrote its history.
+
+        :meth:`stream` asks this of each event of a prompt's turn. A turn no prompt
+        opened (the agent or its engine started it) passes no :meth:`stream`, so its
+        reader asks for each event itself.
+        """
+        if event.kind in RECEIPT_INVALIDATING_EVENTS:
+            self.invalidate()
 
     def prepare_command(self, command: str) -> bool:
         """Invalidate before a history-discarding slash command reaches the wire.
@@ -444,8 +514,7 @@ class EssentialDelivery:
         try:
             async with _closing_events(send(message)) as events:
                 async for event in events:
-                    if event.kind in RECEIPT_INVALIDATING_EVENTS:
-                        self.invalidate()
+                    self.note_event(event)
                     if event.kind == EVENT_TOOL_CALL or (
                         event.kind == EVENT_TEXT_CHUNK and event.text and not event.control_notice
                     ):
@@ -482,6 +551,8 @@ class EssentialDelivery:
                             self._acknowledge(attempt, identity, epoch)
                         if left_out is not None and landed and productive:
                             self._keep_left_out(left_out[0], epoch)
+                        if landed and productive:
+                            note_replayed(self.shown, message)
                     yield event
         except GeneratorExit:
             # Collectors may close immediately after consuming a raw terminal.

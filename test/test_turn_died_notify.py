@@ -22,6 +22,7 @@ choice of note is driven through a real turn (``turn_harness.run_turn``).
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -30,12 +31,22 @@ from typing import Any, get_args
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from turn_harness import Do, Raise, TurnContext, TurnRecord, TurnScript, run_turn
+from turn_harness import (
+    Do,
+    Raise,
+    ScriptedProvider,
+    SlotSpec,
+    TurnContext,
+    TurnRecord,
+    TurnScript,
+    Wait,
+    run_turn,
+)
 
 import kiro_crew.dashboard.chat_runner as cr
 from kiro_crew import session_directive
 from kiro_crew.acp.kas_route import OWN_ENGINE
-from kiro_crew.acp.transport_errors import AcpError
+from kiro_crew.acp.transport_errors import AcpError, AcpProcessDied
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_TEXT_CHUNK,
@@ -47,9 +58,13 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.constants import CHAT_TURN_TIMEOUT
+from kiro_crew.dashboard import turn_dispatch
 from kiro_crew.dashboard.chat_utils_injected_rows import AUTH_REQUIRED_KIND, KIRO_CLI_SIGN_IN_KIND
+from kiro_crew.dashboard.turn_dispatch import TURN_TIMEOUT_KIND
 from kiro_crew.hooks import HOOK_EVENT_STOP
 from kiro_crew.notifications.bus import SYSTEM_CHANNELS, NotificationBus
+from kiro_crew.shared_crew import turn_gate
 
 _EN_CATALOG = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
 
@@ -260,6 +275,275 @@ class TestTheErrorCardNamesASignIn:
         record = await run_turn(TurnScript(events=[Raise(err)], setup=_setup))
         assert (record.rows("error")[-1].get("meta") or {}).get("kind") == row_kind
         assert [note["i18n"] for note in bus.delivered] == [{"id": note_id}]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("on", [False, True])
+    async def test_an_end_whose_card_offers_the_fix_rings_only_with_smart_notification_on(
+        self, monkeypatch, on: bool
+    ) -> None:
+        """A retry repeats such an end, so the bell stays out of it, until the bell is the
+        list of everything that waits on the person: the chat waits on that fix."""
+        from kiro_crew.memory_stores import UnknownMemoryStore
+
+        monkeypatch.setattr("kiro_crew.notifications.inbox.enabled", lambda: on)
+        bus = BusState()
+
+        def _setup(ctx: TurnContext) -> None:
+            ctx.state.notification_bus = bus.notification_bus
+
+        script = TurnScript(events=[Raise(UnknownMemoryStore("team"))], setup=_setup)
+        record = await run_turn(script)
+        assert record.rows("error")[-1]["meta"]["code"] == "memory_unavailable"
+        want = [{"id": "chat_stopped_error"}] if on else []
+        assert [note["i18n"] for note in bus.delivered] == want
+
+
+#: Past the default turn time limit, in the harness's virtual seconds.
+_PAST_THE_LIMIT = Wait(CHAT_TURN_TIMEOUT * 2)
+_REPLY = AcpEvent(kind=EVENT_TEXT_CHUNK, text="done")
+_DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
+
+
+async def _notes_of(
+    *events: Any, setup: Any = None, app: str = "", **script: Any
+) -> tuple[TurnRecord, list[dict[str, Any]]]:
+    """Run one real turn of *events*; return its record and the bell notes it left."""
+    bus = BusState()
+
+    def _setup(ctx: TurnContext) -> None:
+        ctx.state.notification_bus = bus.notification_bus
+        if setup is not None:
+            setup(ctx)
+
+    turn = TurnScript(events=events, setup=_setup, **script)
+    return await run_turn(turn, slot=SlotSpec(app=app)), bus.delivered
+
+
+def _timeout_cards(record: TurnRecord) -> list[Any]:
+    rows = [row.get("meta") or {} for row in record.window if row.get("role") == "error"]
+    return [meta for meta in rows if meta.get("kind") == TURN_TIMEOUT_KIND]
+
+
+def _ids(notes: list[dict[str, Any]]) -> list[str]:
+    return [note["i18n"]["id"] for note in notes]
+
+
+class TestTheTurnTimeLimit:
+    """The limit cancels the turn and its card comes from the dispatch, after the turn
+    returned, so the turn's tail rings for it. Every case also shows its card."""
+
+    @pytest.mark.asyncio
+    async def test_it_rings_once_under_the_session_the_turn_started_with(self) -> None:
+        def _rebind(ctx: TurnContext) -> None:
+            ctx.slot.linked_session_key = "slack:1785370133.085471"
+
+        record, notes = await _notes_of(Do(_rebind), _PAST_THE_LIMIT)
+        assert len(_timeout_cards(record)) == 1
+        assert _ids(notes) == ["chat_stopped_time_limit"]
+        assert notes[0]["group_key"] == "turn-died:dashboard:chat-1"
+
+    @pytest.mark.asyncio
+    async def test_a_turn_cut_before_its_stream_rings_too(self, monkeypatch) -> None:
+        async def _hang(_turn: Any) -> None:
+            await asyncio.sleep(_PAST_THE_LIMIT.seconds)
+
+        monkeypatch.setattr(cr, "_turn_slash_gate", _hang)
+        record, notes = await _notes_of()
+        assert len(_timeout_cards(record)) == 1
+        assert _ids(notes) == ["chat_stopped_time_limit"]
+
+    @pytest.mark.asyncio
+    async def test_a_turn_fair_admission_started_rings_too(self, monkeypatch) -> None:
+        run_chat = cr._run_chat
+
+        async def _admitted(*args: Any, **kwargs: Any) -> None:
+            await asyncio.create_task(run_chat(*args, **kwargs))  # as AdmissionService.run
+
+        monkeypatch.setattr(cr, "_run_chat", _admitted)
+        record, notes = await _notes_of(_PAST_THE_LIMIT)
+        assert len(_timeout_cards(record)) == 1
+        assert _ids(notes) == ["chat_stopped_time_limit"]
+
+    @pytest.mark.asyncio
+    async def test_a_saved_prompt_fair_admission_started_rings_too(self, monkeypatch) -> None:
+        async def _gate(_state: Any, _slot: Any, _text: Any, kwargs: Any, run: Any, **_: Any):
+            # As turn_gate: admitted work gets a task of its own, a nested turn runs in place.
+            await (run() if kwargs.get("_prompt_depth") else asyncio.create_task(run()))
+
+        monkeypatch.setattr(turn_gate, "gate_turn", _gate)
+        monkeypatch.setattr(cr, "_resolve_prompt_mention", lambda *_a, **_k: ("do it", "ok", ""))
+        record, notes = await _notes_of(_PAST_THE_LIMIT, message="/prompts get demo")
+        assert len(_timeout_cards(record)) == 1
+        assert _ids(notes) == ["chat_stopped_time_limit"]
+
+    @pytest.mark.asyncio
+    async def test_a_turn_that_already_rang_does_not_ring_again(self, monkeypatch) -> None:
+        async def _slow_release(_turn: Any) -> None:
+            await asyncio.sleep(_PAST_THE_LIMIT.seconds)
+
+        monkeypatch.setattr(cr, "_turn_release_handles", _slow_release)
+        record, notes = await _notes_of(Raise(AcpError("bad request", transient=False)))
+        assert len(_timeout_cards(record)) == 1
+        assert _ids(notes) == ["chat_stopped_error"]
+
+    @pytest.mark.asyncio
+    async def test_a_limit_that_fires_after_the_step_limit_card_does_not_ring_again(self) -> None:
+        async def _slow_stop_hook(event: str, *_args: Any, **_kwargs: Any) -> list[Any]:
+            if event == HOOK_EVENT_STOP:
+                await asyncio.sleep(_PAST_THE_LIMIT.seconds)
+            return []
+
+        def _hook(ctx: TurnContext) -> None:
+            ctx.state._hook_store = MagicMock(fire=AsyncMock(side_effect=_slow_stop_hook))
+
+        capped = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_MAX_TURN_REQUESTS)
+        record, notes = await _notes_of(_REPLY, capped, setup=_hook)
+        assert len(_timeout_cards(record)) == 1
+        assert _ids(notes) == ["chat_stopped_step_limit"]
+
+    @pytest.mark.asyncio
+    async def test_a_chat_whose_next_turn_started_does_not_ring(self) -> None:
+        def _queue(ctx: TurnContext) -> None:
+            ctx.slot.queue_append("and then this")
+
+        record, notes = await _notes_of(Do(_queue), _PAST_THE_LIMIT)
+        assert len(_timeout_cards(record)) == 1
+        assert len(record.successors) == 1
+        assert notes == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("case", ["api-throwaway", "app-owned", "person-stopped", "closed"])
+    async def test_a_chat_nobody_waits_on_does_not_ring(self, case: str) -> None:
+        def _mark(ctx: TurnContext) -> None:
+            if case == "api-throwaway":
+                ctx.slot._dashboard_card_exempt = True
+            elif case == "person-stopped":
+                ctx.slot._stop_generation += 1
+            elif case == "closed":
+                ctx.state._slots.pop(ctx.slot.key)
+
+        app = "mochi" if case == "app-owned" else ""
+        record, notes = await _notes_of(Do(_mark), _PAST_THE_LIMIT, app=app)
+        assert len(_timeout_cards(record)) == 1
+        assert notes == []
+
+    @pytest.mark.asyncio
+    async def test_a_turn_inside_its_limit_does_not_ring(self) -> None:
+        record, notes = await _notes_of(Wait(60), _REPLY, _DONE)
+        assert _timeout_cards(record) == []
+        assert notes == []
+
+    @pytest.mark.asyncio
+    async def test_a_later_turn_started_from_a_cut_turns_context_does_not_ring(
+        self, monkeypatch
+    ) -> None:
+        def _start_the_next_from_here(_ctx: TurnContext) -> None:
+            # As a runtime's reader loop, spawned inside this turn, starts one later:
+            # in a copy of this turn's context, with no limit of its own.
+            context = contextvars.copy_context()
+
+            def _unbounded(_state: Any, _slot: Any, coro: Any, **_kwargs: Any) -> Any:
+                return context.run(asyncio.get_running_loop().create_task, coro)
+
+            monkeypatch.setattr(turn_dispatch, "spawn_guarded_turn", _unbounded)
+
+        then = TurnScript(events=[_REPLY, _DONE])
+        record, notes = await _notes_of(Do(_start_the_next_from_here), _PAST_THE_LIMIT, then=then)
+        assert record.then is not None and record.then.stop_reason == STOP_REASON_END_TURN
+        assert _ids(notes) == ["chat_stopped_time_limit"]
+
+
+class _AgentTurnDies(ScriptedProvider):
+    """A backend whose own turn loses its process."""
+
+    def agent_turn_pending(self) -> bool:
+        return True
+
+    def stream_unsolicited(self) -> Any:
+        return self._events()
+
+
+class _SwapFails(ScriptedProvider):
+    async def set_model(self, _model: str) -> None:
+        raise RuntimeError("set_model failed")
+
+
+class _SwapDoesNothing(ScriptedProvider):
+    served_model = "model-a"
+
+    async def set_model(self, _model: str) -> None:
+        return None
+
+
+def _lost_session(*, credentials: bool = False) -> AcpError:
+    err = AcpError("Prompt error: {'code': -32603, 'data': 'Session not found'}")
+    if credentials:
+        setattr(err, "credential_reload", True)
+    return err
+
+
+def _refused_model() -> AcpError:
+    err = AcpError("Your account does not have access to model 'model-a'.", transient=False)
+    setattr(err, "rejected_model", "model-a")
+    setattr(err, "advertised", ["model-b"])
+    return err
+
+
+def _retry_spent(ctx: TurnContext) -> None:
+    ctx.slot._session_not_found_retry_used = True
+
+
+class TestTheGiveUpsThatWaitOnThePerson:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("err", "script"),
+        [
+            pytest.param(_lost_session(), {"setup": _retry_spent}, id="session-lost-twice"),
+            pytest.param(
+                _lost_session(credentials=True),
+                {"setup": _retry_spent},
+                id="credentials-not-loaded",
+            ),
+            pytest.param(
+                AcpProcessDied("gone"),
+                {
+                    "provider": _AgentTurnDies,
+                    "message": "",
+                    "user_row": False,
+                    "run_kwargs": {"_agent_started": True, "_synthetic_payload": True},
+                },
+                id="agent-started-turn",
+            ),
+            pytest.param(_refused_model(), {}, id="model-refused-no-switch"),
+            pytest.param(_refused_model(), {"provider": _SwapFails}, id="model-refused-swap-fails"),
+            pytest.param(
+                _refused_model(), {"provider": _SwapDoesNothing}, id="model-refused-swap-no-op"
+            ),
+        ],
+    )
+    async def test_it_rings_once(self, monkeypatch, err: Exception, script: dict[str, Any]) -> None:
+        close_crew_log = cr._turn_close_crew_log
+
+        for taken_back in ("", "stop", "close"):
+
+            async def _cleanup(turn: Any, by: str = taken_back) -> None:
+                if by == "stop":  # each lands after the card
+                    turn.slot._stop_generation += 1
+                elif by == "close":
+                    turn.state._slots.pop(turn.slot.key)
+                await close_crew_log(turn)
+
+            monkeypatch.setattr(cr, "_turn_close_crew_log", _cleanup)
+            record, notes = await _notes_of(Raise(err), **script)
+            assert [row["role"] for row in record.window].count("error") == 1
+            assert record.successors == ()
+            assert _ids(notes) == ([] if taken_back else ["chat_stopped_error"])
+
+    @pytest.mark.asyncio
+    async def test_a_session_lost_once_is_retried_and_stays_quiet(self) -> None:
+        record, notes = await _notes_of(Raise(_lost_session()))
+        assert len(record.successors) == 1
+        assert notes == []
 
 
 class TestAStepLimitStopRingsTheBell:

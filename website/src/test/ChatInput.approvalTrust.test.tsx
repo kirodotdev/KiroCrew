@@ -443,7 +443,9 @@ describe('ChatInput approval Trust menu and receipts', () => {
 
   it('draws Show in chat as a live control, not in the muted look of a disabled one', async () => {
     // Its transcript row is out of view (no pill registered), so the chip shows.
-    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
+    const state = stateWithApproval()
+    ;(state.chat!.messages as unknown[]).push({ role: 'tool', content: 'Tool: Running: ls /tmp', meta: { tool_call_id: 'tc-1' } })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
     const chip = await screen.findByRole('button', { name: 'Show pending tool call in chat' })
     expect(chip.className.split(/\s+/)).toContain('text-text')
     expect(chip.className.split(/\s+/)).not.toContain('text-muted')

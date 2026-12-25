@@ -615,9 +615,10 @@ class DashboardConfig:
             "Refresh Auto Titles",
             "Re-examine a session's auto-generated title as the conversation "
             "goes on, on the schedule set by title_refresh_every_turns. Off keeps "
-            "the first auto title: the only refresh left is the one after the "
-            "first turn for a title that began as a bare link, a ticket key or "
-            "the truncated first message. Takes effect on the next turn; no restart.",
+            "the first auto title: the only refresh left is one for a title that "
+            "began as a bare link, a ticket key or the truncated first message. It "
+            "comes after the first turn, or after a later one when the model found "
+            "no topic in the first. Takes effect on the next turn; no restart.",
         ),
     )
     title_refresh_every_turns: int = field(
@@ -1364,6 +1365,16 @@ class DashboardConfig:
             "Minutes a crewmate thread or Crew Mode chat must be off screen before "
             'coming back to it posts a "Since you left" brief (30-1440). Takes '
             "effect on the next return; no restart.",
+        ),
+    )
+    smart_notification: bool = field(
+        default=False,
+        metadata=_meta(
+            "Smart notification",
+            "When it is on, notifications that need nothing from you are no longer "
+            "shown, make no sound, banner or push and are not forwarded to a chat app; "
+            "the bell lists what waits on you and you answer it there. They are still stored, so "
+            "turning it off shows them again. Read at each delivery; no restart.",
         ),
     )
     show_unread_dot: bool = field(

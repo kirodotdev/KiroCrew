@@ -153,6 +153,7 @@ from kiro_crew.dashboard.crew_api_owner_bot_config import (
     update_route,
 )
 from kiro_crew.dashboard.crew_api_owner_bot_register import register_route
+from kiro_crew.dashboard.crew_api_owner_bot_wake import api_owner_bot_wake, lose_owner_wakes
 from kiro_crew.dashboard.crew_api_owner_cards import (
     DECIDE_OPERATION,
     api_owner_card_decision,
@@ -266,6 +267,8 @@ def register(app: web.Application) -> None:
         "/v1/crew/owner/bots/{slug}/avatar",
         avatar_route(handlers.api_kirocrew_agent_avatar_upload),
     )
+    # Wakes the Bot in its own chat, for the machine owner alone (crew_api_owner_bot_wake).
+    app.router.add_post("/v1/crew/owner/bots/{slug}/wake", api_owner_bot_wake)
     # Twins of the Goals tab's /api/members/{slug}/goals routes, for the machine owner
     # alone (crew_api_owner_goals).
     app.router.add_get(
@@ -340,6 +343,7 @@ def register(app: web.Application) -> None:
     app.on_startup.append(open_chat_event_streams)
     # Before the instance streams close: a running wake's stream is marked lost first.
     app.on_shutdown.append(lose_running_wakes)
+    app.on_shutdown.append(lose_owner_wakes)
     app.on_shutdown.append(lose_running_backgrounds)
     app.on_shutdown.append(close_event_waits)
     # Read only: the Owner approval routes above keep the records and answer them.

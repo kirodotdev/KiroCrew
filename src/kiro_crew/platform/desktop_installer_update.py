@@ -767,6 +767,21 @@ def _prune_staging(keep: Path) -> None:
             _unlink_quietly(entry)
 
 
+def drop_staged_installer(version: str) -> None:
+    """Drop the installer staged for *version* once that version runs."""
+    try:
+        entries = list(staging_dir().iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if (
+            entry.name.startswith(f"{version}-")
+            and entry.is_file()
+            and entry.suffix in (".exe", ".part")
+        ):
+            _unlink_quietly(entry)
+
+
 # --- scope ---------------------------------------------------------------------
 
 SCOPE_ALL_USERS = "allusers"

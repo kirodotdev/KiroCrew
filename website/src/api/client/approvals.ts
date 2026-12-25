@@ -6,19 +6,22 @@
 import type { ClientTransport } from './transport'
 import type { ApprovalTarget } from '../../types'
 import { mintResponseId } from '../../components/chat-input/sharedDecision'
+import type { QuestionCardBrief, QuestionOptionBrief, QuestionRecommendation } from '../../types/questionBrief'
 
 type PendingQuestion = {
   ask_id?: string
   card_id?: string
   native?: boolean
   slot: string
-  questions: {
+  /** The asker's decision brief (`ask_question`'s `background` / `why_you`). */
+  brief?: QuestionCardBrief
+  questions: ({
     question: string
     header?: string
     multiSelect?: boolean
     choicesOnly?: boolean
-    options: { label: string; description?: string }[]
-  }[]
+    options: ({ label: string; description?: string } & QuestionOptionBrief)[]
+  } & QuestionRecommendation)[]
   ts?: number
 }
 

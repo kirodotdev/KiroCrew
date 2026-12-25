@@ -29,7 +29,12 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.apps.execution import app_execution_denied
 from kiro_crew.apps.manager import apps_dir
-from kiro_crew.apps.registry import NATIVE_WINDOWS_HOOK_REFUSAL, minimal_env
+from kiro_crew.apps.registry import (
+    NATIVE_WINDOWS_HOOK_REFUSAL,
+    NO_BASH_HOOK_REFUSAL,
+    hook_bash,
+    minimal_env,
+)
 from kiro_crew.apps.registry_pipeline.checkout import _kill_process_group
 from kiro_crew.sandbox import (
     app_backend_secret_mask_targets,
@@ -78,8 +83,8 @@ async def run_lifecycle_script(
 
     # Native-Windows policy: these lifecycle hooks are a POSIX-only capability.
     # ``run_lifecycle_script`` runs ``onEnable`` / ``onDisable`` / ``onUninstall``
-    # through ``/bin/bash -c`` (``set -euo pipefail`` prepended), and native
-    # Windows has no ``/bin/bash``. Refuse before any spawn with a clear reason —
+    # through ``bash -c`` (:func:`hook_bash`, ``set -euo pipefail`` prepended), and
+    # native Windows has no ``/bin/bash``. Refuse before any spawn with a clear reason —
     # the same shape as ``backend.py`` refusing an exec (shell launcher) backend
     # on native Windows — rather than letting the spawn fail opaquely and read as
     # the app's own script breaking. The reason reaches the user through the
@@ -97,8 +102,13 @@ async def run_lifecycle_script(
         )
         return {"output": NATIVE_WINDOWS_HOOK_REFUSAL, "failed": True}
 
+    bash = await asyncio.to_thread(hook_bash)
+    if bash is None:
+        logger.warning("App %s lifecycle action %s not run: no bash found", app_name, action)
+        return {"output": NO_BASH_HOOK_REFUSAL, "failed": True}
+
     safe_script = f"set -euo pipefail\n{script}"
-    base_cmd = ["/bin/bash", "-c", safe_script]
+    base_cmd = [bash, "-c", safe_script]
     # The script is app-authored text: it must not read the gateway's secret files.
     sandboxed_cmd, cleanup = await wrap_argv_async(
         base_cmd,

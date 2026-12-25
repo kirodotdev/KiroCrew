@@ -446,6 +446,11 @@ async def _stream_unscanned_download(
         error="unscanned_large_file",
     )
     await resp.prepare(request)
+    if request.method == "HEAD":
+        # aiohttp drops a HEAD body only for web.Response: a streamed body would
+        # reach the socket, and a keep-alive client would read it as its next response.
+        await resp.write_eof()
+        return resp
     remaining = size
     while remaining > 0:
         # Each chunk is one hop on the bounded transfer pool, never the shared
@@ -758,6 +763,12 @@ async def api_file_stream(request: web.Request) -> web.StreamResponse:
         # client hung up first.
         _log("success", path)
         await resp.prepare(request)
+        if request.method == "HEAD":
+            # aiohttp answers HEAD on this GET route but drops a body only for
+            # web.Response: a streamed body would reach the socket, and a
+            # keep-alive client would read it as its next response.
+            await resp.write_eof()
+            return resp
 
         offset, remaining = start, end - start + 1
         while remaining > 0:

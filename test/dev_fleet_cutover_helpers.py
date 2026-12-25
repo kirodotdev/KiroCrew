@@ -18,6 +18,7 @@ import pytest
 
 from kiro_crew.gateway_cutover import host_tools
 from kiro_crew.gateway_cutover import target as cutover_target_mod
+from kiro_crew.service import gateway_identity
 
 
 def simulate_live_platform(monkeypatch, platform: str) -> None:
@@ -182,6 +183,8 @@ def _stub_make_live(
     monkeypatch.setattr(cutover_mod, "_live_worktree_path", AsyncMock(return_value=live))
     monkeypatch.setattr(cutover_mod, "_in_pod", lambda: in_pod)
     monkeypatch.setattr(cutover_mod, "_live_user_unit_status", AsyncMock(return_value=unit_status))
+    # It asks the host's own service manager.
+    monkeypatch.setattr(gateway_identity, "restart_hits_another_gateway", lambda: False)
     sandbox_root = Path(wt).parent
     sandbox_dropin = (
         sandbox_root / "_systemd" / f"{cutover_mod._live_gateway_unit()}.d" / "make-live.conf"

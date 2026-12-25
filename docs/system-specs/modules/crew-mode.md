@@ -2046,7 +2046,10 @@ restart does not free it -- in `crew_pause.holds_slot`, the session-create refus
 and the paused-root Continue refusal. Hidden wakes wait: `mate_thread_wakes._flush`
 takes nothing while the thread is held (`wake_held`), a goal-setup nudge waits on
 the same hold (`goal_setup`), `mate_welcome.dispatch_hidden_turn` starts nothing, an
-app's wake answers `QUEUED`, and Resume of a Bot root schedules its flush. Its
+app's wake answers `QUEUED`, and Resume of a Bot root schedules its flush. What
+asks `wake_held` waits while that Resume runs too (`crew_pause.resume_running`), so the stopped turn is
+continued before them, and the flush is scheduled when the route ends, also when it was
+cancelled or failed. Its
 Heartbeat and goal check-ins record `skipped: the Bot is paused`
 (`goal_reminder.fire`), and a schedule that runs as this Bot alone skips too,
 leaving its last outcome and failure count as they were (`learn-cron-dashboard`);
@@ -3488,7 +3491,8 @@ view: a stage opened for another of its sessions closes the older one.
   the turn's slot bound for its task by `turn_requester.bind_turn_slot`) and the
   repeat-loop warning clear it through `slack.turn_requester.end_goal_checkin`,
   which leaves who asked unchanged; so does a linked Slack thread's parent
-  message added to the prompt (`chat_turn/prompt_assembly.py`). Crew's own fixed wording, and lessons or
+  message added to the prompt (`chat_turn/prompt_assembly.py`), and a PreToolUse
+  hook note steered once its call is approved (`chat_turn/pre_tool_gate.py`). Crew's own fixed wording, and lessons or
   pinned memory steered back in (content the turn's own prompt carried), do not:
   a tool's result already reaches a check-in, so they add nothing it lacks. The exception is a
   `set_goal` that adds a goal (no `goal_id`), which stays a card because its Undo
@@ -3791,7 +3795,9 @@ view: a stage opened for another of its sessions closes the older one.
   (`default_crew_servers.withheld_whole`: `excludedTools` naming
   `@kirocrew-mate`, `managedToolPolicy.excludeServers`, a whole-server deny),
   where the Bot's wording names no goal tool either. Kiro Crew's own default agent, the conductor and a Bot's own file are
-  left alone, as is a spec that already mounts the server. So a chat that cannot write the goal down is a defect
+  left alone, as is a spec that already mounts the server. On KAS and the mirrored hosts the
+  default agent mounts it from its own spec on a Bot's thread only; its other sessions there,
+  which no goal tool answers, start without it ([mcp](../../architecture/mcp.md)). So a chat that cannot write the goal down is a defect
   in that chat, never a state this tab routes around; the no-tools prompts
   (another harness, or a switched-off server) say the chat cannot save a goal
   and that picking KAS as Agent harness under Settings on the Profile tab gives
@@ -4420,6 +4426,16 @@ view: a stage opened for another of its sessions closes the older one.
   `[OPTIONS:]` line rather than an `ask_question` card, and take no answer as
   "not now" (a reversible step goes ahead on the safe default and is noted on
   the Dashboard tab; an irreversible one is left and recorded there as waiting).
+  Before any thread check, right after the pause check, a Heartbeat wake starts
+  the Bot page's own refresh jobs (`dashboard/page_refresh.run_page_refresh`):
+  each enabled script cron whose installer key is
+  `dashboard-refresh:<slug>:<type>` (matched by that key alone) that its fire-time
+  check would run (`page_refresh.run_refusal`), through
+  `CronService.trigger_run` (a job with a run in flight is left to it). Their
+  `ctx.crew_log_append` records reach the page through the `custom` fold with no
+  model turn, so the page is current even on a wake that skips as busy or ends
+  quietly. A script cron of the Bot's without that key keeps its own schedule;
+  an unreadable cron list starts nothing and never fails the wake.
   The quiet end is admitted on that turn because a hidden turn is opened by the
   gateway (`_turn_actor="gateway"`, no user, channel or self-wake origin), and
   `session_directive_apply._nothing_to_do` refuses it only on a turn a person or
@@ -5120,7 +5136,9 @@ an error row), and the live `streaming` row. No `tool` row is drawn, a
 `spawn_run` launch included: a Bot's chat runs on its conductor, which
 hands work to worker sessions and starts no sub-agents ("Conductor and
 worker" below), so delegated work shows as those sessions in the sidebar
-(the 2026-10-17 crewmate-chat decision entry).
+(the 2026-10-17 crewmate-chat decision entry). What a call offers the person
+is drawn without its row: the live browser and Computer Use cards, and an MCP
+App (`components/chat/crewmateLiveCards.tsx`, "Bot chat" in `mcp-apps.md`).
 Runtime `notice` rows and
 compaction status cards are hidden rather than removed from history. When the
 filter leaves NOTHING to draw although the transcript is not empty (a patroller
@@ -5304,7 +5322,9 @@ keeps the same order: a send that waits behind a live turn
 (not marked interrupted, the reply goes on) and writes the person's user row at
 send time, and the drain reuses that row (`reusable_row`) instead of writing
 one after the whole reply -- so the turn-end reconcile and a reload read the
-order the chat drew live. The send also records the row's durable position, so
+order the chat drew live. The drain writes the time that turn begins on the row
+(`stamp_turn_began`, `meta.queuedTurnBeganAt`), since the order of the rows does not
+say which reply answers it. The send also records the row's durable position, so
 a row the capped live window evicts during a long reply is still reused (it is
 already in the transcript) instead of being written a second time. Its echo takes the queued bubble's place and key
 (`reconcileOptimisticEcho`). No row is written for a send that starts its turn
@@ -6033,7 +6053,8 @@ parts:
 conductors) and `kirocrew-mate-conductor` both conduct work through a work ledger, from
 different installers and different prompt files. A conductor change lands on
 both, or it lands on the parity allowlist with a reason. The rules both need
-(dispatch and bind before the seed, the `watch="work-ledger"` patrol, the
+(dispatch and bind before the seed, a seed that names its deliverable instead of
+writing it, the `watch="work-ledger"` patrol, the
 interval band, the final report before the stop, acceptance by `accept_eval.py`, close,
 reading the `goal-conductor` skill before acting on a goal and again after a
 compaction, and the long-task and
@@ -6797,7 +6818,10 @@ the thread's own turn task, so a report is delivered once, never twice; pending
 reports live in memory. The same flush delivers the refs an installed app sent
 the Bot (`app_wakes`, written by `dashboard/app_bot_wake.py`, see
 [app-kit-platform](app-kit-platform.md) §32c) as one turn with crew-log actor
-`app`, after an owed upgrade notice and after the reports. While the app is stopping
+`app`, after an owed upgrade notice and after the reports. The refs of the machine
+owner's own program wait there too, under a name no app can have, and run as their own
+turn ([learn-cron-dashboard](learn-cron-dashboard.md), "Waking a Bot in its own chat").
+While the app is stopping
 (`mate_welcome.app_is_stopping`) no hidden turn starts and reports stay pending.
 A person's Stop holds the thread the same way: `POST /api/chat/slots/{slot}/stop`
 without an app token marks it (`hold_after_stop`, `_mate_stop_holds`, in memory),
@@ -6887,7 +6911,9 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   line editor's state at that key (`run_editor_reading_at_next`), the run is done). zsh takes no readiness barrier, so
   a zsh run counts only from the line editor's bracketed-paste "off" mark, noted
   as each PTY read is recorded (`run_output_accepted`), so a fast command's output
-  cannot push it out of the scrollback first. The
+  cannot push it out of the scrollback first. One function decides that a run has
+  ended (`collect`'s `ended`), by one of two rules: the tab's own end mark ("When a
+  run has ended" below), else what the terminal shows. By the second, the
   run has ended when the shell holds the terminal's foreground again and the
   output is quiet, and for a shell that writes bracketed-paste marks only once
   its line editor reads a new line at a prompt (`run_editor_reading`, so a
@@ -6922,7 +6948,7 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   included, that a PEM footer closes,
   and the exit code is the shell's last OSC 133 `D` mark when only the next
   prompt (its height, whatever path it shows) follows it (a mark inside the output is not the run's), else the line
-  says the shell reports none. The line (`user_action.terminal_ran_output`, or
+  says the shell reports none; the tab's own mark comes before both. The line (`user_action.terminal_ran_output`, or
   `terminal_typed_output` for a `!` command) fences the command and then the
   output, scrubbed with the same scrubber and with its closers and every prompt
   boundary marker neutralized, between `<<<terminal output` /
@@ -6935,6 +6961,68 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   operator context to keep silent about. A run that was typed into is delivered
   when it ends too, with what it had printed by that typing (kept from that moment,
   `run_output_typed_at`) and no exit code, since a later mark may be another command's.
+- **When a run has ended: the tab's own mark.** The dock's own Bash writes an OSC 133
+  `D` mark before every prompt, with the exit code and an id
+  (`handlers/terminal_bash_prompt.py`; how the hook stays is in
+  [learn-cron-dashboard.md](learn-cron-dashboard.md), "Terminal input readiness"). The
+  transport takes each mark out of the output as it is read (`_take_end_marks`), so the
+  id reaches no client, scrollback, log or chat, and counts it for the run
+  (`run_marks`, `run_end`). The shell makes the id itself: 16 bytes of `/dev/urandom`
+  read with the system's own `od` (`command -p`, never one from the user's `PATH`), on every Bash, never `$RANDOM`. When that cannot be read there is no id
+  and no mark, and the second rule decides. It says the id once, with the tab's random
+  token, just before it is ready (that is taken out too). A recording, a profile's text
+  and a file shown with `cat` do not have that token. An id said before the shell's own
+  is replaced by it, and one said after readiness ends all trust in marks for that tab.
+  What is left is a program that the user's own profile starts and that is written for
+  this: it can read the token, say an id and readiness early, and end a run typed in that
+  moment. An id put in the environment would be open to the same program, and to every
+  later one through `/proc` on Linux; this one is in no program's environment. Only the shell's
+  own variables hold it (`set` shows it). `exec bash` loses it with the hook, a nested
+  Bash has neither, and a reconnect keeps the tab's shell, id and count. A recording holds none: another tab's
+  has another id, and this tab's own output never has its marks. The marks go to the
+  terminal itself, and none is written while the shell's own output goes elsewhere
+  (`exec >file`) or from inside a function (a `cd` that runs `$PROMPT_COMMAND`; starship's
+  own is let through). Bash writes
+  one mark for each complete command, a blank or comment line included, so a run of N
+  lines writes at most N. The run is over (`run_marked_end`) once there is a mark for
+  each line sent, or, with fewer, once the line editor has taken every line sent
+  (`run_lines_taken`), reads a new one after the last mark, has taken none since, and the
+  output is quiet (its paste marks say so, Bash 5.1+). Part way
+  through a block (`run_part_done`), output is not quiet while the PTY reader waits for a
+  slow browser (`output_busy`), the quiet time starts again after it, and a key typed or a
+  tab closed in that time ends nothing by the prompt: the one known then may be between two
+  lines. A run with no mark of ours never meets this. Typing settles a run that has fewer (`_settle_run_end`): a key while the
+  shell's editor reads, or a line sent under a run of several lines, and no later mark
+  completes it, since that may be a later command's. An answer typed into a running
+  command of one line changes nothing: the next mark is its own. The output ends at the mark, so no
+  prompt is looked for. What the tab holds then is kept with the mark (one copy a tab, at
+  most the scrollback and one read) until the run is read, so a prompt hook that prints more
+  than the scrollback does not push it out. "Paste marks" below are the line
+  editor's: Bash 5.1+ writes them unless the user turned them off.
+
+  | Command | Our mark came | Paste marks | Ended | Exit code |
+  |---|---|---|---|---|
+  | One line: plain, loop, `$(...)`, comment, `read` or `sudo` answered | yes | either | at the first mark | known, unless another prompt hook runs before ours (direnv; starship and bash-preexec keep it) |
+  | One line that asks (`read -e`) or is unfinished, also once answered | no, or not counted | either | no | - |
+  | One line Bash refuses before it runs (`!x`: event not found) | no | either | no | - |
+  | N lines, each a command | N marks | either | at mark N | the last one's |
+  | A loop, function or here-document over several lines | fewer than N | yes | the editor has taken all N lines and reads again | the last one's |
+  | The same | fewer than N | no (Bash before 5.1, macOS 3.2) | no: a missed turn | - |
+  | A block whose last line asks, or where `read` (not `read -e`, whose line the editor takes) or a program takes a later line of it as input | fewer than N | either | no: a missed turn | - |
+  | Any that may leave work behind: a lone `&`, `>(` or `<(` in its text, quotes included (`cmd &`, `(cmd &)`, `make > >(tee log)`) | not counted | either | by what the terminal shows, so no; a plain command with a quoted `&` does | not known |
+  | Any that changed `$!` (a function that starts a job), or in a shell whose own output or errors go through a reader (`exec > >(tee log)`) | no | either | by what the terminal shows | not known |
+  | Ctrl-Z was typed into it, or the mark says it was stopped (128 + `SIGSTOP`, `SIGTSTP`, `SIGTTIN` or `SIGTTOU`, as after `kill -STOP`); a command that really exits with such a code too | any | either | no | - |
+  | It exits its shell | no | either | with the shell; a Bot's own thread hears that the tab closed | the shell's |
+  | Any, the hook lost before the shell was ready | - | - | it is never typed (#7657) | - |
+  | Any, no random source, a `PROMPT_COMMAND` array before Bash 5.1, text chained behind our line there (`&& history -a`), `set -T`, or `BASH_XTRACEFD` with `set -x` | no | either | by what the terminal shows | another tool's mark, else not known |
+  | Any, the hook lost after that (`exec bash`) | no more | either | by what the terminal shows | another tool's mark, else not known |
+
+  A run that may leave work behind ends by the second rule alone: the end of its line is
+  not the end of its work or its output, and a missed turn is the safe side. The text
+  search is plain and reads no quotes; what it does not see (a function, a prompt hook)
+  changes `$!`, and then no mark is written for the rest of the tab. A job another
+  program starts (`bash -c 'x &'`, a daemon) is not known. The mark has no exit code when a tool runs our line after its
+  own code and keeps no status we know (starship and bash-preexec keep one).
 - **One turn starts for it** (decided in `docs/decisions/2026-12-24-the-agent-continues-by-itself-when-a-terminal-command-the-user-ran-ends.md`;
   `dashboard/terminal_run_wake.py`, the same
   `enqueue_or_run_prompt` path as a workflow's follow-up: an `inject` row,
@@ -6942,7 +7030,8 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   record: a turn that starts first (the user's message, a queued one) takes it, and
   then none starts, so an output never has two. It waits a second, so runs that end
   together share a turn, and until the chat is idle: no turn, queued message, open
-  approval or question, sub-agent holding messages, or Pause. A person's Stop holds
+  approval or question (a card its turn went on without is not one), sub-agent holding
+  messages, or Pause. A person's Stop holds
   the runs sent before it, in every tab of the session and with or without a turn
   running (`terminal_run_wake.hold`, a mark on the `Run` each terminal tab keeps from
   its opening); the person's next message in the dashboard
@@ -8317,7 +8406,8 @@ Parent-change and impact previews use the server's redacted projection.
 One text says when a crew agent stops for a person. It lives in
 `src/kiro_crew/context_assembly/output_contract.py`:
 
-- `ASK_CORE`: reroute first, the five ask cases (a)-(e) stated once, what is
+- `ASK_CORE` (`_ASK_CASES` + `_ASK_DONE_REPORT` + `_ASK_SAFETY`): reroute first,
+  the five ask cases (a)-(e) stated once, what is
   not an ask (own time or round caps, reruns inside an approved count,
   rerunning runs the agent's own bug voided, a blocked step with an allowed
   path such as a refused protected-branch push that a feature branch and pull
@@ -8331,8 +8421,13 @@ One text says when a crew agent stops for a person. It lives in
 - `WORKER_ASK_TAIL`: try an allowed path before `blocked` or `question`;
   `needs_human` only for (a)-(e).
 
-Every critical-rules variant carries `ASK_CORE`. The four crew kinds carry it
-again at agent rank, through five seams:
+The dashboard and channel critical-rules variants carry `ASK_CORE`. The
+sub-agent variant carries `_ASK_CASES` and `_ASK_SAFETY` around its own
+done-report sentence ("A report of done work is a statement; an offer of more
+work is one plain sentence, made once."), because a child's reply goes to its
+parent, and a workflow step's to its run's script, and never carries `[OPTIONS:]`.
+The four crew kinds carry the core again
+at agent rank, through five seams:
 
 | kind | seam | text |
 |---|---|---|
@@ -8342,16 +8437,40 @@ again at agent rank, through five seams:
 | Conductor-mode conductor (`kirocrew-conductor`, `kirocrew-ledger-conductor`) | `with_conductor_ask()`, appended at install by `conductor_agents._conductor_spec` | core + conductor tail |
 | Conductor-mode worker (`kirocrew-worker`) | `agent_materialization/worker_agent.py` `worker_prompt()` | core + worker tail |
 
+Where that agent-rank copy reaches the model beside the rules, the dashboard
+or channel variant is its `*_ASK_HELD` twin (`_CRITICAL_RULES_ASK_HELD`,
+`_CRITICAL_RULES_CHANNEL_ASK_HELD`): `_ASK_AT_AGENT_RANK`, a one-line pointer to
+the agent prompt, stands where `ASK_CORE` was. `_critical_rules_for` picks a twin
+on one of two positive readings, and the full variant on everything else:
+
+- the agent prompt the same message carries in `[AGENT SYSTEM PROMPT]` (a session
+  start, the re-injection after a compaction, or a resume that re-sends it) holds
+  `ASK_CORE`. That covers the Bot conductor, whose core joins the block at render time,
+  on every harness. On Claude Code it includes the part of that prompt the session's
+  system prompt holds instead of the block; or
+- the harness is KAS, the agent is one of the five crew kinds whose own spec
+  carries the core (`ASK_AT_AGENT_RANK_AGENTS`: the conductor, its ledger alias,
+  the team lead and both workers), and the session's `template://<agent>#prompt`
+  record, written only when KAS applied that prompt from its wire definition,
+  holds `ASK_CORE`.
+
+A slim resume that sends no agent prompt finds no record (a load writes none), so
+it keeps the full variant. Only Claude Code re-sends a named agent's prompt on a resume
+([claude-code-provider](claude-code-provider.md)), and the rules beside it are the twin.
+A sub-agent never gets a twin. The policy is never weakened: the copy that stays is the
+agent-rank one.
+
 Every other ask list (the `work_report` schema, the goal-conductor skill, the
-worker-debate guide, the Bot conductor and worker pieces, `config/prompt.md`)
-points at "(a)-(e)" instead of repeating it. The lesson headers say a lesson
+worker-debate guide, the Bot conductor and worker pieces, `config/prompt.md`, the
+`ask_question` nudge and the `[APPROVAL MODE]` note) points at "(a)-(e)" instead
+of repeating it, and names no place for it. The lesson headers say a lesson
 that forbids an action still binds, and a lesson that says to wait or ask adds
 no ask case. `deny_notice.POLICY_REROUTE_TEXT` is the one reroute line a
 policy block and the dashboard's refusal recovery prompt share.
 
 Known limit: a custom agent with `includeCrewContext: false` gets no CRITICAL
-RULES, so the `work_report` schema's "(a)-(e) in your CRITICAL RULES" points
-at nothing for it. None of the four kinds sets the flag.
+RULES, so the `work_report` schema's "(a)-(e)" points at nothing for it unless
+its own prompt carries `ASK_CORE`. None of the four kinds sets the flag.
 
 ## Worker grill
 
@@ -8361,10 +8480,16 @@ One owner: `src/kiro_crew/worker_grill.py`. A conductor's dashboard turn
 (`worker_grill.GRILL_AGENTS`: the conductor, its ledger alias, the team lead and a
 Bot's conductor) carries `worker_grill.GUIDANCE` in
 `context_assembly/turn.interactive_guidance`: offer "Let workers grill it first"
-for a costly two-path choice, answer a pick with one `[GRILL: {...}]` card line,
-and on a start dispatch one moderator worker that follows the goal-conductor
-skill's `references/worker-grill.md`. It replaces the skill's unasked debate
-offer. A stored `worker_grill` preview switch is ignored. In the LTS edition the
+for a costly two-path choice, and answer a pick with one `[GRILL: {...}]` card
+line and a start-or-skip `[OPTIONS:]` line. What follows a pick is not in the
+turn: before the conductor acts on a start, a skip or a decline, a pick of the
+run-another-grill choice or the moderator's done, the turn sends it to the
+conductor's part of the goal-conductor skill's `references/worker-grill.md`. That
+part holds the start's shape, the card key and duplicate rules, the one moderator
+worker, its brief and the rerun card. The turn keeps "A formal debate runs only
+when the owner names one." inline, because it holds on every turn, not only after
+a pick. It replaces the skill's unasked debate offer. A stored `worker_grill`
+preview switch is ignored. In the LTS edition the
 turn carries none of it (the same edition lock as conductor mode) and the skill's
 own debate rule stands. Tests: `test/test_worker_grill.py`.
 
@@ -8433,6 +8558,7 @@ above each one says so. Tests: `test/test_worker_guidance.py`.
 | `test/test_mate_worker_parity.py` | Every section of `kirocrew-worker`'s prompt is a shared work-protocol rule the Bot's worker is told or allowlisted with a reason; `worker.principles` names only shared rules and copies no worker text; the Bot's worker is told its reply reaches its Bot and never that a silent turn wakes nobody; both workers carry the same coding rules; no allowlist entry is stale; a planted worker-only section and a reworded copy are caught |
 | `test/test_mate_config_migration.py` | The upgrade migration carries a shared template's or a `crew-<hex>` copy's kit and nothing the worker base has, gives a default-template Bot a file that adds nothing, gives the conductor-bound first Bot what a default-template Bot gets, leaves a binding without a `member_id` alone without a log line above DEBUG, records the kit's source, skips and logs a Bot whose worker would differ (binding and disk untouched), changes nothing on a second run, leaves a hand-made rollback alone, and the carried capabilities read as already there |
 | `test/test_mate_user_actions.py` | A card's Apply, Decline, Undo and failed Apply each queue one line on the Bot thread that raised it, a replay none; a card answer that `[CHANGE CARD RESULTS]` reports is one line pointing at that block and never restates the card, and only a refused Undo or a repeated failed Apply names it; an apply that woke on its own (`REQ_CARD_OWN_WAKE`) sends no second note; a goal card's Apply and Undo send none; a milestones card's Decline sends none; a card in the main assistant's chat tells nobody; Run in terminal ran, copied and failed reach only the owning Bot thread; queued lines go out as one idle turn and wait out a busy one |
+| `test/test_terminal_bash_end_mark.py` | The table in "When a run has ended", fed through the real transport: which run our mark ends, with which exit code and output, and what falls back to the prompt; a mark split over two reads, another id or another tool's mark, output past the scrollback, typing after and into a run, Ctrl-Z. Then this host's real Bash through the real route: each kind of command, `$?`, `$_`, `PIPESTATUS`, history and environment under `set -u`, `set -a`, `set -x`, an odd `IFS`, traps and profile additions, a wrapping tool, and a lost hook |
 | `test/test_terminal_run_output.py` | A run's output is cleaned (escapes, carriage returns, the echo, a two-line prompt with a clock, an erase-to-end-of-line redraw, the next prompt; output that ends like the command or looks like one prompt line is kept), scrubbed before the cut, and a key body without its header is dropped while commit ids stay; an exit mark inside the output is not the run's status; a line above the first prompt costs no output; output equal to the prompt is kept (bash's too) and a `cd` leaves only its changed line; the tab notes the paste-off mark as it records output; the first key typed after the command ends the read (the terminal's own replies do not), an unmarked builtin is not reported finished, a builtin waiting for input is not done, the terminal source keeps the per-source context limit, every line of a multi-line block keeps its output, and a zsh run waits for its line editor to take the command, cut to 200 lines and 16 KB, and its exit code read from OSC 133; the line says exit 0, non-zero, still running or no code, scrubs a secret and keeps injection text inside its fence; a Bot thread and a Bot's conductor chat hear it as their line, and a plain chat, a conductor mode root, a folder's conductor and a worker get it as context and a turn is scheduled, and a full queue says so in a notice; a run past the wait is queued with no turn and its end delivered once; a run that was typed into is delivered when it ends; a copied, failed or unreadable run says so in the chat; a tab closed mid-run starts no turn; another chat's tab is not read, a tab is read once; a chat opened again under the same key gets nothing; a tab closed mid-run is not reported finished; a child too quick for a poll ends on the prompt drawn again; typing at the returned prompt keeps the run done; a long first line whose mark the scrollback lost keeps its tail; a teammate and an app token are refused |
 | `test/test_terminal_run_wake.py` | On a real slot, an ended run starts one turn holding its output, as the gateway's own words; runs that end together or mid-turn share it; a message sent or queued first takes the output and no turn follows; an open approval is waited for; a Stop, a spent limit, a closed or replaced chat and a stopping gateway start none |
 | `test/test_mate_thread_wakes.py` | A worker's turn end wakes its Bot once; no wake for a session the Bot did not create or that this process did not witness; a busy thread gets one report (the latest, with the turn count) after its turn ends; a held report waits for the thread's next turn end; the excerpt's end marker cannot be forged; only the creator's send witnesses the link; a quiet worker end (`nothing_to_do`, no text) reports nothing and leaves a pending report as it was, while an empty reply without it or a reply with text still reports; every top-level turn end reaches the wake path with its quiet-end fact; after a person's dashboard Stop nothing held or newly arrived (a report, a user action, an app wake, a rebind or kept notice) starts a turn until the next turn that starts in the thread ends, an app token's Stop holds nothing, the turn that ends the hold delivers what was held at its end with no turn-end note of its own (a depth-1 turn's), and through real `_run_chat` turns (`turn_harness`) a synthetic recovery turn and a replay leave the hold while a person's message and a saved prompt's depth-1 turn (`/prompts get`) each end it |

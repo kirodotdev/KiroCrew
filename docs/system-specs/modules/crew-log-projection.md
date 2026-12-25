@@ -938,9 +938,39 @@ so the audience is the person the conversation belongs to.
 
 ### 4.1 Read budget
 
-Every fold is meant to resume from its delta. `crew_log/read_budget.py` counts what a
-read on the gateway really decodes, so a read that walks a unit from its first record
-shows up. Only the gateway process counts: `cli.py`'s gateway dispatch calls
+**The rule.** The crew log is append-only, so a saved state plus a watermark always
+lets a read cost only what was appended since. Every fold, carry, projection and
+maintenance read MUST continue from its saved state and watermark and read only the
+entries appended after it. A read, or a writer job a read queues, whose count grows
+with the history a slot has kept (the units or entries it holds) is NOT allowed on any
+path. That includes:
+
+- the slot carry: what it reads and what it hands the writer is bounded by what was
+  appended since the carry before it, never by the number of units the slot ran under;
+- maintenance and sweep passes, and the writer jobs they queue (closing a unit, for
+  example): the number of jobs follows the delta, so a unit already closed queues
+  nothing;
+- every fallback and cold path: a fold with no usable savepoint (missing, damaged, or
+  invalidated by a `state_version` change) MUST NOT walk the slot from its first record
+  on a read. It does less instead: it keeps serving the last good value, or skips, or
+  carries nothing, and logs why. A rebuild from the newest savepoint may run off the
+  read path.
+
+The rule binds every change that adds or touches such a read. The paths that
+already read from the first record (a session's first cold fold, the restart refold in
+7.1, a fold pass "0 when cold" in the table below) are known gaps tracked in #58388,
+not precedent. When state is missing the code does less; it never reads more to make up
+for it. A
+change that adds a read or a writer job whose count grows with retained units or
+entries is a defect, however correct its result and however small the store it was
+tested on; the review lanes block it. The test for it is the same slot at N units and
+at 4N units with the same delta: entries read and writer jobs queued must be equal
+(that test is not in the tree yet; it ships with the carry fix tracked in #58388).
+
+`crew_log/read_budget.py` counts what a read on the gateway really decodes, so a read
+that walks a unit from its first record shows up. It counts decoded records per read at
+a call site; it does not count the writer jobs a read queues, so those are held to the
+rule by review and by that test, not by the budget. Only the gateway process counts: `cli.py`'s gateway dispatch calls
 `mark_gateway_process()`, and a child process (a fresh interpreter) or another
 subcommand never does.
 
@@ -962,10 +992,10 @@ units it reads. Its budget is `delta + K`, where `delta` is what the read answer
 
 Inside a pass, every read adds to the pass, so a digest check during a session resume is
 counted against that session fold. `resolve` stops reading at the last cited seq, so it
-costs the span. `get`, `page` and a `strict_seq=False` `iter_from` (`read_page`) on a
-unit of one segment bisect its bytes by seq first, so they cost about one 16 KiB span
-plus their answer; a unit of more segments, or a seek that cannot prove its window, reads
-from the top as before.
+costs the span. `get`, `page` and a `strict_seq=False` `iter_from` (`read_page`) start in
+the segment whose first seq is at or below the seq asked for, without opening the earlier
+segments, and bisect its bytes by seq, so they cost about one 16 KiB span plus their
+answer; a seek that cannot prove its window reads from the top as before.
 
 `K` is 256, the same number as `checkpoint.MIN_ADVANCE_ENTRIES`, from the busy host's numbers: session
 savepoints there never lagged their unit by more than 255 entries (16,372 files), a
@@ -2155,7 +2185,7 @@ The value is still served, because refusing to render a session that exists is t
 worse answer.
 
 That after-check is only as good as the identity it compares, so `log_origin` reads
-BOTH signals from the file on disk: the file's device and inode, and its `createdAt`
+BOTH signals from the file on disk: the oldest segment's device and inode (stable across rollover), and its `createdAt`
 through `store.unit_header_created_at`, which parses the header line itself. Neither
 comes from the handle's own parsed header. That header is read once when the handle
 is opened, so a handle held across a recreation would keep reporting the retired
@@ -2952,12 +2982,6 @@ thread. The scanner guards its own state with a lock, so nothing further is need
 to share one instance between callers.
 
 ## 9. Deliberately not here
-
-- **A savepoint that survives a segment rollover.** `origin` carries the newest
-  segment's inode, so a log that rolls over retires its savepoints once. No writer
-  creates a second segment today, and whoever adds one has to revisit `log_origin`
-  anyway -- the in-memory bundle reuses the same identity and has the same
-  weakness. The cost of leaving it is one cold fold per rollover.
 
 - **An app-facing grant for the holder projection.** A `permissions.prHolders`
   key and an `AppContext` reach would be public app-kit schema: once released a

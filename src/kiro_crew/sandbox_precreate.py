@@ -37,8 +37,8 @@ from kiro_crew.sandbox_leaves import (
 #:    * ``browser-harness`` — an empty dir means the engine is not installed,
 #:      exactly as a missing dir does; its directory bind shows a later gateway
 #:      install while withholding every agent-side write;
-#:    * ``computer-use`` — an empty dir means the desktop driver is not installed
-#:      and setup has no progress, exactly as a missing dir does;
+#:    * ``computer-use`` — an empty dir means no desktop check has run, exactly as
+#:      a missing dir does;
 #:    * ``computer_use.json`` — ``computer_use.enable_state.load_state`` reads ``{}``
 #:      as DISABLED, which is what an absent keystone means;
 #:    * ``oauth_endpoints.json`` — ``security._validate_operator_oauth_entries``
@@ -135,10 +135,9 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # the owner presses Install, and an absent target is a name the agent may create
     # and fill with code the gateway later imports. Empty reads as "not installed".
     "extras",
-    # The computer-use driver runtime, for the ``browser-harness`` reason: absent until
-    # the owner installs the driver, and an empty directory reads as "not installed"
-    # (``driver_runtime.install.install_state``) with no setup progress, exactly as an
-    # absent one does.
+    # The Computer Use leaf, for the ``browser-harness`` reason: absent until the first
+    # desktop check, and an empty directory reads as "no check has run"
+    # (``computer_use.check_record.read_entries``), exactly as an absent one does.
     "computer-use",
     # The KAS engine bundle root, for the ``browser-harness`` reason: on an install
     # that has never run ``kirocrew kas install`` the directory is absent, and an
@@ -246,6 +245,10 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # key files and state a later host start writes are seen. Without this entry a
     # sandboxed shell could create it before the preview's first start and plant state.
     "channel-host",
+    # The deployed-hosts record. Its reader treats an absent file as "no host deployed",
+    # so an empty directory reads the same; without this entry a sandboxed shell could
+    # create the directory before the first deploy and plant a host.
+    "deployed-hosts",
 )
 #: Read-only directory leaves whose NAME must remain the mounted name. A resolving
 #: symlink is unsafe here: the mount follows its target and leaves the lexical name
@@ -281,6 +284,7 @@ _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "config-provenance",
     "app-sources",
     "channel-host",
+    "deployed-hosts",
 )
 assert set(_CREW_NOFOLLOW_READONLY_DIR_LEAVES) <= set(_CREW_PRECREATE_READONLY_DIR_LEAVES)
 #: Read-only FILE leaves whose NAME must remain the sealed name, for the same reason
@@ -317,9 +321,8 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
         "the agent could replace the channel SDK code the gateway imports",
     ),
     "computer-use": (
-        "sealed desktop driver",
-        "the agent could replace the desktop driver the gateway runs against the user's "
-        "own apps, or forge its install record and setup check",
+        "sealed desktop check",
+        "the agent could write a desktop check record that says a check passed when none ran",
     ),
     "engines": (
         "sealed agent engine",
@@ -434,6 +437,10 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
     "channel-host": (
         "sealed channel host state",
         "the agent could plant a message a channel server delivers to a bot's chat",
+    ),
+    "deployed-hosts": (
+        "sealed deployed-hosts record",
+        "the agent could add a foreign host and have a webapp card frame that site",
     ),
 }
 assert set(_DELEGATED_OVERLAP_LEAF_REASONS) == set(_CREW_NOFOLLOW_READONLY_FILE_LEAVES) | set(

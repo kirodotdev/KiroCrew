@@ -76,9 +76,8 @@ from slack_sdk.http_retry.builtin_handlers import (
 )
 from slack_sdk.web import WebClient
 
-from kirocrew_channel_slack import files as slack_files
-from kirocrew_channel_slack import markdown as slack_md
-from kirocrew_channel_slack.guard import (
+from kirocrew_channel_kit import files as kit_files
+from kirocrew_channel_kit.guard import (
     AUDIENCE,
     AUDIENCE_HARNESS,
     AUDIENCE_MODEL,
@@ -86,8 +85,10 @@ from kirocrew_channel_slack.guard import (
     Keys,
     Posting,
 )
-from kirocrew_channel_slack.inbox import MAX_TIMEOUT_MS, PAGE, Inbox, _hears
-from kirocrew_channel_slack.posture import PostureGate
+from kirocrew_channel_kit.inbox import MAX_TIMEOUT_MS, PAGE, Inbox, _hears
+from kirocrew_channel_kit.posture import PostureGate
+from kirocrew_channel_slack import files as slack_files
+from kirocrew_channel_slack import markdown as slack_md
 
 REAL_BASE = "https://slack.com/api/"
 #: agents.sessions.setStatus states the built-in Slack sends
@@ -395,7 +396,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     except SlackApiError as exc:
         raise SystemExit(f"slack auth.test: {exc.response.get('error')}") from None
     posture = (
-        PostureGate(slack_files.file_gate(env.get("CHANNEL_POSTURE_GATE", ""))) if real else None
+        PostureGate(kit_files.file_gate(env.get("CHANNEL_POSTURE_GATE", ""))) if real else None
     )
     if posture is not None and not posture.admit_account(
         {
@@ -445,9 +446,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     # after a restart the bot cannot edit or react on posts it made before it;
     # persist beside the inbox if that matters.
     grants = ReplyGrants(allow)
-    file_dirs = slack_files.work_dirs(env.get("CHANNEL_WORK_DIRS", ""))
-    file_gate = slack_files.file_gate(env.get("CHANNEL_FILE_GATE", ""))
-    file_max = int(env.get("CHANNEL_FILE_MAX_BYTES") or slack_files.DEFAULT_MAX_BYTES)
+    file_dirs = kit_files.work_dirs(env.get("CHANNEL_WORK_DIRS", ""))
+    file_gate = kit_files.file_gate(env.get("CHANNEL_FILE_GATE", ""))
+    file_max = int(env.get("CHANNEL_FILE_MAX_BYTES") or kit_files.DEFAULT_MAX_BYTES)
     file_hosts = frozenset(
         {slack_files.SLACK_FILE_HOST}
         if real

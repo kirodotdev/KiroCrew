@@ -338,7 +338,7 @@ _CREW_SECRET_LEAVES: list[str] = [
     # CLI child it runs open them; an agent that could write one could swap in another
     # person's credential. Masked at OS level too (`sandbox._CREW_HIDDEN_LEAVES`).
     "market-registries",
-    # Quarantine markers for auto-improvement clones whose rollback and retirement both
+    # Quarantine markers for Auto-Improvement app clones whose rollback and retirement both
     # failed. A marker is the only durable record that a clone carrying a refused, unscanned
     # commit must not be reused, and an agent that could write or delete one could certify
     # its own poisoned clone. Masked at OS level too (`sandbox._CREW_HIDDEN_LEAVES`), since a
@@ -447,10 +447,10 @@ _CREW_SECRET_LEAVES: list[str] = [
     "browser-harness",
     # The optional channel SDKs the gateway imports (``sdk_extras``). Same fences.
     "extras",
-    # ``computer_use.driver_runtime.install.RUNTIME_LEAF``: the pinned driver the gateway EXECUTES,
-    # its install record and private home, setup progress and the desktop check record
-    # (``computer_use.check_record``). As ``browser-harness``: READONLY in-sandbox and fenced from
-    # file tools, so nothing sandboxed can swap the driver or a record, or record a check as passed.
+    # ``computer_use.check_record.LEAF``: the desktop check record a native driver's check
+    # writes, and the files an older release's downloaded driver left there until the gateway
+    # removes them (``computer_use.driver_removal_migration``). As ``browser-harness``: READONLY
+    # in-sandbox and fenced from file tools, so nothing sandboxed can record a check as passed.
     "computer-use",
     # The private desktop's cookie copy, bus sockets and app home; sandbox-masked too.
     "computer-use-desktop",
@@ -1249,6 +1249,7 @@ _WRITE_PROTECTED_HOME_PATHS += [
     #   memory_provider_migrations / memory_provider_bench: ledgers that drive
     #     rollback deletes and bench store resets.
     #   channel-host: channel state.
+    #   deployed-hosts: the CloudFront hosts a webapp card may frame.
     f"{prefix}/{leaf}"
     for prefix in _CREW_HOME_PREFIXES
     for leaf in (
@@ -1257,6 +1258,7 @@ _WRITE_PROTECTED_HOME_PATHS += [
         "memory_provider_migrations",
         "memory_provider_bench",
         "channel-host",
+        "deployed-hosts",
     )
 ]
 
@@ -1458,11 +1460,12 @@ _WRITE_PROTECTED_HOME_PATHS += [_KIRO_AGENTS_DIR]
 # specs in the agents-dir format, fenced like it. Only gateway handlers write it, directly.
 _KIRO_MATE_AGENTS_DIR = ".kiro/mates/agents"
 _WRITE_PROTECTED_HOME_PATHS += [_KIRO_MATE_AGENTS_DIR]
-# Its siblings: who owns each crewmate file, revoked approvals, the tool-access
-# record and the migration ledger. Only gateway handlers write them.
+# Its siblings: who owns each crewmate file, revoked approvals and their journal,
+# the tool-access record and the migration ledger. Only gateway handlers write them.
 _KIRO_MATE_STATE_LEAVES: tuple[str, ...] = (
     ".kiro/mates/owners.json",
     ".kiro/mates/revoked-approvals.json",
+    ".kiro/mates/revoked-approvals.next.json",
     ".kiro/mates/tool-access.json",
     ".kiro/mates/migrated.json",
 )

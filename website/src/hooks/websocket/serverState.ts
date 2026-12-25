@@ -147,7 +147,7 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   { queryKey: ['safety-switches'] },
   // The Security panel's Process Sandbox row is the posture answer's `sandbox`
   // field, which follows `agent.sandbox`: without this a saved change leaves the
-  // row on the previous state until its five-minute stale window ends.
+  // row on the previous state until its next poll.
   { queryKey: ['security-posture'] },
   { queryKey: ['mcp-tool-grants'] },
   // Worded in `dashboard.language`, which the gateway announces with a config frame
@@ -410,6 +410,8 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // Invalidate every slot's summary (the key is per-slot and we cannot
   // know which ones moved); react-query only refetches the observed ones.
   queryClient.invalidateQueries({ queryKey: ['session-summary'] })
+  // The bell's inbox briefs carry the summary's intent.
+  queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
   // Same for a `pins_changed` frame: every slot's pins, on every client.
   invalidateChatPins(queryClient)
   // A missed removal may have reused a slot key. Discard cached content

@@ -10,7 +10,8 @@ Routing comes from each source channel's settings
 (``notifications.settings.ChannelSettings``): ``deliver_to`` names the transports,
 ``deliver_min_priority`` the floor a note's EFFECTIVE priority (after the user's
 overrides and mutes) must clear. A silenced note never routes, whatever the floor, and
-neither does a quiet keyed replacement, which raises no alert anywhere else either.
+neither does a quiet keyed replacement, which raises no alert anywhere else either, or a
+note the notification inbox rule held (``notifications.inbox``).
 
 Transports plug in as :class:`BridgeSink` objects (``bridge_slack.py`` is the
 first); a routed transport with no registered sink is skipped. Each delivery is
@@ -32,6 +33,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from kiro_crew import redaction_seams
+from kiro_crew.notifications import inbox
 from kiro_crew.notifications.bridge_egress import audit_delivery, redact_note, vet_delivery
 from kiro_crew.notifications.rate_limit import AppRateLimiter
 
@@ -195,6 +197,10 @@ class BridgeDispatcher:
         # A quiet keyed replacement updates a note already shown: it plays no sound,
         # shows no banner and skips Web Push, so it posts no new chat message either.
         if note.get("silenced") or note.get("quiet"):
+            return ()
+        # A note the inbox rule held waits on nobody: it posts nothing, even on a
+        # route whose floor admits passive notes.
+        if inbox.is_held(note):
             return ()
         # A bell-only channel's notes stay in the dashboard whatever route is set.
         if note.get("channel") in BELL_ONLY_CHANNELS:

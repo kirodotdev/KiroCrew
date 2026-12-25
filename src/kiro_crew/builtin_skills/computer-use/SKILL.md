@@ -34,25 +34,22 @@ Internalise these before your first call:
   the user it will stay behind theirs: an app `computer_launch_app` opens can come
   forward as it starts, and an app can bring itself forward while it handles an
   action. On Windows, `computer_set_value` sends no keys, but WPF, XAML and
-  Chromium windows may still come forward. On the open-source driver background is
-  the only delivery: when the desktop cannot do it, the refusal says what to do.
+  Chromium windows may still come forward.
 - **Relay what a result says about the user's pointer and focus.** On every driver,
   when an action moved the user's real pointer or took their keyboard focus, the
   result says so, a refusal included. Nothing moves either back, so tell the user.
   On macOS and on the built-in Windows driver a result also says when the app came
   to the front during the call or as it started: tell the user, since their next
-  keystrokes go to it. On Linux and on the open-source driver no result says so:
-  when the next state shows it, tell the user.
+  keystrokes go to it. On Linux no result says so: when the next state shows it,
+  tell the user.
 
 ### Which driver runs
 
-Kiro Crew drives the desktop with one of two drivers, chosen in `computer_use.json`:
-its built-in driver (the default everywhere), or the open-source driver it
-downloads and checks when the owner chose it on Linux or Windows.
-The tools, element indexes and refusals are the same with either. What
+Kiro Crew drives the desktop with its own built-in driver on macOS, Windows and
+Linux. The tools, element indexes and refusals are the same on each. What
 differs:
 
-- **Windows, or the open-source driver**: read `references/drivers.md` before acting.
+- **Windows**: read `references/drivers.md` before acting.
 - **Linux**: read `references/linux.md` before acting.
 
 ## The loop

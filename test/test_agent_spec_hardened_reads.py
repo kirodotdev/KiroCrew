@@ -770,7 +770,7 @@ class TestInstallHeartbeatAgent:
 
         written = json.loads((agents_dir / HEARTBEAT_AGENT_FILENAME).read_text(encoding="utf-8"))
         assert written["mcpServers"]["kirocrew-core"]["args"] == []
-        assert written["tools"] == ["@kirocrew-core"]
+        assert "@kirocrew-core/artifact_get" in written["tools"]
 
 
 class TestDenialAttribution:
@@ -1125,9 +1125,6 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("app_agent_launch", "unknown"),
         ("app_agent_launch", "unknown"),
         ("app_agent_launch", "unknown"),
-    ],
-    "kiro_crew/apps/builtins/auto_improvement/spine/crew_runner.py": [
-        ("auto_improvement_assignment", "unknown")
     ],
     "kiro_crew/cli_doctor_parts/mcp_sections.py": [("doctor", "cli")],
     "kiro_crew/cli_doctor_parts/model_section.py": [("doctor", "cli"), ("doctor", "cli")],
@@ -1521,6 +1518,7 @@ _EXPECTED_TEMPLATE_SPEC_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("agent_context_scope", "context"),
         ("agent_prompt", "context"),
     ],
+    "kiro_crew/context_assembly/aws_access.py": [("aws_access_note", "context")],
     "kiro_crew/member_essential_context.py": [("member_essentials", "context")],
 }
 _EXPECTED_LINKED_TEMPLATE_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {

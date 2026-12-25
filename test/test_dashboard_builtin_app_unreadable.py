@@ -31,8 +31,9 @@ def _route_count(app: web.Application) -> int:
 def test_an_unreadable_builtin_is_skipped_and_the_rest_still_register(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    assert len(BUILTIN_NAMES) >= 2, "the test needs a builtin to fail and one to load"
-    failing = BUILTIN_NAMES[0]
+    # One package registers routes in the gateway, so a stand-in ahead of it fails.
+    assert BUILTIN_NAMES, "the test needs a builtin to load"
+    failing = "unreadable_app"
     real_import = importlib.import_module
 
     def _import(name: str, *args, **kwargs):
@@ -43,6 +44,7 @@ def test_an_unreadable_builtin_is_skipped_and_the_rest_still_register(
     baseline = _app()
     system.register(baseline)
 
+    monkeypatch.setattr(system, "BUILTIN_NAMES", [failing, *BUILTIN_NAMES])
     monkeypatch.setattr(system.importlib, "import_module", _import)
     app = _app()
     with caplog.at_level(logging.WARNING, logger=system.__name__):
@@ -50,8 +52,8 @@ def test_an_unreadable_builtin_is_skipped_and_the_rest_still_register(
 
     warned = [r.getMessage() for r in caplog.records if failing in r.getMessage()]
     assert warned and "PermissionError" in warned[0], warned
-    # The other builtins still registered their routes: only the failing one is missing.
-    assert 0 < _route_count(app) <= _route_count(baseline)
+    # The builtin after it still registered every one of its routes.
+    assert 0 < _route_count(app) == _route_count(baseline)
 
 
 class _LazyRoutesDenied:

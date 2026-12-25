@@ -559,6 +559,8 @@ _GLOBAL_EVENT_DECLARATIONS: dict[str, str] = {
     # what the user is building, so it takes an explicit declaration rather
     # than riding Tier 0. Same treatment as artifact_update above.
     "skills.pending_changed": "skills",
+    # A bare {"active": bool}, scoped with the queue it is read from.
+    "skills.drafting_changed": "skills",
     # Metadata only ({action, source, count}): no rule text, no repo scope, no row
     # key, and only for the GLOBAL store an app token's read resolves to
     # (``kiro_crew.lesson_events``). Still an explicit declaration rather than Tier
