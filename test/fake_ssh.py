@@ -7,7 +7,11 @@ argv as one JSON line in ``FAKE_SSH_LOG`` and behaves by its options:
 * ``-O <cmd>``: exits ``FAKE_SSH_O_EXIT`` (0);
 * ``FAKE_SSH_FAIL`` set: prints it on stderr and exits 255, and so does
   ``FAKE_SSH_FAIL_SHARED`` when the call asks to start a shared connection;
-* ``-L 127.0.0.1:L:127.0.0.1:R``: relays each connection to ``L`` to ``R`` until killed;
+* ``-L 127.0.0.1:L:127.0.0.1:R``: relays each connection to ``L`` to ``R`` until killed.
+  As ssh does, it keeps the first value of each ``-o``; a port it cannot bind ends it
+  only under ``ExitOnForwardFailure=yes`` (else it warns and stays up), and under
+  ``LogLevel=DEBUG1`` it writes ssh's debug lines around the bind (the listening line
+  before it, the session line once bound);
 * otherwise runs the remote command with the local ``sh``, stdin passed through, in
   ``FAKE_SSH_HOME`` when that is set (the "host").
 
@@ -66,12 +70,34 @@ if os.environ.get("FAKE_SSH_FAIL"):
 if os.environ.get("FAKE_SSH_FAIL_SHARED") and "ControlMaster=auto" in opts:  # wokeignore:rule=master
     sys.stderr.write(os.environ["FAKE_SSH_FAIL_SHARED"])
     sys.exit(255)
+def first(key):
+    for value in opts:
+        name, _, rest = value.partition("=")
+        if name.lower() == key.lower():
+            return rest
+    return ""
+
+
 if forward:
     _host, lport, _rhost, rport = forward.split(":")
     srv = socket.socket()
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", int(lport)))
+    debug = first("LogLevel").upper().startswith("DEBUG")
+    if debug:
+        sys.stderr.write("debug1: Local forwarding listening on 127.0.0.1 port %s.\n" % lport)
+        sys.stderr.flush()
+    try:
+        srv.bind(("127.0.0.1", int(lport)))
+    except OSError:
+        sys.stderr.write("bind [127.0.0.1]:%s: Address already in use\n" % lport)
+        sys.stderr.flush()
+        if first("ExitOnForwardFailure").lower() == "yes":
+            sys.stderr.write("Could not request local forwarding.\n")
+            sys.exit(255)
+        threading.Event().wait()
     srv.listen(8)
+    if debug:
+        sys.stderr.write("debug1: Entering interactive session.\n")
+        sys.stderr.flush()
 
     def pipe(a, b):
         try:

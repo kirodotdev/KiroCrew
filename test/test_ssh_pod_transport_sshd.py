@@ -207,7 +207,7 @@ def test_a_forward_carries_a_loopback_port(server) -> None:
     remote = int(listener.getsockname()[1])
 
     def answer() -> None:
-        # The forward's readiness check connects once before the test does.
+        # Each connection the test makes gets one answer.
         while True:
             try:
                 conn, _ = listener.accept()
@@ -228,3 +228,14 @@ def test_a_forward_carries_a_loopback_port(server) -> None:
     finally:
         forward.close()
         listener.close()
+
+
+def test_a_forward_never_takes_a_port_another_process_bound_first(server) -> None:
+    """A real ssh whose listener port is already held ends, so the process holding the
+    port never becomes the forward's listener."""
+    with socket.socket() as squatter:
+        squatter.bind(("127.0.0.1", 0))
+        squatter.listen(1)
+        held = int(squatter.getsockname()[1])
+        with pytest.raises(PodTransportError):
+            st.SshPodTransport(ALIAS).forward(6123, local_port=held, ready_secs=default_timeout())

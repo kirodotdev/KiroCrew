@@ -378,6 +378,21 @@ def test_a_forward_carries_bytes_to_the_hosts_loopback_and_closes(fake) -> None:
     assert argv[argv.index("-L") + 1] == f"127.0.0.1:{local}:127.0.0.1:{remote}"
 
 
+def test_a_forward_whose_port_another_process_holds_is_refused(fake) -> None:
+    """A process that binds the forward's loopback port first never becomes the forward:
+    ssh cannot bind it and ends, so nothing is sent to the process holding the port."""
+    with socket.socket() as squatter:
+        squatter.bind(("127.0.0.1", 0))
+        squatter.listen(1)
+        local = int(squatter.getsockname()[1])
+        with pytest.raises(PodTransportError):
+            st.SshPodTransport(DEST).forward(6123, local_port=local, ready_secs=default_timeout())
+    (argv,) = calls(fake["log"])
+    options = [argv[i + 1] for i, a in enumerate(argv) if a == "-o"]
+    exits = [o for o in options if o.startswith("ExitOnForwardFailure=")]
+    assert exits[0] == "ExitOnForwardFailure=yes"
+
+
 def test_a_forward_that_fails_says_why(fake, monkeypatch) -> None:
     monkeypatch.setenv("FAKE_SSH_FAIL", "me@box: Permission denied (publickey).")
     with pytest.raises(PodTransportError) as caught:
