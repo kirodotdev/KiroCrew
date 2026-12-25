@@ -213,7 +213,9 @@ def _dispatch(monkeypatch, record: Any, store: Any = None) -> tuple[dict, list[A
     monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
     monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     spawned: list[Any] = []
-    monkeypatch.setattr(batch, "spawn", lambda coro: (spawned.append(coro), coro.close()))
+    monkeypatch.setattr(
+        batch, "spawn", lambda coro, clean=False: (spawned.append(coro), coro.close())
+    )
     monkeypatch.setattr(fabric, "_batch_record", record)
     if store is not None:
         monkeypatch.setattr(batch, "store_specs", store)

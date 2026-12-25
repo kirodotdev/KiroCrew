@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
 from kiro_crew.dashboard import deferred_steer, session_managers
+from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound, start_queue_persist
 from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.relay_archive import (
@@ -120,10 +121,8 @@ def _neutralize_send_provenance(body: str) -> str:
 #: cannot judge whether a sibling is about to make the same change.
 BROADCAST_VIA = "session_broadcast"
 
-#: The verbs whose text the calling session's own turn wrote. Only these hand the
-#: caller's key to the delivery (``session_deliver.Origin.caller_key``), so a send
-#: from the target's verified creator can leave its wake mark clean; a workflow
-#: script's send does not.
+#: The verbs whose text the calling session's own turn wrote, so that turn says whose
+#: words they are (``outside_text``); a workflow script's send answers for its run.
 _TURN_WRITTEN_VIAS = frozenset({"session_send", "session_create", BROADCAST_VIA})
 
 
@@ -257,6 +256,7 @@ async def send_to_target(
     caller_fenced: bool | None = None,
     via: str = "session_send",
     outside_text: bool | None = None,
+    sender_clean: bool = False,
     _delivery_progress: "_DeliveryProgress | None" = None,
 ) -> dict[str, Any]:
     """Deliver *message* to *target* as its next agent turn.
@@ -272,6 +272,12 @@ async def send_to_target(
     answers: text from a turn that takes no chat mode takes none here either
     (``dashboard/outside_text.py``). A workflow script's send belongs to its run, not to
     the turn its chat is in now, so it is read only when a turn wrote the text.
+
+    ``sender_clean`` says the calling chat's own wake mark was clean when the gateway
+    received the call (``background_tasks.wake_mark_is_clean``). Only then may the target's
+    verified creator leave its mark clean (``creator_vouches``, asked here and again when
+    the text runs): Trust picked on the caller meanwhile does not speak for this text.
+    A script's send never says so.
 
     The delivery path is the same queue-vs-run decision the dashboard composer
     uses (``enqueue_or_run_prompt``): an idle target starts a turn immediately,
@@ -401,8 +407,9 @@ async def send_to_target(
     from kiro_crew.dashboard import session_deliver
 
     caller_key = caller_slot_key(state, caller_session_key)
-    # The key the delivery may vouch with (``background_tasks.creator_vouches``).
-    live_caller = caller_key if via in _TURN_WRITTEN_VIAS else ""
+    # The key the delivery may vouch with, a held steer's and a queued entry's included.
+    vouched = sender_clean and creator_vouches(state, slot, caller_key)
+    live_caller = caller_key if vouched else ""
 
     def _peer(**arm: Any) -> session_deliver.Origin:
         # Every arm says whose words these are, a fallback and a held steer included.
@@ -637,9 +644,13 @@ async def send_to_target(
                 state,
                 slot,
                 prompt,
-                # No *caller_key*: a fallback that runs after the steer failed is not
-                # the live send, so the turn it may start marks the chat.
-                _peer(steer=False, sender=caller_session_key, at_head=at_head),
+                # The same send, so the same caller: only the arm changed.
+                _peer(
+                    steer=False,
+                    sender=caller_session_key,
+                    at_head=at_head,
+                    caller_key=live_caller,
+                ),
                 queue_meta={**send_origin_meta(state, caller_key), SESSION_SEND_QUEUED_META: True},
                 relay_meta=relay_meta,
                 author=relay_author,
@@ -1007,8 +1018,6 @@ async def send_to_target(
                     state,
                     slot,
                     prompt,
-                    # *caller_key* reaches only the turn this starts now, never the
-                    # queue entry (``session_deliver.Origin.caller_key``).
                     _peer(steer=False, sender=caller_session_key, caller_key=live_caller),
                     # Only the QUEUE arm keeps it (the run arm has no entry): a
                     # delivery that waits is the one a later drain can drop, and
@@ -1189,6 +1198,7 @@ async def broadcast_to_targets(
     targets: "list[str] | None" = None,
     all_created: bool = False,
     caller_fenced: bool | None = None,
+    sender_clean: bool = False,
     before_delivery: "Callable[[str], Awaitable[Any]] | None" = None,
     after_delivery: "Callable[[Any, dict[str, Any]], Awaitable[object]] | None" = None,
 ) -> dict[str, Any]:
@@ -1467,6 +1477,7 @@ async def broadcast_to_targets(
                     caller_fenced=caller_fenced,
                     via=BROADCAST_VIA,
                     outside_text=outside_text,
+                    sender_clean=sender_clean,
                     _delivery_progress=delivery_progress,
                 ),
                 timeout=BROADCAST_TARGET_ALLOWANCE_SECS,

@@ -4498,7 +4498,10 @@ colon-bearing SSH userinfo to OpenSSH as the complete username rather than
 treating the suffix as a password, so executable and governance paths reject it
 instead of rewriting it to a different identity. Git also percent-decodes a
 non-HTTP URI before it splits out user and host, so a `%` escape in an `ssh://`,
-`git+ssh://` or `git://` authority is rejected the same way. SCP likewise has no password
+`git+ssh://` or `git://` authority is rejected the same way. A target that starts
+with `-`, or an `ssh://`/`git+ssh://` authority that does, is rejected too: git
+or ssh would read it as an option (`--upload-pack=` names a program), and each
+registry `git clone` also puts `--` before the URL. SCP likewise has no password
 field: in a no-scheme target whose first colon precedes `@`, Git treats the text
 before that colon as the host and everything after it as the path. Such an
 ambiguous target is rejected rather than rewritten to a different host. URI

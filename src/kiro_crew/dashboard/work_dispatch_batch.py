@@ -38,6 +38,7 @@ import logging
 import random
 import re
 from collections import Counter, deque
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable
 
@@ -648,9 +649,18 @@ def unfinished(
 _TASKS: set["asyncio.Task[None]"] = set()
 
 
-def spawn(coro: Any) -> None:
+#: Whether the chat that dispatched the running starts was clean as it called
+#: (``send_to_target``'s ``sender_clean``). Never stored: a restart's passes read False.
+SENDER_CLEAN: ContextVar[bool] = ContextVar("work_dispatch_sender_clean", default=False)
+
+
+def spawn(coro: Any, sender_clean: bool = False) -> None:
     """Run *coro* (a :func:`start_items`) in the background, holding its task."""
-    task = asyncio.ensure_future(coro)
+    token = SENDER_CLEAN.set(sender_clean)  # the task takes a copy
+    try:
+        task = asyncio.ensure_future(coro)
+    finally:
+        SENDER_CLEAN.reset(token)
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
 

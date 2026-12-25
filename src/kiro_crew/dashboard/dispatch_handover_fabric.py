@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import weakref
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kiro_crew import session_ledger
@@ -52,8 +53,26 @@ def note_seeded(state: Any, caller: str, item_id: str, worker: str, answer: dict
         _SEEDED[slot] = (session_ledger.ledger_key(caller), item_id, answer)
 
 
+def own_seed(item_id: str) -> Callable[..., Awaitable[dict[str, Any]]]:
+    """``send_to_target`` for the seed of *item_id* (:func:`send_own_seed`). A seed never
+    steers: its worker runs nothing yet."""
+
+    async def send(
+        state: Any, *, caller_session_key: str, target: str, message: str, steer: bool, **sent: Any
+    ) -> dict[str, Any]:
+        return await send_own_seed(state, caller_session_key, item_id, target, message, **sent)
+
+    return send
+
+
 async def send_own_seed(
-    state: Any, caller: str, item_id: str, worker: str, seed: str, fence: bool | None
+    state: Any,
+    caller: str,
+    item_id: str,
+    worker: str,
+    seed: str,
+    caller_fenced: bool | None,
+    sender_clean: bool = False,
 ) -> dict[str, Any]:
     """The dispatch's own last step: send *item_id*'s seed, unless the gateway did.
 
@@ -70,8 +89,40 @@ async def send_own_seed(
             logger.info("work_dispatch: item %r's late seed was sent already", item_id)
             return {**had[2], "already_sent": True}
         return await sc.send_to_target(
-            state, caller_session_key=caller, target=worker, message=seed, caller_fenced=fence
+            state,
+            caller_session_key=caller,
+            target=worker,
+            message=seed,
+            caller_fenced=caller_fenced,
+            sender_clean=sender_clean,
         )
+
+
+def before_create(state: Any, caller: str, body: dict[str, Any]) -> bool | None:
+    """Refuse a create that names MCP servers this gateway cannot give, then answer
+    :func:`outside_of`, asked while the dispatching turn runs: the hand-over sends after it."""
+    from kiro_crew import fabric_session_create
+    from kiro_crew.dashboard.handlers import remote_dispatch_routes
+
+    fabric_session_create.refuse_mcp_servers_elsewhere(body, remote_dispatch_routes.has_crew)
+    return outside_of(state, caller, body)
+
+
+def create_asks(body: dict[str, Any]) -> dict[str, Any]:
+    """What a create asks for besides main's fields; its wait is a tool call's."""
+    from kiro_crew import fabric_session_create
+
+    asks = fabric_session_create.create_asks(body)
+    fabric_session_create.wait_as_a_tool_call()
+    return asks
+
+
+async def watched(
+    state: Any, caller: str, body: dict[str, Any], result: dict[str, Any], **seen: Any
+) -> dict[str, Any]:
+    """*result*, with what :func:`watch` has its caller hear in ``dispatch_note``."""
+    note = await watch(state, caller, body, result, **seen)
+    return {**result, "dispatch_note": note} if note else result
 
 
 async def watch(
@@ -83,13 +134,15 @@ async def watch(
     fence: bool | None,
     attested: str,
     outside_text: bool | None = None,
+    sender_clean: bool = False,
     backend: str | None = None,
 ) -> str:
     """Look after the dispatch *body* opened a session for, when it is one. What its
     caller must hear about a restart, ``""`` for nothing.
 
     *outside_text* is the dispatching turn's own answer (:func:`outside_of`), *backend*
-    the harness the create judged for it. The item counts as queued until the look ends,
+    the harness the create judged for it. *sender_clean* stays in memory with the look
+    (``send_to_target``); a restart's passes have none. The item counts as queued until the look ends,
     so a ``retry_unbound`` meanwhile leaves it to its own dispatch.
     """
     item_id, seed = str(body.get("ledger_item_id") or ""), body.get("dispatch_seed")
@@ -113,7 +166,9 @@ async def watch(
     except BaseException:
         batch.STARTS.done(key, item_id)
         raise
-    batch.spawn(_look(state, caller, item_id, worker, seed, fence, attested, outside_text))
+    batch.spawn(
+        _look(state, caller, item_id, worker, seed, fence, attested, outside_text), sender_clean
+    )
     return note
 
 

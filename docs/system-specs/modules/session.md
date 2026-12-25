@@ -843,6 +843,21 @@ that Trust may be offered) and, for a coordinator request such as a spawn,
 `request_instance` (names THIS record, since the id can recur), so a card that
 relays the decision can pin it.
 
+**Who wrote in a chat is kept across a planned restart, whoever its mode comes from**
+(`dashboard/kept_wake_marks.py`). A background job's wake takes its chat's grants unless
+someone other than the owner and the chat's verified creator wrote there
+([acp-client](acp-client.md)), and a restored chat reads as if someone had. The last
+step of each planned exit (the graceful shutdown, the dashboard's re-exec, Slack's
+`/kirocrew restart`) writes the open chats nobody else wrote in to the signed
+`kept_grants.WAKE_MARKS_RECORD`, off the loop and bounded at 1 s. The sessions are closed
+by then, so no engine takes a turn, and a chat someone writes in while the disk works
+withdraws the record, as a refused exec does. The next boot ends the record before it
+restores a chat (`kept_grants.void_record`: emptied in place, then deleted, so one refused
+step leaves nothing to read later) and then clears the mark of each chat it named that
+still addresses the same session. A running gateway keeps nothing of it on disk, so a
+crash, a stop the user chose, a write the disk refuses or a record it will not delete
+leaves the chats marked.
+
 **A chat's Trust or Read mode is kept across an exit the user did not choose, and
 a chat that lost it says so** (`dashboard/chat_trust_restart.py`; the store and the user-stop
 mark are [security](security.md), "Grants kept across an exit the user did not

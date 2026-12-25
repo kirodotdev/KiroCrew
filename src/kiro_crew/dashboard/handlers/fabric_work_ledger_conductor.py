@@ -27,8 +27,10 @@ from aiohttp import web
 from kiro_crew import conductor_patrol, session_ledger
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import session_managers
+from kiro_crew.dashboard.background_tasks import wake_mark_is_clean
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.outside_text import sender_is_outside
+from kiro_crew.dashboard.session_control_parts.caller_access import caller_slot_key
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.ledger_writes_fabric import PRESET_ITEM_ID
 from kiro_crew.mcp_work_eval import JUDGED_REPORT_FIELD
@@ -160,6 +162,7 @@ async def send_seed(
             message=message,
             caller_fenced=fence,
             outside_text=outside_text,
+            sender_clean=batch.SENDER_CLEAN.get(),
         )
         dispatch_handover_fabric.note_seeded(state, key, item_id, worker, answer)
     return True
@@ -513,6 +516,12 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     # Asked while the dispatching turn runs: its seeds are sent after it may have ended.
     outside = sender_is_outside(state, request.headers.get("X-Session-Key", ""))
     try:
+        clean = wake_mark_is_clean(
+            state, caller_slot_key(state, request.headers.get("X-Session-Key", ""))
+        )
+    except Exception:  # noqa: BLE001 - unreadable: the seeds mark the chats they reach
+        clean = False
+    try:
         header = await asyncio.to_thread(work_ledger.read_conductor, key, strict=True)
     except OSError:
         routes._audit(key, "work_dispatch_batch", "denied", error="ledger_unreadable")
@@ -644,7 +653,8 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
         batch.spawn(
             batch.start_items(
                 state, key, session, list(created.items()), fence=fence, write=_write, bind=_bind
-            )
+            ),
+            clean,
         )
     routes._audit(
         key,

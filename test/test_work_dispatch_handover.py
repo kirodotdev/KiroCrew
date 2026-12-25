@@ -160,7 +160,9 @@ async def test_the_restart_passes_carry_it_on_when_the_gateway_died_too(
         "dispatch_seed": SEED,
     }
     with monkeypatch.context() as patched:
-        patched.setattr(batch, "spawn", lambda coro: coro.close())  # the watch dies here
+        patched.setattr(
+            batch, "spawn", lambda coro, clean=False: coro.close()
+        )  # the watch dies here
         await handover.watch(cut.state, cut.key, body, {"target": worker}, fence=None, attested="")
     batch.STARTS.done(CONDUCTOR, item_id)  # the queue is in memory: it dies with the gateway
     # The worker is in the plan's own write, so no stop between two writes loses it.
@@ -335,7 +337,7 @@ async def test_a_worker_opened_again_keeps_the_dispatchs_harness_and_folder(
     item_id, worker = await cut.open()
     body = _body(item_id, folder_id="f-picked")
     with monkeypatch.context() as patched:
-        patched.setattr(batch, "spawn", lambda coro: coro.close())
+        patched.setattr(batch, "spawn", lambda coro, clean=False: coro.close())
         await handover.watch(
             cut.state,
             cut.key,
@@ -373,7 +375,7 @@ async def test_a_seed_that_could_not_be_saved_is_told_to_its_conductor(
     def full(*_a: Any) -> None:
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(batch, "spawn", lambda coro: coro.close())
+    monkeypatch.setattr(batch, "spawn", lambda coro, clean=False: coro.close())
     saved = await handover.watch(
         cut.state, cut.key, _body(item_id), {"target": worker}, fence=None, attested=""
     )
@@ -383,3 +385,47 @@ async def test_a_seed_that_could_not_be_saved_is_told_to_its_conductor(
     )
     batch.STARTS.done(CONDUCTOR, item_id)
     assert saved == "" and item_id in unsaved and worker in unsaved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clean", [True, False])
+@pytest.mark.parametrize("path", ["own-last-step", "hand-over", "restart"])
+async def test_a_seed_says_whether_its_conductor_was_clean_as_it_dispatched(
+    cut: _Cut, path: str, clean: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clean conductor's seed leaves the worker's wake mark clean (``send_to_target``'s
+    ``sender_clean``), whichever step sends it. The answer is never stored, so a seed the
+    restart's passes send has none, as a restored queue entry on main."""
+    item_id, worker = await cut.open()
+    said: list[bool] = []
+
+    async def send(state: Any, *, target: str, sender_clean: bool, **_kw: Any) -> dict[str, Any]:
+        said.append(sender_clean)
+        cut.state._slots[target].messages.append({"role": "user", "content": SEED})
+        return {"target": target}
+
+    monkeypatch.setattr(sc, "send_to_target", send)
+    if path == "own-last-step":
+        await handover.own_seed(item_id)(
+            cut.state,
+            caller_session_key=cut.key,
+            target=worker,
+            message=SEED,
+            steer=False,
+            caller_fenced=None,
+            sender_clean=clean,
+        )
+    else:
+        if path == "hand-over":
+            monkeypatch.setattr(handover, "HANDOVER_SECS", 0)
+        seen: dict[str, Any] = {"fence": None, "attested": "", "sender_clean": clean}
+        await handover.watch(cut.state, cut.key, _body(item_id), {"target": worker}, **seen)
+        if path == "restart":
+            for task in list(batch._TASKS):  # the gateway stops inside the window
+                task.cancel()
+            await asyncio.gather(*list(batch._TASKS), return_exceptions=True)
+            batch.STARTS.done(CONDUCTOR, item_id)
+            assert await batch.restart_unstarted(cut.state) == 1
+        await asyncio.gather(*list(batch._TASKS))
+    assert said == [clean and path != "restart"]
+    assert batch.SENDER_CLEAN.get() is False  # nothing leaks into the caller's context

@@ -54,7 +54,7 @@ def _gateway(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Path:
     mp.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
     mp.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     # Only the creates are under test: the starts never run.
-    mp.setattr(batch, "spawn", lambda coro: coro.close())
+    mp.setattr(batch, "spawn", lambda coro, clean=False: coro.close())
     (home / "workers").mkdir()
     text = f"---\nname: test-writer\ndescription: Writes tests.\n---\n{_BODY}\n"
     (home / "workers" / "test-writer.md").write_text(text, encoding="utf-8")

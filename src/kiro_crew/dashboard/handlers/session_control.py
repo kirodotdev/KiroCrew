@@ -26,6 +26,7 @@ from kiro_crew.dashboard import session_control_queue as scq
 from kiro_crew.dashboard import session_control_replay
 from kiro_crew.dashboard import session_control_run_queued as scrq
 from kiro_crew.dashboard import session_send_receipts
+from kiro_crew.dashboard.background_tasks import wake_mark_is_clean
 from kiro_crew.dashboard.handlers import remote_dispatch_routes as crew_routes
 from kiro_crew.dashboard.handlers import work_ledger as work_ledger_routes
 from kiro_crew.dashboard.handlers._shared import (
@@ -54,6 +55,11 @@ logger = logging.getLogger(__name__)
 # route, never by anything outside this module.
 _MEMBER_ADMITTED = "session_control_member_admitted"
 
+# Request-scoped: the calling chat's wake mark was clean when its call arrived. Set by
+# :func:`_note_sender` and read back by :func:`_carried_clean`, on the routes that
+# deliver the caller's text.
+_SENDER_CLEAN = "session_control_sender_clean"
+
 
 def _carried_fence(request: web.Request) -> bool | None:
     """The ownership-fence verdict this request's admission already settled.
@@ -66,6 +72,21 @@ def _carried_fence(request: web.Request) -> bool | None:
     other caller (owner / Global-V1), whose fence is evaluated inline as before.
     """
     return True if request.get(_MEMBER_ADMITTED) is True else None
+
+
+def _note_sender(request: web.Request) -> None:
+    """Keep whether the calling chat's wake mark is clean, before the route's first await."""
+    try:
+        state: DashboardState = request.app["state"]
+        clean = wake_mark_is_clean(state, sc.caller_slot_key(state, _read_session_key(request)))
+    except Exception:  # noqa: BLE001 -- unreadable: the text marks the chat it reaches
+        clean = False
+    request[_SENDER_CLEAN] = clean
+
+
+def _carried_clean(request: web.Request) -> bool:
+    """``send_to_target``'s ``sender_clean``, as it stood when the call arrived."""
+    return request.get(_SENDER_CLEAN) is True
 
 
 async def _private_caller_refusal(request: web.Request) -> web.Response | None:
@@ -357,6 +378,7 @@ async def _deliver_first_message(
             message=message,
             caller_fenced=_carried_fence(request),
             via="session_create",
+            sender_clean=_carried_clean(request),
         )
     except sc.SessionControlError as exc:
         return {"delivery_error": {"error": exc.message, "code": exc.code}}
@@ -452,6 +474,7 @@ async def api_session_control_create(request: web.Request) -> web.Response:
     A resend of the same ``request_id`` gets the first create's reply rather than a
     second session (``session_control_replay``).
     """
+    _note_sender(request)
     mark_session_control_path(request, "unknown")
     refused = await _require_internal(request)
     if refused is not None:
@@ -482,13 +505,9 @@ async def _create(request: web.Request) -> web.Response:
                 code="backend_with_crew",
             )
         if runtime_fabric_on():  # off, ``mcp_servers`` is ignored, as on main
-            from kiro_crew import fabric_session_create as session_create_fabric
+            from kiro_crew.dashboard import dispatch_handover_fabric as handover
 
-            session_create_fabric.refuse_mcp_servers_elsewhere(body, crew_routes.has_crew)
-            from kiro_crew.dashboard import dispatch_handover_fabric
-
-            # Asked while the dispatching turn runs: the hand-over sends after it.
-            outside = dispatch_handover_fabric.outside_of(state, _read_session_key(request), body)
+            outside = handover.before_create(state, _read_session_key(request), body)
         # A `crew` create, or (Wave 5) a work item with no crew, placed on one by
         # the hub; decided once with the replay record (`routed_to_crew`).
         if await session_control_replay.routed_to_crew("create", body):
@@ -567,10 +586,7 @@ async def _create(request: web.Request) -> web.Response:
             "context_withheld": context_withheld,
         }
         if runtime_fabric_on():  # off, the create is main's, and so is the ready worker
-            from kiro_crew import fabric_session_create as session_create_fabric
-
-            asked.update(session_create_fabric.create_asks(body))
-            session_create_fabric.wait_as_a_tool_call()
+            asked.update(handover.create_asks(body))
         # A conductor that recorded its goal may hold a ready worker: a create that
         # asks for exactly that session takes it, and any other create closes it.
         result = (
@@ -592,8 +608,7 @@ async def _create(request: web.Request) -> web.Response:
                 **asked,
             )
     except sc.SessionControlError as exc:
-        # The exemption is taken in ``create_session``, after the body parsed: a body
-        # that never did (``body`` unbound) took none, so there is nothing to give back.
+        # Taken in ``create_session``: a body that never parsed (unbound here) took none.
         if runtime_fabric_on() and "body" in locals():
             from kiro_crew import fabric_session_create as session_create_fabric
 
@@ -640,20 +655,10 @@ async def _create(request: web.Request) -> web.Response:
             state, caller, has_ledger=ledger, source="session-create", attested_caller=attested
         )
         if runtime_fabric_on():
-            from kiro_crew.dashboard import dispatch_handover_fabric
-
-            unkept = await dispatch_handover_fabric.watch(
-                state,
-                _read_session_key(request),
-                body,
-                result,
-                fence=_carried_fence(request),
-                attested=attested,
-                outside_text=outside,
-                backend=backend,
-            )
-            if unkept:
-                result = {**result, "dispatch_note": unkept}
+            passed = {"fence": _carried_fence(request), "sender_clean": _carried_clean(request)}
+            picks = {"attested": attested, "outside_text": outside, "backend": backend}
+            asker = _read_session_key(request)
+            result = await handover.watched(state, asker, body, result, **passed, **picks)
         result = {**result, "patrol": patrol, "patrol_reason": reason}
         note = conductor_patrol.patrol_note(state, caller, reason, has_ledger=ledger)
         if note:
@@ -1150,6 +1155,7 @@ async def api_session_control_send(request: web.Request) -> web.Response:
     A resend of the same ``request_id`` gets the first send's reply rather than a
     second delivery (``session_control_replay``).
     """
+    _note_sender(request)
     mark_session_control_path(request, "unknown")
     refused = await _require_internal(request)
     if refused is not None:
@@ -1190,23 +1196,22 @@ async def _send(request: web.Request) -> web.Response:
             _target(body),
             caller_fenced=_carried_fence(request),
         )
+        deliver: Any = sc.send_to_target
         if runtime_fabric_on() and body.get("ledger_item_id"):
-            from kiro_crew.dashboard import dispatch_handover_fabric as handover
+            from kiro_crew.dashboard.dispatch_handover_fabric import own_seed
 
-            caller, item_id = _read_session_key(request), str(body["ledger_item_id"])
-            fence = _carried_fence(request)
-            result = await handover.send_own_seed(state, caller, item_id, target, message, fence)
-            if result.get("already_sent"):
-                handback = None  # nothing was delivered, so nothing is answered
-        else:
-            result = await sc.send_to_target(
-                state,
-                caller_session_key=_read_session_key(request),
-                target=target,
-                message=message,
-                steer=steer,
-                caller_fenced=_carried_fence(request),
-            )
+            deliver = own_seed(str(body["ledger_item_id"]))
+        result = await deliver(
+            state,
+            caller_session_key=_read_session_key(request),
+            target=target,
+            message=message,
+            steer=steer,
+            caller_fenced=_carried_fence(request),
+            sender_clean=_carried_clean(request),
+        )
+        if runtime_fabric_on() and result.get("already_sent"):
+            handback = None  # nothing was delivered, so nothing is answered
     except sc.SessionControlError as exc:
         return _refusal(exc)
     if (
@@ -1254,6 +1259,7 @@ async def api_session_control_broadcast(request: web.Request) -> web.Response:
     A resend of the same ``request_id`` gets the first broadcast's reply rather than
     a second delivery to every target (``session_control_replay``).
     """
+    _note_sender(request)
     refused = await _require_internal(request)
     if refused is not None:
         return refused
@@ -1334,6 +1340,7 @@ async def _broadcast(request: web.Request) -> web.Response:
             targets=targets,
             all_created=all_created,
             caller_fenced=_carried_fence(request),
+            sender_clean=_carried_clean(request),
             before_delivery=lambda target: work_ledger_routes.read_send_handback(caller, target),
             after_delivery=lambda handback, sent: work_ledger_routes.stamp_send_handback(
                 state, handback, delivered_to=str(sent.get("target") or ""), message=message
