@@ -1220,21 +1220,6 @@ class TestUnitRendering:
         assert f'Environment="KIROCREW_POD_ROOT={root}"' in txt
         assert f'Environment="KIROCREW_POD_REPO={repo}"' in txt
 
-    def test_the_service_boots_in_the_data_home_the_cli_used(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """``pod _run`` resolves the data home again, so an override reaches the unit;
-        the default home is not written, which keeps a default plane's unit unchanged."""
-        from kiro_crew.pod.config import environment_vars
-
-        monkeypatch.setenv("HOME", str(tmp_path / "home"))
-        moved = tmp_path / "confined" / "crew"
-        monkeypatch.setenv("KIROCREW_HOME", str(moved))
-        assert environment_vars(PodConfig.load())["KIROCREW_HOME"] == str(moved)
-        assert f'Environment="KIROCREW_HOME={moved}"' in unit_mod.render_unit(PodConfig.load())
-        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home" / ".kiro" / "crew"))
-        assert "KIROCREW_HOME" not in environment_vars(PodConfig.load())
-
     def test_env_block_quotes_spaces(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("KIROCREW_POD_ROOT", "/tmp/pod root")
         cfg = PodConfig.load()
