@@ -365,8 +365,6 @@ def set_personal_ids_wanted(wanted: bool) -> threading.Thread | None:
     was_wanted = _personal_ids_wanted
     if bool(wanted) != was_wanted:
         _personal_scan_failed = False  # an old failure says nothing of the new setting
-        if getattr(_public_app_ids, "personal_failed", None):
-            _public_app_ids.personal_failed = False  # type: ignore[attr-defined]
     if wanted and not was_wanted:
         _personal_app_ids_filled = False  # before the flag: a refresh that sees it fills
     _personal_ids_wanted = bool(wanted)
@@ -411,9 +409,11 @@ def _scan_unread(ids: "dict[str, str]") -> "frozenset[str]":
 
 
 def _scan_failed(ids: "dict[str, str]") -> bool:
-    """Whether the personal scan of the scan that published *ids* failed (as above)."""
+    """Whether the personal scan of the scan that published *ids* failed (as above), while
+    personal ids are still wanted: a failure says nothing once they are turned off, so the
+    published map is never written after it is published."""
     failed = getattr(ids, "personal_failed", None)
-    return _personal_scan_failed if failed is None else failed
+    return (_personal_scan_failed if failed is None else failed) and _personal_ids_wanted
 
 
 def _record_read_in(app: str, ids: "dict[str, str]") -> bool:

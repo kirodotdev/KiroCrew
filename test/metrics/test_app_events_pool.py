@@ -597,6 +597,7 @@ def test_an_identity_answer_takes_unread_and_failure_from_the_scan_it_reads(monk
     older.scan_unread, older.personal_failed = frozenset({APP}), True
     monkeypatch.setattr(fu, "_unread_app_ids", frozenset())  # the newer scan's sets
     monkeypatch.setattr(fu, "_personal_scan_failed", False)
+    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
     assert fu._record_read_in(APP, older) is False
     assert fu._record_read_in("other-app", older) is False  # no public id, personal failed
 
@@ -616,7 +617,8 @@ def test_every_identity_read_takes_the_scans_sets_from_its_map(monkeypatch):
     assert fu._moved_name(APP) is None  # unknown in its scan: no move
 
 
-def test_turning_personal_ids_off_clears_the_published_scans_failure(monkeypatch):
+def test_turning_personal_ids_off_ends_the_published_scans_failure(monkeypatch):
+    """Read at answer time, so the published map is never written after it is published."""
     from kiro_crew.apps.store_origin import PublicAppIds
 
     scan = PublicAppIds({}, {})
@@ -626,3 +628,4 @@ def test_turning_personal_ids_off_clears_the_published_scans_failure(monkeypatch
     monkeypatch.setattr(fu, "_personal_scan_failed", True)
     fu.set_personal_ids_wanted(False)
     assert fu._scan_failed(fu._public_app_ids) is False
+    assert scan.personal_failed is True  # untouched: what that scan saw
