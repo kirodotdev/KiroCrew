@@ -275,7 +275,8 @@ def embed_bulk_row(
     from kiro_crew import embeddings
 
     priority = PRIORITY_BULK if pace else PRIORITY_NORMAL
-    started = vector_memory.time.monotonic()
+    # perf_counter, as in ``ingestion_rebuild._embed_row_paced``.
+    started = vector_memory.time.perf_counter()
     vec = store._try_embed(text, priority)
     # An embed that met an unloaded shared model only started its load: wait for
     # it and try once more, rather than count the row failed and page past it.
@@ -284,11 +285,11 @@ def embed_bulk_row(
         and store.embed_fn is embeddings.make_sync_embed_fn()
         and embeddings.wait_for_cold_shared_embedder(_COLD_LOAD_RETRY_SECS, should_stop)
     ):
-        started = vector_memory.time.monotonic()  # pace on the inference, not the load
+        started = vector_memory.time.perf_counter()  # pace on the inference, not the load
         vec = store._try_embed(text, priority)
     if not pace:
         return vec
-    delay = vector_memory.bulk_pace_delay(vector_memory.time.monotonic() - started)
+    delay = vector_memory.bulk_pace_delay(vector_memory.time.perf_counter() - started)
     if delay > 0:
         vector_memory.time.sleep(delay)
     return vec

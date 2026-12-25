@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from collections.abc import Awaitable
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any
 
 from aiohttp import web
@@ -32,10 +34,13 @@ from kiro_crew.dashboard.cron_inject import (
     take_stored_created_at,
 )
 from kiro_crew.dashboard.cron_note_ack import (
-    cron_item_already_recorded,
+    clear_cron_item_recorded,
+    cron_ack_pending,
+    cron_item_pending,
     cron_note_transition,
     mark_cron_item_recorded,
     new_ack_id,
+    recorded_cron_item,
 )
 from kiro_crew.dashboard.handlers._shared import (
     _owner_denial_response,
@@ -50,9 +55,11 @@ from kiro_crew.dashboard.handlers.cron_shared import (
     _invalid_path_id_response,
     _refuse_foreign_app_job,
 )
+from kiro_crew.dashboard.notification_coordinator import unsaved
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
 from kiro_crew.dashboard.slot_persistence.metadata_values import _mark_source_links_off_unread
 from kiro_crew.dashboard.state import DashboardState, SlotOrigin, note_crew_log_class
+from kiro_crew.notifications import inbox
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.shared_crew.admission_entry import run_initiator
 
@@ -405,11 +412,11 @@ async def api_cron_ack(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
-    summary = body.get("summary", "acknowledged")
+    summary: Any = body.get("summary", "acknowledged")
     # The store keeps ``summary[:500]``. A value with no slice (null, a number,
     # a boolean, an object) raised there and answered 500, so it is refused
     # before anything is written. A list slices, and still saves.
-    if not isinstance(summary, (str, list)):
+    if not isinstance(body.get("summary", ""), (str, list)):
         return web.json_response(
             {"error": "'summary' must be a string", "code": "invalid_summary"}, status=400
         )
@@ -425,42 +432,64 @@ async def api_cron_ack(request: web.Request) -> web.Response:
             _audit_app_cron(app, "crons.ack", "denied", job_id)
             return _owner_denial_response(request)
     if not notification_ts:
-        ok, refused = await _ack_job(state, job_id, summary, "")
+        ok, refused = await _cron_write(state.crons.ack_job_async(job_id, summary))
         # No such job: nothing was saved and no retry can save it, which
         # ``code`` tells the client apart from a busy store.
         return refused or web.json_response(
             {"ok": True} if ok else {"ok": False, "code": "job_not_found"}
         )
-    # The check, the store write and the record are one step per note, so two
-    # overlapping acks (a double click) cannot both pass the check.
+    # The steps and what an interrupted one leaves behind: ``cron_note_ack``. One step per
+    # note, so two overlapping acks (a double click) cannot both add an entry.
     async with cron_note_transition(state, notification_ts):
-        if cron_item_already_recorded(state, notification_ts, job_id):
-            # This note's entry is already on the job (a double click, a
-            # retry): a second copy would outlive the one unack that takes
-            # the first back.
-            await state.ack_notification(notification_ts)
-            return web.json_response({"ok": True})
-        ack_id = new_ack_id()
-        ok, refused = await _ack_job(state, job_id, summary, ack_id)
-        if refused is not None:
-            return refused
-        if not ok:
-            # Nothing was saved (the job is gone), so the note stays unread:
-            # marking it read would show "Acknowledged" on the next load.
-            return web.json_response({"ok": False, "code": "job_not_found"})
-        mark_cron_item_recorded(state, notification_ts, job_id, ack_id)
-        await state.ack_notification(notification_ts)
+        recorded = recorded_cron_item(state, notification_ts, job_id)
+        step = cron_item_pending(state, notification_ts)
+        if recorded is not None and step == "unack":
+            # The person marked it unread and the job may still hold the old entry.
+            _, refused = await _cron_write(state.crons.unack_job_async(*recorded))
+            if refused is not None:
+                return refused
+            clear_cron_item_recorded(state, notification_ts)
+            recorded = None
+        if recorded is None or step == "ack":
+            ack_id = recorded[1] if recorded else new_ack_id()
+            if recorded is None and mark_cron_item_recorded(
+                state, notification_ts, job_id, ack_id, pending="ack"
+            ):
+                if not await state._rewrite_notifications_async():
+                    clear_cron_item_recorded(state, notification_ts)
+                    return _note_not_saved()
+            # The job keeps receipts only with Smart notification on: off, it is as before.
+            pending = partial(cron_ack_pending, state) if inbox.enabled() else None
+            ok, refused = await _cron_write(
+                state.crons.ack_job_async(job_id, summary, ack_id, pending=pending)
+            )
+            if refused is not None:
+                return refused
+            if not ok:
+                # Nothing was saved (the job is gone), so the note stays unread:
+                # marking it read would show "Acknowledged" on the next load.
+                return web.json_response({"ok": False, "code": "job_not_found"})
+            mark_cron_item_recorded(state, notification_ts, job_id, ack_id, pending="")
+        # The job holds the acknowledgment. A read mark that could not be saved leaves the
+        # note unread, which the answer says, and the next press saves only that.
+        read = await state.ack_notification(notification_ts)
+        if unsaved(state, notification_ts, read):
+            return _note_not_saved()
     return web.json_response({"ok": True})
 
 
-async def _ack_job(
-    state: DashboardState, job_id: str, summary: Any, ack_id: str
-) -> tuple[bool, web.Response | None]:
-    """Append *summary* to the job under *ack_id*: ``(ok, None)``, or the store's refusal."""
+def _note_not_saved() -> web.Response:
+    """The answer when the notification's half of an ack could not be written."""
+    return web.json_response(
+        {"error": "Couldn't save the notification change.", "code": "persist_failed"},
+        status=500,
+    )
+
+
+async def _cron_write(write: Awaitable[bool]) -> tuple[bool, web.Response | None]:
+    """Await one cron store write: ``(ok, None)``, or the store's refusal."""
     try:
-        if not ack_id:
-            return await state.crons.ack_job_async(job_id, summary), None
-        return await state.crons.ack_job_async(job_id, summary, ack_id), None
+        return await write, None
     except CronStoreBusy:
         return False, web.json_response(_CRON_BUSY_BODY, status=_CRON_BUSY_STATUS)
     except CronStoreUnreadable as exc:

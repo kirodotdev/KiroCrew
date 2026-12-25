@@ -8,7 +8,8 @@ move a requested-``auto`` session out of an approving mode before a live model s
 report before the first prompt, stop a settled session that reports a mode it may not
 hold before its reader can dispatch an agent-started turn, restore asking mode before
 a prompt, and start again in the ``--settings`` flag when Claude Code refuses settings
-over stdin.
+over stdin. Three of them also keep the session's name
+(:mod:`kiro_crew.acp.client_claude_session_name`).
 
 Each function here whose first parameter is ``self`` is a ``ClaudeAcpClient`` method: the
 class binds it by name, so it reads and writes the session's own state on the instance,
@@ -16,12 +17,13 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_claude_confirmed_mode``, ``_claude_mode_restore_due``,
 ``_claude_mode_settling``, ``_claude_mode_watched``, ``_claude_move_stop_process``,
-``_claude_move_stop_task``, ``_claude_policy_deny_due``, ``_claude_policy_stop_is_policy``,
+``_claude_move_stop_task``, ``_claude_names_new_session``, ``_claude_policy_deny_due``,
+``_claude_policy_stop_is_policy``,
 ``_claude_policy_stop_process``, ``_claude_reported_mode``,
 ``_claude_start_response``, ``_claude_whole_settings_in_flag``, ``_fork_request``,
 ``_resume_session_id``.
 
-Instance fields read: ``_buffer``, ``_session_id``.
+Instance fields read: ``_buffer``, ``_harness_native_documents``, ``_session_id``.
 """
 
 from __future__ import annotations
@@ -31,7 +33,9 @@ import contextlib
 import logging
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable
 
+from kiro_crew import session_head
 from kiro_crew.acp import client_claude_mode as _client_claude_mode
+from kiro_crew.acp import client_lifecycle as _client_lifecycle
 from kiro_crew.acp import client_model_selection as _client_model_selection
 from kiro_crew.acp import client_start as _client_start
 from kiro_crew.acp import client_transport as _client_transport
@@ -42,6 +46,7 @@ from kiro_crew.acp.types import METHOD_SESSION_LOAD, JsonRpcMessage
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import ClaudeAcpClient
+    from kiro_crew.mcp_gateway.claim import RekeyHandoff
 
 logger = logging.getLogger("kiro_crew.acp.client")
 
@@ -146,10 +151,18 @@ async def _read_message(
     """Read one frame, handling its mode report only when it first leaves stdout.
 
     A session that follows its requested mode follows the report; any other session
-    only records it in ``_claude_reported_mode`` for the unasked-call audit.
+    only records it in ``_claude_reported_mode`` for the unasked-call audit. The answer to
+    a rename is taken here too (:meth:`_take_claude_title_answer`): the caller gets None,
+    as for a blank line, and reads on. A stored user message that a load replays is noted
+    for the agent prompt it shows (:func:`session_head.note_replayed`).
     """
     replayed = bool(self._buffer)
     msg = await _client_transport._read_message(self, timeout=timeout, check_cancel=check_cancel)
+    if msg is not None and not replayed and self._take_claude_title_answer(msg):
+        return None
+    stored = claude_mod.replayed_user_text(msg)
+    if stored:
+        session_head.note_replayed(self._harness_native_documents, stored)
     if msg is not None and not replayed and self._follows_requested_mode:
         stop = self._note_claude_mode_report(msg)
         if stop is not None:
@@ -162,6 +175,31 @@ async def _read_message(
         if reported is not None:
             self._claude_reported_mode = reported
     return msg
+
+
+async def _new_session_following_substitution(self: ClaudeAcpClient) -> dict:
+    """The shared ``session/new`` step, with an envelope that names the new session."""
+    self._claude_names_new_session = True
+    try:
+        return await _client_start._new_session_following_substitution(self)
+    finally:
+        self._claude_names_new_session = False
+
+
+def rekey(
+    self: ClaudeAcpClient,
+    session_key: str,
+    channel_id: str | None = None,
+    crew_agent: str = "",
+    watchdog: object | None = None,
+) -> RekeyHandoff:
+    """The shared rekey, then a name for the session: its chat's.
+
+    A pooled process creates its session before any chat has it, so without a label.
+    """
+    handoff = _client_lifecycle.rekey(self, session_key, channel_id, crew_agent, watchdog)
+    self.crew_title_stored()
+    return handoff
 
 
 async def _push_model_config_option(self: ClaudeAcpClient, model_id: str, *, strict: bool) -> str:

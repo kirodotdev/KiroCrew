@@ -251,8 +251,8 @@ function joinWithMore(names: string[], more: number): string {
 }
 
 /**
- * One of the summary's switched-off lists (`disabled_hooks`, `paused_crons`,
- * `unrunnable_crons`, `disabled_mcp_servers`) as "a, b, and N more"; empty when
+ * One of the summary's name lists (`disabled_hooks`, `paused_crons`, `unrunnable_crons`,
+ * `disabled_mcp_servers`, `mcp_servers_left_on`) as "a, b, and N more"; empty when
  * the server sent no such list or it names nothing.
  */
 function switchedOffNames(raw: unknown): string {
@@ -644,6 +644,8 @@ export default function PortabilityTab() {
         if (disabledHooks) warnings.push(switchedOffLine(i18nT('pages.overview.portabilityTab.import_hooks_disabled'), 'hooks', disabledHooks))
         const disabledServers = switchedOffNames(summary.disabled_mcp_servers)
         if (disabledServers) warnings.push(switchedOffLine(i18nT('pages.overview.portabilityTab.import_mcp_servers_disabled'), 'mcp', disabledServers))
+        const serversLeftOn = switchedOffNames(summary.mcp_servers_left_on)
+        if (serversLeftOn) warnings.push(switchedOffLine(i18nT('pages.overview.portabilityTab.import_mcp_servers_left_on'), 'mcp', serversLeftOn))
         const installedFiles = keptSettingsFiles(summary.settings_installed)
         if (installedFiles.length) {
           // Picked in Replace: the archive's files replaced this install's. Otherwise they

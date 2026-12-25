@@ -533,7 +533,7 @@ A failing write ROLLS ITSELF BACK. Bytes reach the file before the fsync runs, s
 
 That truncation is not a second exception to the never-rewrite rule. The bytes removed are the caller's own failed append, so the file is restored to a state a reader could already have seen rather than edited; it is the torn-tail rule applied at the moment the tear happens instead of at the next open. It is safe against a concurrent writer because the append lock is held across the write and its rollback, so no other handle's entries can lie inside the range.
 
-Readers get the matching guarantee: an append still inside its fsync is never yielded. A read bounds the newest segment at its durable end, its size measured under the append lock (`CrewLog._durable_end`), so a line another handle is still writing, or may still roll back, lies past where the read stops; `open` re-reads the tail under the same lock (`_settle_tail`). `test_crew_log_core_damage.py::test_an_open_does_not_see_an_append_whose_fsync_has_not_returned` pins it.
+Readers get the matching guarantee: an append still inside its fsync is never yielded. A read lists the segments and measures the newest segment's durable end under one append lock (`CrewLog._durable_segments`), so a line another handle is still writing, or may still roll back, lies past where the read stops; `open` re-reads the tail under the same lock (`_settle_tail`). `test_crew_log_core_damage.py::test_an_open_does_not_see_an_append_whose_fsync_has_not_returned` pins it.
 
 If the rollback ALSO fails -- likely, since whatever broke the write is often still broken -- the file may hold bytes no entry claims, and `IndeterminateAppend` reports exactly that. The residue is an unterminated or unparseable tail, which is the shape the next `open` truncates, so the recovery already exists; the distinct type is so a caller can tell "nothing happened" from "something may have".
 
@@ -622,9 +622,22 @@ fold and a citation take, and a fold that silently stopped at a segment boundary
 rather than incomplete. `get` and `page` span them too: reading the newest alone made a point read of a rotated
 entry answer `None`, which a caller cannot tell from "no such entry", and made paging stop at the
 boundary while reporting no cursor -- claiming the whole history had been seen when one segment had.
-**No writer rotates yet** -- a writer appends to the newest segment, which is `log.jsonl` in every
-crew log today. What creates the second segment, and on what trigger, is a later change that needs no
-format change to land.
+**A session writer rolls at a turn boundary.** Under the append lock each write follows the newest
+nonempty segment. At 8 MiB (`SEGMENT_ROLL_BYTES`), the writer starts a segment only if the first
+entry is `turn/started` and no child is outstanding. A segment may exceed the
+threshold by several turns while a child is running.
+It checks the full segment's header and first seq as a reader does and refuses the append if they fail,
+then renames `log.<first_seq>.jsonl` into place with the same header and the whole append. A missing
+final newline or occupied target keeps the append in the current segment. Crew and member logs do not roll.
+
+If directory sync fails, the writer unlinks the new segment and syncs the directory again. If
+rollback fails too, the writer remembers the segment digest. Append and repair remove leftover
+bytes only if they still match and sync the removal before reusing the sequence number.
+Rollover drops no committed segment.
+
+An interrupted turn and a closed unit's `session/closed` are in the newest nonempty segment, so
+repair and the sweep read only that segment. Retention, `closed_for_good`, and the late-write fence read a bounded
+tail; if later entries push the close outside that window, the sweep keeps the unit.
 
 ### Retention: whole units
 
@@ -720,12 +733,7 @@ after a teardown by design -- say nothing about the state and are skipped.
 Seven things are skipped regardless of age, and each is a refusal rather than an oversight:
 
 - **An OPEN unit** -- one whose newest lifecycle entry is a `session/opened`, or which has no
-  lifecycle entry in the window at all. The deciding entry is looked for in a bounded read of the
-  newest segment's end, and only entries written after it can push it out; once a unit is closed the
-  emitter writes nothing but a handful of in-flight closers unless the session is revived, which
-  appends its own `session/opened`. So a lifecycle entry outside the window means a live session --
-  exactly the unit that must be kept -- and the bound fails closed instead of scanning every crew log on
-  every pass.
+  lifecycle entry in the window at all.
 - **A torn tail.** Unterminated trailing bytes are what `open(repair=True)` truncates, and the sweep
   cannot tell a dead writer's crash artifact from an append that has not reached its fsync -- the
   bytes are identical. Deleting the unit would destroy the history the repair exists to recover.

@@ -399,7 +399,8 @@ async def stream_unsolicited(
     """Yield the events of the turn the agent started on its own, sending nothing.
 
     Yields nothing when no such turn is pending or a prompt took its frames. No
-    prompt is sent, so the essential-context receipts are left as they are.
+    prompt is sent, so no essential-context receipt is earned; a compaction in the
+    turn voids them all, on each layer that keeps its own.
     """
     client = self._client
     if not isinstance(client, AcpClient):
@@ -408,6 +409,7 @@ async def stream_unsolicited(
         if isinstance(client, AcpSessionProvider):
             async with aclosing(client.stream_unsolicited(timeout)) as shared_events:
                 async for e in shared_events:
+                    self.essential_delivery.note_event(e)
                     yield self._to_llm_event(e)
         return
     try:
@@ -415,6 +417,7 @@ async def stream_unsolicited(
         unsolicited = cast("AsyncGenerator[Any, None]", client.stream_unsolicited(timeout))
         async with aclosing(unsolicited) as events:
             async for e in events:
+                self.essential_delivery.note_event(e)
                 yield self._to_llm_event(e)
     finally:
         await record_live_children_after_turn(client)
@@ -431,6 +434,7 @@ async def stream_observe(self: AcpProvider) -> AsyncIterator[LLMEvent]:
         raise AcpError("This session cannot observe an engine-started turn.")
     async with aclosing(self._client.stream_observe()) as events:
         async for e in events:
+            self.essential_delivery.note_event(e)
             yield self._to_llm_event(e)
 
 

@@ -357,9 +357,10 @@ class TestHeartbeatAgentInstall:
         # Minimal MCP surface — only kirocrew-core on public installs
         # (builder-mcp is Amazon-internal and omitted).
         assert set(config["mcpServers"].keys()) == {"kirocrew-core"}
-        # Tools tags reflect that server (so kiro-cli loads it).
-        assert "@kirocrew-core" in config["tools"]
-        assert "@builder-mcp" not in config["tools"]
+        # Its tools name that server's callable reads, never the whole server.
+        assert "@kirocrew-core/learn_list" in config["tools"]
+        assert {ref.partition("/")[0] for ref in config["tools"]} == {"@kirocrew-core"}
+        assert "@kirocrew-core" not in config["tools"]
         # Description references the SEL audit gateway-side responsibility.
         assert "_heartbeat_approval" in config["description"]
 

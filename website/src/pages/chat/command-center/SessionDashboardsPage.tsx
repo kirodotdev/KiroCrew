@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom'
 import { ArrowUpRight, LayoutDashboard } from 'lucide-react'
 import { api } from '../../../api/client'
 import { useAppSelector } from '../../../store'
+import { selectSlotListComplete } from '../../../store/dashboardSlice'
 import { Badge, Btn, Card, CardTitle, EmptyState, PageHeader, PanelSectionHeader, SearchInput } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { fmtDateTime, fmtNumber } from '../../../i18n/format'
@@ -74,7 +75,7 @@ export default function SessionDashboardsPage() {
   const { t } = useTranslation()
   const data = useCommandCenter(null, true, 'fleet')
   const slots = useAppSelector(s => s.dashboard.slots)
-  const slotsLoaded = useAppSelector(s => s.dashboard.slotsLoaded)
+  const slotsLoaded = useAppSelector(selectSlotListComplete)
   const [query, setQuery] = useState('')
   const [attentionOnly, setAttentionOnly] = useState(false)
   const [limit, setLimit] = useState(12)

@@ -10,7 +10,7 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_background_launches``, ``_between_turn_credits``,
-``_session_id``.
+``_session_id``, ``prompt_unanswered``.
 
 Instance fields read: ``_turn_done``, ``last_prompt_stats``.
 
@@ -78,6 +78,7 @@ async def new_conversation(self: AcpClient) -> None:
         policy = harness_for(self.backend).teardown
         teardown_id = await self._send_request(policy.method, {"sessionId": old_sid})
         await self._wait_for_response(teardown_id, timeout=_TERMINATE_TIMEOUT)
+        self.prompt_unanswered = False
     except BaseException:
         try:
             await self._cleanup_failed_live_spawn()

@@ -623,6 +623,11 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
             fields["header"] = ""
         elif getattr(args, "header", None):
             fields["header"] = args.header
+        if not cron_expr:
+            # Before the folder, so a refused interval never creates one.
+            from kiro_crew.cron_service.fields import refuse_every_past_ceiling
+
+            refuse_every_past_ceiling(every)
         if folder_ref:
             # ── Folder: resolved after every vet and BEFORE add_job, the
             # position cron_add resolves it in. ``build_job`` is the store's
@@ -1169,6 +1174,18 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         if "every_secs" in kwargs and "cron_expr" in kwargs:
             print("Provide --every or --cron, not both", file=sys.stderr)
             sys.exit(1)
+        if "every_secs" in kwargs:
+            from kiro_crew.cron_service.fields import refuse_every_past_ceiling
+
+            try:
+                refuse_every_past_ceiling(kwargs["every_secs"])
+            except ValueError as e:
+                # A job saved with a longer interval keeps it when the update resends it.
+                # A missing job, or an unreadable store, keeps the store's own refusal.
+                stored = svc.get_job(args.job_id)
+                if stored is not None and stored.schedule.every_secs != kwargs["every_secs"]:
+                    print(f"Error: {e}", file=sys.stderr)
+                    sys.exit(1)
         if folder_ref is not None:
             # Same contract as cron_update's ``folder``: "" ungroups, a missing
             # name is created through the running gateway. Resolved last, after
@@ -1280,7 +1297,14 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             sys.exit(1)
 
     elif action == "resume":
-        if svc.enable_job(args.job_id, enabled=True):
+        from kiro_crew.cron import CronTurnOnRefused
+
+        try:
+            resumed = svc.enable_job(args.job_id, enabled=True)
+        except CronTurnOnRefused as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(1)
+        if resumed:
             print(f"Resumed job: {args.job_id}")
         else:
             print(f"Job not found: {args.job_id}", file=sys.stderr)

@@ -128,7 +128,8 @@ sealing it after the gateway's next rename-save, so a prompt-injected agent coul
 write `enabled: true` directly past the seal; where the namespace sandbox seals it,
 `enable_state.load_state` parses the gateway-endorsed copy whenever the on-disk bytes
 differ (whole-file, so every key including `enabled` is covered). `save_state`
-endorses its own serialized bytes before the rename publishes them, and the dashboard
+endorses its own serialized bytes before the rename publishes them (both under
+`computer_use.json.lock`; a save stopped between them is undone at the next start), and the dashboard
 saver's strict read (`_read_state_strict`) reconciles the same way before it mutates,
 so nothing re-endorses a tampered `enabled: true`; while the keystone is pending, an
 ordinary save of it is refused (`file_pending_review`) until the owner applies or discards. Where the
@@ -1158,7 +1159,7 @@ and gives a downstream edition one place to reintroduce a decision.
 | Stale / drifted element index | `index` + `service.verify_fingerprint`, or the backend's own lookup (`lookup_checks_drift`, mapped by `service.drift_refusal`) | Correctness, not authorization: acting on a stale index clicks the wrong control. |
 | Credential-shaped output | `policy.redact_result` | The repo-wide egress control every other surface already runs. Applied to the action HEADER as well as the tree — the header interpolates app-supplied text (a process name), so it was an unredacted egress path on its own. |
 | Indexless keyboard input | `tools._ELEMENT_REQUIRED_TOOLS` | `computer_type_text` / `computer_press_key` REQUIRE `element_index`. An unnamed target has no role or subrole, so the password-field check above has nothing to inspect and the keystroke would land in whatever the app happened to have focused. `press_key("tab")` is included because it can *move* focus onto a password box. An earlier draft of this document listed this under "no longer refuses"; that was never implemented, and the doc was the thing that was wrong. |
-| A Windows chord that acts on the whole desktop | `policy.check_session_chord`, in `service.press_key` | On Windows a key press reaches the shell whichever window holds focus, so these chords act on the user's desktop, not in the target app. The closed set `policy.SESSION_CHORDS` refuses before any input, on every Windows driver, and the refusal names the effect: `win+d`, `win+m`, `win+shift+m`, `win+comma` and `win+home` hide or show every window; `alt+tab`, `alt+shift+tab`, `alt+esc`, `alt+shift+esc`, `ctrl+alt+tab`, `win+tab`, `win+t`, `win+b`, `win+<digit>` and `win+ctrl+<digit>` switch the user's front app; `win+ctrl+left`, `win+ctrl+right`, `win+ctrl+d` and `win+ctrl+f4` switch, add or close a virtual desktop; `win+shift+<digit>` and `win+ctrl+shift+<digit>` start a taskbar app; `ctrl+esc`, `ctrl+shift+esc`, `win+e`, `win+r`, `win+s`, `win+x`, `win+i`, `win+a`, `win+n`, `win+v`, `win+g`, `win+h`, `win+k`, `win+p`, `win+u`, `win+c`, `win+shift+s`, `win+space`, `win+period`, `win+ctrl+enter`, `win+alt+d` and `win+alt+<digit>` open a system surface over the user's app; `win+l` locks the session. A bad row refuses every Windows key press. A chord is matched as `keymap.parse_spec` returns it, so an alias (`option+tab`, `cmd+esc`) or an implied shift (`win+M`) is its row's chord, and a spec with a capital letter is also matched in lowercase, so `win+L` is refused as `win+l` is. `win` alone is not a key the grammar names, so the parser refuses it. Other `win` chords, and every chord on macOS and Linux, are unchanged. No setting turns it off. Pinned by `test_computer_use_session_chords.py`. |
+| A Windows chord that acts on the whole desktop | `policy.check_session_chord`, in `service.press_key` | On Windows a key press reaches the shell whichever window holds focus, so these chords act on the user's desktop, not in the target app. The closed set `policy.SESSION_CHORDS` refuses before any input, on every Windows driver, and the refusal names the effect: `win+d`, `win+m`, `win+shift+m`, `win+comma` and `win+home` hide or show every window; `alt+tab`, `alt+shift+tab`, `alt+esc`, `alt+shift+esc`, `ctrl+alt+tab`, `win+tab`, `win+t`, `win+b`, `win+<digit>` and `win+ctrl+<digit>` switch the user's front app; `win+ctrl+left`, `win+ctrl+right`, `win+ctrl+d` and `win+ctrl+f4` switch, add or close a virtual desktop; `win+shift+<digit>` and `win+ctrl+shift+<digit>` start a taskbar app; `ctrl+esc`, `ctrl+shift+esc`, `win+e`, `win+r`, `win+s`, `win+q`, `win+x`, `win+i`, `win+a`, `win+n`, `win+v`, `win+g`, `win+h`, `win+k`, `win+p`, `win+u`, `win+c`, `win+shift+s`, `win+space`, `win+period`, `win+ctrl+enter`, `win+alt+d` and `win+alt+<digit>` open a system surface over the user's app; `win+l` locks the session. A bad row refuses every Windows key press. A chord is matched as `keymap.parse_spec` returns it, so an alias (`option+tab`, `cmd+esc`) or an implied shift (`win+M`) is its row's chord, and a spec with a capital letter is also matched in lowercase, so `win+L` is refused as `win+l` is. `win` alone is not a key the grammar names, so the parser refuses it. Other `win` chords, and every chord on macOS and Linux, are unchanged. No setting turns it off. Pinned by `test_computer_use_session_chords.py`. |
 | A macOS Cmd chord that is a menu shortcut of a background native app | `menu_bar_macos.background_chord_refusal`, in `macos_driver.press_key` | macOS hands a Cmd shortcut to the frontmost app, so one posted to a background app can do nothing while the result says it was sent. Before the post, a Cmd chord to an app that does not read as frontmost, is not a browser and is not an Electron app is matched against the app's menu shortcuts; a match refuses, naming the item and whether it is enabled, and no key is sent. The rule and what keeps the key route are under [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_menu_chords_macos.py`. |
 | A macOS character key the current keyboard layout does not type | `macos_keyboard_layout.parse_key`, in `macos_driver.press_key` | A macOS key code is a key position on a US keyboard, so on a French layout `cmd+a` sent on the US code arrives as Cmd+Q, and on a German one `cmd+z` arrives as Cmd+Y. A character key goes on the key that types it on the current layout; a character no key of it types with or without Shift, or a layout that cannot be read, refuses with nothing sent and no menu or focus read, because the US code would press a different key. Named keys are not asked. See [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_macos_keyboard_layout.py`. |
 | Launch query that is not a name | `floors.check_launch_query`, in `service.launch_app` | A path, a flag or a URL would make `computer_launch_app` run an arbitrary program. Checked before any driver is called, so it holds for every driver, not only for the ones whose catalog happens to match no path. Shell syntax is refused only on the downloaded driver's backend, whose driver accepts a command line: a native driver compares the query with its catalog's names, and an installed app's name can hold `&`. |
@@ -1245,6 +1246,14 @@ and `policy.check_app` honours an entry that matched by name only when the drive
   checked on its own program file.
 - **macOS and Linux** keep the plain name match for now: the macOS driver will anchor a
   ref on its code signature, and Linux will anchor with the native Linux driver. The
+  macOS bundle id is read from the `Info.plist` of the nearest `.app` above the program.
+  A program with no `.app` above it, such as the administrator sign-in prompt's in
+  `SecurityAgent.bundle`, keeps an empty `bundle_id`; the id of the nearest `.bundle`
+  goes into `AppRef.program_bundle_id`, which only the deny paths read
+  (`policy.denied_rule_for`, and the `extra_denied_apps` step of `check_app`). Name
+  resolution, the launch lookup and the allow-list do not read it, and the app list
+  shows such a program by its name; a program a deny refuses by that id is left out of
+  the list, as any refused app is. So that id can only add a refusal. The
   `verify_anchor` default names those two platforms and refuses every other platform
   and every anchor kind it does not know. A backend with no driver
   (`UnsupportedBackend`, which is also what a built-in driver that fails to load leaves)
@@ -1606,7 +1615,8 @@ work from a subsequent keystroke, so launching one and then using
 On the upstream driver both window lookups in `run_launch` (already running, and
 the post-spawn wait) go through `find_launched`, which matches the RESOLVED
 identity the policy just cleared (`LaunchIdentity.key`: the vetted program's
-basename on Linux, also compared with the process's `/proc/<pid>/exe`; the
+basename on Linux, also compared with the process's `/proc/<pid>/exe`, or the script
+an interpreter runs, see **Launching** under the built-in Linux driver; the
 executable on Windows; the bundle id on macOS), never the display name. A
 window of another app whose name or title equals "Calculator" is not taken for
 the launched one; a key-less identity matches nothing. The native drivers keep
@@ -1642,6 +1652,19 @@ Three outcomes, and the third is the one that matters:
   reply is the refusal any verb gives for that window, with no read, and nothing is
   started. A walk that fails leaves the plain refusal ending in
   `Call computer_get_state to read it`;
+- **already running, its only window parked (native Windows driver)** → *refused*,
+  naming no window. The on-screen list leaves out a minimized window and a DWM-cloaked
+  one (a window on another virtual desktop is cloaked), so the driver also hands
+  `run_launch` a `running_unread` check: `apps_windows.find_parked_window_for` asks
+  `windows_ffi.window_list(include_parked=True)` for such a window of the target,
+  matched on its display name, executable or stem, never its title. The reply is
+  `ERR_LAUNCH_RUNNING_PARKED`, a plain refusal with no window in it, since nothing may
+  read or drive a window the operator cannot see; it tells the model to ask the user to
+  bring the window forward, then call `computer_list_apps`. A window fronted by
+  `ApplicationFrameHost` is passed over: DWM cloaks a suspended packaged app too,
+  although nothing of it is open, and a launch of a running packaged app activates its
+  own instance. `computer_list_apps` and every other verb still read the on-screen
+  list only;
 - **no window inside 30s** → **success with a caveat**, not a failure. The process
   really did start. Reporting failure is what makes a model launch again, and the
   second attempt is what produces two copies of the application.
@@ -4190,7 +4213,9 @@ makes that match (`dashboard/computer_use_live_runs.py`), never the page:
 - **The record.** An ended run keeps its card and last picture when its row leaves the
   sub-agents list: "Dismiss done", or a reconnect replay that no longer names it. The store
   keeps those runs' names and times per chat (`drivenRuns`), which no list reads, until
-  neither a loaded row places the card nor a screenshot of it is kept (`useForgetGoneRuns`). As with a
+  neither a loaded row places the card nor a screenshot of it is kept (`useForgetGoneRuns`). The page keeps
+  the last screenshot of each run as it arrives, whether or not its chat is on screen, so a run
+  that ended meanwhile has its card when a person opens that chat. As with a
   chat's own card, a reload keeps no picture, and an ended run with none draws no card.
 - **The watch** goes through the chat: the card posts the chat's `session_key` and the run's
   id as `run`, and `live_session` answers only for the tab above, else 404 `unknown_run`.
@@ -5161,6 +5186,17 @@ Measured on macOS 26.7.3 unlocked: a dictionary without the key, read as unlocke
 Pinned by `test_computer_use_screen_lock_macos.py` (each stored shape, the release,
 the fresh read, the message both ways, no read when a window is found), and the
 lookup's message by `test_computer_use_macos_lookup_drift.py`.
+A locked Mac was then measured (macOS 26.7.5, locked for five hours with the display
+asleep, the app started under the lock) to answer `AXWindows` with the application
+element alone, not with an empty list. `_frontmost_window` reports that read as
+`AX_SELF_REFERENCE_ONLY`, and `_no_window` asks the lock for it too: while the screen is
+locked the error names the lock, carries what was listed where the AX code would be, and
+drops the advice to restart the app or log out, which would not help. Unlocked or
+unknown, it keeps the malformed-state sentence. A read the app did not answer and a
+window accessibility does not list keep their own sentences, locked or not. A window
+that was open before the lock is not measured. Pinned by `TestAnAppThatListsOnlyItself`
+and `TestTheDispatcherNamesTheLock` in `test_computer_use_screen_lock_macos.py`, and for
+the lookup by `test_computer_use_macos_lookup_drift.py`.
 
 ### The upstream driver
 
@@ -5473,6 +5509,20 @@ incidental. Each was measured on Windows 11:
   point rather than the two endpoints, because a `curved` path bows away from the chord
   (see § Multi-point dragging) and a stroke between two authorized points near an edge
   can otherwise travel over the window beside it with the button held.
+  `GA_ROOT` stops at an owned popup (a menu, a drop-down list), so a point inside one
+  is refused too. The refusal does not then say another window is on top:
+  `apps_windows.point_in_owned_popup` compares the root's `GA_ROOTOWNER` with the
+  app's handle to choose the wording only, and then each window of the owner chain
+  (`windows_ffi.window_is_owned_by`), as the app's window can be an owned dialog that
+  `GA_ROOTOWNER` runs past. A native menu's window (class `#32768`) has
+  no owner, so for it the root of its thread's `hwndMenuOwner` (`GetGUIThreadInfo`, in
+  `windows_ffi.window_menu_owner`) is compared instead. A drop-down control's list (class
+  `ComboLBox`) is a child of the desktop, so for it the root of its thread's `hwndActive`
+  (`windows_ffi.window_thread_active`) is compared. For both, that window's owner chain is
+  walked too, as a dialog of the app can have opened it. The text offers `element_index` for a left click
+  only if `computer_get_state` lists the item (a native menu is listed under the desktop,
+  not the app's window), and otherwise (another button, a drag) says to close or avoid it.
+  `_point_refusal` asks it only when it does not name the session as the cause.
 
   `window_list()` raises rather than returning a short list. CPython cannot raise out
   of a ctypes callback — it prints "Exception ignored" to stderr and returns 0 — so an
@@ -6344,9 +6394,11 @@ uses is Pillow, for the JPEG).
   a refused cookie and a timeout are `no_desktop_session`. The `Xwayland` scan
   reads each process's kernel name first and its command line only when that
   name is `Xwayland` or unreadable, since a command-line read waits on the
-  process's memory lock. It stops at the connect deadline or after
-  `MAX_PROC_SCAN` entries, and a scan that stopped proves nothing, so the display
-  is `unsupported_session` (`R_PROC_SCAN`). The two codes equal
+  process's memory lock. It looks at each entry's owner first
+  and counts only this user's processes, so other users' processes never use up the
+  cap. It stops at the connect deadline, which covers every entry, or past
+  `MAX_PROC_SCAN` processes of this user, and a scan that stopped proves nothing, so
+  the display is `unsupported_session` (`R_PROC_SCAN`). The two codes equal
   `setup.PROBLEM_UNSUPPORTED_SESSION` and `setup.PROBLEM_NO_DESKTOP_SESSION`, and a
   pin test holds them equal.
 - **Routes** (the route classifier, `SessionVerdict.route`). Two signals decide the
@@ -6629,8 +6681,10 @@ uses is Pillow, for the JPEG).
   overlay names only the file. A found display is classified like any other: a
   network display gets `R_TCP`, and an Xwayland one route `wx`, observed with no
   raw input. The /proc scan is `linux_session.server_argvs`, the Xwayland check's
-  scan too, bounded by `MAX_PROC_SCAN` and the classify deadline
-  (`CLASSIFY_DEADLINE_SECS`), and a scan that stopped finds nothing. When it found
+  scan too, bounded by `MAX_PROC_SCAN` of this user's processes and the classify
+  deadline (`CLASSIFY_DEADLINE_SECS`), and a scan that stopped finds nothing. Beside a
+  compositor it did use the scan gets half of the time left, so the compositor can
+  still be tried. When it found
   no display and its scan stopped, the environment comes back as a
   `desktop_session.DiscoveredEnv` with `search_cut`, and the refusal is
   `R_DISPLAY_SEARCH_CUT`, which says the search did not finish, instead of
@@ -6669,9 +6723,10 @@ uses is Pillow, for the JPEG).
   exec-time environment of this user's own processes, for a gateway started over
   ssh or as a unit with none of those, such as one whose desktop's user bus listens
   at a private path. Last comes the X root window's `AT_SPI_BUS` property, which
-  names the a11y bus itself. The /proc scan reads at most `MAX_PROC_SCAN` entries
-  and stops at the deadline. It reads a process only while its entry belongs to
-  this uid, checked again once the read is done, so a pid another user took over in
+  names the a11y bus itself. The /proc scan ranks at most `MAX_PROC_SCAN`
+  processes of this uid, not counting other users', and stops at half of the time
+  left (`linux_session.candidate_deadline`), so those it ranked are still tried. It
+  reads a process only while its entry belongs to this uid, checked again once the read is done, so a pid another user took over in
   between is dropped. It asks
   `at-spi-bus-launcher` first (`launch_linux.exe_name`), then the session leaders,
   then the rest, each oldest first (`platform_compat.read_proc_stat`), so the
@@ -6982,7 +7037,15 @@ uses is Pillow, for the JPEG).
   written (`linux_driver_apps.exe_is_trusted`, through `/proc/<pid>/exe`). The name is
   the one the entry calls the program by or, for an entry that starts its program
   directly, the vetted file's own name (`launch_linux.executed_name`): an
-  alternatives link such as gvim runs as vim.gtk3, and `/proc` reports that. A copy of
+  alternatives link such as gvim runs as vim.gtk3, and `/proc` reports that. A script's
+  process reports its interpreter, so `launch_linux.runs_script` matches a process whose
+  program is that interpreter and whose `/proc/<pid>/cmdline` names the script
+  (`LaunchIdentity.script`) as its first word that is no option. A `#!` program matches
+  by its own name or this way; an entry that starts an interpreter (`_INTERPRETERS`) only
+  this way. A module, inline code, a class, a relative path or a word that may be an unlisted
+  `--option`'s value identifies no app, so such an entry matches no window. The downloaded
+  driver applies the same rule. Limits: a process can rewrite its command line and so pose as
+  the script, and a shell wrapper that execs a program of another name is not found. A copy of
   another program saved under the launch name is neither taken for the launched
   app nor reported as "already running". After the window appears, the launch
   waits up to 5 s (`LAUNCH_TREE_WAIT_SECS`) for its accessibility frame, because
@@ -7126,7 +7189,16 @@ uses is Pillow, for the JPEG).
   such as the AltGr `@` of a German layout, refuses with nothing sent
   (`x11_input.ERR_UNMAPPED_GLYPH`), never as Shift and the US key. A written
   `shift+2` names the `2` key and stays Shift+2 on every layout, as `shift+i`
-  stays Shift and the `i` key.
+  stays Shift and the `i` key. A chord that holds Ctrl, Alt or Super and whose key
+  the active layout does not have, such as `ctrl+s` while the Russian layout of a
+  `us,ru` keyboard is active, takes the key from the other layout and leaves the
+  active one as it is (`x11_input.Keymap.shortcut_lookup`), because an app matches
+  a shortcut against every layout of the pressed key. It does so only when the
+  active layout types a non-Latin letter or vowel sign on that key. Where it types a
+  Latin letter, a digit, a sign or a tone mark (`q` is `;` on a Greek layout, `[` is
+  `ğ` on a Turkish one), the app could read another chord
+  than the one named, so the chord refuses. Bare keys, shifted keys and typed text
+  follow the active layout alone.
 - **Capture** (`x11_capture`, route `x` alone). In order: a hidden or unmapped window is
   `minimized`, a window any other toplevel overlaps is `obscured` (GetImage would
   return that window's pixels). So is a window that another one stacked above it
@@ -11126,7 +11198,7 @@ Pinned by `test_desktop_agent_sessions.py`, `test_desktop_agent_sessions_state.p
 | `computer_use/windows_ffi_com.py` | ABI constants and structures, the flat-function table and the one vtable-slot table, the library loader and `vcall`, COM reference discipline, the per-thread apartment and UI Automation client (`CUIAutomation8` with its connection and transaction timeouts where the system's client supports it, `CUIAutomation` otherwise) |
 | `computer_use/windows_ffi_uia.py` | VARIANT/BSTR marshalling, the fail-closed secure read, the control-pattern ladder and focus, the bounded cached walk, and `UiaTimedOut` for a read that got no answer |
 | `computer_use/windows_ffi_window.py` | The DPI scope, window enumeration and geometry, `window_render_scale`, the `WM_NULL` responsiveness probe (`window_responds`), `quantize_point`, the hit test and `root_window_beneath` (the window below the agent cursor's own at a point) |
-| `computer_use/apps_windows.py` | Window-list app enumeration keyed on the top-level HWND (a pid fronts many apps), the transient-popup filter, each ref's program-file anchor and the system-host test (only a host-named path is resolved, once, after the enumeration), `find_window_for` (the launch verb's non-raising lookup) + `hwnd_owns_point`, the confinement predicate, which passes over the live agent cursor's own window, and `blocking_window`, the dialog that holds a disabled window's input |
+| `computer_use/apps_windows.py` | Window-list app enumeration keyed on the top-level HWND (a pid fronts many apps), the transient-popup filter, each ref's program-file anchor and the system-host test (only a host-named path is resolved, once, after the enumeration), `find_window_for` (the launch verb's non-raising lookup) and `find_parked_window_for` (its minimized or cloaked counterpart, for the already-running check only) + `hwnd_owns_point`, the confinement predicate, which passes over the live agent cursor's own window, and `blocking_window`, the dialog that holds a disabled window's input |
 | `computer_use/app_identity.py` | The platform-free half of the allowed-apps identity check: the anchor kinds and reasons, the names an anchored ref is matched by, and the per-call verifier that memoizes the driver's answer and turns any failure into a refusal |
 | `computer_use/windows_program_identity.py` | Whether a window's program file may satisfy `allowed_apps` on Windows: the reported path naming itself, the installed-program verdict, the elevated and 32-bit gateway facts, the system window host test, and the refusal texts |
 | `computer_use/snapshot_windows.py` | Iterative bounded UIA walk of the one window it names (`_WalkReads`), UIA role vocabulary, window-local frames, truncation flags, the index lookup (`addressed`, and `addressed_chain` with the path to the window), and the checks a walk or lookup runs first (`_answering`: the gate, liveness, the probe, a timed-out read refused) |
@@ -11216,7 +11288,8 @@ Pinned by `test_desktop_agent_sessions.py`, `test_desktop_agent_sessions_state.p
 | `computer_use/responsible.py` | The responsible app's wire vocabulary: the closed kind set, the name cleaning and cap, the tolerant parse the config route applies to the probe child's answer. No native import |
 | `computer_use/permission_probe.py` | The Settings panel's permission-probe CHILD (`python -m …permission_probe`): the driver's `probe_permissions()` as one JSON line, without the CLI's start-up |
 | `computer_use/ax_trust_probe.py` | The send gate's fresh Accessibility read: the CHILD (`python -P -m …ax_trust_probe`, one token from `AXIsProcessTrusted()`) and the gateway side that spawns it when this process reads no grant (`fresh_reading`: a `granted` kept for the process life, any other answer for 2 s, one child at a time, 3 s timeout, a child that cannot answer counts as the grant held) |
-| `computer_use/macos_driver.py` | `MacOSBackend` glue, and the order in which `click` and `drag` ask a coordinate gesture's refusals: `point_refusals_macos`, and `pointer_toolkit_macos` for a toolkit that cannot take a point posted in the background |
+| `computer_use/macos_driver.py` | `MacOSBackend` glue, and the order in which `click` and `drag` ask a coordinate gesture's refusals: `point_refusals_macos`, and `pointer_toolkit_macos` for a toolkit that cannot take a point posted in the background. The import path of the reply texts in `macos_driver_texts`, a plain re-export that `test_computer_use_macos_driver_facade.py` keeps safe |
+| `computer_use/macos_driver_texts.py` | The macOS driver's reply texts: what a press, a sent accessibility action and a coordinate click say, the caveat on a Cmd shortcut sent to a background app, and the refusals for a failed focus and a failed accessibility action |
 | `computer_use/point_refusals_macos.py` | The refusals a macOS coordinate gesture gets with nothing sent: an `app_post` or `sky_click` point outside the target window (`outside_target_window`), a point on an app-modal dialog (`modal_dialog`, also the driver's `window_bounds_refusal`), a window rect that changed across the driver's reads (`window_moved`), an `app_post` point another window of the app covers (`under_own_window`), and the wording of a `global` gesture the real-pointer guard refused, built from its verdict (`point_not_owned`) |
 | `computer_use/pointer_toolkit_macos.py` | Which toolkit that cannot take a background point click (Tk, LibreOffice's VCL, Quartz GDK) a pid has mapped (`pointer_toolkit`), read from `proc_pidinfo(PROC_PIDREGIONPATHINFO)` through `platform_compat`'s shared `libproc` handle, bounded and never raising, and the refusal the driver returns for one (`refusal`) |
 | `computer_use/set_value_macos.py` | The macOS `set_value` write and its readback through the written element: the surface walk, the value before and after, the budget; its surface walk (`surface_of`) is the one the row selection asks too |

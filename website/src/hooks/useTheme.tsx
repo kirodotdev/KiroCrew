@@ -701,6 +701,8 @@ export interface ThemeContextValue {
   themeBootReady: boolean
   /** The boot read answered. `themeBootReady` also turns true when it failed. */
   themeBootRead: boolean
+  /** Ask for the boot read again, after it failed. */
+  retryThemeBoot: () => void
   markOnboarded: () => void
   markImportOnboarded: () => void
   addCustomTheme: (data: Omit<CustomThemeData, 'slug'> & { slug?: string }) => Promise<CustomThemeData>
@@ -1247,7 +1249,7 @@ function useThemeState(): ThemeContextValue {
 
   // Fetch workspace theme config from server on boot.
   // Server is the source of truth; localStorage is a render cache.
-  const { data: bootData, isFetched: themeBootFetched } = useQuery({
+  const { data: bootData, isFetched: themeBootFetched, refetch: retryThemeBoot } = useQuery({
     queryKey: ['theme-boot'],
     queryFn: () => api.themeBoot(),
     staleTime: Infinity,  // only need it once on mount
@@ -1802,6 +1804,7 @@ function useThemeState(): ThemeContextValue {
     importOnboarded,
     themeBootReady,
     themeBootRead: !!bootData,
+    retryThemeBoot,
     markOnboarded,
     markImportOnboarded,
     addCustomTheme,

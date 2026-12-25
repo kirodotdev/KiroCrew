@@ -21,11 +21,8 @@ import { CrewmateNoteFace, CrewmateNoteName, CrewmateRosterError, noteMember } f
 import { safeHttpUrl } from '../../lib/safeUrl'
 import { isGatewayConnected, sendErrorToChat, subscribeGatewayConnected } from '../../utils/errorReport'
 import { buildNotificationPrompt, isCutCronResult, wholeCronResult } from './notificationHandoff.prompt'
-import { isMemberThreadSlot } from '../../hooks/unreadOnAttention'
 import { useLoadedInstalledApps } from '../../hooks/panelTabRegistry'
-import { appNavTarget } from '../../appNav'
-import { isChatPageSurface } from '../../utils/channelOrigin'
-import type { InstalledApp } from '../appstore/types'
+import { hiddenChatAppPage, memberThreadPage } from './chatPlace'
 
 import { i18nT } from '../../i18n/t'
 import { crewApiAppOf } from './crewApiNote'
@@ -38,23 +35,6 @@ function logError(msg: string, err: unknown): void {
   console.error(msg, err)
 }
 
-/** The Members page that shows a note's mate thread, or null for a note from any
- *  other session. The chat page does not render a mate's DM thread, so both of the
- *  note's buttons open the page its sidebar row opens: the open slot's `agent`
- *  names the mate, and an open thread without one opens the bare Members page.
- *  Once the thread has closed, the note's `member` names the mate, and a note
- *  without one returns null so Resume chat resumes it from history. */
-function memberThreadPage(
-  slotKey: string | undefined,
-  openSlot: { agent?: string } | null | undefined,
-  member: { name: string } | null,
-  slots: ReadonlyArray<{ key: string; mode?: string }>,
-): string | null {
-  if (!slotKey || !isMemberThreadSlot(slotKey, slots)) return null
-  const name = openSlot ? openSlot.agent : member?.name
-  if (name) return `/members?member=${encodeURIComponent(name)}`
-  return openSlot ? '/members' : null
-}
 
 /** The session list, equal while every row keeps the fields this panel reads:
  *  the key and title (the note's own session and the related-chat match), the
@@ -69,19 +49,6 @@ function sameNoteRows(a: readonly ChatSlot[], b: readonly ChatSlot[]): boolean {
   }))
 }
 
-/** The page of the app that keeps this open chat out of the session lists
- *  (`permissions.hiddenSessions`), or null. /chat does not list such a chat, so
- *  "Go to chat" opens the app's page, where it lives. */
-function hiddenChatAppPage(
-  openSlot: { mode?: string; surface?: string } | null | undefined,
-  apps: readonly InstalledApp[] | undefined,
-): string | null {
-  // `surface` is "" while the app may not hide the chat: it is listed on /chat.
-  const mode = openSlot?.surface ?? openSlot?.mode
-  if (!mode || isChatPageSurface(mode)) return null
-  const app = apps?.find(a => a.name === mode && a.manifest?.permissions?.hiddenSessions === true)
-  return app ? appNavTarget(app)?.route ?? null : null
-}
 
 /**
  * Notification detail view. Takes dispatch/navigate from hooks (not props) so it

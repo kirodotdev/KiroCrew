@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useAppSelector } from '../../store'
 import { api } from '../../api/client'
 import { cronJobsQuery } from '../../api/cronJobsQuery'
 import { appNotificationBadges, mergeAppBadges } from '../../appNotificationBadges'
@@ -16,6 +15,8 @@ import { buildUpdateMap, countUpdatables, registryQueryFn } from '../../pages/ap
 import { hasPermissionsWaiting } from '../../components/appstore/stagedGrants'
 import type { InstalledApp } from '../../components/appstore/types'
 import { appRailStatuses } from './appRailStatus'
+import { useShownNotes } from '../../components/notifications/useShownNotes'
+import { useSmartNotificationKept } from '../../utils/smartNotification'
 
 /** Pending task-gate approvals, for the Projects row's badge. */
 export function useGlobalApprovalCount(): number {
@@ -133,10 +134,11 @@ export function useRailBadges(approvalCount: number) {
   // keys its fallback on the BARE navId for an unprefixed row, so a host row
   // such as `schedule` indexes the same map an app name would -- an app could
   // otherwise put attention on host chrome by choosing its own name.
-  const notificationItems = useAppSelector(s => s.notifications.items)
+  const notificationItems = useShownNotes()
+  const smartOn = useSmartNotificationKept()
   const railAppBadges = useMemo(
-    () => mergeAppBadges(appBadges, appNotificationBadges(notificationItems)),
-    [appBadges, notificationItems],
+    () => mergeAppBadges(appBadges, appNotificationBadges(notificationItems, smartOn)),
+    [appBadges, notificationItems, smartOn],
   )
 
   // Rail RUN STATE for installed apps, derived from the app's own cron jobs.

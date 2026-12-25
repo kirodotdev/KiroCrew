@@ -58,7 +58,7 @@ export default function DashboardPreviewPanel({ target }: { target: DashboardPre
     target.kind === 'member' ? r.slug === target.slug : target.kind === 'member-name' ? r.name === target.member : false
   ))
   const row = matches.length === 1 ? matches[0] : null
-  const { outcome, leave, reset } = usePreviewHandover(
+  const { outcome, refreshFailed, leave, reset } = usePreviewHandover(
     target.kind === 'session' ? [SESSION_DASHBOARD_QUERY_PREFIX, target.slot] : [MEMBER_DASHBOARD_QUERY_PREFIX, row?.slug ?? ''],
   )
   // This panel stays mounted under one reference per crewmate, so a later preview
@@ -80,7 +80,7 @@ export default function DashboardPreviewPanel({ target }: { target: DashboardPre
         <DashboardPreviewActions slug={row.slug} member={row.name} stagedMs={stagedMs} onDone={leave} />
       )}
       {outcome && (
-        <DashboardPreviewOutcomeNote outcome={outcome} name={target.kind === 'session' ? t('commandCenter.title') : (row?.name ?? '')} />
+        <DashboardPreviewOutcomeNote outcome={outcome} name={target.kind === 'session' ? t('commandCenter.title') : (row?.name ?? '')} refreshFailed={refreshFailed} />
       )}
       <div className="flex-1 min-h-0 overflow-auto">
         {target.kind === 'session' ? (

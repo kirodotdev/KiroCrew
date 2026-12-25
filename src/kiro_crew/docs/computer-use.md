@@ -1208,6 +1208,12 @@ and starts the walk over. It does not remove any permission you granted.
   32-bit gateway on 64-bit Windows, windows of packaged apps such as Settings are
   listed under their host's name rather than their title, whatever the list holds.
   On macOS and Linux an entry still matches the app's name for now.
+- **On macOS, `extra_denied_apps` can name a helper program by its bundle's id.** A
+  program that ships in a `.bundle` folder with no `.app` above it, such as the one
+  that draws the administrator sign-in (`com.apple.SecurityAgent`), is listed by its
+  process name and has no bundle id in the app list. An `extra_denied_apps` entry
+  matches that bundle's id as well as the name. `allowed_apps` and the `app` argument
+  of a tool call do not read the id: they match such a program by its name only.
 - **The private desktop's files are hidden from agents.** On a Linux computer
   with no desktop session, the private desktop keeps its display cookie, its bus
   sockets and the home folder its apps use in the `computer-use-desktop` folder
@@ -1316,7 +1322,10 @@ agent that stops without ending its turn does not keep its outlines and screensh
 in memory: half a minute or so after they are 90 seconds old they are let go, and the
 age of each outline is kept for 15 minutes more so a late action still gets the
 window read again. When the agent asks to open an app that already has a window, no
-second copy starts, and the reply carries that window's outline the same way.
+second copy starts, and the reply carries that window's outline the same way. On
+Windows this holds too when the app's window is minimized or on another virtual
+desktop: no second copy starts, and the reply asks the agent to have you bring the
+window forward, since it cannot read a window you cannot see.
 
 On macOS and Windows, the reply to an action also says when the action closed the
 window it acted on, such as Cancel in a dialog, instead of showing an outline of a

@@ -13,7 +13,8 @@ Storage: ``<config_dir>/security_events.jsonl`` (append-only JSONL); the HMAC
 signing key lives OUTSIDE the log directory in ``<config_dir>/trust/`` so an
 actor who can rewrite the log dir cannot also read the key and re-sign a
 clean-looking chain.
-Rotation: the live log is closed at ``_SEGMENT_MAX_BYTES`` and renamed into
+Rotation: the live log is closed at ``_SEGMENT_MAX_BYTES``, or by the daily prune
+once it holds a record past retention, and renamed into
 ``<config_dir>/security_events.d/``, keeping ``_SEGMENT_KEEP`` closed segments
 (an operator can raise that count with ``sel.keep`` in ``config.json``).
 Each segment is an INDEPENDENT HMAC chain (it starts from genesis), and the
@@ -278,6 +279,19 @@ class SecurityEvent:
     metadata: dict = field(default_factory=dict)
 
 
+def _events_recorded(event: SecurityEvent) -> int:
+    """The events that *event* records, for ``dropped_events`` when it is lost.
+
+    A summary row of repeated app token refusals (``dashboard.app_token_denials``) holds
+    an integer ``metadata["repeated"]``: the refusals it records, which have no row of
+    their own. Every other row records itself.
+    """
+    repeated = event.metadata.get("repeated") if isinstance(event.metadata, dict) else None
+    if isinstance(repeated, int) and not isinstance(repeated, bool) and repeated > 1:
+        return repeated
+    return 1
+
+
 class SecurityEventLog:
     """Append-only, HMAC-chained security event log.
 
@@ -437,6 +451,7 @@ class SecurityEventLog:
             try:
                 self._flush_with_retry(batch)
             except Exception:
+                self._drop_streak = True
                 logger.warning("SEL writer batch failed for %d events", len(batch), exc_info=True)
             finally:
                 self._decr_pending(len(batch))
@@ -448,18 +463,18 @@ class SecurityEventLog:
         for attempt in range(_WRITE_RETRIES + 1):
             exc = self._flush_batch(batch)
             if exc is None:
-                self._drop_streak = False
                 return
             permanent = isinstance(exc, _MaybeWritten) or exc.errno in _PERMANENT_WRITE_ERRNOS
             if permanent or attempt == _WRITE_RETRIES:
                 break
             _backoff_wait(min(_WRITE_BACKOFF_SECS * 2**attempt, _WRITE_BACKOFF_CAP_SECS))
-        self.dropped_events += len(batch)
+        lost = sum(_events_recorded(event) for event in batch)
+        self.dropped_events += lost
         if not self._drop_streak:
             self._drop_streak = True
             logger.error(
                 "SEL dropped %d events after write failures (%s); total dropped %d",
-                len(batch),
+                lost,
                 exc,
                 self.dropped_events,
             )
@@ -628,6 +643,8 @@ class SecurityEventLog:
                             if before is None or self._probe_live() != before:
                                 return _MaybeWritten(errno.EIO, str(exc))
                             return exc
+                    # Cleared here so that every route that lands an event ends the streak.
+                    self._drop_streak = False
                     callback = self._forward_callback
         except OSError as exc:
             # The chain lock itself was unavailable: held by another writer while
@@ -852,6 +869,7 @@ class SecurityEventLog:
             # losing one event is survivable, freezing every session's turn
             # and the liveness heartbeat is not (no-blocking-call-on-event-loop).
             # Critical writes never take this branch; they fail closed above.
+            self._drop_streak = True  # until an event lands, this one's direct write included
             if _on_event_loop():
                 logger.warning(
                     "SEL writer enqueue failed on the event loop; "
@@ -1047,6 +1065,7 @@ class SecurityEventLog:
         critical: bool = False,
         forwarded: bool | None = None,
         app: str = "",
+        metadata: dict | None = None,
     ) -> None:
         """Convenience: log a dashboard/API access event.
 
@@ -1058,9 +1077,10 @@ class SecurityEventLog:
         ``None`` takes the verdict the deny-audit boundary bound for the live request
         (``sel_request_provenance``); outside one no key is written, which means
         "not recorded", never "made directly". ``caller_identity`` stays as passed.
-
         ``app``, the request's app claim (``request["app"]``), lands as ``metadata["app"]``,
         redacted and clipped like ``resources``; an empty one writes no key.
+
+        ``metadata`` adds the caller's keys beside those two and cannot set either.
 
         ``outcome`` is redacted and clipped like ``resources`` and ``error``,
         even though it reads as a constrained vocabulary. It is not one at this
@@ -1076,9 +1096,11 @@ class SecurityEventLog:
         """
         if forwarded is None:
             forwarded = current_request_forwarded()
-        metadata: dict = {} if forwarded is None else {"forwarded": bool(forwarded)}
+        row: dict = {k: v for k, v in (metadata or {}).items() if k not in ("forwarded", "app")}
+        if forwarded is not None:
+            row["forwarded"] = bool(forwarded)
         if app:
-            metadata["app"] = _redact_and_clip(app)
+            row["app"] = _redact_and_clip(app)
         self.log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],
@@ -1091,7 +1113,7 @@ class SecurityEventLog:
                 outcome=_redact_and_clip(outcome) if outcome else "",
                 resources=_redact_and_clip(resources) if resources else "",
                 error=_redact_and_clip(error) if error else "",
-                metadata=metadata,
+                metadata=row,
             ),
             critical=critical,
         )

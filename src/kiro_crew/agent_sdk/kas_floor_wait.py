@@ -12,8 +12,9 @@ from __future__ import annotations
 def wait_kas_floor_verdict_blocking() -> None:
     """Return at once: no kiro-cli floor verdict exists to wait for.
 
-    Kept for the bundled copy of an adopted app (``auto_improvement``), which still
-    calls it. That copy is the app repository's to change, so core keeps the name.
+    Kept for the Auto-Improvement app: its releases 1.0.3 to 1.0.13 call it before every
+    turn, and a host that adopted one keeps it until its owner updates the app. Delete it
+    when no supported home can hold one of those releases.
     """
 
 

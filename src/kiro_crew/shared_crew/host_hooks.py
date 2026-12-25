@@ -204,7 +204,7 @@ async def _deliver(state: Any, item: _Note) -> bool:
             meta[MESSAGE_AUTHOR_META_KEY] = dict(item.author)
         if item.card_origin:
             # The accepted send was a Dashboard card's: stamp the marker back so
-            # ``latest_user_row_is_card`` sees it and a Continue on this recovered
+            # ``archived_prefix.request_marks`` sees it and a Continue on this recovered
             # row stays untrusted, as the live path would have (lazy import: this
             # module is on the gateway boot path, card_send pulls the dashboard in).
             from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY

@@ -47,6 +47,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.context_assembly import inclusion
 from kiro_crew.context_assembly.budget import window_for_provider_client
+from kiro_crew.credential_cut import cut_tail
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.hooks import (
     fire_tool_hooks,
@@ -240,6 +241,9 @@ async def _check_error_loop(
 
 
 _ANSWER_HINT = "Edit this step with your answer, then Resume."
+# While Smart notification is on, the bell's card leads to the step: this names the Task
+# Runner page's own controls, the field, its Save and the run's Resume.
+_ANSWER_STEPS = "add your answer to the task description, save it, then press Resume."
 
 
 async def _pause_on_options(run: Project, task: Task, on_notify: Callable) -> bool:
@@ -256,16 +260,21 @@ async def _pause_on_options(run: Project, task: Task, on_notify: Callable) -> bo
         return False
     tail = body.rsplit("\n\n", 1)[-1].strip()[:240]
     question = f"{tail} [{' | '.join(choices)}]".strip()
+    from kiro_crew.notifications import inbox
+
+    smart = inbox.enabled()
+    on_step = f"To answer, {_ANSWER_STEPS}" if smart else _ANSWER_HINT
+    asked = (
+        f"{task.title}\n\n{question}\n\nIn Task Runner, {_ANSWER_STEPS}"
+        if smart
+        else f"{task.title}\n{question}\n{_ANSWER_HINT}"
+    )
     task.status = TaskStatus.PENDING
-    task.error = f"Waiting on input: {question}\n{_ANSWER_HINT}"
+    task.error = f"Waiting on input: {question}\n{on_step}"
     if run.status == "running":
         run.status = "paused"
         run.error = f"Task {task.index} is waiting on input — paused: {question}"
-    await on_notify(
-        f"Task {task.index} needs input",
-        f"{task.title}\n{question}\n{_ANSWER_HINT}",
-        run=run,
-    )
+    await on_notify(f"Task {task.index} needs input", asked, run=run)
     return True
 
 
@@ -1932,7 +1941,11 @@ async def run_tests(test_cmd: list[str], work_dir: Path) -> tuple[bool | None, s
         else:
             logger.warning("TaskRunner: tests failed (rc=%d)", proc.returncode)
             if len(output) > 2000:
-                output = "...\n" + output[-2000:]
+                # The kept end holds no part of a credential, so the step's error is
+                # redacted whole when it is read.
+                # shortcut: cut_tail reads the whole output (about 2 s for 10 MB), off the
+                # loop and only on a failed run; a bounded read can follow.
+                output = "...\n" + await asyncio.to_thread(cut_tail, output, 2000)
         return success, output
     except asyncio.TimeoutError:
         logger.warning("TaskRunner: tests timed out after %ds", TEST_TIMEOUT)

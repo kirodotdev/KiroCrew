@@ -937,6 +937,8 @@ def _handle_app(args: argparse.Namespace) -> None:
             try:
                 reg = register_app(args.name)
                 _print_file_only_app_result(args.name, enabled=True)
+                for warning in result.warnings:
+                    print(f"⚠️  {safe_terminal_line(warning)}", file=sys.stderr)
                 if reg.agents:
                     print(f"   Agents registered: {len(reg.agents)}")
                 if reg.skills:

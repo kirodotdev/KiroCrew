@@ -28,7 +28,7 @@ import stat as _stat
 import threading
 import time
 from datetime import date as _date
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
@@ -45,6 +45,7 @@ from kiro_crew.memory_history_stamps import is_history_day_header, is_history_st
 from kiro_crew.memory_recall import recall_spellings, recall_terms
 from kiro_crew.memory_startup import require_memory_ready
 from kiro_crew.memory_stores import named_store_operation
+from kiro_crew.messaging.split import cut_head_fence_safe
 from kiro_crew.metrics.db_metrics import timed, timed_query
 from kiro_crew.owner_only_files import prepare_owner_only_sqlite
 from kiro_crew.platform_compat import IS_POSIX, restrict_to_owner
@@ -227,9 +228,13 @@ def normalize_projects_document(content: str, *, today: str) -> str:
 
 
 def _cap_text(text: str, limit: int) -> str:
-    """*text* cut to *limit* chars with a marker naming how much was cut, or unchanged."""
+    """*text* cut to *limit* chars with a marker naming how much was cut, or unchanged.
+
+    A cut inside a code block closes that block, so the marker is not read as code.
+    """
     if len(text) > limit:
-        return text[:limit] + f"\n…[truncated] ({len(text) - limit} chars omitted)"
+        kept, carried = cut_head_fence_safe(text, limit)
+        return kept + f"\n…[truncated] ({len(text) - carried} chars omitted)"
     return text
 
 
@@ -261,6 +266,46 @@ def _normalize_newlines(text: str) -> str:
     same universal-newline shape ``read_text`` produces on every platform.
     """
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def memory_zone(*, refresh: bool = True) -> tzinfo | None:
+    """The zone memory names its history days in: the ``[CURRENT DATE]`` zone.
+
+    That is ``KiroCrewConfig.timezone``, else the host zone as last detected, so a
+    history day and its stamps are the day and time the agent is told even on a
+    UTC host or after a host zone change. ``None`` when neither names a zone that
+    loads (no setting and the host zone not yet detected, or a zone that cannot be
+    loaded): the caller then uses the process's local time, as it always did.
+
+    Finding the zone can read the host's zone files (a stale host zone is read
+    again) and load a zone file. ``refresh=False`` reads only the host zone
+    already published, for a caller that holds a lock and found the zone once,
+    with ``refresh`` on, before taking it.
+    """
+    from zoneinfo import ZoneInfo
+
+    from kiro_crew import cron as seams  # imports kiro_crew.cron, which holds the patched names
+    from kiro_crew import host_timezone
+
+    if refresh:
+        name = seams.resolve_timezone_name()
+    else:
+        name = (seams.published_config_timezone() or "").strip()
+        if not name or host_timezone.is_local_timezone(name):
+            # The last zone published, whatever the wall clock says.
+            name = host_timezone.host_timezone_at(float("inf"))
+    if not name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (KeyError, ValueError, OSError):  # ZoneInfoNotFoundError is a KeyError
+        return None
+
+
+def memory_now() -> datetime:
+    """Now, aware, in :func:`memory_zone` (the process's local zone when it is None)."""
+    zone = memory_zone()
+    return datetime.now(zone).astimezone(zone)
 
 
 class MemoryStore:
@@ -501,7 +546,7 @@ class MemoryStore:
         Locking and ``expected_baseline`` (compare-and-swap) semantics: see
         :meth:`write_preferences`.
         """
-        full = normalize_projects_document(content, today=datetime.now().strftime("%Y-%m-%d"))
+        full = normalize_projects_document(content, today=memory_now().strftime("%Y-%m-%d"))
         with self._files.lock(self._memory_dir):
             if not self._files.replace_if(self._projects_file, full, base=expected_baseline):
                 return False
@@ -519,7 +564,7 @@ class MemoryStore:
             raise ValueError("A validated member profile target is required")
         if filename == "projects.md":
             normalized = normalize_projects_document(
-                content, today=datetime.now().strftime("%Y-%m-%d")
+                content, today=memory_now().strftime("%Y-%m-%d")
             )
             target = self._projects_file
         else:
@@ -565,7 +610,7 @@ class MemoryStore:
     # ── Daily History ──
 
     def _today_history_file(self) -> Path:
-        date = datetime.now().strftime("%Y-%m-%d")
+        date = memory_now().strftime("%Y-%m-%d")
         return self._history_dir / f"{date}.md"
 
     @named_store_operation
@@ -584,8 +629,11 @@ class MemoryStore:
         if self._memory_version == 2:
             self._member_store().append_history(entry)
             return
-        path = self._today_history_file()
-        timestamp = datetime.now().astimezone().strftime("%H:%M %Z")
+        # One reading for the file, its header and the stamp, before the lock:
+        # finding the zone can read the host's zone files.
+        now = memory_now()
+        path = self._history_dir / f"{now.strftime('%Y-%m-%d')}.md"
+        timestamp = now.strftime("%H:%M %Z")
 
         with self._files.lock(self._history_dir):
             # The leaf link / lone-inode admission is part of reading a file
@@ -593,7 +641,7 @@ class MemoryStore:
             # ``read_text_for_rewrite`` with the rest of the read hardening.
             content = self._files.read_text_for_rewrite(path)
             if not content:
-                date = datetime.now().strftime("%Y-%m-%d")
+                date = now.strftime("%Y-%m-%d")
                 content = f"# {date}\n"
 
             content += f"\n#### {timestamp}\n{entry.strip()}\n"
@@ -631,7 +679,10 @@ class MemoryStore:
             return self._member_store().replace_today_history(
                 content, expected_baseline=expected_baseline, validate_current=validate_current
             )
+        # Before the lock: finding the zone can read the host's zone files. The
+        # comparison window ends on the day of the file this edit replaces.
         path = self._today_history_file()
+        today = _date.fromisoformat(path.stem)
         wrote = False
         try:
             with self._files.lock(self._history_dir):
@@ -649,7 +700,7 @@ class MemoryStore:
                 # edit baseline so hidden or unreadable bytes can never be
                 # overwritten, regardless of the displayed history scope.
                 validate_current(current_today)
-                current = self._read_recent_history_uncached(14, datetime.now().date())
+                current = self._read_recent_history_uncached(14, today)
                 if current != expected_baseline:
                     logger.info(
                         "Skipping stale history write: recent history changed since the "
@@ -679,7 +730,7 @@ class MemoryStore:
         require_memory_ready(self._memory_store_name)
         if self._memory_version == 2:
             return 0
-        cutoff = datetime.now().date() - timedelta(days=keep_days)
+        cutoff = memory_now().date() - timedelta(days=keep_days)
         deleted = 0
         # ``glob`` answers empty for a missing directory, so the pre-check the old
         # code needed is now the implementation's business -- which matters because
@@ -734,7 +785,7 @@ class MemoryStore:
         self._read_recent_history_v1(days, warm=True)
 
     def _read_recent_history_v1(self, days: int, *, warm: bool) -> str:
-        today = datetime.now().date()
+        today = memory_now().date()
         today_iso = today.strftime("%Y-%m-%d")
         if not warm:
             cached = self._history_cache.get(days)
@@ -1030,7 +1081,7 @@ class MemoryStore:
         if self._memory_version == 1:
             try:
                 history = self._read_recent_history_uncached(
-                    days, datetime.now().date(), lookback_days=days
+                    days, memory_now().date(), lookback_days=days
                 )
             except OSError:
                 # The per-day read skips a single unreadable day file itself;
@@ -1051,7 +1102,7 @@ class MemoryStore:
             entries.extend(
                 (entry["date"], entry["content"])
                 for entry in reversed(
-                    self.read_history_entries(since=_date.today() - timedelta(days=days - 1))
+                    self.read_history_entries(since=memory_now().date() - timedelta(days=days - 1))
                 )
             )
         lines = ["[Memory activity index — reference data; use these names with memory_recall]\n"]

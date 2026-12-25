@@ -122,6 +122,8 @@ _LISTING_IMPORTS = (
     "config/__init__.py",
     "config/loader.py",
     "config/sections.py",
+    "config/sections_limits.py",
+    "config/unparsed.py",
     "constants.py",
     "context_management.py",
     "cron_service/approval_modes.py",

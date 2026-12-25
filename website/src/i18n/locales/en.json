@@ -185,32 +185,6 @@
       "refused_page_title": "{{route}} could not load",
       "retry": "Retry"
     },
-    "autoImprovement": {
-      "findingDetail": {
-        "build": "build",
-        "collects": "collects",
-        "green": "GREEN",
-        "lint": "lint",
-        "red": "RED",
-        "staygreen": "STAYGREEN"
-      },
-      "manifest": {
-        "description": "Measures a GitHub or GitLab repository before it changes it. Designs a calibrated performance metric (the ruler), proves the metric is trustworthy against a known win, then runs keep-or-revert improvement cycles: every candidate fix is written in an isolated worktree, gated against an edit allowlist and the repo's own tests, and kept only when the measured win clears the noise band. By default, survivors are drafted as GitHub pull requests or GitLab merge requests you review and publish yourself.",
-        "display_name": "Auto-Improvement",
-        "highlight_1": "Proves its own metric first — a run refuses to start on an untrustworthy ruler",
-        "highlight_2": "Every candidate is measured A/B, or RED/GREEN for bug fixes, never just 'looks right'",
-        "highlight_3": "Keeps a change only when the win clears the measured noise band",
-        "highlight_4": "Drafts GitHub pull requests or GitLab merge requests — draft-only, never published or merged for you",
-        "highlight_5": "Works on a push-disabled clone, so nothing escapes the sandbox unreviewed",
-        "highlight_6": "One resumable chat session per pull or merge request, finding, and run",
-        "page_label": "Auto-Improve",
-        "use_case_1": "Prove measurable performance gains or reproducible bug fixes before turning survivors into reviewable GitHub or GitLab changes.",
-        "configuration_1": "The gateway host needs git and an authenticated GitHub CLI (gh) or GitLab CLI (glab); connect a repository, choose its base branch, and calibrate a ruler before performance runs."
-      },
-      "setupPanel": {
-        "repo_url_placeholder": "https://github.com/owner/repo or https://gitlab.com/group/project"
-      }
-    },
     "mochi": {
       "approval": {
         "approve": "Approve",
@@ -2325,6 +2299,36 @@
       "crewmateNoteFace": {
         "roster_load_failed": "Couldn't load bot details, so the sender's name and avatar aren't shown.",
         "retry": "Retry"
+      },
+      "notificationInbox": {
+        "title": "Waiting on you",
+        "empty": "Nothing is waiting on you",
+        "open_chat": "Open chat",
+        "done": "Done",
+        "mark_read_leads_to": "Mark read: only takes this notice off the list. Nothing is cancelled, and the work still waits for you.",
+        "continue_in_task_runner": "Continue in Task Runner",
+        "done_failed": "Couldn't take “{{title}}” off the list. Try again.",
+        "decision_not_taken": "Your decision on “{{title}}” did not take effect: the request was decided elsewhere or ended first.",
+        "brief_load_failed": "Couldn't load this item's background. You can still answer it.",
+        "done_unknown": "Couldn't check whether you can take this off the list. The button shows once that check works.",
+        "chat_only": "This can only be answered in its chat.",
+        "chat_only_options": "Some options can only be answered in the chat.",
+        "waiting_title": "Waiting for your reply",
+        "row_meta": "{{chat}} · {{time}}",
+        "bell_count_one": "{{count}} item waiting on you",
+        "bell_count_other": "{{count}} items waiting on you",
+        "brief_background": "Background",
+        "brief_reason_given": "Reason given",
+        "brief_why_you": "Why you",
+        "brief_consequences": "Consequences",
+        "brief_you_asked": "You asked",
+        "brief_last_reply": "Last reply",
+        "brief_truncated": "Shortened here. Open the chat for the rest.",
+        "approve_leads_to": "Approve once: this one call runs now. The next call that needs approval asks again.",
+        "approve_request_leads_to": "Approve: the request above runs now. A later request that needs approval asks again.",
+        "approve_session_leads_to": "{{button}}: the request above runs now. Later requests of the same kind run without asking until this session ends.",
+        "reject_leads_to": "Reject once: this call does not run, and the agent is told. It can ask again or try another way.",
+        "reject_request_leads_to": "Reject: the request does not run, and what asked for it is told it was refused."
       }
     },
     "onboardingChapterShell": {
@@ -2510,7 +2514,8 @@
       "or_type_a_custom_answer": "Or type a custom answer...",
       "previous_question": "Previous question",
       "question_x_of_y": "Question {{current}} of {{total}}",
-      "submit": "Submit"
+      "submit": "Submit",
+      "recommended": "Recommended"
     },
     "queueStack": {
       "cancel_and_move_back_to_input": "Cancel and move back to input",
@@ -4457,6 +4462,7 @@
         "links": "Links",
         "load_output_from_disk": "Load output from disk",
         "never_started": "Never started",
+        "never_started_lane_share_reason": "Waited too long for its turn: subagents in another lane kept waiting to start; once a running agent finishes, use “Retry failed”",
         "never_started_low_memory_reason": "Not enough memory freed up in time; free up memory, then use “Retry failed”",
         "never_started_memory_pressure_reason": "macOS memory pressure did not ease in time; once it eases or a running agent finishes, use “Retry failed”",
         "loading": "Loading…",
@@ -4726,8 +4732,11 @@
       "recoveryCard": {
         "action_not_taken": "Action not taken",
         "announced_no_action_continuing": "announced but not done · continuation sent automatically",
+        "approval_answered_no": "Rejected",
+        "approval_answered_yes": "Approved",
         "backend_error_continuing": "backend error · continuation sent automatically",
         "cancelled_continuing": "stalled tool call cancelled · continuation sent automatically",
+        "command_finished": "Command finished",
         "consolidated_summary_requested": "consolidated summary requested",
         "content_filter_declined": "Content filter declined the turn",
         "context_compacted": "Context compacted",
@@ -4736,6 +4745,7 @@
         "empty_output_continuing": "agent returned no output · continuation sent automatically",
         "fallback_model_continuing": "switched to the fallback model · continuation sent automatically",
         "hook_loop_halted": "Hook loop halted",
+        "output_sent_to_the_agent": "output sent to the agent",
         "sent_after_the_previous_turn_ended": "sent after the previous turn ended",
         "injected_by_the_gateway": "injected by the gateway",
         "n_patterns": "{{count}} patterns",
@@ -4830,6 +4840,9 @@
         "some_finished_runs_not_shown": "Some finished runs not shown"
       },
       "subagentQueued": {
+        "lane_share": "waiting for their turn — subagents in another lane are waiting to start and this lane already runs its share",
+        "lane_share_limit": "waiting for their turn — subagents in another lane are waiting to start and this lane already runs its share; they never start if it stays held for {{limit}}",
+        "lane_share_no_limit": "waiting for their turn — subagents in another lane are waiting to start and this lane already runs its share; they wait with no time limit",
         "low_memory": "waiting to start — needs {{required}} of free memory, {{available}} free now; free up memory to continue",
         "low_memory_limit": "waiting to start — needs {{required}} of free memory, {{available}} free now; free up memory to continue; they never start if memory stays short for {{limit}}",
         "low_memory_no_figures": "waiting to start — not enough free memory; free up memory to continue",
@@ -4881,6 +4894,8 @@
         "throttle_resuming": "Requests are being throttled — finishing this answer…"
       },
       "gatewayNotice": {
+        "terminal_output_not_read": "The agent can't see this command's output. Paste it into your message if the agent needs it.",
+        "terminal_output_waiting": "The agent gets this command's output with your next message.",
         "turn_limit_minutes_one": "{{count}}-minute",
         "turn_limit_minutes_other": "{{count}}-minute",
         "turn_limit_hours_one": "{{count}}-hour",
@@ -5019,7 +5034,8 @@
         "kas_route_lead": "{{route}} {{message}}",
         "resource_wake_budget_paused": "Resource subscription {{subscription}} on {{server}} reached its {{limit}} wakes for {{day}} (UTC) and is paused until the next UTC day. Updates meanwhile are folded into one wake after the pause.",
         "terminal_output_not_queued_full": "Paste the command's output into your message if the agent needs it.",
-        "terminal_output_not_queued_secret": "Paste the output yourself if the agent needs it. It looked like a password or key."
+        "terminal_output_not_queued_secret": "Paste the output yourself if the agent needs it. It looked like a password or key.",
+        "program_wake_failed": "This bot failed your program's request (ref: {{ref}}) and won't retry. Check what it already did, then have your program send it again."
       },
       "userMessage": {
         "cancel": "Cancel",
@@ -5112,7 +5128,8 @@
         "outcome_kept": "Kept. This is the live page now.",
         "outcome_discarded": "Discarded. The live page didn’t change.",
         "outcome_closed": "Preview ended. This is the live page now.",
-        "outcome_undo": "To undo, ask {{name}} to restore the previous dashboard."
+        "outcome_undo": "To undo, ask {{name}} to restore the previous dashboard.",
+        "outcome_refresh_failed": "Restart {{productName}} to finish cleaning up this page’s old refresh jobs."
       },
       "browserLiveStage": {
         "stage_load_failed": "The agent's browser view couldn't load. Check the connection to the gateway, then try again.",
@@ -5820,6 +5837,7 @@
         "kiro_cli_description": "Kiro CLI is the kiro-cli program on this computer. It uses the sign-in you made with kiro-cli login.",
         "kas_kiro_agent_description": "Kiro Agent is Kiro's newest agent. It signs in with your Kiro account.",
         "claude_code_description": "Claude Code runs on this computer. It uses your Claude sign-in, not your Kiro account.",
+        "codex_description": "Codex uses your OpenAI sign-in or its own model provider, not your Kiro account.",
         "kiro_account_not_signed_in": "Not signed in",
         "kiro_account_signed_in_as": "Signed in as {{name}}",
         "kiro_runs_on_kas": "Your Kiro CLI now runs Kiro Agent, so new sessions already use it.",
@@ -7412,6 +7430,7 @@
         "size_no_deliveries": "{{size}} · not delivered in the last 30 days",
         "skill_md": "SKILL.md",
         "skills": "Skills",
+        "drafting_status": "Checking recent sessions for skills to draft…",
         "auto_create_hint": "{{productName}} can also draft skills from completed sessions automatically — off by default, controlled by <settingRef/>.",
         "approval_required_hint": "Candidates wait here for your approval. New prose-only skills can go live automatically when <settingRef/> is off — skills that bundle scripts, and any update to an existing skill, always require review, unless skills.auto_refine_on_deviation is on."
       },
@@ -8720,6 +8739,10 @@
         "owner_only": "Only the Crew's owner can manage remote crews."
       },
       "notificationsPanel": {
+        "smart_notification": "Smart notification",
+        "smart_notification_hint": "The bell lists only what waits on you from every chat, such as approvals, questions and choices. You can answer most of them there. What a scheduled job itself sends to a chat app still arrives.",
+        "smart_notification_hides": "Hides and silences everything that needs nothing from you, including failed scheduled jobs and failed tasks. Failures still show on the Schedule and Task Runner pages, and turning this off shows the hidden notifications again.",
+        "smart_notification_save_failed": "Couldn't change Smart notification. Try again.",
         "app": "app",
         "channel_member": "Bot messages",
         "channel_apps": "App updates",
@@ -8806,6 +8829,7 @@
         "list_label": "Versions",
         "load_failed": "Could not load the release notes.",
         "loading": "Loading releases…",
+        "row_date_line_fix": "{{date}} · fix for {{line}} · {{newer}} is newer",
         "row_no_notes": "No notes written",
         "stale_note": "This list comes from your build ({{version}}) and may not include newer entries.",
         "unavailable": "No release notes are available in this build.",
