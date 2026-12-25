@@ -41,19 +41,24 @@ CHOICE_KIRO_CHROMIUM = "kiro_chromium"
 CHOICE_HEADLESS = "headless"
 CHOICES: tuple[str, ...] = (CHOICE_AUTO, CHOICE_USER_CHROME, CHOICE_KIRO_CHROMIUM, CHOICE_HEADLESS)
 
-#: Chrome's user-data directories, relative to the home (or ``%LOCALAPPDATA%`` on
-#: Windows), per platform key. The debugging port file lives in the first one that
-#: exists.
-_CHROME_PROFILES: Mapping[str, tuple[str, ...]] = {
-    "darwin": ("Library/Application Support/Google/Chrome",),
-    "linux": (".config/google-chrome", ".config/chromium"),
-    "win32": ("Google/Chrome/User Data",),
+#: Each browser's user-data directory per platform key, relative to the platform's
+#: base directories (:func:`_profile_roots`). The debugging port file lives in one
+#: that exists; the supervisor finds which by its live port.
+_CHROME_PROFILES: Mapping[str, str] = {
+    "darwin": "Library/Application Support/Google/Chrome",
+    "linux": "google-chrome",
+    "win32": "Google/Chrome/User Data",
 }
-_EDGE_PROFILES: Mapping[str, tuple[str, ...]] = {
-    "darwin": ("Library/Application Support/Microsoft Edge",),
-    "linux": (".config/microsoft-edge",),
-    "win32": ("Microsoft/Edge/User Data",),
+_CHROMIUM_PROFILES: Mapping[str, str] = {"linux": "chromium"}
+_EDGE_PROFILES: Mapping[str, str] = {
+    "darwin": "Library/Application Support/Microsoft Edge",
+    "linux": "microsoft-edge",
+    "win32": "Microsoft/Edge/User Data",
 }
+
+#: The variables that move a Chromium browser's config directory on Linux, in the
+#: order the browser reads them (Chromium's own "User Data Directory" doc).
+_LINUX_CONFIG_ENVS: tuple[str, ...] = ("CHROME_CONFIG_HOME", "XDG_CONFIG_HOME")
 
 #: Where a branded Chrome binary is looked for when ``PATH`` does not name one.
 _CHROME_MAC_APP = "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -105,6 +110,8 @@ class BrowserChoice:
     executable: Path | None
     headless: bool
     user_data_dir: Path | None
+    #: Other existing directories it may use instead, checked after ``user_data_dir``.
+    more_data_dirs: tuple[Path, ...] = ()
     #: Why the order fell back to Kiro's Chromium when that is not obvious from the
     #: host, in words the status shows as is; ``None`` when there is nothing to say.
     reason: str | None = None
@@ -122,6 +129,7 @@ class HostFacts:
 
     chrome: Path | None = None
     chrome_profile: Path | None = None
+    chrome_more_profiles: tuple[Path, ...] = ()
     edge: Path | None = None
     edge_profile: Path | None = None
     has_display: bool = True
@@ -149,11 +157,17 @@ def probe_host(
     home = home if home is not None else Path.home()
     env = env if env is not None else os.environ
     chrome = _find_chrome(key, home, env)
+    # The other product's directory is never read: its running browser is not this one.
+    is_chromium = key == "linux" and chrome is not None and _is_chromium(chrome)
+    table = _CHROMIUM_PROFILES if is_chromium else _CHROME_PROFILES
+    chrome_dirs = _existing(_profile_roots(table, key, home, env))
+    edge_dirs = _existing(_profile_roots(_EDGE_PROFILES, key, home, env))
     return HostFacts(
         chrome=chrome,
-        chrome_profile=_first_existing(_profile_roots(_CHROME_PROFILES, key, home, env)),
+        chrome_profile=next(iter(chrome_dirs), None),
+        chrome_more_profiles=tuple(chrome_dirs[1:]),
         edge=_find_edge(key, home, env),
-        edge_profile=_first_existing(_profile_roots(_EDGE_PROFILES, key, home, env)),
+        edge_profile=next(iter(edge_dirs), None),
         has_display=_has_display(key, env),
         policy_off=_policy_off(key),
         edge_policy_off=_edge_policy_off(key),
@@ -210,7 +224,9 @@ def choose_browser(
     if choice != CHOICE_AUTO:
         refused = frozenset()
     if has_chrome and "user_chrome" not in refused:
-        return BrowserChoice("user_chrome", facts.chrome, False, facts.chrome_profile)
+        return BrowserChoice(
+            "user_chrome", facts.chrome, False, facts.chrome_profile, facts.chrome_more_profiles
+        )
     if choice == CHOICE_USER_CHROME:
         # Asked for Chrome, none found: the fallback is the only thing that works.
         return wsl_fallback
@@ -227,24 +243,37 @@ def choose_browser(
 
 
 def _profile_roots(
-    table: Mapping[str, tuple[str, ...]], key: str, home: Path, env: Mapping[str, str]
+    table: Mapping[str, str], key: str, home: Path, env: Mapping[str, str]
 ) -> list[Path]:
+    """Where the browser of *table* may keep its user-data directory, likeliest first.
+
+    On Linux ``~/.config`` stays last even when a variable is set: a browser started
+    from the desktop does not see what only the gateway's shell exported.
+    """
+    rel = table.get(key)
+    if rel is None:
+        return []
     if key == "win32":
         local = env.get("LOCALAPPDATA", "").strip()
-        base = Path(local) if local else home / "AppData" / "Local"
+        bases = [Path(local) if local else home / "AppData" / "Local"]
+    elif key == "linux":
+        moved = [env.get(name, "") for name in _LINUX_CONFIG_ENVS]
+        bases = [*(Path(value) for value in moved if os.path.isabs(value)), home / ".config"]
     else:
-        base = home
-    return [base / rel for rel in table.get(key, ())]
+        bases = [home]
+    return [base / rel for base in bases]
 
 
-def _first_existing(paths: list[Path]) -> Path | None:
-    for path in paths:
+def _existing(paths: list[Path]) -> list[Path]:
+    """The directories among *paths*, in order, each once."""
+    found: list[Path] = []
+    for path in dict.fromkeys(paths):
         try:
             if path.is_dir():
-                return path
+                found.append(path)
         except OSError:
             continue
-    return None
+    return found
 
 
 def _find_chrome(key: str, home: Path, env: Mapping[str, str]) -> Path | None:
@@ -259,6 +288,30 @@ def _find_chrome(key: str, home: Path, env: Mapping[str, str]) -> Path | None:
                 return Path(found)
         return _first_file([_SYSTEM_ROOT / p for p in _CHROME_LINUX_PATHS])
     return None
+
+
+def _is_chromium(chrome: Path) -> bool:
+    """Whether the Linux binary *chrome* is Chromium rather than Google Chrome.
+
+    ``google-chrome`` may be a link to Chromium, and both products' programs may be called
+    plain ``chrome``. So the name nearest the program that tells the product decides: the
+    program's own, its folder's, then each link's on the way back to *chrome*.
+    """
+    links = [str(chrome)]
+    for _ in range(40):  # the kernel's own limit on a chain of links
+        try:
+            links.append(os.path.join(os.path.dirname(links[-1]), os.readlink(links[-1])))
+        except OSError:
+            break
+    real = Path(os.path.realpath(chrome))
+    in_google = real.parts[-3:-1] == ("google", "chrome")
+    folder = "google-chrome" if in_google else real.parent.name
+    for name in (real.name, folder, *(os.path.basename(link) for link in reversed(links))):
+        if "chromium" in name:
+            return True
+        if name.startswith("google-chrome"):
+            return False
+    return False
 
 
 def _find_edge(key: str, home: Path, env: Mapping[str, str]) -> Path | None:

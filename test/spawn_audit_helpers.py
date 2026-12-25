@@ -316,6 +316,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # ``capabilities.tailnet_origin`` ceiling at the enforcement call, and
         # never reached from a tool dispatch path.
         "dashboard/tailnet_serve.py::_run",
+        # macOS loopback proxy proof: a fixed argv, ``netstat -anv -p tcp``, with the
+        # binary resolved by ``platform_compat.trusted_system_bin`` from fixed system
+        # directories. Nothing the agent supplies reaches the argv, the cwd or the
+        # environment, and the gateway runs it for its own authentication decision
+        # on a request, never on behalf of an agent tool call.
+        "dashboard/tailnet_proxy_proof_darwin.py::_netstat",
         # PID-reuse guard for app-backend reap and source-stable Browser
         # descendant checks. Only the macOS/other-POSIX arm spawns, and it uses
         # the fixed ``ps -o lstart= -p <pid>`` argv: no shell, the binary comes

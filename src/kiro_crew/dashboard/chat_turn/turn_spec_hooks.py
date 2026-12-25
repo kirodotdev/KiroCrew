@@ -1554,7 +1554,10 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     # (streaming, completion persistence, or the hook _fire above) may have
     # resolved already -- stop_turn() reporting "idle" resets _stop_state --
     # and only the generation counter still says it happened.
-    if should_queue_hook_continuation(needs_session_reset, user_stopped=_stop_pressed(turn)):
+    # A guest's session takes no hook's words (``_turn_dispatch_gates``), so none is queued.
+    if not turn._guest_session and should_queue_hook_continuation(
+        needs_session_reset, user_stopped=_stop_pressed(turn)
+    ):
         _hook_reasons = parse_hook_continuations(_stop_hook_out)
         # No block decision -> nothing to queue; skip the cap load and
         # arithmetic on the common empty path (also what the old

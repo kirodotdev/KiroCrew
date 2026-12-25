@@ -98,10 +98,10 @@ async def test_a_refusal_after_the_record_is_written_frees_the_key(
     wakes = owner_wake.wakes_of(world.state)
     limit = owner_wake.app_bot_wake.MAX_PENDING_REFS
 
-    def refusing(bot: str, member_id: str) -> bool:
+    def refusing(*bot: str) -> bool:
         if refusal == "changed":
             return False
-        admit(bot, member_id)
+        admit(*bot)
         if refusal == "stopping":
             wakes.stopping = True
         return True

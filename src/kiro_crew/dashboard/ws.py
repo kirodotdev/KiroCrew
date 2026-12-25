@@ -552,6 +552,7 @@ def _handle_slot_focused(
 
     # deferred: keeps the embedding runtime out of this module's import
     from kiro_crew.embeddings_shared import warm_embedder_for_person_soon
+    from kiro_crew.messaging.dispatch import is_guest_session_key
 
     if not owner:
         return prev_task
@@ -581,6 +582,11 @@ def _handle_slot_focused(
     if sessions is None:
         return None
     session_key = effective_session_key(slot)
+    if is_guest_session_key(session_key):
+        # A look at the tab does not start a channel guest's session: on a tab that names
+        # another agent the start would bind the key to that agent, and the channel then
+        # refuses the guest.
+        return None
     if sessions.has_session(session_key):
         return None  # already live (in-memory check) — nothing to prefetch
     # Loop-safe resumability HINT (in-memory membership, no disk, no pruning —

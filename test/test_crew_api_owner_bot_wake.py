@@ -817,7 +817,7 @@ async def test_what_changes_during_the_last_check_is_seen(world, monkeypatch, wh
     message = asyncio.get_running_loop().create_future()
     real, looks = owner_wake._still_wakeable, []
 
-    def read(bot: str, member_id: str) -> bool:
+    def read(bot: str, *rest: str) -> bool:
         looks.append(bot)
         if len(looks) == 2:  # the first is the request's own
             if what == "stopped":
@@ -826,7 +826,7 @@ async def test_what_changes_during_the_last_check_is_seen(world, monkeypatch, wh
                 slot.task = message
             else:
                 world.state._slots.pop(key)
-        return real(bot, member_id)
+        return real(bot, *rest)
 
     monkeypatch.setattr(owner_wake, "_still_wakeable", read)
     assert (await world.wake())[0] == 202
@@ -858,7 +858,7 @@ async def test_a_dispatch_a_pause_refuses_keeps_the_ref(world) -> None:
 
 @pytest.mark.asyncio
 async def test_a_bot_that_changes_while_its_chat_opens_is_409(world, monkeypatch) -> None:
-    monkeypatch.setattr(owner_wake, "_still_wakeable", lambda bot, member_id: False)
+    monkeypatch.setattr(owner_wake, "_still_wakeable", lambda *_args: False)
     status, body, _ = await world.wake()
     assert (status, body["error"]["code"]) == (409, "changed_since_apply")
     assert world.turns == []
