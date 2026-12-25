@@ -6963,9 +6963,11 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   own is let through). Bash writes
   one mark for each complete command, a blank or comment line included, so a run of N
   lines writes at most N. The run is over (`run_marked_end`) once there is a mark for
-  each line sent, or, with fewer, once the line editor reads a new line after the last
-  mark, has taken none since, and the output is quiet (its paste marks say so, Bash
-  5.1+). Typing settles a run that has fewer (`_settle_run_end`): a key while the
+  each line sent, or, with fewer, once the line editor has taken every line sent
+  (`run_lines_taken`), reads a new one after the last mark, has taken none since, and the
+  output is quiet (its paste marks say so, Bash 5.1+). Output is not quiet, for this rule
+  and the prompt's, while the PTY reader waits for a slow browser (`output_busy`), and the
+  quiet time starts again after it. Typing settles a run that has fewer (`_settle_run_end`): a key while the
   shell's editor reads, or a line sent under a run of several lines, and no later mark
   completes it, since that may be a later command's. An answer typed into a running
   command of one line changes nothing: the next mark is its own. The output ends at the mark, so no
@@ -6978,9 +6980,9 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | One line that asks (`read -e`) or is unfinished, also once answered | no, or not counted | either | no | - |
   | One line Bash refuses before it runs (`!x`: event not found) | no | either | no | - |
   | N lines, each a command | N marks | either | at mark N | the last one's |
-  | A loop, here-document or `read` over several lines | fewer than N | yes | the editor reads again | the last one's |
+  | A loop, function or here-document over several lines | fewer than N | yes | the editor has taken all N lines and reads again | the last one's |
   | The same | fewer than N | no (Bash before 5.1, macOS 3.2) | no: a missed turn | - |
-  | A block whose last line asks | fewer than N | either | no | - |
+  | A block whose last line asks, or where `read` or a program takes a later line of it as input | fewer than N | either | no: a missed turn | - |
   | Any that may leave work behind: a lone `&`, `>(` or `<(` in its text, quotes included (`cmd &`, `(cmd &)`, `make > >(tee log)`) | not counted | either | by what the terminal shows, so no; a plain command with a quoted `&` does | not known |
   | Any that changed `$!` (a function that starts a job), or in a shell whose own output or errors go through a reader (`exec > >(tee log)`) | no | either | by what the terminal shows | not known |
   | Ctrl-Z was typed into it, or the mark says it was stopped (128 + `SIGSTOP`, `SIGTSTP`, `SIGTTIN` or `SIGTTOU`, as after `kill -STOP`); a command that really exits with such a code too | any | either | no | - |

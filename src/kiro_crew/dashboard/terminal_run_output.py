@@ -622,7 +622,9 @@ async def collect(
         now = loop.time()
         if sess.output_bytes != last_bytes:
             last_bytes, last_change = sess.output_bytes, now
-        quiet = now - last_change >= _QUIET_SECONDS
+        # A slow browser holds the reader up: what it has not read yet is not quiet.
+        quiet = not sess.output_busy
+        quiet = quiet and now - max(last_change, sess.output_done_at) >= _QUIET_SECONDS
         if ended(None, quiet=quiet):
             done = True
             break

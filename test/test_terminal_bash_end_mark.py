@@ -12,10 +12,12 @@ import asyncio
 import json
 import shutil
 import signal
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from aiohttp import web
 from terminal_handler_helpers import _clear_enabled_cache, _make_app  # noqa: F401 -- a fixture
 
 from kiro_crew.dashboard import terminal_run_output as tro
@@ -84,6 +86,11 @@ async def _run(sess: _TerminalSession, command: str, monkeypatch) -> tro.RunOutp
     return out
 
 
+#: Windows has none of them.
+STOPS = [
+    pytest.param(name, marks=pytest.mark.skipif(not hasattr(signal, name), reason=f"no {name}"))
+    for name in ("SIGSTOP", "SIGTSTP", "SIGTTIN", "SIGTTOU")
+]
 LOOP3 = "for i in 1 2\ndo echo $i\ndone"
 P = "me@host:~$ "
 
@@ -149,7 +156,15 @@ TABLE = [
         f"a\n1\n{{0}}{P}read -e x\n",
         (False, None, None),
     ),
-    ("read takes the next line", "read x\nls", "read x\n{off}{0}{on}" + P, (True, 0, "")),
+    # The shell's editor did not take every line, so more of the block may still run.
+    ("read takes the next line", "read x\nls", "read x\n{off}{0}{on}" + P, (False, None, None)),
+    ("block, next line not taken yet", "a\nb $(c)", "a\n{off}1\n{0}{on}" + P, (False, None, None)),
+    (
+        "here-document",
+        "cat <<E\nhi\nE",
+        "cat\n{off}{on}> hi\n{off}{on}> E\n{off}hi\n{0}{on}" + P,
+        (True, 0, "hi"),
+    ),
     # It may leave work behind: our mark decides nothing, and the prompt rule stays silent.
     ("cmd &", "sleep 9 &", "sleep 9 &\n{off}[1] 7\n{0}{on}" + P, (False, None, None)),
     ("(cmd &)", "(sleep 9 &)", "(sleep 9 &)\n{off}{0}{on}" + P, (False, None, None)),
@@ -319,7 +334,7 @@ async def test_ctrl_z_ends_nothing_whatever_the_status(instant, monkeypatch, sta
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["SIGSTOP", "SIGTSTP", "SIGTTIN", "SIGTTOU"])
+@pytest.mark.parametrize("name", STOPS)
 @pytest.mark.parametrize("command", ["vi $(x)", "make"])
 async def test_a_stopped_command_has_not_ended(instant, monkeypatch, name, command):
     """Stopped from elsewhere: no Ctrl-Z was typed, and the prompt is back."""
@@ -333,6 +348,7 @@ async def test_a_stopped_command_has_not_ended(instant, monkeypatch, name, comma
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("typed_after,done", [(False, False), (True, True)])
+@pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="no SIGSTOP")
 async def test_a_stop_after_an_answer(instant, monkeypatch, typed_after, done):
     """An answer ends the count of a block's marks, not what the stop says. A run that
     was over by then stays so."""
@@ -354,7 +370,9 @@ async def test_later_commands_never_finish_an_older_run(instant, monkeypatch, ma
     """A loop over lines whose end an old Bash cannot show: the user goes on in the tab."""
     monkeypatch.setattr(terminal, "run_editor_open", bool)
     sess = await _tab(LOOP3 + "\n")
-    await terminal._record_and_forward_terminal_output(sess, _shown("x\n{off}1\n" + marks + P))
+    await terminal._record_and_forward_terminal_output(
+        sess, _shown("x\n{off}{on}> \n{off}{on}> \n{off}1\n" + marks + P)
+    )
     for _ in range(4):
         await _send(sess, "ls\n")
         await terminal._record_and_forward_terminal_output(sess, _shown("ls\n{off}b\n{5}" + P))
@@ -795,6 +813,64 @@ async def test_no_program_of_the_users_path_runs_when_the_tab_opens(real_tab, tm
         assert (ran.read_text(), len(tab.sess.end_mark_id)) == ("", 32)
         out = await tab.run("for i in 1; do echo $i; done; (exit 4)")
         assert (out.done, out.exit_code, ran.read_text()) == (True, 4, "")
+
+
+@real_bash
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        ("echo a", "sleep 2; echo b; (exit 5)"),
+        ("printf '\\033[?2004h\\033[?2004l'", "sleep 2; echo b; (exit 5)"),
+        ("echo a", "sh -c 'sleep 2; exit 5'"),
+    ],
+    ids=["", "a program's paste marks", "plain, so the prompt checks look too"],
+)
+async def test_a_slow_browser_does_not_end_a_block_half_way(real_tab, monkeypatch, first, second):
+    """The PTY is read no further while a send waits, so what is known is old: the first
+    line has ended and the prompt is back. A program like vim writes paste marks, too."""
+    async with real_tab() as tab:
+        sess, held = tab.sess, threading.Event()
+        await async_wait_until(lambda: b"P$ " in tab.seen)
+        if PASTE_ON not in tab.seen:
+            pytest.skip("no paste marks before Bash 5.1, and no such rule")
+        send, write = web.WebSocketResponse.send_bytes, terminal._write_all
+
+        async def slow(ws, data, *args, **kw):
+            if sess.run_marks == 1 and sess.run_editor_reading and not held.is_set():
+                held.set()
+                await asyncio.sleep(3 * tro._QUIET_SECONDS)
+            await send(ws, data, *args, **kw)
+
+        def second_line_after_the_prompt(fd, data):
+            one, rest = data.split(b"\n", 1)
+            write(fd, one + b"\n")
+            assert not rest or held.wait(10)
+            write(fd, rest)
+
+        monkeypatch.setattr(web.WebSocketResponse, "send_bytes", slow)
+        monkeypatch.setattr(terminal, "_write_all", second_line_after_the_prompt)
+        await tab.ws.send_bytes(f"{first}\n{second}\n".encode())
+        await async_wait_until(lambda: sess.run_output_from is not None)
+        out = await finished(
+            tro.collect(sess, command=f"{first}\n{second}", still_running=lambda _: True),
+            "the block",
+        )
+        assert (out.done, out.exit_code, sess.run_marks) == (True, 5, 2)
+
+
+@real_bash
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [LOOP3, "cat <<E\n1\n2\nE", "f() {\necho 1\necho 2\n}; f"])
+async def test_a_command_over_lines_ends_where_bash_says_its_lines_were_taken(real_tab, command):
+    async with real_tab() as tab:
+        await tab.ws.send_bytes(command.encode() + b"\n")
+        await async_wait_until(lambda: tab.sess.run_end is not None)
+        # Bash before 5.1 writes no paste marks, and the run ends by nothing.
+        if tab.sess.run_output_accepted:
+            out = await tro.collect(tab.sess, command=command, still_running=lambda _: True)
+            assert out and (out.done, out.exit_code) == (True, 0)
+            assert out.text.splitlines()[-2:] == ["1", "2"]
 
 
 @real_bash

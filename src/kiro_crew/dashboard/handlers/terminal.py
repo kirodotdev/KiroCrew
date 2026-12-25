@@ -976,7 +976,11 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                 if not data:
                     reader_ended = True
                     break
-                await _record_and_forward_terminal_output(sess, data)
+                sess.output_busy = True
+                try:
+                    await _record_and_forward_terminal_output(sess, data)
+                finally:
+                    sess.output_busy, sess.output_done_at = False, loop.time()
         except OSError:
             # EIO: the child exited, or a teardown closed the fd under us.
             # _handle_pty_reader_end tells those apart.

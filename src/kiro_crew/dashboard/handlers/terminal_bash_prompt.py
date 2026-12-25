@@ -236,13 +236,16 @@ def run_marked_end(sess: _TerminalSession, *, quiet: bool) -> bool:
     """Whether the tab's own end marks say that the run is over.
 
     One mark for each line sent: every line is done. Fewer, as for a loop over several
-    lines: only once the line editor reads a new line after the last mark and has taken
-    none since, and the output is *quiet* (its paste marks say so, Bash 5.1+).
+    lines: only once the line editor has taken every line, reads a new one after the last
+    mark and has taken none since (its paste marks say so, Bash 5.1+), the output is
+    *quiet*, and the reader is not held up with more of it unread.
     """
     if sess.run_end is None:
         return False
     if sess.run_marks >= sess.run_lines:
         return True
+    if sess.output_busy or sess.run_lines_taken < sess.run_lines:
+        return False
     return quiet and sess.run_editor_reading and not sess.run_took_line
 
 

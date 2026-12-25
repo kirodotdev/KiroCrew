@@ -494,6 +494,7 @@ def _note_line_editor(sess: _TerminalSession, data: bytes) -> None:
     if off >= 0:
         sess.run_output_accepted = True
         sess.run_took_line = True
+        sess.run_lines_taken += probe.count(PASTE_OFF)
     if on >= 0 or off >= 0:
         sess.run_editor_reading = on > off
     sess.run_accept_probe = probe[-(len(PASTE_OFF) - 1) :]

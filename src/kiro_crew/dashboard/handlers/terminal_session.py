@@ -183,8 +183,10 @@ class _TerminalSession:
     run_marks: int = 0
     #: The last of those: the output offset it came at and the exit status, if known.
     run_end: tuple[int, int | None] | None = None
-    #: Whether the line editor has taken a line since the last end mark.
+    #: Whether the line editor has taken a line since the last end mark, and how many
+    #: since the command was sent (a program's own paste marks, vim's, count too).
     run_took_line: bool = False
+    run_lines_taken: int = 0
     #: The gateway ended this shell (a closed tab, a sweep): it did not exit itself.
     killed: bool = False
     #: Whether the shell read at its prompt when the gateway ended it.
@@ -196,6 +198,10 @@ class _TerminalSession:
     # signals it at publication, releasing the reader even when the displaced
     # socket is blocked on its old send lock or inside flow control.
     output_send_cancel: asyncio.Event | None = None
+    # The reader records and sends what it has read, and reads no more until that is
+    # done: more may wait in the PTY. ``output_done_at`` is the loop time it last was.
+    output_busy: bool = False
+    output_done_at: float = 0.0
     # Counts PTY output bytes over the session lifetime. Reconnect uses it to
     # catch output produced while replay awaits the candidate socket.
     output_bytes: int = 0
