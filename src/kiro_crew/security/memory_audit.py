@@ -516,6 +516,20 @@ def _scan_store_lessons(store_name: str, path: Path, findings: list[dict]) -> No
         )
 
 
+class _Undecoded(str):
+    """A stored string ``json.loads`` refuses for depth, yielded as a match of its row.
+
+    It is screened as raw text only, which does not show a phrase spelled with JSON
+    escapes, so its row is reported: what the audit could not read is not clean.
+    """
+
+
+def _audit_warning(matches: list[str]) -> str:
+    if all(isinstance(value, _Undecoded) for value in matches):
+        return "Value is nested too deep to decode; its contents are UNKNOWN, not clean"
+    return "Injection pattern detected"
+
+
 def _memory_audit_matches(value: object) -> Iterator[str]:
     """Inspect decoded JSON leaves, including JSON stored inside revision snapshots."""
     # Owners of the re-exported names read below, resolved through the
@@ -533,6 +547,9 @@ def _memory_audit_matches(value: object) -> Iterator[str]:
         elif isinstance(current, str):
             try:
                 decoded = json.loads(current)
+            except RecursionError:
+                yield current if _helpers._contains_injection(current) else _Undecoded(current)
+                continue
             except (ValueError, TypeError):
                 decoded = None
             if isinstance(decoded, (dict, list, str)):
@@ -589,12 +606,14 @@ def _scan_memory_record_history(
                     (record_id, _hashlib.sha256(value.encode()).digest()) for value in matches
                 )
                 key = f"{record_id}@{row['id']}" if "id" in row else record_id
+                # A phrase the scan saw names the row before a value it could not decode.
+                shown = next((v for v in fresh if not isinstance(v, _Undecoded)), fresh[0])
                 findings.append(
                     {
                         "type": kind,
                         "key": key,
-                        "value": fresh[0][:_MEMORY_AUDIT_VALUE_CHARS],
-                        "warning": "Injection pattern detected",
+                        "value": shown[:_MEMORY_AUDIT_VALUE_CHARS],
+                        "warning": _audit_warning([shown]),
                         "store": store_name,
                     }
                 )
@@ -630,7 +649,7 @@ def _scan_memory_store(store: VectorMemoryStore, store_name: str, findings: list
                     "type": "semantic",
                     "key": entry["key"],
                     "value": val[:_MEMORY_AUDIT_VALUE_CHARS],
-                    "warning": "Injection pattern detected",
+                    "warning": _audit_warning(matches),
                     "store": store_name,
                 }
             )
@@ -646,7 +665,7 @@ def _scan_memory_store(store: VectorMemoryStore, store_name: str, findings: list
                     "type": "episodic",
                     "key": entry["id"],
                     "value": text[:_MEMORY_AUDIT_VALUE_CHARS],
-                    "warning": "Injection pattern detected",
+                    "warning": _audit_warning(matches),
                     "store": store_name,
                 }
             )
