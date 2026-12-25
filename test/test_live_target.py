@@ -435,6 +435,89 @@ class TestWriteTarget:
         os.chmod(staging, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- 0o700 is owner-only, the tightest traversable directory mode.  # noqa: E501  # fmt: skip
         assert write_target(checkout) == checkout.resolve()
 
+    @pytest.mark.parametrize("precreated", [False, True])
+    def test_a_volume_that_ignores_modes_is_named_as_the_cause(
+        self, tmp_path, monkeypatch, precreated
+    ):
+        """On FAT every directory reads back the mount's mode, so ``chmod 700`` and
+        removing the folder cannot help: the refusal names the volume instead, on the
+        first try and on a retry that finds the folder already there."""
+        from kiro_crew.service import live_target as lt
+
+        if os.name != "posix":
+            pytest.skip("POSIX mode bits")
+        checkout = _make_valid_checkout(tmp_path)
+        if precreated:
+            (tmp_path / lt._STAGING_LEAF).mkdir(mode=0o700)
+        real_lstat = os.lstat
+
+        def fat_lstat(path, *args, **kwargs):
+            st = real_lstat(path, *args, **kwargs)
+            if Path(os.fsdecode(path)).parent == tmp_path:
+                return os.stat_result((st.st_mode | 0o055, *st[1:]))
+            return st
+
+        real_fstat = os.fstat
+
+        def fat_fstat(fd):
+            st = real_fstat(fd)
+            return os.stat_result((st.st_mode | 0o055, *st[1:]))
+
+        def fat_fchmod(*_args, **_kwargs):
+            raise PermissionError("Operation not permitted")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "lstat", fat_lstat)
+            patched.setattr(os, "fstat", fat_fstat)
+            patched.setattr(os, "fchmod", fat_fchmod)
+            with pytest.raises(OSError, match="cannot keep owner-only.*umask=077") as exc:
+                write_target(checkout)
+        assert "chmod" not in str(exc.value)
+        assert not pointer_path().exists()
+        assert not list(tmp_path.glob(".mode-probe-*")), "probe left behind"
+
+    def test_a_volume_that_only_widens_new_folders_keeps_the_chmod_advice(
+        self, tmp_path, monkeypatch
+    ):
+        """A bindfs mount can create folders wide yet honour ``chmod``: there
+        ``chmod 700`` is the remedy that works, so the volume is not blamed."""
+        from kiro_crew.service import live_target as lt
+
+        if os.name != "posix":
+            pytest.skip("POSIX mode bits")
+        checkout = _make_valid_checkout(tmp_path)
+        real_mkdir = os.mkdir
+
+        def widening_mkdir(path, *args, **kwargs):
+            real_mkdir(path, *args, **kwargs)
+            os.chmod(path, 0o750)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- deliberately group-readable: it stands for the mount under test.  # noqa: E501  # fmt: skip
+
+        # Made here: pathlib on Python 3.10 does not call the patched ``os.mkdir``.
+        widening_mkdir(tmp_path / lt._STAGING_LEAF)
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "mkdir", widening_mkdir)
+            with pytest.raises(OSError, match="not owner-only.*chmod 700"):
+                write_target(checkout)
+        assert not list(tmp_path.glob(".mode-probe-*")), "probe left behind"
+        os.chmod(tmp_path / lt._STAGING_LEAF, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- 0o700 is owner-only, the tightest traversable directory mode.  # noqa: E501  # fmt: skip
+        assert write_target(checkout) == checkout.resolve()
+
+    @pytest.mark.parametrize("failing", ["mkdtemp", "open"])
+    def test_a_mode_probe_that_cannot_run_blames_no_volume(self, tmp_path, monkeypatch, failing):
+        from kiro_crew.service import live_target as lt
+
+        if os.name != "posix":
+            pytest.skip("POSIX mode bits")
+
+        def refuse(*_args, **_kwargs):
+            raise PermissionError("no")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(lt.tempfile if failing == "mkdtemp" else os, failing, refuse)
+            answer = lt._ignores_directory_modes(tmp_path)
+        assert answer is False
+        assert not list(tmp_path.glob(".mode-probe-*"))
+
     def test_unpublishes_a_pointer_that_gained_a_second_link(self, tmp_path, monkeypatch):
         """If the published inode ends up with more than one name, the write is
         refused and the pointer removed: an absent pointer boots the gateway's own

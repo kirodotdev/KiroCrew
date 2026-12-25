@@ -125,6 +125,12 @@ arguments, so trusting the five bundled scripts cannot be told apart from
 trusting arbitrary shell. A conductor session that was not armed therefore stalls
 on its first probe, not on its first intervention.
 
+Its chat's `[AWS ACCESS]` line is the dispatch-only conductor's
+(`aws_access.conductor_note`): AWS work is a work item for a worker, whose own
+chat gets a chat's note, and where its charter lets it run `aws` itself it runs
+it plainly and, when `aws` finds no credentials or no profile, does not retry it
+and calls `aws_access` once.
+
 After the initial seed, every direct Pipeline Conductor message to an existing
 worker passes `steer: true`. Rulings, corrections, nudges, resume requests and
 follow-ups therefore reach a busy worker's current turn instead of queueing

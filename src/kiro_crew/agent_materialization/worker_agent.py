@@ -30,11 +30,15 @@ from kiro_crew.agent_files import (
 )
 from kiro_crew.agent_files import HEARTBEAT_AGENT_FILENAME as _HEARTBEAT_FILENAME
 from kiro_crew.agent_files import WORKER_AGENT_FILENAME as _WORKER_AGENT_FILENAME
-from kiro_crew.agent_materialization import auto_approve, managed_mcp, skill_resources
+from kiro_crew.agent_materialization import (
+    auto_approve,
+    heartbeat_tools,
+    managed_mcp,
+    skill_resources,
+)
 from kiro_crew.agent_spec_creds_agent import with_creds_agent_binary
 from kiro_crew.agent_spec_format import parse_markdown_spec, without_volatile_mcp_env
 from kiro_crew.context_assembly.output_contract import ASK_CORE, WORKER_ASK_TAIL
-from kiro_crew.platform import safe_context_call
 
 #: The keys the worker spec MIRRORS from the resolved default agent spec, so its
 #: superset claim holds against the agent the user actually runs rather than
@@ -93,23 +97,10 @@ def heartbeat_mirrored_servers() -> tuple[str, ...]:
     (:func:`_mirrored_surface`) and the freshness check read one list, and the
     approval allowlist names the same servers.
 
-    Fail-closed like every context read: a ``PlatformCompositionError`` re-raises,
-    any other lookup failure (an older companion without the method) degrades to
-    the core list.
+    A failed lookup degrades to the core list (:func:`heartbeat_tools.heartbeat_pins`).
     """
-    empty: frozenset[str] = frozenset()
-    pins: frozenset[str] = safe_context_call(
-        lambda: frozenset(agent_mod.current_context().slack_gate.heartbeat_safe_tools()),
-        fallback=empty,
-        log_message="heartbeat_safe_tools lookup failed; mirroring core only",
-    )
-    prefixes: set[str] = set()
-    for entry in pins:
-        if not isinstance(entry, str) or not entry.startswith("@") or "/" not in entry:
-            continue
-        server = entry[1:].split("/", 1)[0]
-        if server and server not in HEARTBEAT_MIRRORED_SERVERS:
-            prefixes.add(server)
+    servers = {pin[1:].split("/", 1)[0] for pin in heartbeat_tools.heartbeat_pins()}
+    prefixes = servers.difference(HEARTBEAT_MIRRORED_SERVERS, {""})
     return HEARTBEAT_MIRRORED_SERVERS + tuple(sorted(prefixes))
 
 
@@ -1433,9 +1424,9 @@ def rederive_worker_agent(reason: str) -> bool:
 
 
 #: Command-line filters the heartbeat copy removes from a copied server's ``args``, so
-#: every read tool on that server surfaces to the heartbeat agent. Approval is enforced
-#: gateway-side by the heartbeat allowlist (``_heartbeat_approval``), not by
-#: per-agent MCP filtering.
+#: every read the spec's ``tools`` names is served, whatever the main agent filters out.
+#: Approval is enforced gateway-side by the heartbeat allowlist (``_heartbeat_approval``),
+#: not by per-agent MCP filtering.
 _HEARTBEAT_STRIPPED_FLAGS: tuple[str, ...] = (
     "--include-tools",
     "--include-tool-tags",
@@ -1527,8 +1518,8 @@ def _heartbeat_copy_mismatch(
         {"mcpServers": servers}
     ) != without_volatile_mcp_env({"mcpServers": expected}):
         return "its mcpServers differ from the default spec's mirrored entries"
-    if copy_spec.get("tools") != [f"@{name}" for name in expected]:
-        return "its tools differ from the servers it mounts"
+    if copy_spec.get("tools") != heartbeat_tools.heartbeat_tool_refs(expected):
+        return "its tools differ from the ones a heartbeat can call"
     return None
 
 

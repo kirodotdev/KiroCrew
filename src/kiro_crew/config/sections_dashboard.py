@@ -615,9 +615,10 @@ class DashboardConfig:
             "Refresh Auto Titles",
             "Re-examine a session's auto-generated title as the conversation "
             "goes on, on the schedule set by title_refresh_every_turns. Off keeps "
-            "the first auto title: the only refresh left is the one after the "
-            "first turn for a title that began as a bare link, a ticket key or "
-            "the truncated first message. Takes effect on the next turn; no restart.",
+            "the first auto title: the only refresh left is one for a title that "
+            "began as a bare link, a ticket key or the truncated first message. It "
+            "comes after the first turn, or after a later one when the model found "
+            "no topic in the first. Takes effect on the next turn; no restart.",
         ),
     )
     title_refresh_every_turns: int = field(

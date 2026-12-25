@@ -188,10 +188,11 @@ def _logs_cmd(args: argparse.Namespace) -> None:
         # journalctl if the unprivileged probe returns no rows. Without
         # this fall-through, `kirocrew logs` would hang on hosts without
         # passwordless sudo, which is a surprising failure mode for a
-        # read-only log-viewer.
+        # read-only log-viewer. `--quiet` for the same reason as the user
+        # probe above: the `-- No entries --` notice is not a row.
         base = ["journalctl", "--no-pager", "-u", unit, "-n", str(lines)]
         probe = subprocess.run(
-            ["journalctl", "-u", unit, "-n", "1", "--no-pager"],
+            ["journalctl", "--quiet", "-u", unit, "-n", "1", "--no-pager"],
             capture_output=True,
             check=False,
             **UTF8_TEXT,
