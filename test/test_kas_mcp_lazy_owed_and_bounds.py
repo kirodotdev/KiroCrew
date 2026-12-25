@@ -596,8 +596,16 @@ def test_a_line_there_is_no_room_for_is_refused_and_a_reply_behind_it_passes(mon
 # -- the file --
 
 
-@pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege there")
-@pytest.mark.parametrize("hard", [False, True])
+@pytest.mark.parametrize(
+    "hard",
+    [
+        pytest.param(
+            False,
+            marks=pytest.mark.skipif(os.name == "nt", reason="a file symlink needs a privilege"),
+        ),
+        True,
+    ],
+)
 def test_a_link_where_the_record_is_written_is_replaced_not_written_through(tmp_path, hard):
     other = tmp_path / "notes.md"
     other.write_text("mine")

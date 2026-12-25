@@ -131,7 +131,6 @@ def test_another_harness_moves_nothing(windows) -> None:
     assert (old / "note.txt").exists()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="needs a symlink")
 @pytest.mark.parametrize("planted", ["source", "target"])
 def test_a_planted_link_is_never_followed(windows, tmp_path: Path, planted: str) -> None:
     old, new = windows
@@ -139,7 +138,7 @@ def test_a_planted_link_is_never_followed(windows, tmp_path: Path, planted: str)
     outside.mkdir()
     (outside / "secret").write_text("s")
     window = old if planted == "source" else new
-    scratch._folder(window, CHAT_A).symlink_to(outside)
+    make_dir_link(scratch._folder(window, CHAT_A), outside)
     if planted == "target":
         scratch._folder(old, CHAT_A).mkdir()
     scratch.note_earlier(CHAT_A, old, alone=False)
