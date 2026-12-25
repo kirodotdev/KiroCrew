@@ -362,19 +362,21 @@ async def _press(monkeypatch, body: dict[str, Any]):
     return await project_mcp_approve.api_mcp_project_server_approve(request)
 
 
-def _stored_since(start) -> list[dict[str, Any]]:
-    """This route's own rows the real log stored since *start*, oldest first."""
+def _log_ids() -> set[str]:
+    """The id of each row among the real log's newest 200, taken before a press."""
     from kiro_crew.sel import sel
 
     sel().flush()
-    rows = sel().recent(limit=200, since=start)
+    return {row["event_id"] for row in sel().recent(limit=200)}
+
+
+def _stored_since(before: set[str]) -> list[dict[str, Any]]:
+    """This route's own rows the real log holds whose id is not in *before*, oldest first."""
+    from kiro_crew.sel import sel
+
+    sel().flush()
+    rows = [row for row in sel().recent(limit=200) if row["event_id"] not in before]
     return [r for r in reversed(rows) if r["operation"].startswith("project_mcp_approval.")]
-
-
-def _now():
-    from datetime import datetime, timezone
-
-    return datetime.now(tz=timezone.utc)
 
 
 @pytest.mark.asyncio
@@ -391,7 +393,7 @@ async def test_an_approval_writes_its_own_event(home, tmp_path, monkeypatch, nam
     folder = _folder(tmp_path, "r\u00e9po \u9879\u76ee")
     _write(folder, KIRO_PROJECT_MCP_FILE, {name: _LAUNCH})
     [server] = approvals.pending_servers(folder)
-    start = _now()
+    start = _log_ids()
     with pytest.MonkeyPatch.context() as patch:
         if fail:  # a log that raises changes neither the answer nor the approval record
             patch.setattr(sel, "sel", Mock(side_effect=OSError("no log")))
@@ -456,7 +458,7 @@ def test_a_text_that_cannot_stand_as_it_is_leaves_only_its_length(text):
 async def test_two_presses_never_print_as_the_same_line(home, tmp_path, monkeypatch, pair):
     from kiro_crew.terminal_safe import normalize_for_scanning, safe_terminal_line
 
-    start = _now()
+    start = _log_ids()
     for tail, name in pair:  # no such folder, so the real ``approve`` refuses each as changed
         body = {"folder": str(tmp_path / tail), "file": ".mcp.json", "server": name}
         assert (await _press(monkeypatch, {**body, "fingerprint": "ab" * 32})).status == 409
@@ -485,7 +487,7 @@ async def test_each_refusal_writes_one_denied_event(tmp_path, monkeypatch, error
     monkeypatch.setattr(project_mcp_approve, "approve", Mock(side_effect=error))
     folder = f"{tmp_path.anchor}kc-repo"
     body = {"folder": folder, "file": ".mcp.json", "server": _FORGED_NAME, "fingerprint": "ab" * 32}
-    start = _now()
+    start = _log_ids()
     if status is None:
         with pytest.raises(OSError, match="disk"):
             await _press(monkeypatch, body)
@@ -522,10 +524,10 @@ async def test_a_cold_log_is_built_off_the_loop(home, tmp_path, monkeypatch, col
         return real()
 
     await asyncio.to_thread(real)  # a fresh worker has no log yet: build it, off the loop
+    start = _log_ids()
     monkeypatch.setattr(sel, "sel", _sel)
     body = {"folder": str(tmp_path / "r"), "file": ".mcp.json", "server": "planted"}
     body["fingerprint"] = "ab" * 32  # no such folder: the real ``approve`` answers 409 changed
-    start = _now()
     warm = await _press(monkeypatch, body)
     assert warm.status == 409 and calls == [loop_thread]  # a warm log takes the row inline
     calls.clear()
