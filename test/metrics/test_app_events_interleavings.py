@@ -350,6 +350,7 @@ class _World:
         fu._public_app_ids = {}  # a new process has read no install record yet
         fu._personal_app_ids = {}
         fu._unread_app_ids = frozenset()
+        fu._personal_scan_failed = False
         self.process += 1
         fu._personal_ids_wanted = False
         fu._personal_ids_decided = False
@@ -940,6 +941,7 @@ def run_seed(seed: int, root: Path, spec) -> list[tuple[str, str]]:
         patch.object(fu, "_personal_app_ids_filled", False),
         patch.object(fu, "_personal_ids_decided", False),
         patch.object(fu, "_unread_app_ids", frozenset()),
+        patch.object(fu, "_personal_scan_failed", False),
         patch.object(ae, "_ATTEMPTS", {}),
         patch.object(ae, "_GAVE_UP", {}),
         patch.object(ae, "_STRAYS", {}),

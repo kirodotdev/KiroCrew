@@ -2665,7 +2665,8 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
   lets it leave the machine, lets personal apps be named), the epoch changes, and lines
   written under the old one are deleted unread. The epoch also changes when an app the
   gateway already named loses or changes its public name (dev mode, an uninstall), and
-  when your app is updated or reinstalled: lines queued before that are deleted unread,
+  when your app is updated or reinstalled (a self-managed app's own `version` bump
+  included): lines queued before that are deleted unread,
   never counted under the new version: re-read `consent.json` before every publish. A
   store app may read `recording: false` until the gateway has read its update (its inbox is
   kept meanwhile); stop writing until you read a new epoch. While

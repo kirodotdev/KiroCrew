@@ -200,6 +200,79 @@ def test_a_failed_personal_scan_leaves_each_kept_personal_id_unknown(monkeypatch
     assert fu.app_record_read("weather") and ae._label("weather") == "weather"
 
 
+def test_a_failed_personal_scan_leaves_an_app_an_earlier_scan_did_not_read_unknown(monkeypatch):
+    """An app whose record did not read has no kept id in the map (``ids_for`` keeps it on
+    disk only). When its record reads again but the personal scan fails, it is unknown, not
+    private: a private app's inbox is deleted unread."""
+    monkeypatch.setattr(fu, "_personal_ids_decided", True)
+    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
+    monkeypatch.setattr(
+        "kiro_crew.metrics.personal_app_ids.personal_installs",
+        lambda public: PersonalInstalls({}, frozenset({"notes"})),
+    )
+    monkeypatch.setattr("kiro_crew.metrics.personal_app_ids.ids_for", lambda installs: {})
+    monkeypatch.setattr(
+        "kiro_crew.apps.store_origin.public_app_ids",
+        lambda: PublicAppIds({"weather": "1.0.0"}, {}, frozenset({"notes"})),
+    )
+    fu.refresh_public_app_ids()
+    assert not fu.app_identity_known("notes")
+
+    def unlisted(public):
+        raise OSError(errno.EIO, "apps folder not listed")
+
+    monkeypatch.setattr("kiro_crew.metrics.personal_app_ids.personal_installs", unlisted)
+    _scan(monkeypatch, {"weather": "1.0.0"})  # its record reads now; the personal scan fails
+    assert not fu.app_identity_known("notes") and not fu.app_record_read("notes")
+    assert fu.app_public_id("notes") == "private" and ae._label("notes") is None
+    assert fu.app_identity_known("weather") and ae._label("weather") == "weather"
+
+
+def test_turning_personal_ids_off_ends_a_failed_scans_unknown(monkeypatch):
+    """Off, a personal app is plainly private again: an old failure says nothing of it."""
+    monkeypatch.setattr(fu, "_personal_ids_decided", True)
+    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
+    monkeypatch.setattr(fu, "_personal_scan_failed", True)
+    assert not fu.app_record_read("notes")
+    fu.set_personal_ids_wanted(False)
+    assert fu.app_record_read("notes") and fu.app_identity_known("notes")
+
+
+def test_personal_ids_turned_on_mid_refresh_are_no_failed_scan(monkeypatch):
+    """The flag is the scan's own outcome: a scan that skipped personal ids (they were off
+    when it read) has not failed, though they are on by the time it publishes."""
+    real = fu._read_personal_app_ids
+
+    def then_turned_on(public):
+        read = real(public)
+        monkeypatch.setattr(fu, "_personal_ids_wanted", True)
+        return read
+
+    monkeypatch.setattr(fu, "_read_personal_app_ids", then_turned_on)
+    _scan(monkeypatch, {"weather": "1.0.0"})
+    assert not fu._personal_scan_failed
+
+
+def test_personal_ids_turned_off_after_a_failed_read_are_no_failed_scan(monkeypatch):
+    """Off by the time the failed scan publishes: no personal id is wanted, so nothing waits."""
+    monkeypatch.setattr(fu, "_personal_ids_decided", True)
+    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
+    real = fu._read_personal_app_ids
+
+    def then_turned_off(public):
+        read = real(public)
+        fu.set_personal_ids_wanted(False)
+        return read
+
+    def unlisted(public):
+        raise OSError(errno.EIO, "apps folder not listed")
+
+    monkeypatch.setattr("kiro_crew.metrics.personal_app_ids.personal_installs", unlisted)
+    monkeypatch.setattr(fu, "_read_personal_app_ids", then_turned_off)
+    _scan(monkeypatch, {"weather": "1.0.0"})
+    assert not fu._personal_scan_failed and fu.app_record_read("notes")
+
+
 def test_a_kept_inbox_with_more_names_than_a_pass_scans_counts_as_queued(tmp_path, monkeypatch):
     inbox = tmp_path / "data" / ae.TELEMETRY_DIR / ae.INBOX
     inbox.mkdir(parents=True)

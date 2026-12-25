@@ -19502,7 +19502,8 @@ personal ids were turned on and no read of the install records has succeeded sin
 alone, its files kept for a read that succeeds, since it may be a personal one. Each app
 is told its own token (`app_events._app_epoch`): the consent epoch bound to its exported
 name, to how often that name moved, and to its version and install time
-(`app_events._install_of`), so lines queued before an update or a reinstall are dropped as
+(`app_events._install_of`; a self-managed app's own `app.json` version too, since it
+bumps that with no new record), so lines queued before an update or a reinstall are dropped as
 `old_epoch`, never counted under the new version; a row is counted only while the version
 its token names is the published one. The record is read again once per pass, at its first
 taken file (`shortcut:` an update landing later in that pass is voided by the next pass's
@@ -19516,7 +19517,8 @@ other app keeps its own. An app whose install record did not read this scan
 (`PublicAppIds.unread`, `PersonalInstalls.unread`: a torn or unreadable record, or the
 edition's registry rows) is unknown, not removed: it keeps its last name (and its stored
 personal id), and the drain leaves its files until a scan reads it
-(`feature_usage.app_identity_known`); a line queued under one name is never counted under
+(`feature_usage.app_identity_known`). While a personal scan fails, every app with no
+public id is unknown the same way, kept id or not (`feature_usage.app_record_read`); a line queued under one name is never counted under
 another; one odd row (an amount out of range, JSON nested too deep) is skipped
 alone. What each cap drops is counted and logged once per app per pass, and a pass whose
 app-label refresh fails counts nothing, so its files wait. The drain opens the app folder,

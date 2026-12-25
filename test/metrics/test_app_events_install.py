@@ -161,7 +161,40 @@ def test_a_record_the_published_version_does_not_come_from_is_no_pending_update(
         monkeypatch.setattr(
             "kiro_crew.apps.store_origin._shipped_builtin_ids", lambda: (("app-a", "1.0.0"),)
         )
-    assert ae._install_of("app-a") == ("1.0.0", "9.9.9", "t1")
+    assert ae._install_of("app-a") == ("1.0.0", "9.9.9", "t1", "")
+
+
+@pytest.fixture
+def own_manifest(record, monkeypatch):
+    """A self-managed app (``lifecycle: app``): it bumps its own ``app.json`` with no new
+    record. ``None``: the manifest does not read."""
+    record["meta"].lifecycle = "app"
+    box = {"version": "1.0.0"}
+    monkeypatch.setattr(
+        "kiro_crew.apps.manager.get_app_manifest",
+        lambda app: None if box["version"] is None else SimpleNamespace(version=box["version"]),
+    )
+    return box
+
+
+def test_a_self_managed_apps_own_version_bump_drops_its_old_lines(
+    tmp_path, spec, rec, own_manifest, caplog  # noqa: F811 -- the imported fixtures
+):
+    told = _told_and_queued(tmp_path, spec)
+    own_manifest["version"] = "1.1.0"  # its app.json only: the record still says 1.0.0
+    with caplog.at_level("WARNING", logger=ae.logger.name):
+        assert ae.drain_app("app-a", tmp_path, spec) == 0 and _inbox(tmp_path) == []
+    assert _dropped_old(caplog) and rec.counters == [] and _told(tmp_path)["epoch"] != told
+
+
+def test_a_self_managed_apps_unread_manifest_leaves_the_files_and_the_token(
+    tmp_path, spec, rec, own_manifest  # noqa: F811 -- the imported fixtures
+):
+    told = _told_and_queued(tmp_path, spec)
+    own_manifest["version"] = None
+    assert ae._install_of("app-a") is None
+    assert ae.drain_app("app-a", tmp_path, spec) == 0 and len(_inbox(tmp_path)) == 1
+    assert _told(tmp_path)["epoch"] == told and rec.counters == []
 
 
 def test_an_update_no_scan_has_published_tells_false_and_keeps_the_files(

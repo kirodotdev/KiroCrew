@@ -197,32 +197,34 @@ def _spec_of(block: Any) -> Any:
     return _SPECS[key]
 
 
-def _app_epoch(epoch: str, label: str, moves: int, install: tuple[str, str, str]) -> str:
+def _app_epoch(epoch: str, label: str, moves: int, install: tuple[str, str, str, str]) -> str:
     """The epoch an app is told and its lines must carry: the consent epoch bound to the
     name its points go out under, to how often that name moved (``app_consent``) and to the
     install that is told it (*install*, :func:`_install_of`). A move (dev mode and back, an
     uninstall, another registry, a new personal id), an update or a reinstall changes this
     app's token alone, so only its queued lines stop counting (``old_epoch``, never under
     the new version) and every other app's still do."""
-    exported, version, installed_at = install
-    text = f"{epoch}\0{label}\0{moves}\0{exported}\0{version}\0{installed_at}"
+    exported, version, installed_at, own = install
+    text = f"{epoch}\0{label}\0{moves}\0{exported}\0{version}\0{installed_at}\0{own}"
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 #: What :func:`_install_of` returns for an app updated on disk whose new version no scan has
 #: published yet (compared by identity): it is told ``recording: false`` meanwhile, so the
 #: new install queues nothing under a token the next scan voids.
-_UPDATING: tuple[str, str, str] = ("", "", "")
+_UPDATING: tuple[str, str, str, str] = ("", "", "", "")
 
 
-def _install_of(app: str) -> tuple[str, str, str] | None:
+def _install_of(app: str) -> tuple[str, str, str, str] | None:
     """Which install a token is told to: *app*'s exported version (the label its rows are
     counted under), its installed version as recorded (a personal or pre-release app's
-    update moves it too) and its ``installedAt``. Reads the record from disk, without the
-    consent check. ``None`` while a record is there and does not read: which install it is
-    cannot be told, so the caller leaves the files and the last token alone. With no
-    record at all both recorded parts are empty."""
-    from kiro_crew.apps.manager import _read_installed
+    update moves it too), its ``installedAt`` and, for a self-managed app, the version its
+    own ``app.json`` says (it bumps that with no new record, as ``list_apps`` shows). Reads
+    the record from disk, without the consent check. ``None`` while a record is there and
+    does not read, or a self-managed app's manifest does not: which install it is cannot be
+    told, so the caller leaves the files and the last token alone. With no record at all
+    the recorded parts are empty."""
+    from kiro_crew.apps.manager import _read_installed, get_app_manifest
 
     # Read at the start of each pass and again once the pass's first file is taken
     # (:func:`_drain_file`): the check holds per pass, so an update or reinstall since the
@@ -243,7 +245,13 @@ def _install_of(app: str) -> tuple[str, str, str] | None:
             # Updated on disk since the last scan published its version: the new install
             # would be told a token its rows count under the old label. It waits a scan.
             return _UPDATING
-        return (exported, version, installed_at if isinstance(installed_at, str) else "")
+        own = ""
+        if getattr(meta, "lifecycle", None) == "app":
+            manifest = get_app_manifest(app)
+            if manifest is None:
+                return None
+            own = manifest.version if isinstance(manifest.version, str) else ""
+        return (exported, version, installed_at if isinstance(installed_at, str) else "", own)
     except Exception:
         logger.debug("app telemetry: install of %s not read", app, exc_info=True)
         return None
@@ -474,7 +482,7 @@ class _Pass:
         self.dropped: collections.Counter[str] = collections.Counter()
         # The install as read again once the pass's first file is taken (_drain_file).
         self.install_read = False
-        self.install_now: tuple[str, str, str] | None = None
+        self.install_now: tuple[str, str, str, str] | None = None
 
     def report(self, app: str) -> None:
         """Log what the caps dropped, once for the pass; nothing when they dropped nothing."""
@@ -739,7 +747,7 @@ def _drain_file(
     run: _Pass,
     state: tuple[bool, str, int, Any],
     named: tuple[str, int],
-    install: tuple[str, str, str],
+    install: tuple[str, str, str, str],
 ) -> int:
     """Count the rows of one published file under *state*'s epoch, *app*'s name and move
     count (*named*) and the install it was told to (*install*, :func:`_app_epoch`); the
@@ -1327,7 +1335,9 @@ async def run_drain() -> None:
 
 
 def start() -> None:
-    """Start the drain task on the running loop; never raises."""
+    """Start the drain task on the running loop; never raises. The gateway calls it past
+    KIROCREW_READY (no-new-work-on-gateway-boot-path), so a launch pays neither the import
+    nor the task before it serves. The first drain waits 30 s, then once a minute."""
     global _TASK
     try:
         _TASK = asyncio.get_running_loop().create_task(run_drain(), name="app-telemetry-drain")
