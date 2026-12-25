@@ -775,10 +775,10 @@ _ASK_OUTCOME_TEXT = {
     "submitted": "the user's sign-in was typed into each screen of the site and submitted; "
     "you never see it. Take a snapshot: a code, a check or an error may follow.",
     "declined": "the user declined. Do not ask for the same thing again this turn.",
-    "passed": "the user finished it on the page themselves (the check, or the sign-in). "
-    "Passed only means they finished; it does not mean the sign-in succeeded. Take a "
-    "snapshot and check the page (e.g. their name in the top bar, not 'Sign in') "
-    "before you say they are signed in.",
+    "passed": "the user took over the page and the ask is over. Passed does not mean the "
+    "sign-in succeeded, or that they entered, submitted or finished anything. Take a "
+    "snapshot and check the page (e.g. their name in the top bar, not 'Sign in') before "
+    "you say they are signed in.",
     "confirmed": "the user confirmed and the button was clicked once. Take a snapshot.",
     "cancelled": "the user dismissed the ask, or the turn moved on. Nothing was entered.",
     "origin_changed": "the page changed under the ask, so the answer may not have landed "

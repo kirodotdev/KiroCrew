@@ -1584,6 +1584,14 @@ The note never carries page content, is never logged on the input path, and is
 recorded on the turn replay as the person's event (`actor: user`, label
 `You handed back: <choice> - <note>`), cleaned like every label.
 
+**A hand-back ends a waiting quick ask.** When the person folds an ask's sheet,
+takes over with the card's own Take over and hands back, the release route settles
+the ask `passed` before it opens the lock (`browser_ask.handed_back`), so the sheet
+does not return and the agent looks at the page. Past the ask's deadline it settles
+`timed_out` instead. A `confirm` ask stays open: only
+the person's Confirm presses its button. A takeover started from the ask itself is
+settled by the ask's poll (`browser_ask._tick`).
+
 ### The live card
 
 One card per turn, attached to the turn's first `browser` call (anchor =
