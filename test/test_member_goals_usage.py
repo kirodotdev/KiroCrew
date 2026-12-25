@@ -19,6 +19,11 @@ What these tests pin:
 * ``models`` sums the same counted rows per canonical model id (a blank model is
   one ``""`` entry), each pair decided as the totals are, credit models first by
   credits, then dollar-only ones by cost, then by id;
+* ``by_day`` sums the same counted rows per local date, one entry per date from
+  the period start's (or the binding's) through today, a quiet date included,
+  stepped by date across a DST change, each pair decided as the totals are;
+* a row stamped after the read's ``now`` counts in the totals and on today;
+* a row in a shard dated after the read's local date (the zone moved west) still counts;
 * the route keeps the goals GET's gate: another Bot's binding, an app caller and
   an unknown period all get no figures.
 """
@@ -120,6 +125,29 @@ def _bind(member: str, created: float) -> tuple[str, str]:
     return slug, slot
 
 
+def _date(at: float) -> str:
+    return datetime.fromtimestamp(at).date().isoformat()
+
+
+def _days(since: float, now: float, **filled: tuple[float | None, float | None]):
+    """The ``by_day`` of a period from *since* to *now*: quiet dates, except the
+    ``(credits, cost)`` *filled* names by date (``**{_date(at): ...}``)."""
+    first = datetime.fromtimestamp(since).date()
+    count = (datetime.fromtimestamp(now).date() - first).days + 1
+    entries = []
+    for offset in range(count):
+        day = (first + timedelta(days=offset)).isoformat()
+        credits, cost = filled.get(day, (0.0, None))
+        entries.append({"day": day, "credits": credits, "cost": cost})
+    return entries
+
+
+def _local_noon(now: float, back: int) -> float:
+    """Local noon of the date *back* dates before *now*'s, by the calendar."""
+    today = datetime.fromtimestamp(now).date() - timedelta(days=back)
+    return datetime(today.year, today.month, today.day, 12).timestamp()
+
+
 def _entry(etype: str, data: dict[str, Any]) -> Entry:
     return Entry(type=etype, seq=next(_seq), time=1_767_441_600_000, src="test", data=data)
 
@@ -211,6 +239,7 @@ def test_a_worker_bound_on_the_fold_is_counted_by_its_key(_floor_monkeypatch, _n
         "output_tokens": None,
         "last_used": _utc(_now - DAY),
         "models": [{"model": "auto", "credits": 4.5, "cost": None}],
+        "by_day": _days(int(_now - 3 * DAY), _now, **{_date(_now - DAY): (4.5, None)}),
     }
     # The request path never folds cold, and reads the Bot's own thread fold.
     assert asked == [(slot, "workstreams", False)]
@@ -246,6 +275,7 @@ def test_a_dollar_billed_period_reports_cost_and_no_credits(_floor_monkeypatch, 
         "output_tokens": 300,
         "last_used": _utc(_now - DAY),
         "models": [{"model": "auto", "credits": None, "cost": 0.42}],
+        "by_day": _days(int(_now - 3 * DAY), _now, **{_date(_now - DAY): (None, 0.42)}),
     }
 
 
@@ -667,3 +697,154 @@ def test_a_model_entry_carries_only_its_id_credits_and_cost(_floor_monkeypatch, 
     _status, text, body = _get(slug)
     assert [set(m) for m in body["usage"]["models"]] == [{"model", "credits", "cost"}]
     assert slot not in text
+
+
+def _by_day(slug: str, days: int) -> list[dict[str, Any]]:
+    return _get(slug, days)[2]["usage"]["by_day"]
+
+
+def test_rows_on_two_dates_land_on_their_dates_and_add_up_to_the_totals(
+    _floor_monkeypatch, _now, local_tz
+):
+    local_tz("UTC")
+    _seed()
+    slug, slot = _bind(ORDINARY, _now - 12 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot))
+    _row(slot, _local_noon(_now, 3), credits=1.25)
+    _row(slot, _local_noon(_now, 1), credits=2.0)
+    _row(slot, _local_noon(_now, 1), credits=1.0)
+    _row(slot, _local_noon(_now, 1), provider="claude_code", cost_usd=0.0042)
+    usage = _get(slug, 7)[2]["usage"]
+    by_date = {entry["day"]: entry for entry in usage["by_day"]}
+    assert by_date[_date(_local_noon(_now, 3))] == {
+        "day": _date(_local_noon(_now, 3)),
+        "credits": 1.25,
+        "cost": None,
+    }
+    assert by_date[_date(_local_noon(_now, 1))] == {
+        "day": _date(_local_noon(_now, 1)),
+        "credits": 3.0,
+        "cost": 0.0042,
+    }
+    for unit in ("credits", "cost"):
+        total = sum(entry[unit] or 0.0 for entry in usage["by_day"])
+        assert total == pytest.approx(usage[unit], abs=1e-6)
+
+
+@pytest.mark.parametrize("days,dates", [(7, 8), (30, 31)])
+def test_the_list_holds_every_date_from_the_period_start_through_today(
+    _floor_monkeypatch, _now, local_tz, days: int, dates: int
+):
+    local_tz("UTC")
+    _seed()
+    slug, slot = _bind(ORDINARY, _now - 40 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot))
+    _row(slot, _midday_today(_now), credits=1.0)
+    by_day = _by_day(slug, days)
+    assert len(by_day) == dates
+    assert by_day[0]["day"] == _date(_now - days * DAY)
+    assert by_day[-1] == {"day": _date(_now), "credits": 1.0, "cost": None}
+    assert all(e["credits"] == 0.0 and e["cost"] is None for e in by_day[:-1])
+
+
+def test_the_dates_step_by_the_calendar_across_a_dst_change(local_tz):
+    local_tz("America/New_York")
+    # Half past midnight EDT, two days after the spring-forward day; seven days of
+    # seconds back is half past eleven EST, so the list's first date is that evening's.
+    now = datetime(2026, 3, 10, 4, 30, tzinfo=timezone.utc).timestamp()
+    by_day = member_usage.day_figures({}, now - 7 * DAY, now)
+    assert [e["day"] for e in by_day] == [f"2026-03-{d:02d}" for d in range(2, 11)]
+
+
+def test_the_binding_starts_the_list_on_its_own_date(_floor_monkeypatch, _now, local_tz):
+    local_tz("UTC")
+    _seed()
+    bound = _local_noon(_now, 3)
+    slug, slot = _bind(ORDINARY, bound)
+    _serve_fold(_floor_monkeypatch, _state(slot))
+    assert _by_day(slug, 30) == _days(bound, _now)
+
+
+@pytest.mark.parametrize("seed", ["before-the-binding", "before-the-period"])
+def test_a_row_before_the_period_or_the_binding_adds_to_no_date(
+    _floor_monkeypatch, _now, local_tz, seed: str
+):
+    local_tz("UTC")
+    _seed()
+    bound = _local_noon(_now, 3) if seed == "before-the-binding" else _now - 40 * DAY
+    slug, slot = _bind(ORDINARY, bound)
+    _serve_fold(_floor_monkeypatch, _state(slot))
+    # On the list's first date, a minute before the count starts.
+    since = bound if seed == "before-the-binding" else _now - 7 * DAY
+    _row(slot, since - 60, credits=8.0)
+    assert _by_day(slug, 7) == _days(since, _now)
+
+
+def test_a_row_stamped_after_now_counts_in_the_totals_and_on_today(
+    _floor_monkeypatch, _now, local_tz
+):
+    local_tz("UTC")
+    # The read's clock stops 30 s before the midnight that started today, and a turn
+    # lands just after it, in today's shard, which the real clock lists.
+    midnight = datetime.fromtimestamp(_now).replace(hour=0, minute=0, second=0, microsecond=0)
+    now = midnight.timestamp() - 30
+    _floor_monkeypatch.setattr(member_usage, "time", SimpleNamespace(time=lambda: now))
+    _seed()
+    slug, slot = _bind(ORDINARY, now - 12 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot))
+    _row(slot, _local_noon(now, 0), credits=1.25)
+    _row(slot, midnight.timestamp() + 30, credits=2.0)
+    usage = _get(slug, 7)[2]["usage"]
+    assert usage["credits"] == 3.25
+    assert usage["last_used"] == _utc(midnight.timestamp() + 30)
+    assert [m["credits"] for m in usage["models"]] == [3.25]
+    assert usage["by_day"][-1] == {"day": _date(now), "credits": 3.25, "cost": None}
+    assert usage["by_day"] == _days(now - 7 * DAY, now, **{_date(now): (3.25, None)})
+    total = sum(entry["credits"] or 0.0 for entry in usage["by_day"])
+    assert total == pytest.approx(usage["credits"], abs=1e-6)
+
+
+def test_a_row_in_a_shard_dated_ahead_after_a_zone_change_still_counts(
+    _floor_monkeypatch, _now, local_tz
+):
+    local_tz("America/New_York")
+    # 00:15 New York yesterday, in the shard named by that New York date.
+    midnight = datetime.fromtimestamp(_now).replace(hour=0, minute=0, second=0, microsecond=0)
+    at = (midnight - timedelta(days=1)).timestamp() + 15 * 60
+    _seed()
+    slug, slot = _bind(ORDINARY, at - 12 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot))
+    _row(slot, at, credits=1.25)
+    # 30 min later in Los Angeles is 21:45 on the date before the shard's.
+    local_tz("America/Los_Angeles")
+    now = at + 30 * 60
+    _floor_monkeypatch.setattr(member_usage, "time", SimpleNamespace(time=lambda: now))
+    usage = _get(slug, 7)[2]["usage"]
+    assert usage["credits"] == 1.25
+    assert usage["last_used"] == _utc(at)
+    assert [m["credits"] for m in usage["models"]] == [1.25]
+    assert usage["by_day"] == _days(now - 7 * DAY, now, **{_date(now): (1.25, None)})
+
+
+def test_another_bots_row_adds_to_no_date(_floor_monkeypatch, _now, local_tz):
+    local_tz("UTC")
+    _seed()
+    slug, slot = _bind(ORDINARY, _now - 12 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot))
+    _row(members_mod.DM_SLOT_KEY_PREFIX + "someone-else", _local_noon(_now, 1), credits=9.0)
+    _row(OTHER, _local_noon(_now, 1), credits=9.0)
+    assert _by_day(slug, 7) == _days(_now - 7 * DAY, _now)
+
+
+def test_a_dollar_only_date_reads_no_credits(_floor_monkeypatch, _now, local_tz):
+    local_tz("UTC")
+    _seed()
+    slug, slot = _bind(ORDINARY, _now - 12 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot))
+    _row(slot, _local_noon(_now, 3), credits=1.25)
+    _row(slot, _local_noon(_now, 2), provider="claude_code", cost_usd=0.042, input_tokens=10)
+    assert _by_day(slug, 7) == _days(
+        _now - 7 * DAY,
+        _now,
+        **{_date(_local_noon(_now, 3)): (1.25, None), _date(_local_noon(_now, 2)): (None, 0.042)},
+    )
