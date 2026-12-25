@@ -505,6 +505,8 @@ function ChatInput({
   // Client-side `accept` is a UX hint only (input-validation guidance: server enforces type via
   // magic bytes, size, and malware scanning — never trust the extension/MIME here).
   const openPicker = (imageOnly: boolean) => {
+    // The Add button is held offline; the upload chord takes the same rule.
+    if (!paneOnline) return
     const el = fileInputRef.current
     if (!el) return
     el.accept = imageOnly ? IMAGE_ACCEPT : FILE_ACCEPT
