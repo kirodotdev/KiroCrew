@@ -1,7 +1,7 @@
 {
-  "name": "aws-control",
-  "version": "0.1.2",
-  "displayName": "AWS Control",
+  "name": "workflows",
+  "version": "1.0.0",
+  "displayName": "Workflows",
   "enabled": true,
   "installedAt": "2026-01-15T09:00:00Z",
   "source": "builtin",

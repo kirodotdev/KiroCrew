@@ -1948,7 +1948,7 @@ registered zero of them while its `mcpServers` (which need no path) registered
 fine.
 
 Builtin package dirs use **underscores** where the app name uses hyphens
-(`aws-control` ships as `builtins/aws_control`) — the same normalisation
+(`my-app` ships as `builtins/my_app`) — the same normalisation
 `lifecycle._resolve_hook` applies. Without it the lookup missed for every
 hyphenated builtin and fell back to the data home, reproducing the exact silent
 miss this function exists to prevent.
@@ -7104,8 +7104,7 @@ narrowest the matcher allows for them, and it also covers `status/refresh`, a re
 the same cached statuses. The page's request carries the owner's session, and the
 handlers refuse an app token (`source_providers._authorize_owner_request`), so the
 app's backend token gains no reach. The repository's copy declares the same list, so it
-adopts with `permission_refusal` None against the frozen copy. Pinned by `test/test_code_review_sage_permission_parity.py` and
-`test/test_builtin_permission_parity.py`.
+adopts with `permission_refusal` None against the frozen copy. Pinned by `test/test_code_review_sage_permission_parity.py`.
 
 Writers: `website/src/app-sdk/PullRequestPanel.tsx`, `website/src/app-sdk/index.ts`,
 `website/public/vendor/kirocrew-app-sdk.mjs`, `website/src/components/pullRequestClient.tsx`,
@@ -8648,7 +8647,7 @@ default, keeps every record, so a kind that never opts in is never pruned.
   name that is not a run id, or a body whose `run_id` differs from its filename is
   skipped, neither counted nor removed. It does not use the agent-facing
   `safe_read_file_bytes_nolink`, whose path screen refuses an app data dir the
-  security lists protect, aws-control's among them. To keep a capped kind's
+  security lists protect. To keep a capped kind's
   record under the scan's size limit, `start` refuses a `dedupe_key` longer than `_MAX_DEDUPE_KEY`
   (512) characters, the one record field a caller supplies without another
   length bound, and the start route answers 400 `invalid_dedupe_key`.
@@ -8657,9 +8656,9 @@ default, keeps every record, so a kind that never opts in is never pruned.
   brings back a run the cap removed. The start route answers with the record as
   it stood at the start (`JobSDK._start_run`) when the record is gone by the time
   it reads it back, so a fast run the cap already removed is not a 500.
-- **Consumer.** aws_control's two backup kinds register with `retention=100`,
-  at or above every reader's window (the Backup row reads 20 of a kind,
-  `_jobs/recent` serves at most 100).
+- **Consumer.** The AWS Control app's two backup kinds register with
+  `retention=100`, at or above every reader's window (`_jobs/recent` serves at most
+  100).
 
 ## 27. The app manager is composed by lifecycle owner
 
@@ -8808,7 +8807,7 @@ this repository without core changing.
 | Seam | Provider protocol | Core caller | With no provider |
 |---|---|---|---|
 | `crew_runtime` | none: the constant stays so a provider module that registers it is not refused | none: `cloud/microvm/recipe.py` reads core's own runtime, `kiro_crew.crew_image.RUNTIME_DIR` (see `cloud.md`, "The crew container runtime") | not asked |
-| `aws_account_policy` | `AwsAccountPolicy`: `resolve_consent_target()`, `configured_region(p)`, `is_sso_profile(p)` | `dashboard/handlers/aws_consent.py` (`s3` / `ce` cards), `dashboard/handlers/aws_project_profile.py` (the project pill) | the consent card names the CLI default chain; the pill probes in the default region and reports a failed probe as `unavailable` |
+| `aws_account_policy` | `AwsAccountPolicy`: `resolve_consent_target()`, `configured_region(p)`, `is_sso_profile(p)` | `dashboard/handlers/aws_consent.py` (`s3` / `ce` cards), `dashboard/handlers/aws_project_profile.py` (the project pill) | the consent card names the CLI default chain; the pill reads the profile's own settings (`deploy.profiles.configured_region`, `sign_in_runs_out`), so it answers the same |
 | `transfer_staging` | none since level 33: the constant stays so a provider module that registers it is not refused | none: `cloud/microvm/api.py` `staging_dir` cuts its directory under core's own root (`deploy/transfer_staging.py`, §50) | not asked |
 | `stopped_loop_tombstone` | `StoppedLoopTombstone`: `keeps_stopped_loop(slot_key, app_id)` | `dashboard/session_directive_apply_monitor.py` `_keeps_stopped_loop` (the stop of a legacy autonudge loop) | the loop row is removed, as for every other legacy loop (see `knowledge.md`, "Repository boundary") |
 | worker slot modes | `register_worker_slot_mode(app_id)`, one per app | `dashboard/chat_handlers.py` `_CREATABLE_MODES` (section 23a) | the chat create paths accept `""` alone, plus an installed app's own id when it declares `permissions.hiddenSessions` (section 23a) |
@@ -8819,8 +8818,8 @@ once, for each name in `BUILTIN_NAMES`, found by file so that no other app's pac
 imported. A seam therefore answers the same in the gateway, a CLI process and a test.
 That module is imported by core callers that never load the app's backend, so it binds
 paths and small provider objects, and each provider
-method imports what it delegates to at call time. The aws-control package `__init__`
-serves `register_routes` lazily for the same reason. Any other in-process code, such as
+method imports what it delegates to at call time. No app that ships has such a module
+(`BUILTIN_NAMES` is empty). Any other in-process code, such as
 an installed app's `on_startup` hook, calls `seams.register` itself.
 
 An installed copy of a builtin (an adopted former built-in, section 33) registers under
@@ -8839,7 +8838,7 @@ gateway that boots with the app disabled, never run the copy's `on_startup`, so 
 builtin's provider answers there throughout.
 
 A provider answers whether or not its app is enabled, because the core features above
-worked with aws-control switched off (its default). The one exception is a provider an
+work with the app switched off. The one exception is a provider an
 app's context registered (seam level 66, below), which answers only while that app's
 code is loaded. One app holds a seam: a second app
 registering it is refused with `ValueError`, so the answer cannot depend on import order.
@@ -8849,7 +8848,7 @@ never the registry's, so a provider module registering from another thread canno
 deadlock it; a seams module therefore only registers while it is imported, and never
 looks a seam up. The registry is process state and holds no per-caller data.
 
-`test_app_seams.py` pins the registry, the shipped providers, an installed copy's
+`test_app_seams.py` pins the registry, an installed copy's
 provider answering when it registers before the first lookup, the hand-back on its
 unload before or after that lookup, and each core caller's answer with no provider.
 
@@ -8887,8 +8886,8 @@ the process, whether or not the app is enabled, as a wheel copy's do. Pinned by
 `test_core_aws_control_decoupling.py` is the gate: no module
 under `src/kiro_crew` outside `apps/builtins/`, and no `scripts/` file, imports
 `kiro_crew.apps.builtins.aws_control` in any form. The string constants there that still
-name the package are a pinned list that may only shrink (see `aws-control.md`,
-"Repository boundary"). Its scans are the shared `test/core_app_independence.py`.
+name the package are a pinned list that may only shrink: one is left, the audit id its
+earlier releases use (§ 33, "What core keeps for AWS Control"). Its scans are the shared `test/core_app_independence.py`.
 
 **From an app's own context (seam level 66).** The one-time load calls an adopted tree's
 hook with no context, so a provider that must call the gateway on the app's behalf
@@ -8919,7 +8918,7 @@ the private module a wheel copy imports:
   private `seams.register` cannot replace a context-held seam under any id. Among
   in-process apps a declared seam is first-come, as the private registry already was:
   once the wheel copy is gone, an enabled app can hold `aws_account_policy` while
-  aws-control is off (its default), and aws-control's own later registration is then
+  aws-control is off, and aws-control's own later registration is then
   refused with `PermissionError`; the app should log or surface that refusal so an
   operator can see why the consent target fell back.
 - **The load's, and released with it.** Each context records the module loader's load
@@ -10625,9 +10624,9 @@ credential pass), `apps/app_turn_transcripts.py`, `session_map_selection.py` (th
 
 `AppContext.lifecycle` is part of level 2 (§37 raises `APP_SDK_LEVEL` to 3): an
 `AppLifecycleSDK` (`apps/lifecycle_sdk.py`) bound to `ctx.name`, the public form of
-the `apps.manager.is_app_enabled` / `app_lifecycle_lock` pair that the aws-control
-built-in reads for its own name (Auto-Improvement's repository still reaches that pair by
-private name through its `_host`).
+the `apps.manager.is_app_enabled` / `app_lifecycle_lock` pair that a built-in reads for
+its own name (Auto-Improvement's repository still reaches that pair by private name
+through its `_host`).
 
 - `is_enabled()` is `apps.manager.is_app_enabled(ctx.name)`: blocking, read-only,
   no record reads `False`.
@@ -11380,8 +11379,8 @@ Every other core path that reads the wheel copy to decide a limit or a grant fin
 none. The table names each, what it does then, and which way it fails. Rows 1 to 4, 6, 7
 and 9 are handled by the frozen copy above, so they block no deletion whose row carries
 it. Row 5 is handled the same way for a copy that registers a worker slot mode alone
-("The row carries the copy's worker slot mode" above). Row 5, for a provider seam, is an
-open blocker for deleting the copies of the apps it names. Row 8 follows
+("The row carries the copy's worker slot mode" above). Row 5, for a provider seam, is
+met by the tree's own registration, so it names no app. Row 8 follows
 from rows 1 and 7: an app they alone held back now adopts once its row carries the
 frozen copy, so its App Store install never reaches row 8's dead end. Row 10 blocks
 nothing. Rows 1 to 6 and 9 are pinned by
@@ -11407,7 +11406,7 @@ frozen-copy tests above; row 8 reads no wheel file; row 10 is no limit.
 | 2 | the own-server grant (`builtin_adoption_gate.adopted_app_own_mcp_servers`, with the wheel agent map `execution.builtin_app_agents`) | **handled**: the frozen `mcpServers` and `agentNames` keep the grant the copy gave; a row without them grants nothing, so an adopted app's calls to its own servers ask and an unattended run is refused when its card expires | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 3 | the `agentTools` ceiling (`app_agent_tools.adopted_first_party_apps`, `_within_wheel_copy`) | **handled**: the frozen `agentTools` is the ceiling and stays in the deny universe; a row without it lists nothing, and a call is refused as `unknown_tool` (`dashboard/handlers/app_agent_tools.py`, `mcp_tools/app_tools.py`) | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 4 | the gate's `app-own-tools` row (`own_agent_tools.gate_grants`: the wheel agent map and the wheel `agentTools`) | **handled** through the frozen `agentNames` (frozen beside a server or a tool) and row 3; a row without their frozen inputs approves nothing, so the app's own agent's calls to its own tools ask | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
-| 5 | the built-in seam providers (`seams._load_builtin_seams` imports `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"); without such a record or hook it answers None, so its core callers degrade. The pinned aws-control tree's hook registers nothing: the tree registers `aws_account_policy` through `ctx.seams` (level 66) while the app is enabled, which is refused while its wheel copy holds the seam, so the copy's provider answers until the deletion; after it, the seam's core callers degrade while the app is off. The pinned aws-control tree registers no `crew_runtime` provider, which no core caller asks. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | aws-control, until the deletion PR removes its line |
+| 5 | the built-in seam providers (`seams._load_builtin_seams` imports `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"); without such a record or hook it answers None, so its core callers degrade. The pinned aws-control tree's hook registers nothing: the tree registers `aws_account_policy` through `ctx.seams` (level 66) while the app is enabled, so while the app is off the consent card degrades and the project pill reads the profile's settings itself. Releases 0.1.2 and 0.1.8, which a host may have adopted, register it from the hook, so there it answers whether or not the app is enabled. No core caller asks `crew_runtime`. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | none: no copy that ships registers a provider |
 | 6 | the built-in host grants (`builtin_host_grants.builtin_host_grants` imports `builtins/<package>/host_grants.py` only) | **handled**: the row's frozen `hostGrants` stands in (`builtin_host_grants.frozen_host_grants`, § 34): its relay credential paths stay in `kiro_relay.limits`' relay refusal whatever the record (read on each request; while that read raises, every path a frozen row could name is refused), and its strict internal paths, BUILD rlimit and forwarded variables apply only to a record adopted under pin trust; a row without it grants nothing, so dev-fleet's two pod-token mint routes would leave the relay refusal, which `adoption_pin.py verify` refuses for a copy that shipped grants | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 7 | the record's `app.json` copy and approved grants, which `register_builtin_apps` rewrites from the wheel at every start | **handled**: both stay as the host's last release left them, so E9 and the swap read the row's `deletedCopy` instead (`builtin_adoption_baseline.no_copy_baseline`, "The row freezes the deleted copy for E9" above): the host adopts with the grants the last copy's registration would have stored; a row without one vouches for nothing, so any declared grant is `permission_widening` | fail-closed only past the frozen copy | none once the deletion PR freezes the copy (`adoption_pin.py freeze`) |
 | 8 | not a wheel read: `registry_pipeline/install._adoption_pending` with `builtin_adoption.pending_install_refusal` | when STAGE is refused (rows 1 and 7), the builtin-owned record runs no code and an App Store install is refused `adoption_pending` with a message saying the app "stays a built-in app", which no longer holds: a dead end | fail-closed, no way out | the apps of rows 1 and 7 |
@@ -11506,7 +11505,7 @@ reason code stays
 exceptions, and the real swap agreeing with E9 on each carried family while leaving its
 held entries unapproved), the `update_gated_flag` and `member_threads` cases of
 `test_a_pin_that_declares_more_than_the_frozen_copy_is_held_back`, and, on the record
-path of the shipped copies, `test/test_builtin_permission_parity.py`; the `hostData`
+path of the copies, each app's `test/test_<app>_permission_parity.py`; the `hostData`
 entries only the owner approves by `test/test_builtin_host_data_owner_only.py`.
 
 A `config.json` write refused because the file has a change made outside Kiro Crew
@@ -11857,17 +11856,40 @@ the repository's list adopts with no widening (`widening_refusal` against
 beside them. Agent Worlds declares the host paths its page calls the same way (§18j).
 AWS Control declares `=/api/aws/consent`: its page's consent card reads, records and
 withdraws the person's confirmation of a paid service there (`GET`, `POST` and `DELETE`
-on the one path), which the built-in page calls as dashboard code. The exact entry admits
-that path alone, no child of it and no other `/api/aws` route. The page's request carries
-the owner's session, and the handler refuses every app token and every caller but the
-owner (`dashboard/handlers/aws_consent.py`, `dashboard_owner_required`), so the backend
-token gains no reach. The route serves every paid service `aws_consent.GATED_SERVICES`
-names and an entry cannot name a query value; the built-in page asks it only for `s3` and
-`ce` (`AwsControlPage.tsx`, `ConsoleView.tsx`), and the repository's page sends nothing
-for any other service. The pinned commit, which declares only the app's own namespace and
-forwards the card through it, still adopts; a bare or wildcard consent entry is
-`permission_widening`. Pinned by `test/test_aws_control_permission_parity.py` and
-`test/test_builtin_permission_parity.py`.
+on the one path). The exact entry admits that path alone, no child of it and no other
+`/api/aws` route. The page's request carries the owner's session, and the handler refuses
+every app token and every caller but the owner (`dashboard/handlers/aws_consent.py`,
+`dashboard_owner_required`), so the backend token gains no reach. The route serves every
+paid service `aws_consent.GATED_SERVICES` names and an entry cannot name a query value;
+the app's page asks it only for `s3` and `ce`. A list without the entry, as the app's
+earlier releases declare, still adopts; a bare or wildcard consent entry is
+`permission_widening`. Pinned by `test/test_aws_control_permission_parity.py`, which reads
+the copy the pin row froze.
+
+**What core keeps for AWS Control.** AWS Control (`aws-control`) ships no wheel copy and
+keeps only its pin row, at `KiroCrewCaptain/kirocrew-app-aws-control` with `minAppSdkLevel`
+68 (the backend SDK's `blocking_pool`). Its own contract, the drive, the library, the
+backups, the share links and the costs, lives in that repository. The row's frozen
+`hostData` has the last copy's six entries, so adoption holds the seventh one the pinned
+tree declares, `export.sessions.attachments`, until the owner approves it. Core keeps four
+things that name the app or serve it:
+
+- the `apps/aws-control/data` leaf (`sandbox_leaves.py`, `security/paths_lists.py`):
+  `backup.json` in it holds the nightly backup's owner authorization, whatever release
+  runs, so no agent may read or write it;
+- the `aws-control-staging` leaf (the same two files and `sandbox_precreate.py`): releases
+  0.1.2 to 0.1.8 of the app stage transfers there. Later releases use the gateway's own
+  `transfer-staging`, which has exactly the same disposition
+  (`test_deploy_transfer_staging.py::test_both_staging_leaves_carry_one_disposition`);
+- the `aws_control.conversation_export` audit id in `hooks._AUDIT_ONLY_READ_IDS`, which the
+  same releases use: without it their sessions backup leaves the terminal's conversations
+  out. Releases 0.1.2 to 0.1.7 also register the `crew_runtime` and `transfer_staging` seams;
+- `s3` and `ce` in `aws_consent.GATED_SERVICES`, the consent route and
+  `components/AwsConsentGate.tsx`: they serve every app's paid `ctx.aws_cli` calls (§ 51),
+  and the gate also serves the voice, dictation and knowledge settings.
+
+A host keeps an adopted release until its owner updates the app, so the first three stay
+until no supported host can run one of those releases.
 
 Design Tweak (`design-tweak`) ships no wheel copy and keeps only its pin row
 (`apps/adoption-pins.json`) at `KiroCrewCaptain/kirocrew-app-design-tweak` with
@@ -17473,8 +17495,8 @@ call reads the grant again: the live manifest must still
 declare that call's own operation (`not_declared`), the owner's approved set must hold it
 (`staged_app_grants`, `not_approved`), and the owner's enable must stand, read from the sandbox-sealed marker `host_exec_grants.host_exec_granted`
 (`not_enabled`); a grant that cannot be read is `not_enabled`. An adopted former built-in
-may declare only operations its wheel copy declares (E9), so the aws-control wheel copy
-declares the whole table.
+may declare only operations its wheel copy declared (E9), so the aws-control pin row's
+frozen copy declares the whole table.
 
 **An allowlist, narrowed to the calls the app builds.** `aws_cli_operations.OPERATION_FLAGS`
 maps each `(service, operation)` that aws-control's own backend builds today, read from its

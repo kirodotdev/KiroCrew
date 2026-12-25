@@ -341,12 +341,6 @@
     }
   },
   "apps": {
-    "awsControl": {
-      "console": {
-        "library_remove_confirm_slug": "This empties the cloud folder <folder>{{folder}}</folder>.",
-        "setup_searched_region": "No drive found in {{region}}. Only this region was searched, so a drive in another region of this account will not show here."
-      }
-    },
     "workflows": {
       "workflowRunGraph": {
         "failed_see_tree": "Failed. Open Tree for the detail.",

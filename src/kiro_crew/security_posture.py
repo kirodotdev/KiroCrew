@@ -504,30 +504,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "subagent_parts/monitor_surface.py",
         "subagent_parts/spawn_allowlists.py",
         "subagent_parts/terminal_surface.py",
-        # Internal partitions behind the single registered
-        # ``apps/builtins/aws_control/backend/backup.py`` boundary, which keeps every
-        # outbound archive and label PUT. ``egress_text`` defines the redaction sequence
-        # the engine applies to exported conversation rows, published and foreign labels
-        # and the recorded nightly failure text; ``conversations`` applies it to each
-        # exported conversation row before the row reaches the archive the facade
-        # uploads; ``nightly`` applies it to that failure text, which the status route
-        # serves (the call-site scan matches its read of the outbound-redaction switch,
-        # ``_unattended_sessions_redaction_gap``); ``retention`` redacts only its
-        # gate-side log lines and SEL audit text. The split adds no transport or audience
-        # and therefore no posture row.
-        "apps/builtins/aws_control/backend/backup_parts/conversations.py",
-        "apps/builtins/aws_control/backend/backup_parts/egress_text.py",
-        "apps/builtins/aws_control/backend/backup_parts/nightly.py",
-        "apps/builtins/aws_control/backend/backup_parts/retention.py",
-        # Internal partitions behind the single registered
-        # ``apps/builtins/aws_control/backend/routes.py`` boundary, the AWS Control HTTP
-        # surface whose routes serve every response. ``routes_parts/common.py`` holds
-        # ``_safe_error``, the one chokepoint every outbound error string goes through,
-        # and ``routes_parts/drive.py`` redacts a preview's head bytes before the preview
-        # route returns them. The split adds no transport or audience and therefore no
-        # posture row.
-        "apps/builtins/aws_control/backend/routes_parts/common.py",
-        "apps/builtins/aws_control/backend/routes_parts/drive.py",
         # Shared declared-temp warning-field formatter: applies a redactor the
         # caller injects, then repr-escapes the result. It emits nothing; the
         # probe and gateway logger modules that consume the returned string are
@@ -581,23 +557,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # `queued` row and the slot title. It owns no output -- both leave only in
         # the dashboard's slot frames, the gateway's own push path.
         "apps/chat_slot_sdk.py",
-        # Redacts artifact names/metadata at the point they are STAGED (the
-        # pushable list and the S3 meta sidecar), before any response exists.
-        # It owns no output of its own — every HTTP response carrying that data
-        # leaves through routes.py, the registered sink for this app.
-        "apps/builtins/aws_control/backend/library.py",
-        # Same shape: scrubs externally-authored S3 object keys/folder names
-        # inside the listing helper. It owns no output — the listing reaches
-        # the dashboard only through routes.py, the registered sink.
-        "apps/builtins/aws_control/backend/storage.py",
-        # Same shape: scrubs profile names and STS-derived account metadata as
-        # the account snapshot is BUILT, and the registry default that
-        # resolve_consent_target falls back to. It owns no output — the snapshot
-        # is served through routes.py, the registered sink for this app, and the
-        # resolved profile/region reach the paid-service consent card through
-        # dashboard/handlers/aws_consent.py; both read text this module already
-        # scrubbed.
-        "apps/builtins/aws_control/backend/accounts.py",
         # The AWS hand-out's text builders (``aws_vend``). They return text and
         # emit nothing: `identity.card_text` redacts the agent's task and a failed
         # reading's detail as a first-use card's text is BUILT, `access.answer`

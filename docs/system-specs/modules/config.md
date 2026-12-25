@@ -5127,7 +5127,7 @@ pass `--profile`.
   - Both verbs are owner-only, through the audited
     `require_owner_dashboard_request` gate.
   - The GET returns the binding (`profile`, `boundDir`), the picker's names
-    (AWS Control registry names plus mapped values, charset-checked) and a health
+    (the deploy profile registry's names plus mapped values, charset-checked) and a health
     word. The health word is `ok`, `expired` (an SSO or `aws login` profile whose
     `aws_consent.probe_identity` fails) or `unavailable`. No account id, ARN or CLI
     text is returned. The pill is not told which of the two sign-ins ran out, so its

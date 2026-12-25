@@ -557,7 +557,7 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Off-host backup uploads (opt-in)",
         "snapshot_redact.py",
         "The copy of a backup bundle that leaves the machine for object storage. The "
-        "destination is not this module's business: the AWS Control app owns the bucket, "
+        "destination is not this module's business: the app that uploads it owns the bucket, "
         "its hardening, the consent grant and the transport, and refuses to send at all "
         "if that posture is missing or unreadable. What lives here is the one thing a "
         "hardened destination does not do -- rewriting the bytes that leave -- because a "
@@ -571,21 +571,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "cannot complete refuses the send rather than falling through to an unredacted "
         "one. The LOCAL archive is never redacted either way: it does not cross the "
         "boundary, and rewriting it would damage the only copy that restores complete.",
-    ),
-    (
-        "Off-host backup pushes (the boundary itself)",
-        "apps/builtins/aws_control/backend/backup.py",
-        "Where a bundle actually leaves the machine. This module runs no scanner itself: "
-        "the only redaction it performs is the call into `snapshot.prepare_redacted_copy`, "
-        "which runs the full credential chain (inside URLs too) in `snapshot_redact.py` "
-        "(the row above). It is named here anyway because the call ORDER is the control -- "
-        "redaction runs before the upload is authorized and before any bytes reach the "
-        "transport, so a redaction that raises stops the push instead of letting it "
-        "proceed unredacted, and this module pushes whatever the seam returns: the "
-        "redacted copy when the operator opted in, the original when they did not. "
-        "Reversing those two steps would leave the guarantee intact on paper while "
-        "sending the secrets anyway, which is why the boundary gets its own row rather "
-        "than being left implicit in the module that computes the copy.",
     ),
     (
         "Session intent summaries",

@@ -76,17 +76,6 @@ DECLARED_SITES = frozenset(
         ("apps/bridges_skills.py", "reconcile_app_skills"),
         ("apps/builtin_adoption_apply.py", "_record_eligible"),
         ("apps/builtin_adoption_fetch.py", "_walk_tree"),
-        ("apps/builtins/aws_control/backend/backup_parts/archive_inputs.py", "_add_tree"),
-        (
-            "apps/builtins/aws_control/backend/backup_parts/conversations.py",
-            "_conversation_scratch_parent",
-        ),
-        (
-            "apps/builtins/aws_control/backend/backup_parts/conversations.py",
-            "_kiro_cli_conversation_db",
-        ),
-        ("apps/builtins/aws_control/backend/backup_parts/restore.py", "restore_download"),
-        ("apps/builtins/aws_control/backend/storage_staging.py", "staging_root"),
         ("apps/host_export_conversations.py", "store_location"),
         ("apps/host_exports_sdk.py", "_add_tree"),
         ("apps/manager_adopt.py", "_sweep_dead_leftovers"),

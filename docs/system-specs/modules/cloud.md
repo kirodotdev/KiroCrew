@@ -609,8 +609,7 @@ builder" below). `recipe.runtime_dir()` answers `kiro_crew.crew_image.RUNTIME_DI
 `recipe.runtime_path(name)` answers `RUNTIME_DIR`, `BASE_DOCKERFILE`, `CREW_DOCKERFILE`,
 `MICROVM_DOCKERFILE`, `SSM_AGENT_CONFIG` and `CONTAINER_DIR` from it on each call; none is a
 module attribute, so `recipe` holds no module `__getattr__` and mirrors no surface. No
-`crew_runtime` seam provider is asked, so an install without the aws-control app builds the
-same recipe.
+`crew_runtime` seam provider is asked, so the recipe does not depend on any app.
 The sandbox-masked staging root that `api.staging_dir` cuts a secret's file under is
 core's own (`deploy/transfer_staging.py`, the `transfer-staging` leaf), so it needs
 no app; a root it cannot cut raises rather than falling back to the shared temp

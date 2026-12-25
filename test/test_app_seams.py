@@ -1,4 +1,4 @@
-"""The core registration seams in :mod:`kiro_crew.apps.seams`, and aws-control's providers.
+"""The core registration seams in :mod:`kiro_crew.apps.seams`.
 
 The registry is process-global, so every test that changes it does so through
 ``monkeypatch`` on ``seams._providers`` and the change is undone afterwards.
@@ -7,31 +7,27 @@ The registry is process-global, so every test that changes it does so through
 from __future__ import annotations
 
 import asyncio
-import subprocess
 import sys
 import threading
-from pathlib import Path
-from unittest.mock import AsyncMock
 
 import pytest
 
 from kiro_crew.apps import seams
-from kiro_crew.testing.wait import default_timeout
 
-ROOT = Path(__file__).resolve().parents[1]
+#: A stand-in built-in package that ships a ``seams.py``. No shipped app does.
+_SEAMED = "seamed_stand_in"
+_SEAMED_ID = "seamed-stand-in"
+_BUILTIN_SEAMS = f"""
+from kiro_crew.apps import seams
 
 
-def _fresh_process(code: str) -> subprocess.CompletedProcess[str]:
-    """Run *code* in a new interpreter, where no builtin seams module is loaded yet."""
-    return subprocess.run(
-        [sys.executable, "-c", code],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-        timeout=default_timeout(),
-        cwd=ROOT,
-    )
+class _Policy:
+    async def resolve_consent_target(self):
+        return ("wheel", "r")
+
+
+seams.register(seams.SEAM_AWS_ACCOUNT_POLICY, "{_SEAMED_ID}", _Policy())
+"""
 
 
 @pytest.fixture()
@@ -44,22 +40,29 @@ def registry(monkeypatch):
 
 
 @pytest.fixture()
-def unloaded_registry(monkeypatch):
-    """An empty registry whose next lookup imports every builtin seams module again."""
+def unloaded_registry(monkeypatch, tmp_path):
+    """An empty registry whose next lookup imports the one built-in seams module there is:
+    the stand-in package's, planted beside the shipped ones."""
     from kiro_crew.apps import builtins
 
-    # So every module the load imports is one teardown puts back.
-    seams.provider(seams.SEAM_CREW_RUNTIME)
+    seams.provider(seams.SEAM_CREW_RUNTIME)  # the real load runs before the copies are taken
+    root = tmp_path / "builtins"
+    package = root / _SEAMED
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "seams.py").write_text(_BUILTIN_SEAMS, encoding="utf-8")
+    monkeypatch.setattr(builtins, "__file__", str(root / "__init__.py"))
+    monkeypatch.setattr(builtins, "__path__", [str(root)])
+    monkeypatch.setattr(builtins, "BUILTIN_NAMES", [_SEAMED])
     monkeypatch.setattr(seams, "_builtins_loaded", False)
     monkeypatch.setattr(seams, "_providers", {})
     monkeypatch.setattr(seams, "_builtin_providers", {})
     monkeypatch.setattr(seams, "_worker_slot_modes", {})
-    for name in builtins.BUILTIN_NAMES:
-        package = f"{builtins.__name__}.{name}"
-        module = f"{package}.{seams.BUILTIN_SEAMS_MODULE}"
-        if module in sys.modules:
-            monkeypatch.delitem(sys.modules, module)
-            monkeypatch.delattr(sys.modules[package], seams.BUILTIN_SEAMS_MODULE)
+    yield
+    module = f"{builtins.__name__}.{_SEAMED}"
+    for key in [k for k in sys.modules if k == module or k.startswith(module + ".")]:
+        del sys.modules[key]  # flake-ok: only the stand-in package this fixture planted
+    vars(builtins).pop(_SEAMED, None)
 
 
 class TestTheRegistry:
@@ -114,13 +117,18 @@ class _Policy:
 
 
 async def on_startup(ctx):
-    seams.register(seams.SEAM_AWS_ACCOUNT_POLICY, "aws-control", _Policy())
+    seams.register(seams.SEAM_AWS_ACCOUNT_POLICY, "seamed-stand-in", _Policy())
 """
 
 _COPY_ACCOUNTS = """
 async def resolve_consent_target():
     return ("copy-profile", "copy-region")
 """
+
+
+def _module_of_the_policy() -> str:
+    """The module the provider that answers the account policy seam was defined in."""
+    return type(seams.aws_account_policy()).__module__
 
 
 class TestAnInstalledCopyOfABuiltin:
@@ -132,30 +140,27 @@ class TestAnInstalledCopyOfABuiltin:
     """
 
     def test_unloading_the_copy_hands_the_seam_back_to_the_builtin(
-        self, registry, monkeypatch, tmp_path
+        self, unloaded_registry, monkeypatch, tmp_path
     ):
         from kiro_crew.apps import module_loader
-        from kiro_crew.apps.builtins.aws_control.backend import accounts
 
         monkeypatch.setattr("kiro_crew.apps.execution.third_party_execution_allowed", lambda: True)
-        monkeypatch.setattr(
-            accounts, "resolve_consent_target", AsyncMock(return_value=("wheel", "r"))
-        )
-        app_dir = tmp_path / "aws-control"
+        assert seams.aws_account_policy() is not None, "the stand-in registered nothing"
+        app_dir = tmp_path / _SEAMED_ID
         (app_dir / "backend").mkdir(parents=True)
         (app_dir / "backend" / "__init__.py").write_text("", encoding="utf-8")
         (app_dir / "backend" / "hooks.py").write_text(_COPY_HOOKS, encoding="utf-8")
         (app_dir / "backend" / "accounts.py").write_text(_COPY_ACCOUNTS, encoding="utf-8")
         try:
             on_startup = module_loader.load_app_module(
-                "aws-control", app_dir, "backend.hooks:on_startup"
+                _SEAMED_ID, app_dir, "backend.hooks:on_startup"
             )
             asyncio.run(on_startup(None))
             policy = seams.aws_account_policy()
             assert policy is not None
             assert asyncio.run(policy.resolve_consent_target()) == ("copy-profile", "copy-region")
         finally:
-            module_loader.unload_app_modules("aws-control")
+            module_loader.unload_app_modules(_SEAMED_ID)
 
         policy = seams.aws_account_policy()
         assert policy is not None
@@ -163,17 +168,15 @@ class TestAnInstalledCopyOfABuiltin:
 
     def test_a_copy_that_registers_before_the_first_lookup_keeps_the_seam(self, unloaded_registry):
         copy = object()
-        seams.register(seams.SEAM_AWS_ACCOUNT_POLICY, "aws-control", copy)
+        seams.register(seams.SEAM_AWS_ACCOUNT_POLICY, _SEAMED_ID, copy)
         assert seams.aws_account_policy() is copy, "the builtin load replaced the copy"
-        seams.release_app("aws-control")
-        wheel = seams.aws_account_policy()
-        assert type(wheel).__module__ == "kiro_crew.apps.builtins.aws_control.seams", wheel
+        seams.release_app(_SEAMED_ID)
+        assert _module_of_the_policy() == f"kiro_crew.apps.builtins.{_SEAMED}.seams"
 
     def test_a_copy_unloaded_before_the_first_lookup_hands_the_seam_back(self, unloaded_registry):
-        seams.register(seams.SEAM_AWS_ACCOUNT_POLICY, "aws-control", object())
-        seams.release_app("aws-control")
-        wheel = seams.aws_account_policy()
-        assert type(wheel).__module__ == "kiro_crew.apps.builtins.aws_control.seams", wheel
+        seams.register(seams.SEAM_AWS_ACCOUNT_POLICY, _SEAMED_ID, object())
+        seams.release_app(_SEAMED_ID)
+        assert _module_of_the_policy() == f"kiro_crew.apps.builtins.{_SEAMED}.seams"
 
     def test_a_seam_no_builtin_provides_stays_with_its_app(self, registry):
         marker = object()
@@ -181,15 +184,16 @@ class TestAnInstalledCopyOfABuiltin:
         seams.release_app("app-a")
         assert seams.provider("probe") is marker
 
-    def test_the_builtins_own_provider_and_other_apps_are_untouched(self, registry):
-        before = dict(registry)
+    def test_the_builtins_own_provider_and_other_apps_are_untouched(self, unloaded_registry):
+        assert seams.aws_account_policy() is not None, "the stand-in registered nothing"
+        before = dict(seams._providers)
         seams.register("probe", "app-b", 1)
-        seams.release_app("aws-control")
-        assert {k: v for k, v in registry.items() if k != "probe"} == before
+        seams.release_app(_SEAMED_ID)
+        assert {k: v for k, v in seams._providers.items() if k != "probe"} == before
         assert seams.provider("probe") == 1
 
     def test_the_load_records_every_provider_it_registers(self, unloaded_registry):
-        """Each shipped builtin's provider is kept for a hand-back, not only aws-control's."""
+        """Each builtin's provider is kept for a hand-back."""
         seams.provider(seams.SEAM_CREW_RUNTIME)
         assert seams._providers, "no builtin registered a seam"
         assert seams._builtin_providers == seams._providers
@@ -232,56 +236,6 @@ class TestWorkerSlotModes:
         assert chat_handlers._CREATABLE_MODES == ("", *seams.worker_slot_modes())
 
 
-class TestTheShippedProviders:
-    def test_aws_control_provides_all_three_seams(self):
-        seams.provider(seams.SEAM_CREW_RUNTIME)
-        for seam in (
-            seams.SEAM_CREW_RUNTIME,
-            seams.SEAM_AWS_ACCOUNT_POLICY,
-            seams.SEAM_TRANSFER_STAGING,
-        ):
-            assert seams._providers[seam][0] == "aws-control", seam
-
-    def test_a_lookup_does_not_load_the_apps_backend(self):
-        """A CLI process that asks a seam must not pay for the app's routes."""
-        code = (
-            "import sys\n"
-            "from kiro_crew.apps import seams\n"
-            "assert seams.aws_account_policy() is not None\n"
-            "loaded = sorted(m for m in sys.modules\n"
-            "                if m.startswith('kiro_crew.apps.builtins.aws_control.backend'))\n"
-            "print(loaded)\n"
-        )
-        out = _fresh_process(code)
-        assert out.returncode == 0, out.stderr
-        assert out.stdout.strip() == "[]", out.stdout
-
-    def test_the_package_still_serves_register_routes(self):
-        """The gateway's startup loop asks ``hasattr(pkg, "register_routes")``."""
-        import kiro_crew.apps.builtins.aws_control as pkg
-        from kiro_crew.apps.builtins.aws_control.backend.routes import register_routes
-
-        assert pkg.register_routes is register_routes
-        assert not hasattr(pkg, "on_disable")
-
-    def test_the_account_policy_delegates_to_the_accounts_module(self, monkeypatch):
-        """Looked up at call time, so a patch of ``accounts`` reaches core's callers."""
-        from kiro_crew.apps.builtins.aws_control.backend import accounts
-
-        monkeypatch.setattr(accounts, "resolve_consent_target", AsyncMock(return_value=("p", "r")))
-        monkeypatch.setattr(accounts, "configured_region", AsyncMock(return_value="eu-west-1"))
-        monkeypatch.setattr(accounts, "classify_profile", AsyncMock(return_value=accounts.KIND_SSO))
-        policy = seams.aws_account_policy()
-        assert policy is not None
-        assert asyncio.run(policy.resolve_consent_target()) == ("p", "r")
-        assert asyncio.run(policy.configured_region("x")) == "eu-west-1"
-        assert asyncio.run(policy.is_sso_profile("x")) is True
-        monkeypatch.setattr(
-            accounts, "classify_profile", AsyncMock(return_value=accounts.KIND_OTHER)
-        )
-        assert asyncio.run(policy.is_sso_profile("x")) is False
-
-
 class TestCoreCallersWithNoProvider:
     """What each core caller does when no app provides its seam."""
 
@@ -290,25 +244,87 @@ class TestCoreCallersWithNoProvider:
         from kiro_crew.dashboard.handlers import aws_consent as consent_handlers
         from kiro_crew.deploy import profiles as deploy_profiles
 
-        del registry[seams.SEAM_AWS_ACCOUNT_POLICY]
+        registry.pop(seams.SEAM_AWS_ACCOUNT_POLICY, None)
         target = asyncio.run(consent_handlers._effective_target(aws_consent.SERVICE_S3))
         assert target == ("", deploy_profiles.DEFAULT_REGION)
 
-    def test_the_project_pill_reports_a_failed_probe_as_unavailable(self, registry, monkeypatch):
+    @pytest.mark.parametrize("service", ["s3", "ce"])
+    def test_a_policy_that_raises_names_the_default_chain_too(self, registry, service):
+        """The policy runs the AWS CLI; a failure there must not take the card down."""
+        from kiro_crew import aws_consent
+        from kiro_crew.dashboard.handlers import aws_consent as consent_handlers
+        from kiro_crew.deploy import profiles as deploy_profiles
+
+        class _Broken:
+            async def resolve_consent_target(self):
+                raise RuntimeError("no sandbox")
+
+        assert service in aws_consent.GATED_SERVICES and aws_consent.SERVICE_LABELS[service]
+        registry[seams.SEAM_AWS_ACCOUNT_POLICY] = ("app-a", _Broken())
+        target = asyncio.run(consent_handlers._effective_target(service))
+        assert target == ("", deploy_profiles.DEFAULT_REGION)
+
+    def test_the_voice_services_never_ask_the_policy(self, registry, monkeypatch):
+        from kiro_crew.dashboard.handlers import aws_consent as consent_handlers
+        from kiro_crew.slack.handler import _vc
+
+        registry[seams.SEAM_AWS_ACCOUNT_POLICY] = ("app-a", object())  # answers no call
+        monkeypatch.setattr(_vc, "aws_profile", "voice")
+        monkeypatch.setattr(_vc, "region", "eu-west-1")
+        target = asyncio.run(consent_handlers._effective_target("polly"))
+        assert target == ("voice", "eu-west-1")
+
+    @pytest.mark.parametrize(
+        ("settings", "status"),
+        [
+            ({"sso_session": "corp"}, "expired"),
+            ({"sso_start_url": "https://example.awsapps.com/start"}, "expired"),
+            ({"login_session": "arn:aws:iam::111122223333:user/x"}, "expired"),
+            ({"credential_process": "/bin/tool", "login_session": "x"}, "unavailable"),
+            ({}, "unavailable"),
+        ],
+        ids=["sso", "legacy-sso", "aws-login", "credential-process", "static-keys"],
+    )
+    def test_the_project_pill_reads_the_profiles_own_settings(
+        self, registry, monkeypatch, settings, status
+    ):
         from kiro_crew import aws_consent
         from kiro_crew.dashboard.handlers import aws_project_profile as handler
         from kiro_crew.deploy import profiles as deploy_profiles
 
-        del registry[seams.SEAM_AWS_ACCOUNT_POLICY]
+        registry.pop(seams.SEAM_AWS_ACCOUNT_POLICY, None)
+        settings = {"region": "eu-west-1", **settings}
         seen = []
+
+        def run_aws(args, profile, timeout=30):
+            assert args[:2] == ["configure", "get"] and profile == "dev"
+            value = settings.get(args[2], "")
+            return (0, value + "\n", "") if value else (1, "", "")
 
         async def probe(profile, region, **_kw):
             seen.append((profile, region))
             return aws_consent.Identity(ok=False, detail="no")
 
+        monkeypatch.setattr(deploy_profiles.engine, "run_aws", run_aws)
         monkeypatch.setattr(aws_consent, "probe_identity", probe)
-        assert asyncio.run(handler._profile_status("dev")) == handler.STATUS_UNAVAILABLE
-        assert seen == [("dev", deploy_profiles.DEFAULT_REGION)]
+        assert asyncio.run(handler._profile_status("dev")) == status
+        assert seen == [("dev", "eu-west-1")]
+
+    def test_a_profile_name_that_the_probe_refuses_is_not_called_expired(
+        self, registry, monkeypatch
+    ):
+        """AWS was never asked about it, so no sign-in would clear the warning."""
+        from kiro_crew.dashboard.handlers import aws_project_profile as handler
+        from kiro_crew.deploy import profiles as deploy_profiles
+
+        registry.pop(seams.SEAM_AWS_ACCOUNT_POLICY, None)
+
+        def run_aws(args, profile, timeout=30):
+            value = {"sso_session": "corp"}.get(args[2], "")
+            return (0, value + "\n", "") if value else (1, "", "")
+
+        monkeypatch.setattr(deploy_profiles.engine, "run_aws", run_aws)
+        assert asyncio.run(handler._profile_status("_dev")) == "unavailable"
 
 
 _ADOPTED_SEAMS = """
@@ -496,7 +512,7 @@ class TestAnAdoptedTreeWhoseWheelCopyIsGone:
     def test_a_broken_tree_is_skipped(self, adopted_tree, tmp_path):
         (tmp_path / "fixture-app" / "backend" / "seams.py").write_text("raise RuntimeError\n")
         assert seams.provider("fixture_seam") is None
-        assert seams.aws_account_policy() is not None, "one broken tree took the wheel copies down"
+        assert seams.aws_account_policy() is not None, "one broken tree took the others down"
 
     def test_a_shipped_copy_is_never_loaded_from_its_tree(self, adopted_tree, tmp_path):
         root = tmp_path / "builtins"
