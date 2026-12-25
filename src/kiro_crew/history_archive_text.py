@@ -752,9 +752,10 @@ def _segment_digests(path: Path) -> _DigestEntry | None:
 
 #: A segment with more rows than this is digested on a background thread, so the
 #: rotation that wrote it does not hold the transcript lock for it: the first
-#: rotation of a chat that never rotated moves its whole history (seconds of
-#: digests). A rotation that runs before the digests land reads the segment back.
-_REMEMBER_INLINE_ROWS = 20_000
+#: rotation of a chat that never rotated moves its whole history (12,000 rows cost
+#: some 300 ms of digests). A rotation that runs before the digests land reads the
+#: segment back.
+_REMEMBER_INLINE_ROWS = 2_000
 #: The background digests sleep this long after each chunk of rows, so the event
 #: loop is not left waiting on the GIL while they run: they are needed only by
 #: the next rotation, which is a whole ``_SESSION_MAX_BYTES`` of rows away.

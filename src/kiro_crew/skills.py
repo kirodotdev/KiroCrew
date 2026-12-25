@@ -58,7 +58,11 @@ from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig, config_dir  # noqa: F401
 from kiro_crew.cron import referenced_skill_names  # noqa: F401
 from kiro_crew.dep_sync import normalize as normalize_distribution_name  # noqa: F401
-from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
+from kiro_crew.frontmatter import (  # noqa: F401
+    SKILL_LOADER,
+    invocation_disabled,
+    parse_frontmatter,
+)
 from kiro_crew.hooks import (  # noqa: F401
     FileTooLargeError,
     safe_read_file,
@@ -97,6 +101,7 @@ from kiro_crew.skill_runtime import listing as _listing
 from kiro_crew.skill_runtime import read_credit as _read_credit
 from kiro_crew.skill_runtime import scoped_memo as _scoped_memo
 from kiro_crew.skill_runtime import search as _search
+from kiro_crew.skill_runtime import served as _served  # noqa: F401
 from kiro_crew.skill_runtime import shared_walk as _shared_walk  # noqa: F401
 from kiro_crew.skill_runtime import versions as _versions
 from kiro_crew.skill_runtime.authoring import SkillHasNestedSkills
@@ -1246,6 +1251,7 @@ class SkillsLoader:
         version: int,
         pinned: bool = False,
         pointer_only: bool = False,
+        user_only: bool = False,
     ) -> str:
         """Rebuild an update candidate's body as the new live SKILL.md."""
         return _versions._rewrite_update_frontmatter(
@@ -1255,6 +1261,7 @@ class SkillsLoader:
             version=version,
             pinned=pinned,
             pointer_only=pointer_only,
+            user_only=user_only,
         )
 
     def _versions_root(self, target_slug: str) -> Path:

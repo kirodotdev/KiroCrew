@@ -57,6 +57,7 @@ export function AgentNotReadyDetail({
   probe,
   workloadPodNoSandbox = false,
   sandboxRemedy = '',
+  sandboxFixCommand,
 }: {
   reason: AgentNotReadyReason
   name: string
@@ -67,6 +68,9 @@ export function AgentNotReadyDetail({
   /** The prerequisite status's `sandbox_remedy` token: an AppArmor userns denial
    *  names its one fix, which needs sudo from the gateway's own account. */
   sandboxRemedy?: string
+  /** The status's `sandbox_fix_command`: an AppImage's own command, shown for
+   *  `service install` on an AppArmor denial and for `doctor` on any other failure. */
+  sandboxFixCommand?: string
 }) {
   switch (reason) {
     case 'not_offered':
@@ -121,14 +125,20 @@ export function AgentNotReadyDetail({
           {workloadPodNoSandbox && <WorkloadPodSandboxHint />}
           {sandboxRemedy === 'apparmor_userns' && (
             <div data-testid="sandbox-blocked-admin-fix">
-              <p>{i18nT('components.kiroPrerequisiteGate.sandbox_fix_needs_administrator')}</p>
-              <CopyCommand><code>kirocrew service install</code></CopyCommand>
+              {sandboxFixCommand
+                ? <><p>{i18nT('components.kiroPrerequisiteGate.sandbox_fix_appimage')}</p><CopyCommand><code>{sandboxFixCommand}</code></CopyCommand></>
+                : <><p>{i18nT('components.kiroPrerequisiteGate.sandbox_fix_needs_administrator')}</p><CopyCommand><code>kirocrew service install</code></CopyCommand></>}
             </div>
           )}
-          <p className="text-muted">
-            {i18nT('components.kiroPrerequisiteGate.run_kirocrew_doctor_on_the_gateway_host_for_a_ful')}
-          </p>
-          <CopyCommand><code>kirocrew doctor</code></CopyCommand>
+          {/* An AppImage puts no `kirocrew` on the PATH: only its own command can run there. */}
+          {!(sandboxFixCommand && sandboxRemedy === 'apparmor_userns') && (
+            <>
+              <p className="text-muted">
+                {i18nT('components.kiroPrerequisiteGate.run_kirocrew_doctor_on_the_gateway_host_for_a_ful')}
+              </p>
+              <CopyCommand><code>{sandboxFixCommand ?? 'kirocrew doctor'}</code></CopyCommand>
+            </>
+          )}
         </div>
       )
     case 'agent_specs_missing':

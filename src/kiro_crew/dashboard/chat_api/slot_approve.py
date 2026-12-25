@@ -777,6 +777,12 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     # Read while still pending: names the row the frame below settles.
     resolved_mid = (owner.approval_instance(request_id) or "") if request_id else ""
     if request_id:
+        if (request_app or _shared_crew_teammate(request)) and (
+            request_id in owner._deferred_approvals
+        ):
+            # The agent went on from this card, so the words would reach it on a turn
+            # that has the owner's approval settings. Only the owner's may.
+            rejection_reason = ""
         if rejection_reason:
             # Kept before the future settles (nothing awaits in between), so the
             # runner the settlement wakes finds it; dropped again if this click

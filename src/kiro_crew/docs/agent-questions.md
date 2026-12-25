@@ -14,19 +14,27 @@ Use `ask_question` when a dashboard user needs to choose or supply an answer bef
 
 ```json
 {
+  "background": "The nightly job failed on both deployments after the 02:00 release.",
+  "why_you": "Only you know which deployment the customer demo uses today.",
   "questions": [
     {
       "header": "SCOPE",
       "question": "Which deployment should I investigate?",
+      "recommended": "Production",
+      "recommended_reason": "Its error rate rose first.",
       "options": [
-        {"label": "Production", "description": "Current production deployment"},
-        {"label": "Staging", "description": "Pre-production deployment"}
+        {"label": "Production", "description": "Current production deployment",
+         "consequence": "I read live logs; nothing is restarted."},
+        {"label": "Staging", "description": "Pre-production deployment",
+         "consequence": "Production stays failing until I am done with staging."}
       ],
       "multiSelect": false
     }
   ]
 }
 ```
+
+The person may read the card later in the notification center, away from the chat and with no context, so write it to stand alone: what led here, why only they can decide, what each option leads to later, and which option you recommend and why. Leave out any part you cannot say truthfully.
 
 | Field | Requirement |
 |---|---|
@@ -37,7 +45,14 @@ Use `ask_question` when a dashboard user needs to choose or supply an answer bef
 | `options[].label` | Required text; truncated to 200 characters. |
 | `options[].description` | Optional text; truncated to 500 characters. |
 | `multiSelect` | Optional boolean; false by default. |
+| `background` | Optional text: what led to the question; truncated to 1,500 characters. |
+| `why_you` | Optional text: why only the person can decide; truncated to 500 characters. |
+| `recommended` | Optional: the label of the option you recommend; one that names no option is dropped. |
+| `recommended_reason` | Optional text: why you recommend it; truncated to 500 characters. |
+| `options[].consequence` | Optional text: what choosing it leads to later; truncated to 500 characters. |
 | `timeout_secs` | Optional integer validated from 15 through 540, accepted for compatibility but never read, so the tool's inputSchema does not advertise it. The gateway sets the card's wait window. |
+
+The tool advertises `background`, `why_you`, `recommended`, `recommended_reason` and `options[].consequence` only while Smart notification (`dashboard.smart_notification`) is on; it accepts them either way. Of these, a text cut to its limit ends in `…`, and one more than four times its limit is dropped.
 
 Malformed nested questions and options are skipped; the request fails when no valid question remains. Duplicate normalized question text or option labels are rejected. The frontend limits a typed custom answer to the server's per-answer bound (1,482 characters, sized so four maximum-length questions and answers always fit one tool result), and the server still refuses a set of answers whose combined tool result, after credential redaction, would exceed 8,000 characters (`answers_too_long`); the card then tells you to shorten them rather than to retry.
 

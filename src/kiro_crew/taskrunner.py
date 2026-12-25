@@ -321,6 +321,8 @@ class TaskRunner:
         self._start_ids_in_flight: set[str] = set()
         self._plan_task: asyncio.Task | None = None  # type: ignore[type-arg]
         self._on_tool_approval: Callable[[LLMEvent], Awaitable[bool]] | None = None
+        # Told the id of a run the person deleted, or cancelled while it was paused.
+        self._on_run_dropped: Callable[[str], None] | None = None
         self._stall_cancelled_ids: set[str] = set()
         # Set once by ``begin_shutdown`` when the gateway starts to stop; a run
         # driver then leaves its run for the next gateway instead of ending it.

@@ -823,7 +823,19 @@ class HistoryRewriteCoordinator:
         message_lines = lines[1:] if metadata_line else lines[:]
         if not message_lines:
             return 0
-        metadata_bytes = len(metadata_line.encode("utf-8"))
+        # A file with no metadata line gets one here, so a truncating save pinned
+        # at generation 0 sees this rotation too. Built before the rows are picked:
+        # its bytes count against the budget.
+        new_header = ""
+        if not metadata_line:
+            header = {
+                "_type": "metadata",
+                "last_consolidated": 0,
+                "rotated_at": _history_facade().metadata_now_iso(),
+                "rotation_generation": 1,
+            }
+            new_header = json.dumps(header) + "\n"
+        metadata_bytes = len((metadata_line or new_header).encode("utf-8"))
         if drop_at_most is None and metadata_line:
             # An append's rotation leaves the rows a dashboard save wrote as its
             # open window (and those after it): the tab would write them back next
@@ -966,6 +978,8 @@ class HistoryRewriteCoordinator:
                 metadata_line = json.dumps(metadata) + "\n"
             except json.JSONDecodeError:
                 pass
+        else:
+            metadata_line = new_header
 
         # Synced before the rename, as compaction is: an unsynced replacement can
         # come back empty after a power loss, and the kept rows are in no archive.

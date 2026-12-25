@@ -21,21 +21,15 @@ setup dialog walks you through what this computer needs, one step at a time:
 1. **Give Kiro Crew access to your computer.** Turn on Computer Use switches the feature on.
    Your open chats restart so they pick up the new tools; your messages stay.
    Not now closes the dialog and changes nothing.
-2. **Install the driver**, when this computer uses the open-source driver (see
-   [The driver](#the-driver)).
-3. **The desktop session check**, with the open-source driver on Windows and
-   Linux. On macOS the built-in driver needs no install or session step; its two
-   privacy permissions show on the Setup card (see [macOS](#macos)).
-4. **Verify**, with the open-source driver and with the built-in Linux and macOS
-   drivers. Kiro Crew lists your windows, reads one window's controls and takes
-   one picture. The check never clicks or types. The built-in drivers check only a
-   window they may use and keep no picture (see
+2. **Verify**, on Linux and macOS. Kiro Crew lists your windows, reads one
+   window's controls and takes one picture. The check never clicks or types. It
+   checks only a window it may use and keeps no picture (see
    [The built-in Linux driver](#the-built-in-linux-driver) and
-   [The desktop check on macOS](#the-desktop-check-on-macos)).
-5. **Ready.** With the open-source driver and the built-in Linux and macOS
-   drivers, the dialog says Ready only after the check passed. With the built-in
-   Windows driver, Ready means Computer Use is on and Kiro Crew runs in a desktop
-   session it supports. No desktop check runs there yet.
+   [The desktop check on macOS](#the-desktop-check-on-macos)). On macOS its two
+   privacy permissions show on the Setup card (see [macOS](#macos)).
+3. **Ready.** On Linux and macOS the dialog says Ready only after the check
+   passed. On Windows, Ready means Computer Use is on and Kiro Crew runs in a
+   desktop session it supports. No desktop check runs there yet.
 
 The dialog keeps its place on the gateway, so you can close it at any point and
 pick up where you left off. If an agent's computer-use call was refused because
@@ -43,11 +37,10 @@ setup is not finished, the chat shows a **Set up Computer Use** button under tha
 call, which opens the same dialog.
 
 The **Setup** card on the same Settings page shows the state at a glance: whether
-Computer Use is on, the driver and its version, each permission (on macOS until the
-desktop check passed) and the desktop session. It offers one
-button for whatever is missing, **Restart driver** when the driver is installed,
-**Run check** once Computer Use is ready or after a failed check (with the
-open-source driver and the built-in Linux and macOS drivers), and a folded **Diagnostics**
+Computer Use is on, the driver, each permission (on macOS until the desktop check
+passed) and the desktop session. It offers one button for whatever is missing,
+**Run check** once Computer Use is ready or after a failed check (on Linux and
+macOS), and a folded **Diagnostics**
 list to include when you report a problem, which also lists anything that works
 differently on this computer.
 
@@ -62,22 +55,51 @@ settings API that names it is refused, and so is a hand edit of it under
 
 ## The driver
 
-Kiro Crew has two drivers: the **built-in driver** (its own, on macOS, Windows
-and Linux) and the **open-source driver** (the MIT-licensed cua-driver project).
-On Windows and Linux it uses the built-in driver
-unless you set `"driver": "upstream"` in `computer_use.json` in Kiro Crew's data
-folder; the setup dialog then installs the open-source driver. On Linux the
-open-source driver stays available this way for now, as a way back if the
-built-in driver does not work for you, until a coming release removes it (see
-[Linux](#linux)). On macOS Kiro Crew
-uses the built-in driver; the open-source driver is not offered on macOS, and choosing it there
-shows as not supported. The open-source driver is not bundled: the install
-downloads one pinned release from the project's official GitHub releases, and
-Kiro Crew checks its size and checksums before it
-runs anything. A file that does not match is never run, and the check repeats
-every time the driver starts. The driver's telemetry and update checks are
-turned off, and the agent never talks to the driver directly: every call still
-goes through Kiro Crew's own checks first.
+Kiro Crew drives the desktop with its own built-in driver on macOS, Windows and
+Linux. Nothing is downloaded and there is no driver to choose. The agent never
+talks to the driver directly: every call still goes through Kiro Crew's own
+checks first.
+
+### If you used the downloaded driver
+
+Earlier releases could download the open-source driver and run it on Windows and
+Linux when `computer_use.json` held `"driver": "upstream"`. Kiro Crew no longer
+runs the downloaded driver, and it no longer reads `driver` in
+`computer_use.json`. The setting stays in the file and does nothing.
+
+- **Windows:** Computer Use now runs the built-in Windows driver. A key press
+  takes your keyboard focus, and the result says so. A click at a point presses
+  the control Windows reports there, or it is refused. A drag, a right or middle
+  click and a click where Windows reports no control work only as a real-cursor
+  gesture the agent asks for by name, which moves your cursor (see
+  [Windows](#windows)).
+- **Linux:** the built-in Linux driver has been the default for two releases,
+  and it is now the only one. A key press takes your keyboard focus. On a Wayland
+  desktop, apps under XWayland get no key presses, no clicks at a point and no
+  screenshots. A `DISPLAY` that names a network X server (such as `ssh -Y`) or a
+  socket path is refused. A window that another window covers is not captured. See
+  [Linux](#linux) for the rest.
+- **macOS:** `"driver": "upstream"` used to keep Computer Use off with a reason.
+  Computer Use now runs the built-in macOS driver once you turn it on.
+
+The setup dialog no longer has **Install driver**, **Restart driver** or
+**Use the built-in driver**. **Reset setup** now forgets only the desktop check's
+result, so setup asks for the check again.
+
+At the next start, Kiro Crew removes the downloaded driver's files from
+`computer-use/` in its data folder (`~/.kiro/crew` by default) and logs one line
+that says so. Nothing else is touched: `computer_use.json` and the desktop check's
+result stay, and a `driver` folder that holds a file of your own stays whole. A file that is in use, such as one an old driver process
+still holds on Windows, is removed at a later start. A link in place of one of
+those files or folders is left as it is and never followed.
+
+If a later Kiro Crew no longer removes them, you can delete them yourself while
+Kiro Crew is stopped. In `computer-use/` in Kiro Crew's data folder, delete the
+folder `driver/0.47.8`, every folder in `driver` whose name starts with
+`.staging-`, the `home` folder, and the files `install.json`, `install.tmp`,
+`setup-state.json` and `setup-state.tmp`. Delete `driver` itself only if it is
+then empty. Leave `desktop-check.json` and `computer_use.json` as they
+are.
 
 ## macOS
 
@@ -305,10 +327,8 @@ hand.
 
 ## Windows
 
-Windows has no permission screen for this. With the built-in driver, setup only
-checks that Kiro Crew runs in your signed-in desktop session; no desktop check
-runs yet. With the open-source driver, setup installs it when needed, checks the
-session, then verifies.
+Windows has no permission screen for this. Setup only checks that Kiro Crew runs
+in your signed-in desktop session; no desktop check runs yet.
 
 Every computer-use call needs your signed-in Windows desktop. Kiro Crew started as
 a service, or over SSH, runs in Session 0, which has no desktop, so every call is
@@ -317,15 +337,7 @@ refused as not supported on this platform, with the reason. That includes
 when Kiro Crew cannot read which session it runs in, and setup then says no
 desktop session was found.
 
-With the open-source driver, clicks, typing and scrolling are delivered to the
-window in the background, so your pointer does not move. Some windows (browsers,
-some toolkits) refuse background input. The agent can then click the control
-itself rather than a point in the window; a refused drag, key press, typing or
-scroll is reported. The agent cannot have this driver bring a window forward
-instead: input sent that way could land in a window kept on top, Kiro Crew's own
-included.
-
-Kiro Crew's own Windows driver has no per-process input delivery, so a keystroke
+The Windows driver has no per-process input delivery, so a keystroke
 takes your keyboard focus. A click at a point on the screen presses the control
 Windows reports there (a button, check box, radio button, list or tree item, menu
 item, tab or link) if the agent last read it there, without moving your cursor, or it is
@@ -354,19 +366,18 @@ way. The agent cannot press the
 Windows shortcuts that act on your whole desktop instead of in its app (show the
 desktop, switch apps or virtual desktops, start a taskbar app, open Start, Search,
 Run, Task Manager, File Explorer, Settings or another system panel, or lock the
-screen): with either driver they are
-refused before anything is sent. Because a key press takes your keyboard focus, the Setup card's
-Diagnostics list shows clicking and typing without taking focus as No on the
-built-in driver.
+screen): they are refused before anything is sent. Because a key press takes
+your keyboard focus, the Setup card's Diagnostics list shows clicking and typing
+without taking focus as No.
 
-When the agent opens an app, with either driver, Windows is asked to show the
+When the agent opens an app, Windows is asked to show the
 app's window without making it the active one, so your keyboard focus stays in
 your window. The new window still opens on top of yours. An app can still come
 forward: one that starts through a small launcher, as Microsoft Store apps do,
 opens its window from another process, and any app can bring itself forward
 later.
 
-The built-in driver never takes a picture of a layered window, such as a
+The driver never takes a picture of a layered window, such as a
 see-through overlay or a floating widget, because asking one to draw itself for a
 picture can crash its app. The agent still reads the window's controls, and the
 result says why there is no picture.
@@ -377,35 +388,7 @@ Linux uses Kiro Crew's built-in driver (see
 [The built-in Linux driver](#the-built-in-linux-driver)). Setup installs nothing:
 it checks your desktop session, then runs the desktop check.
 
-For now the open-source driver is still available as a way back, until a coming
-release removes it: set `"driver": "upstream"` in `computer_use.json` in
-Kiro Crew's data folder (`~/.kiro/crew` by default). Where Kiro Crew's sandbox
-protects that file, a hand edit is held for review and is not in effect until you
-apply it: the bell shows a note, and **Settings → Security** or
-`kirocrew config pending` applies it. If you need it, please also file an issue
-saying what the built-in driver could not do.
-
-With the open-source driver, setup installs it, then detects your desktop:
-an X11 session, or a Wayland desktop with XWayland, plus the accessibility
-(AT-SPI) bus that apps use to describe their controls. On Wayland only apps that
-run under XWayland are visible; native Wayland windows are not listed or
-captured, and a Wayland session with no X server at all is reported as not
-supported. On Wayland your desktop may ask you to approve screen sharing the
-first time the agent takes a picture: choose **Allow**. Some compositors let no
-app move the pointer or read other windows, and those actions are refused rather
-than faked.
-
-Clicking a control, typing into a field and setting a value happen in the
-background. Background key presses, scrolling and coordinate clicks or drags
-need a virtual input device (write access to `/dev/uinput`); when it is missing
-they are refused by name rather than faked, and the agent can click the control
-itself instead (a drag has no such route). The Setup card's **Diagnostics** list says
-what is not available on your desktop.
-
 ### The built-in Linux driver
-
-Kiro Crew's own Linux driver runs with the setting `auto`, the default, and with
-`"driver": "native"` in `computer_use.json`.
 
 The built-in driver drives an X11 desktop session, and it always needs the
 accessibility (AT-SPI) bus. It treats the session as Wayland when
@@ -429,8 +412,8 @@ window as the one capability.
   and the native Wayland windows together. An XWayland app that
   publishes no accessibility tree, such as a Tk, Java or Wine app, is still
   listed, and reading it says it has no tree, since nothing else reaches it
-  there. For screenshots of XWayland apps, set `"driver": "upstream"` to use
-  the open-source driver. If you run an X server of its own (such as Xvfb) inside
+  there. For screenshots of XWayland apps, log in with an X11 session. If you
+  run an X server of its own (such as Xvfb) inside
   a Wayland session, start Kiro Crew without the Wayland variables to drive that
   X server with input; this does not help on XWayland, which Kiro Crew recognises
   without them.
@@ -448,7 +431,8 @@ Close windows you do not need, then list again.
 
 A `DISPLAY` that names an X server over the network, such as an `ssh -Y` one, or
 by a socket path is refused as on an X11 desktop, because Kiro Crew does not use
-such a server. The refusal names the way back to the open-source driver.
+such a server. The refusal says to run Kiro Crew on the computer whose desktop it
+should control, with a local `DISPLAY` such as `:0`.
 
 When Kiro Crew runs as a service (the installed Linux service, or a systemd user
 unit), it does not inherit `DISPLAY` or `XAUTHORITY` from your desktop login. The
@@ -579,7 +563,7 @@ all of these hold:
   long `KIROCREW_HOME` is refused with the length it needs.
 
 Only you turn it on, in Settings > Computer Use on the computer that runs it: Start
-sets the built-in Linux driver and turns the private desktop on, and Stop turns it
+turns the private desktop on, and Stop turns it
 off again, even where your organization's policy turns Computer Use off. While a
 change made outside Kiro Crew to `computer_use.json` waits for review in Settings >
 Security, Start and Stop change nothing until you apply or discard it. Start does
@@ -626,9 +610,6 @@ While it is off on such a computer, the agent's Computer Use calls answer that n
 screen is attached and that you can start a private desktop in
 Settings > Computer Use (or that it needs programs installed first). The agent tells
 you so once rather than retrying, and never starts a display of its own.
-The private desktop is offered only with the built-in driver. While the open-source
-driver is selected, Settings shows no private desktop and its calls answer as they
-always have.
 While it is on, Computer Use uses only the private desktop, never another display of
 your account. It does not open Flatpak or Snap apps; open an app installed from your
 system's own packages. A desktop check you passed on it stays valid when it starts
@@ -1034,23 +1015,6 @@ macOS applies a new permission only to a freshly started process: quit and
 reopen the app the card names (the one that started Kiro Crew). Make sure the
 switch you turned on is for that app.
 
-**macOS says the open-source driver is not supported.** It is not offered on
-macOS, and it will be removed from Kiro Crew. Choose **Use the built-in driver**
-in the setup dialog, or set the driver to **auto** or **native**.
-
-**Setup says the open-source driver will be removed.** You chose it with
-`"driver": "upstream"`. It stays available for now, but a coming release removes
-it. Set the driver back to **auto** to use the built-in driver, and report
-anything it cannot do for you. On Linux, the Setup card also says when the
-built-in driver refuses your session (a `DISPLAY` over the network, such as an
-`ssh -Y` one, or a socket path) or only reads it (a Wayland desktop with
-`DISPLAY` set, where XWayland apps get no key presses, clicks at a point or
-screenshots).
-
-**The driver is not answering.** Choose **Restart driver** on the dialog or the
-Setup card. If it keeps happening, include the **Diagnostics** list when you
-report it.
-
 **An app stopped responding while the agent used it.** On Windows, Kiro Crew
 checks that the app's window answers before each action into it. When it does
 not, or when an earlier action is still stuck in it, the agent is told the app
@@ -1072,20 +1036,6 @@ the app takes but does not answer within about 2 seconds, such as one that opens
 an alert, ends there: the agent is told it may have landed and checks the window
 before it clicks again, and it does not try another way to click the same
 control.
-
-**The driver download failed.** Nothing was installed. A network that blocks
-GitHub downloads stops the install: allow `github.com` and
-`objects.githubusercontent.com`, then choose **Try the install again**.
-
-**Setup says the driver was stopped.** The download and
-every check passed, but the system stopped the driver the moment it ran (on
-Linux this shows as "signal 9", on Windows as "access denied" or "blocked by
-policy"). On a managed computer this is usually endpoint security software that
-has not been told to allow it. Ask your IT team to allow the open-source driver. Until then,
-on Linux or Windows choose **Use the built-in driver**, which sets the driver back to
-**auto**: Computer Use keeps working on the built-in driver. Kiro Crew tries the
-open-source driver once per install, **Restart driver** or Kiro Crew restart,
-and never tries to get around the block.
 
 **The desktop session reads Background service (Session 0).** Kiro Crew is
 running as a background service, which has no desktop. Start Kiro Crew from your
@@ -1144,8 +1094,7 @@ start a private desktop instead (see
 keystrokes or clicks at a point or capture a window on a Wayland desktop. It still
 reads windows and acts on their controls. On a session with no `DISPLAY`, log in
 with an X11 session for keystrokes, clicks at a point and window capture. With
-`DISPLAY` set, or on XWayland, set `"driver": "upstream"` to use the
-open-source driver, which captures XWayland apps, or log in with an X11 session.
+`DISPLAY` set, or on XWayland, log in with an X11 session too.
 If the display it names is an X server of its own, such as Xvfb, start Kiro Crew
 without `WAYLAND_DISPLAY` and `XDG_SESSION_TYPE=wayland`.
 
@@ -1157,9 +1106,7 @@ itself, rather than at a point or with a key press.
 **The built-in Linux driver says an XWayland app publishes no accessibility
 tree.** Tk, Java without its accessibility bridge and Wine apps publish none, and
 on a Wayland desktop the built-in driver reaches a window only through its tree.
-Log in with an X11 session, where Kiro Crew can click such a window at a point,
-or set `"driver": "upstream"` to use the open-source driver, which captures
-XWayland apps.
+Log in with an X11 session, where Kiro Crew can click such a window at a point.
 
 **The built-in Linux driver says an app was started with `NO_AT_BRIDGE` set.**
 That environment variable, set to `1`, turns off the accessibility bridge of
@@ -1170,8 +1117,13 @@ cause. Close the app, then start it again without the variable, or ask the agent
 to launch it. An app Kiro Crew launches never gets the variable, even when Kiro
 Crew itself was started with it, so its controls can be read.
 
-**Setup keeps failing.** **Reset setup** removes the driver Kiro Crew installed
-and starts the walk over. It does not remove any permission you granted.
+**Setup keeps failing.** Press **Run check** again after you fix what the dialog
+names. Where setup offers **Reset setup**, it forgets the desktop check's result and
+starts the walk over. It does not remove any permission you granted.
+
+**Setup no longer offers Install driver or Restart driver.** Kiro Crew no longer
+runs the downloaded driver, so there is nothing to install or restart (see
+[If you used the downloaded driver](#if-you-used-the-downloaded-driver)).
 
 ## What is off limits
 
@@ -1196,15 +1148,13 @@ and starts the walk over. It does not remove any permission you granted.
   Store package folder, Kiro Crew asks Windows directly whether your account could
   change it, without changing anything. A
   per-user install, a copy in another folder or on another drive, a gateway running
-  with administrator rights or as 32-bit Python on 64-bit Windows, and the
-  downloaded driver are refused with a reason that says what to do: install the app
-  for all users, fix the permissions of the folder the reason names, restore the
-  default permissions of the system program that shows a window such as Settings,
-  start the app from its install folder rather than through a link, run the gateway
-  as a standard user on 64-bit Python, use the built-in driver, or empty
-  `allowed_apps` and block apps with `extra_denied_apps` instead. Under a non-empty
-  list the downloaded driver on Windows starts no app. When the built-in driver
-  cannot load, the refusal says so rather than suggesting another driver. On a
+  with administrator rights or as 32-bit Python on 64-bit Windows are refused with
+  a reason that says what to do: install the app for all users, fix the
+  permissions of the folder the reason names, restore the default permissions of
+  the system program that shows a window such as Settings, start the app from its
+  install folder rather than through a link, run the gateway as a standard user on
+  64-bit Python, or empty `allowed_apps` and block apps with `extra_denied_apps`
+  instead. When the built-in driver cannot load, the refusal says so. On a
   32-bit gateway on 64-bit Windows, windows of packaged apps such as Settings are
   listed under their host's name rather than their title, whatever the list holds.
   On macOS and Linux an entry still matches the app's name for now.

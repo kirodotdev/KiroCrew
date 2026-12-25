@@ -59,6 +59,12 @@ def _clean_cache():
     probe.clear_probe_cache()
 
 
+@pytest.fixture(autouse=True)
+def _no_host_saved_path(_floor_monkeypatch):
+    """A Windows host's registry PATH must not add folders to the re-check's search."""
+    _floor_monkeypatch.setattr("kiro_crew.env_windows_path.persisted_path_additions", lambda: ())
+
+
 def _stub_resolvers(
     monkeypatch,
     *,
@@ -1757,6 +1763,30 @@ class TestRecheckEndpoint:
         assert kwargs["operation"] == "acp_backend_recheck"
         assert kwargs["outcome"] == "success"
         assert kwargs["resources"] == ACP_BACKEND_CLAUDE
+
+    @pytest.mark.parametrize(
+        ("installed", "status", "error"),
+        [(probe.INSTALLED, 200, ""), (probe.MISSING, 503, "saved_path_read_failed")],
+    )
+    def test_a_too_long_path_is_a_failed_read(self, monkeypatch, caplog, installed, status, error):
+        """Windows refuses a PATH over its length limit; the old PATH is still probed and audited."""
+        from kiro_crew.dashboard.handlers import acp_backend_status as handler
+
+        recorder, too_long = MagicMock(), MagicMock(side_effect=ValueError("too long"))
+        monkeypatch.setattr(handler, "sel", lambda: recorder)
+        monkeypatch.setattr(handler.env_windows_path, "persisted_path_additions", lambda: ("x",))
+        monkeypatch.setattr(handler, "extend_process_path", too_long)
+        monkeypatch.setattr(handler, "_recheck", lambda backend: {"installed": installed})
+
+        response = asyncio.run(
+            handler.api_acp_backend_recheck(_request(json_body={"backend": ACP_BACKEND_CLAUDE}))
+        )
+
+        assert response.status == status
+        assert json.loads(response.text or "{}").get("code", "") == error
+        assert "Quit the terminal or desktop app" in caplog.text
+        recorder.log_api_access.assert_called_once()
+        assert recorder.log_api_access.call_args.kwargs["error"] == error
 
     def test_a_raising_reprobe_records_no_success(self, monkeypatch):
         """The audit follows the work, so it cannot claim an outcome that did not happen.

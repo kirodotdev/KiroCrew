@@ -269,8 +269,8 @@ Supported topologies:
 |---|---|---|
 | Direct tailnet listener (off by default), Linux | yes, by stable user id | `whois`, no token |
 | Direct tailnet listener, macOS and Windows | yes (code path, unverified on those systems) | same |
-| `tailscale serve` to loopback, Linux with `tailscaled` as root | yes, by login | token plus derived set |
-| `tailscale serve` to loopback, macOS, Windows, Linux with a non-root `tailscaled` | no, Unattributed | token plus derived set |
+| `tailscale serve` to loopback, Linux with `tailscaled` as root, macOS with the standalone Tailscale app's root network extension | yes, by login | token plus derived set |
+| `tailscale serve` to loopback, Windows, Linux with a non-root `tailscaled`, a macOS daemon running as the gateway's user, the macOS App Store build | no, Unattributed | token plus derived set |
 | Widened bind reached on a tailnet address | yes, by login, attribution only | token |
 
 The serve and widened-bind rows require the existing identity-trust opt-in
@@ -286,24 +286,36 @@ Loopback alone is not proof of a trusted proxy: a loopback request carrying any
 forwarding header (`origin.is_proxied_request`) is never the local operator, and
 its forwarded address is attributed only through the daemon. Under the preview it is read
 only after the kernel proves the client end of the loopback socket belongs to `tailscaled`
-(`tailnet_proxy_proof.loopback_client_is_daemon`, Linux only; elsewhere the serve row
+(`tailnet_proxy_proof.loopback_client_is_daemon`, Linux and macOS; elsewhere the serve row
 never resolves and such a caller is Unknown). Without the preview the proof does not run,
 so the daemon still names the peer and an off-list login is denied on every platform,
-as before. Only a `tailscaled` running as root is
+as before. Only a Tailscale daemon running as root is
 that proof (any user can name a process `tailscaled`), so a local token holder adding `X-Forwarded-For` is Unknown,
-not the person it names. Under the preview, without the proof the allowlist still
+not the person it names. On Linux the socket owner comes from `/proc/net/tcp{,6}` and the
+daemon is a process named `tailscaled`. On macOS (`tailnet_proxy_proof_darwin`) `netstat -anv`
+names the pid that last used the client socket, the executable name from `proc_pidpath` must be `tailscaled` or the Tailscale network extension
+(`io.tailscale.ipn.macsys.network-extension`, the standalone build's root extension and the only one verified on a real Mac; the App Store build's extension is not accepted) for that
+pid (the app, the CLI and a different root process holding the socket are not the daemon), and
+`platform_compat.darwin_uid_for_pid` (`proc_pidinfo`) gives its effective uid, which must be root's or a running
+Tailscale daemon's and not the gateway's. All of it runs as an unprivileged user. The holder
+is read from the fixed columns around the `process:pid` field because the process picks its
+own name, and a netstat table without that column (`proof_support` reports
+`platform_unprovable`) proves nothing. A name cut at a line break leaves its kernel columns on the first line, which keeps
+its endpoints but has no holder, and its continuation line clears the holder of the row
+it continues; a continuation before any row makes the table unreadable. The lookup requires exactly one matching `ESTABLISHED` row with an intact
+holder; a duplicate still counts even if its holder is unreadable. Under the preview, without the proof the allowlist still
 decides admission (`tailnet.forwarded_peer_refusal`): a forwarded tailnet request is admitted, as
 Unknown, only when the daemon's `whois` of its single forwarded address names an
 allowlisted login, and refused otherwise, so access never widens where names cannot
 be proven. Without the preview the serve path is as before: an unresolved peer falls
 through to token auth (fail-open on availability, `rfc-tailnet-dashboard-access`).
 
-Supported matrix for the serve row: Linux with `tailscaled` running as root names
-people; Linux with a non-root `tailscaled`, macOS and
-Windows admit allowlisted people as Unknown. macOS gives an unprivileged process no
-owner for another user's loopback socket, Windows has no such check in this build,
-and `tailscale serve` does not register its loopback connections for a `whois` by
-port. The direct tailnet listener names people on every platform. When it is active,
+Supported matrix for the serve row: Linux with `tailscaled` running as root and macOS
+with a root Tailscale daemon (the standalone app's network extension) name people; Linux with a
+non-root `tailscaled`, a macOS daemon running as the gateway's own user, the macOS App Store build, and
+Windows admit allowlisted people as Unknown. Windows has no owner lookup for a
+loopback socket in this build, and `tailscale serve` does not register its loopback
+connections for a `whois` by port. The direct tailnet listener names people on every platform. When it is active,
 `attribution` is `available` and the capabilities carry `attribution_via:
 tailscale_direct` and `tailnet_direct` (`state`, `reason`, `method`, `urls`,
 `owner_login`, `addresses`). Otherwise, when identity trust is on and
@@ -991,7 +1003,7 @@ no direct link right now and does not ask for the setting. A gateway that report
 
 The phone dialog keeps its token-carrying QR and sign-in link under an Advanced fold
 for devices without Tailscale. People adds the device-owner caveat under the list,
-and the macOS empty state (`platform_unprovable`) points at the direct link.
+and the empty state for an unprovable serve connection (`platform_unprovable`, `daemon_same_user`) points at the direct link.
 
 ### AWS SSM invites
 

@@ -1217,6 +1217,14 @@ async def api_crons_create(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "'every' must be an integer", "code": "invalid_every"}, status=400
             )
+        from kiro_crew.cron_service.fields import refuse_every_past_ceiling
+
+        try:
+            # An app's own request keeps what main accepted (_app_caller, cron_shared.py).
+            if not _app_caller(request):
+                refuse_every_past_ceiling(every)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc), "code": "invalid_every"}, status=400)
         schedule_kwargs = {"every_secs": every}
         if cron_expr:
             # Both arrived; `every` is the one this route has always used, so the
@@ -1743,6 +1751,27 @@ async def api_cron_update(request: web.Request) -> web.Response:
             update_flag_warnings.append(
                 "'every' is empty or zero, so the schedule was left unchanged"
             )
+        from kiro_crew.cron_service.fields import refuse_every_past_ceiling
+
+        try:
+            # The store's own conversion (apply_job_update); a value it refuses is its to refuse.
+            new_every = int(body["every"])
+        except (ValueError, TypeError, OverflowError):
+            new_every = None
+        try:
+            # An app's own request keeps what main accepted (_app_caller, cron_shared.py).
+            if not _app_caller(request):
+                refuse_every_past_ceiling(new_every)
+        except ValueError as exc:
+            # A job saved with a longer interval keeps it when the edit resends it. A
+            # missing job, or a request that also names a cron, keeps the store's refusal.
+            stored = await state.crons.get_job_async(job_id)
+            if (
+                stored is not None
+                and not body.get("cron")
+                and stored.schedule.every_secs not in (new_every, body["every"])
+            ):
+                return web.json_response({"error": str(exc), "code": "invalid_every"}, status=400)
     if "timezone" in body:
         tz_val = (body["timezone"] or "").strip()
         if tz_val and not is_valid_timezone(tz_val):
@@ -1861,8 +1890,14 @@ async def api_cron_enable(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "enabled must be a boolean", "code": "invalid_enabled"}, status=400
         )
+    from kiro_crew.cron import CronTurnOnRefused
+
     try:
         ok = await state.crons.enable_job_async(job_id, enabled=enabled)
+    except CronTurnOnRefused as exc:
+        # A page refresh script turns on only while today's policy would let it run,
+        # decided under the store's lock (``CronService._enable_job_locked``).
+        return web.json_response({"error": str(exc), "code": "refresh_script_refused"}, status=409)
     except CronStoreBusy:
         return web.json_response(_CRON_BUSY_BODY, status=_CRON_BUSY_STATUS)
     except CronStoreUnreadable as exc:

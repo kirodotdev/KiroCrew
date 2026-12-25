@@ -1066,7 +1066,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
       refused. A session ``token_auth`` attributes to an installed app (``request["app"]``)
       is also held to that app's ``permissions.api`` scope, as the app's token is;
     * any other caller (a ``local_only=False`` deployment reclassifies strict paths
-      as mixed, so a browser session can arrive here) must be the owner.
+      as mixed, so a browser session can arrive here): the owner or a Crew teammate.
     """
     # Only authentication middleware publishes ``internal_auth``, and only on a
     # constant-time ``X-Internal-Secret`` match -- a request header claiming to
