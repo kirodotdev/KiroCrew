@@ -16,7 +16,6 @@ The shell request is replayed from the committed live capture. The write and
 ``_meta.goose.toolCall``.
 """
 
-# guard-tier: not a member -- __file__ only finds frame fixtures; iterdir read a temp dir
 from __future__ import annotations
 
 import asyncio
