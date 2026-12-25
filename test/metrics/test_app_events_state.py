@@ -235,9 +235,15 @@ def test_a_kept_folder_that_does_not_open_keeps_the_name(tmp_path, monkeypatch):
     def busy(path):
         raise OSError(errno.EMFILE, "Too many open files")
 
+    (tdir / ae.CONSENT).write_text('{"v":2,"recording":true,"epoch":"0123456789abcdef"}')
     monkeypatch.setattr(platform_compat, "pin_directory", busy)
     assert ae._holds_rows(tmp_path / "app")
     assert not ae._forgettable(tmp_path / "app")
+    # The consent write's own open fails the same way: the name still stays, and the file
+    # is not touched.
+    monkeypatch.setattr(ae, "_holds_rows", lambda root: False)
+    assert not ae._forgettable(tmp_path / "app")
+    assert json.loads((tdir / ae.CONSENT).read_text())["recording"] is True
 
 
 def test_a_link_at_a_kept_telemetry_folder_is_not_followed(tmp_path):
