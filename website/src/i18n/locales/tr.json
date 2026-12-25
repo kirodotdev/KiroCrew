@@ -16333,7 +16333,14 @@
         "off_failed": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı",
         "off_failed_updated": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı · {{ago}} güncellendi",
         "not_recording": "Yenilemeler duraklatıldı: Crew şu anda sayfa verilerini kaydetmiyor.",
-        "bot_paused": "Bu Bot duraklatıldığı sürece yenilemeler de duraklatılır."
+        "bot_paused": "Bu Bot duraklatıldığı sürece yenilemeler de duraklatılır.",
+        "summary_off": "{{source}} özeti kapalı",
+        "summary_off_teammate": "{{source}} özeti kapalı · Crew sahibi açar",
+        "summary_turn_on": "Aç (model kredisi harcar, günde en fazla {{calls}} çağrı)",
+        "summary_on": "{{source}} özeti açık",
+        "summary_turn_off": "Kapat",
+        "summary_definition": "{{sources}} okur: “{{prompt}}”",
+        "summary_refused": "{{source}} özeti kapalı: güvenlik politikası bunu reddediyor"
       }
     },
     "migrationPage": {

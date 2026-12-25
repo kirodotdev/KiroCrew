@@ -399,6 +399,14 @@ def package_save_lock(slug: str) -> Iterator[None]:
         yield
 
 
+@contextmanager
+def write_lock(slug: str) -> Iterator[None]:
+    """The lock every write of *slug*'s page holds (apply, rollback, adopt, remove); a
+    writer whose write must match the page in force (a page summary) holds it too."""
+    with _locked(instance_dir(slug)):
+        yield
+
+
 def _now_ms() -> int:
     return int(time.time() * 1000)
 

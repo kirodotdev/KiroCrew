@@ -338,6 +338,120 @@ the digest its name holds and refuses to show bytes that do not match
 (`cron_script_source`). A run's outcome is Schedule's run row; a failed run also writes
 its failure onto the page (`record_cron_failure`), a refused or skipped one does not.
 
+## Summary fields run a model only on change
+
+A package may also carry `summaries` (`artifact_store/dashboard_summaries.py`): up to
+four `{name, from, prompt}` entries, `from` naming refresh types of the same package,
+versioned like `refresh`. `dashboard/page_summaries.run_due` runs on each Heartbeat and
+after each script record lands (the record route schedules it): it hashes each
+summary's inputs (the latest `custom.latest.<type>.data` of its `from` types) and calls
+the configured `background` model (`run_bg_oneliner`) only when the record the page
+shows was written for other inputs. One run per Bot at a time.
+
+**Off until the owner turns it on.** A summary spends model credits on its own, so it
+is off until the machine owner turns it on, as a refresh script is (Bolin's choice,
+on Slack). The yes is to its definition (`definition_digest`: name, sources and
+prompt), so a changed prompt or source is off again until it is turned on. It is kept
+in `crew-panels/<slug>.dashboard-summaries-on.json` (`turned_on`, `turn_on`), which only
+the gateway writes and every sandbox masks, so a Bot's shell cannot turn its own on;
+only the page in force's definitions are kept, a list that cannot be read turns none
+on, and deleting the Bot drops it (`forget`). Before the yes none of the summary's sources is
+read, noted or sent (`_run_once` filters, `_still_wanted` checks again before the
+send), and a turn-off is seen by the memory-only send gate too (`_REVOKED`, set before
+the off is saved), so a prompt waiting for the send permit is not sent after it. The
+bar's state read lists each summary (`summaries`): whether it is on, whether today's
+policy refuses it (`refused`: it does not run, its row says so, and the owner keeps only
+the turn-off of a saved yes), and the
+sources and prompt the yes is to, scrubbed, which its row shows so the owner sees what
+they turn on; beside it `summary_calls_a_day` (576). An off summary's owner row ends in
+a turn-on that says it spends model credits and names that number, an on one's in a
+turn-off (`POST /api/members/{slug}/dashboard/summaries/on`, `{"name", "digest"}`, with
+`"on": false` to turn it off: the definition the row showed, checked and saved under the
+page's write lock, 409 `summary_changed` when the page holds another, 503
+`summary_busy` while an apply holds the lock; the host owner's alone as the press is: an
+agent and a Shared Crew teammate are refused, and each turn-on and turn-off is audited),
+and a teammate sees each row on or off with no button. An answer an off summary still
+shows (written for an earlier definition under the same name, or before it was turned
+off) is blanked on the next tick (`_clear_answers`), with no model call, so the page
+never shows it as this definition's. The blank is written under the page's write lock
+only while the summary is still off there (`_effectively_on`), so a turn-on racing the
+tick is not blanked. The log is read for it only while the book marks the name as
+answered (`_answered`: a hash kept by `_mark`); a blanked name is marked with none, so
+a page whose summaries are all off reads no log on its ticks.
+
+**Call limit.** A Bot's summaries make at most `CALLS_PER_HOUR` (24) model calls in any
+`WINDOW_S` (one hour), 576 a day, counted for the Bot and not per summary name, so a
+renamed summary adds none. Each call takes its place in the book before the prompt is
+sent (`_book_call`, in `run_bg_oneliner`'s `confirm_session`, off the loop), counted
+from the latest the prompt can go out (`TIMEOUT_S` after, since that bounds the drive,
+the send permit's wait included), so a slow send adds none and nothing is settled
+after the call; a prompt then refused by the send gate gives its place back
+(`_unbook_call`). A failed call keeps its place. A time ahead of the clock (it stepped
+back) still counts, and one further ahead than any place is taken for counts as that
+far and is kept so, so a clock that was years ahead stops summaries an hour at most. A known limit: a clock
+corrected forward by more than an hour drops the earlier places, which allows at most one
+more hour's calls early. A
+rejected model's fallback is off (`retry_rejected_model=False`): one place sends at most
+one prompt. An over-budget note (inputs over `MAX_INPUT_CHARS`, 8000 JSON characters,
+never cut) spends no call and is not held by the limit.
+
+**A conversation of its own.** No Bot's data goes into a conversation another Bot's
+summary, or any other caller, reads. On a backend with no multiplexed runtime
+(`_bg_backend_supports_runtime`) every background call shares one provider-backed
+session, so no session is had at all: each summary's field reads `SHARED_SESSION_TEXT`
+("Not summarized: this backend shares one background session."), written once however
+its data moves, with no call and no place taken (`_say_shared`); the note is about the
+backend, not the data, so once the backend has sessions of its own the summary is due
+again (`due` never takes the note for current). On the multiplexed runtime each call is
+its own session, destroyed with its transcript after the call; a call that still gets
+the shared session (the runtime fell back to it) is refused before anything is sent
+(`shares_background_conversation`), writes the note and keeps its place, so such
+refusals, each of which recycles the shared session, are held to the hourly limit.
+
+**What is written.** The answer lands as `custom.latest.<name>` (`data.text`, writer
+`gateway:summary`, and `data.inputs_digest`, the inputs it was made from), so a page
+shows it with its own `at`. A result is written only while its definition is still in
+force, checked under the page's write lock (`instance.write_lock`) together with the
+append (`_record_if_current`); the model call is never under it. The append can wait
+up to 5 s for the crew-log writer under that lock, so an apply or rollback of the same
+page waits that long at most; that wait is accepted. Data that changed
+during the call does not drop the answer: it is kept with its own time and digest, and
+the next run finds it behind and redoes it. A blank reply writes nothing. Every summary
+record is scrubbed and capped at the one door it goes through (`page_summaries._record`),
+masked on the text as the model wrote it before its lines are joined, through the
+platform redactor (`redact_via_context`). A summary's inputs are each source's data as
+the page may show it (`_page_safe`: session keys dropped, strings redacted), and a row a
+summary wrote is never read as a source's data. Each summary after the first in one
+pass reads the fold again.
+
+**When nothing is sent.** With the Crew Dashboard off (`crew_panel_enabled`) or
+crew-log recording off, no run starts and no answer is written (`_may_reach_model`). A
+paused Bot starts no summary call: its pause is read on its DM binding's slot
+(`_pause_key`), the key the pause is held under, which is not always the page's slot.
+The switch, the pause, the definition and the sources' digest are checked again once
+the background session is had (`confirm_session`), and a memory-only `prompt_gate`
+stops the send when the Bot was paused, recording turned off or the Crew Dashboard
+switched off while another turn held the send permit (read from the live config
+watcher's snapshot). A summary whose name, prompt or a source it reads today's redactor refuses
+(`refused_by_policy`) is refused at save; one saved before a policy change is off,
+over-budget note included,
+while its page opens (the stored read checks shape only, `parse_package`) and its other
+summaries run.
+
+**The book** (`dashboard-summary-inputs.json` in the gateway-only `crew-panels` directory, beside the turned-on list,
+written by the gateway alone and masked from every sandbox, since its call times are the
+hourly limit) holds hashes and times only, never text, under a file lock beside a thread lock (`dashboard/book_lock`), since
+`kirocrew agent delete` writes it from another process. Only a missing book reads as
+empty: one that cannot be read or parsed runs no summary, is left as it is and is
+logged once. A bad row in a readable book (not an object, or call times that are not a
+list of numbers) is dropped and the run goes on. A renamed or removed summary's row
+stays, up to 16 rows a Bot (`MAX_BOOK_ROWS`; the rows touched longest ago go first),
+until its Bot goes: deleting a Bot drops its rows (`page_summaries.forget`). A summary
+never builds or waits for the `custom` fold, as the refresh bar does not:
+`latest_records` reads only what is already folded (`cold=False`) and answers `{}`
+otherwise, and the next record or Heartbeat ticks again once the page's own read built it. A tick that arrives during a Bot's
+run makes that run read the fold once more when it ends.
+
 ## Four states, derived
 
 `empty | live | stale | error`, and the state is DERIVED at read time rather than

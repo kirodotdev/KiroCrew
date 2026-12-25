@@ -395,3 +395,35 @@ def _forget_background_compaction():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _forget_page_summary_runs():
+    """No summary run, queued tick or once-only book note one test left for the next.
+
+    ``page_summaries`` holds its runs in flight (``_TASKS``, ``_RUNNING``, ``_AGAIN``)
+    and logs an unreadable book once a path (``_UNREADABLE_LOGGED``); a later test on
+    the worker would otherwise find a Bot already running or a note already given.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.page_summaries")
+        if module is None:
+            return
+        # `_TASKS` holds the runs strongly; each is cancelled, which may meet a loop its
+        # test already closed.
+        for task in list(module._TASKS):
+            try:
+                task.cancel()
+            except RuntimeError:
+                pass
+        module._TASKS.clear()
+        module._RUNNING.clear()
+        module._AGAIN.clear()
+        module._UNREADABLE_LOGGED.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

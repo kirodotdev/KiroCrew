@@ -21143,7 +21143,14 @@
         "off_failed": "{{source}} の更新は失敗したためオフになりました",
         "off_failed_updated": "{{source}} の更新は失敗したためオフになりました · {{ago}}に更新",
         "not_recording": "更新は一時停止中です。Crew は現在ページのデータを記録していません。",
-        "bot_paused": "この Bot が一時停止している間、更新も一時停止します。"
+        "bot_paused": "この Bot が一時停止している間、更新も一時停止します。",
+        "summary_off": "要約 {{source}} はオフです",
+        "summary_off_teammate": "要約 {{source}} はオフです · Crew のオーナーがオンにします",
+        "summary_turn_on": "オンにする（モデルのクレジットを使います。1 日最大 {{calls}} 回）",
+        "summary_on": "要約 {{source}} はオンです",
+        "summary_turn_off": "オフにする",
+        "summary_definition": "{{sources}} を読みます：「{{prompt}}」",
+        "summary_refused": "要約 {{source}} はオフです：セキュリティポリシーにより拒否されています"
       }
     },
     "tasksCapacityCard": {

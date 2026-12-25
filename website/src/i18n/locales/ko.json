@@ -21143,7 +21143,14 @@
         "off_failed": "{{source}} 새로 고침이 실패한 뒤 꺼졌습니다",
         "off_failed_updated": "{{source}} 새로 고침이 실패한 뒤 꺼졌습니다 · {{ago}} 업데이트됨",
         "not_recording": "새로 고침이 일시 중지되었습니다. Crew가 지금 페이지 데이터를 기록하지 않습니다.",
-        "bot_paused": "이 Bot이 일시 중지된 동안 새로 고침도 일시 중지됩니다."
+        "bot_paused": "이 Bot이 일시 중지된 동안 새로 고침도 일시 중지됩니다.",
+        "summary_off": "요약 {{source}}이(가) 꺼져 있음",
+        "summary_off_teammate": "요약 {{source}}이(가) 꺼져 있음 · Crew 소유자가 켭니다",
+        "summary_turn_on": "켜기 (모델 크레딧 사용, 하루 최대 {{calls}}회 호출)",
+        "summary_on": "요약 {{source}}이(가) 켜져 있음",
+        "summary_turn_off": "끄기",
+        "summary_definition": "{{sources}} 읽기: ‘{{prompt}}’",
+        "summary_refused": "요약 {{source}}이(가) 꺼져 있음: 보안 정책이 거부함"
       }
     },
     "tasksCapacityCard": {

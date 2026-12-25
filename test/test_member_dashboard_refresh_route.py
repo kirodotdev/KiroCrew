@@ -912,3 +912,97 @@ def test_trigger_run_names_each_no_it_gives(monkeypatch, tmp_path, state, reason
     assert svc.trigger_run("j-ci", refusal=why) is (reason is None)
     assert why == ([] if reason is None else [reason])
     assert reason in (None, run_registry.RUN_REFUSED_RUNNING, run_registry.RUN_REFUSED_HELD)
+
+
+def _summary_on(app: dict[str, Any], body: Any) -> tuple[int, dict[str, Any]]:
+    from unittest.mock import AsyncMock
+
+    request = make_mocked_request(
+        "POST", "/api/members/ada-bot/dashboard/summaries/on?member=ada", app=app
+    )
+    request.json = AsyncMock(return_value=body)  # type: ignore[method-assign]
+    response = asyncio.run(route.api_member_dashboard_summary_on(request))
+    return response.status, json.loads(response.body)
+
+
+_ON_SUMMARY = {"name": "ci_summary", "from": ["ci"], "prompt": "Say whether CI is healthy."}
+
+
+def test_a_summary_is_turned_on_by_the_host_owner_alone(monkeypatch, tmp_path) -> None:
+    """The yes to a summary is the host owner's, as turning a refresh script on is: a
+    Shared Crew teammate is refused and turns nothing on."""
+    from kiro_crew.dashboard import page_summaries
+    from kiro_crew.dashboard.handlers import source_providers
+
+    _wire(monkeypatch)
+    monkeypatch.setattr(route, "require_owner_dashboard_request", _REAL_OWNER_GATE)
+    monkeypatch.setattr(source_providers, "is_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(source_providers, "stale_owner_session_response", lambda _r: None)
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: tmp_path / "on.json")
+    monkeypatch.setattr(page_summaries, "_REVOKED", set())
+    app = {"state": SimpleNamespace(crons=_Crons())}
+    digest = page_summaries.definition_digest(_ON_SUMMARY)
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: False)
+    assert _summary_on(app, {"name": "ci_summary", "digest": digest})[0] == 403
+    assert page_summaries.turned_on("ada-bot") == frozenset()
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
+    assert _summary_on(app, {"name": "ci_summary"})[0] == 400  # no digest, no yes
+    status, body = _summary_on(app, {"name": "ci_summary", "digest": digest, "on": "no"})
+    assert status == 400 and "true or false" in body["error"]
+    # A yes to a definition other than the one the page holds turns nothing on.
+    status, body = _summary_on(app, {"name": "ci_summary", "digest": "0" * 32})
+    assert (status, body["code"]) == (409, "summary_changed")
+    assert _summary_on(app, {"name": "ci_summary", "digest": digest}) == (200, {"ok": True})
+    assert page_summaries.turned_on("ada-bot") == {digest}
+    # The off switch takes the same checks: a teammate is refused, the owner turns it off.
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: False)
+    assert _summary_on(app, {"name": "ci_summary", "digest": digest, "on": False})[0] == 403
+    assert page_summaries.turned_on("ada-bot") == {digest}
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
+    # A turn-off of a definition the page does not hold is refused, as a turn-on is.
+    stale = {"name": "ci_summary", "digest": "0" * 32, "on": False}
+    assert _summary_on(app, stale)[1]["code"] == "summary_changed"
+    assert page_summaries.turned_on("ada-bot") == {digest}
+    assert _summary_on(app, {"name": "ci_summary", "digest": digest, "on": False})[0] == 200
+    assert page_summaries.turned_on("ada-bot") == frozenset()
+
+
+def test_the_state_read_lists_each_summary_with_its_definition_and_whether_it_is_on(
+    monkeypatch, tmp_path
+) -> None:
+    from kiro_crew.dashboard import page_summaries
+
+    _wire(monkeypatch)
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: tmp_path / "on.json")
+    monkeypatch.setattr(route, "_package", lambda _slug: {"model": {"types": {}}})
+
+    async def rows(*_a: Any) -> list[dict[str, Any]]:
+        return [{"type": "ci", "at": None}]
+
+    monkeypatch.setattr(route, "_read_sources", rows)
+    status, body = _read({"state": SimpleNamespace(crons=_Crons())})
+    assert status == 200
+    assert body["summaries"] == [
+        {
+            "name": "ci_summary",
+            "label": "ci_summary",
+            "digest": page_summaries.definition_digest(_ON_SUMMARY),
+            "on": False,
+            "refused": False,
+            "from": ["ci"],
+            "prompt": "Say whether CI is healthy.",
+        }
+    ]
+    assert body["summary_calls_a_day"] == 576
+    page_summaries.turn_on("ada-bot", "ci_summary", page_summaries.definition_digest(_ON_SUMMARY))
+    assert [s["on"] for s in _read({"state": SimpleNamespace(crons=_Crons())})[1]["summaries"]] == [
+        True
+    ]
+    # Refused by today's policy: it does not run, and the row says so beside the yes.
+    from kiro_crew.artifact_store import dashboard_summaries
+
+    monkeypatch.setattr(dashboard_summaries, "refused_by_policy", lambda _s: True)
+    row = _read({"state": SimpleNamespace(crons=_Crons())})[1]["summaries"][0]
+    assert (row["on"], row["refused"]) == (True, True)

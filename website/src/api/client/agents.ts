@@ -502,6 +502,12 @@ export interface DashboardRefreshState {
   recording?: boolean
   /** True while the Bot is paused: its own schedule skips every run. */
   paused?: boolean
+  /** The page's summaries, each with whether the owner turned it on, whether today's
+   *  policy refuses it (then it does not run, whatever `on` says), and the sources and
+   *  prompt the yes is to (scrubbed). Absent from an older gateway. */
+  summaries?: { name: string; label: string; digest: string; on: boolean; refused?: boolean; from: string[]; prompt: string }[]
+  /** The most model calls a day the page's summaries make once on. */
+  summary_calls_a_day?: number
 }
 
 /** One dynamic-dashboard read, as both dashboard routes answer it.
@@ -782,6 +788,10 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     memberDashboardRefresh: (slug: string, member: string) =>
       post('/api/members/' + encodeURIComponent(slug) + '/dashboard/refresh?member=' + encodeURIComponent(member), {})
         .then(j) as Promise<DashboardRefreshState & { started: number }>,
+    /** The owner's yes to one of the page's summaries (or, with `on` false, its withdrawal), as the page in force defines it. */
+    memberDashboardSummaryOn: (slug: string, member: string, name: string, digest: string, on = true) =>
+      post('/api/members/' + encodeURIComponent(slug) + '/dashboard/summaries/on?member=' + encodeURIComponent(member), { name, digest, on })
+        .then(j) as Promise<{ ok: boolean }>,
     // The crewmate's self-maintained briefing markdown. Read-only from the UI
     // (no editor: the file is agent-written and edited where the crewmate keeps
     // it). `member` is the exact crew name (slugs are lossy).

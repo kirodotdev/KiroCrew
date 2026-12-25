@@ -22157,7 +22157,14 @@
         "off_failed": "La actualización de {{source}} se desactivó tras fallar",
         "off_failed_updated": "La actualización de {{source}} se desactivó tras fallar · actualizado {{ago}}",
         "not_recording": "Las actualizaciones están en pausa: Crew no está registrando los datos de la página ahora.",
-        "bot_paused": "Las actualizaciones están en pausa mientras este Bot esté en pausa."
+        "bot_paused": "Las actualizaciones están en pausa mientras este Bot esté en pausa.",
+        "summary_off": "El resumen {{source}} está desactivado",
+        "summary_off_teammate": "El resumen {{source}} está desactivado · lo activa el propietario de la Crew",
+        "summary_turn_on": "Activar (usa créditos del modelo, hasta {{calls}} llamadas al día)",
+        "summary_on": "El resumen {{source}} está activado",
+        "summary_turn_off": "Desactivar",
+        "summary_definition": "Lee {{sources}}: «{{prompt}}»",
+        "summary_refused": "El resumen {{source}} está desactivado: la política de seguridad lo rechaza"
       }
     },
     "tasksCapacityCard": {

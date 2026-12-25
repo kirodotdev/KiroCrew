@@ -786,6 +786,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/members/{slug}/dashboard/preview/discard"),
         ("POST", "/api/members/{slug}/dashboard/refetch"),
         ("POST", "/api/members/{slug}/dashboard/refresh"),
+        ("POST", "/api/members/{slug}/dashboard/summaries/on"),
         ("POST", "/api/members/{slug}/export"),
         ("POST", "/api/members/{slug}/export/lessons-draft"),
         ("POST", "/api/members/{slug}/fresh-start"),

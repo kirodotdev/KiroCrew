@@ -21,7 +21,7 @@ from typing import Any, Final
 
 from aiohttp import web
 
-from kiro_crew.dashboard import page_refresh
+from kiro_crew.dashboard import page_refresh, page_summaries
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.member_dashboard import (
     _dashboard_slot,
@@ -271,8 +271,118 @@ async def api_member_dashboard_refresh_read(request: web.Request) -> web.Respons
     # start nothing either.
     paused = await page_refresh.bot_paused(slug)
     return web.json_response(
-        {"sources": sources, "wait_s": wait, "recording": recording, "paused": paused}
+        {
+            "sources": sources,
+            "wait_s": wait,
+            "recording": recording,
+            "paused": paused,
+            # The page's summaries the owner has not turned on, each a row of the bar
+            # with its turn-on, and the most model calls a day they can make once on.
+            "summaries": await asyncio.to_thread(_summaries, slug),
+            "summary_calls_a_day": page_summaries.CALLS_PER_HOUR * 24,
+        }
     )
+
+
+def _summaries(slug: str) -> list[dict[str, Any]]:
+    """Each summary of the page in force, whether the owner turned it on, and the
+    definition the yes is to (its sources and prompt, scrubbed), so the owner sees what
+    they turn on. Blocking. ``refused``: today's policy refuses the definition, so it
+    does not run whatever ``on`` (the owner's saved yes, which they can still take back)
+    says."""
+    from kiro_crew.artifact_store.dashboard_summaries import refused_by_policy
+
+    summaries = page_summaries.applied_summaries(slug)
+    on = page_summaries.turned_on(slug) if summaries else frozenset()
+    labels = page_refresh.source_labels(_package(slug)) if summaries else {}
+    return [
+        {
+            "name": _scrub(s["name"]),
+            "label": _scrub(labels.get(s["name"]) or s["name"]),
+            # What the owner's yes is to: the definition shown, sent back with it.
+            "digest": page_summaries.definition_digest(s),
+            "on": page_summaries.definition_digest(s) in on,
+            "refused": refused_by_policy(s),
+            "from": [_scrub(str(t)) for t in s.get("from") or []],
+            "prompt": _scrub(str(s.get("prompt") or "")),
+        }
+        for s in summaries
+    ]
+
+
+async def api_member_dashboard_summary_on(request: web.Request) -> web.Response:
+    """POST /api/members/{slug}/dashboard/summaries/on?member=<name> -- the owner's yes
+    to one summary, ``{"name", "digest"}``, or its withdrawal with ``"on": false``: the
+    definition the bar showed, which the page in force must still hold (409
+    ``summary_changed`` when it does not).
+
+    The host owner's alone, as turning a refresh script on in Schedule is: a summary
+    spends model credits on its own, so an agent and a Shared Crew teammate are refused.
+    The yes is to the definition (``page_summaries.definition_digest``): a changed
+    prompt or source is off again until it is turned on."""
+    agent = _refuse_agent_caller(
+        request,
+        "members.dashboard_summary_on",
+        "only the Crew's owner turns a summary on; it spends model credits",
+    )
+    if agent is not None:
+        return agent
+    resolved = await _resolve(request)
+    if isinstance(resolved, web.Response):
+        return resolved
+    owner_denied = await require_owner_dashboard_request(
+        request, "members.dashboard_summary_on", host_only=True
+    )
+    if owner_denied is not None:
+        return owner_denied
+    slug, _member = resolved
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    name = body.get("name") if isinstance(body, dict) else None
+    digest = body.get("digest") if isinstance(body, dict) else None
+    on = body.get("on", True) if isinstance(body, dict) else True
+    if not isinstance(name, str) or not isinstance(digest, str) or not isinstance(on, bool):
+        return web.json_response(
+            {
+                "error": "name and digest are required, and on is true or false",
+                "code": "validation_error",
+            },
+            status=400,
+        )
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    try:
+        summary = await asyncio.to_thread(page_summaries.turn_on, slug, name, digest, on=on)
+    except (instance_store.InstanceError, OSError):
+        # The page lock was held past its wait (an apply in progress): nothing written.
+        return web.json_response(
+            {"error": "the page is being changed; try again", "code": "summary_busy"},
+            status=503,
+        )
+    if summary is None:
+        return web.json_response(
+            {
+                "error": "the page in force does not hold that summary as it was shown",
+                "code": "summary_changed",
+            },
+            status=409,
+        )
+    # A standing permission to spend credits: audited as the owner's, with what it is to.
+    try:
+        from kiro_crew.sel import sel as _sel
+
+        _sel().log_api_access(
+            caller=str(request.get("user") or "unknown"),
+            operation="members.dashboard_summary_on",
+            outcome="allowed",
+            source="dashboard",
+            resources=f"{slug}:{name}:{digest}:{'on' if on else 'off'}",
+        )
+    except Exception:  # pragma: no cover - audit must never change the outcome
+        logger.debug("SEL audit for a summary turn-on failed", exc_info=True)
+    return web.json_response({"ok": True})
 
 
 async def api_member_dashboard_refresh(request: web.Request) -> web.Response:

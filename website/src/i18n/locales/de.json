@@ -21650,7 +21650,14 @@
         "off_failed": "Aktualisierung von {{source}} wurde nach einem Fehler ausgeschaltet",
         "off_failed_updated": "Aktualisierung von {{source}} wurde nach einem Fehler ausgeschaltet · aktualisiert {{ago}}",
         "not_recording": "Aktualisierungen sind pausiert: Crew zeichnet gerade keine Seitendaten auf.",
-        "bot_paused": "Aktualisierungen sind pausiert, solange dieser Bot pausiert ist."
+        "bot_paused": "Aktualisierungen sind pausiert, solange dieser Bot pausiert ist.",
+        "summary_off": "Zusammenfassung {{source}} ist aus",
+        "summary_off_teammate": "Zusammenfassung {{source}} ist aus · der Besitzer der Crew schaltet sie ein",
+        "summary_turn_on": "Einschalten (verbraucht Modell-Credits, bis zu {{calls}} Aufrufe am Tag)",
+        "summary_on": "Zusammenfassung {{source}} ist an",
+        "summary_turn_off": "Ausschalten",
+        "summary_definition": "Liest {{sources}}: „{{prompt}}“",
+        "summary_refused": "Zusammenfassung {{source}} ist aus: die Sicherheitsrichtlinie lehnt sie ab"
       }
     },
     "tasksCapacityCard": {

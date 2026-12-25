@@ -21650,7 +21650,14 @@
         "off_failed": "{{source}} রিফ্রেশ ব্যর্থ হওয়ার পরে বন্ধ করা হয়েছে",
         "off_failed_updated": "{{source}} রিফ্রেশ ব্যর্থ হওয়ার পরে বন্ধ করা হয়েছে · {{ago}} আপডেট হয়েছে",
         "not_recording": "রিফ্রেশ থেমে আছে: Crew এখন পেজের ডেটা রেকর্ড করছে না।",
-        "bot_paused": "এই Bot থেমে থাকা পর্যন্ত রিফ্রেশও থেমে থাকবে।"
+        "bot_paused": "এই Bot থেমে থাকা পর্যন্ত রিফ্রেশও থেমে থাকবে।",
+        "summary_off": "সারাংশ {{source}} বন্ধ আছে",
+        "summary_off_teammate": "সারাংশ {{source}} বন্ধ আছে · Crew-এর মালিক এটি চালু করেন",
+        "summary_turn_on": "চালু করো (মডেল ক্রেডিট খরচ হয়, দিনে সর্বোচ্চ {{calls}}টি কল)",
+        "summary_on": "সারাংশ {{source}} চালু আছে",
+        "summary_turn_off": "বন্ধ করো",
+        "summary_definition": "{{sources}} পড়ে: “{{prompt}}”",
+        "summary_refused": "সারাংশ {{source}} বন্ধ আছে: নিরাপত্তা নীতি এটি প্রত্যাখ্যান করে"
       }
     },
     "tasksCapacityCard": {

@@ -21650,7 +21650,14 @@
         "off_failed": "{{source}} रीफ़्रेश विफल होने के बाद बंद कर दिया गया",
         "off_failed_updated": "{{source}} रीफ़्रेश विफल होने के बाद बंद कर दिया गया · {{ago}} अपडेट हुआ",
         "not_recording": "रीफ़्रेश रुके हुए हैं: Crew अभी पेज का डेटा रिकॉर्ड नहीं कर रहा है।",
-        "bot_paused": "यह Bot रुका रहने तक रीफ़्रेश भी रुके रहेंगे।"
+        "bot_paused": "यह Bot रुका रहने तक रीफ़्रेश भी रुके रहेंगे।",
+        "summary_off": "सारांश {{source}} बंद है",
+        "summary_off_teammate": "सारांश {{source}} बंद है · Crew का मालिक इसे चालू करता है",
+        "summary_turn_on": "चालू करो (मॉडल क्रेडिट खर्च होते हैं, दिन में ज़्यादा से ज़्यादा {{calls}} कॉल)",
+        "summary_on": "सारांश {{source}} चालू है",
+        "summary_turn_off": "बंद करो",
+        "summary_definition": "{{sources}} पढ़ता है: “{{prompt}}”",
+        "summary_refused": "सारांश {{source}} बंद है: सुरक्षा नीति इसे अस्वीकार करती है"
       }
     },
     "tasksCapacityCard": {
