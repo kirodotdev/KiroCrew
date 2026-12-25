@@ -93,18 +93,16 @@ def request_is_outside(rows: list[dict[str, Any]], owner_id: str = "") -> bool:
     return False
 
 
-def older_request_is_outside(
-    conv_log: ConversationLog, key: str, before: int, owner_id: str = ""
-) -> bool:
-    """:func:`request_is_outside` for a window a long turn has pushed its request out of:
-    the newest request among *key*'s saved rows ``[0, before)``. BLOCKING."""
+def older_request(conv_log: ConversationLog, key: str, before: int) -> dict[str, Any] | None:
+    """The request of a window a long turn has pushed it out of: the newest request among
+    *key*'s saved rows ``[0, before)``, or ``None``. BLOCKING."""
     from kiro_crew.dashboard.prompt_above import (
         PROMPT_ABOVE_SCAN_ROWS,
         newest_durable_prompt_before,
     )
 
     found = newest_durable_prompt_before(conv_log, key, before, budget=PROMPT_ABOVE_SCAN_ROWS)
-    return found is not None and request_is_outside([found[1]], owner_id)
+    return None if found is None else found[1]
 
 
 def asked_by_owner(request: Any) -> bool | None:
@@ -219,7 +217,7 @@ __all__ = [
     "note_queue_edit",
     "note_queued",
     "note_row",
-    "older_request_is_outside",
+    "older_request",
     "request_is_outside",
     "row_is_outside",
     "sender_is_outside",

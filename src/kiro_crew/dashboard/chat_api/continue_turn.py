@@ -351,6 +351,7 @@ async def continue_slot_turn(
         # last await.
         older_card: bool | None = None
         older_outside = False
+        older_senders: Senders | None = ()
         _owner_id = str(getattr(state, "owner_id", "") or "")
         older_unread = False
         counts = (slot._disk_older_count, slot._disk_older_durable_count)
@@ -360,13 +361,15 @@ async def continue_slot_turn(
             import asyncio
 
             from kiro_crew.dashboard import card_send, outside_text
+            from kiro_crew.shared_crew import turn_sender
 
             older = (state.conversation_log, slot_history_key(slot), counts[0])
             try:
                 older_card = await asyncio.to_thread(card_send.older_request_is_card, *older)
-                older_outside = await asyncio.to_thread(
-                    outside_text.older_request_is_outside, *older, _owner_id
-                )
+                older_row = await asyncio.to_thread(outside_text.older_request, *older)
+                if older_row is not None:
+                    older_outside = outside_text.request_is_outside([older_row], _owner_id)
+                    older_senders = turn_sender.of_row(slot, older_row)
             except Exception:
                 logger.warning("continue: older rows of %s unread", slot.key, exc_info=True)
                 older_unread = True
@@ -503,10 +506,21 @@ async def continue_slot_turn(
             )
             from kiro_crew.dashboard.deny_override import is_teammate_session
 
+            from kiro_crew.shared_crew import turn_sender as _senders
+
             _teammate = bool(directive_teammate_origin) and is_teammate_session(slot)
+            # Everyone whose words the continued turn ran, which it runs again; None
+            # when this process cannot name them all (a restart), so no chat mode.
+            _window = _senders.of_rows(slot, slot.messages)
+            _reached = (
+                None
+                if _window is None or older_senders is None
+                else _senders.merge(_window, older_senders)
+            )
             _outside = (
                 (directive_owner_origin is False and not _teammate)
                 or older_outside
+                or _reached is None
                 or outside_text.request_is_outside(slot.messages, _owner_id)
             )
             _resume_meta = {
@@ -532,8 +546,8 @@ async def continue_slot_turn(
                         directive_owner_origin is True and not (_card_meta or _outside)
                     ),
                     directive_teammate_origin=(
-                        directive_teammate_origin
-                        if _teammate and not (_card_meta or _outside)
+                        _senders.merge(directive_teammate_origin if _teammate else (), _reached)
+                        if not (_card_meta or _outside)
                         else ()
                     ),
                     directive_channel_origin=directive_channel_origin,

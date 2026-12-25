@@ -1800,7 +1800,9 @@ class _GateMixin(ManagerComponent):
         info._memory_mode_ready = not bool(conversation_key)
         info._taskq_generation = info._taskq_attempt = taskq_generation
         info._deny_follows_chat_mode = self._manager._take_spawn_follows(agent_id, _from_queue)
-        info._spawn_senders = self._manager._take_spawn_senders(agent_id, _from_queue)
+        info._spawn_senders = self._manager._take_spawn_senders(
+            agent_id, _from_queue, conversation_key
+        )
         info._owner_grants_withheld = _owner_grants_withheld
         self._manager._agents[agent_id] = info
         # A member that waited in the queue gets the parent turn attempt its

@@ -104,7 +104,7 @@ def _kas_turn_channel_reader(slot: Any) -> Callable[[], RunOrigin | HeldOrigin]:
     on those teammates (``router_base.HeldOrigin``), so a revoke reaches the run's next step.
     """
     from kiro_crew.kas_workflows.router_base import HeldOrigin, RunOrigin
-    from kiro_crew.shared_crew.turn_sender import merge, still_admitted
+    from kiro_crew.shared_crew.turn_sender import of_turn, rights_hold
 
     def read() -> RunOrigin | HeldOrigin:
         if getattr(slot, "turn_running", False) is not True:
@@ -117,17 +117,10 @@ def _kas_turn_channel_reader(slot: Any) -> Callable[[], RunOrigin | HeldOrigin]:
         )
         own = slot_is_apps(slot) or turn_follows_chat_mode(slot)
         origin = RunOrigin.CHAT if own and not from_channel else RunOrigin.CHANNEL
-        senders = merge(
-            (
-                getattr(slot, "_turn_teammate_who", ())
-                if getattr(slot, "_turn_teammate_sent", False) is True
-                else ()
-            ),
-            getattr(slot, "_turn_contributors", ()),
-        )
+        senders = of_turn(slot)
         if not senders:
             return origin
-        return HeldOrigin(origin, senders, lambda: still_admitted(senders))
+        return HeldOrigin(origin, senders, lambda: rights_hold(senders))
 
     return read
 

@@ -413,11 +413,11 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
         state,
         run_follows=answering_mode.run_follows(steered),
     )
-    from kiro_crew.shared_crew.turn_sender import merge as merge_senders
+    from kiro_crew.shared_crew import turn_sender
 
     # The teammates the run already rests on, and those who ask for this.
     asking = deny_override.asking_senders(request, state)
-    followup_senders = merge_senders(getattr(steered, "_spawn_senders", ()), asking)
+    followup_senders = turn_sender.merge(getattr(steered, "_spawn_senders", ()), asking)
     withheld = owner_grants.dispatch_withheld(
         state, request.headers.get("X-Session-Key", ""), run_of_key=_run_of_key
     )
@@ -471,13 +471,18 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
         with deny_override.spawn_mode(state, followup_follows, followup_senders):
             ok, detail = await state.subagents.follow_up_run(agent_id, message)
     else:
+        undo = None
         if not keeps_following:
             deny_override.stop_following_chat_mode(state, agent_id)
-        elif steered is not None and asking:
-            # A teammate directs the run from here on: it follows the chat's mode only
-            # while they are admitted too.
-            steered._spawn_senders = followup_senders
+        elif steered is not None:
+            # A teammate directs the run from here on, as soon as the text may reach
+            # it: it follows the chat's mode only while they are admitted too.
+            undo = turn_sender.run_steered(steered, asking)
         ok, detail = await state.subagents.steer_run(agent_id, message)
+        if not ok and not detail.startswith("steer failed"):
+            # Refused before the run saw it (a provider that raised may have): it
+            # rests on nobody new.
+            turn_sender.run_steer_refused(steered, undo)
     if not ok:
         if detail == "not_found":
             native = _native_child_refusal(state, agent_id)

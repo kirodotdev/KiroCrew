@@ -83,6 +83,7 @@ from kiro_crew.history_schema import (  # noqa: F401 -- the steer lifecycle's im
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.shared_crew.attribution import author_stamp, message_author
 from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
+from kiro_crew.shared_crew import turn_sender
 from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 from kiro_crew.slack.turn_requester import forget_turn_requester
 
@@ -791,28 +792,17 @@ async def steer_into_running_turn(
         # Set before the RPC for the reason above; ``chat_runner`` resets it.
         slot._turn_user_sent = False
     vouched = not owner_origin and creator_vouches(state, slot, sender_key)
+    senders_undo = None
     if not owner_origin:
         # Not the owner's: no crew-scoped read; an app's or other dashboard user's ends the mode.
         # A teammate's text in a session leaves the turn's mode as the owner's would, any
         # turn's (one a conductor started included), and keeps a person-sent turn's owner
         # rights; it never makes a turn a person did not send into one.
-        keeps_rights = teammate_steer_keeps_rights(slot, teammate_origin)
-        # The turn now runs the steering teammate's words too: its rights hold only
-        # while every person it runs words of is still admitted. Over the owner's
-        # turn the steering teammate is the only one named.
-        slot._turn_teammate_who = (
-            merge_senders(getattr(slot, "_turn_teammate_who", ()), teammate_origin)
-            if keeps_rights
-            else ()
+        # The turn now runs the steering teammate's words too, whoever opened it: its
+        # rights and mode hold only while every person it runs words of is admitted.
+        senders_undo = turn_sender.steer_reached(
+            slot, teammate_origin, keeps_rights=teammate_steer_keeps_rights(slot, teammate_origin)
         )
-        slot._turn_owner_sent = False
-        slot._turn_teammate_sent = keeps_rights
-        if teammate_origin:
-            # A teammate's words now steer this turn, whoever opened it: the turn keeps
-            # the chat's mode only while they are still admitted (``deny_override``).
-            slot._turn_contributors = merge_senders(
-                getattr(slot, "_turn_contributors", ()), teammate_origin
-            )
         in_session = bool(teammate_origin) and is_teammate_session(slot)
         out = bool(app_actor) or another_persons(
             user_origin, owner_origin, channel_origin, in_session
@@ -1026,6 +1016,8 @@ async def steer_into_running_turn(
             slot._pending_steers.remove(message)
             slot._steer_possibly_delivered.discard(message)
             responsive_chat.forget_steer(slot, message)
+            # None of it reached the turn, so it rests on nobody new.
+            turn_sender.steer_refused(slot, senders_undo)
             slot._steer_delivery_ids.pop(message, None)
             slot._steer_send_ids.pop(message, None)
             slot._steer_user_origin.pop(message, None)
@@ -1325,6 +1317,7 @@ async def steer_into_running_turn(
         append_and_surface(state, slot, role, _row_content, cls, meta=meta)
         return STEER_STEERED
     _row = slot.append("user", _row_content, "msg msg-u", ts=ts, meta=meta)
+    turn_sender.note_row(slot, _row, teammate_origin)  # for a Continue of this turn
     push_payload: dict[str, Any] = {
         "slot": slot.key,
         "content": queued_text_for_display(_row_content, user_origin=_shown_as_typed),

@@ -65,11 +65,9 @@ class RunLaunch:
     @property
     def follows_now(self) -> bool:
         """:attr:`follows`, while every teammate in :attr:`senders` is still admitted."""
-        if not self.follows or not self.senders:
-            return self.follows
-        from kiro_crew.shared_crew.turn_sender import still_admitted
+        from kiro_crew.shared_crew.turn_sender import rights_hold
 
-        return still_admitted(self.senders)
+        return self.follows and rights_hold(self.senders)
 
     @property
     def from_chat(self) -> bool:

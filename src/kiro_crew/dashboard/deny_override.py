@@ -316,12 +316,9 @@ def contributors_admitted(slot: Any) -> bool:
     opened it (a conductor's turn a teammate steered, a batch, a retry). True when
     there are none, so the owner's own turn is never asked. Never raises.
     """
-    contributors = getattr(slot, "_turn_contributors", ())
-    if not contributors:
-        return True
-    from kiro_crew.shared_crew.turn_sender import still_admitted
+    from kiro_crew.shared_crew.turn_sender import rights_hold
 
-    return still_admitted(contributors)
+    return rights_hold(getattr(slot, "_turn_contributors", ()))
 
 
 def turn_is_owners(slot: Any) -> bool:
@@ -1017,7 +1014,7 @@ def spawned_child_senders(state: Any, parent_session_key: str) -> tuple[str, ...
     """The teammates whose words the work spawning a sub-agent from *parent_session_key*
     runs now: a chat's running turn's sender and contributors, or a parent run's own
     (``SubagentInfo._spawn_senders``). Read with :func:`spawned_child_follows_chat_mode`."""
-    from kiro_crew.shared_crew.turn_sender import merge
+    from kiro_crew.shared_crew.turn_sender import merge, of_turn
 
     if parent_session_key.startswith("subagent:"):
         return merge(getattr(live_run_on(state, parent_session_key), "_spawn_senders", ()))
@@ -1032,14 +1029,7 @@ def spawned_child_senders(state: Any, parent_session_key: str) -> tuple[str, ...
     slot = get_slot(dashboard_slot_key(parent_session_key)) if callable(get_slot) else None
     if slot is None or not getattr(slot, "running", False):
         return ()
-    return merge(
-        (
-            getattr(slot, "_turn_teammate_who", ())
-            if getattr(slot, "_turn_teammate_sent", False) is True
-            else ()
-        ),
-        getattr(slot, "_turn_contributors", ()),
-    )
+    return of_turn(slot)
 
 
 def asking_turn_senders(request: Any, state: Any) -> tuple[str, ...]:

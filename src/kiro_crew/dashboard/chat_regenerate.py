@@ -65,6 +65,7 @@ from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
+from kiro_crew.shared_crew import turn_sender
 from kiro_crew.shared_crew.turn_sender import sender_of
 
 logger = logging.getLogger(__name__)
@@ -472,7 +473,14 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         _rights_sent = _owner_sent or (
             teammate_passes_owner_gate(request) and is_teammate_session(slot)
         )
-        if not _rights_sent or (not _persons_row and row_is_outside(msgs[u_idx])):
+        # Whoever's words the row's turn ran, its rerun runs again; a row whose
+        # teammates this process cannot name (a restart) takes no chat mode.
+        _reached = turn_sender.of_row(slot, msgs[u_idx])
+        if (
+            not _rights_sent
+            or _reached is None
+            or (not _persons_row and row_is_outside(msgs[u_idx]))
+        ):
             _regen_kwargs["_outside_text"] = True
         # An API request's row keeps its last user message, the only part read for
         # skills: the plain text re-run here does not say where it starts.
@@ -498,7 +506,7 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 # request's flattened prompt), so it never starts an MCP sign-in.
                 _message_is_typed=False,
                 _directive_owner_origin=_owner_sent,
-                _directive_teammate_origin=sender_of(request),
+                _directive_teammate_origin=turn_sender.merge(sender_of(request), _reached),
                 # See ``api_chat``: an observed app must be NAMED, because the
                 # actor resolver's fallback is ``user``. ``""`` is the parameter's
                 # own default and reads as "not named".

@@ -403,7 +403,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # never in a Bot's chat, and never `_turn_owner_sent`: a crew-scoped read and
         # `crew=` dispatch stay the owner's (``deny_override.turn_is_owners``).
         from kiro_crew.dashboard import deny_override as _rights
-        from kiro_crew.shared_crew.turn_sender import merge
+        from kiro_crew.shared_crew import turn_sender
 
         # Who sent it rides beside the mark: each tool call asks again whether they
         # are still admitted, and a mark with nobody named gives no rights.
@@ -413,16 +413,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
             and not slot._turn_owner_sent
             and _rights.is_teammate_session(slot)
         )
-        slot._turn_teammate_who = (
-            merge(turn._directive_teammate_origin) if slot._turn_teammate_sent else ()
-        )
         # Every teammate whose words this turn runs, whatever gave it its mode: a
         # batch whose other entries are not the owner's or a teammate's, or a retry
         # of a turn someone else opened. Each is checked again at every call.
-        slot._turn_contributors = merge(
-            turn._directive_teammate_origin,
-            *(entry.get("_directive_teammate_origin") for entry in turn._queued_entries),
-        )
+        turn_sender.start_turn(slot, turn._directive_teammate_origin, turn._queued_entries)
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
         _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
@@ -490,8 +484,11 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         slot._turn_row = _current_replay_message
         _record_withheld_person_authority(turn, _current_replay_message)
         from kiro_crew.dashboard import outside_text
+        from kiro_crew.shared_crew import turn_sender
 
         outside_text.note_row(turn, _current_replay_message)
+        # Who it rests on, for a Continue or Regenerate of this row.
+        turn_sender.note_row(slot, _current_replay_message, turn_sender.of_turn(slot))
 
     # One recovery owner may act only on turns carrying host-minted provenance.
     # Queue drain copies the queue entry's tag onto the persisted current row.

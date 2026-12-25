@@ -1,5 +1,14 @@
 """Who sent a Shared Crew teammate's turn, and whether that person is still admitted.
 
+The rule, kept here alone: a turn or run rests on everyone whose words actually
+reached it, and that list travels whole through every handoff (a queue, a steer, a
+follow-up, a Continue or Regenerate, a retry or recovery, a restart, a sub-agent, a
+workflow run). A refused or undelivered text adds nobody. A stored mark never stands
+in for the live check: each call asks :func:`rights_hold` of the list again. Every
+reader and writer of the list goes through the functions below; the rows of
+``docs/system-specs/modules/shared-crew.md`` ("Where a teammate's rights are kept")
+name each handoff.
+
 A teammate's turn in a session holds the owner's turn rights
 (``deny_override.turn_is_owners``). The rights belong to an admitted person, so the
 turn carries who sent it (:data:`Senders`: one key per person whose words it runs,
@@ -31,7 +40,27 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-__all__ = ["NO_SENDER", "Senders", "merge", "sender_of", "still_admitted"]
+__all__ = [
+    "NO_SENDER",
+    "ROW_SENDERS_KEPT",
+    "Senders",
+    "TEAMMATE_WORDS_META_KEY",
+    "merge",
+    "note_row",
+    "of_conversation",
+    "of_row",
+    "of_rows",
+    "of_turn",
+    "rights_hold",
+    "row_noted_at_end",
+    "run_steer_refused",
+    "run_steered",
+    "sender_of",
+    "start_turn",
+    "steer_reached",
+    "steer_refused",
+    "still_admitted",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -99,3 +128,197 @@ def still_admitted(senders: object) -> bool:
     except Exception:  # noqa: BLE001 -- an unanswerable check gives no rights
         logger.warning("could not check whether a teammate is still admitted", exc_info=True)
         return False
+
+
+def rights_hold(senders: object) -> bool:
+    """Whether work resting on *senders* keeps its rights now: nobody named (the owner's
+    or the crew's own words), or every one still admitted. Asked at every call."""
+    if isinstance(senders, tuple) and not senders:
+        return True
+    return still_admitted(senders)
+
+
+# --- A chat's turn ------------------------------------------------------------------
+
+#: Row meta mark: a teammate's words reached the turn this row opened or steered. Says
+#: only that, never who (a row reaches every collaborator's browser): who is kept in
+#: memory (``_ChatSlot._row_senders``), so a row with the mark and no memory of who,
+#: as after a restart, gives a Continue or a Regenerate no chat mode.
+TEAMMATE_WORDS_META_KEY = "teammateWords"
+#: At most this many rows a slot remembers the senders of; the oldest go first, and a
+#: row whose entry went is answered as after a restart.
+ROW_SENDERS_KEPT = 512
+
+
+def of_turn(slot: Any) -> Senders:
+    """Everyone whose words *slot*'s running turn runs: its teammate sender, when it is a
+    teammate's turn, and every teammate who sent or steered words into it."""
+    return merge(
+        (
+            getattr(slot, "_turn_teammate_who", ())
+            if getattr(slot, "_turn_teammate_sent", False) is True
+            else ()
+        ),
+        getattr(slot, "_turn_contributors", ()),
+    )
+
+
+def start_turn(slot: Any, opener: object, entries: Any = ()) -> None:
+    """Name who *slot*'s starting turn rests on: the teammate who sent it (*opener*, kept
+    as ``_turn_teammate_who`` when ``_turn_teammate_sent`` was set) and everyone whose
+    queued entry it drained (*entries*). Called once, after the turn's marks are set."""
+    teammate = getattr(slot, "_turn_teammate_sent", False) is True
+    slot._turn_teammate_who = merge(opener) if teammate else NO_SENDER
+    slot._turn_contributors = merge(
+        opener, *(entry.get("_directive_teammate_origin") for entry in entries or ())
+    )
+
+
+_STEER_FIELDS = (
+    "_turn_owner_sent",
+    "_turn_teammate_sent",
+    "_turn_teammate_who",
+    "_turn_contributors",
+)
+
+
+def steer_reached(slot: Any, sender: object, *, keeps_rights: bool) -> tuple[Any, Any] | None:
+    """A text *sender* wrote is being steered into *slot*'s running turn: it is not the
+    owner's, so the turn loses ``_turn_owner_sent``; a teammate's steer in a session
+    (*keeps_rights*) keeps the turn's rights while every sender is admitted.
+
+    Set before the delivery is attempted (the model can read the text before it is
+    confirmed). Returns what :func:`steer_refused` puts back when the delivery is
+    refused, ``None`` when there is nothing to put back.
+    """
+    before = tuple(getattr(slot, name, None) for name in _STEER_FIELDS)
+    slot._turn_teammate_who = (
+        merge(getattr(slot, "_turn_teammate_who", ()), sender) if keeps_rights else NO_SENDER
+    )
+    slot._turn_owner_sent = False
+    slot._turn_teammate_sent = keeps_rights
+    if isinstance(sender, tuple) and sender:
+        slot._turn_contributors = merge(getattr(slot, "_turn_contributors", ()), sender)
+    after = tuple(getattr(slot, name, None) for name in _STEER_FIELDS)
+    if not (isinstance(sender, tuple) and sender):
+        return None
+    return before, after
+
+
+def steer_refused(slot: Any, undo: tuple[Any, Any] | None) -> None:
+    """Put back what :func:`steer_reached` changed, for a teammate's steer refused before
+    any of it reached the turn. Left as it is when something else changed the turn's
+    senders since: more senders only ask more people."""
+    if undo is None:
+        return
+    before, after = undo
+    if tuple(getattr(slot, name, None) for name in _STEER_FIELDS) != after:
+        return
+    for name, value in zip(_STEER_FIELDS, before):
+        setattr(slot, name, value)
+
+
+def _row_mid(row: Any) -> str:
+    meta = row.get("meta") if isinstance(row, dict) else None
+    mid = meta.get("mid") if isinstance(meta, dict) else None
+    return mid if isinstance(mid, str) else ""
+
+
+def note_row(slot: Any, row: Any, senders: object) -> None:
+    """Record that *senders*' words reached the turn *row* opened or steered: who, in
+    *slot*'s memory, and the mark on the row (:data:`TEAMMATE_WORDS_META_KEY`). Adds,
+    never removes. Never raises."""
+    senders = merge(senders)
+    if not senders or not isinstance(row, dict):
+        return
+    try:
+        meta = row.get("meta")
+        if not isinstance(meta, dict):
+            meta = row["meta"] = {}
+        if meta.get(TEAMMATE_WORDS_META_KEY) is not True:
+            meta[TEAMMATE_WORDS_META_KEY] = True
+            slot._dirty = True
+        mid = _row_mid(row)
+        if not mid:
+            return
+        kept = slot._row_senders
+        kept[mid] = merge(kept.pop(mid, ()), senders)
+        while len(kept) > ROW_SENDERS_KEPT:
+            del kept[next(iter(kept))]
+    except Exception:  # noqa: BLE001 -- the mark alone fails a later Continue closed
+        logger.warning("could not record who a row's turn rests on", exc_info=True)
+
+
+def row_noted_at_end(slot: Any) -> None:
+    """At a turn's end, record on the row that opened it everyone it rested on by then:
+    teammates who steered it or whose workflow's end it read included (:func:`note_row`)."""
+    note_row(slot, getattr(slot, "_turn_row", None), of_turn(slot))
+
+
+def of_row(slot: Any, row: Any) -> Senders | None:
+    """Who *row*'s turn rested on, as *slot* remembers it, or ``None`` when the row says a
+    teammate's words reached it and nobody here can say whose (a restart, or the row left
+    the memory): a Continue or Regenerate of it then takes no chat mode."""
+    meta = row.get("meta") if isinstance(row, dict) else None
+    known = getattr(slot, "_row_senders", None) or {}
+    senders = merge(known.get(_row_mid(row), ()))
+    if senders:
+        return senders
+    if isinstance(meta, dict) and meta.get(TEAMMATE_WORDS_META_KEY) is True:
+        return None
+    return NO_SENDER
+
+
+def of_rows(slot: Any, rows: list[dict[str, Any]]) -> Senders | None:
+    """Who the turn a Continue of *rows* continues rested on: each row from the newest
+    request to the end (:func:`of_row`), steers included, as ``outside_text`` reads the
+    same request. ``None`` when one of them cannot be named."""
+    found: list[Senders] = []
+    for row in reversed(rows):
+        senders = of_row(slot, row)
+        if senders is None:
+            return None
+        found.append(senders)
+        meta = row.get("meta") if isinstance(row, dict) else None
+        meta = meta if isinstance(meta, dict) else {}
+        if row.get("role") in ("user", "inject") and not meta.get("steer"):
+            break
+    return merge(*found)
+
+
+# --- A sub-agent run ----------------------------------------------------------------
+
+
+def run_steered(info: Any, senders: object) -> tuple[Senders, Senders] | None:
+    """A text *senders* asked for is being steered into the sub-agent run *info*: the run
+    rests on them too from now, as soon as the text may reach it. Returns what
+    :func:`run_steer_refused` puts back, ``None`` when nothing changed."""
+    held = merge(getattr(info, "_spawn_senders", ()))
+    grown = merge(held, senders)
+    if grown == held:
+        return None
+    info._spawn_senders = grown
+    return held, grown
+
+
+def run_steer_refused(info: Any, undo: tuple[Senders, Senders] | None) -> None:
+    """Put back the run's senders :func:`run_steered` grew, for a steer the run refused
+    before it saw any of it. Left as it is when something else changed them since."""
+    if undo is not None and getattr(info, "_spawn_senders", ()) == undo[1]:
+        info._spawn_senders = undo[0]
+
+
+def of_conversation(agents: Any, conversation_key: str) -> Senders:
+    """Everyone the earlier runs of the sub-agent conversation *conversation_key* rested
+    on, as this process holds them: a continuation of it runs their words too."""
+    if not conversation_key:
+        return NO_SENDER
+    runs = list((agents or {}).values())
+    return merge(
+        *(
+            getattr(run, "_spawn_senders", ())
+            for run in runs
+            if (getattr(run, "conversation_key", "") or f"subagent:{getattr(run, 'id', '')}")
+            == conversation_key
+        )
+    )

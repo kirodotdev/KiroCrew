@@ -190,7 +190,7 @@ async def test_a_steer_by_a_teammate_revoked_later_loses_the_rights() -> None:
     slot._turn_user_sent = True
     slot._turn_owner_sent = True
     client = MagicMock(supports_steer=True, steer_needs_loss_recovery=False)
-    client.steer = AsyncMock(return_value=None)
+    client.steer = AsyncMock(return_value=True)
     slot._acp_client = client
     await chat_delivery.steer_into_running_turn(
         MagicMock(), slot, "go on", user_origin=True, owner_origin=False, teammate_origin=WHO
@@ -257,7 +257,7 @@ async def test_a_teammates_steer_into_a_conductors_turn_ends_its_mode_after_the_
     slot = _ChatSlot("chat-1")
     slot._turn_mode_opener = True
     client = MagicMock(supports_steer=True, steer_needs_loss_recovery=False)
-    client.steer = AsyncMock(return_value=None)
+    client.steer = AsyncMock(return_value=True)
     slot._acp_client = client
     with patch.object(deny_override, "_crew_is_owners_alone", return_value=False):
         await chat_delivery.steer_into_running_turn(

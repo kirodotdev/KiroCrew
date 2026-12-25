@@ -262,7 +262,7 @@ async def test_a_teammates_steer_into_the_owners_turn_keeps_its_rights_in_a_sess
     slot._turn_user_sent = True
     slot._turn_owner_sent = True
     client = MagicMock(supports_steer=True, steer_needs_loss_recovery=False)
-    client.steer = AsyncMock(return_value=None)
+    client.steer = AsyncMock(return_value=True)
     slot._acp_client = client
     await chat_delivery.steer_into_running_turn(
         MagicMock(), slot, "go on", user_origin=True, owner_origin=False, teammate_origin=WHO

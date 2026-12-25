@@ -44,7 +44,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_transient_ladder_started``, ``_turn_agent_started``, ``_turn_channel_narrowed``,
 ``_turn_channel_origin``, ``_turn_owner_sent``, ``_turn_retries``, ``_turn_row``,
 ``_turn_run_from_channel``, ``_turn_teammate_sent``, ``_turn_teammate_who``,
-``_turn_contributors``,
+``_turn_contributors``, ``_row_senders``,
 ``_turn_user_sent``, ``_run_automation_started``, ``_turn_wrote_text``,
 ``_wait_contested``, ``_wait_last_ping``,
 ``_wait_queue_seen``, ``_wait_state``, ``_wait_steer_baseline``, ``replays``.
@@ -566,6 +566,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     self._turn_teammate_who = ()
     # Every teammate whose words the running turn runs, whoever opened it.
     self._turn_contributors = ()
+    # Who each row's turn rested on, by the row's ``mid`` (``turn_sender.note_row``):
+    # a Continue or Regenerate of the row runs their words again.
+    self._row_senders = {}
     # One of a Bot's own check-ins; set at the turn's open, cleared at every exit.
     self._turn_goal_checkin = False
     # Set by every outermost turn's open, so it describes the turn running now.

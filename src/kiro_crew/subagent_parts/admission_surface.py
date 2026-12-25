@@ -983,15 +983,23 @@ def _take_spawn_follows(self: SubagentManager, agent_id: str, queued: bool) -> b
     return carried.pop(agent_id, False)
 
 
-def _take_spawn_senders(self: SubagentManager, agent_id: str, queued: bool) -> tuple[str, ...]:
+def _take_spawn_senders(
+    self: SubagentManager, agent_id: str, queued: bool, conversation_key: str = ""
+) -> tuple[str, ...]:
     """``SubagentInfo._spawn_senders`` for a member starting now, as
-    :func:`_take_spawn_follows` reads its flag (``deny_override.SPAWN_SENDERS``)."""
+    :func:`_take_spawn_follows` reads its flag (``deny_override.SPAWN_SENDERS``), and for
+    a continuation everyone the conversation's earlier runs rested on: it runs their words
+    again (``turn_sender.of_conversation``)."""
+    from kiro_crew.shared_crew.turn_sender import merge, of_conversation
+
     if not queued:
         from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
 
-        return SPAWN_SENDERS.get()
-    carried = self.__dict__.get("_queued_spawn_senders") or {}
-    return carried.pop(agent_id, ())
+        taken = SPAWN_SENDERS.get()
+    else:
+        carried = self.__dict__.get("_queued_spawn_senders") or {}
+        taken = carried.pop(agent_id, ())
+    return merge(taken, of_conversation(self._agents, conversation_key))
 
 
 def _forget_pending_start(self: SubagentManager, agent_id: str) -> None:
