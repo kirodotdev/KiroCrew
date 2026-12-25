@@ -183,7 +183,18 @@ Every BLOCKING item carries an **Anchor** that names its class:
    `residual/security` (a security hole with a named trigger),
    `residual/crash-data-loss-corruption`, or `residual/guard-removal` (a removed
    guard with no compensating replacement).
-3. any other defect that passes the Step 1 bar: `Anchor: defect`.
+3. a crew-log history read: a change under `src/kiro_crew/crew_log/`, or a
+   caller that reads the crew log, that adds a read or a writer job
+   whose count grows with the units or entries a slot has retained, on a carry,
+   maintenance, fallback or cold path as much as the hot one. The log is
+   append-only and every read continues from its saved state and watermark
+   (docs/system-specs/modules/crew-log-projection.md § 4.1). This class is
+   named, so a long-lived slot is the concrete input (a), the caller-to-read
+   path is (b), and the consequence that path shows (a stalled read or backfill,
+   held writer time, waiting appends, a rolled-back write; name only one the
+   path establishes) is (c); no measured store is needed. `Anchor: defect`; the fix reads only the
+   delta, or does less when state is missing.
+4. any other defect that passes the Step 1 bar: `Anchor: defect`.
 
 A BLOCKING item is not demoted on fix cost. If the minimal fix needs a new
 function, module, abstraction, config knob, dependency or an edit to an untouched

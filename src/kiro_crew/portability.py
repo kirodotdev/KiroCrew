@@ -144,7 +144,10 @@ from kiro_crew.portability_templates import (
 from kiro_crew.portability_vetting import (
     _disable_imported_mcp_servers,
     _disable_imported_script_hooks,
+    _hold_mcp_writers,
+    _live_mcp_document,
     _read_manifest_bytes,
+    _same_mcp_settings,
     _sanitize_imported_crons,
     _strip_host_local_store_state,
     _top_manifest,
@@ -818,6 +821,23 @@ def _read_member_json(zf: zipfile.ZipFile, name: str | zipfile.ZipInfo) -> objec
         return None
 
 
+def _judge_mcp_servers(
+    swap_guard: contextlib.ExitStack, staged: Path, live: Path
+) -> tuple[list[str], list[str]]:
+    """The servers of *staged* that arrive switched off, and those that stay on.
+
+    *swap_guard* holds the MCP writers' lock until the swap is done.
+    """
+    from kiro_crew.snapshot import SourceComponentUnsound
+
+    left_on: list[str] = []
+    try:
+        _hold_mcp_writers(swap_guard, staged)
+        return _disable_imported_mcp_servers(staged, live, left_on=left_on), left_on
+    except OSError as exc:
+        raise SourceComponentUnsound(str(exc)) from exc
+
+
 def apply_import_zip(
     zip_path: Path,
     mode: str = "merge",
@@ -833,7 +853,8 @@ def apply_import_zip(
     Args:
         zip_path: Path to validated zip file.
         mode: "merge" (default, non-destructive) or "replace" (overwrites). Merge
-            never overwrites memory, crons, workspace files or skills, and installs
+            never overwrites memory, crons, workspace files or skills, holds back every
+            skill the archive carries (named in a ``skills (skipped: ...)`` item), and installs
             an archive settings document only where this install has none -- never
             the ``config.local.json`` overlay -- naming each it kept in
             ``settings_kept`` (see `_merge_settings`). Replace restores ui-prefs and the
@@ -1034,17 +1055,6 @@ def apply_import_zip(
         # Script hooks get the same treatment as command/script crons: they run a
         # shell command on their own when their event fires, so they arrive off.
         disabled_hooks = _disable_imported_script_hooks(snap / "hooks.json")
-        # A data-home mcp.json server starts its command (or is connected to) at the
-        # next agent session, so it arrives switched off too. Only a Replace installs
-        # the file; a Merge never does, so only a Replace names them.
-        disabled_mcp_servers = []
-        if mode == "replace":
-            from kiro_crew.snapshot import SourceComponentUnsound
-
-            try:
-                disabled_mcp_servers = _disable_imported_mcp_servers(snap / "mcp.json")
-            except OSError as exc:
-                raise SourceComponentUnsound(str(exc)) from exc
         # Published below, once a branch has said whether this import installed the file.
         hooks_installed = False
 
@@ -1114,7 +1124,7 @@ def apply_import_zip(
             # lock for the whole swap (rollback included): a write from another tab or
             # channel in between would publish its pre-import copy over the restored
             # file. The notification store also re-reads its file before letting go.
-            # Taken in one fixed order, ui-prefs then notifications.
+            # Taken in one fixed order: ui-prefs, notifications, then mcp.json.
             workspace_dir = _plan_workspace_dir(snap, mc, summary)
             _stage_workspace_dir_verdict(snap, mc, workspace_dir, summary)
             with contextlib.ExitStack() as swap_guard:
@@ -1126,6 +1136,13 @@ def apply_import_zip(
                         vetted_settings["notification_settings.json"],
                     )
                     swap_guard.enter_context(channel_settings.replacing_file(channels))
+                # A data-home mcp.json server starts its command (or is connected to) at the
+                # next agent session, so it arrives switched off too, but for one that is
+                # here already. Only a Replace installs the file, so only it judges them,
+                # against switches that nobody can change until the file is installed.
+                disabled_mcp_servers, mcp_servers_left_on = _judge_mcp_servers(
+                    swap_guard, snap / "mcp.json", mc / "mcp.json"
+                )
                 # Taken before the replace: afterwards every name exists and none looks kept.
                 kept_settings = _settings_kept_by_replace(snap, mc, None, include_settings)
                 withheld_settings = _settings_withheld_by_replace(snap, mc, None, include_settings)
@@ -1158,8 +1175,11 @@ def apply_import_zip(
             if installed_settings:
                 summary["settings_installed"] = installed_settings
             hooks_installed = "hooks.json" in installed_settings
-            if disabled_mcp_servers and (mc / "mcp.json").is_file():
-                summary["disabled_mcp_servers"] = disabled_mcp_servers
+            if (mc / "mcp.json").is_file():
+                if disabled_mcp_servers:
+                    summary["disabled_mcp_servers"] = disabled_mcp_servers
+                if mcp_servers_left_on:
+                    summary["mcp_servers_left_on"] = mcp_servers_left_on
             # Replace installs each config document that passed the vetting, except the
             # ones it kept: a kept config.json names no folder this install now uses.
             unmoved_installed.update(
@@ -1296,17 +1316,23 @@ def apply_import_zip(
                     )
 
             if (snap / "skills").is_dir():
-                (mc / "skills").mkdir(parents=True, exist_ok=True)
-                # Skip skills/auto/ — those must go through SkillsLoader APIs
-                for item in (snap / "skills").iterdir():
-                    if item.name == "auto":
-                        continue
-                    target = mc / "skills" / item.name
-                    if item.is_dir() and not target.exists():
-                        shutil.copytree(str(item), str(target))
-                    elif item.is_file() and not target.exists():
-                        shutil.copy2(str(item), str(target))
-                summary["items"].append("skills (merged, auto/ skipped)")
+                # A skill carries instructions and scripts an agent runs, and a Merge
+                # has no pick for them: hold back every one this install lacks and
+                # name them. skills/auto/ goes through SkillsLoader APIs, never here.
+                # shortcut: all-or-nothing hold, no per-skill pick; add one when the
+                # import preview gets a skills pick.
+                held = sorted(
+                    item.name
+                    for item in (snap / "skills").iterdir()
+                    if item.name != "auto" and not (mc / "skills" / item.name).exists()
+                )
+                if held:
+                    shown = ", ".join(held[:20])
+                    if len(held) > 20:
+                        shown += f" +{len(held) - 20} more"
+                        summary["skills_held_more"] = len(held) - 20
+                    summary["skills_held"] = held[:20]
+                    summary["items"].append(f"skills (skipped: held back, not installed: {shown})")
 
         # Both modes, and add-only in both: Replace restores the components it
         # names, and chats are not one of them, so an archive -- with chats or

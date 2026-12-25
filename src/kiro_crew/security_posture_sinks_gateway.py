@@ -1290,6 +1290,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "text and the failure log never cross.",
     ),
     (
+        "An app's pods on its hosts",
+        "apps/host_pods_sdk.py",
+        "A pod's state, answers and failures on a host an app launched, through "
+        "`ctx.hosts.pod` and `pod_api` (App Kit seam level 109), on their way to the app. The "
+        "host job's error and log tails, a transport failure's detail and a bundle's note "
+        "pass `redacted_for_app` (through `hosts_sdk._redacted`), and a pod's API answer "
+        "passes `redacted_for_app` before the app reads it.",
+    ),
+    (
         "An app's workflow runs",
         "apps/workflows_sdk.py",
         "The status, events and result of a Dynamic Workflow run an app started through "
@@ -1403,5 +1412,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "a credential a tool printed: every string passes the credential and "
         "exfiltration-URL redactors (`search_shown_text.installed_text`) "
         "before it is put on one line, and again before it is cut.",
+    ),
+    (
+        "Chat context in the notification inbox",
+        "dashboard/inbox_context.py",
+        "The newest request and reply of the chat a Smart notification inbox item "
+        "belongs to, on their way to the browser through `GET /api/notifications/inbox`. "
+        "Each text passes the chat display redactors (`_redact_for_display`) before "
+        "it is cut to its cap.",
     ),
 )

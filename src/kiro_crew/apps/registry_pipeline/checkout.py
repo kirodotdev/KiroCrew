@@ -69,6 +69,7 @@ from kiro_crew.apps.registry_pipeline.subprocess_env import (
     _GIT_NETWORK_ENV_KEYS,
     _found_agent_socket,
     _git_network_step_env,
+    _index_tls_config,
     _proxy_env_has_credentials,
     _uses_http_proxy,
     _with_windows_longpaths,
@@ -565,21 +566,19 @@ async def _transfer_env(
     *,
     owner_designated: bool,
     forward_applied: list[bool],
+    git_bin: str = "",
 ) -> dict[str, str]:
     """Environment for a network TRANSFER (``clone --no-checkout`` / ``fetch``).
 
-    Isolated base (:func:`_git_network_step_env` -- system and global config off,
-    plus the empty HOME/XDG the caller layers on with :func:`isolated_git_home`),
-    the gateway's own transport credential rewrite (:func:`_git_transport_env`),
-    and -- for an OWNER-designated fetch only -- a vetted subset of the operator's
-    real config (:func:`_read_owner_transfer_config`). Index-originated fetches get
-    no subset. ``LC_ALL`` is pinned for the classifier.
+    Isolated base (:func:`_git_network_step_env`; the caller layers on the home),
+    the gateway's own credential rewrite (:func:`_git_transport_env`), and -- for an
+    OWNER-designated fetch only -- a vetted subset of the operator's real config
+    (:func:`_read_owner_transfer_config`). Any other fetch gets only what
+    :func:`_index_tls_config` says for *git_bin*, the git that runs it; the ``gh``
+    sign-in fetch is one of these. ``LC_ALL`` is pinned for the classifier.
 
-    *forward_applied* is the list the caller gave ``wrap_argv_async`` as
-    ``forward_ssh_auth_sock_out`` for the same spawn: the transfer keeps (and
-    repairs) the operator's ssh-agent socket only when the wrap actually applied
-    the forward, and starts with neither ``SSH_AUTH_SOCK`` nor ``SSH_AGENT_PID``
-    otherwise.
+    *forward_applied* is the ``forward_ssh_auth_sock_out`` list of the same spawn's
+    wrap: without an applied forward the transfer gets no ssh-agent variable.
     """
     base = clone_env
     if owner_designated:
@@ -601,6 +600,8 @@ async def _transfer_env(
         if credential_target != git_url:
             pairs = [(k, v) for k, v in pairs if not k.lower().startswith("credential.")]
         base = _append_git_config_pairs(base, pairs)
+    else:
+        base = _append_git_config_pairs(base, await _index_tls_config(git_bin, git_url))
     base = _git_transport_env(credential_target, git_url, base)
     env = await _git_network_step_env(base, git_url, forward_applied=forward_applied)
     env["LC_ALL"] = _GIT_CLONE_LOCALE
@@ -850,12 +851,10 @@ async def _git_fetch_ref(
         if not git_bin:
             return 128, "no trusted git executable for the registry fetch"
         argv = [git_bin, *argv[1:]]
-        # Prepend the hooks/fsmonitor neutralizer to EVERY git spawn (network or
-        # not): the init/checkout steps run with *clone_env*, which carries no such
-        # override, so without this a repo-shipped ``post-checkout`` executes during
-        # checkout. The ``-c`` overrides go right after the executable so they
-        # precede the subcommand. The LFS pin keeps a smudge in the checkout on
-        # *git_url*'s host whatever the repository's ``.lfsconfig`` names.
+        # EVERY git spawn gets the neutralizer: *clone_env* carries no such override,
+        # so without it a repo-shipped ``post-checkout`` executes during checkout.
+        # The LFS pin keeps a smudge in the checkout on *git_url*'s host whatever
+        # the repository's ``.lfsconfig`` names.
         argv = [
             argv[0],
             *_HOOKS_NEUTRALIZER_ARGV,
@@ -886,19 +885,15 @@ async def _git_fetch_ref(
         )
         sandboxed = cgroup_scope_argv(sandboxed)
         if network:
-            # TRANSFER env: isolated, plus the owner-config subset for an
-            # owner-designated fetch (never for an index-originated one, and never
-            # for the fetch that signs in through ``gh``, which reads no system or
-            # global git config at all, as on base). The ssh
-            # agent socket is kept and repaired only when the wrap actually applied
-            # the forward (``forward_applied``). The LOCAL steps below keep
-            # *clone_env* so Git LFS and filter drivers still run.
+            # The fetch that signs in through ``gh`` gets no owner-config subset: only
+            # the TLS backend its own git's system config names, as an index fetch does.
             process_env = await _transfer_env(
                 clone_env,
                 git_url,
                 credential_target,
                 owner_designated=not index_originated and not gh_path,
                 forward_applied=forward_applied,
+                git_bin=git_bin,
             )
             if gh_path:
                 process_env = _gh_credential_env(process_env, gh_path)
@@ -909,15 +904,8 @@ async def _git_fetch_ref(
                 token_env = keyring.gh_keyring_token_env
                 process_env.update(await asyncio.to_thread(token_env, "github.com", process_env))
         elif mask_local_git_config:
-            # Prewarm only. The local steps (init, checkout, branch) need no
-            # credential helper, so they run with system and global git config
-            # disabled. A repository selects filter drivers by name through
-            # ``.gitattributes``; the PROGRAM behind that name comes from the
-            # operator's global/system config, and with those files out of scope no
-            # ``filter.<name>.smudge`` resolves, so a checkout can execute nothing a
-            # repository chose. The network step keeps the operator's config for
-            # its credential helpers. Installs do NOT take this branch: the same
-            # masking disables Git LFS and would check out pointer files.
+            # Prewarm only, never an install (see the docstring): with these files
+            # off, a filter driver the repository selects resolves to no program.
             process_env = _with_windows_longpaths(
                 {
                     **clone_env,
@@ -927,15 +915,12 @@ async def _git_fetch_ref(
             )
         else:
             process_env = clone_env
-        # The network step reads none of the user's git config: an empty temp
-        # HOME/XDG (removed when this block exits) on top of the system/global
-        # disable in ``_git_network_env``. The local init/checkout steps keep
-        # *clone_env* so a legitimate install still resolves the operator's filter
-        # drivers and Git LFS.
+        # The local init/checkout steps keep *clone_env*, HOME included, so an install
+        # still resolves the operator's filter drivers and Git LFS.
         with contextlib.ExitStack() as home_stack:
             if network:
                 # Owner-designated keeps the real HOME (its credential store and
-                # .netrc still work); an index-originated transfer gets the empty
+                # .netrc still work); an index-originated transfer gets an empty temp
                 # HOME. Global/system config is off either way via _git_network_env.
                 process_env = {
                     **process_env,
@@ -1726,6 +1711,7 @@ async def _git_clone_or_pull(
             credential_target,
             owner_designated=not index_originated,
             forward_applied=clone_applied,
+            git_bin=git_bin,
         )
         # `rmtree_force`, never `shutil.rmtree(..., ignore_errors=True)`: what a
         # half-finished `git clone` leaves at *dest* is a git checkout, and git

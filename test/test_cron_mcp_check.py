@@ -1440,7 +1440,9 @@ class TestTheNote:
         fixed = dict(source="system", channel="system.cron", priority="default", kind="cron")
         fixed.update(url="/schedule", key=f"{note_mod.KEY}:{self.build}")
         assert pushed == [
-            NotificationPayload(title=title, body=_body_as_typed(jobs), **fixed)
+            NotificationPayload(
+                title=title, body=_body_as_typed(jobs), waits_on_person=True, **fixed
+            )
             for title, jobs in (
                 ("Scheduled jobs are missing MCP servers", both),
                 ("A scheduled job is missing MCP servers", {"b": both["b"]}),

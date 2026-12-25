@@ -28,7 +28,6 @@ import functools
 import inspect
 import json
 import logging
-import shlex
 import sys
 import threading
 import time
@@ -38,12 +37,13 @@ from aiohttp import web
 
 from kiro_crew import github_runner
 from kiro_crew.cloud import connect as connect_mod
-from kiro_crew.cloud import ec2, iam
+from kiro_crew.cloud import ec2, iam, launch_api_key
 from kiro_crew.cloud import launch_job as lj
 from kiro_crew.cloud import login as login_mod
 from kiro_crew.cloud import sizes
 from kiro_crew.cloud import source as source_mod
 from kiro_crew.cloud import ssm
+from kiro_crew.cloud.attach_engine import ATTACH_PROVISIONER_ID
 from kiro_crew.cloud.aws import AWSError, CloudActionDenied, service_error_code
 from kiro_crew.cloud.launch_engine import RealLaunchEngine
 from kiro_crew.cloud.login_target import KiroLoginTarget, LoginTargetError, target_from_whoami
@@ -75,7 +75,6 @@ from kiro_crew.sandbox import (
     REMEDY_USERNS_CAP_ZERO,
     SandboxCeilingUnsealable,
     SandboxUnavailableError,
-    _bundled_cli_invocation,
 )
 from kiro_crew.sel import sel
 from kiro_crew.validation import ValidationError
@@ -161,11 +160,16 @@ def _guard(
 #: Shared Crew teammate who passes the owner gate above is refused (403 ``owner_only``).
 #: The built-in EC2 lane is not listed and keeps the owner gate alone.
 _HOST_OWNER_ONLY_LANES = ("kiro_managed_env",)
+#: The lanes whose records a teammate is refused (403 ``owner_only``) on every cloud route:
+#: :data:`_HOST_OWNER_ONLY_LANES`, and the attach lane, whose record carries the owner's
+#: ssh account, which ``GET /api/hosts/attached`` keeps from a teammate too.
+_TEAMMATE_HIDDEN_LANES = (*_HOST_OWNER_ONLY_LANES, ATTACH_PROVISIONER_ID)
 
 
 def _lane_hidden_from(request: web.Request, provider_id: str) -> bool:
-    """Is *provider_id* a host-owner-only lane this caller reached only as a teammate?"""
-    if provider_id not in _HOST_OWNER_ONLY_LANES:
+    """Is *provider_id* a lane of :data:`_TEAMMATE_HIDDEN_LANES` this caller reached only
+    as a teammate?"""
+    if provider_id not in _TEAMMATE_HIDDEN_LANES:
         return False
     from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
 
@@ -451,25 +455,7 @@ async def _in_executor(func, *args):
     return await asyncio.get_event_loop().run_in_executor(None, func, *args)
 
 
-def _apparmor_fix_command() -> str:
-    """The install guide's fix for an AppArmor userns denial, for this launch.
-
-    ``service install`` attaches its profile to the kirocrew launcher, which an
-    AppImage launch never runs, and an AppImage puts no ``kirocrew`` on the
-    user's PATH. So an AppImage gets its bundled CLI by absolute path and
-    ``sandbox install-profile`` for the AppImage file, quoted for a shell, as the
-    sandbox's own refusal text names them.
-    """
-    from kiro_crew.service.apparmor import default_exec_path
-
-    appimage = default_exec_path()
-    if appimage is None:
-        return "kirocrew service install"
-    cli = _bundled_cli_invocation() or "kirocrew"
-    return f"{cli} sandbox install-profile --path {shlex.quote(appimage)}"
-
-
-def _sandbox_unavailable_response(
+async def _sandbox_unavailable_response(
     op: str, exc: SandboxUnavailableError, what: str, *, request_id: str = ""
 ) -> web.Response:
     """The typed 503 for an ``aws`` call the sandbox refused to start.
@@ -519,7 +505,9 @@ def _sandbox_unavailable_response(
             "outside that sandbox."
         )
     elif exc.remedy == REMEDY_APPARMOR_USERNS:
-        fix_command = _apparmor_fix_command()
+        from kiro_crew.service.apparmor import userns_fix_command
+
+        fix_command = await _in_executor(userns_fix_command)
         reason = (
             "an AppArmor setting on this computer stops the sandbox for the aws "
             f"command, so {not_sent} Run `{fix_command}` in a terminal (it asks "
@@ -563,7 +551,7 @@ async def api_cloud_preflight(request: web.Request) -> web.Response:
     try:
         reach = await _in_executor(iam.reachability_check, profile, region)
     except SandboxUnavailableError as exc:
-        return _sandbox_unavailable_response("preflight", exc, "The AWS check")
+        return await _sandbox_unavailable_response("preflight", exc, "The AWS check")
     plugin = await _in_executor(ssm.session_manager_plugin_installed)
     # Installed but refused by the provenance check is not "not installed": the
     # install command would reinstall the same refused file. The row then shows the
@@ -736,6 +724,10 @@ async def api_cloud_launch_list(request: web.Request) -> web.Response:
 
     if teammate_passes_owner_gate(request):
         jobs = [j for j in jobs if j.provider_id not in _HOST_OWNER_ONLY_LANES]
+    # A machine attached for an app is not a launch (GET /api/hosts/attached lists them).
+    from kiro_crew.cloud.attach_engine import is_attached
+
+    jobs = [j for j in jobs if not is_attached(j)]
     _audit("launch_list", "success")
     return web.json_response({"jobs": [j.to_dict() for j in jobs]})
 
@@ -862,7 +854,9 @@ async def api_cloud_launch_task(request: web.Request) -> web.Response:
         _audit("launch_task", "failure", request_id=job.id, error=str(e))
         return web.json_response({"error": str(e), "code": "aws_call_failed"}, status=502)
     except SandboxUnavailableError as exc:
-        return _sandbox_unavailable_response("launch_task", exc, "The AWS call", request_id=job.id)
+        return await _sandbox_unavailable_response(
+            "launch_task", exc, "The AWS call", request_id=job.id
+        )
     _audit("launch_task", "success", request_id=job.id)
     return web.json_response(
         {
@@ -881,7 +875,10 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
     """POST /api/cloud/launch — start a launch job.
 
     Body: ``{provider_id?, profile, region, size_key, subnet_id?, instance_type?,
-    login_target?, confirm_recipient?}``. ``subnet_id`` pins a built-in EC2 launch to
+    login_target?, confirm_recipient?, skip_signin?, sign_in?}``. ``sign_in`` is
+    ``device_code``, ``api_key`` (the crew signs in with this computer's saved
+    ``KIRO_API_KEY``, refused ``no_saved_key`` without one) or ``skip``; absent,
+    ``skip_signin`` decides. ``subnet_id`` pins a built-in EC2 launch to
     that subnet; ``instance_type`` launches a type the Region offers instead of the
     ``size_key`` tier (see ``handlers_cloud_instance_types``).
     ``confirm_recipient`` is the credential recipient the operator confirmed, required by any
@@ -923,6 +920,16 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "skip_signin must be true or false", "code": "invalid_body"}, status=400
         )
+    # How the crew signs in (``cloud/launch_api_key.py``): absent, skip_signin decides.
+    try:
+        skip, signin_mode = launch_api_key.sign_in_choice(body.get("sign_in"), skip_signin)
+    except ValueError as e:
+        return web.json_response({"error": str(e), "code": "invalid_body"}, status=400)
+    if "skip_signin" in body and "sign_in" in body and skip != skip_signin:
+        return web.json_response(
+            {"error": "sign_in and skip_signin disagree", "code": "invalid_body"}, status=400
+        )
+    skip_signin = skip
     # The Kiro identity the crew signs in as — validated HERE, at the owner-only
     # HTTP boundary, before anything is persisted or reaches a remote shell.
     # An absent block is the Builder ID default (a pre-seam client body launches
@@ -943,6 +950,14 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
     except LoginTargetError as e:
         _audit("launch_create", "denied", error=f"invalid login target: {e}")
         return web.json_response({"error": str(e), "code": "invalid_login_target"}, status=400)
+    if signin_mode == launch_api_key.SIGNIN_API_KEY and not login_target.is_default:
+        return web.json_response(
+            {
+                "error": "a Kiro API key signs in as its own account; leave login_target out",
+                "code": "invalid_login_target",
+            },
+            status=400,
+        )
     try:
         subnet_id = ec2.validate_subnet_id(str(body.get("subnet_id") or "").strip())
         if subnet_id and provider_id != BUILTIN_PROVISIONER_ID:
@@ -1031,7 +1046,7 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
             _audit("launch_create", "denied", error=f"invalid subnet: {e}")
             return web.json_response({"error": str(e), "code": "invalid_subnet"}, status=400)
         except SandboxUnavailableError as exc:
-            return _sandbox_unavailable_response("launch_create", exc, "The subnet check")
+            return await _sandbox_unavailable_response("launch_create", exc, "The subnet check")
     # One launch at a time, under the launch lock (``cloud_launch_start``): without it a
     # double-click or a retried request creates two jobs with two tags and two
     # CloudFormation stacks, two billed instances the caller cannot undo.
@@ -1048,6 +1063,7 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
             skip_signin=skip_signin,
             instance_type=instance_type,
             confirm_recipient=confirm_recipient,
+            signin_mode=signin_mode,
         )
     except LaunchRefused as denial:
         _audit(
@@ -1717,7 +1733,7 @@ async def _mutate_instance(request: web.Request, op: str) -> web.Response:
         _audit(op, "failure", request_id=tag, error=str(e))
         return web.json_response({"error": str(e), "code": "aws_call_failed"}, status=502)
     except SandboxUnavailableError as exc:
-        return _sandbox_unavailable_response(op, exc, "The AWS call", request_id=tag)
+        return await _sandbox_unavailable_response(op, exc, "The AWS call", request_id=tag)
     if op == "destroy":
         from kiro_crew.apps.hosts_sdk import note_owner_removal
 

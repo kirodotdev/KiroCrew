@@ -963,9 +963,9 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
 
     logger.info("MCP remove: %r", name)
 
-    # Optional capability-manager uninstall (best-effort). The edition's
-    # capability manager owns the actual uninstall; only attempt when the seam
-    # reports it available so the handler stays fully functional without it.
+    # Optional, best-effort: the edition's capability manager owns the uninstall, so
+    # it is tried only when the seam reports one and the handler works without it.
+    from kiro_crew.apps.dependencies import uninstall_for_person
     from kiro_crew.dashboard.handlers._shared import _capability_manager
 
     # Before the uninstall and before either file is written, so a commented
@@ -989,7 +989,7 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
     mgr = _capability_manager()
     if mgr.available():
         try:
-            res = await mgr.uninstall_mcp(name)
+            res = await uninstall_for_person(mgr, "mcp", name)
             logger.info(
                 "MCP uninstall via capability manager: ok=%s msg=%s", res.ok, res.message[:100]
             )
@@ -1066,7 +1066,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
       refused. A session ``token_auth`` attributes to an installed app (``request["app"]``)
       is also held to that app's ``permissions.api`` scope, as the app's token is;
     * any other caller (a ``local_only=False`` deployment reclassifies strict paths
-      as mixed, so a browser session can arrive here) must be the owner.
+      as mixed, so a browser session can arrive here): the owner or a Crew teammate.
     """
     # Only authentication middleware publishes ``internal_auth``, and only on a
     # constant-time ``X-Internal-Secret`` match -- a request header claiming to
@@ -1620,6 +1620,7 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
 
     try:
         if uninstall_names:
+            from kiro_crew.apps.dependencies import uninstall_for_person
             from kiro_crew.dashboard.handlers._shared import _capability_manager
             from kiro_crew.platform.capability_bound import (
                 CAPABILITY_UNINSTALL_TIMEOUT as _CAPABILITY_UNINSTALL_TIMEOUT,
@@ -1632,15 +1633,14 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                 async def _run_one_uninstall(uname: str) -> None:
                     async with sem:
                         try:
-                            res = await mgr.uninstall_mcp(uname)
+                            res = await uninstall_for_person(mgr, "mcp", uname)
                             capability_results[uname] = {
                                 "capability": "uninstalled" if res.ok else "uninstall_failed"
                             }
                         except asyncio.CancelledError:
-                            # Never mask cancellation as a companion error: the op
-                            # may or may not have completed, so leave the result
-                            # unset (the outer finally sweeps only CONFIRMED
-                            # "uninstalled" names) and let cancellation propagate.
+                            # Not a companion error: the op may or may not have
+                            # completed, so leave the result unset (the outer finally
+                            # sweeps only CONFIRMED "uninstalled" names) and propagate.
                             raise
                         except Exception as exc:
                             # Error strings may include env vars / AWS keys / URLs

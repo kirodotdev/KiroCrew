@@ -15,6 +15,7 @@ import { renderWithProviders, createTestStore } from './helpers'
 import NotificationBanner, { computeExitDelta, exitTarget } from '../components/notifications/NotificationBanner'
 import { SWIPE_CLICK_SWALLOW_MS } from '../components/notifications/SwipeToDismiss'
 import { MC_LIVE_NOTIFICATION_EVENT, dispatchLiveNotification } from '../hooks/notificationEvent'
+import { SMART_NOTIFICATION_CACHE_KEY, keepSmartNotification } from '../utils/smartNotification'
 import { BANNER_AUTO_HIDE_MS, BANNER_ENABLED_KEY, MEMBER_MESSAGE_CHANNEL, STOPPED_CHAT_CHANNEL, saveBannerEnabled, shouldBannerNote, targetsCurrentView } from '../hooks/notificationBanner'
 import { _resetViewedThreadForTests, setViewedThreadSlot } from '../lib/viewedThread'
 import { addNotification, dismissNotificationByTs } from '../store/notificationsSlice'
@@ -127,6 +128,20 @@ describe('NotificationBanner: arrival', () => {
     expect(cards()).toHaveLength(1)
     expect(screen.getByText('Digest ready')).toBeTruthy()
     expect(region.getAttribute('aria-live')).toBe('polite')
+  })
+
+  it('a card waiting when Smart notification turns on leaves unless the inbox lists its note', () => {
+    renderBanner()
+    arrive(mkN({ title: 'Digest ready' }))
+    arrive(mkN({ title: 'Pick one', inbox: 'waiting' }))
+    expect(cards()).toHaveLength(2)
+    try {
+      act(() => { keepSmartNotification(true) })
+      expect(cards()).toHaveLength(1)
+      expect(screen.getByText('Pick one')).toBeTruthy()
+    } finally {
+      act(() => { keepSmartNotification(false) })
+    }
   })
 
   it('stacks host `after` content in flow below a live card, in the same fixed region', () => {
@@ -282,6 +297,18 @@ describe('shouldBannerNote / targetsCurrentView (pure)', () => {
     expect(shouldBannerNote(n, { ...base, pathname: '/notifications' })).toBe(false)
     expect(shouldBannerNote(mkN({ priority: 'passive' }), base)).toBe(false)
     expect(shouldBannerNote(mkN({ silenced: true }), base)).toBe(false)
+  })
+  it('with Smart notification on, banners only a note that waits; off, every note as before', () => {
+    const held = mkN({ inbox: 'held' })
+    const unstamped = mkN()
+    const waiting = mkN({ inbox: 'waiting' })
+    expect([held, unstamped, waiting].map(n => shouldBannerNote(n, base))).toEqual([true, true, true])
+    localStorage.setItem(SMART_NOTIFICATION_CACHE_KEY, '1')
+    try {
+      expect([held, unstamped, waiting].map(n => shouldBannerNote(n, base))).toEqual([false, false, true])
+    } finally {
+      localStorage.removeItem(SMART_NOTIFICATION_CACHE_KEY)
+    }
   })
   it('treats a deep link to the current route as already on screen', () => {
     expect(targetsCurrentView(mkN({ url: '/schedule?job=1' }), { pathname: '/schedule', activeSlot: null, windowFocused: true })).toBe(true)

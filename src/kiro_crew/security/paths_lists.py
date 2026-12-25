@@ -447,10 +447,10 @@ _CREW_SECRET_LEAVES: list[str] = [
     "browser-harness",
     # The optional channel SDKs the gateway imports (``sdk_extras``). Same fences.
     "extras",
-    # ``computer_use.driver_runtime.install.RUNTIME_LEAF``: the pinned driver the gateway EXECUTES,
-    # its install record and private home, setup progress and the desktop check record
-    # (``computer_use.check_record``). As ``browser-harness``: READONLY in-sandbox and fenced from
-    # file tools, so nothing sandboxed can swap the driver or a record, or record a check as passed.
+    # ``computer_use.check_record.LEAF``: the desktop check record a native driver's check
+    # writes, and the files an older release's downloaded driver left there until the gateway
+    # removes them (``computer_use.driver_removal_migration``). As ``browser-harness``: READONLY
+    # in-sandbox and fenced from file tools, so nothing sandboxed can record a check as passed.
     "computer-use",
     # The private desktop's cookie copy, bus sockets and app home; sandbox-masked too.
     "computer-use-desktop",
@@ -458,6 +458,9 @@ _CREW_SECRET_LEAVES: list[str] = [
     # carries the IPC token), pid file and log (``browser_harness.supervisor``).
     # Whoever can open the socket drives the user's Chrome, so only the gateway may.
     "browser-harness-ipc",
+    # The attach lane's ssh control sockets: a connect is a shell on the attached
+    # machine, so only the gateway's ssh children may; also sandbox-masked.
+    "ssh-attach",
     # Kiro's Chromium profile. Cookies from a takeover login live here, and the
     # agent must never read them as a file; also sandbox-masked.
     "browser-profile",
@@ -733,6 +736,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     # agent that could write it would consent to its own egress. The owner's
     # ``PUT /api/memory/provider`` is the only writer and opens the path directly.
     "memory_provider_consent.json",
+    # The duplex voice provider the owner picked: it names who hears the microphone.
+    "duplex_voice_choice.json",
     # The owner's Shared Crew preview switch. The record is what AUTHORIZES the
     # Crew to open to other people on the next start, so an agent that could
     # write it would share the owner's machine on the owner's behalf. The
@@ -1249,6 +1254,7 @@ _WRITE_PROTECTED_HOME_PATHS += [
     #   memory_provider_migrations / memory_provider_bench: ledgers that drive
     #     rollback deletes and bench store resets.
     #   channel-host: channel state.
+    #   deployed-hosts: the CloudFront hosts a webapp card may frame.
     f"{prefix}/{leaf}"
     for prefix in _CREW_HOME_PREFIXES
     for leaf in (
@@ -1257,6 +1263,7 @@ _WRITE_PROTECTED_HOME_PATHS += [
         "memory_provider_migrations",
         "memory_provider_bench",
         "channel-host",
+        "deployed-hosts",
     )
 ]
 

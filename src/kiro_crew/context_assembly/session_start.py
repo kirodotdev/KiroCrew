@@ -254,7 +254,7 @@ def build_session_context(
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import session_head as _session_head
-    from kiro_crew.agent_files import is_kirocrew_default_agent
+    from kiro_crew.agent_files import TOOL_LESS_AGENT_NAMES, is_kirocrew_default_agent
     from kiro_crew.mate_worker import is_own_worker_execution, is_told_of_own_library
 
     execution_context, desk_member, member, memory_store, blocks_reads = _member.resolve_turn_owner(
@@ -277,7 +277,7 @@ def build_session_context(
     # the value as given.
     is_cc = ctx.is_claude_code(provider_type)
     caps = ctx._resolve_caps(model_window)
-    blocks = _budgets.ContextParts()
+    blocks = _budgets.ContextParts(recalls=agent not in TOOL_LESS_AGENT_NAMES)
     parts = blocks.parts
     append_required = blocks.append_required
 
@@ -300,6 +300,7 @@ def build_session_context(
             own_library=is_told_of_own_library(execution_context),
             own_worker=is_own_worker_execution(execution_context),
             user_memory_loaded=user_memory_loaded,
+            recalls=blocks.recalls,
         )
 
     # Minimal V1 is date/time + agent identity (~30-50k tokens less per cron

@@ -377,6 +377,8 @@ async def test_list_concurrent_bounded(monkeypatch):
 
     monkeypatch.setattr(profiles_mod, "load_registry", lambda: fake_profiles)
     monkeypatch.setattr(engine, "list_sites", _fake_list_sites)
+    # The listing also asks each profile for its base stack; no real AWS CLI.
+    monkeypatch.setattr(engine, "run_aws", lambda *a, **kw: (1, "", "no stack"))
 
     status, payload = await handlers._do_list()
     assert status == 200

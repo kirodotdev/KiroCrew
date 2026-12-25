@@ -1588,6 +1588,7 @@ def sandbox_exec_argv(
     # Likewise for ``channel-host``: a sandboxed process could plant a link there before
     # the folder was sealed, and the rule would leave the state it points at writable.
     _refuse_if_symlink_leaf(os.path.join(str(config_dir()), "channel-host"))
+    _refuse_if_symlink_leaf(os.path.join(str(config_dir()), "deployed-hosts"))
     # A pre-upgrade md-notebook staging temp holding the PAT sits at a name this profile
     # never denies (it names the state leaves and the staging directory, not an arbitrary
     # ``*.tmp`` sibling), so removing it is NOT Linux-only work. File materialisation

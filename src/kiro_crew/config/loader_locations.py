@@ -645,6 +645,12 @@ def memory_provider_consent_path() -> Path:
     return config_dir() / "memory_provider_consent.json"
 
 
+def duplex_voice_choice_path() -> Path:
+    """Return path to duplex_voice_choice.json, a KEYSTONE: the provider the owner picked to
+    hear the microphone (``computer_use.desktop_agent.voice_choice``)."""
+    return config_dir() / "duplex_voice_choice.json"
+
+
 def memory_provider_migrations_dir() -> Path:
     """Return the directory holding memory move jobs and their id ledgers.
 

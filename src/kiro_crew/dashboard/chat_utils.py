@@ -758,6 +758,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         APP_AGENT_REFUSED_KIND,
         APP_MESSAGE_END,
         APP_MESSAGE_PREFIX,
+        APPROVAL_ANSWERED_PROMPT_KIND,
         AUTH_REQUIRED_KIND,
         AUTOMATION_NOTICE_KIND,
         AUTOMATION_STEER_META,

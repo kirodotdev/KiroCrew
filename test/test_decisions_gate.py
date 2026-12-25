@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -788,6 +789,26 @@ class TestScrub:
         )
         assert oracle.entered is False
         assert log_home()[0]["error"] == gate_mod.ERROR_SCRUBBED_CREDENTIAL
+
+    def test_the_key_check_runs_off_the_event_loop(self, install_impl, log_home, monkeypatch):
+        """Its cost grows with the text, and the loop answers nothing else while it runs."""
+        threads: list[int] = []
+        real = gate_mod._text_scrub_reason
+
+        def scan(text: str) -> str | None:
+            threads.append(threading.get_ident())
+            return real(text)
+
+        async def run() -> tuple[object, int]:
+            answer = await decide(POINT, "token sk-" + "a" * 32, QUESTIONS, config=_config())
+            return answer, threading.get_ident()
+
+        monkeypatch.setattr(gate_mod, "_text_scrub_reason", scan)
+        install_impl(_ExplodingOracle())
+        answer, loop_thread = asyncio.run(run())
+        assert answer is None
+        assert log_home()[0]["error"] == gate_mod.ERROR_SCRUBBED_CREDENTIAL
+        assert threads and loop_thread not in threads
 
     def test_unclipped_text_past_the_scan_bound_refuses(self):
         """A JWT whose second dot falls past the bound is a fragment to any cut scan."""

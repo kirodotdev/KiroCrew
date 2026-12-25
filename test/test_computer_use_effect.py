@@ -267,7 +267,6 @@ class TestOnlyEffectWordsTheLine:
             "computer_use/windows_driver.py",
             "computer_use/linux_driver.py",
             "computer_use/set_value_macos.py",
-            "computer_use/driver_runtime/backend.py",
             "testing/fake_computer_use.py",
         ):
             assert driver in names
