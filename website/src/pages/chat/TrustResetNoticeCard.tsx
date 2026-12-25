@@ -7,7 +7,7 @@ import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { changeApprovalMode } from '../../store/dashboardSlice'
-import { slotApprovalMode } from '../../utils/slotApprovalMode'
+import { pickRefusalNotice, slotApprovalMode } from '../../utils/slotApprovalMode'
 
 export type LostMode = 'trust' | 'trust_reads'
 
@@ -65,7 +65,7 @@ export default memo(function TrustResetNoticeCard({ slot: slotProp, mode }: {
         const payload = r.payload as { code?: string; message?: string } | undefined
         // A policy refusal never succeeds on retry: say so, as the picker does.
         if (payload?.code === 'mode_disabled_by_policy') setPolicyRefused(true)
-        else setFailure(payload?.message || i18nT('pages.chat.trustResetNotice.failed'))
+        else setFailure(pickRefusalNotice(payload) || payload?.message || i18nT('pages.chat.trustResetNotice.failed'))
       }
     })
   }

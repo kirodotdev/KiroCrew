@@ -365,6 +365,8 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             logger.warning("could not stop ended Crew API turns (%s)", type(exc).__name__)
 
         resp: dict[str, Any] = result.to_dict()
+        if result.warnings:
+            resp["warnings"] = [_redact_warning(line) for line in result.warnings]
         if grants_consent and grants_consent.get("browserRecipeWatch"):
             # A watch with nothing to run has ended; the new yes starts it again.
             from kiro_crew.dashboard.handlers.browser_media_watch import (  # noqa: PLC0415

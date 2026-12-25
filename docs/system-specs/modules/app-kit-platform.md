@@ -1445,6 +1445,43 @@ for every ENABLED app on every gateway start: through
 one. Scrubbing only on deregister meant an already-enabled app kept leaking until the
 user happened to disable it.
 
+**The writer asks the shared-home ownership guard.** `kirocrew.json` is the spec
+`agent._decline_shared_agent_home` protects. `_write_mcp_json_unlocked`
+(`bridges_mcp_config.py`) asks
+`agent._declined_foreign_spec_removal` for every app MCP write and removal. A
+foreign-owned shared directory is left byte-identical. The writer returns `False`,
+so `_register_mcp_servers` returns `[]` and `_deregister_mcp_servers` returns `0`.
+An unreadable provenance read raises `OSError`, so registration and scrub paths
+report the reconcile as unlanded and retry. A default-home instance, an instance
+whose provenance is in the specs, a private redirected target and the dedicated
+`isolated_agents_dir` write as before (`test_app_bridges_home_guard.py`).
+
+On the first shared-directory write from a relocated home, the writer includes the
+existing `kirocrew-core` managed entry. Its `KIROCREW_HOME` pin makes the
+app-created file recognizable on later register, deregister and prune writes. If
+that owner pin cannot be resolved, the writer raises `OSError` and leaves the file
+unchanged.
+
+The agent removals scan before taking `agents_spec_lock`. An empty scan ends
+the sweep without a lock or an ownership read. A nonempty scan takes the lock
+and repeats the scan before it asks `_declined_foreign_spec_removal`; the
+second scan, ownership answer and every unlink share one critical section, so
+ownership cannot change between the check and a delete. The sweeps are
+`_deregister_agents` (which the boot reconcile runs for every app this instance
+denies) and the agent half of `_prune_stale_app_resources`, each of which also
+removes the app's launch copies. When another home owns the directory they
+delete nothing and `_deregister_agents` returns `0`, as
+`_deregister_mcp_servers` does. That is a settled no-op, not an error:
+`_register_agents` declines every write there, so nothing in the directory is
+this home's to remove, and a retry gets the same answer until ownership changes.
+An unreadable owned spec is not foreign ownership: the removal raises, leaves
+the app entries in place, and `deregister_app` records incomplete cleanup so
+the health watch retries. The same handling applies when the agent-spec lock
+cannot be opened or acquired after the candidate scan. The upgrade prune logs
+the agent failure and continues the MCP stale-entry prune. The boot reconcile's
+denied-app branch revokes each resource kind independently, so a failed agent
+sweep does not skip skill or MCP server revocation.
+
 **The dashboard's whole-config PUT merges rather than replaces, for exactly this
 reason.** `PUT /api/agent/config` persists a whole-file snapshot the client read
 earlier, so an app registration landing between that read and the PUT used to be
@@ -3527,6 +3564,15 @@ stale entry serves the previous value while refreshing.
 `exposeToApps` are list-valued; a JSON scalar is refused rather than coerced,
 because iterating a string yields its characters (`"*"` → the wildcard, and
 `"/api/chat"` → the prefix `"/"`, which matches every path).
+
+**An unknown `permissions` key grants nothing and is named, not refused.**
+`Permissions.from_dict` keeps the raw keys no field reads in `unknown_keys`
+(sorted, never serialized). `app_redaction.unknown_permissions_warnings` links the
+manifest reference and names each key, masked by the active credential policy, or
+withholds the names when that policy cannot run. `install_app` ends its message with
+it; `update_app`, `enable_app` and a self-managed registry install answer it in
+`warnings`, which the dashboard and the CLI show. Refusing the key would break a
+manifest written for a newer host.
 
 **`permissions.mcpTools` scopes the app's own agents.** When it is non-empty,
 `bridges_agents._register_agents` → `_enforce_declared_mcp_tools` adds every
@@ -14993,7 +15039,8 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   `/api/file-diff/summary`, `/hunks`, `/lines` and `/blob` beside `/api/file-diff`): a file's content at a path the
   caller names (`/api/file-read` and the other file readers, `/api/file-watch`, an
   outbox file, a skill file), a stored channel credential's preview
-  (`/api/<channel>/config`), an MCP server's stored env, header and argument values
+  (`/api/<channel>/config`), each webhook token's preview with the webhook list that
+  carries it (`/api/webhooks`), an MCP server's stored env, header and argument values
   (`/api/cards/pending`, `/api/mcp-gateway/status`, `/api/mcp-gateway/servers/launch`)
   and the config's env maps (`/api/config/kirocrew`). Every other answer takes the app
   credential pass (`app_redaction.redacted_for_app`, registered as the sink "An app's pod

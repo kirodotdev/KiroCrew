@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import time
+import unicodedata
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterable, NamedTuple
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, NamedTuple
 
 from kiro_crew.skill_runtime import catalog as _catalog
 from kiro_crew.skill_runtime import listing as _listing
@@ -156,6 +158,41 @@ def _body_matches(
     return hits, incomplete
 
 
+def _rows_a_search_may_return(query: str, rows: list[dict]) -> list[dict]:
+    """*rows* less each skill only the user may start that *query* does not name.
+
+    *query* names a skill when it is its name, its key or the ``$`` token that starts it in
+    chat, with at most one word "skill" before or after it, and nothing else.
+    """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    words = query.split()
+    # As typed first: a skill's own name may hold the word.
+    spellings = [words]
+    if words and words[-1].casefold() == "skill":
+        spellings.append(words[:-1])
+    if words and words[0].casefold() == "skill":
+        spellings.append(words[1:])
+    for spelled in map(" ".join, spellings):
+        token = sk._DOLLAR_SKILL_PATTERN.fullmatch(spelled)
+        if token:
+            named = dollar_lookup(rows)(token.group(1))
+            return [r for r in rows if not r.get("user_only") or r["key"] == named]
+        folded = spelled.casefold()
+        # The closest reading that any skill answers to decides, so a skill of that very
+        # name is not outranked by one whose folder is called so.
+        for asked, answers in (
+            (spelled, lambda row: str(row["key"])),
+            (folded, lambda row: str(row["key"]).casefold()),
+            # Spaces as the query has them, and as the startup list shows the name.
+            (folded, lambda row: " ".join(str(row["name"]).split()).casefold()),
+            (folded, lambda row: str(row["key"]).casefold().rsplit("/", 1)[-1]),
+        ):
+            if any(answers(row) == asked for row in rows):
+                return [r for r in rows if not r.get("user_only") or answers(r) == asked]
+    return [row for row in rows if not row.get("user_only")]
+
+
 def _exact_read_while_building(
     loader: SkillsLoader,
     key: str,
@@ -247,10 +284,14 @@ def search_skills_report(
         return SkillSearchReport(
             sorted(rows, key=lambda s: str(s["key"]))[offset : offset + limit], building
         )
-    rows = _listing._dedupe_identical_skills(rows)
+    # A skill only the user may start answers a search that names it, and no other. It
+    # then comes first, whatever its words score: a name can be one letter or a stop word.
+    # Filtered before the copies collapse, so either copy's key finds it.
+    rows = _listing._dedupe_identical_skills(_rows_a_search_may_return(query or "", rows))
     terms = sorted(sk.recall_terms((query or "").strip().lower()))
     if not terms:
-        return SkillSearchReport([], building)
+        named = [row for row in rows if row.get("user_only")]
+        return SkillSearchReport(named[offset : offset + limit], building)
     # Ask every term across both surfaces: a metadata hit must not suppress
     # the other query words found only in the procedure.
     matched: dict[str, set[str]] = {}
@@ -278,9 +319,16 @@ def search_skills_report(
         hits = matched.get(key, set())
         rarity = sum(math.log1p(len(rows) / max(1, frequencies[t])) for t in hits)
         usage = loader._usage.score(key)[0] if loader._usage else 0.0
-        return (-len(hits), -rarity, -meta_counts.get(key, 0), -usage, key)
+        return (
+            not row.get("user_only"),
+            -len(hits),
+            -rarity,
+            -meta_counts.get(key, 0),
+            -usage,
+            key,
+        )
 
-    candidates = [s for s in rows if str(s["key"]) in matched]
+    candidates = [s for s in rows if s.get("user_only") or str(s["key"]) in matched]
     return SkillSearchReport(
         sorted(candidates, key=rank)[offset : offset + limit], building or bodies_incomplete
     )
@@ -298,8 +346,9 @@ def resolve_dollar_skills(
     Scans *text* for ``$token`` occurrences (anywhere, multiple allowed) and
     matches a qualified token against its complete key first. An unqualified
     token matches a unique last path segment of an enumerated skill key — so ``$oncall-handover`` resolves the skill whose key is
-    ``WorkforceEmploymentKnowledgeBase/oncall-handover``. Matching is
-    case-insensitive on the leaf.
+    ``WorkforceEmploymentKnowledgeBase/oncall-handover`` — or, where no key ends in
+    it, a unique frontmatter ``name``: ``$grill-me`` resolves
+    ``skillsh/grill-me-37f560ce3a1f``. Matching is case-insensitive on both.
 
     Security (per input-validation guidance): this is allowlist-only. The
     token is *matched against* the vetted, already-enumerated skill set
@@ -320,26 +369,13 @@ def resolve_dollar_skills(
     if not text or "$" not in text:
         return []
 
-    names = [str(s["key"]) for s in loader.scoped_skills(project_dir=project_dir, only=only)]
-    exact = {name: name for name in names}
-    leaves: dict[str, list[str]] = {}
-    for name in names:
-        leaves.setdefault(name.rsplit("/", 1)[-1].casefold(), []).append(name)
-
+    rows = loader.scoped_skills(project_dir=project_dir, only=only)
+    key_of = dollar_lookup(rows)
     resolved: list[tuple[str, str, str]] = []
     seen_names: set[str] = set()
-    for match in sk._DOLLAR_SKILL_PATTERN.finditer(text):
+    for match in whole_tokens(sk._DOLLAR_SKILL_PATTERN, text):
         token = match.group(1)
-        matched = exact.get(token)
-        if matched is None and "/" not in token:
-            choices = leaves.get(token.casefold(), [])
-            matched = choices[0] if len(choices) == 1 else None
-        if matched is None and not leaves.get(token.casefold()):
-            # A built-in that moved or was renamed keeps answering to its old
-            # name (a saved hook's `$prepare-pr`, an AGENTS.md line), but only
-            # when no installed skill holds that name -- an ambiguous leaf
-            # stays unresolved rather than quietly picking the built-in.
-            matched = exact.get(sk._RELOCATED_SKILLS.get(token, ""))
+        matched = key_of(token)
         if matched is None or matched in seen_names:
             continue
         content = loader.read_scoped_skill(matched, only=only, project_dir=project_dir)
@@ -351,6 +387,72 @@ def resolve_dollar_skills(
         if len(resolved) >= sk._MAX_DOLLAR_SKILLS:
             break
     return resolved
+
+
+def dollar_lookup(rows: Iterable[Mapping[str, Any]]) -> Callable[[str], str | None]:
+    """The key of the one skill in *rows* that a ``$`` token starts, or None."""
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    rows = list(rows)
+    exact = {str(row["key"]) for row in rows}
+    leaves: dict[str, list[str]] = {}
+    for row in rows:
+        name = str(row["key"])
+        leaves.setdefault(name.rsplit("/", 1)[-1].casefold(), []).append(name)
+    # A registry install's key ends in a digest, so nobody types its leaf: such a
+    # skill also answers to its own name, where no key's leaf is that name. A name with
+    # no letter does not count: ``$404`` is an amount.
+    titled: dict[str, list[str]] = {}
+    for row in rows:
+        title = str(row["name"]).casefold()
+        if title not in leaves and any(c.isalpha() for c in title):
+            titled.setdefault(title, []).append(str(row["key"]))
+
+    def key_of(token: str) -> str | None:
+        if token in exact:
+            return token
+        choices = leaves.get(token.casefold()) or titled.get(token.casefold(), [])
+        if choices:
+            return choices[0] if len(choices) == 1 and "/" not in token else None
+        # A built-in that moved or was renamed keeps answering to its old
+        # name (a saved hook's `$prepare-pr`, an AGENTS.md line), but only
+        # when no installed skill holds that name -- an ambiguous leaf
+        # stays unresolved rather than quietly picking the built-in.
+        moved = sk._RELOCATED_SKILLS.get(token, "")
+        return moved if moved in exact else None
+
+    return key_of
+
+
+def dollar_startable(rows: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The keys in *rows* that some ``$`` token starts: a name with a space or an
+    accent has no token of its own, and a name two skills share starts neither."""
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    rows = list(rows)
+    key_of = dollar_lookup(rows)
+    startable: set[str] = set()
+    for row in rows:
+        key = str(row["key"])
+        leaf = key.rsplit("/", 1)[-1]
+        for token in (key, leaf.casefold(), str(row["name"]).casefold()):
+            if sk._DOLLAR_SKILL_PATTERN.fullmatch(f"${token}") and key_of(token) == key:
+                startable.add(key)
+    return startable
+
+
+def whole_tokens(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    """The ``$skill`` tokens in *text* that are not just the start of a word.
+
+    The pattern stops at a capital or an accent, so ``$planReview`` is not ``$plan``.
+    An accent may be a mark of its own after a plain letter. A letter without case ends
+    the token: Chinese puts no space after it.
+    """
+
+    for match in pattern.finditer(text):
+        after = text[match.end() : match.end() + 1]
+        if after.lower() == after.upper() and unicodedata.category(after or " ")[0] != "M":
+            yield match
 
 
 def has_dollar_candidate(text: str) -> bool:
@@ -372,5 +474,5 @@ def has_dollar_candidate(text: str) -> bool:
     if not text or "$" not in text:
         return False
     return any(
-        any(c.isalpha() for c in m.group(1)) for m in sk._DOLLAR_SKILL_PATTERN.finditer(text)
+        any(c.isalpha() for c in m.group(1)) for m in whole_tokens(sk._DOLLAR_SKILL_PATTERN, text)
     )

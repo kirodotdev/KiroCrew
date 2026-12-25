@@ -380,6 +380,9 @@ from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytes
     _forget_registry_prewarm_window,
     _no_host_ssh_agent_in_registry_git_env,
 )
+from conftest_resets_app_token_denials import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_app_token_refusal_streaks,
+)
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_app_auto_update_state,
     _forget_crew_api_stops_in_memory,
@@ -480,6 +483,7 @@ from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest a
     _reset_built_metrics_recorder,
     _reset_decision_burst_windows,
 )
+from conftest_resets_desktop_session import _no_desktop_session  # noqa: E402,F401
 from conftest_resets_diag import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_diag_ondemand_baseline,
 )

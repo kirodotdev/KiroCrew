@@ -71,6 +71,9 @@ async def _remove_slot_for_history_key(
             popped = state._slots.pop(claim.registry_key, None)
             if popped is claim.slot:
                 slot = claim.slot
+                from kiro_crew.dashboard.crew_api_owner_bot_wake import chat_closed
+
+                chat_closed(state, claim.registry_key)
         else:
             logger.info(
                 "History delete: slot %s was replaced, rerouted, or reclaimed; preserving it",

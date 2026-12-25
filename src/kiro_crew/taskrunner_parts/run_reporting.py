@@ -28,6 +28,7 @@ from kiro_crew.learn import Lesson
 from kiro_crew.llm_helpers import stream_and_collect_json
 from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 from kiro_crew.session import BACKGROUND_AGENT, BACKGROUND_KEY
+from kiro_crew.session_background import leave_unanswered_prompt
 from kiro_crew.task_models import Project, Task
 from kiro_crew.task_reporter import notify
 from kiro_crew.taskrunner_log import logger
@@ -306,6 +307,7 @@ async def _call_llm_for_lesson(
                 session_key,
                 agent=agent or None,
             )
+            await leave_unanswered_prompt(client)
         # Not a person's turn: a person-only directive is refused and audited;
         # the JSON text is left as it is, so the refusal lives in its SEL row.
         from kiro_crew.dashboard.handlers.usage import turn_usage_row

@@ -5186,6 +5186,17 @@ Measured on macOS 26.7.3 unlocked: a dictionary without the key, read as unlocke
 Pinned by `test_computer_use_screen_lock_macos.py` (each stored shape, the release,
 the fresh read, the message both ways, no read when a window is found), and the
 lookup's message by `test_computer_use_macos_lookup_drift.py`.
+A locked Mac was then measured (macOS 26.7.5, locked for five hours with the display
+asleep, the app started under the lock) to answer `AXWindows` with the application
+element alone, not with an empty list. `_frontmost_window` reports that read as
+`AX_SELF_REFERENCE_ONLY`, and `_no_window` asks the lock for it too: while the screen is
+locked the error names the lock, carries what was listed where the AX code would be, and
+drops the advice to restart the app or log out, which would not help. Unlocked or
+unknown, it keeps the malformed-state sentence. A read the app did not answer and a
+window accessibility does not list keep their own sentences, locked or not. A window
+that was open before the lock is not measured. Pinned by `TestAnAppThatListsOnlyItself`
+and `TestTheDispatcherNamesTheLock` in `test_computer_use_screen_lock_macos.py`, and for
+the lookup by `test_computer_use_macos_lookup_drift.py`.
 
 ### The upstream driver
 
@@ -5498,6 +5509,20 @@ incidental. Each was measured on Windows 11:
   point rather than the two endpoints, because a `curved` path bows away from the chord
   (see § Multi-point dragging) and a stroke between two authorized points near an edge
   can otherwise travel over the window beside it with the button held.
+  `GA_ROOT` stops at an owned popup (a menu, a drop-down list), so a point inside one
+  is refused too. The refusal does not then say another window is on top:
+  `apps_windows.point_in_owned_popup` compares the root's `GA_ROOTOWNER` with the
+  app's handle to choose the wording only, and then each window of the owner chain
+  (`windows_ffi.window_is_owned_by`), as the app's window can be an owned dialog that
+  `GA_ROOTOWNER` runs past. A native menu's window (class `#32768`) has
+  no owner, so for it the root of its thread's `hwndMenuOwner` (`GetGUIThreadInfo`, in
+  `windows_ffi.window_menu_owner`) is compared instead. A drop-down control's list (class
+  `ComboLBox`) is a child of the desktop, so for it the root of its thread's `hwndActive`
+  (`windows_ffi.window_thread_active`) is compared. For both, that window's owner chain is
+  walked too, as a dialog of the app can have opened it. The text offers `element_index` for a left click
+  only if `computer_get_state` lists the item (a native menu is listed under the desktop,
+  not the app's window), and otherwise (another button, a drag) says to close or avoid it.
+  `_point_refusal` asks it only when it does not name the session as the cause.
 
   `window_list()` raises rather than returning a short list. CPython cannot raise out
   of a ctypes callback — it prints "Exception ignored" to stderr and returns 0 — so an

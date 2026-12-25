@@ -420,6 +420,42 @@ class TestSkillDiscoveryIsBoundedWhileItWalks:
         assert len(emitted["skills"]) == plugin_import.MAX_SKILLS
         assert sum("skills found" in w for w in report.warnings) == 1
 
+    @pytest.mark.parametrize(("extra", "warned"), [(0, False), (1, True)])
+    def test_one_root_past_the_skill_cap_says_so(self, tmp_path, monkeypatch, extra, warned):
+        monkeypatch.setattr(plugin_import, "MAX_SKILLS", 3)
+        root = _package(tmp_path, skills=["./skills"])
+        for i in range(3 + extra):
+            _skill(root / "skills", f"s{i}")
+
+        out = tmp_path / "out"
+        report = convert_plugin_package(root, out)
+
+        assert len(json.loads((out / "app.json").read_text(encoding="utf-8"))["skills"]) == 3
+        cut = [w for w in report.warnings if "the rest of it is not searched" in w]
+        assert len(cut) == (1 if warned else 0), report.warnings
+
+    @pytest.mark.parametrize(
+        ("limit", "value", "said"),
+        [
+            ("MAX_SKILL_TREE_DEPTH", 1, "more than 1 levels below"),
+            ("MAX_DIR_ENTRIES", 2, "more than 2 entries"),
+            ("MAX_SKILL_TREE_DIRS", 2, "2 folders or more"),
+        ],
+    )
+    def test_each_search_ceiling_is_named_once(self, tmp_path, monkeypatch, limit, value, said):
+        root = tmp_path / "skills"
+        for name in ("a", "b", "c"):
+            (root / name / "in" / "deep").mkdir(parents=True)
+        whole: list[str] = []
+        plugin_import._discover_skill_dirs(root, whole)
+        assert whole == []
+
+        monkeypatch.setattr(plugin_import, limit, value)
+        cut: list[str] = []
+        plugin_import._discover_skill_dirs(root, cut)
+
+        assert len(cut) == 1 and said in cut[0]
+
     def test_the_frontier_is_bounded_when_no_directory_carries_a_marker(
         self, tmp_path, monkeypatch
     ):

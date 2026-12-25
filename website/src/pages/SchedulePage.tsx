@@ -78,6 +78,7 @@ import { formatCadence } from '../utils/scheduleCadence'
 import { browserTimeZone, isValidTimeZone, jobZoneCaption } from '../utils/tz'
 import { guideConfirm, guidePick, guidePickControl } from '../uiLocations/targetRegistry'
 import { useHeldReadError } from '../utils/queryReadFailed'
+import type { ErrorReport } from '../utils/errorReport'
 const RENDER_TZ_STORAGE_KEY = 'kirocrew.schedule.renderTz'
 
 /**
@@ -811,6 +812,8 @@ export default function SchedulePage() {
               className="mb-3"
               title={f.confirmed ? i18nT('pages.schedulePage.late_save_failed', { job: f.name }) : i18nT('pages.schedulePage.late_save_unconfirmed', { job: f.name })}
               message={f.message}
+              report={f.report}
+              footer={f.report && f.report.message !== f.message && <span className="text-muted">{f.report.message}</span>}
               askAgent
               onDismiss={() => setLateFailures(prev => prev.filter(x => x.id !== f.id))}
               testId="schedule-late-save-error"
@@ -1749,7 +1752,7 @@ function TemplateUpdatedNotice({ job }: { job: CronJob }) {
 }
 
 /** `confirmed`: the server refused the save, so it was not saved. */
-type LateSaveFailure = { name: string; message: string; confirmed: boolean }
+type LateSaveFailure = { name: string; message: string; confirmed: boolean; report?: ErrorReport }
 
 export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, agents, defaultAgent, rosterFailure, onClose, onChanged, onDirtyChange, onLateFailure, denyOffer = null, onDismissDenyOffer = () => {} }: {
   job?: CronJob; initialTab?: 'details' | 'logs'; prefill?: CronPrefill; prefillWrites?: boolean; agents: KiroCrewAgent[]; defaultAgent: string; rosterFailure?: { reloading: boolean; onReload: () => void }; onClose: () => void; onChanged: () => void; onDirtyChange: (dirty: boolean) => void; onLateFailure: (f: LateSaveFailure) => void; denyOffer?: string | null; onDismissDenyOffer?: () => void
@@ -1768,7 +1771,7 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
   useEffect(() => { live.current = true; return () => { live.current = false } }, [])
   const onSaved = () => { onChanged(); if (live.current) onClose() }
   // A live form shows its own error; a closed one hands it to the page.
-  const onSubmitError = (message: string, confirmed: boolean, name = '') => { if (!live.current) onLateFailure({ name, message, confirmed }) }
+  const onSubmitError = (message: string, confirmed: boolean, name = '', report?: ErrorReport) => { if (!live.current) onLateFailure({ name, message, confirmed, report }) }
 
   return (
     <DialogContent maxWidth={720} className="max-h-[86vh]">

@@ -6830,7 +6830,10 @@ count or the bare fact.
   re-queues every frame it read on the way, and this drain then discards them. The id
   clears only once the answer arrives or the grace ends, so a turn cancelled while it
   waits, or one that fails to send the cancel, leaves the id set and the next turn
-  closes the abandoned turn again. A background helper turn cut by its caller's
+  closes the abandoned turn again. A per-process `AcpClient` has no such fence. Its
+  `prompt_unanswered` is true from the write of a prompt until its answer is read (an
+  error is no answer), and the shared background session leaves that conversation
+  before its next prompt (see [session](session.md)). A background helper turn cut by its caller's
   timeout is closed earlier: `llm_helpers.background_turn` and `run_bg_oneliner`
   call the public `close_abandoned_turn` before they account for the turn and hand
   the session on, which is the same close with the same cancel and grace. It also

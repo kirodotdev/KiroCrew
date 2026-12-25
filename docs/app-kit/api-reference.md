@@ -5542,6 +5542,26 @@ it must be an app token or a session the Gateway issued: a sign-in link
 `GET /api/status?token=<link>` (redirects off; keep the `mc_token_<port>`
 `Set-Cookie` value).
 
+When the Gateway refuses the app secret exchange with 401, 403 or 429, the client
+waits before it asks again. The wait is the refusal's `Retry-After` in seconds, and at
+least 1 s doubling to 30 s over refusals in a row, never more than 300 s. The client
+reads only a number of seconds, so an HTTP date or another value adds no wait. Any other
+failed answer, a 5xx included, holds nothing. An exchange that the client sends and the
+Gateway refuses raises `AUTH_EXPIRED` for every status, as in earlier versions. Inside
+the wait, `authenticate()` returns
+`False` and a 401 or 403 is raised without a new exchange, so an app whose secret went
+stale stops asking on every request. The wait is per Gateway, app and secret, so a
+corrected secret is tried at once, and a new client in the same process shares it. A
+refusal that arrives after a longer wait was set never shortens it. A grant does not
+change any wait, so a grant that arrives late cannot clear the wait of a later
+refusal. At each exchange and each refusal the client first forgets the waits that ended
+300 s ago or more, so a replaced secret leaves no entry behind for long, also while its
+replacement is refused, and it keeps at most 256 waits. Clients
+on several threads share the waits, and one lock keeps each change whole. The Gateway answers every refusal
+at the secret check with a 403 with `code` `missing_secret` or `invalid_secret`, `Retry-After: 60`, and
+`retryAfter` 60 in the body. The answer is the same for a first refusal and a repeat,
+so it does not show that another caller was refused.
+
 Token authentication uses the Gateway's port-scoped `mc_token_<port>` cookie. If
 `base_url` omits the port, the client uses the scheme default (443 for HTTPS/WSS,
 80 for HTTP/WS). A Gateway receiving a Host header without a port instead keys

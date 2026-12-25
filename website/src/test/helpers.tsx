@@ -45,6 +45,13 @@ export function createConnectedTestStore(preloadedState?: Partial<RootState>) {
   })
 }
 
+/** Create a store whose page has no socket: its first try has ended, so nothing waits on
+ *  the list a socket would send, and a list read over HTTP is all there is. */
+export function createHttpOnlyTestStore() {
+  const initialDashboard = dashboardReducer(undefined, { type: '@@test/init' })
+  return createTestStore({ dashboard: { ...initialDashboard, firstSocketPending: false } })
+}
+
 type TestStore = ReturnType<typeof createTestStore>
 
 interface WrapperOptions extends Omit<RenderOptions, 'wrapper'> {

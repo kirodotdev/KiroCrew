@@ -71,7 +71,8 @@ const notes = () => screen.queryAllByTestId(NOTE_ID)
 const rowFor = (name: string) => {
   const row = screen.getAllByRole('row').find(r => r.textContent?.includes(name))
   if (!row) throw new Error(`no row for ${name}`)
-  return row
+  // The server's group: its row plus the line under it that carries its errors.
+  return row.closest('tbody')!
 }
 
 describe('McpTab sign-in rows on the KAS harness (#24693)', () => {
