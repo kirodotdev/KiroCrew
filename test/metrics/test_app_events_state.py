@@ -11,11 +11,20 @@ import errno
 import json
 import threading
 
+import pytest
+
 from kiro_crew.apps.store_origin import PublicAppIds
 from kiro_crew.metrics import app_consent
 from kiro_crew.metrics import app_events as ae
 from kiro_crew.metrics import feature_usage as fu
 from kiro_crew.metrics.personal_app_ids import PersonalInstalls
+
+
+@pytest.fixture(autouse=True)
+def _no_public_ids(monkeypatch):
+    """Start with no public ids, and put back what was there: a refresh here writes the map
+    the per-test reset does not clear (the personal ids and the unread set it does)."""
+    monkeypatch.setattr(fu, "_public_app_ids", {})
 
 
 def _scan(monkeypatch, ids: dict, names: dict | None = None) -> None:
@@ -150,6 +159,9 @@ def test_a_failed_personal_scan_leaves_each_kept_personal_id_unknown(monkeypatch
     _scan(monkeypatch, {"weather": "1.0.0", "moved": "1.0.0"})  # moved: now a store install
     assert not fu.app_identity_known("notes") and not fu.app_record_read("notes")
     assert fu.app_public_id("notes") == "private"  # every metric, not only the drain's
+    assert fu.app_record_read("moved") and ae._label("moved") == "moved"  # this scan says so
+    # A public id the scan confirmed still names its app, so the drain still counts it.
+    assert fu.app_record_read("weather") and ae._label("weather") == "weather"
 
 
 def test_a_kept_inbox_with_more_names_than_a_pass_scans_counts_as_queued(tmp_path, monkeypatch):
@@ -161,9 +173,6 @@ def test_a_kept_inbox_with_more_names_than_a_pass_scans_counts_as_queued(tmp_pat
     assert ae._queued(tmp_path / "data")
     (inbox / "c").unlink()
     assert not ae._queued(tmp_path / "data")
-    assert fu.app_record_read("moved") and ae._label("moved") == "moved"  # this scan says so
-    # A public id the scan confirmed still names its app, so the drain still counts it.
-    assert fu.app_record_read("weather") and ae._label("weather") == "weather"
 
 
 def test_the_per_test_reset_forgets_the_recorded_series():
