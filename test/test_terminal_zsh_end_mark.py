@@ -297,8 +297,10 @@ def test_the_start_file_is_shipped_and_nothing_else():
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Apple's own zsh")
-def test_apples_own_zsh_gets_the_start_file():
-    """Else the marks would be off on every Mac, and the real-zsh tests only skipped."""
+def test_apples_own_zsh_gets_the_start_file(monkeypatch):
+    """Else the marks would be off on every Mac, and the real-zsh tests only skipped. A Mac
+    has no system start file until someone makes one."""
+    monkeypatch.setattr(os.path, "lexists", lambda _: False)
     assert terminal._knows_system_start("/bin/zsh")
 
 
@@ -325,6 +327,7 @@ fi
 """
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the program holds a POSIX path")
 @pytest.mark.parametrize(
     "text,known",
     [
