@@ -60,7 +60,7 @@ def _check(url: str, names: frozenset[str] = MAPPED) -> Any:
 
 
 def _landing(url: str, names: frozenset[str] = MAPPED) -> bool:
-    async def remote_of(_host: str) -> tuple[str, int]:
+    async def remote_of(_host: str, _port: int) -> tuple[str, int]:
         return ("127.0.0.1", 3000)
 
     return asyncio.run(browser_ops.listed_landing_inward(url, remote_of, names))

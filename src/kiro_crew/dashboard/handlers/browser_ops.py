@@ -424,7 +424,7 @@ def build_context(
             raise HelperError("the browser is not running")
         await _GatedRelay(relay, caller_key or session_key).emulate(target_id, method, params)
 
-    async def _document_remote(host: str) -> Any:
+    async def _document_remote(host: str, port: int) -> Any:
         # The tab the daemon is on now: the one whose landing is being judged.
         relay = hub.bound_relay(session_key) or getattr(supervisor, "relay", None)
         read = getattr(relay, "document_remote", None)
@@ -432,7 +432,7 @@ def build_context(
             return None
         tab = await helper("current_tab")
         target = (tab.get("targetId") or tab.get("target_id")) if isinstance(tab, dict) else None
-        return read(target, host) if isinstance(target, str) and target else None
+        return read(target, host, port) if isinstance(target, str) and target else None
 
     url_allowed = (
         _site_gate(sites, own_origins)
@@ -587,7 +587,7 @@ async def check_listed_host(url: str, mapped: frozenset[str] = frozenset()) -> A
 
 
 async def listed_landing_inward(
-    url: str, remote_of: Callable[[str], Any], mapped: frozenset[str] = frozenset()
+    url: str, remote_of: Callable[[str, int], Any], mapped: frozenset[str] = frozenset()
 ) -> bool:
     """``host_vet.landing_inward``, never inward for a listed origin, always for an unlisted
     one on a name the browser maps (:func:`check_listed_host`)."""

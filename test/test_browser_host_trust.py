@@ -651,6 +651,7 @@ class _Supervisor:
         self.relay = MagicMock()
         self.relay.agent_targets.return_value = ["T1"]
         self.relay.context_of.return_value = ""
+        self.relay.document_remote.return_value = None  # no document response seen
         self.tab = {"targetId": "T1", "url": url, "title": "t"}
 
     def status(self) -> dict:

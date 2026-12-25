@@ -79,6 +79,8 @@ from urllib.parse import urlsplit
 import aiohttp
 from aiohttp import web
 
+from kiro_crew.browser_harness import host_vet
+
 logger = logging.getLogger(__name__)
 
 #: First id the relay uses for its own CDP requests. Daemon requests are renumbered
@@ -87,8 +89,15 @@ RELAY_ID_BASE = 1_000_000_000
 
 #: How long one relay-owned CDP request may wait for its reply.
 SEND_TIMEOUT_SECS = 15.0
-#: Most hosts one tab's document remote addresses are kept for; the oldest go first.
+#: Most origins one tab's document remote addresses are kept for; the oldest go first,
+#: never an inward one (:meth:`CdpRelay._note_document`).
 DOC_REMOTE_HOSTS_MAX = 64
+
+
+def _is_inward(record: tuple[str, int] | None) -> bool:
+    """Whether a kept document record came from an inward address."""
+    return record is not None and bool(record[0]) and host_vet._answer_is_inward(record[0])
+
 
 #: The commands :meth:`CdpRelay.emulate` sends: the ``set_appearance`` and ``resize`` ops.
 #: The one expression :meth:`CdpRelay.media_playing` evaluates: reads, writes nothing.
@@ -358,10 +367,10 @@ class CdpRelay:
         #: The one adopting task per ledgered target, so two callers never attach two
         #: sessions (an override set on one could not be cleared from the other).
         self._adopting: dict[str, asyncio.Task[None]] = {}
-        #: Agent tab -> host -> ``(remote address, remote port)`` of the tab's last
-        #: document response from that host (any frame), from ``Network.responseReceived``
-        #: on the relay's own session.
-        self._doc_remote: dict[str, dict[str, tuple[str, int]]] = {}
+        #: Agent tab -> ``(host, URL port)`` -> ``(remote address, remote port)`` of the
+        #: tab's last document response from that origin (any frame), from
+        #: ``Network.responseReceived`` on the relay's own session.
+        self._doc_remote: dict[str, dict[tuple[str, int], tuple[str, int]]] = {}
         self._agent_targets: list[str] = []
         #: Ledgered target -> the browser context it opened in ("" is the default).
         self._target_contexts: dict[str, str] = {}
@@ -775,31 +784,54 @@ class CdpRelay:
         return deliver
 
     def _note_document(self, target_id: str, params: Any) -> None:
-        """Keep, per host, the remote address of *target_id*'s document responses."""
+        """Keep, per host, the remote address of *target_id*'s document responses.
+
+        Keyed by host and the URL's own port, so two frames of one host on different
+        ports keep their own records. An inward address (``host_vet._answer_is_inward``)
+        is replaced only by a new main-frame document that came from a real address, so
+        a later child frame or cached response cannot clear it before the landing check
+        reads it, and it is never the record the host cap drops; a host whose DNS
+        honestly changes is judged again on its next page.
+
+        shortcut: inward records are not counted against :data:`DOC_REMOTE_HOSTS_MAX`,
+        so a page that loads many inward frames keeps one record each until the tab
+        closes; each needs a real connection to an inward address.
+        """
         if not isinstance(params, dict) or params.get("type") != "Document":
             return
         response = params.get("response")
         if not isinstance(response, dict):
             return
         try:
-            host = (urlsplit(str(response.get("url") or "")).hostname or "").rstrip(".")
+            parts = urlsplit(str(response.get("url") or ""))
+            host = (parts.hostname or "").rstrip(".")
+            key = (host, host_vet._port(parts))
         except ValueError:
             return
         if not host:
             return
         port = response.get("remotePort")
+        address = str(response.get("remoteIPAddress") or "")
         hosts = self._doc_remote.setdefault(target_id, {})
-        if host not in hosts and len(hosts) >= DOC_REMOTE_HOSTS_MAX:
-            hosts.pop(next(iter(hosts)))
-        hosts.pop(host, None)
-        hosts[host] = (
-            str(response.get("remoteIPAddress") or ""),
+        if _is_inward(hosts.get(key)):
+            # An inward record stays until a new main-frame document from a real
+            # address: a child frame, the cache or a service worker cannot clear it.
+            if params.get("frameId") != target_id or not address:
+                return
+        if key not in hosts:
+            dropable = [k for k, v in hosts.items() if not _is_inward(v)]
+            if len(dropable) >= DOC_REMOTE_HOSTS_MAX:
+                hosts.pop(dropable[0])  # the oldest record that is not inward
+        hosts.pop(key, None)
+        hosts[key] = (
+            address,
             port if isinstance(port, int) and not isinstance(port, bool) else 0,
         )
 
-    def document_remote(self, target_id: str, host: str) -> tuple[str, int] | None:
-        """``(remote address, remote port)`` of the tab's last document from *host*, or ``None``."""
-        return self._doc_remote.get(target_id, {}).get(host.lower().rstrip("."))
+    def document_remote(self, target_id: str, host: str, port: int) -> tuple[str, int] | None:
+        """``(remote address, remote port)`` of the tab's last document from *host* on URL
+        port *port*, or ``None``."""
+        return self._doc_remote.get(target_id, {}).get((host.lower().rstrip("."), port))
 
     def adopted_sessions(self) -> dict[str, str]:
         """Agent tab -> the relay's own session on it."""

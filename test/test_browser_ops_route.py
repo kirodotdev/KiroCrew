@@ -55,6 +55,7 @@ class _Supervisor:
         self.relay = MagicMock()
         self.relay.agent_targets.return_value = ["T1"]
         self.relay.context_of.return_value = ""  # every tab in the default context
+        self.relay.document_remote.return_value = None  # no document response seen
         self.tab = {"targetId": "T1", "url": "https://u", "title": "t"}
 
     def status(self) -> dict[str, Any]:
@@ -211,7 +212,9 @@ async def test_result_passes_through_and_the_context_is_bound(
     assert body == {"ok": True, "result": {"ok": True, "url": "u", "title": "t", "snapshot": ""}}
     # The bind comes first: the daemon's current tab (T1, in the relay's ledger and
     # owned by nobody) is adopted by this session, then the op runs on it.
-    assert [c[0] for c in sup.calls[:4]] == ["current_tab", "current_tab", "current_tab", "js"]
+    # Each landing check before the read also asks ``current_tab``: it names the tab
+    # whose document remote address ``host_vet.landing_inward`` reads.
+    assert [c[0] for c in sup.calls[:6]] == [*["current_tab"] * 5, "js"]
     assert hub_mod.get_live_hub().target_of("chat-1") == "T1"
     # The live card's glue: the hub session is keyed by the SLOT key (the
     # ``dashboard:`` transport prefix folded off), the op is a step on an open
@@ -594,11 +597,10 @@ async def test_two_chats_get_their_own_tabs_and_never_drive_each_others(
     assert ("new_tab", {"url": "about:blank"}) in sup.calls
     sup.calls.clear()
     assert (await _op("chat-a"))["ok"] is True
-    assert [c[0] for c in sup.calls[:5]] == [
+    assert [c[0] for c in sup.calls[:7]] == [
         "current_tab",
         "switch_tab",
-        "current_tab",
-        "current_tab",
+        *["current_tab"] * 4,  # two of them name the tab each landing check reads
         "js",
     ]
     assert sup.calls[1][1] == {"target": "T1", "activate": False}
@@ -1714,7 +1716,7 @@ async def test_the_landing_reads_the_remote_address_of_the_tab_the_daemon_is_on(
     asked: list[tuple[str, str]] = []
 
     class _Relay:
-        def document_remote(self, target: str, host: str) -> Any:
+        def document_remote(self, target: str, host: str, port: int) -> Any:
             asked.append((target, host))
             return ("127.0.0.1", 80) if target == "T-new" else None
 
