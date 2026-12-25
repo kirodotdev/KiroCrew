@@ -8,10 +8,13 @@ tools that survive.
 
 from __future__ import annotations
 
+import getpass
 import json
+import re
 import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from . import prompt as _prompt
 from . import scan as _scan
@@ -98,6 +101,100 @@ def _clean_mcp_server(name: str, server: dict, notes: list[str]) -> dict:
                 f"refuses. Move the value into an env var or a vault reference and re-plan."
             )
     return out
+
+
+# What a host path looks like anywhere inside a string value. A POSIX home, ``/root`` or a
+# WSL drive mount counts only where a path starts: after ``file://`` or ``skill://``, glued
+# to a one-letter flag (``-I/home/a``), or where no word, path or URL host runs into it, so
+# ``http://host/home/x``, ``and/or`` and ``./home/x`` are not one. A Windows drive counts
+# with either slash and either case, and a UNC share with backslashes. A system path such
+# as ``/usr/bin/node`` is the same on every machine and names no one, so it is not one.
+#
+# Each branch opens on a literal (``/``, ``:``, two backslashes) and looks BEHIND from
+# there, so the scan skips to those characters and no branch backtracks past its start.
+_HOST_PATH_RE = re.compile(
+    r"/(?:(?<![\w.~%/\\})\]-]/)|(?<=(?i:file):///)|(?<=(?i:skill):///)"
+    r"|(?<=-[A-Za-z]/)(?<![\w.-]-[A-Za-z]/))"
+    r"(?:(?:home|Users)/[^\s/]|root(?![\w.-])|mnt/[A-Za-z]/)"
+    r"|:(?<=[A-Za-z]:)(?:(?<!\w.:)|(?<=-[A-Za-z].:)(?<![\w.-]-[A-Za-z].:))[\\/]"
+    r"|\\\\(?<!\\\\\\)[^\s\\/]+\\[^\s\\/]"
+)
+
+# Account names an operating system, an image or a build service creates by itself. They
+# are the same on every such machine, so they name no one, and most are ordinary words:
+# looking for one would note every sentence that says "user". Their paths are still noted.
+_STOCK_ACCOUNT_NAMES = frozenset(
+    "admin administrator agent app build codespace dev docker ec2-user guest nobody node "
+    "root runner runneradmin test ubuntu user vagrant vscode".split()
+)
+
+# A shorter account name is not looked for: one or two letters match ordinary words.
+_ACCOUNT_NAME_MIN_LEN = 3
+
+# The only dict keys a note prints: field names of the agent spec format, which are the
+# same in every spec. Top-level fields, then the fields of an MCP server, of a tool's
+# settings and of a resource entry. Every other key is text the owner wrote (a server
+# name, a tool name, a key of their own), and a note names it by its position instead.
+_KNOWN_SPEC_FIELDS = frozenset(
+    "name description prompt mcpServers tools excludedTools toolAliases allowedTools "
+    "permissions toolsSettings resources hooks includeMcpJson useLegacyMcpJson includePowers "
+    "model keyboardShortcut welcomeMessage managedToolPolicy includeCrewContext "
+    "includeCrossSessionContext slashCommand systemPrompt "
+    "command args cwd url env headers type disabled timeout requestTimeout oauth oauthScopes "
+    "allowedPaths deniedPaths allowedCommands deniedCommands autoAllowReadonly denyByDefault "
+    "source indexType autoUpdate".split()
+)
+
+
+def _host_path_notes(spec: dict) -> list[str]:
+    """Name each field of the bundle's spec whose value keeps a host path or the account name.
+
+    Nothing here changes ``spec``: the bundle ships these values as written. A note never
+    prints text the owner wrote, because build output lands in logs. A field's name is built
+    only from a key in ``_KNOWN_SPEC_FIELDS``, ``<key N>`` for any other key (its place in
+    its dict as the bundle writes it, from 0) and ``[N]`` for a list entry, and what follows
+    it is one of two fixed texts. Only string VALUES are read, never a key. A field gets one
+    note per kind however often it matches. ``mcp.json`` is ``spec["mcpServers"]`` and the
+    inlined persona is ``spec["prompt"]``, so one walk reads both files. The walk keeps its
+    own stack, so a value nested deep or wide cannot fail here.
+    """
+    try:
+        account = getpass.getuser()
+    except (ImportError, KeyError, OSError):
+        # No passwd entry (a container), no name in the environment: skip this one check.
+        account = ""
+    account_re = None
+    if len(account) >= _ACCOUNT_NAME_MIN_LEN and account.casefold() not in _STOCK_ACCOUNT_NAMES:
+        # In either case, with no letter or digit on either side. The look-behind comes
+        # first: a name of one repeated letter is then not compared at every position.
+        account_re = re.compile(rf"(?<![^\W_]){re.escape(account)}(?![^\W_])", re.IGNORECASE)
+
+    def _name(field: Any) -> str:
+        # ``field`` is ``(parent field, ".key" or "[index]")``, and None at the top.
+        parts: list[str] = []
+        while field is not None:
+            field, part = field
+            parts.append(part)
+        return "".join(reversed(parts)).removeprefix(".")
+
+    notes: list[str] = []
+    stack: list[tuple[Any, object]] = [(None, spec)]
+    while stack:
+        field, value = stack.pop()
+        children: list[tuple[Any, object]] = []
+        if isinstance(value, str):
+            if _HOST_PATH_RE.search(value):
+                notes.append(f"{_name(field)}: absolute host path kept")
+            if account_re is not None and account_re.search(value):
+                notes.append(f"{_name(field)}: build account name kept")
+        elif isinstance(value, dict):
+            for position, (key, child) in enumerate(value.items()):
+                shown = key if key in _KNOWN_SPEC_FIELDS else f"<key {position}>"
+                children.append(((field, f".{shown}"), child))
+        elif isinstance(value, list):
+            children = [((field, f"[{index}]"), child) for index, child in enumerate(value)]
+        stack.extend(reversed(children))
+    return notes
 
 
 @dataclass
@@ -218,4 +315,5 @@ def build_spec(
     if _scan.scan_text(rendered, "agent.json"):
         raise ExportRefused("the agent spec contains a credential after cleaning")
 
+    notes.extend(_host_path_notes(spec))
     return SpecResult(spec=spec, mcp=mcp, notes=notes)
