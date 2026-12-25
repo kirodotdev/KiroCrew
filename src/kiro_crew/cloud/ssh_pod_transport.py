@@ -220,7 +220,10 @@ def forward_argv(dest: str, number: int, local_port: int, remote_port: int) -> l
     base = _build_ssh_tunnel_argv(dest, local_port, remote_port, compression=False)
     if not base or base[-1] != dest:
         raise DestinationRefused("invalid_destination", "the tunnel argv did not end in it")
-    return [*base[:-1], *_plain_options(), *_port_args(number), "--", dest]
+    # The listener is named 127.0.0.1 already; the connection to the host takes any
+    # address family, as the preflight's does, so an IPv6-only host gets its forward too.
+    kept = [w for i, w in enumerate(base[:-1]) if "AddressFamily=inet" not in base[i : i + 2]]
+    return [*kept, *_plain_options(), *_port_args(number), "--", dest]
 
 
 def exit_argv(dest: str, number: int, control: str) -> list[str]:

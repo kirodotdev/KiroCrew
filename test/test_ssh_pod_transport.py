@@ -145,6 +145,18 @@ def test_the_forward_is_the_tunnel_managers_loopback_forward() -> None:
     assert "ClearAllForwardings=yes" not in options
 
 
+def test_the_forward_reaches_a_host_over_any_address_family_as_the_preflight_does() -> None:
+    """An IPv6-only host passes the preflight, so its forward must not be forced to IPv4;
+    the listener stays on 127.0.0.1 by the ``-L`` spec alone."""
+    argv = st.forward_argv(DEST, 0, 50001, 6123)
+    options = [argv[i + 1] for i, a in enumerate(argv) if a == "-o"]
+    preflight = st.run_argv(DEST, 0, None)
+    assert not any(o.startswith("AddressFamily=") for o in options)
+    assert not any(w.startswith("AddressFamily=") for w in preflight)
+    assert argv[argv.index("-L") + 1].startswith("127.0.0.1:")
+    assert argv.count("-o") == len(options)
+
+
 def test_the_control_socket_is_refused_when_its_path_is_too_long(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / ("x" * 80)))
     assert st.control_path() is None
