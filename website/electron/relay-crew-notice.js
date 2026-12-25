@@ -57,7 +57,7 @@ function noticeText(kind, name) {
   }
   return {
     title: `${crew} is currently unavailable`,
-    body: "The machine running it is offline, or Kiro Crew is not running there. Once it is back, press Check again.",
+    body: "The machine running it is offline, or Kiro Crew is not running there. This window reconnects once it is back.",
     check: "Check again",
     close: "Close",
   };
