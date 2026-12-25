@@ -943,7 +943,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
             rows={8}
             placeholder={i18nT('pages.overview.memoryTab.loading')}
             read={s => api.memoryPreferences(s)}
-            write={(c, s) => api.saveMemoryPreferences(c, s)}
+            write={(c, s, base) => api.saveMemoryPreferences(c, s, base)}
           />
           <MemoryDocCard
             key={`projects-${store}`}
@@ -954,7 +954,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
             rows={8}
             placeholder={i18nT('pages.overview.memoryTab.loading')}
             read={s => api.memoryProjects(s)}
-            write={(c, s) => api.saveMemoryProjects(c, s)}
+            write={(c, s, base) => api.saveMemoryProjects(c, s, base)}
           />
           <MemoryDocCard
             key={`history-${store}`}
@@ -966,7 +966,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
             mono
             placeholder={i18nT('pages.overview.memoryTab.no_history_yet')}
             read={s => api.memoryHistory(s)}
-            write={(c, s) => api.saveMemoryHistory(c, s)}
+            write={(c, s, base) => api.saveMemoryHistory(c, s, base)}
           />
         </>)}
         </>,

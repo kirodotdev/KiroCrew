@@ -12,11 +12,15 @@ last successful turn's, so even a recycle check would keep that conversation.
 These cases pin: a one-liner on the shared path runs ``recycle_background``;
 a prompt-too-long refusal forces the recycle there whether the caller saw the
 error (one-liner) or swallowed it (``stream_and_collect``, which consolidation
-uses); and the runtime-capable backends keep exactly their old behaviour.
+uses); a one-liner sends only a few earlier ones again where the provider starts a
+new conversation on its process; and the runtime-capable backends keep the recycle
+criteria they had.
 """
 
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -25,8 +29,15 @@ from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.llm_helpers import is_context_overflow_error, run_bg_oneliner, stream_and_collect
-from kiro_crew.session import _BG_BLIND_RECYCLE_PROMPTS, BACKGROUND_KEY, SessionManager
+from kiro_crew.session import (
+    _BG_BLIND_RECYCLE_PROMPTS,
+    _BG_NEW_CONVERSATION_PROMPTS,
+    BACKGROUND_KEY,
+    CONSOLIDATE_KEY,
+    SessionManager,
+)
 from kiro_crew.session_background import mark_context_overflowed
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: These tests start background helper turns, which are skipped while the host's
 #: memory posture is critical (see ``ample_host_free_memory``).
@@ -134,6 +145,139 @@ class TestOneLinersBoundTheSharedConversation:
 
         first.shutdown.assert_not_awaited()
         assert mgr._sessions[BACKGROUND_KEY].provider is first
+        await mgr.close_all()
+
+
+def _keep_conversation(provider, new_conversation=None):
+    """Give *provider* a conversation, and record how many earlier prompts each one resends.
+
+    *new_conversation* replaces the reset, or is the error it raises.
+    """
+    talk = SimpleNamespace(prompts=[], resent=[])
+
+    async def stream(message, *, allow_image=True):
+        talk.resent.append(len(talk.prompts))
+        talk.prompts.append(message)
+        yield _event(EVENT_TEXT_CHUNK, "ok")
+        yield _event(EVENT_COMPLETE)
+
+    provider.stream = stream
+    provider.new_conversation = AsyncMock(
+        side_effect=new_conversation or (lambda: talk.prompts.clear())
+    )
+    return talk
+
+
+async def _new_conversation_started(mgr) -> None:
+    """Wait for the start the latest turn scheduled, if it scheduled one."""
+    task = mgr._background_runtime.state.new_conversation
+    if task is not None:
+        await asyncio.wait_for(asyncio.shield(task), FALLBACK_TIMEOUT_SECS)
+
+
+class TestOneLinersLeaveTheEarlierOnesBehind:
+    @pytest.mark.asyncio
+    async def test_a_one_liner_resends_at_most_three_earlier_ones(self):
+        mgr = await _manager("claude")
+        provider = mgr._sessions[BACKGROUND_KEY].provider
+        talk = _keep_conversation(provider)
+
+        for _ in range(10):
+            assert await run_bg_oneliner(mgr, "title this") == "ok"
+            await _new_conversation_started(mgr)
+
+        assert talk.resent == [0, 1, 2, 3, 0, 1, 2, 3, 0, 1]
+        # The process stays, and each prompt still counts toward its limits.
+        assert mgr._sessions[BACKGROUND_KEY].provider is provider
+        assert mgr._sessions[BACKGROUND_KEY].prompt_count == 10
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_the_answer_returns_while_the_new_conversation_starts(self):
+        """A person can wait on a one-liner; the next one waits for the start instead."""
+        mgr = await _manager("claude")
+        starting, go_on = asyncio.Event(), asyncio.Event()
+
+        async def slow_start():
+            starting.set()
+            await go_on.wait()
+            talk.prompts.clear()
+
+        talk = _keep_conversation(mgr._sessions[BACKGROUND_KEY].provider, slow_start)
+        for _ in range(_BG_NEW_CONVERSATION_PROMPTS):
+            answer = asyncio.ensure_future(run_bg_oneliner(mgr, "title this"))
+            assert await asyncio.wait_for(answer, FALLBACK_TIMEOUT_SECS) == "ok"
+        await asyncio.wait_for(starting.wait(), FALLBACK_TIMEOUT_SECS)
+
+        acquired = asyncio.Event()
+        get_bg_session = mgr.get_bg_session
+
+        async def acquire(**kwargs):
+            handle = await get_bg_session(**kwargs)
+            acquired.set()
+            return handle
+
+        mgr.get_bg_session = acquire
+        following = asyncio.ensure_future(run_bg_oneliner(mgr, "title this"))
+        # Nothing suspends between the handle and the turn permit.
+        await asyncio.wait_for(acquired.wait(), FALLBACK_TIMEOUT_SECS)
+        assert not following.done()
+        go_on.set()
+        assert await asyncio.wait_for(following, FALLBACK_TIMEOUT_SECS) == "ok"
+        assert talk.resent[-1] == 0
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_turns_that_end_together_start_one_new_conversation(self):
+        mgr = await _manager("claude")
+        session = mgr._sessions[BACKGROUND_KEY]
+        _keep_conversation(session.provider)
+        await session.semaphore.acquire()
+        ended = [
+            asyncio.ensure_future(mgr.recycle_background())
+            for _ in range(2 * _BG_NEW_CONVERSATION_PROMPTS)
+        ]
+        await asyncio.sleep(0)  # each now waits for the turn permit, in this order
+        session.semaphore.release()
+        await asyncio.gather(*ended)
+        await _new_conversation_started(mgr)
+
+        assert session.prompt_count == 2 * _BG_NEW_CONVERSATION_PROMPTS
+        session.provider.new_conversation.assert_awaited_once()
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error",
+        [NotImplementedError("reset by kill and respawn"), AcpError("session/new failed")],
+        ids=["no-such-reset", "failed-start"],
+    )
+    async def test_without_a_new_conversation_every_one_liner_still_answers(self, error):
+        mgr = await _manager("claude")
+        first = mgr._sessions[BACKGROUND_KEY].provider
+        talk = _keep_conversation(first, error)
+
+        for _ in range(_BG_BLIND_RECYCLE_PROMPTS):
+            assert await run_bg_oneliner(mgr, "title this") == "ok"
+            await _new_conversation_started(mgr)
+
+        assert talk.resent == list(range(_BG_BLIND_RECYCLE_PROMPTS))
+        # The prompt limit still replaces the process.
+        first.shutdown.assert_awaited_once()
+        assert mgr._sessions[BACKGROUND_KEY].provider is not first
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_a_key_with_its_own_session_keeps_its_conversation(self):
+        mgr = await _manager("claude")
+        extraction, _, _ = await mgr.get_or_create(CONSOLIDATE_KEY, agent="kirocrew-lite")
+        mgr.release(CONSOLIDATE_KEY)
+
+        for _ in range(_BG_NEW_CONVERSATION_PROMPTS):
+            await mgr.recycle_background(session_key=CONSOLIDATE_KEY, agent="kirocrew-lite")
+        await _new_conversation_started(mgr)
+
+        extraction.new_conversation.assert_not_awaited()
         await mgr.close_all()
 
 
