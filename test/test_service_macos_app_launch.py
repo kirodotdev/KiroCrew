@@ -407,6 +407,25 @@ class TestRestoreMissingLauncher:
 
 NODE = shutil.which("node")
 
+
+def _real_node() -> str | None:
+    if NODE is None:
+        return None
+    try:
+        probe = subprocess.run(
+            [NODE, "-e", "process.stdout.write(process.execPath)"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    real = probe.stdout.strip()
+    return real if probe.returncode == 0 and os.path.isabs(real) else None
+
+
 _SHIM_SCENARIOS = r"""
 const fs = require("fs");
 const os = require("os");
@@ -471,7 +490,7 @@ _SHIM_TARGET = (
 def _reap(proc):
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
     proc.wait(timeout=default_timeout())
     proc.stdout.close()
@@ -499,11 +518,14 @@ def _lines_before(proc, count, deadline, stderr_path):
 
 @pytest.fixture(scope="module")
 def shim_run(tmp_path_factory):
+    node = _real_node()
+    if node is None:
+        pytest.skip("needs a node that runs, to stand in for the app run as node")
     tmp = tmp_path_factory.mktemp("shim")
     preload = tmp / "scenarios.js"
     preload.write_text(_SHIM_SCENARIOS, encoding="utf-8")
     verdicts = tmp / "verdicts.json"
-    fake_app = _exe(tmp / "app" / "main", f'#!/bin/sh\nexec "{NODE}" --require "{preload}" "$@"\n')
+    fake_app = _exe(tmp / "app" / "main", f'#!/bin/sh\nexec "{node}" --require "{preload}" "$@"\n')
     script = tmp / "target.py"
     script.write_text(_SHIM_TARGET, encoding="utf-8")
     target = _exe(
@@ -601,3 +623,32 @@ class TestShim:
             timeout=default_timeout(),
         )
         assert res.stdout.strip() == "direct gateway"
+
+
+@POSIX_ONLY
+class TestShimHelpers:
+    def test_a_node_shim_that_runs_nothing_counts_as_no_node(self, monkeypatch, tmp_path):
+        shim = _exe(tmp_path / "node", "#!/bin/sh\necho 'No version is set for shim' >&2\nexit 1\n")
+        monkeypatch.setattr(sys.modules[__name__], "NODE", str(shim))
+        assert _real_node() is None
+
+    def test_reaping_a_group_macos_refuses_still_waits_and_closes(self, monkeypatch):
+        calls = []
+
+        class _Out:
+            def close(self):
+                calls.append("close")
+
+        class _Proc:
+            pid = 4242
+            stdout = _Out()
+
+            def wait(self, timeout):
+                calls.append(("wait", timeout))
+
+        def _refuse(pid, sig):
+            raise PermissionError(1, "Operation not permitted")
+
+        monkeypatch.setattr(os, "killpg", _refuse)
+        _reap(_Proc())
+        assert calls == [("wait", default_timeout()), "close"]
