@@ -390,16 +390,10 @@ async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
             {"error": _UNREADABLE_ERROR, "code": "refresh_state_unreadable"}, status=503
         )
     if not started:
-        # Nothing ran (every script paused, or a run already in flight): the press is
-        # not spent, and the person is told why the data did not move.
+        # Nothing ran (every script paused, refused, or a run already in flight): the
+        # press is not spent, and the person is told why the data did not move.
         presses.pop(slug, None)
-        # A store that cannot be read lists as empty and starts nothing, and a page in
-        # force that cannot be read refuses every run: each is a failed read, not
-        # "each one is off".
-        unreadable_check = getattr(getattr(state, "crons", None), "raise_if_store_unreadable", None)
         try:
-            if unreadable_check is not None:
-                unreadable_check()
             # The read the state route answers with: an unreadable page or records
             # fail here too, so the press and the bar name one cause.
             await _read_sources(request, slug, member)
@@ -408,7 +402,8 @@ async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
                 {"error": _UNREADABLE_ERROR, "code": "refresh_state_unreadable"}, status=503
             )
         # A refusal that is not "off" is said in the gates' own words, each once: "off
-        # or already running" would point the owner at a step that changes nothing.
+        # or already running" would point the owner at a step that changes nothing. It
+        # wins over a held start: the owner can act on it.
         reasons = list(
             dict.fromkeys(
                 r.removeprefix("Error: ")

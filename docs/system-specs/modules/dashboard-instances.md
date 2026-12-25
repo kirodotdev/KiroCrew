@@ -189,14 +189,34 @@ the start-up sync, the Heartbeat and a Bot's removal stop on a busy or unreadabl
 before they count a job or touch a file, rather than deciding from a cache another
 process (the CLI) has changed since (`page_refresh.strict_jobs`); a store file that is gone
 while the service still holds jobs stops them too, since the next save would write those
-jobs back. The Refresh bar's press is such a step: on a busy store it starts nothing,
-answers `refresh_store_busy` and is not spent. A press that starts nothing because a gate
-refused its scripts (policy, changed bytes, a missing file, a retired job) answers 409
-`refresh_refused` with each refusal's own text once (`reasons`, from
-`run_page_refresh(refusals=)`); "each one is off or already running" is kept for scripts
-that are off or running. A script that is on, has no run in flight and still did not
-start (a restart holds new claims, or its check failed) answers 503
-`refresh_start_failed`, unspent, and the bar says its run could not start. A cold `custom` fold is read the one-shot way: subscribed before
+jobs back. The Refresh bar's press is such a step: its one deciding read is
+`strict_jobs`, inside `run_page_refresh`, which keeps the enabled jobs. The store
+decides its answer first, then what the scripts did; a press is spent (the next one
+inside 30 s answers 429 `refresh_too_soon`) only when a script started:
+
+| Store | Any script outcome |
+|---|---|
+| busy (a save holds the lock) | 503 `refresh_store_busy` |
+| unreadable (its last load failed), moved away (the file is gone while jobs are held), cached only (the old-location store is not moved yet) | 503 `refresh_state_unreadable` |
+
+| Store fine, and the scripts… | Answer |
+|---|---|
+| all, or some, started | 200 |
+| none: any refused by a gate (policy, changed bytes, a missing file, a retired job) | 409 `refresh_refused` with `reasons` |
+| none and none refused: one on and idle did not start (a restart holds new claims, or its check failed) | 503 `refresh_start_failed` |
+| none otherwise: each off, already running, or the Bot has none | 409 `refresh_not_started` |
+
+The rows are in order: the first that fits answers. `reasons` is each refusal's own
+text once (from `run_page_refresh(refusals=)`). A press where some started says nothing
+of one refused. Its scheduled run meets the same gate, which writes the reason on its
+Schedule row (`cron_exec` sets `last_error` to the gate's text) and records no failure
+on the page. The bar shows a changed or missing script from its file (`changed`,
+`missing`); a policy or retired refusal shows only on Schedule.
+After a start, a records read that fails answers 503 `refresh_state_unreadable` with
+`started`, and the press is spent.
+`test_a_press_answers_one_way_for_each_store_and_script_outcome` covers every cell.
+
+A cold `custom` fold is read the one-shot way: subscribed before
 the prime is asked, taking what it publishes, since a fold too big for the cache is not kept. The bar's state read only shows, so it
 reads the cache (`refresh_jobs(strict=False)`) and a save in progress does not make it
 flicker. Types that differ only in

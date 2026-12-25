@@ -301,25 +301,6 @@ def test_an_unreadable_cron_store_listed_as_empty_reads_as_unreadable(monkeypatc
         asyncio.run(route._job_types(request, "ada-bot", {}))
 
 
-def test_a_press_on_an_unreadable_cron_store_is_unreadable_not_off(monkeypatch) -> None:
-    """A store that cannot be read starts nothing, and that is not "each one is off"."""
-    _wire(monkeypatch)
-
-    async def none_started(*_a: Any, **_kw: Any) -> int:
-        return 0
-
-    class _UnreadableStore(_Crons):
-        def raise_if_store_unreadable(self) -> None:
-            raise OSError("the cron store could not be read")
-
-    monkeypatch.setattr(page_refresh, "run_page_refresh", none_started)
-    status, body = _press({"state": SimpleNamespace(crons=_UnreadableStore())})
-    assert status == 503 and body["code"] == "refresh_state_unreadable"
-    # Not spent: nothing ran.
-    status, body = _press({"state": SimpleNamespace(crons=_UnreadableStore())})
-    assert status == 503
-
-
 def test_the_state_read_takes_no_foreign_key_under_the_prefix_as_a_source(monkeypatch) -> None:
     spec = page_refresh.script_spec("ada-bot", _CI["script"])
     ours = SimpleNamespace(
@@ -740,27 +721,108 @@ def test_a_press_that_starts_nothing_names_the_reason_that_applies(
         assert body["reasons"] == [r.removeprefix("Error: ") for r in reasons]
 
 
-@pytest.mark.parametrize("cause", ["bot-paused", "busy-store"])
-def test_a_press_that_cannot_start_for_the_bot_or_the_store_says_that_cause(
-    monkeypatch, cause
+class _TableStore(_JobsStore):
+    """A cron service in one of the press table's *store* states, holding *jobs*: the
+    ids in *starts* start, those in *running* have a run in flight. It always holds
+    another Bot's job too, so "this Bot has none" is not an empty store."""
+
+    def __init__(self, store: str, jobs: list[Any], starts: set[str], running: set[str]):
+        other = SimpleNamespace(id="j-other", managed_by="", script="", enabled=True)
+        super().__init__([*jobs, other])
+        self.store, self.started, self.running_ids = store, starts, running
+
+    async def list_jobs_async(self, include_disabled: bool = False, **kw: Any) -> list[Any]:
+        from kiro_crew.cron_service.store import CronStoreBusy, CronStoreUnreadable
+
+        if not kw.get("strict") or self.store == "fine":
+            return list(self.jobs)
+        if self.store == "busy":
+            raise CronStoreBusy("the cron store lock is held")
+        if self.store == "moved-away":
+            # The file is gone; the service still holds its jobs (``_synced_snapshot``).
+            return []
+        # "unreadable": the last load failed. "cached-only": the old-location store is
+        # not moved yet. Either way the held jobs are the cache, and strict refuses.
+        raise CronStoreUnreadable(f"the cron store is {self.store}")
+
+    def running_since(self, job_id: str) -> float | None:
+        return 1.0 if job_id in self.running_ids else None
+
+    def trigger_run(self, job_id: str) -> bool:
+        return job_id in self.started
+
+
+#: What a press on a fine store answers for each script outcome, and whether it is spent.
+_FINE = {
+    "none": (409, "refresh_not_started", []),
+    # A started script spends the press; a refused one's scheduled tick writes its row.
+    "one": (200, None, []),
+    "all": (200, None, []),
+    "refused": (409, "refresh_refused", [_POLICY]),
+    "off": (409, "refresh_not_started", []),
+    "running": (409, "refresh_not_started", []),
+    # On and idle, and its start was refused anyway (a restart holds new claims).
+    "held": (503, "refresh_start_failed", []),
+    # A gate's refusal wins over a held start: the owner can act on it.
+    "refused-and-held": (409, "refresh_refused", [_POLICY]),
+}
+
+#: Any other store answers its own 503 whatever the scripts would have done, unspent.
+_STORE = {
+    "busy": (503, "refresh_store_busy"),
+    "unreadable": (503, "refresh_state_unreadable"),
+    "moved-away": (503, "refresh_state_unreadable"),
+    "cached-only": (503, "refresh_state_unreadable"),
+}
+
+
+@pytest.mark.parametrize("outcome", list(_FINE))
+@pytest.mark.parametrize("store", ["fine", *_STORE])
+def test_a_press_answers_one_way_for_each_store_and_script_outcome(
+    monkeypatch, store, outcome
 ) -> None:
-    """Paused Bot and busy store each have their own answer, never "off or running"."""
+    """The press table: the store decides first, then what the scripts did. Spent
+    (the next press is too soon) only when a script started."""
+    _wire(monkeypatch)
+    ManualClock(monotonic_start=1000.0).install(monkeypatch, route)
+    monkeypatch.setattr(page_refresh, "run_page_refresh", _REAL_RUN)
+    ci, prs = _refresh_job("j-ci", "ci"), _refresh_job("j-prs", "prs")
+    jobs, starts, running, refused = {
+        "none": ([], set(), set(), set()),
+        "one": ([ci, prs], {"j-ci", "j-prs"}, set(), {"j-prs"}),
+        "all": ([ci, prs], {"j-ci", "j-prs"}, set(), set()),
+        "refused": ([ci], {"j-ci"}, set(), {"j-ci"}),
+        "off": ([SimpleNamespace(**{**vars(ci), "enabled": False})], {"j-ci"}, set(), set()),
+        "running": ([ci], set(), {"j-ci"}, set()),
+        "held": ([ci], set(), set(), set()),
+        "refused-and-held": ([ci, prs], set(), set(), {"j-ci"}),
+    }[outcome]
+    monkeypatch.setattr(
+        page_refresh, "run_refusal", lambda job: _POLICY if job.id in refused else None
+    )
+    app = {"state": SimpleNamespace(crons=_TableStore(store, jobs, starts, running))}
+    status, code, reasons = (*_STORE[store], None) if store in _STORE else _FINE[outcome]
+    status_, body = _press(app)
+    assert (status_, body.get("code")) == (status, code)
+    if reasons is not None:
+        assert body.get("reasons", []) == [r.removeprefix("Error: ") for r in reasons]
+    again, body = _press(app)
+    assert (again, body.get("code")) == (
+        (429, "refresh_too_soon") if status == 200 else (status, code)
+    )
+
+
+def test_a_press_on_a_paused_bot_says_so_never_off_or_running(monkeypatch) -> None:
     _wire(monkeypatch)
     monkeypatch.setattr(page_refresh, "run_page_refresh", _REAL_RUN)
-    store: Any = (
-        _BusyStore([]) if cause == "busy-store" else _JobsStore([_refresh_job("j-ci", "ci")])
-    )
-    if cause == "bot-paused":
 
-        async def paused(_slug: str) -> bool:
-            return True
+    async def paused(_slug: str) -> bool:
+        return True
 
-        monkeypatch.setattr(page_refresh, "bot_paused", paused)
+    monkeypatch.setattr(page_refresh, "bot_paused", paused)
+    store = _JobsStore([_refresh_job("j-ci", "ci")])
     _status, body = _press({"state": SimpleNamespace(crons=store)})
-    assert (
-        body["code"]
-        == {"bot-paused": "refresh_bot_paused", "busy-store": "refresh_store_busy"}[cause]
-    )
+    assert body["code"] == "refresh_bot_paused"
 
 
 def test_a_fold_too_big_to_keep_is_read_from_what_the_prime_published(monkeypatch) -> None:

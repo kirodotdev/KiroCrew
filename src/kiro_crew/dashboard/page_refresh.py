@@ -148,8 +148,9 @@ async def run_page_refresh(
     if crons is None:
         return 0
     try:
-        # Strict: a busy or unreadable store starts nothing from a stale cache.
-        jobs = await crons.list_jobs_async(strict=True)
+        # Strict (:func:`strict_jobs`): a busy, unreadable or moved-away store starts
+        # nothing from a stale cache. ``is_refresh_job`` keeps the enabled ones.
+        jobs = await strict_jobs(crons)
     except Exception as exc:
         from kiro_crew.cron_service.store import CronStoreBusy, CronStoreUnreadable
 
