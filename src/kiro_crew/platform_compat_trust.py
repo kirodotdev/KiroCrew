@@ -1229,9 +1229,10 @@ def reveal_in_file_manager(target: str) -> bool:
     relative name, a ``ms-settings:`` moniker, a ``file:`` URL or an Explorer switch
     string reaches ``explorer.exe`` as given. So on Windows the folder must also be
     a drive-absolute path or a share :func:`kiro_crew.hooks.unc_root_refused`
-    allows, and an existing directory. The share test is lexical and comes first,
-    so a refused share is never contacted; the directory test stats the folder, so a
-    caller on a request path runs this on a bounded pool.
+    allows, with no comma in it, and an existing directory. The comma and share
+    tests are lexical and come first, so a refused share is never contacted; the
+    directory test stats the folder, so a caller on a request path runs this on a
+    bounded pool.
 
     This lives beside :func:`trusted_system_bin` rather than in the dashboard
     handler that wants it, because three separate rules meet on the ``Popen``
@@ -1287,8 +1288,10 @@ def reveal_in_file_manager(target: str) -> bool:
             # switch string is not a folder (see the docstring). The isdir runs
             # last, right before the launch, and never on a refused share.
             drive = ntpath.splitdrive(folder)[0]
-            if unc_root_refused(folder) or not (
-                is_unc_shape(folder) or (drive[1:] == ":" and ntpath.isabs(folder))
+            if (
+                "," in folder
+                or unc_root_refused(folder)
+                or not (is_unc_shape(folder) or (drive[1:] == ":" and ntpath.isabs(folder)))
             ):
                 return False
             if not os.path.isdir(folder):
