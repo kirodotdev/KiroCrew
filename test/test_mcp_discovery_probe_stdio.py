@@ -1537,7 +1537,19 @@ class TestWindowsProbeReapLogging:
             if reap_exc is not None:
                 raise reap_exc
 
-        monkeypatch.setattr(mcp_discovery.platform_compat, "kill_process_tree", _reap)
+        def _reap_pinned(pid: int, sig: int, *, expected_start_time: str | None = None) -> None:
+            assert (pid, expected_start_time) == (4242, "100"), "killed by bare pid"
+            _reap(pid, sig)
+
+        monkeypatch.setattr(mcp_discovery.platform_compat, "kill_process_tree", _reap_pinned)
+        monkeypatch.setattr(
+            mcp_discovery.platform_compat, "get_process_start_id", lambda _pid: "100"
+        )
+        monkeypatch.setattr(
+            mcp_discovery.platform_compat,
+            "kill_process_tree_pinned",
+            lambda *_a, **_k: pytest.fail("a probe reap took a session cleanup slot"),
+        )
 
         proc = self._make_mock_proc(pid=4242)
         server = McpServerInfo(name="win-reap", command="echo")
@@ -1591,6 +1603,39 @@ class TestWindowsProbeReapLogging:
             r.exc_info is not None for r in failed
         ), "genuine reap failure must retain a traceback"
 
+    @pytest.mark.asyncio
+    async def test_a_mock_pid_is_not_read_for_a_start_time(self, monkeypatch) -> None:
+        from kiro_crew import mcp_discovery
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(platform_compat, "IS_POSIX", False)
+        monkeypatch.setattr(mcp_discovery.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(mcp_discovery.platform_compat, "IS_POSIX", False)
+        monkeypatch.setattr(
+            mcp_discovery.platform_compat,
+            "get_process_start_id",
+            lambda *_a: pytest.fail("a mock pid was read for a start time"),
+        )
+        monkeypatch.setattr(
+            mcp_discovery.platform_compat,
+            "kill_process_tree",
+            lambda *_a: pytest.fail("a mock pid was killed by bare pid"),
+        )
+        proc = self._make_mock_proc()
+        proc.pid = MagicMock()
+        server = McpServerInfo(name="win-mock-pid", command="echo")
+        with (
+            patch(
+                "kiro_crew.mcp_discovery.asyncio.create_subprocess_exec", return_value=proc
+            ) as spawn,
+            patch("kiro_crew.mcp_discovery.shutil.which", return_value="C:\\echo.exe"),
+        ):
+            result = await probe_server(server)
+
+        spawn.assert_awaited()
+        assert result.status == "error"
+        assert "a mock pid" not in (result.error or "")
+
 
 class TestWindowsProbeReapOrder:
     """A probe that will not stop on stdin close has its tree walked while the root lives.
@@ -1612,7 +1657,7 @@ class TestWindowsProbeReapOrder:
         calls: list[str] = []
         proc = TestWindowsProbeReapLogging()._make_mock_proc(pid=4242)
 
-        def _reap(pid: int, _sig: int) -> None:
+        def _reap(pid: int, _sig: int, *, expected_start_time: str | None = None) -> None:
             calls.append(f"tree:{pid}" if proc.returncode is None else "tree:root-gone")
             if walk_fails:
                 raise OSError("[taskkill rc=1] access denied")
@@ -1629,6 +1674,9 @@ class TestWindowsProbeReapOrder:
         proc.kill = MagicMock(side_effect=_kill)
         proc.wait = AsyncMock(side_effect=_wait)
         monkeypatch.setattr(mcp_discovery.platform_compat, "kill_process_tree", _reap)
+        monkeypatch.setattr(
+            mcp_discovery.platform_compat, "get_process_start_id", lambda _pid: "100"
+        )
         server = McpServerInfo(name="win-order", command="echo")
         with (
             patch("kiro_crew.mcp_discovery.asyncio.create_subprocess_exec", return_value=proc),

@@ -277,25 +277,26 @@ def open_identity(pid: int, token: str) -> int | None:
     if type(pid) is not int or pid <= 1 or not token.isascii() or not token.isdigit():
         raise ValueError("invalid Windows process identity")
     kernel, _advapi = _load()
-    # TERMINATE | QUERY_LIMITED_INFORMATION | SYNCHRONIZE, never SET_QUOTA.
-    handle = kernel.OpenProcess(0x00101001, False, pid)
-    if not handle:
+    query = kernel.OpenProcess(0x1000, False, pid)
+    if not query:
         error = _last_error()
         if error == 87:  # ERROR_INVALID_PARAMETER: this valid PID does not exist.
             return None
         raise OSError(error, "Windows pod process identity could not be opened")
-    handle = int(handle)
+    query = int(query)
     try:
-        identity = pc._windows_process_handle_identity(handle)
+        identity = pc._windows_process_handle_identity(query)
         if identity is None:
             raise OSError("Windows pod process identity could not be queried")
-        if identity[:2] == (pid, int(token)):
-            return handle
-    except BaseException:
-        close_identity(handle)
-        raise
-    close_identity(handle)
-    return None  # The pinned object positively proves PID reuse; never signal it.
+        if identity[:2] != (pid, int(token)):
+            return None  # The pinned object positively proves PID reuse; never signal it.
+        # TERMINATE | QUERY_LIMITED_INFORMATION | SYNCHRONIZE, never SET_QUOTA.
+        handle = kernel.OpenProcess(0x00101001, False, pid)
+        if not handle:
+            raise OSError(_last_error(), "Windows pod process identity could not be opened")
+        return int(handle)
+    finally:
+        close_identity(query)
 
 
 def retire_identity(handle: int, *, timeout: float) -> None:

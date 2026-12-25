@@ -16,6 +16,7 @@ import pytest
 
 from kiro_crew import mcp_discovery, platform_compat
 from kiro_crew.mcp_discovery import McpServerInfo, probe_server
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 
 class _Stdin:
@@ -41,7 +42,7 @@ class _Stderr:
 
 
 class _Proc:
-    pid = 987654
+    pid = UNALLOCATABLE_PID
     returncode: int | None = None
     stdin = _Stdin()
     stdout = _Stdout()
@@ -68,7 +69,7 @@ def seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["spawned"].set()
         return _Proc()
 
-    def _reap(pid: int, _sig: int) -> None:
+    def _reap(pid: int, _sig: int, **_kw: Any) -> None:
         seen["reaped_pid"] = pid
         seen["reaped"].set()
 
@@ -78,6 +79,9 @@ def seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     # POSIX reaps the process group with killpg; Windows reaps the tree.
     monkeypatch.setattr(mcp_discovery.os, "killpg", _reap, raising=False)
     monkeypatch.setattr(platform_compat, "kill_process_tree", _reap)
+    monkeypatch.setattr(
+        platform_compat, "get_process_start_id", lambda pid: "start-1" if pid == _Proc.pid else None
+    )
     return seen
 
 
