@@ -1016,8 +1016,14 @@ async def steer_into_running_turn(
             slot._pending_steers.remove(message)
             slot._steer_possibly_delivered.discard(message)
             responsive_chat.forget_steer(slot, message)
-            # None of it reached the turn, so it rests on nobody new.
-            turn_sender.steer_refused(slot, senders_undo)
+            # None of it reached the turn, so it rests on nobody new, unless the client
+            # still holds the text unresolved: a late ``injected`` may run it.
+            unresolved = getattr(client, "held_steers_possibly_delivered", None)
+            if not (
+                isinstance(unresolved, (set, frozenset))
+                and (wire_message or "").strip() in unresolved
+            ):
+                turn_sender.steer_refused(slot, senders_undo)
             slot._steer_delivery_ids.pop(message, None)
             slot._steer_send_ids.pop(message, None)
             slot._steer_user_origin.pop(message, None)

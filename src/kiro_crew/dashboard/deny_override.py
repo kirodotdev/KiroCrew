@@ -923,12 +923,13 @@ def spawn_mode(
     state: Any, follows: bool, senders: object = ()
 ) -> contextlib.AbstractContextManager[None]:
     """Within it, a run that is started follows its chat's mode when *follows*, while the
-    teammates in *senders* are admitted, and reads that chat from *state*."""
+    teammates in *senders* are admitted, and reads that chat from *state*. The senders
+    ride either way: a later continuation of the run runs their words too."""
     from kiro_crew.shared_crew.turn_sender import merge
 
     return _reset_after(
         SPAWN_FOLLOWS_CHAT_MODE.set(follows),
-        SPAWN_SENDERS.set(merge(senders) if follows else ()),
+        SPAWN_SENDERS.set(merge(senders)),
         SPAWN_DASHBOARD_STATE.set(state),
     )
 

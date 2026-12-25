@@ -177,7 +177,7 @@ class RunLaunches:
                 or session_key
             )
         follows = spawned_child_follows_chat_mode(self._state, session_key)
-        senders = spawned_child_senders(self._state, session_key) if follows else ()
+        senders = spawned_child_senders(self._state, session_key)
         return RunLaunch(self._state, root, follows, senders=senders)
 
     def of_run(self, run_id: str, session_key: str) -> RunLaunch:

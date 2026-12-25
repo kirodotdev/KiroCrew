@@ -43,9 +43,11 @@ from typing import Any
 __all__ = [
     "NO_SENDER",
     "ROW_SENDERS_KEPT",
+    "RUN_STEER_NOT_DELIVERED",
     "Senders",
     "TEAMMATE_WORDS_META_KEY",
     "merge",
+    "keep_conversation",
     "note_row",
     "of_conversation",
     "of_follow_ups",
@@ -342,6 +344,17 @@ def of_rows(slot: Any, rows: list[dict[str, Any]]) -> Senders | None:
 # --- A sub-agent run ----------------------------------------------------------------
 
 
+#: What ``steer_run`` answers for a steer the run never saw. Any other refusal (a provider
+#: that raised or answered no) may still have delivered it.
+RUN_STEER_NOT_DELIVERED = (
+    "not_found",
+    "not_running",
+    "session_starting",
+    "steer_unsupported",
+    "no_session",
+)
+
+
 def run_steered(info: Any, senders: object, *, stops_following: bool = False) -> object:
     """A text *senders* asked for is being steered into the sub-agent run *info*: the run
     rests on them too from now, as soon as the text may reach it, and it stops following
@@ -389,17 +402,38 @@ def of_follow_ups(info: Any, messages: Any) -> Senders:
     )
 
 
-def of_conversation(agents: Any, conversation_key: str) -> Senders:
+def _conversation_of(run: Any) -> str:
+    return getattr(run, "conversation_key", "") or f"subagent:{getattr(run, 'id', '')}"
+
+
+def keep_conversation(kept: dict[str, Senders], run: Any) -> None:
+    """Keep who the sub-agent *run* rested on, by its conversation, once its record goes
+    (a dismissal): :func:`of_conversation` still finds them. Bounded like a slot's rows."""
+    senders = merge(getattr(run, "_spawn_senders", ()))
+    if not senders:
+        return
+    key = _conversation_of(run)
+    kept[key] = merge(kept.pop(key, ()), senders)
+    while len(kept) > ROW_SENDERS_KEPT:
+        del kept[next(iter(kept))]
+
+
+def of_conversation(agents: Any, conversation_key: str, kept: Any = None) -> Senders:
     """Everyone the earlier runs of the sub-agent conversation *conversation_key* rested
-    on, as this process holds them: a continuation of it runs their words too."""
+    on, as this process holds them (live records, and *kept* by :func:`keep_conversation`):
+    a continuation of it runs their words too.
+
+    shortcut: held in memory only, so a continuation after a restart rests on its asker
+    alone; upgrade by saving the senders with the run's record."""
     if not conversation_key:
         return NO_SENDER
     runs = list((agents or {}).values())
+    held = (kept or {}).get(conversation_key, ()) if isinstance(kept, dict) else ()
     return merge(
+        held,
         *(
             getattr(run, "_spawn_senders", ())
             for run in runs
-            if (getattr(run, "conversation_key", "") or f"subagent:{getattr(run, 'id', '')}")
-            == conversation_key
-        )
+            if _conversation_of(run) == conversation_key
+        ),
     )

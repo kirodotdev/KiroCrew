@@ -209,7 +209,7 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
             app="",
             done=False,
             _deny_follows_chat_mode=follows,
-            _spawn_senders=turn_sender.of_turn(slot) if follows else (),
+            _spawn_senders=turn_sender.of_turn(slot),
         )
         world.agents.clear()
         world.agents["r0"] = world.run
@@ -425,3 +425,64 @@ def test_a_follow_up_queued_while_a_steer_waits_keeps_nobody_the_refusal_took_ba
         queued = QueuedFollowUp.asked_now("and then")
     turn_sender.run_steer_refused(run, token)
     assert turn_sender.of_follow_ups(run, [queued]) == ()
+
+
+def test_a_run_that_does_not_follow_still_names_whose_words_it_ran() -> None:
+    """A continuation the owner asks for of such a run rests on them too."""
+    with deny_override.spawn_mode(None, False, _sender("A")):
+        assert deny_override.SPAWN_SENDERS.get() == _sender("A")
+    first = SimpleNamespace(id="r0", conversation_key="", _spawn_senders=_sender("A"))
+    with deny_override.spawn_mode(None, True, ()):
+        senders = admission_surface._take_spawn_senders(
+            SimpleNamespace(_agents={"r0": first}), "r1", False, "subagent:r0"
+        )
+    assert senders == _sender("A")
+
+
+def test_a_dismissed_runs_senders_reach_a_continuation_of_its_conversation() -> None:
+    kept: dict = {}
+    turn_sender.keep_conversation(
+        kept, SimpleNamespace(id="r0", conversation_key="", _spawn_senders=_sender("A"))
+    )
+    manager = SimpleNamespace(_agents={}, _conversation_senders=kept)
+    with deny_override.spawn_mode(None, True, ()):
+        senders = admission_surface._take_spawn_senders(manager, "r1", False, "subagent:r0")
+    assert senders == _sender("A")
+
+
+@pytest.mark.parametrize(
+    ("detail", "undone"),
+    [
+        ("session_starting: retry", True),
+        ("steer_unsupported: use follow_up", True),
+        ("steer rejected by provider", False),
+        ("steer failed: broken pipe", False),
+    ],
+)
+def test_only_a_steer_the_run_never_saw_is_taken_back(detail: str, undone: bool) -> None:
+    run = _run()
+    token = turn_sender.run_steered(run, _sender("A"))
+    if detail.startswith(turn_sender.RUN_STEER_NOT_DELIVERED):
+        turn_sender.run_steer_refused(run, token)
+    assert run._spawn_senders == (() if undone else _sender("A"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unresolved", [False, True])
+async def test_a_steer_the_client_still_holds_unresolved_keeps_its_sender(
+    unresolved: bool,
+) -> None:
+    """A False with the text still held (a late ``injected`` may run it) is no refusal."""
+    world = _World()
+    world.start(True, (), [])
+    world.client.steer = AsyncMock(return_value=False)
+    world.client.held_steers_possibly_delivered = frozenset({"go on"} if unresolved else ())
+    await chat_delivery.steer_into_running_turn(
+        MagicMock(),
+        world.slot,
+        "go on",
+        user_origin=True,
+        owner_origin=False,
+        teammate_origin=_sender("A"),
+    )
+    assert world.slot._turn_contributors == (_sender("A") if unresolved else ())

@@ -929,10 +929,10 @@ plain model of the rule, and replays the orders that found each gap.
 |---|---|---|---|
 | turn, queue entry, retry | `turn_is_owners`, `turn_follows_chat_mode` | next call | queue read back takes no mode |
 | steer | `contributors_admitted` | next call | ends with the turn |
-| refused steer, into a turn or a run | adds nobody (`turn_sender.steer_refused`, `run_steer_refused`) | nothing to end | nothing kept |
+| refused steer, into a turn or a run | takes back only its own senders and mode change (`turn_sender.steer_refused`, `run_steer_refused`); one the client may still run counts as reached | nothing to end | nothing kept |
 | Continue, Regenerate of a row | the row's senders (`turn_sender.of_rows`, `of_row`) on the new turn | next call | the row's `teammateWords` mark with nobody named: no mode |
 | sub-agent, its follow-ups, steers, retries | `answering_mode.run_follows` | stored policy re-derived | flag not kept: no mode |
-| sub-agent continuation, a follow-up after a steer | the run's senders now and its conversation's (`of_follow_ups`, `of_conversation`) | stored policy re-derived | earlier runs not kept: its asker's only |
+| sub-agent continuation, a follow-up after a steer | the asker's, the run's senders at dispatch and its conversation's, a dismissed run's included (`of_follow_ups`, `of_conversation`); kept whether or not the run follows | stored policy re-derived | earlier runs not kept: its asker's only |
 | workflow run, channel run | `router_gate._run_origin` (`HeldOrigin`) | next step | no record: a channel's, as for every run |
 | dynamic workflow run | `RunLaunch.follows_now` | next call | follows nothing |
 | job wake | `wake_withholds_grants` | never had rights | never had rights |

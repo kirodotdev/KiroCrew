@@ -477,13 +477,11 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             # Whoever asks directs the run from here on, as soon as the text may reach
             # it: it follows the chat's mode only while each teammate is admitted, and
             # not at all for an asker who does not keep it.
-            token = turn_sender.run_steered(
-                steered, asking if keeps_following else (), stops_following=not keeps_following
-            )
+            token = turn_sender.run_steered(steered, asking, stops_following=not keeps_following)
         ok, detail = await state.subagents.steer_run(agent_id, message)
-        if token is not None and not ok and not detail.startswith("steer failed"):
-            # Refused before the run saw it (a provider that raised may have): it
-            # changes nothing.
+        if token is not None and not ok and detail.startswith(turn_sender.RUN_STEER_NOT_DELIVERED):
+            # Refused before the run saw any of it: it changes nothing. A provider that
+            # raised or answered no may still have it, so that steer stands.
             turn_sender.run_steer_refused(steered, token)
     if not ok:
         if detail == "not_found":

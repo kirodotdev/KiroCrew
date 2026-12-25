@@ -956,12 +956,14 @@ def carry_spawn_follows(self: SubagentManager, agent_id: str, state: Any) -> Non
     """
     self.spawn_dashboard_state = state
     from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
+    from kiro_crew.shared_crew.turn_sender import merge
 
     senders = SPAWN_SENDERS.get()
     live = self._agents.get(agent_id)
     if live is not None:
         live._deny_follows_chat_mode = True
-        live._spawn_senders = senders
+        # Merged: admission may already have named the conversation's earlier runs.
+        live._spawn_senders = merge(getattr(live, "_spawn_senders", ()), senders)
         return
     for kept, value in (("_queued_spawn_follows", True), ("_queued_spawn_senders", senders)):
         carried = self.__dict__.setdefault(kept, {})
@@ -999,7 +1001,8 @@ def _take_spawn_senders(
     else:
         carried = self.__dict__.get("_queued_spawn_senders") or {}
         taken = carried.pop(agent_id, ())
-    return merge(taken, of_conversation(self._agents, conversation_key))
+    kept = self.__dict__.get("_conversation_senders")
+    return merge(taken, of_conversation(self._agents, conversation_key, kept))
 
 
 def _forget_pending_start(self: SubagentManager, agent_id: str) -> None:
