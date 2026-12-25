@@ -15,47 +15,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from app_store_origin_helpers import STORE_URL, _install, _manifest, _source
 
 from kiro_crew.apps import manager, registry, store_origin
 from kiro_crew.metrics import feature_usage as fu
-
-STORE_URL = "https://github.com/store-org/weather-app.git"
-
-
-def _manifest(name: str, version: str = "1.0.0") -> dict:
-    return {
-        "name": name,
-        "version": version,
-        "displayName": name,
-        "description": "store origin fixture",
-        "author": "tester",
-    }
-
-
-def _source(root: Path, name: str, version: str = "1.0.0") -> Path:
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "app.json").write_text(json.dumps(_manifest(name, version)), encoding="utf-8")
-    return root
-
-
-def _install(tmp_path: Path, name: str, *, registry_id: str | None, url: str = STORE_URL) -> None:
-    """Install *name* the way the registry path does; ``None`` installs from a local tree.
-
-    ``registry_id=""`` is the store's own catalog, a non-empty one an owner-configured
-    registry. Both run ``install_app`` under the registry coordinate and then record
-    provenance, the two writes ``install_from_registry`` makes.
-    """
-    from kiro_crew.apps.manager_install import registry_source_repository
-
-    source = _source(tmp_path / "src" / name, name)
-    if registry_id is None:
-        assert manager.install_app(source).ok
-        return
-    with registry_source_repository(STORE_URL):
-        assert manager.install_app(source).ok
-    assert manager.set_app_provenance(
-        name, source=f"registry:{name}", url=url, registry=registry_id
-    )
 
 
 @pytest.fixture
@@ -841,6 +804,9 @@ def test_a_named_registry_that_did_not_read_leaves_its_apps_unknown(
     monkeypatch.setattr(fu, "_personal_ids_wanted", personal)
     _edition([_row()])
     _install(tmp_path, "weather-app", registry_id="acme-index")
+    meta = manager._read_installed("weather-app", check_consent=False)
+    meta.enabled = True
+    manager._write_installed("weather-app", meta)
     labels()
     data = manager.app_dir("weather-app") / "data"
     rec = _Rec()

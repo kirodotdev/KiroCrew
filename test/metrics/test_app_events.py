@@ -16,6 +16,7 @@ import math
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -1695,6 +1696,10 @@ def test_drain_once_reads_only_enabled_apps_and_forgets_apps_that_left(tmp_path,
     ]
     monkeypatch.setattr("kiro_crew.apps.manager.list_apps", lambda **_: apps)
     monkeypatch.setattr("kiro_crew.apps.manager.app_dir", lambda name: tmp_path / name)
+    monkeypatch.setattr(
+        "kiro_crew.apps.manager._read_installed",
+        lambda name, **_: SimpleNamespace(name=name, version="1.0.0"),
+    )
     monkeypatch.setattr(fu, "_public_app_ids", {a["name"]: "1.0.0" for a in apps})
     refreshed = []
     monkeypatch.setattr(fu, "refresh_public_app_ids", lambda: refreshed.append(1) or {})

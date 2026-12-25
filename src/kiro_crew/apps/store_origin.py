@@ -32,6 +32,16 @@ shortcut: ``installed.json`` is writable from the app's own sandbox (see
 look like a store install and have its own directory name sent. It can only name
 itself, a name its code already holds. Move the origin into a ``member-records`` kind
 if a count ever has to resist that.
+
+The app event metrics (``kirocrew.app.event`` / ``.amount``) carry the app's own data,
+so they alone also require the bundled seed or the cached catalog (no fetch) to list
+the app at the clone target its record names. ``event_private`` names a store app
+neither lists while the catalog cache reads; ``event_unknown`` names one the seed does
+not list while that cache (or one listing no app), or the seed itself, does not read. Both sets live in
+memory with the scan: an unknown app's rows wait, and a move from private to listed
+voids its old rows. The seed is read once, strictly, per scan. The edition's store rows
+count as seed rows, ADD-only as in the store; a failed read of them counts as a failed
+seed read.
 """
 
 from __future__ import annotations
@@ -39,6 +49,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import functools
+import json
 import logging
 import os
 import re
@@ -71,10 +82,14 @@ class PublicAppIds(dict[str, str]):
         ids: "dict[str, str]",
         names: "dict[str, str]",
         unread: "frozenset[str]" = frozenset(),
+        event_private: "frozenset[str]" = frozenset(),
+        event_unknown: "frozenset[str]" = frozenset(),
     ) -> None:
         super().__init__(ids)
         self.names = names
         self.unread = unread
+        self.event_private = event_private
+        self.event_unknown = event_unknown
 
 
 @dataclass(frozen=True)
@@ -278,6 +293,58 @@ def _shipped_builtin_ids() -> tuple[tuple[str, str], ...]:
     )
 
 
+def _event_store_listing() -> tuple[list[dict[str, Any]], bool]:
+    """Store targets for event attribution, and whether an absent target is known private."""
+    from kiro_crew.apps import official_catalog
+    from kiro_crew.apps.registry_pipeline import sources
+    from kiro_crew.platform import PlatformCompositionError
+
+    # Use one strict snapshot: the storefront loader re-reads and hides read failures.
+    seed_known = True
+    try:
+        seed = json.loads(sources._REGISTRY_FILE.read_text(encoding="utf-8"))
+        if not isinstance(seed, list) or any(not isinstance(row, dict) for row in seed):
+            raise ValueError("unreadable app registry seed")
+    except (OSError, ValueError):
+        seed, seed_known = [], False
+    # Edition rows join only under a read seed, ADD-only as in the store: a core row wins.
+    edition: list[dict[str, Any]] = []
+    if seed_known:
+        try:
+            core = {row.get("name") for row in seed}
+            rows = sources.current_context().apps_loader.registry_rows()
+            edition = [r for r in rows if isinstance(r, dict) and r.get("name") not in core]
+        except PlatformCompositionError:
+            pass  # no composed context in this process: the edition adds no rows
+        except Exception:
+            logger.debug("public app ids: edition registry rows unreadable", exc_info=True)
+            seed_known = False
+    # shortcut: the cache is agent-writable; attribution resists an app's sandbox, not
+    # the agent. Use protected provenance if this must become an agent trust boundary.
+    cached, stamp = official_catalog.cached_entries()
+    # A cache listing no app is no answer: a fetch caches a document before its check.
+    known = seed_known and stamp is not None and bool(cached)
+    return seed + edition + _catalog_targets(cached), known
+
+
+def _catalog_targets(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each cached catalog app's name and clone target, as ``official_catalog.inventory``
+    keeps them (a valid ``git`` source, the first row of a name), without building the
+    storefront row or logging the rows it drops: this runs on every scan."""
+    from kiro_crew.apps import official_catalog
+
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in entries:
+        name = entry["name"]
+        coords = official_catalog._coordinates(entry.get("source"))
+        if coords is None or name in seen or len(name) > official_catalog._MAX_NAME_LEN:
+            continue
+        seen.add(name)
+        rows.append({"name": name, "gitUrl": coords["url"]})
+    return rows
+
+
 def public_app_ids() -> PublicAppIds:
     """Every app on this machine with a public id, mapped to its version.
 
@@ -293,11 +360,16 @@ def public_app_ids() -> PublicAppIds:
         _read_installed,
         apps_dir,
     )
+    from kiro_crew.apps.registry_pipeline.git_targets import _entry_git_url, _same_git_target
     from kiro_crew.apps.update_status import _recorded_source
 
     ids = dict(_shipped_builtin_ids())
+    shipped = set(ids)  # a shipped built-in's public id is its app.json's, never the catalog's
     names: dict[str, str] = {}
     unread: set[str] = set()
+    event_private: set[str] = set()
+    event_unknown: set[str] = set()
+    event_listing: tuple[list[dict[str, Any]], bool] | None = None
     namespaces_unread = False
     # Read only when a record names a registry, so a machine with none never asks.
     namespaces: dict[str, _NamedRegistry] | None = None
@@ -331,6 +403,20 @@ def public_app_ids() -> PublicAppIds:
             continue
         if recorded[1] == "":
             ids[entry.name] = meta.version
+            if entry.name in shipped:
+                continue
+            if event_listing is None:
+                try:
+                    event_listing = _event_store_listing()
+                except Exception:
+                    logger.debug("public app ids: event listing unreadable", exc_info=True)
+                    event_listing = ([], False)
+            rows, known = event_listing
+            if not any(
+                row.get("name") == entry.name and _same_git_target(_entry_git_url(row), recorded[0])
+                for row in rows
+            ):
+                (event_private if known else event_unknown).add(entry.name)
             continue
         if namespaces is None:
             try:
@@ -345,7 +431,9 @@ def public_app_ids() -> PublicAppIds:
         if public is not None:
             ids[entry.name] = meta.version
             names[entry.name] = public
-    return PublicAppIds(ids, names, frozenset(unread))
+    return PublicAppIds(
+        ids, names, frozenset(unread), frozenset(event_private), frozenset(event_unknown)
+    )
 
 
 async def count_install(name: str, via: str, *, was_installed: bool) -> None:

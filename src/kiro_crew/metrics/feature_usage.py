@@ -398,7 +398,12 @@ def personal_app_ids_known() -> bool:
 def app_record_read(app: str) -> bool:
     """Whether the last scan read *app*'s install record, and its registry's index if any;
     false too for an app with no public id while the last personal scan failed."""
-    return app not in _unread_app_ids and not (_personal_scan_failed and app not in _public_app_ids)
+    ids = _public_app_ids  # one map: the store-catalog gate sets travel with its scan
+    return (
+        app not in _unread_app_ids
+        and app not in getattr(ids, "event_unknown", ())
+        and not (_personal_scan_failed and app not in ids)
+    )
 
 
 def app_identity_known(app: str) -> bool:
@@ -502,7 +507,23 @@ def _moved_name(app: str) -> str | None:
     named ``private`` is kept apart from the private sentinel (no label holds ``:``), so its
     move to private or back counts, as every other app's does."""
     if not app_identity_known(app):
+        # Personal ids undecided (no recorder built since a restart, or their scan failed):
+        # a read app that holds no public name now has still left its own, so that counts
+        # whatever it is named next. shortcut: a namespaced name is not matched; match it
+        # too if an edition-registry app must keep this in that window.
+        from kiro_crew.metrics import app_consent
+
+        ids = _public_app_ids
+        if (
+            (app not in ids or app in getattr(ids, "event_private", ()))
+            and app not in _unread_app_ids
+            and app not in getattr(ids, "event_unknown", ())
+            and app_consent.last_named_as_itself(app)
+        ):
+            return APP_PRIVATE
         return None
+    if app in getattr(_public_app_ids, "event_private", ()):
+        return APP_PRIVATE
     label = app_public_id(app)
     return "store:" + label if label == APP_PRIVATE and app in _public_app_ids else label
 

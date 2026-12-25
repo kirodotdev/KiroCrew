@@ -308,6 +308,18 @@ def test_a_store_that_cannot_be_written_warns_once_per_streak(monkeypatch, caplo
     assert len(warned) == 2
 
 
+def test_the_per_test_reset_forgets_that_the_write_warning_was_said(monkeypatch):
+    from conftest_resets_personal_app_ids import _reset_personal_app_ids
+
+    monkeypatch.setattr(pa, "_write_warned", True)  # an earlier test's failed write
+    guard = _reset_personal_app_ids()
+    next(guard)
+    assert pa._write_warned is False
+    pa._write_warned = True  # this test's own
+    next(guard, None)
+    assert pa._write_warned is False
+
+
 def test_an_unread_record_keeps_its_stored_id():
     """A record that did not read this scan is unknown, not gone: its id is neither returned
     nor forgotten, so the next scan that reads it gets the same id."""

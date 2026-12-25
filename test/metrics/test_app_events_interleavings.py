@@ -11,7 +11,9 @@ rows queued across it, or with the personal-app scan failing for a few refreshes
 it), a store app's install record unreadable for a few refreshes, the epoch file
 unwritable while a store app's name moves and back (and a restart after it), a personal
 app reinstalled while the personal-app scan fails, an app install and an app uninstall (a store app with a public
-name or a personal app), a store app turned to dev mode (private) and back, a flood of
+name or a personal app), a store app turned to dev mode (private) and back, a store app
+dropped from the store catalog (private for its events) and back, the catalog unreadable
+for a few refreshes (every store app unknown for its events), a flood of
 files past the queue cap, rows with a wide non-ASCII undeclared attribute, a same-consent
 rebuild between two holds of one file, and rows of many shapes. The real drain
 (``app_events.drain_app``), the real consent epoch (``app_consent``, with the write the
@@ -42,7 +44,8 @@ Invariants, checked on every point a recorder takes and at the end of the run:
   and a restart that a pass vouched for (one since the last restart and config write)
   keep a row steady.
 * I2b: a store app's row is counted only under the name the app had when it was written;
-  a row written while it was private (dev mode) is never counted.
+  a row written while it was private (dev mode, or not in the store catalog) is never
+  counted.
 * I2c: a personal app's row is never counted under another install's personal id.
 * I4: after an uninstall, the drain and the consent epoch keep no state for the app
   (memory stays bounded).
@@ -134,6 +137,8 @@ OPS = (
     ("personal_unreadable", 3),
     ("epoch_unwritable", 3),
     ("personal_reinstall", 3),
+    ("delist", 3),
+    ("catalog_unread", 3),
 )
 
 #: A transient read error, by the errno its OS reports. A Windows sharing violation (a
@@ -205,6 +210,8 @@ class _World:
         self.config_clock = time.time_ns() - int(100 * app_consent.CONFIG_SETTLED_SECS * 1e9)
         self.public: dict[str, str] = {}  # store apps with a public name now (not in dev mode)
         self.store: set[str] = set()  # every installed store app, public or in dev mode
+        self.delisted: set[str] = set()  # store apps the store catalog does not list now
+        self.catalog_unread = 0  # refreshes the store catalog cannot be read
         self.personal_ids: dict[str, str] = {}  # each personal app's id in its install record
         self.noisy: set[str] = set()  # apps that published past a cap: their rows may be cut
         self.process = 0  # moves at every gateway stop
@@ -314,6 +321,11 @@ class _World:
             self.unreadable[app] -= 1
         ids = PublicAppIds({a: v for a, v in self.public.items() if a not in unread}, {})
         ids.unread = frozenset(unread)  # type: ignore[attr-defined]
+        if self.catalog_unread:  # no store app's listing can be told: unknown for events
+            self.catalog_unread -= 1
+            ids.event_unknown = frozenset(a for a in ids if a in self.store)
+        else:
+            ids.event_private = frozenset(a for a in ids if a in self.delisted)
         return ids
 
     def personal_installs(self, _public: object) -> dict[str, str]:
@@ -453,6 +465,7 @@ class _World:
         data = self.apps.pop(app)
         shutil.rmtree(data.parent, ignore_errors=True)
         self.store.discard(app)
+        self.delisted.discard(app)
         self.public.pop(app, None)
         self.personal_ids.pop(app, None)
         self.refresh()
@@ -476,11 +489,23 @@ class _World:
             self.public[app] = "1.0.0"
         self.refresh()
 
+    def delist(self, app: str, on: bool) -> None:
+        """The store catalog drops a store app (its events are private) or lists it again;
+        the next refresh reads that, as the gateway's periodic scan does."""
+        if app not in self.store:
+            return
+        if on and self.label(app) is not None:
+            for row in self.rows.values():
+                if row.app == app:
+                    row.steady = False  # this app's name moved; no other app's rows go
+        (self.delisted.add if on else self.delisted.discard)(app)
+        self.refresh()
+
     def label(self, app: str) -> str | None:
         """The store app's exported name now, ``None`` while private; ``""`` for other apps."""
         if app not in self.store:
             return ""
-        return app if app in self.public else None
+        return app if app in self.public and app not in self.delisted else None
 
     def inbox_files(self, app: str) -> int:
         try:
@@ -736,6 +761,36 @@ class _World:
             self.counted_once(bad, before, "row queued over an unreadable personal record")
             self.personal_unreadable.clear()
             op = "personal_unreadable"
+        elif op == "delist":
+            stored = sorted(a for a in self.store if a in self.apps)
+            if not stored:
+                return
+            moved = self.rng.choice(stored)
+            on = moved not in self.delisted
+            self.delist(moved, on)
+            op = f"delist:{moved}={on}"
+            if on and self.rng.random() < 0.5:
+                # A pass while it is not listed, a write, and listed again before the next.
+                self.drain_all()
+                self.write(moved, careless=self.rng.random() < 0.5)
+                self.delist(moved, False)
+                op += ",pass,back"
+        elif op == "catalog_unread":
+            # The store catalog cannot be read for a few refreshes; no name moved, so every
+            # app's steady rows still count once.
+            named = sorted(a for a in self.public if a in self.apps and a not in self.delisted)
+            if not named:
+                return
+            bad = self.rng.choice(named)
+            before = set(self.rows)
+            self.write(app)
+            self.write(bad)
+            self.catalog_unread = self.rng.randint(1, 3)
+            self.refresh()
+            if provider._recorder is None:
+                self.rebuild()  # the next metric call builds one (get_recorder)
+            self.counted_once(bad, before, "row queued over an unreadable store catalog", app)
+            self.catalog_unread = 0
         elif op == "record_unreadable":
             # A named store app's install record cannot be read for a few refreshes; its
             # name did not move, so every app's steady rows still count once.
@@ -826,6 +881,7 @@ class _World:
         self.armed_scan = self.armed_epoch_writes = 0
         self.unreadable.clear()
         self.personal_unreadable.clear()
+        self.catalog_unread = 0
         if provider._recorder is None:
             self.rebuild()
         for _ in range(40):  # a few files per pass: until every inbox is empty

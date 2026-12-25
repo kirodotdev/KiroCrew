@@ -19565,6 +19565,19 @@ window shrinks each pass and keeps its oldest files
 in its data folder). A private app (no public name and no personal id: dev mode or any
 other personal app while personal ids are off) is told `recording: false` and its inbox is
 deleted unread, as is a disabled app's (`app_events.stop_app`) while recording is off.
+For app events alone, a store install must also be listed at its recorded clone target
+in the bundled seed or cached official catalog (no network). The gate reads the seed
+once, strictly, and uses that snapshot; the edition's store rows join it ADD-only, as in
+the store, and a failed read of them counts as a failed seed read. A failed seed read leaves apps absent from the
+usable cached catalog unknown. Only usable reads of both sources with no match make
+an app private; a missing or unreadable cache, or one listing no app, leaves a non-seed app unknown,
+with its rows and consent untouched. The scan carries these results in memory
+(`PublicAppIds.event_private`, `event_unknown`); the event move count treats them as
+private or unknown respectively. Other app metrics keep their install-record ids.
+`drain_once` skips duplicate listing names and any row whose own directory's record
+cannot be read or names something else: no drain, stop, consent write or listed inbox
+key. If an install re-read observes an owner disable, its taken file goes back uncounted
+and its last token stays; the next disabled listing runs `stop_app`.
 Dev mode removes only the registry name: while personal ids are on
 (`feature_usage.personal_ids_wanted`) a dev install is a personal app like any other, gets
 `personal.<16 hex>` and records; while
@@ -19591,7 +19604,10 @@ personal id), and the drain leaves its files until a scan reads it
 (`feature_usage.app_identity_known`). While a personal scan fails, every app with no
 public id is unknown the same way, kept id or not (`feature_usage.app_record_read`), as
 is every personal app when the id store cannot be read (a lock) and one whose new id was
-not saved; a scan that cannot stat an app's folder or record names it unread, never absent; a line queued under one name is never counted under
+not saved. One known move holds through that: a read app last named as itself that now
+holds no public name (dev mode, or not in the store catalog) counts a move while personal
+ids are undecided or unread (`shortcut:` a namespaced name is not matched). A scan that
+cannot stat an app's folder or record names it unread, never absent; a line queued under one name is never counted under
 another; one odd row (an amount out of range, JSON nested too deep) is skipped
 alone. What each cap drops is counted and logged once per app per pass, and a pass whose
 app-label refresh fails counts nothing, so its files wait. The drain opens the app folder,

@@ -149,6 +149,16 @@ def test_a_record_unread_at_a_files_reread_puts_it_back(
     assert len(reads) == 2 and rec.counters == []
 
 
+def test_a_disable_at_a_files_reread_puts_it_back(
+    tmp_path, spec, rec, record, monkeypatch  # noqa: F811 -- the imported fixtures
+):
+    told = _told_and_queued(tmp_path, spec)
+    reads = _after_read(monkeypatch, 1, lambda: setattr(record["meta"], "enabled", False))
+    assert ae.drain_app("app-a", tmp_path, spec) == 0 and len(_inbox(tmp_path)) == 1
+    assert len(reads) == 2 and rec.counters == []
+    assert _told(tmp_path)["epoch"] == told
+
+
 def test_an_install_read_that_raises_is_unknown_and_strands_no_file(
     tmp_path, spec, rec, record, monkeypatch  # noqa: F811 -- the imported fixtures
 ):

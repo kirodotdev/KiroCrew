@@ -29,7 +29,8 @@ manifest's lists are the app's own schema: they follow the same only-grows rule 
 ``event`` as ``Activity``, ``entity_version``, ``unit``) and not the app's.
 
 **A private app counts nothing.** The ``app`` label is
-:func:`feature_usage.app_public_id`; an app that would be sent as ``private`` has no
+:func:`feature_usage.app_public_id`, with the store-event catalog gate from
+:mod:`kiro_crew.apps.store_origin`; unknown targets wait. An app sent as ``private`` has no
 name a reader could group its events under, so it is told ``recording: false`` and its
 inbox is deleted unread. Each app is told its own token (:func:`_app_epoch`): the consent
 epoch bound to the app's exported name and to how often that name moved
@@ -222,7 +223,7 @@ def _install_of(app: str) -> tuple[str, str, str, str] | None:
     update moves it too), its ``installedAt`` and, for a self-managed app, the version its
     own ``app.json`` says (it bumps that with no new record, as ``list_apps`` shows). Reads
     the record from disk, without the consent check. ``None`` while a record is there and
-    does not read, or a self-managed app's manifest does not: which install it is cannot be
+    does not read, is disabled, or a self-managed app's manifest does not: which install it is cannot be
     told, so the caller leaves the files and the last token alone. With no record at all
     the recorded parts are empty."""
     from kiro_crew.apps.manager import _read_installed, get_app_manifest
@@ -233,6 +234,8 @@ def _install_of(app: str) -> tuple[str, str, str, str] | None:
     # the next pass's token (its rows meanwhile keep the old label: attribution only).
     try:  # any failure is "not known now": the caller keeps the files, never strands one
         meta = _read_installed(app, check_consent=False)
+        if getattr(meta, "enabled", True) is False:
+            return None
         if meta is None and _record_present(app):
             return None
         version, installed_at = getattr(meta, "version", ""), getattr(meta, "installedAt", "")
@@ -303,7 +306,9 @@ def _label(app: object) -> str | None:
     """
     if not isinstance(app, str):
         return None
-    ids = feature_usage._public_app_ids  # one map for both reads: a refresh swaps it whole
+    ids = feature_usage._public_app_ids  # one map for every read: a refresh swaps it whole
+    if app in getattr(ids, "event_private", ()):  # the store catalog gate of that same scan
+        return None
     label = feature_usage.app_public_id(app, ids)
     if app in ids:
         # A public id by lookup, even one spelled ``private`` or ``other``. On the drain's two
@@ -1266,7 +1271,7 @@ def drain_once() -> int:
     """Drain every enabled app that declares a ``telemetry`` block, and tell every other app
     that declares one that nothing is recorded. Off the loop; never raises."""
     try:
-        from kiro_crew.apps.manager import app_dir, list_apps
+        from kiro_crew.apps.manager import _read_installed, app_dir, list_apps
 
         apps = list_apps(grant_rows=False)
     except Exception:
@@ -1280,6 +1285,7 @@ def drain_once() -> int:
         if feature_usage.refresh_public_app_ids() is None:
             return 0
         scanned = True
+    names = collections.Counter(a.get("name") for a in apps if isinstance(a.get("name"), str))
     recorded = 0
     drained: set[str] = set()
     listed: set[str] = set()
@@ -1291,11 +1297,18 @@ def drain_once() -> int:
             not isinstance(manifest, dict)
             or not isinstance(name, str)
             or "telemetry" not in manifest
+            or names[name] != 1
         ):
             continue
         try:
             root = app_dir(name)
-        except ValueError:
+            # list_apps lists only folders holding a record, so none here means it went.
+            meta = _read_installed(name, check_consent=False)
+            if meta is None or meta.name != name:
+                logger.debug("app telemetry: %s skipped, its record is gone or names another", name)
+                continue
+        except Exception:  # an unread record leaves its inbox alone
+            logger.debug("app telemetry: %s skipped, its record did not read", name, exc_info=True)
             continue
         listed.add(inbox_key(root / "data"))
         spec = _spec_of(manifest.get("telemetry"))

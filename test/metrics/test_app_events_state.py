@@ -10,6 +10,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 from own_thread_patch_helpers import patch_on_this_thread
@@ -489,6 +490,9 @@ def test_a_pass_with_recording_off_wipes_each_disabled_apps_inbox(tmp_path, monk
     apps = [{"name": n, "enabled": False, "manifest": {"telemetry": block}} for n in ("a", "b")]
     monkeypatch.setattr("kiro_crew.apps.manager.list_apps", lambda **_: apps)
     monkeypatch.setattr("kiro_crew.apps.manager.app_dir", lambda name: tmp_path / name)
+    monkeypatch.setattr(
+        "kiro_crew.apps.manager._read_installed", lambda name, **_: SimpleNamespace(name=name)
+    )
     monkeypatch.setattr(fu, "refresh_public_app_ids", lambda: {})
     reads = []
     monkeypatch.setattr(ae, "_recording_state", lambda: reads.append(1) or (False, "", 0, 1))

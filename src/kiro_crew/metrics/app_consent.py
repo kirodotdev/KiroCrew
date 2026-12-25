@@ -178,6 +178,12 @@ def _digest(name: str) -> str:
     return hashlib.sha256(name.encode()).hexdigest()[:16]
 
 
+def last_named_as_itself(app: str) -> bool:
+    """Whether *app*'s last known exported name is its own name. Call from the
+    ``label_of`` that :func:`publishing` hands ``named``: the lock is held there."""
+    return _named.get(app) == _digest(app)
+
+
 @contextlib.contextmanager
 def publishing() -> Iterator[Callable[[Iterable[str], Callable[[str], Optional[str]]], bool]]:
     """Hold the epoch lock while new app names are published: no pass counts a row
