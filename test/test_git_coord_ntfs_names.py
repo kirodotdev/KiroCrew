@@ -18,6 +18,7 @@ import pytest
 
 from conftest import requires_git
 from kiro_crew import git_coord, git_coord_output
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.task_models import Project, Task, TaskStatus
 
 
@@ -80,7 +81,7 @@ class TestGitCoordNtfsNames:
     ) -> None:
         run = await _repo(tmp_path, "case_rename", ignore_case=True)
         worktree = Path(run.work_dir)
-        (worktree / "README.md").rename(worktree / "readme.md")
+        rename_with_retry(worktree / "README.md", worktree / "readme.md")
         _emulate_ntfs_case_lookup(monkeypatch)
         real_git = git_coord._git
         calls: list[tuple[tuple[str, ...], dict[str, object]]] = []
@@ -306,7 +307,7 @@ class TestGitCoordNtfsNames:
             worktree, "update-index", "--add", "--cacheinfo", f"100644,{alpha_blob},ALPHA.txt"
         )
         await _git(worktree, "commit", "-q", "-m", "tracked names")
-        (worktree / "OldName.txt").rename(worktree / "oldname.txt")
+        rename_with_retry(worktree / "OldName.txt", worktree / "oldname.txt")
         _emulate_ntfs_case_lookup(monkeypatch)
 
         chunk = 16
@@ -387,7 +388,7 @@ class TestGitCoordNtfsNames:
         await _git(worktree, "add", ".gitignore")
         await _git(worktree, "add", "-f", "Report.log")
         await _git(worktree, "commit", "-q", "-m", "track ignored log")
-        (worktree / "Report.log").rename(worktree / "report.log")
+        rename_with_retry(worktree / "Report.log", worktree / "report.log")
         (worktree / "report.log").write_bytes(b"updated tracked log\n")
         (worktree / ".ENV").write_bytes(b"SECRET=1\n")
         _emulate_ntfs_case_lookup(monkeypatch)
@@ -420,7 +421,7 @@ class TestGitCoordNtfsNames:
         (docs / "b.md").write_bytes(b"b\n")
         await _git(worktree, "add", "-A")
         await _git(worktree, "commit", "-q", "-m", "docs")
-        docs.rename(worktree / "docs")
+        rename_with_retry(docs, worktree / "docs")
         _emulate_ntfs_case_lookup(monkeypatch)
 
         sha = await git_coord.commit_step(
@@ -446,7 +447,7 @@ class TestGitCoordNtfsNames:
     ) -> None:
         run = await _repo(tmp_path, "rename_rollback", ignore_case=True)
         worktree = Path(run.work_dir)
-        (worktree / "README.md").rename(worktree / "readme.md")
+        rename_with_retry(worktree / "README.md", worktree / "readme.md")
         _emulate_ntfs_case_lookup(monkeypatch)
         real_effect = git_coord._git_effect
         failed = False
@@ -584,8 +585,8 @@ class TestGitCoordNtfsNames:
         await _git(worktree, "--literal-pathspecs", "add", "-A")
         await _git(worktree, "commit", "-q", "-m", "special names")
         if os.name != "nt":
-            (worktree / ":draft").rename(worktree / ":Draft")
-        (worktree / "[a].txt").rename(worktree / "[A].txt")
+            rename_with_retry(worktree / ":draft", worktree / ":Draft")
+        rename_with_retry(worktree / "[a].txt", worktree / "[A].txt")
         _emulate_ntfs_case_lookup(monkeypatch)
         real_git = git_coord._git
         calls: list[tuple[str, ...]] = []
@@ -636,7 +637,7 @@ class TestGitCoordNtfsNames:
         # git init turns core.ignorecase on for case-insensitive hosts (Windows);
         # pin false so the gate's "disabled" half is deterministic everywhere.
         await _git(worktree, "config", "core.ignorecase", "false")
-        (worktree / "README.md").rename(worktree / "readme.md")
+        rename_with_retry(worktree / "README.md", worktree / "readme.md")
         real_git = git_coord._git
         calls: list[tuple[str, ...]] = []
 
@@ -679,7 +680,7 @@ class TestGitCoordNtfsNames:
         run = Project(spec_path="", spec_content="", task_id="sha256_rename", work_dir=str(repo))
         await git_coord.init_workspace(run)
         worktree = Path(run.work_dir)
-        (worktree / "README.md").rename(worktree / "readme.md")
+        rename_with_retry(worktree / "README.md", worktree / "readme.md")
         _emulate_ntfs_case_lookup(monkeypatch)
         real_git = git_coord._git
         calls: list[tuple[tuple[str, ...], dict[str, object]]] = []
@@ -733,7 +734,7 @@ class TestGitCoordNtfsNames:
         staged = (await _git(worktree, "ls-files", "-s", "--", "Latest")).split()
         assert staged[0] == "120000"
         old_blob = staged[1]
-        link.rename(worktree / "latest")
+        rename_with_retry(link, worktree / "latest")
         _emulate_ntfs_case_lookup(monkeypatch)
 
         sha = await git_coord.commit_step(run, Task(index=1, title="rename latest", description=""))
