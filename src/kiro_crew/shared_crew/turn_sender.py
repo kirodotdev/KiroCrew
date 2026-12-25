@@ -192,7 +192,7 @@ def reached(slot: Any, senders: object) -> None:
     holds[object()] = (senders, NO_SENDER)
 
 
-def _holds(obj: Any, name: str) -> dict[object, tuple[Senders, Senders]]:
+def _holds(obj: Any, name: str) -> dict[object, tuple[Any, ...]]:
     """The steers into *obj* not refused so far: each one's senders and those it added."""
     held = getattr(obj, name, None)
     if not isinstance(held, dict):
