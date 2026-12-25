@@ -358,6 +358,23 @@ class TestRunChatAutoApproveRungs:
         assert chat_runner._tool_meta(perm).items() <= meta.items()
 
     @pytest.mark.asyncio
+    async def test_a_shell_approval_carries_the_description_as_its_reason(self, tmp_path):
+        """KAS has no reserved purpose argument: its shell tool's ``description`` says why."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        perm = _permission(
+            title="Publish the banner",
+            raw_tool_params={"command": "./publish.sh", "description": "Publish the banner"},
+        )
+        _set_stream(client, [perm, _complete()])
+
+        with patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0):
+            await _drive(state, slot)
+
+        (card,) = [m for m in slot.messages if m.get("role") == "permission"]
+        assert json.loads(card["cls"])["tool_purpose"] == "Publish the banner"
+
+    @pytest.mark.asyncio
     async def test_structured_non_shell_reprompt_never_matches_tool_identity_trust(self, tmp_path):
         """Consumed display input must not erase argument provenance."""
         state, client = _runner_state(tmp_path)

@@ -1,14 +1,16 @@
 """What application code reads of a tool call's cached input.
 
 The agent-SDK boundary in front of ``acp.liveness`` and the ACP parser: the tool-stall
-continue-nudge reads a stalled call's shell text the way the liveness oracle reads it, and
-an approval kept for a call skips the purpose argument the parser reads as its label. Each
-function looks the ACP module up when called, so a patch on it reaches every caller.
+continue-nudge reads a stalled call's shell text the way the liveness oracle reads it, an
+approval kept for a call skips the purpose argument the parser reads as its label, and an
+approval says why the agent asks. A function that needs the ACP module looks it up when
+called, so a patch on it reaches every caller.
 """
 
 from __future__ import annotations
 
 import re
+from typing import Any
 
 # A cached JSON object input opens with ``{"``. Raw shell text, a shell brace group
 # (``{ cmd; }``) included, does not, so it is never read as JSON.
@@ -37,4 +39,19 @@ def is_tool_purpose_key(name: object) -> bool:
     return surfaced_text.is_tool_purpose_key(name)
 
 
-__all__ = ["is_tool_purpose_key", "shell_text"]
+def stated_reason(event: Any) -> str:
+    """Why the agent says it makes *event*'s call, as an approval shows it; not redacted.
+
+    The reserved purpose argument, else a shell call's ``description``: a harness without
+    that argument (KAS) has the agent say it there. Of a shell alone, since another
+    tool's ``description`` can be what the call acts on, such as an issue's text.
+    """
+    purpose = getattr(event, "tool_purpose", "") or ""
+    params = getattr(event, "raw_tool_params", None)
+    if purpose or not getattr(event, "is_shell", False) or not isinstance(params, dict):
+        return purpose
+    described = params.get("description")
+    return described.strip() if isinstance(described, str) else ""
+
+
+__all__ = ["is_tool_purpose_key", "shell_text", "stated_reason"]

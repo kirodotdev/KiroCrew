@@ -1198,3 +1198,26 @@ class TestToolPurposeExtraction:
         assert (
             extract_tool_purpose({"__tool_use_purpose": "", "__toolUsePurpose": "real"}) == "real"
         )
+
+    @pytest.mark.parametrize(
+        ("event", "reason"),
+        [
+            ({"raw_tool_params": {"command": "ls", "description": " List them "}}, "List them"),
+            (
+                {"raw_tool_params": {"description": "List them"}, "tool_purpose": "Find it"},
+                "Find it",
+            ),
+            ({"raw_tool_params": {"command": "ls"}}, ""),
+            ({"raw_tool_params": None}, ""),
+            # Not a shell: the description is what the call acts on.
+            ({"raw_tool_params": {"description": "A blank page"}, "is_shell": False}, ""),
+        ],
+    )
+    def test_an_approval_reads_a_shell_description_as_the_reason(self, event, reason):
+        from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent
+        from kiro_crew.agent_sdk.tool_input import stated_reason
+
+        assert (
+            stated_reason(AcpEvent(kind=EVENT_PERMISSION_REQUEST, **{"is_shell": True, **event}))
+            == reason
+        )
