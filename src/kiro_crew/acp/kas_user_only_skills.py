@@ -244,6 +244,11 @@ def as_subagent_parent(
     declared = entry.get("resources")
     resources = list(declared) if isinstance(declared, list) else []
     added = [copy for copy in copies if copy not in resources]
+    # circular import: kas_agents reaches this module through the skill scope.
+    from kiro_crew.acp.kas_agents import _audit_skill_scope
+
+    # The projection recorded *own*; the trail has to show what KAS is really given.
+    _audit_skill_scope(rules, str(entry.get("id") or ""), replaces=True)
     out = {**entry, "permissions": {**block, "rules": [*kept, *rules]}}
     return {**out, "resources": [*resources, *added]} if added else out
 

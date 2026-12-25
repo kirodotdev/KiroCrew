@@ -25,7 +25,7 @@ from conftest import requires_symlinks
 from kiro_crew import agent as agent_mod
 from kiro_crew import skill_trust
 from kiro_crew import skills as skills_mod
-from kiro_crew.acp import kas_skill_scope
+from kiro_crew.acp import kas_agents, kas_skill_scope
 from kiro_crew.acp.harness.kas import KasHarness
 from kiro_crew.acp.kas_engine_subagent_target import KAS_HELPER_AGENT
 from kiro_crew.acp.kas_engine_subagents import KAS_SUBAGENTS_PREVIEW
@@ -734,7 +734,10 @@ async def test_an_agent_kas_runs_inside_a_session_keeps_the_skill(
     assert "handoff" in kas_offers(home, entries[child])
 
 
-def test_only_crews_own_skill_rules_give_way_beside_sub_agents():
+def test_only_crews_own_skill_rules_give_way_beside_sub_agents(monkeypatch):
+    events: list[dict[str, Any]] = []
+    log = SimpleNamespace(log_api_access=lambda **event: events.append(event))
+    monkeypatch.setattr(kas_agents, "sel", lambda: log)
     deny = {"capability": "skill", "match": ["held"], "effect": "deny"}
     shell = {"capability": "shell", "match": ["rm *"], "effect": "deny"}
     entry = {"id": "kirocrew", "permissions": {"mode": "x", "rules": [deny, shell, deny]}}
@@ -744,6 +747,10 @@ def test_only_crews_own_skill_rules_give_way_beside_sub_agents():
     assert seen["permissions"] == {"mode": "x", "rules": [deny, shell]}
     assert seen["resources"] == ["skill:///copy/SKILL.md"]
     assert as_subagent_parent(entry, (deny,), ((deny,), ())) is entry
+    # The projection recorded the deny, so the trail also says what took its place.
+    [event] = events
+    assert event["operation"] == "kas_skill_scope_replaced"
+    assert event["resources"] == "no skill rule for agent kirocrew"
 
 
 @pytest.mark.parametrize("mapped", ["summary", "handoff"])
@@ -802,6 +809,14 @@ def test_a_body_crew_cannot_deliver_whole_is_not_delivered(tmp_path, line, count
     files = readable_user_only_files(None, [str(tmp_path / "own" / "*" / "SKILL.md")])
 
     assert bool(files) is delivered
+
+
+def test_only_a_line_feed_ends_a_line_of_a_body(tmp_path):
+    """The KAS pager reads U+2028 as text, so these two passages are one long line."""
+    body = "x" * 16_000 + "\u2028" + "x" * 16_000 + "\n"
+    _create_skill(tmp_path / "own", "held", HELD.format("held", FLAG) + body)
+
+    assert not readable_user_only_files(None, [str(tmp_path / "own" / "*" / "SKILL.md")])
 
 
 @pytest.mark.parametrize(

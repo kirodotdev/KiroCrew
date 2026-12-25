@@ -9243,7 +9243,8 @@ the one way in. It denies none for an agent KAS runs as a sub-agent of its own
 `skill_search` is answered in its parent's scope. KAS judges
 a sub-agent's call by its parent's rules too, and a deny on either refuses it, so a
 session that registers sub-agents (listed ones, or the default agent's mount) denies
-none to its own agent either (`as_subagent_parent`): there the model can still start
+none to its own agent either (`as_subagent_parent`, recorded as
+`kas_skill_scope_replaced` after the projection's `kas_skill_scope_denied`): there the model can still start
 such a skill. The engine's built-in agents, which an agent with
 `tools: ["*"]` can start, are not registered by Crew: they do inherit the deny, and
 read the skill's file instead. It denies one only

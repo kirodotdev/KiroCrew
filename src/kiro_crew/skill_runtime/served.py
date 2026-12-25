@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import math
 import os
 from typing import TYPE_CHECKING, Any
@@ -108,7 +109,8 @@ def _delivered(loader: SkillsLoader, project_dir: str | None, only: list[str] | 
             line_bound = skills_body_reads.kas_read_capacity(entry.key, sk.PINNED_SKILL_BODIES_CAP)
             if read.content is not None and all(
                 len(line.encode("utf-8")) <= line_bound
-                for line in read.content.splitlines(keepends=True)
+                # As the pager cuts them: only a line feed ends a line.
+                for line in io.StringIO(read.content, newline="\n")
             ):
                 readable.add(os.path.realpath(entry.path))
     return readable
