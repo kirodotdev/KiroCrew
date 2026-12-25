@@ -29,6 +29,7 @@ from kiro_crew.config.loader import config_dir
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.skill_search_index import stat_fingerprint
 from kiro_crew.skill_usage import SkillUsageLedger
 from kiro_crew.skills_discovery import _within_any
 from kiro_crew.skills_selection import _SHIPPED_ROOT_MEMO_MAX
@@ -191,7 +192,7 @@ def _compute_budget(
         try:
             st = skill_file.stat()
             size_bytes = st.st_size
-            fingerprint = f"{st.st_dev}:{st.st_ino}:{st.st_ctime_ns}:{st.st_mtime_ns}:{st.st_size}"
+            fingerprint = stat_fingerprint(st, skill_file)
         except OSError:
             size_bytes = 0
 
