@@ -181,21 +181,42 @@ def _sources(
     return out
 
 
-#: How long a state read waits for a cold ``custom`` fold to be primed.
-_PRIME_WAIT_S: Final[float] = 5.0
+#: How long a state read waits for a cold ``custom`` fold to be primed: as long as the
+#: page's own one-shot read waits (``dashboard_feed.PRIME_WAIT_SECONDS``), so a fold the
+#: page can show in time is one the bar can show too.
+_PRIME_WAIT_S: Final[float] = 30.0
 
 
 def _read_custom(slot: str) -> Any:
     """The ``custom`` fold of *slot*, primed in the background and waited for when it is
-    cold, never folded on this thread. Raises ``SlotFoldNotReady`` past the wait."""
-    from kiro_crew.crew_log import projection, slot_prime
+    cold, never folded on this thread. Raises ``SlotFoldNotReady`` past the wait.
+
+    A one-shot reader (``slot_prime.wait``): it subscribes BEFORE asking the prime and
+    takes the value the prime publishes, because a fold too big for the cache is
+    published and not kept, so a second cache read would find it cold again."""
+    from kiro_crew.crew_log import bus, projection, slot_prime
     from kiro_crew.crew_log.projection_slot_memo import SlotFoldNotReady
 
     try:
         return projection.read_slot_projection(slot, "custom", cold=False).value
     except SlotFoldNotReady:
+        pass
+    published: list[Any] = []
+    dispose = bus.subscribe(
+        bus.FOLD_ADVANCED,
+        lambda event: published.append(event.value) if event.value is not None else None,
+        scope=bus.SCOPE_SLOT,
+        key=slot,
+        fold="custom",
+    )
+    try:
         slot_prime.schedule(slot, "custom", for_reader=True)
         slot_prime.wait(slot, "custom", _PRIME_WAIT_S)
+    finally:
+        dispose()
+    if published:
+        return published[-1]
+    # Nothing published inside the wait: warm now, or still cold (raises).
     return projection.read_slot_projection(slot, "custom", cold=False).value
 
 
@@ -349,7 +370,10 @@ async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
     try:
         # The one strict read of the press: a busy or unreadable store starts nothing
         # from a stale cache, says which, and the press is not spent.
-        started = await page_refresh.run_page_refresh(crons, slug, member, store_raises=True)
+        refusals: list[str] = []
+        started = await page_refresh.run_page_refresh(
+            crons, slug, member, store_raises=True, refusals=refusals
+        )
     except CronStoreBusy:
         presses.pop(slug, None)
         return web.json_response(
@@ -382,6 +406,37 @@ async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
         except Exception:
             return web.json_response(
                 {"error": _UNREADABLE_ERROR, "code": "refresh_state_unreadable"}, status=503
+            )
+        # A refusal that is not "off" is said in the gates' own words, each once: "off
+        # or already running" would point the owner at a step that changes nothing.
+        reasons = list(
+            dict.fromkeys(
+                r.removeprefix("Error: ")
+                for r in refusals
+                if r not in (page_refresh.OFF_ERROR, page_refresh.NOT_STARTED_UNKNOWN)
+            )
+        )
+        if not reasons and page_refresh.NOT_STARTED_UNKNOWN in refusals:
+            # A script that is on and idle did not start, for no reason a gate gave (a
+            # restart holds new claims, or its check failed): not "off or running", and
+            # the press is not spent. The bar says its run could not start; try again.
+            return web.json_response(
+                {
+                    "error": "a refresh script could not start right now; try again",
+                    "code": "refresh_start_failed",
+                    "wait_s": 0,
+                },
+                status=503,
+            )
+        if reasons:
+            return web.json_response(
+                {
+                    "error": " ".join(reasons),
+                    "code": "refresh_refused",
+                    "reasons": reasons,
+                    "wait_s": 0,
+                },
+                status=409,
             )
         return web.json_response(
             {

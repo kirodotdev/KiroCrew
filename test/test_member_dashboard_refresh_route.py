@@ -623,3 +623,173 @@ def test_a_press_answer_says_what_is_left_of_its_window(monkeypatch) -> None:
     monkeypatch.setattr(route, "_read_sources", slow_read)
     status, body = _press({"state": SimpleNamespace(crons=_Crons())})
     assert status == 200 and body["wait_s"] == 25
+
+
+class _JobsStore(_Crons):
+    """A cron service holding *jobs* (enabled refresh jobs of ada-bot); a start answers
+    *starts* (False: a run is already in flight)."""
+
+    def __init__(self, jobs: list[Any], starts: bool = True, running: bool = True) -> None:
+        self.jobs, self.starts, self.running, self.reported = jobs, starts, running, []
+
+    def running_since(self, _job_id: str) -> float | None:
+        return 1.0 if self.running else None
+
+    async def list_jobs_async(self, include_disabled: bool = False, **_kw: Any) -> list[Any]:
+        return list(self.jobs)
+
+    def list_jobs(self, include_disabled: bool = False) -> list[Any]:
+        return list(self.jobs)
+
+    def trigger_run(self, _job_id: str) -> bool:
+        return self.starts
+
+    async def report_changed_script_async(self, job_ids: list[str], _reason: str) -> None:
+        self.reported.extend(job_ids)
+
+
+def _refresh_job(job_id: str, type_name: str) -> Any:
+    return SimpleNamespace(
+        id=job_id,
+        managed_by=page_refresh.managed_key("ada-bot", type_name),
+        script=f"/x/{type_name}.py:refresh",
+        enabled=True,
+    )
+
+
+_POLICY = page_refresh.POLICY_SCRIPT_ERROR.format(why="it reads a credential file")
+
+
+@pytest.mark.parametrize(
+    "refusals, starts, status, code, reasons",
+    [
+        ({"ci": _POLICY}, True, 409, "refresh_refused", [_POLICY]),
+        (
+            {"ci": page_refresh.TAMPERED_ERROR},
+            True,
+            409,
+            "refresh_refused",
+            [page_refresh.TAMPERED_ERROR],
+        ),
+        (
+            {"ci": page_refresh.MISSING_ERROR},
+            True,
+            409,
+            "refresh_refused",
+            [page_refresh.MISSING_ERROR],
+        ),
+        (
+            {"ci": page_refresh.RETIRED_ERROR},
+            True,
+            409,
+            "refresh_refused",
+            [page_refresh.RETIRED_ERROR],
+        ),
+        # Two scripts refused alike say it once; two reasons say both.
+        ({"ci": _POLICY, "prs": _POLICY}, True, 409, "refresh_refused", [_POLICY]),
+        (
+            {"ci": _POLICY, "prs": page_refresh.MISSING_ERROR},
+            True,
+            409,
+            "refresh_refused",
+            [_POLICY, page_refresh.MISSING_ERROR],
+        ),
+        # Off, or on and already running: the "off or running" answer is the right one.
+        ({"ci": page_refresh.OFF_ERROR}, True, 409, "refresh_not_started", None),
+        ({"ci": None}, False, 409, "refresh_not_started", None),
+        # On, idle and not started (a restart holds new claims): not "off or running".
+        ({"ci": "held"}, False, 503, "refresh_start_failed", None),
+        # Its check raised: no gate reason, so not "off or running" either.
+        ({"ci": "raises"}, True, 503, "refresh_start_failed", None),
+        # An off one beside a refused one: the refusal is what the owner can act on.
+        ({"ci": page_refresh.OFF_ERROR, "prs": _POLICY}, True, 409, "refresh_refused", [_POLICY]),
+    ],
+    ids=[
+        "policy",
+        "changed",
+        "missing",
+        "retired",
+        "same-twice",
+        "two-reasons",
+        "off",
+        "running",
+        "held",
+        "check-raises",
+        "off-and-policy",
+    ],
+)
+def test_a_press_that_starts_nothing_names_the_reason_that_applies(
+    monkeypatch, refusals, starts, status, code, reasons
+) -> None:
+    _wire(monkeypatch)
+    monkeypatch.setattr(page_refresh, "run_page_refresh", _REAL_RUN)
+    jobs = [_refresh_job(f"j-{t}", t) for t in refusals]
+    by_id = {f"j-{t}": r for t, r in refusals.items()}
+
+    def refusal(job: Any) -> Any:
+        if by_id[job.id] == "raises":
+            raise OSError("the page could not be read")
+        return None if by_id[job.id] == "held" else by_id[job.id]
+
+    monkeypatch.setattr(page_refresh, "run_refusal", refusal)
+    held = "held" in by_id.values()
+    store = _JobsStore(jobs, starts, running=not held)
+    status_, body = _press({"state": SimpleNamespace(crons=store)})
+    assert (status_, body["code"]) == (status, code)
+    if reasons is not None:
+        assert body["reasons"] == [r.removeprefix("Error: ") for r in reasons]
+
+
+@pytest.mark.parametrize("cause", ["bot-paused", "busy-store"])
+def test_a_press_that_cannot_start_for_the_bot_or_the_store_says_that_cause(
+    monkeypatch, cause
+) -> None:
+    """Paused Bot and busy store each have their own answer, never "off or running"."""
+    _wire(monkeypatch)
+    monkeypatch.setattr(page_refresh, "run_page_refresh", _REAL_RUN)
+    store: Any = (
+        _BusyStore([]) if cause == "busy-store" else _JobsStore([_refresh_job("j-ci", "ci")])
+    )
+    if cause == "bot-paused":
+
+        async def paused(_slug: str) -> bool:
+            return True
+
+        monkeypatch.setattr(page_refresh, "bot_paused", paused)
+    _status, body = _press({"state": SimpleNamespace(crons=store)})
+    assert (
+        body["code"]
+        == {"bot-paused": "refresh_bot_paused", "busy-store": "refresh_store_busy"}[cause]
+    )
+
+
+def test_a_fold_too_big_to_keep_is_read_from_what_the_prime_published(monkeypatch) -> None:
+    """The cache will not keep it, so a second cache read is cold again: the value the
+    prime published to a subscriber registered first is the one read."""
+    from kiro_crew.crew_log import bus, projection, slot_prime
+    from kiro_crew.crew_log.projection_slot_memo import SlotFoldNotReady
+
+    def cold(*_a: Any, **_k: Any) -> Any:
+        raise SlotFoldNotReady("over the cache ceiling")
+
+    value = {"latest": {"ci": {"at": "2026-12-25T10:00:00Z"}}, "failures": []}
+
+    def prime(slot: str, fold: str, **_k: Any) -> bool:
+        bus.publish(
+            bus.FOLD_ADVANCED,
+            bus.FoldAdvanced(bus.SCOPE_SLOT, slot, fold, 1, value, 1),
+        )
+        return True
+
+    monkeypatch.setattr(projection, "read_slot_projection", cold)
+    monkeypatch.setattr(slot_prime, "schedule", prime)
+    monkeypatch.setattr(slot_prime, "wait", lambda *_a: True)
+    assert route._read_custom("member-ada") == value
+    assert bus.subscriber_count(bus.FOLD_ADVANCED) == 0  # the one-shot subscription went
+
+
+def test_the_bar_waits_for_a_cold_fold_as_long_as_the_page_does() -> None:
+    """A fold the page's own one-shot read can show in time is one the bar shows too."""
+    from kiro_crew import dashboard_feed
+
+    assert route._PRIME_WAIT_S == dashboard_feed.PRIME_WAIT_SECONDS

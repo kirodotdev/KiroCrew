@@ -413,4 +413,17 @@ describe('DashboardRefreshBar', () => {
     expect(lead).not.toContain(label)
     expect(rest).toContain(label)
   })
+
+  it('a press refused for a reason says that reason, each once, not "off or running"', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci'), source('prs')], wait_s: 0 })
+    const reasons = ['this Dashboard refresh script is refused by the current policy (x), so it will not run; ask the Bot to change it and apply the page again']
+    vi.spyOn(api, 'memberDashboardRefresh').mockRejectedValue(
+      new ApiError(409, 'refresh_refused', JSON.stringify({ error: reasons.join(' '), code: 'refresh_refused', reasons })),
+    )
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    fireEvent.click(await screen.findByTestId('dashboard-refresh-button'))
+    expect(await screen.findByTestId('dashboard-refresh-press-refused')).toHaveTextContent('refused by the current policy (x)')
+    expect(screen.queryByText(/No refresh could start/)).toBeNull()
+    expect(screen.queryByTestId('dashboard-refresh-press-failed')).toBeNull()
+  })
 })

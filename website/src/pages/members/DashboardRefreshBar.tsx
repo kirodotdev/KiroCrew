@@ -37,6 +37,18 @@ function hasNotice(source: DashboardRefreshSource): boolean {
   return Boolean(source.changed || source.missing || source.failed_at)
 }
 
+/** The refusals a press that started nothing names (`refresh_refused`), each once, in
+ *  the gates' own words. */
+function pressReasons(err: unknown): string[] {
+  if (!(err instanceof ApiError)) return []
+  try {
+    const reasons = (JSON.parse(err.body) as { reasons?: unknown }).reasons
+    return Array.isArray(reasons) ? reasons.filter((r): r is string => typeof r === 'string') : []
+  } catch {
+    return []
+  }
+}
+
 /** Whether *source* is stopped until the page is applied again: its file changed, or
  *  its job was deleted in Schedule. */
 function stopped(source: DashboardRefreshSource): boolean {
@@ -137,7 +149,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
         setWaitUntil(Date.now() + 30_000)
         setNow(Date.now())
       }
-      if (code === 'refresh_too_soon' || code === 'refresh_state_unreadable' || code === 'refresh_not_recording' || code === 'refresh_bot_paused' || code === 'refresh_not_started') void queryClient.invalidateQueries({ queryKey: key })
+      if (code === 'refresh_too_soon' || code === 'refresh_state_unreadable' || code === 'refresh_not_recording' || code === 'refresh_bot_paused' || code === 'refresh_not_started' || code === 'refresh_refused') void queryClient.invalidateQueries({ queryKey: key })
     },
   })
   const pressCode = press.isError ? apiErrorCode(press.error) : ''
@@ -253,7 +265,20 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
       )}
       {/* A 503 after the scripts started is the read's notice above; one that started
           nothing is the press's own failure. */}
-      {press.isError && !['refresh_too_soon', 'refresh_not_started', 'refresh_not_recording', 'refresh_bot_paused'].includes(pressCode) && !(pressCode === 'refresh_state_unreadable' && pressStarted(press.error)) && (
+      {press.isError && pressCode === 'refresh_refused' && pressReasons(press.error).length > 0 && (
+        // The gates' own reasons, each once: "off or running" would name a step that
+        // changes nothing for a script that is on and idle but refused.
+        <ErrorNotice
+          variant="inline"
+          message={pressReasons(press.error).join(' ')}
+          report={reportForError(press.error)}
+          askAgent
+          onStage={onStage}
+          gate={handoffGate}
+          testId="dashboard-refresh-press-refused"
+        />
+      )}
+      {press.isError && !['refresh_too_soon', 'refresh_not_started', 'refresh_not_recording', 'refresh_bot_paused', 'refresh_refused'].includes(pressCode) && !(pressCode === 'refresh_state_unreadable' && pressStarted(press.error)) && (
         <ErrorNotice
           variant="inline"
           message={t('pages.membersPage.dashboardRefresh.press_failed')}

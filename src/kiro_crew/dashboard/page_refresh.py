@@ -128,7 +128,12 @@ def is_refresh_job(job: Any, slug: str) -> bool:
 
 
 async def run_page_refresh(
-    crons: Any, slug: str, member: str, *, store_raises: bool = False
+    crons: Any,
+    slug: str,
+    member: str,
+    *,
+    store_raises: bool = False,
+    refusals: list[str] | None = None,
 ) -> int:
     """Start each refresh job of Bot *slug* now; returns how many started.
 
@@ -137,6 +142,8 @@ async def run_page_refresh(
     False). TOTAL: a heartbeat never fails because a refresh could not start.
     *store_raises*: a busy or unreadable store raises (``CronStoreBusy``,
     ``CronStoreUnreadable``) instead, for a caller that names that cause (the press).
+    *refusals*: each job's refusal, the gates' own text, is appended to it, so a caller
+    that started nothing can say why (the press).
     """
     if crons is None:
         return 0
@@ -161,7 +168,11 @@ async def run_page_refresh(
             logger.warning(
                 "page refresh for %s: job %s was not checked", slug, job.id, exc_info=True
             )
+            if refusals is not None:
+                refusals.append(NOT_STARTED_UNKNOWN)
             continue
+        if refusal and refusals is not None:
+            refusals.append(str(refusal))
         if refusal == TAMPERED_ERROR:
             # Told now, from the read that decided it, once per file for the pass: not
             # left to a tick a restart's repair may come before.
@@ -175,10 +186,32 @@ async def run_page_refresh(
         try:
             if crons.trigger_run(job.id):
                 started += 1
+            elif refusals is not None and _not_running(crons, job.id):
+                # Not started, and no run of it is in flight (a restart holds new
+                # claims): not "already running".
+                refusals.append(NOT_STARTED_UNKNOWN)
         except Exception:
             logger.warning("page refresh for %s: job %s did not start", slug, job.id, exc_info=True)
+            if refusals is not None:
+                refusals.append(NOT_STARTED_UNKNOWN)
     await report_changed(crons, changed, decided=True)
     return started
+
+
+#: In ``run_page_refresh(refusals=)``: a job that did not start for no reason a gate
+#: gave (its check raised, or a start was refused with no run in flight).
+NOT_STARTED_UNKNOWN: Final[str] = ""
+
+
+def _not_running(crons: Any, job_id: str) -> bool:
+    """Whether *crons* knows *job_id* has no run in flight. ``False`` when it cannot say."""
+    running_since = getattr(crons, "running_since", None)
+    if running_since is None:
+        return False
+    try:
+        return running_since(job_id) is None
+    except Exception:
+        return False
 
 
 def _scripts_root() -> Path:
