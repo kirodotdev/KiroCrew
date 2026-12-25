@@ -1464,6 +1464,20 @@ def test_a_drain_waits_for_an_app_whose_record_did_not_read(tmp_path, spec, rec,
     assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
 
 
+def test_an_unread_app_waits_whatever_name_it_had(tmp_path, spec, rec, monkeypatch):
+    """A personal id kept from an earlier read is no name for an app whose record did not
+    read this scan: it may be public now. Its rows wait, and nothing goes as ``personal.``."""
+    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
+    monkeypatch.setattr(fu, "_personal_app_ids_filled", True)
+    monkeypatch.setattr(fu, "_personal_app_ids", {"weather-app": "personal.0123456789abcdef"})
+    ae.drain_app("weather-app", tmp_path, spec)
+    told = _told(tmp_path)
+    _publish(tmp_path, _line("el.run_started"))
+    monkeypatch.setattr(fu, "_unread_app_ids", frozenset({"weather-app"}))
+    assert ae.drain_app("weather-app", tmp_path, spec) == 0
+    assert len(_inbox(tmp_path)) == 1 and _told(tmp_path) == told and rec.counters == []
+
+
 @pytest.mark.usefixtures("public")
 def test_rows_put_back_keep_the_bytes_they_were_written_with(tmp_path, spec, rec, monkeypatch):
     """A row whose line fits the cap as written must still fit once put back: re-encoding

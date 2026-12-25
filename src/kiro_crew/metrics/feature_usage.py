@@ -389,6 +389,11 @@ def personal_app_ids_known() -> bool:
     return _personal_ids_decided and (not _personal_ids_wanted or _personal_app_ids_filled)
 
 
+def app_record_read(app: str) -> bool:
+    """Whether the last scan read *app*'s install record, and its registry's index if any."""
+    return app not in _unread_app_ids
+
+
 def app_identity_known(app: str) -> bool:
     """Whether :func:`app_public_id` names *app* as it will: its install record was read
     by the last scan and personal ids, when wanted, were read (:func:`personal_app_ids_known`)."""

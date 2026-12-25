@@ -8,6 +8,7 @@ through ``install_app`` / ``set_app_provenance`` and, end to end, through
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -698,9 +699,14 @@ def test_a_repo_only_row_names_its_apps(tmp_path, labels):
     assert fu.app_public_id("weather-app") == "acme.weather-app"
 
 
-def test_a_named_registry_index_that_did_not_read_leaves_its_apps_unknown(tmp_path, labels):
-    """A missing index cache is not an index that lists nothing: the app's name is unknown,
-    not private, so the drain leaves its queued rows alone and counts them once it reads."""
+@pytest.mark.parametrize("personal", [False, True], ids=["personal ids off", "personal ids on"])
+@pytest.mark.parametrize("broken", ["index missing", "rows raise"])
+def test_a_named_registry_that_did_not_read_leaves_its_apps_unknown(
+    tmp_path, labels, monkeypatch, broken, personal
+):
+    """A missing index cache is not an index that lists nothing, and rows that raise are not
+    rows that name nothing: the app's name is unknown, not private and not personal, so the
+    drain leaves its queued rows alone and counts them once the registry reads again."""
     from unittest.mock import patch
 
     from kiro_crew.apps import telemetry_block
@@ -723,6 +729,8 @@ def test_a_named_registry_index_that_did_not_read_leaves_its_apps_unknown(tmp_pa
 
     spec, errors = telemetry_block.parse({"events": {"el.run_started": {}}})
     assert errors == [] and spec is not None
+    monkeypatch.setattr(fu, "_personal_ids_decided", True)
+    monkeypatch.setattr(fu, "_personal_ids_wanted", personal)
     _edition([_row()])
     _install(tmp_path, "weather-app", registry_id="acme-index")
     labels()
@@ -732,7 +740,6 @@ def test_a_named_registry_index_that_did_not_read_leaves_its_apps_unknown(tmp_pa
         patch.object(provider, "get_recorder", return_value=rec),
         patch.object(provider, "_recorder", rec),
         patch.object(provider, "_built_consent", True),
-        patch.object(fu, "_personal_ids_decided", True),
     ):
         with provider._lock:
             app_consent.note_built(True, True, True)
@@ -741,14 +748,23 @@ def test_a_named_registry_index_that_did_not_read_leaves_its_apps_unknown(tmp_pa
         inbox = data / ae.TELEMETRY_DIR / ae.INBOX
         row = {"v": 2, "epoch": told["epoch"], "event": "el.run_started", "attrs": {}}
         (inbox / "1-ab12.jsonl").write_text(json.dumps(row) + "\n")
-        for reg in registry._pinned_registries():
-            _external_registry_cache_path(_external_registry_cache_identity(reg)).unlink()
-        ids = labels()
-        assert ids is not None and ids.unread == {"weather-app"}
-        assert not fu.app_identity_known("weather-app")
-        assert ae.drain_app("weather-app", data, spec, app_root=data.parent) == 0
-        assert [p.name for p in inbox.iterdir()] == ["1-ab12.jsonl"]
-        _edition([_row()])  # the index is cached again
+        with contextlib.ExitStack() as unread:
+            if broken == "index missing":
+                for reg in registry._pinned_registries():
+                    _external_registry_cache_path(_external_registry_cache_identity(reg)).unlink()
+            else:
+                unread.enter_context(
+                    patch.object(
+                        store_origin, "_registry_namespaces", side_effect=RuntimeError("bad row")
+                    )
+                )
+            ids = labels()
+            assert ids is not None and ids.unread == {"weather-app"}
+            assert fu.app_public_id("weather-app") == "private"  # no personal id either
+            assert not fu.app_identity_known("weather-app")
+            assert ae.drain_app("weather-app", data, spec, app_root=data.parent) == 0
+            assert [p.name for p in inbox.iterdir()] == ["1-ab12.jsonl"]
+        _edition([_row()])  # the registry reads again
         labels()
         assert ae.drain_app("weather-app", data, spec, app_root=data.parent) == 1
     assert rec.counted[0]["app"] == "acme.weather-app"

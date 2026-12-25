@@ -149,7 +149,9 @@ def personal_installs(public: "Mapping[str, str]") -> "dict[str, str]":
     """Name -> ``installedAt`` of each installed app that is not built in and has no public id.
 
     Reads the install records: call off the loop. An app whose record is there but does not
-    read is left out and named in the result's ``unread`` (:class:`PersonalInstalls`).
+    read is left out and named in the result's ``unread`` (:class:`PersonalInstalls`), as is
+    one *public*'s own ``unread`` names: whether it has a public id is unknown, so whether
+    it is personal is too.
     """
     from kiro_crew.apps.manager import (
         INSTALLED_META_FILENAME,
@@ -162,10 +164,14 @@ def personal_installs(public: "Mapping[str, str]") -> "dict[str, str]":
     root = apps_dir()
     out: "dict[str, str]" = {}
     unread: "set[str]" = set()
+    public_unread: "frozenset[str]" = getattr(public, "unread", frozenset())
     if not root.is_dir():
         return PersonalInstalls(out)
     for entry in root.iterdir():
         if _is_sidecar_entry(entry.name) or entry.name in public or not entry.is_dir():
+            continue
+        if entry.name in public_unread:
+            unread.add(entry.name)  # its stored id is kept, and not named this scan
             continue
         try:
             meta = _read_installed(entry.name)
