@@ -260,6 +260,7 @@ from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
     _STARTED_TURN_CONSUMPTION,
     _arm_queued_delivery_settlement,
     _drain_parked_queues,
+    _is_own_recovery,
     _memory_preparation_pending,
     _start_next_queued_turn,
     drain_idle_parent_queue_for_stall,
@@ -333,6 +334,7 @@ from kiro_crew.dashboard.chat_turn.steer_queue import (  # noqa: F401
     _on_steer_consumed,
     _on_steer_dropped,
     _requeue_unconsumed_steers,
+    put_back_consumed_steers,
 )
 from kiro_crew.dashboard.chat_turn.stop_recovery import (
     _turn_persist_and_settle,

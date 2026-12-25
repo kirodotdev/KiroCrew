@@ -23,6 +23,7 @@ from typing import Callable
 
 from kiro_crew.config import live
 from kiro_crew.deploy import _SKILLS_DIR as _DEPLOY_SKILLS_DIR
+from kiro_crew.frontmatter import user_only
 from kiro_crew.project_scope import project_scope_satisfied
 from kiro_crew.sel import sel
 from kiro_crew.skills_builtin_provenance import _PROVENANCE_MARKER
@@ -253,7 +254,7 @@ def get_triggered_skills(
         if meta.get("always", "").strip().lower() == "true":
             continue
         triggers = meta.get("triggers", "")
-        if not triggers:
+        if not triggers or user_only(meta):
             continue
         # Repo-scoped skills are mechanically suppressed outside their
         # repo — word-overlap can fire on ordinary user phrasing, and a

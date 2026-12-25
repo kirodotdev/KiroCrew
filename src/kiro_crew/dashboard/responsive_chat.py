@@ -65,8 +65,10 @@ _SEND_ORDER = itertools.count()
 # human authority still come only from the live entry.
 QUEUED_ROW_META_KEY = "queuedEntryId"
 
+# Sent once per conversation, not on every turn (``once_prefix_context`` of
+# ``build_message``), so it speaks of every turn the person sends.
 RESPONSE_GUIDANCE = (
-    "For this turn, the person is waiting in your Bot conversation. "
+    "On each turn the person sends, they are waiting in your Bot conversation. "
     "They see nothing until you write, so write your first sentence to them within your "
     "first few lines of thought. If a tool will check or find the answer this turn, the "
     "first sentence says only what you will check, not the answer; give the answer once, "

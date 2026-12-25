@@ -9248,9 +9248,49 @@ its files untouched keeps its fingerprint and so its old index position until
 the file changes or the catalog is invalidated. A `skill://` mapping
 restricts availability, not eager body delivery. Directory, search, paginated
 list, exact reads and `$full/key` expansion resolve the same project-aware mapping.
-Unqualified `$leaf` fallback is permitted only when unique. External mapped files
+Unqualified `$leaf` fallback is permitted only when unique, and so is the frontmatter
+`name` where no key ends in it: a registry install's key ends in a digest
+(`skillsh/grill-me-<digest>`), so `$grill-me` finds it by name. External mapped files
 use stable `mapped/<path digest>/<leaf>` keys; a mapping cannot re-admit disabled
 apps or bypass the existing project consent boundary.
+
+**User-only skills.** `disable-model-invocation: true` (`frontmatter.user_only`; the row
+carries `user_only`) reserves a skill for the user. The startup directory, trigger
+matching, `skills.select` and a worker's trigger list leave it out. The directory then
+names up to 20 of them in one sentence that says only the user starts them
+(`delivery._user_only_hint`): without the names the model loads a listed skill with a
+similar name in place of the one the user asked for. `skill_search`
+returns it only when the query is its name or key and nothing else, and `list` shows it
+with a note that it needs the user's request, never with a project skill's body. `$name` and an exact read load it. A `$name` that a longer word goes on from
+(`$planReview`, an accented letter) names nothing (`search.whole_tokens`, shared with the
+cron reference reader). KAS does
+not read the field, so `kas_skill_scope.skill_scope_rules` denies each such skill by
+name (`kas_user_only_skills.user_only_names`) in every scope, except a name under
+which KAS also loads a skill the model may start (`SkillReach.kas_loads`). It denies none
+for an agent without `skill_search` (`_has_skill_search`, which also reads the switch-offs
+in the MCP config scopes): only a dashboard chat puts a
+`$name` body in the turn, so in a terminal chat, a channel, a job or a worker that tool is
+the one way in. It denies none for an agent KAS runs as a sub-agent of its own
+(`session_reach(kas_subagent=True)`): such an agent has no Crew server, or its
+`skill_search` is answered in its parent's scope. KAS judges
+a sub-agent's call by its parent's rules too, and a deny on either refuses it, so a
+session that registers sub-agents (listed ones, or the default agent's mount) denies
+none to its own agent either (`as_subagent_parent`, recorded as
+`kas_skill_scope_replaced` after the projection's `kas_skill_scope_denied`): there the model can still start
+such a skill. The engine's built-in agents, which an agent with
+`tools: ["*"]` can start, are not registered by Crew: they do inherit the deny, and
+read the skill's file instead. It denies one only
+where Crew's own catalog serves the file in the same scope (`SkillReach.crew_loads`,
+`skill_runtime.served.readable_user_only_files`, which widens the scope as the turn does
+and reads each one, and which also asks the scope the turn finds by the agent's name,
+since a project agent of that name wins there while KAS runs the user's; every KAS scan of a skill glob is `skill_glob.matches`, which ends at a
+link back to a folder above it): that catalog refuses a link that leaves the folders
+it admits, and holds `~/.kiro/skills` for a whole-catalog agent only below an extra skill
+path, and a deny on a skill nothing else can load would take it from the user. A custom agent that
+maps no skill has none in its KAS turn's scope, so KAS keeps offering it such a skill,
+and it keeps a file over the size `$name` loads whole, one with a line longer than a KAS
+read page (`kas_read_capacity`), or one no `$` token starts
+(`search.dollar_startable`: a key and name with a space, or a name two skills share). `always: true` wins over the field.
 
 **Listing gates (whole-catalog index only):** a render with no mapping
 (`only=None`: the unmapped `kirocrew` agent, `kirocrew-worker`, a Bot's conductor
@@ -9404,7 +9444,8 @@ one rule to
 the agent's `permissions`: `{"capability": "skill", "exclude": [<names>],
 "effect": "deny"}`. Measured with that rule: 3 for the 3-skill spec, 35 for a
 35-skill spec, and an excluded skill still loads while a global one is refused.
-No rule is added for an unmapped `kirocrew` / `kirocrew-worker` (whole catalog)
+Apart from user-only skills (denied by name in every scope), no rule is added for an
+unmapped `kirocrew` / `kirocrew-worker` (whole catalog)
 or for a scope that is exactly the default trees KAS already loads, unless the
 session `cwd` holds a workspace tree project trust has not admitted
 (`_unadmitted_workspace_skills`: the census below names a skill there, or cannot
@@ -10889,10 +10930,12 @@ The auto-skill (`auto/*`) write paths rebuild frontmatter from the generator's
 template rather than editing it, so each lifecycle key they must not lose is
 carried forward explicitly from the LIVE skill: `version` (dropping it makes the
 next approval overwrite an existing `.versions/` snapshot), `pinned` (dropping it
-removes the archival exemption), and `inject_on_trigger` (dropping it restores
-full-body injection on a skill the user made pointer-only). This applies to both
+removes the archival exemption), `inject_on_trigger` (dropping it restores
+full-body injection on a skill the user made pointer-only), and
+`disable-model-invocation` (dropping it offers the model a skill only the user may
+start). This applies to both
 `update_auto_skill` (auto-refine) and `approve_pending_update_checked` — a candidate never
-declares any of the three, so live is authoritative. A new per-skill frontmatter
+declares any of the four, so live is authoritative. A new per-skill frontmatter
 setting that the runtime reads must be added to that carry list, or an unrelated
 approval will silently undo it.
 

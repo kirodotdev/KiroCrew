@@ -279,6 +279,19 @@ class SecurityEvent:
     metadata: dict = field(default_factory=dict)
 
 
+def _events_recorded(event: SecurityEvent) -> int:
+    """The events that *event* records, for ``dropped_events`` when it is lost.
+
+    A summary row of repeated app token refusals (``dashboard.app_token_denials``) holds
+    an integer ``metadata["repeated"]``: the refusals it records, which have no row of
+    their own. Every other row records itself.
+    """
+    repeated = event.metadata.get("repeated") if isinstance(event.metadata, dict) else None
+    if isinstance(repeated, int) and not isinstance(repeated, bool) and repeated > 1:
+        return repeated
+    return 1
+
+
 class SecurityEventLog:
     """Append-only, HMAC-chained security event log.
 
@@ -455,12 +468,13 @@ class SecurityEventLog:
             if permanent or attempt == _WRITE_RETRIES:
                 break
             _backoff_wait(min(_WRITE_BACKOFF_SECS * 2**attempt, _WRITE_BACKOFF_CAP_SECS))
-        self.dropped_events += len(batch)
+        lost = sum(_events_recorded(event) for event in batch)
+        self.dropped_events += lost
         if not self._drop_streak:
             self._drop_streak = True
             logger.error(
                 "SEL dropped %d events after write failures (%s); total dropped %d",
-                len(batch),
+                lost,
                 exc,
                 self.dropped_events,
             )
@@ -1051,6 +1065,7 @@ class SecurityEventLog:
         critical: bool = False,
         forwarded: bool | None = None,
         app: str = "",
+        metadata: dict | None = None,
     ) -> None:
         """Convenience: log a dashboard/API access event.
 
@@ -1062,9 +1077,10 @@ class SecurityEventLog:
         ``None`` takes the verdict the deny-audit boundary bound for the live request
         (``sel_request_provenance``); outside one no key is written, which means
         "not recorded", never "made directly". ``caller_identity`` stays as passed.
-
         ``app``, the request's app claim (``request["app"]``), lands as ``metadata["app"]``,
         redacted and clipped like ``resources``; an empty one writes no key.
+
+        ``metadata`` adds the caller's keys beside those two and cannot set either.
 
         ``outcome`` is redacted and clipped like ``resources`` and ``error``,
         even though it reads as a constrained vocabulary. It is not one at this
@@ -1080,9 +1096,11 @@ class SecurityEventLog:
         """
         if forwarded is None:
             forwarded = current_request_forwarded()
-        metadata: dict = {} if forwarded is None else {"forwarded": bool(forwarded)}
+        row: dict = {k: v for k, v in (metadata or {}).items() if k not in ("forwarded", "app")}
+        if forwarded is not None:
+            row["forwarded"] = bool(forwarded)
         if app:
-            metadata["app"] = _redact_and_clip(app)
+            row["app"] = _redact_and_clip(app)
         self.log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],
@@ -1095,7 +1113,7 @@ class SecurityEventLog:
                 outcome=_redact_and_clip(outcome) if outcome else "",
                 resources=_redact_and_clip(resources) if resources else "",
                 error=_redact_and_clip(error) if error else "",
-                metadata=metadata,
+                metadata=row,
             ),
             critical=critical,
         )

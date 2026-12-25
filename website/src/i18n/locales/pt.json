@@ -4449,6 +4449,7 @@
       "tool_command_debian_ubuntu": "Debian ou Ubuntu",
       "tool_command_fedora_rhel": "Fedora ou RHEL",
       "tool_needs_administrator": "Os dois comandos precisam de sudo. Se você não pode usar sudo nesta máquina, peça ao administrador dela que instale o {{tool}} e verifique de novo.",
+      "sandbox_fix_appimage": "Mantenha o aplicativo aberto e execute isto em um terminal. O comando precisa de sudo. Depois, reinicie o aplicativo.",
       "sandbox_fix_needs_administrator": "Este comando precisa de sudo e deve ser executado na própria conta do gateway, para que o serviço seja instalado para essa conta. Se você não pode usar sudo aqui, peça a um administrador desta máquina que dê a esta conta permissão de sudo para isso. Executado na conta dele, o comando instala o serviço para ele, não para você.",
       "install_kiro_cli_then_run_on_host": "Depois, execute isto no host do gateway {{platform}} para instalar o Kiro CLI.",
       "setup_intro": "Coloque um agente de programação para rodar no <0>host do gateway {{platform}}</0> e o painel abrirá automaticamente.",
@@ -11254,7 +11255,8 @@
         "batch_restart_reason_close_only": "este chat não pode iniciar trabalho",
         "batch_restart_reason_other": "uma verificação de início recusou",
         "terminal_output_not_queued_full": "Cole a saída do comando na sua mensagem se o agente precisar dela.",
-        "terminal_output_not_queued_secret": "Cole você mesmo a saída se o agente precisar dela. Ela parecia uma senha ou chave."
+        "terminal_output_not_queued_secret": "Cole você mesmo a saída se o agente precisar dela. Ela parecia uma senha ou chave.",
+        "program_wake_failed": "Este bot não conseguiu concluir a solicitação do seu programa (ref: {{ref}}) e não vai tentar de novo. Verifique o que ele já fez e faça seu programa enviá-la novamente."
       },
       "turnBlock": {
         "earlier_step_many": "{{count}} etapas anteriores",
@@ -16024,6 +16026,10 @@
         "scope_hint_no_project": "O escopo de workspace precisa de um projeto. Abra um chat, escolha uma pasta com o botão de projeto ao lado do campo de mensagem e reabra esta caixa de diálogo.",
         "scope_hint_project_conflict": "Seus chats abertos estão em projetos diferentes, portanto nenhum projeto único se aplica. Feche um deles ou aponte-o para outro projeto e reabra esta caixa de diálogo.",
         "conflict_while_editing": "Este arquivo pertence a um projeto que não está mais ativo, então ele não pode ser salvo aqui. Copie suas alterações para um lugar seguro antes de fechar o editor.",
+        "content_conflict_hint": "Não salvo: este arquivo mudou depois que você o abriu. Copie o texto que quiser manter e pressione Cancelar. Editar abre a versão mais recente depois que ela for carregada.",
+        "edit_loading": "Carregando…",
+        "file_too_large_hint": "Não salvo: este arquivo agora é maior que os 256 KB que o editor consegue abrir. Copie o texto que quiser manter e pressione Cancelar. Para editá-lo aqui de novo, reduza o arquivo em outro editor.",
+        "saving": "Salvando…",
         "conflict_list_refreshed": "O projeto ativo mudou, então esta lista foi atualizada."
       },
       "tokenDailyChart": {

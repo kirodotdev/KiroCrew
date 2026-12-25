@@ -36,7 +36,7 @@ from kiro_crew.dashboard.chat_utils import (
     _apply_incognito_prefix,
     user_text_span,
 )
-from kiro_crew.dashboard.responsive_chat import _held_row
+from kiro_crew.dashboard.responsive_chat import RESPONSE_GUIDANCE, _held_row
 from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
 from kiro_crew.executors import (
     EmbedAdmissionTimeout,
@@ -1219,6 +1219,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 provider_type=provider_name,
                 runtime_source=_turn_runtime_source(turn),
                 request_prefix_context=_request_prefix_context or None,
+                # The reply-first guidance is the same on every Bot turn; the
+                # conversation is sent it once (a recovery after it still goes out).
+                once_prefix_context=RESPONSE_GUIDANCE,
                 exclude_last_n=1,
                 conversation_reset=bool(_conversation_reset),
                 folder_path=folder_path,

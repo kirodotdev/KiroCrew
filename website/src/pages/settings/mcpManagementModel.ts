@@ -400,9 +400,9 @@ export function stateLabelKey(state: McpRowState, refusal?: LaunchRefusal): stri
  * The one line a row's Details gives for WHY it is in its state. Read only from
  * what the gateway sent: the row's own flags and, for a paused row, its refusal.
  * A row that cannot share names its reason in this order: it opts into the
- * session label, the edition keeps it per chat, it asks for the chat's roots, it
- * is denylisted. A row with none of these has no stdio pipe. The label and the
- * edition come first because no folder answer changes them, so a server that
+ * session label, the edition keeps it per chat, it is denylisted, it asks for
+ * the chat's roots. A row with none of these has no stdio pipe. Roots come
+ * last because no folder answer changes the others, so a server that
  * also asks for roots must not offer the roots answer that would change nothing
  * (`offersRootsAnswer`).
  */
@@ -415,8 +415,8 @@ export function detailsWhyKey(
     case 'no_stub':
       if (s.session_label === true) return 'pages.mcpManagement.why_session_label'
       if (s.edition_per_chat === true) return 'pages.mcpManagement.why_edition_per_chat'
-      if (s.cwd_roots === true) return 'pages.mcpManagement.why_roots'
-      return s.denylisted ? 'pages.mcpManagement.why_credentials' : 'pages.mcpManagement.why_no_stdio'
+      if (s.denylisted) return 'pages.mcpManagement.why_credentials'
+      return s.cwd_roots === true ? 'pages.mcpManagement.why_roots' : 'pages.mcpManagement.why_no_stdio'
     case 'needs_reapproval':
       if (refusal && !launchIsApprovable(refusal)) return 'pages.mcpManagement.approval_not_approvable_here'
       if (refusal?.reason === 'added_outside_dashboard') {
@@ -477,7 +477,8 @@ export function needsCwdAnswer(s: McpManagedServer): boolean {
  * owner's answer that it does not use the folder. That answer (`not_used`)
  * disagrees with roots, so once it is saved the gateway reports the row as
  * shareable again and the offer goes. A server that also opts into the session
- * label, or that the edition keeps per chat, is never offered it: either keeps it
+ * label, that the edition keeps per chat, or that hands out credentials
+ * (`denylisted`) is never offered it: each keeps it
  * per chat whatever the folder answer says, so the offer would promise a share
  * that cannot happen.
  */
@@ -486,7 +487,8 @@ export function offersRootsAnswer(s: McpManagedServer): boolean {
     s.cwd_roots === true &&
     s.cwd_use !== 'not_used' &&
     s.session_label !== true &&
-    s.edition_per_chat !== true
+    s.edition_per_chat !== true &&
+    !s.denylisted
   )
 }
 

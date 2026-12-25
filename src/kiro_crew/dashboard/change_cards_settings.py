@@ -537,12 +537,13 @@ def recent_dashboard_changes(limit: int = DIAGNOSE_RECENT_MAX) -> list[dict[str,
     Those are the lines :func:`kiro_crew.dashboard.handlers.change_cards._record_memory`
     writes for every owner mutation through a settings route, by hand or by card.
     """
-    from datetime import date, timedelta
+    from datetime import timedelta
 
     from kiro_crew.context import ContextBuilder
+    from kiro_crew.memory import memory_now
     from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
 
-    since = date.today() - timedelta(days=_DIAGNOSE_HISTORY_DAYS)
+    since = memory_now().date() - timedelta(days=_DIAGNOSE_HISTORY_DAYS)
     # The operator's own Global history, deliberately: that is where the
     # "Dashboard: ..." lines are written, whichever member is asking.
     memory = ContextBuilder.get_memory_for(memory_store=DEFAULT_MEMORY_STORE)

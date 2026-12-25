@@ -4449,6 +4449,7 @@
       "tool_command_debian_ubuntu": "Debian ou Ubuntu",
       "tool_command_fedora_rhel": "Fedora ou RHEL",
       "tool_needs_administrator": "Les deux commandes nécessitent sudo. Si tu ne peux pas utiliser sudo sur cette machine, demande à son administrateur d’installer {{tool}}, puis vérifie à nouveau.",
+      "sandbox_fix_appimage": "Garde l’application ouverte et exécute cette commande dans un terminal. Elle nécessite sudo. Redémarre ensuite l’application.",
       "sandbox_fix_needs_administrator": "Cette commande nécessite sudo et doit s’exécuter depuis le compte de la passerelle, pour que le service soit installé pour ce compte. Si tu ne peux pas utiliser sudo ici, demande à un administrateur de cette machine de donner à ce compte les droits sudo pour cela. Exécutée depuis son propre compte, elle installe le service pour lui, pas pour toi.",
       "install_kiro_cli_then_run_on_host": "Ensuite, exécute ceci sur l’hôte de la passerelle {{platform}} pour installer Kiro CLI.",
       "setup_intro": "Lance un agent de codage sur ton <0>hôte de passerelle {{platform}}</0>, puis le tableau de bord s'ouvrira automatiquement.",
@@ -11254,7 +11255,8 @@
         "batch_restart_reason_close_only": "ce chat ne peut pas lancer de travail",
         "batch_restart_reason_other": "une vérification de lancement a refusé",
         "terminal_output_not_queued_full": "Colle la sortie de la commande dans ton message si l'agent en a besoin.",
-        "terminal_output_not_queued_secret": "Colle toi-même la sortie si l'agent en a besoin. Elle ressemblait à un mot de passe ou une clé."
+        "terminal_output_not_queued_secret": "Colle toi-même la sortie si l'agent en a besoin. Elle ressemblait à un mot de passe ou une clé.",
+        "program_wake_failed": "Ce bot a échoué sur la demande de ton programme (ref : {{ref}}) et ne réessaiera pas. Vérifie ce qu'il a déjà fait, puis demande à ton programme de la renvoyer."
       },
       "turnBlock": {
         "earlier_step_many": "{{count}} étapes précédentes",
@@ -16024,6 +16026,10 @@
         "scope_hint_no_project": "La portée espace de travail nécessite un projet. Ouvrez un chat, choisissez un dossier avec le bouton de projet à côté du champ de saisie, puis rouvrez cette boîte de dialogue.",
         "scope_hint_project_conflict": "Vos chats ouverts portent sur des projets différents, donc aucun projet unique ne s’applique. Fermez-en un ou réorientez-le vers un autre projet, puis rouvrez cette boîte de dialogue.",
         "conflict_while_editing": "Ce fichier appartient à un projet qui n’est plus actif, il ne peut donc pas être enregistré ici. Copie tes modifications en lieu sûr avant de fermer l’éditeur.",
+        "content_conflict_hint": "Non enregistré : ce fichier a changé après que tu l’as ouvert. Copie le texte que tu veux garder, puis appuie sur Annuler. Modifier ouvrira la dernière version une fois celle-ci chargée.",
+        "edit_loading": "Chargement…",
+        "file_too_large_hint": "Non enregistré : ce fichier dépasse maintenant les 256 KB que l’éditeur peut ouvrir. Copie le texte que tu veux garder, puis appuie sur Annuler. Pour le modifier à nouveau ici, réduis sa taille dans un autre éditeur.",
+        "saving": "Enregistrement…",
         "conflict_list_refreshed": "Le projet actif a changé, cette liste a donc été actualisée."
       },
       "tokenDailyChart": {

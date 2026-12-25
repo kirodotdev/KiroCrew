@@ -124,6 +124,46 @@ def _names_sealed_config(exc: OSError) -> bool:
     return False
 
 
+#: The Windows errors the publishing rename over a config file raises when another
+#: program holds it open: access denied (5), sharing violation (32), lock violation
+#: (33). An ACL that denies the change raises 5 too, so the message names both. A
+#: failure built from an errno alone carries no ``winerror``.
+_HELD_FILE_WINERRORS = frozenset({5, 32, 33})
+
+
+def _named_config_file(exc: OSError) -> str | None:
+    """The ``config.json`` or ``config.local.json`` path *exc* names, if it names one.
+
+    A failure in the ``config-provenance`` directory or on a temp names neither.
+    """
+    files = {os.path.realpath(p): p for p in (config_path(), config_local_path())}
+    for name in (exc.filename, exc.filename2):
+        if isinstance(name, (str, bytes, os.PathLike)):
+            named = files.get(os.path.realpath(os.fsdecode(name)))
+            if named is not None:
+                return str(named)
+    return None
+
+
+def _config_read_failure(exc: ConfigReadError, corrupt: str) -> str:
+    """What to print for *exc*: *corrupt*, unless the file was only refused to us.
+
+    On Windows a read of a file another program opened without read sharing fails
+    with ``EACCES`` and no ``winerror``, the same as an ACL that denies the read;
+    either way the file is not corrupt.
+    """
+    cause = exc.__cause__
+    if not platform_compat.IS_WINDOWS or not isinstance(cause, PermissionError):
+        return corrupt
+    named = _named_config_file(cause)
+    if named is None:
+        return corrupt
+    return (
+        f"❌ Could not read {named}: another program may have it open, or you may not "
+        f"have permission to read it. {exc}"
+    )
+
+
 def _sandboxed_config_write_hint(exc: OSError) -> str | None:
     """The operator-facing reason a config write failed inside the agent sandbox.
 
@@ -136,8 +176,17 @@ def _sandboxed_config_write_hint(exc: OSError) -> str | None:
     dispatch so an inherited value can never buy a sandbox bypass, which means it is
     never set by the time this runs. ``None`` for any other failure, so the caller's
     own error path still reports a genuinely read-only or full data home, or an editor
-    the sandbox would not exec.
+    the sandbox would not exec. A Windows denial (:data:`_HELD_FILE_WINERRORS`) that
+    names one of the two files is another program's hold or the file's own permissions,
+    and is reported as that.
     """
+    if isinstance(exc, PermissionError) and getattr(exc, "winerror", None) in _HELD_FILE_WINERRORS:
+        named = _named_config_file(exc)
+        if named is not None:
+            return (
+                f"❌ Could not write {named}: another program may have it open, or you may "
+                f"not have permission to change it. {exc}"
+            )
     if exc.errno not in _SEALED_CONFIG_ERRNOS:
         return None
     if not _names_sealed_config(exc):
@@ -705,7 +754,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     update_config_locked(config_path(), mutate=_mutate_base)
                 except ConfigReadError as e:
                     print(
-                        f"❌ Cannot set key in a corrupt config.json: {e}",
+                        _config_read_failure(e, f"❌ Cannot set key in a corrupt config.json: {e}"),
                         file=sys.stderr,
                     )
                     sys.exit(1)
@@ -1076,7 +1125,10 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         try:
             update_config_locked(config_path(), mutate=_mutate)
         except ConfigReadError as e:
-            print(f"❌ Cannot edit a corrupt config.json: {e}", file=sys.stderr)
+            print(
+                _config_read_failure(e, f"❌ Cannot edit a corrupt config.json: {e}"),
+                file=sys.stderr,
+            )
             sys.exit(1)
         except ConfigWriteRefused as e:
             print(f"❌ {e}", file=sys.stderr)
@@ -1136,7 +1188,10 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         try:
             recorded = record_acks(keys)
         except ConfigReadError as e:
-            print(f"❌ Cannot read a corrupt config.json: {e}", file=sys.stderr)
+            print(
+                _config_read_failure(e, f"❌ Cannot read a corrupt config.json: {e}"),
+                file=sys.stderr,
+            )
             sys.exit(1)
         except ConfigWriteRefused as e:
             print(f"❌ {e}", file=sys.stderr)

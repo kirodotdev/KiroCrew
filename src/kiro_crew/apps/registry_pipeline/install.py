@@ -25,6 +25,7 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.apps import install_receipt
 from kiro_crew.apps.admission import app_admission_denied, verified_signer
+from kiro_crew.apps.app_redaction import unknown_permissions_warnings
 from kiro_crew.apps.execution import (
     app_execution_denied,
     repository_bound_grant_denied,
@@ -1694,6 +1695,13 @@ async def install_from_registry(
             notice = getattr(reg_result, "notice", "")
             if isinstance(notice, str) and notice:
                 outcome["notice"] = notice
+            # Off-loop: the credential policy that masks each key blocks.
+            if ignored := await asyncio.to_thread(
+                unknown_permissions_warnings,
+                AppManifest.from_dict(manifest_data).permissions.unknown_keys,
+            ):
+                log_lines.extend(ignored)
+                outcome["warnings"] = list(ignored)
             return outcome
 
         # Managed by Kiro Crew: copy to ~/.kiro/crew/apps/ and register resources
@@ -1789,6 +1797,8 @@ async def install_from_registry(
             # e.g. ``session_approval_reconsent``: the app was left disabled on
             # purpose and the routes must neither start it nor report plain success.
             outcome["notice"] = result.notice
+        if result.warnings:
+            outcome["warnings"] = list(result.warnings)
         return outcome
 
     except Exception as exc:

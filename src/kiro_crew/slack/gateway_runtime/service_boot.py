@@ -1320,6 +1320,10 @@ async def run(self: GatewayOrchestrator) -> None:
         logger.debug("Gateway tree liveness hold skipped", exc_info=True)
 
     self._install_shutdown_signal_handlers()
+    if self._json_ready:  # after the handlers, so that a signal ends this wait
+        from kiro_crew.console_streams import wait_until_written
+
+        await wait_until_written(shutdown_event.wait)
 
     # Warn when this gateway's code is a git work tree someone could rebase
     # under it, and when it was started from inside an agent session. Past

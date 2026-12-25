@@ -20,6 +20,7 @@ rest lives in sibling modules, and new work for each part goes to its module:
 | `cli_parser_agent.py` | the registrars of the `Work with the agent`, `Memory and knowledge` and `Extend it` commands |
 | `cli_parser_admin.py` | the registrars of the `Security and privacy`, `Move it and back it up` and `Develop Kiro Crew itself` commands, but `bench`, `perf`, `desktop` and `connected-computer`, which register from `cli_bench.py`, `cli_perf.py`, `cli_desktop.py` and `connected_computers/cli.py` |
 | `cli_logging.py` | console and `gateway.log` logging: `_setup_cli_logging`, the log queue listener and its drains |
+| `console_streams.py` | the running gateway's queued `sys.stdout` and `sys.stderr` |
 | `cli_jail.py` | the process-isolation jail gate: `_JAILED_COMMANDS`, `_jail_reexec_gate` |
 | `cli_gateway_boot.py` | what the `gateway` branch prepares before `asyncio.run`: `_resolve_gateway_args`, `_install_child_watcher`, the lock-refusal diagnostics, and `_refuse_unpersistable_data_home`, the branch's first step, which exits 1 when the data home cannot hold files, with one `Cannot persist state` line plus the ownership notice when another account owns files there, or, on Windows, when another account owns the relocated home folder itself or this account cannot open the cron store folder |
 | `cli_knowledge.py` | the `knowledge` and `consolidate` handlers |
@@ -2129,7 +2130,21 @@ not reconfigured; a stream without `reconfigure` does not raise) and
 `test_cli_main_entry.py::TestSeedDispatch::test_gateway_dispatch_line_buffers_stdout_before_the_gateway_starts`
 (the dispatch calls the seam once, before the gateway coroutine exists).
 
-`kirocrew doctor` takes the same seam, first in its dispatch branch, for a
+A write to a terminal or pipe blocks while its reader is paused (Ctrl-S, a
+stalled terminal app), and on the event loop the loop-stall watchdog would end
+the process over it. So `console_streams.move_console_off_loop()`, called right
+before `asyncio.run`, makes `sys.stdout` and `sys.stderr` queue their text for a
+daemon writer thread each, started by the first text; `restore_console()` undoes
+it after the loop. `flush=True` does not wait. Boot goes on past the
+`KIROCREW_READY:` line only once it is written (awaited, so the loop stays free) or a
+shutdown is requested (the signal handlers are installed before that wait); a launcher that left ends the gateway with status 141,
+and a line that could not be written (output lost before it, no writer thread) ends it with an error. Past
+1,000,000 characters text is dropped, and one line says how much. A file is queued
+too: a network one can stall. The thread writes through the replaced stream itself, so its
+encoding and any adapter over it apply, and its text follows a `gateway.log` rollover. The log drains before an exit or exec write this queue
+too (`test_console_streams.py`).
+
+`kirocrew doctor` takes the line-buffering seam, first in its dispatch branch, for a
 different reason: its rows are `print()` calls while its probes log `WARNING`
 records to stderr, which is written at once. Captured (`kirocrew doctor 2>&1 |
 tee`, a file), a block-buffered stdout let a record land inside a half-written

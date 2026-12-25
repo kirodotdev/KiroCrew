@@ -5420,6 +5420,7 @@
       "retry_the_gateway_check_before_starting_a_sessio": "Oturum başlatmadan önce ağ geçidi denetimini yeniden deneyin.",
       "run_kirocrew_doctor_on_the_gateway_host_for_a_ful": "Hangi korumalı alan adımının başarısız olduğunu da içeren eksiksiz bir ön koşul raporu için bunu ağ geçidi ana makinesinde çalıştırın.",
       "sandbox_blocked_agent_detail": "{{productName}}, {{name}} ajanını kimlik bilgilerinizi ajanın erişiminden uzak tutan bir korumalı alanda çalıştırır. Bu ana makine şu anda bu korumalı alanı sağlayamıyor; sağlayana kadar {{name}} kullanılamaz.",
+      "sandbox_fix_appimage": "Uygulamayı açık tutun ve bunu bir terminalde çalıştırın. Komut sudo gerektirir. Ardından uygulamayı yeniden başlatın.",
       "sandbox_fix_needs_administrator": "Bu komut sudo gerektirir ve hizmetin o hesap için kurulması amacıyla ağ geçidinin kendi hesabından çalıştırılmalıdır. Burada sudo kullanamıyorsanız bu makinenin bir yöneticisinden bu hesaba bunun için sudo yetkisi vermesini isteyin. Yönetici komutu kendi hesabından çalıştırırsa hizmet sizin için değil, onun için kurulur.",
       "sandbox_off_agent_detail": "{{productName}}, {{name}} ajanını kimlik bilgilerinizi ajanın erişiminden uzak tutan bir korumalı alanda çalıştırır, ancak korumalı alan {{productName}} ayarlarında (agent.sandbox) kapatılmış. {{name}} ajanını kullanmak için yeniden açın.",
       "sandbox_unavailable": "Korumalı alan kullanılamıyor",
@@ -11727,7 +11728,8 @@
         "batch_restart_reason_close_only": "bu sohbet iş başlatamaz",
         "batch_restart_reason_other": "bir başlatma denetimi reddetti",
         "terminal_output_not_queued_full": "Ajanın ihtiyacı varsa komutun çıktısını mesajına yapıştır.",
-        "terminal_output_not_queued_secret": "Ajanın ihtiyacı varsa çıktıyı kendin yapıştır. Bir parola ya da anahtara benziyordu."
+        "terminal_output_not_queued_secret": "Ajanın ihtiyacı varsa çıktıyı kendin yapıştır. Bir parola ya da anahtara benziyordu.",
+        "program_wake_failed": "Bu bot, programınızın isteğinde (ref: {{ref}}) başarısız oldu ve yeniden denemeyecek. Botun şimdiye kadar ne yaptığını kontrol edin, ardından programınızın isteği yeniden göndermesini sağlayın."
       },
       "initialPrompt": {
         "copied": "Kopyalandı",
@@ -17407,6 +17409,10 @@
         "cloud_truncated": "Kiro bu listede görünenden daha fazla dosya eşitler.",
         "conflict_list_refreshed": "Etkin proje değişti, bu nedenle bu liste yenilendi.",
         "conflict_while_editing": "Bu dosya artık etkin olmayan bir projeye ait, bu nedenle burada kaydedilemez. Düzenleyiciyi kapatmadan önce değişikliklerinizi güvenli bir yere kopyalayın.",
+        "content_conflict_hint": "Kaydedilmedi: bu dosya siz açtıktan sonra değişti. Saklamak istediğiniz metni kopyalayın, ardından İptal’e basın. Düzenle, en son sürüm yüklendikten sonra onu açar.",
+        "edit_loading": "Yükleniyor…",
+        "file_too_large_hint": "Kaydedilmedi: bu dosya artık düzenleyicinin açabildiği 256 KB sınırından büyük. Saklamak istediğiniz metni kopyalayın, ardından İptal’e basın. Burada yeniden düzenlemek için dosyayı başka bir düzenleyicide küçültün.",
+        "saving": "Kaydediliyor…",
         "content": "İçerik",
         "create": "Oluştur",
         "declaration_too_long": "Bu değer, belgenin ön bilgi bölümü için çok uzun.",

@@ -558,6 +558,45 @@ def hwnd_owns_point(app: AppRef, x: float, y: float) -> bool:
         return False
 
 
+def point_in_owned_popup(app: AppRef, x: float, y: float) -> bool:
+    """Is the window under the point a popup (a menu, a drop-down) *app*'s window owns?
+
+    Chooses the WORDING of a refusal only, never whether to refuse:
+    :func:`hwnd_owns_point` still refuses such a point, because ``GA_ROOT`` stops at
+    the popup. Telling the model "another window is on top" there is false and sends
+    it looking for a window that does not exist. A native menu's window has no owner, so
+    its thread's menu owner is asked instead (``windows_ffi.window_menu_owner``). Nor has
+    a drop-down control's list, so its thread's active window is asked
+    (``windows_ffi.window_thread_active``).
+    ``False`` on any error, so a failed lookup keeps the existing wording.
+    """
+    if not app.window_id:
+        return False
+    try:
+        with windows_ffi.dpi_awareness_scope():
+            root = windows_ffi.root_window_at_point(x, y)
+            if root and _is_agent_cursor(int(root)):
+                root = windows_ffi.root_window_beneath(int(root), x, y)
+            if not root or int(root) == int(app.window_id):
+                return False
+            window_class = windows_ffi.window_class(root)
+            if window_class == windows_ffi.MENU_WINDOW_CLASS:
+                opener = int(windows_ffi.window_menu_owner(root))
+            elif window_class == windows_ffi.DROPDOWN_LIST_WINDOW_CLASS:
+                opener = int(windows_ffi.window_thread_active(root))
+            elif int(windows_ffi.window_root_owner(root)) == int(app.window_id):
+                return True
+            else:
+                opener = int(root)
+            if not opener or opener == int(app.window_id):
+                return bool(opener)
+            # A dialog may stand between: it opened the popup, or it is *app*'s window.
+            return windows_ffi.window_is_owned_by(opener, app.window_id)
+    except Exception:
+        logger.debug("owned popup lookup failed", exc_info=True)
+        return False
+
+
 def _is_agent_cursor(hwnd: int) -> bool:
     """Whether *hwnd* is the agent cursor's window, owned by its live child.
 
@@ -575,6 +614,7 @@ __all__ = [
     "find_parked_window_for",
     "find_window_for",
     "hwnd_owns_point",
+    "point_in_owned_popup",
     "list_apps",
     "resolve_app",
     "window_bounds",

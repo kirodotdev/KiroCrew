@@ -28,7 +28,6 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import date as _date
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.context_assembly import budget as _budgets
@@ -628,6 +627,7 @@ def _memory_read_inputs(
     if file_stats is None:
         return None
     from kiro_crew import memory_relevance_rule as _relevance_rule
+    from kiro_crew.memory import memory_now
 
     vector_store = memory.vector_store
     return (
@@ -646,7 +646,8 @@ def _memory_read_inputs(
             caps.episodic,
             caps.prefs_startup,
         ),
-        _date.today(),
+        # The day the history reads window on (kiro_crew.memory.memory_now).
+        memory_now().date(),
         file_stats,
         _vector_token(vector_store),
     )

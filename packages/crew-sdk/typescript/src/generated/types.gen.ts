@@ -861,9 +861,9 @@ export type Error = {
          */
         latest_seq?: number;
         /**
-         * Only on concurrency_limit and on a wake's rate_limited: which limit was hit. event_streams: too many event streams, and the client should close the ones it does not use; turns: running and queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant's wakes of this Bot in this hour are used up; grant_wakes: this grant's total wakes in this hour are used up. Open enum: later limits use this field too, and a client treats a value it does not know as turns.
+         * Only on concurrency_limit and on a wake's rate_limited or wake_queue_full: which limit was hit. event_streams: too many event streams, and the client should close the ones it does not use; turns: running and queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant's wakes of this Bot in this hour are used up; grant_wakes: this grant's total wakes in this hour are used up. On the owner's own wake (createOwnerBotWake, amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713): bot_wakes is the wakes of this Bot in the last 5 minutes, and waiting_wakes is the wakes that already wait for this Bot. Open enum: later limits use this field too, and a client treats a value it does not know as turns.
          */
-        limit?: 'event_streams' | 'turns' | 'bot_wakes' | 'grant_wakes';
+        limit?: 'event_streams' | 'turns' | 'bot_wakes' | 'grant_wakes' | 'waiting_wakes';
         message: string;
         /**
          * Always present on a 410 resync_required: the oldest seq that can still be replayed.
@@ -2060,6 +2060,25 @@ export type OwnerBotRegistered = {
 
 export type OwnerBotRemoved = {
     ok: boolean;
+};
+
+export type OwnerBotWake = {
+    /**
+     * The Bot's name, as bot in bot.turn.completed.
+     */
+    bot: string;
+    id: string;
+    object: 'bot.wake';
+    ref: string;
+    slug: string;
+    /**
+     * started when the Bot was idle and its turn starts now; queued when the ref waits, because the Bot is busy, stopped or paused.
+     */
+    status: 'started' | 'queued';
+    /**
+     * How many refs wait for this Bot, this one included; 0 when status is started.
+     */
+    waiting: number;
 };
 
 /**
@@ -7186,6 +7205,95 @@ export type UpdateOwnerBotGoalResponses = {
 };
 
 export type UpdateOwnerBotGoalResponse = UpdateOwnerBotGoalResponses[keyof UpdateOwnerBotGoalResponses];
+
+export type CreateOwnerBotWakeData = {
+    body: BotWakeRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+    };
+    query?: {
+        /**
+         * The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+         */
+        member?: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/wake';
+};
+
+export type CreateOwnerBotWakeErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-24). No quota headers.
+     */
+    404: Error;
+    /**
+     * 409 of POST /v1/crew/owner/bots/{slug}/wake: approval_mode_unset, ambiguous_slug, member_pin_mismatch, member_binding_missing, member_slot_conflict, changed_since_apply, idempotency_key_in_use. No quota headers.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_media_type. The body is not declared application/json. No quota headers.
+     */
+    415: Error;
+    /**
+     * 422: capability_unavailable, idempotency_key_reused. For embed-credential endpoints: no quota headers.
+     */
+    422: Error;
+    /**
+     * 429 of POST /v1/crew/owner/bots/{slug}/wake: rate_limited (limit bot_wakes, or no limit field when too many Idempotency-Key results are kept), wake_queue_full (limit waiting_wakes), concurrency_limit (limit turns). No quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503 of POST /v1/crew/owner/bots/{slug}/wake: instance_unavailable (the gateway is stopping, or the settings files that name the Bots cannot be read; if that stays, they need a repair), prune_in_progress, store_unavailable (the Bot's memory store cannot be opened, so its chat does not open). No quota headers.
+     */
+    503: Error;
+};
+
+export type CreateOwnerBotWakeError = CreateOwnerBotWakeErrors[keyof CreateOwnerBotWakeErrors];
+
+export type CreateOwnerBotWakeResponses = {
+    /**
+     * Accepted. status says whether the turn starts now or the ref waits for one. A message someone typed into a wake's turn, which the Bot had read, goes back in the chat's queue when that turn fails and its retry is dropped. It runs as its sender's own turn, so it may be answered twice.
+     */
+    202: OwnerBotWake;
+};
+
+export type CreateOwnerBotWakeResponse = CreateOwnerBotWakeResponses[keyof CreateOwnerBotWakeResponses];
 
 export type ListOwnerCardsData = {
     body?: never;

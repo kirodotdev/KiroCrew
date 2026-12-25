@@ -2554,7 +2554,9 @@ changed launch. A row refused as
 `added_outside_dashboard` reads **Paused · not approved yet** and behaves the
 same with **Share across chats**. A marked row that cannot share (a refusal with no
 approvable identity, or an env a shared copy would withhold) has no switch,
-only a **Remove** button that takes the mark off. A row's **Details** shows
+only a **Remove** button that takes the mark off. For a credential vendor
+(`UNPOOLABLE_SERVERS`), whose launch the rewriter never resolves, **Details**
+gives only the reason and reads no launch. Any other row's **Details** shows
 the launch in the gateway's display-safe form (argv, env key names), each
 distinct command line once, with the approved launch beside the new one for a
 changed command. The changed arguments are marked in each column and repeated

@@ -117,6 +117,9 @@ describe('McpRowSignIn', () => {
     const shown = screen.getByRole('link', { name: 'https://mcp.notion.com/authorize' })
     expect(shown).toHaveAttribute('href', 'https://mcp.notion.com/authorize')
     expect(shown).toHaveAttribute('target', '_blank')
+    // A long address scrolls inside the row: neither box around it grows to its width.
+    expect(shown.parentElement).toHaveClass('max-w-full')
+    expect(shown.parentElement!.parentElement).toHaveClass('max-w-full')
     // The relay disclosure is present alongside the authorize link.
     expect(screen.getByRole('button', { name: /connection error after authorizing/ })).toBeInTheDocument()
   })
@@ -238,10 +241,13 @@ describe('McpRowSignIn', () => {
   })
 
   describe('relay affordance', () => {
-    async function reachAuthorize() {
+    async function reachAuthorize(errorSlotId?: string) {
       mockApi.connectionsMint.mockResolvedValue({ ok: true, slug: 'notion', state: 'minting', token: 't1' })
       mockApi.connectionsMintState.mockResolvedValue({ slug: 'notion', state: 'waiting', oauth_url: 'https://mcp.notion.com/authorize' })
-      render(<McpRowSignIn target={{ slug: 'notion' }} serverName="notion" />)
+      render(<>
+        <McpRowSignIn target={{ slug: 'notion' }} serverName="notion" errorSlotId={errorSlotId} />
+        <div id="slot" data-testid="slot" />
+      </>)
       fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
       await tickPolls(1)
       screen.getByRole('link', { name: /Authorize notion/ })
@@ -299,11 +305,11 @@ describe('McpRowSignIn', () => {
       expect(screen.queryByLabelText('Return address')).not.toBeInTheDocument()
     })
 
-    it('shows the generic relay failure INLINE for a bad pasted URL (retryable in place)', async () => {
-      // A bad pasted URL is retryable in the same input — it stays inline and does
-      // NOT tear down to the error phase.
+    it.each([undefined, 'slot'])('keeps the input after a generic relay failure, its error in the slot when there is one (%s)', async slotId => {
+      // A bad pasted URL is retryable in the same input — it does NOT tear down
+      // to the error phase.
       mockApi.mcpOAuthRelay.mockRejectedValue(new Error('network'))
-      await reachAuthorize()
+      await reachAuthorize(slotId)
 
       const input = screen.getByLabelText('Return address')
       fireEvent.change(input, { target: { value: VALID_RETURN } })
@@ -311,7 +317,8 @@ describe('McpRowSignIn', () => {
       await flush()
 
       expect(screen.getByRole('alert')).toHaveTextContent(/Could not complete the connection/)
-      // Still inline — the input remains, no error-phase Try again.
+      expect(screen.getByTestId('slot').contains(screen.getByRole('alert'))).toBe(slotId === 'slot')
+      // The input remains, no error-phase Try again.
       expect(screen.getByLabelText('Return address')).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: /Try again/ })).not.toBeInTheDocument()
     })

@@ -4279,6 +4279,7 @@
       "tool_command_debian_ubuntu": "Debian 或 Ubuntu",
       "tool_command_fedora_rhel": "Fedora 或 RHEL",
       "tool_needs_administrator": "这两个命令都需要 sudo。如果你在这台机器上无法使用 sudo，请让它的管理员安装 {{tool}}，然后重新检查。",
+      "sandbox_fix_appimage": "请保持应用打开，并在终端中运行此命令。它需要 sudo。然后重启应用。",
       "sandbox_fix_needs_administrator": "此命令需要 sudo，并且必须从网关自己的账户运行，这样服务才会为该账户安装。如果你在这里无法使用 sudo，请让这台机器的管理员为此账户授予 sudo 权限。管理员从自己的账户运行时，服务会为管理员安装，而不是为你安装。",
       "install_kiro_cli_then_run_on_host": "然后在 {{platform}} 网关主机上运行以下命令来安装 Kiro CLI。",
       "setup_intro": "在<0>{{platform}} 网关主机</0>上运行一个编程代理，然后仪表板会自动打开。",
@@ -10756,7 +10757,8 @@
         "batch_restart_reason_close_only": "此聊天无法开始工作",
         "batch_restart_reason_other": "一项开始检查拒绝了",
         "terminal_output_not_queued_full": "如果智能体需要，请把命令输出粘贴到你的消息里。",
-        "terminal_output_not_queued_secret": "如果智能体需要，请自己粘贴输出。它看起来像密码或密钥。"
+        "terminal_output_not_queued_secret": "如果智能体需要，请自己粘贴输出。它看起来像密码或密钥。",
+        "program_wake_failed": "此 Bot 未能完成你的程序发来的请求（ref: {{ref}}），且不会重试。请先检查它已经做了什么，再让你的程序重新发送。"
       },
       "turnBlock": {
         "earlier_step_other": "之前的 {{count}} 个步骤",
@@ -15224,6 +15226,10 @@
         "scope_hint_no_project": "工作区范围需要一个项目。打开一个对话，用输入框旁边的项目按钮选择文件夹，然后重新打开此对话框。",
         "scope_hint_project_conflict": "打开的对话位于不同项目，因此没有唯一适用项目。关闭其中一个，或将其重新指向同一项目，然后重新打开此对话框。",
         "conflict_while_editing": "此文件属于一个已不再活动的项目，因此无法在这里保存。关闭编辑器前，先把改动复制到安全的地方。",
+        "content_conflict_hint": "未保存：此文件在你打开后已发生更改。复制想保留的文本，然后按“取消”。最新版本加载完成后，点“编辑”即可打开最新版本。",
+        "edit_loading": "正在加载…",
+        "file_too_large_hint": "未保存：此文件现已超过编辑器可打开的 256 KB 上限。复制想保留的文本，然后按“取消”。如需在此再次编辑，请在其他编辑器中缩小此文件。",
+        "saving": "保存中…",
         "conflict_list_refreshed": "当前项目已更改，因此此列表已刷新。"
       },
       "tokenDailyChart": {
