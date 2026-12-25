@@ -691,6 +691,22 @@ def test_a_power_cut_while_a_save_archives_leaves_the_chat_readable(
     assert [m["content"] for m in log.read_messages_chained_full("chat")] == want
 
 
+def test_recent_rows_are_whole_after_an_ordinary_expiry(tmp_path, monkeypatch):
+    """Retention noted the segment as clear, so no reader is told of a gap."""
+    import kiro_crew.history_files as history_files
+
+    rows = _rows(20)
+    log, path = _transcript(tmp_path, {"created_at": "x"}, rows[10:])
+    segment = history_files._archive_lines(path.stem, rows[:10], "rotate", base=tmp_path)
+    assert len(log.derive_recent("chat", 50)) == 20
+    os.utime(segment, (1_000_000.0, 1_000_000.0))
+    monkeypatch.setattr(history_files, "_last_cleanup", 0.0)
+    history_files._cleanup_old_archives(retention_days=1, base=tmp_path)
+    assert not segment.exists()
+    want = [f"row {i}" for i in range(10, 20)]
+    assert [m["content"] for m in log.derive_recent("chat", 50)] == want
+
+
 @pytest.mark.parametrize("links", [True, False])
 def test_a_segment_never_replaces_a_file_of_its_name(tmp_path, monkeypatch, links):
     """Also on a volume without hard links."""

@@ -439,11 +439,14 @@ def derive_recent(
     Rows size rotation archived complete a live file that holds fewer than
     *max_messages*, read in the same hold. Raises
     :class:`~kiro_crew.history_archive_tail.ArchivedRowsUnreadable`, which carries
-    the rows it did read, when the archive cannot complete them.
+    the rows it did read, when the archive cannot complete them: a segment it needs
+    does not read, is gone, or holds fewer rows than were written to it.
     """
     with self.derivation_hold(transcript_lock_stems(key)):
         self._withhold_if_restricted(key)
-        rows, whole = history_archive_tail.recent(self, key, max_messages, roles, 0)
+        rows, whole = history_archive_tail.recent(
+            self, key, max_messages, roles, 0, all_recorded=True
+        )
     if not whole:
         raise history_archive_tail.ArchivedRowsUnreadable(key, rows)
     return rows

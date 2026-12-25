@@ -551,9 +551,9 @@ def test_a_short_tail_reads_no_older_segment_than_it_needs(log):
     assert _contents(short.value.rows) == said[70:]
 
 
-@pytest.mark.parametrize("listing", [False, True])
+@pytest.mark.parametrize("how", ["listing", "damaged", "cut", "gone", "all gone"])
 def test_an_unreadable_archive_is_logged_and_told_to_the_caller(
-    tmp_path, monkeypatch, log, caplog, listing
+    tmp_path, monkeypatch, log, caplog, how
 ):
     from kiro_crew import history_archive_tail
     from kiro_crew.history_archive_tail import ArchivedRowsUnreadable
@@ -561,14 +561,17 @@ def test_an_unreadable_archive_is_logged_and_told_to_the_caller(
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     monkeypatch.setenv("KIROCREW_SESSION_KEY", "dashboard:global-v1")
     said = _write(log, drops=_DROPS)
-    if listing:
-
-        def fail(*_a):
-            raise OSError("no listing")
-
+    segments = rotated_segment_paths(log._dir, log._path(_KEY).stem)
+    if how == "listing":
+        fail = mock.MagicMock(side_effect=OSError("no listing"))
         monkeypatch.setattr(history_archive_tail, "rotated_segment_paths", fail)
-    else:
+    elif how == "damaged":
         _damage(log, -1)
+    elif how == "cut":  # at the end of a row: every line left reads
+        segments[-1].write_text("".join(segments[-1].read_text().splitlines(True)[:-1]))
+    else:
+        for path in segments if how == "all gone" else segments[-1:]:
+            path.unlink()
 
     with caplog.at_level("WARNING", logger="kiro_crew.history"):
         with pytest.raises(ArchivedRowsUnreadable) as short:

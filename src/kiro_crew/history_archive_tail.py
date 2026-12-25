@@ -561,15 +561,22 @@ def recent(
     max_messages: int,
     roles: AbstractSet[str] | None,
     exclude_last_n: int,
+    *,
+    all_recorded: bool = False,
 ) -> tuple[list[dict], bool]:
     """``TranscriptReadProjection.recent``, completed from the archive when it falls short.
 
     Also returns whether the rows are whole, as :func:`newest_first` does. The
     live read answers alone when it fills *max_messages* or nothing was archived.
+    With *all_recorded*, a segment the read gets to that is gone or shorter than it was
+    ends it too, but not one that retention noted as clear before it removed it.
     """
     rows = log._read_projection.recent(key, max_messages, roles, exclude_last_n=exclude_last_n)
-    if max_messages <= 0 or len(rows) >= max_messages or not has_archive(log, key):
+    if max_messages <= 0 or len(rows) >= max_messages:
         return rows, True
+    if not has_archive(log, key):
+        if not (all_recorded and lost_archive(log, key, unless_clear=True)):
+            return rows, True
 
     wanted = roles or frozenset()
     beyond, skip = after_newest(
@@ -585,7 +592,9 @@ def recent(
         )
         return list(islice(kept, max_messages))[::-1]
 
-    return newest_first(log, key, newest, skip=skip)
+    return newest_first(
+        log, key, newest, skip=skip, all_recorded=all_recorded, clear_gone=all_recorded
+    )
 
 
 __all__ = [
