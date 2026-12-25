@@ -1102,7 +1102,7 @@ class TestListenerOfAnotherUser:
                 server="channel-chat",
                 out=out,
                 err=io.StringIO(),
-                permitted=lambda: True,
+                refusal=lambda: None,
                 redact=lambda text: text,
             )
             call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"arguments": {}}}
@@ -1544,7 +1544,7 @@ class TestConnectServe:
         )
         assert connect.connect("chat", "momo") == 0
         assert built["headers"] == {"Authorization": "Bearer k"}
-        assert built["server"] == "channel-chat" and built["permitted"]()
+        assert built["server"] == "channel-chat" and built["refusal"]() is None
         assert asked == [("messaging", "dashboard:s"), ("channel", "dashboard:s", "chat")]
 
 

@@ -87,14 +87,15 @@ def _serve(
     # kirocrew-core stdio server does.
     boot_platform(KiroCrewConfig.load())
 
-    def permitted() -> bool:
+    def refusal() -> str | None:
         # The same two gates the core send_message tool asks, for the BOT's own
         # session: its capabilities.messaging grant, then the channels member.
         # Kiro bot messaging (*builtin*) is a built-in feature, not a chat app, so
-        # no channels rule applies to it.
-        return _vet_messaging_governance(session, "channel_server") is None and (
-            builtin or _vet_channel_governance(session, member, "channel_server") is None
-        )
+        # no channels rule applies to it. The first refusal's own reason is given.
+        why = _vet_messaging_governance(session, "channel_server")
+        if why is not None or builtin:
+            return why
+        return _vet_channel_governance(session, member, "channel_server")
 
     bridge = ChannelBridge(
         url,
@@ -102,7 +103,7 @@ def _serve(
         server=f"channel-{server}",
         out=sys.stdout.buffer,
         err=sys.stderr,
-        permitted=permitted,
+        refusal=refusal,
         redact=redact_exfiltration_urls_then_credentials,
         only_conversation=only,
     )
