@@ -5,7 +5,9 @@ The ``[AGENT SYSTEM PROMPT]`` contract: which file a session's contract comes fr
 the bot name and the template tokens it carries (:func:`_resolve_prompt_templates`),
 and the per-session readings those tokens resolve to -- the delegation cap, the
 Computer Use gate and the browse gate, each read once per session
-(:func:`_session_reading`). Beside it,
+(:func:`_session_reading`) -- with the skills its skill index leaves out: those the
+rendered contract's off-blocks name, and those that start agents where the session
+may not (:func:`contract_unlisted`). Beside it,
 the other reads of an agent's spec: its ``includeCrewContext`` flag
 (:func:`_read_include_crew_context`), its ``includeCrossSessionContext`` flag
 (:func:`_read_include_cross_session_context`) and the Claude Code steering load
@@ -20,7 +22,8 @@ methods read builder state through ``self``, so a class or instance patch applie
 Builder state read and written: ``_bot_name``; ``_cap_figures`` and
 ``_cap_figures_lock``; ``_computer_use_gates`` and ``_computer_use_gates_lock``;
 ``_browser_gates`` and ``_browser_gates_lock``; ``_engine_subagent_gates`` and
-``_engine_subagent_gates_lock``; the class constants
+``_engine_subagent_gates_lock``; ``_contract_unlisted`` and
+``_contract_unlisted_lock``; the class constants
 ``_CAP_FIGURE_SESSIONS``, ``_MAX_SUBAGENTS_TOKEN`` and ``_COMPUTER_USE_TOKEN``.
 
 New agent-spec reads and prompt templates belong here.
@@ -38,6 +41,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.context_assembly import output_contract as _output_contract
 from kiro_crew.context_assembly import sections as _sections
+from kiro_crew.context_assembly import turn_message_skills as _turn_skills
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -898,6 +902,61 @@ def _live_browser_gate() -> bool:
         return True
 
 
+#: The packaged skills whose procedure is to start agents or sessions and manage them.
+_AGENT_STARTING_SKILLS = (
+    "best-of-n",
+    "goal-conductor",
+    "llm-council",
+    "pipeline-conductor",
+    "security-conductor",
+    "team-lead",
+)
+
+
+def contract_unlisted(contract: str, *, spawns_forbidden: bool = False) -> tuple[str, ...]:
+    """The skill keys that the index of *contract*'s session leaves out.
+
+    A contract carries the Computer Use or the Browser off-block only while the
+    session has no such tools, and each block names the skill to read should they
+    arrive mid-session, so for that session the block is the line that reaches the
+    skill and an index row would only repeat it. ``browser-auth`` is reached from
+    ``web-browse``, the skill the Browser block names. Read from the rendered text,
+    so a contract without the block -- a custom agent's own prompt -- keeps every
+    row. *spawns_forbidden*: the contract carries no sub-agent span because the
+    session was told not to create agents, so it cannot carry out a skill whose
+    procedure starts them (:data:`_AGENT_STARTING_SKILLS`).
+    """
+    named = (
+        (_sections._COMPUTER_USE_UNAVAILABLE, (_turn_skills._COMPUTER_USE_SKILL,)),
+        (_sections._BROWSER_UNAVAILABLE, ("web-browse", "browser-auth")),
+    )
+    keys = tuple(key for block, keys in named if block in contract for key in keys)
+    return keys + _AGENT_STARTING_SKILLS if spawns_forbidden else keys
+
+
+def _session_unlisted_skills(self, session_key: str, agent: str | None) -> tuple[str, ...]:
+    """The skill keys *session_key*'s contract keeps out of its skill index.
+
+    Read from the record :func:`_resolve_agent_prompt` leaves at each render of the
+    session's contract, and only for the agent that render was for. No record, or
+    one for another agent, keeps every row: a row listed by mistake costs its
+    characters, while one dropped by mistake is a skill no line in the session's
+    context names.
+    """
+    with self._contract_unlisted_lock:
+        held = self._contract_unlisted.get(self._cap_memo_key(session_key))
+    if held is None or held[0] != _named_agent(agent):
+        return ()
+    return held[1]
+
+
+def _named_agent(agent: str | None) -> str:
+    """*agent* by name: no agent named is the default one."""
+    from kiro_crew.agent_sdk.kas_engine_subagents import DEFAULT_AGENT
+
+    return agent or DEFAULT_AGENT
+
+
 def _resolve_prompt_templates(
     prompt: str,
     session_key: str,
@@ -919,6 +978,10 @@ def _resolve_prompt_templates(
     carry its usage text, and a short pointer to the setting when it does not. The section marked by ``{{BROWSER_BEGIN}}``
     and ``{{BROWSER_END}}`` stays while browsing is set up on this host
     (``browser``, or a live reading), and becomes a short pointer while it is not.
+    The ``{{SLACK_BEGIN}}`` span and each ``{{PERSON_CHAT_BEGIN}}`` span go for a
+    session no person reads (``sections.no_person_reads``: a sub-agent's or a workflow
+    run's own *session_key* that no dashboard tab shows), and the
+    ``{{AGENT_READER_BEGIN}}`` span stays only there.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -939,6 +1002,15 @@ def _resolve_prompt_templates(
     if _sections.BROWSER_BEGIN in prompt or _sections.BROWSER_END in prompt:
         available = _live_browser_gate() if browser is None else browser
         prompt = _sections.browser_section(prompt, available)
+
+    # The Slack span reads the key alone, which never changes within a session.
+    # The person-chat spans read it too, and for a ``subagent:`` key also whether a
+    # dashboard tab shows it (a workflow's result tab), the reading the widget
+    # block below takes.
+    if _sections.SLACK_BEGIN in prompt or _sections.SLACK_END in prompt:
+        prompt = _sections.slack_section(prompt, session_key)
+    if any(marker in prompt for marker in _sections.READER_MARKERS):
+        prompt = _sections.person_chat_section(prompt, session_key)
 
     if _sections.PINNED_MEMORY_TOKEN in prompt:
         from kiro_crew import pinned_memory, pinned_memory_upkeep
@@ -990,12 +1062,15 @@ def _load_agent_prompt(
     owner_template: str = "",
     spec_path: Path | None = None,
     unread_out: list[Path] | None = None,
+    managed_out: list[bool] | None = None,
 ) -> str:
     """Read the resolved execution prompt, excluding an owner source in essentials.
 
     *spec_path* is the file a pinned session runs from (``skill_scope_pin``), read
     by its path instead of resolving *agent* by name project-first. A ``file://``
-    prompt it cannot use is appended to *unread_out*.
+    prompt it cannot use is appended to *unread_out*. ``True`` is appended to
+    *managed_out* when the spec carries the managed contract, so the text returned
+    is Kiro Crew's own contract file.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.agent_discovery import _read_agent_spec
@@ -1030,6 +1105,8 @@ def _load_agent_prompt(
         # takes the same reader: a bad user override degrades to the shipped
         # prompt with a WARNING instead of silently erasing the contract.
         if ctx.is_managed_prompt(prompt):
+            if managed_out is not None:
+                managed_out.append(True)
             return _read_prompt_file(ctx._prompt_path())
         if agent == owner_template:
             return ""
@@ -1197,6 +1274,8 @@ def _resolve_agent_prompt(
     session_start: bool,
     provider_type: str | None = None,
     member_dispatch_mounted: bool | None = None,
+    spawns_forbidden: bool = False,
+    managed_out: list[bool] | None = None,
 ) -> str:
     """Return the agent contract for the ``[AGENT SYSTEM PROMPT]`` block, or "".
 
@@ -1206,11 +1285,22 @@ def _resolve_agent_prompt(
     that restores the block reuses the session's own. *member_dispatch_mounted*
     is the live session's own answer for its session-control mount, which a
     crewmate worker's conducting rules follow (:func:`_crewmate_worker_prompt`).
+    *spawns_forbidden*: the session's spawn told it not to create agents (a
+    sub-agent run that names no agent), so Kiro Crew's own contract carries no
+    sub-agent span (:func:`sections.subagent_section`), and the skill index no row
+    for a skill that starts agents (:func:`contract_unlisted`). That holds for a custom
+    agent whose spec carries the managed contract (a fork) too: KAS sends it the
+    stub and renders nothing live. A custom agent's own prompt keeps what its
+    author wrote: KAS renders that prompt into its wire definition live, without
+    this reading (``kas_prompt.with_rendered_prompt``), so a block without the span
+    would not match the held text and would be sent as well.
+    *managed_out* gets True for such a fork.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.agent_files import is_kirocrew_default_agent
     from kiro_crew.agent_sdk.capabilities import capabilities_for
     from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
 
     is_custom = bool(agent) and not is_kirocrew_default_agent(agent)
     # Asked of the backend behind the provider label
@@ -1218,6 +1308,9 @@ def _resolve_agent_prompt(
     # carries, ``None`` and ``""`` answer False.
     backend = backend_of_provider_label(provider_type)
     sends_persona = backend is not None and capabilities_for(backend).crew_sends_persona_prompt
+    # Set when a custom agent's spec carries the managed contract, so its text is
+    # Kiro Crew's own contract, as the default agent's is.
+    managed: list[bool] = [] if managed_out is None else managed_out
     agent_prompt: str
     if sends_persona and not is_custom:
         # CC gets the same Kiro Crew persona prompt as kiro — including
@@ -1240,12 +1333,18 @@ def _resolve_agent_prompt(
             project,
             owner_template=(agent or "") if private_owner else "",
             spec_path=ctx.pinned_session_skill_spec(session_key),
+            managed_out=managed,
         )
     else:
         pp = ctx._prompt_path()
         logger.debug("Prompt selection: mode=%r → %s", mode, pp)
         agent_prompt = _read_prompt_file(pp)
     key = session_key or ""
+    # One reading for the contract's sub-agent span and the index rows that go with
+    # it. A crewmate's conductor keeps its own delegation rule, which says the same.
+    spawns_forbidden = (
+        spawns_forbidden and (not is_custom or bool(managed)) and agent != MATE_CONDUCTOR_AGENT
+    )
     # Any host-derived token in this prompt must be snapshotted per session:
     # the contract block is asserted byte-identical across a session's
     # renders, so a token resolved live on each render cannot hold it. The
@@ -1276,11 +1375,25 @@ def _resolve_agent_prompt(
         # starts and loads, and a load must change it (``contract_jobs_on``).
         background_jobs=lambda: _live_background_jobs(provider_type, key),
         member_dispatch_mounted=member_dispatch_mounted,
+        spawns_forbidden=spawns_forbidden,
     )
     # A repo's or the owner's conductor.md (``kiro_crew.worker_guidance``), after a
     # shipped conductor's whole contract. "" in the LTS edition.
     from kiro_crew import worker_guidance as _guidance
 
+    # Taken at every render, so the skill index assembled after it follows the
+    # contract this render produced (``_session_unlisted_skills``).
+    if session_key:
+        self._session_reading(
+            self._contract_unlisted,
+            self._contract_unlisted_lock,
+            session_key,
+            lambda: (
+                _named_agent(agent),
+                contract_unlisted(rendered, spawns_forbidden=spawns_forbidden),
+            ),
+            refresh=True,
+        )
     if not rendered:
         return rendered
     return rendered + _guidance.conductor_rules_section(agent, project)
@@ -1288,14 +1401,11 @@ def _resolve_agent_prompt(
 
 def _live_engine_subagents(provider_type: str | None, agent: str | None, key: str) -> str:
     """A live reading of how *key*'s contract names the engine's sub-agent tool."""
-    from kiro_crew.agent_sdk.kas_engine_subagents import (
-        DEFAULT_AGENT,
-        contract_engine_subagent_mode,
-    )
+    from kiro_crew.agent_sdk.kas_engine_subagents import contract_engine_subagent_mode
 
     # No agent named is the default agent, as ``_resolve_agent_prompt`` reads it, so
     # this reading agrees with the session head's, which names it.
-    return contract_engine_subagent_mode(provider_type, agent or DEFAULT_AGENT, key)
+    return contract_engine_subagent_mode(provider_type, _named_agent(agent), key)
 
 
 def _live_background_jobs(provider_type: str | None, key: str) -> bool:
@@ -1346,6 +1456,7 @@ def _render_contract(
     engine_subagents: Callable[[], str] = lambda: "",
     background_jobs: Callable[[], bool] = lambda: False,
     member_dispatch_mounted: bool | None = None,
+    spawns_forbidden: bool = False,
 ) -> str:
     """The ``[AGENT SYSTEM PROMPT]`` text for *agent_prompt*, the agent's raw contract.
 
@@ -1353,7 +1464,10 @@ def _render_contract(
     the host-derived tokens, and :func:`render_live_contract` passes live ones for
     the session head and the KAS wire prompt, so the renders
     agree byte for byte whenever the readings do. Each reading is taken only when
-    its token is in the prompt.
+    its token is in the prompt. *spawns_forbidden* drops the sub-agent span
+    (:func:`_resolve_agent_prompt`). The live render leaves it off: no sub-agent
+    gets a session head, and the other text it renders, a custom agent's own prompt
+    on KAS's wire and in Claude's envelope, keeps its span.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.crew_mode import CONDUCTOR_TEMPLATES
@@ -1374,18 +1488,20 @@ def _render_contract(
     # Resolved before the capacity token below, which sits inside that span.
     # A session without a member key never gets the session tools, so outside its
     # own thread it is told to do the work itself. The key never changes within
-    # a session, so every render of the block agrees.
+    # a session, so every render of the block agrees. A sub-agent told not to
+    # create agents gets no span.
     if _sections.SUBAGENTS_BEGIN in agent_prompt or _sections.SUBAGENTS_END in agent_prompt:
         agent_prompt = _sections.subagent_section(
             agent_prompt,
             conductor=agent == MATE_CONDUCTOR_AGENT,
             own_thread=is_member_session_key(session_key),
+            forbidden=spawns_forbidden,
         )
     # A KAS chat whose agent mounts the engine's own sub-agent tool: the one
     # ``spawn_sub_agents`` sentence names that tool instead (the kas_subagents preview).
     from kiro_crew.agent_sdk import kas_engine_subagents as _engine
 
-    if _engine.SPAWN_SUB_AGENTS_SENTENCE in agent_prompt:
+    if _engine.sub_agents_sentence(agent_prompt):
         if engine_subagents():
             agent_prompt = _engine.with_engine_sentence(agent_prompt)
     # A KAS chat whose session start stated background jobs on: its long calls move to

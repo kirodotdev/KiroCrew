@@ -51,6 +51,7 @@ isinstance gate bought.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name
 from kiro_crew.agent_sdk.backends import (
@@ -87,6 +88,13 @@ MODEL_NAMESPACE_ACP = "acp"
 #: The namespace of claude-agent-acp's ids, the only one besides ``acp`` that the
 #: model registry carries ids for (``model_registry.json`` ``providers``).
 MODEL_NAMESPACE_CLAUDE_CODE = "claude_code"
+
+#: The kind of sub-agent run a session was started for, as the run's own start states it
+#: (``subagent_run``): ``"focused"`` for a run whose task goes out under
+#: ``_SYSTEM_PREFIX``, ``"named"`` for one whose spawn named a registered agent, ``""``
+#: for a session a person may use. Never read off the session key, which a person's tab
+#: can share.
+SubagentRun = Literal["", "named", "focused"]
 
 #: The backends whose transcripts the dashboard's Session Activity parse reads:
 #: kiro-cli's ``cli`` session directory and the KAS records. Read only to answer
@@ -368,6 +376,18 @@ class SessionCapabilities:
     #: guess re-sends a block instead of losing it.
     keeps_history_on_unanswered_failure: bool
 
+    #: Whether the agent prompt the harness was handed at the session's start (its
+    #: ``template://<agent>#prompt`` record) stays in every request after the
+    #: conversation is compacted, so the next turn sends only what that record lacks.
+    #:
+    #: True for KAS, whose summary keeps the engine's first message (seen on the wire
+    #: with KAS 0.66.179: the request after ``/compact`` still opens with the agent's
+    #: prompt), and for claude, whose compaction keeps the session's system prompt.
+    #: False everywhere else, an unknown backend included: there the turn after a
+    #: compaction sends the whole prompt, so a wrong guess repeats it instead of
+    #: losing it.
+    keeps_agent_prompt_on_compaction: bool
+
     #: Whether the harness answers a rejected permission request by ending a
     #: clean ``end_turn`` on the refusal itself, leaving it unanswered, so a
     #: sub-agent turn that ends that way is read as ending on the refusal.
@@ -500,6 +520,9 @@ def capabilities_for(backend: str) -> SessionCapabilities:
         keeps_history_on_cancel=backend == ACP_BACKEND_KAS or is_claude_backend_name(backend),
         keeps_history_on_unanswered_failure=backend in (ACP_BACKEND_KIRO, ACP_BACKEND_KAS)
         or is_claude_backend_name(backend),
+        keeps_agent_prompt_on_compaction=(
+            backend == ACP_BACKEND_KAS or is_claude_backend_name(backend)
+        ),
         ends_turn_on_permission_reject=backend == ACP_BACKEND_OPENCODE,
         names_crew_tools_by_fused_name=backend == ACP_BACKEND_PI or is_claude_backend_name(backend),
         model_auto_switches_in_place=backend == ACP_BACKEND_KAS,
@@ -553,6 +576,7 @@ UNKNOWN_BACKEND_CAPABILITIES = SessionCapabilities(
     keeps_prompt_on_unlanded_turn=False,
     keeps_history_on_cancel=False,
     keeps_history_on_unanswered_failure=False,
+    keeps_agent_prompt_on_compaction=False,
     ends_turn_on_permission_reject=False,
     names_crew_tools_by_fused_name=False,
     model_auto_switches_in_place=False,

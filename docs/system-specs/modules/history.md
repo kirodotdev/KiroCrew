@@ -3341,6 +3341,8 @@ and a caller deleting "the session" removes one half and leaves the other behind
 
 - `set_title(key, title)` — persists a title into the session's metadata line (first line of JSONL)
 
+Each writer of a stored title (`update_metadata`, `update_metadata_if`, the dashboard slot save) then calls `session_names.title_stored`, and the chat's running session, on a harness that takes its name from Crew, reads the stored title and is renamed when it is another ([claude-code-provider](claude-code-provider.md), *The adapter's session title*). It never fails the write.
+
 ### A Bot's own DM thread is never auto-titled
 
 A slot with `mode == "member"` is one long-lived conversation with one
