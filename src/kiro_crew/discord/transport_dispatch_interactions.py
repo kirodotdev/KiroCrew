@@ -387,7 +387,10 @@ async def on_interaction(self: DiscordDispatcher, itx: "DiscordInteraction") -> 
             index = int(data[2:])
         except ValueError:
             index = -1
-        if picker is None or expired or not (0 <= index < len(picker.choices)):
+        # The resumed chat was deleted and its link's release is not saved yet: the
+        # link still names it, and its session may still be live.
+        releasing = self._session_resume.resolve_inbound(itx.channel_id).releasing
+        if picker is None or expired or releasing or not (0 <= index < len(picker.choices)):
             # Covers expired, evicted and already-consumed alike — the
             # wording must not claim "expired" for a picker that was simply
             # used, which is what a double-press hits.

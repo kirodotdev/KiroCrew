@@ -638,7 +638,7 @@ class SessionMap:
         self._load()
 
     def pending_history_deletes(self) -> tuple[str, ...]:
-        """The keys whose removed session row or channel link still needs a durable write."""
+        """The keys whose removed channel link still needs a durable write."""
         return tuple(key for _, key, _, _ in self._pending_deletes.copy())
 
     def mutation_generation(self) -> int:
@@ -956,7 +956,8 @@ class SessionMap:
         ts = entry.get("slack_thread_ts")
         if ts and self._thread_to_session.get(ts) == key:
             del self._thread_to_session[ts]
-        if reason == UNBIND_REASON_SESSION_DESTROYED:
+        # A row without a link brings no conversation back if this save fails.
+        if reason == UNBIND_REASON_SESSION_DESTROYED and (ts or entry.get("mirror") is not None):
             self._pending_deletes.append((self._snapshot_seq + 1, key, inbound, reason))
         self._save()
         if inbound is not None and reason != UNBIND_REASON_SESSION_DESTROYED:

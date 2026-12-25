@@ -1369,7 +1369,7 @@ class TelegramDispatcher:
     ) -> str:
         """The current callback target, or ``""`` when routing is unsafe."""
         resolution = self._session_resume.resolve_inbound(chat_id, thread_id)
-        if resolution.ambiguous:
+        if resolution.ambiguous or resolution.releasing:
             return ""
         if resolution.key is not None and not self._session_resume.is_owner(
             user_id, chat_id, chat_type

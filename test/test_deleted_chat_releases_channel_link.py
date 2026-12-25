@@ -83,6 +83,15 @@ def _move_link_to_the_older_spelling(env) -> str:
     return legacy
 
 
+def _make_session_resumable(tmp_path, monkeypatch) -> None:
+    """Give ``sid-old`` native session files, as on a real install: a read prunes a row without."""
+    native = tmp_path / "native"
+    native.mkdir()
+    (native / "sid-old.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(session_map, "_kiro_sessions_dir", lambda: native)
+    monkeypatch.setattr(session_map, "_jsonl_holds_a_turn", lambda *_: True)
+
+
 def _linked_on_disk(env) -> list[str]:
     rows = json.loads(env.sessions._session_map._path.read_text(encoding="utf-8"))
     return [key for key, row in rows.items() if row.get("mirror")]
@@ -190,13 +199,9 @@ async def test_deleting_an_open_chat_frees_a_link_on_the_older_spelling(
     """The delete's own teardown moves the generation; that is not a successor."""
     await asyncio.to_thread(_open_linked_chat, env, CHANNEL_KEY)
     _move_link_to_the_older_spelling(env)
-    # A resumable native session, as on a real install: without its files the claim
-    # prunes the channel row, and the link's owner is not resolved through it.
-    native = tmp_path / "native"
-    native.mkdir()
-    (native / "sid-old.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(session_map, "_kiro_sessions_dir", lambda: native)
-    monkeypatch.setattr(session_map, "_jsonl_holds_a_turn", lambda *_: True)
+    # Without its files the claim prunes the channel row, and the link's owner is not
+    # resolved through it.
+    _make_session_resumable(tmp_path, monkeypatch)
     async with TestClient(TestServer(env.app)) as client:
         await _ok(await client.delete(f"/api/sessions/{transcript_stem(CHANNEL_KEY)}"))
 
@@ -591,3 +596,29 @@ async def test_an_unsaved_release_does_not_fail_another_chats_delete(
         assert not await asyncio.to_thread(log.has_log, DASHBOARD_KEY)
         # The first chat's own release is still owed, and a retry of its delete says so.
         assert (await client.delete(linked)).status == 503
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("link", ["none", "slack", "one-way"])
+async def test_only_a_linked_open_chat_reports_an_unsaved_release(
+    env, link, tmp_path, monkeypatch
+) -> None:
+    """The warning says a channel link may come back, so a chat without one never gets it."""
+    _make_session_resumable(tmp_path, monkeypatch)
+    await asyncio.to_thread(_open_linked_chat, env, DASHBOARD_KEY)
+    env.sessions.clear_mirror_link(DASHBOARD_KEY)
+    if link == "slack":
+        env.sessions.set_slack_link(DASHBOARD_KEY, "1700000000.000100", "C1")
+    elif link == "one-way":
+        env.sessions.set_mirror_link(DASHBOARD_KEY, LINK)
+    await env.sessions.aflush()
+    _refuse_writes(monkeypatch)
+    async with TestClient(TestServer(env.app)) as client:
+        response = await client.delete(f"/api/sessions/{transcript_stem(DASHBOARD_KEY)}")
+        body = await response.json()
+
+    assert not await asyncio.to_thread(env.state.conversation_log.has_log, DASHBOARD_KEY)
+    if link == "none":
+        assert (response.status, body) == (200, {"ok": True})
+    else:
+        assert (response.status, body["code"]) == (503, "channel_link_release_unsaved")

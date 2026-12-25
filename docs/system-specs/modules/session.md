@@ -5775,14 +5775,16 @@ tells them apart, since a channel chat's link is made under its channel key only
 one it goes with the dashboard chat's own transcript, without one with the channel
 chat's. Closing a chat never releases its link.
 
-Removing a session row or a deleted chat's link queues the removal with the first
-snapshot ticket that can contain it. Until that snapshot or a newer one lands, the
-pending inbound owner still occupies the conversation for competing claims, but takes
-no turn: its binding, mute included, is already gone from memory, so inbound routing
-refuses the message and asks for a resend (`InboundResolution.releasing`), and settles
-nothing. A new binding on the same key takes precedence. Unlink by location only clears
-stored bindings. The successful write releases the inbound-unbind audit and the
-channel's detach notice.
+Removing a deleted chat's link, alone or with its session row, queues the removal with
+the first snapshot ticket that can contain it. A destroyed row that holds no link is not
+queued: if its save fails, no link can come back. Until that snapshot or a newer one
+lands, the pending inbound owner still occupies the conversation for competing claims,
+but takes no turn: its binding, mute included, is already gone from memory, so inbound
+routing refuses the message and asks for a resend (`InboundResolution.releasing`), and
+settles nothing. A press on a Telegram or Discord model picker is refused as stale, so
+it cannot switch the deleted chat's session. A new binding on the same key takes
+precedence. Unlink by location only clears stored bindings. The successful write
+releases the inbound-unbind audit and the channel's detach notice.
 The delete routes wait for pending removals before answering. An unrelated dirty
 map alone does not require a save. A failed save returns 503
 `channel_link_release_unsaved` and keeps the removal and its notice pending for

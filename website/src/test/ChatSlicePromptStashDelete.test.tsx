@@ -49,7 +49,7 @@ const slotRow = (key: string, extra: Partial<ChatSlot> = {}): ChatSlot => ({
 } as ChatSlot)
 
 beforeEach(() => {
-  for (const fn of Object.values(apiMock)) fn.mockReset()
+  vi.resetAllMocks()
   apiMock.chatSlots.mockResolvedValue([])
   apiMock.deleteChatSlot.mockResolvedValue({})
   localStorage.clear()
