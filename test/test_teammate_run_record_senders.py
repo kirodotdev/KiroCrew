@@ -107,3 +107,29 @@ async def test_a_held_run_answers_without_reading_the_records(records) -> None:
     state.subagents._agents["r0"] = SimpleNamespace(id="r0", conversation_key="")
     # No record at all: a held run of the conversation names who it rests on.
     assert await deny_override.continuation_senders_known(state, "r0", "dashboard:chat-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("seeded", "writes", "saved"),
+    [(False, None, True), (True, True, True), (True, False, False), (True, "raise", False)],
+    ids=["not-seeded", "written", "skipped", "raised"],
+)
+async def test_a_steer_that_adds_a_teammate_saves_them_first(seeded, writes, saved) -> None:
+    """The route refuses the steer when the record could not take them
+    (``run_control._senders_saved``)."""
+    from kiro_crew.dashboard.messaging_api.run_control import _senders_saved
+
+    seen: list[dict] = []
+
+    async def write(_run, _what, **fields):
+        if writes == "raise":
+            raise OSError("disk")
+        seen.append(fields)
+        return writes
+
+    run = SimpleNamespace(id="r0", _folder_seeded=seeded, _spawn_senders=WHO)
+    state = SimpleNamespace(subagents=SimpleNamespace(_write_state_off_loop=write))
+    assert await _senders_saved(state, run) is saved
+    if seeded and writes is True:
+        assert seen == [{turn_sender.RECORD_SENDERS_KEY: list(WHO)}]

@@ -478,21 +478,27 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             # it: it follows the chat's mode only while each teammate is admitted, and
             # not at all for an asker who does not keep it.
             token = turn_sender.run_steered(steered, asking, stops_following=not keeps_following)
+            if turn_sender.run_steer_added(steered, token) and not await _senders_saved(
+                state, steered
+            ):
+                # Saved before the text may reach the run, so a restart's record never
+                # names fewer people than its words came from.
+                turn_sender.run_steer_refused(steered, token)
+                return web.json_response(
+                    {
+                        "error": "the run's record could not be saved, so nothing was "
+                        "delivered; retry shortly",
+                        "code": "teammate_senders_unsaved",
+                    },
+                    status=503,
+                    headers={"Retry-After": "5"},
+                )
         ok, detail = await state.subagents.steer_run(agent_id, message)
         if token is not None and not ok and detail.startswith(turn_sender.RUN_STEER_NOT_DELIVERED):
             # Refused before the run saw any of it: it changes nothing. A provider that
-            # raised or answered no may still have it, so that steer stands.
+            # raised or answered no may still have it, so that steer stands. The record
+            # may keep the name: more names only ask more people.
             turn_sender.run_steer_refused(steered, token)
-        elif token is not None and turn_sender.run_steer_added(steered, token):
-            # Saved with the run's record, so a continuation after a restart names them.
-            try:
-                await state.subagents._write_state_off_loop(
-                    steered,
-                    "teammate senders",
-                    **{turn_sender.RECORD_SENDERS_KEY: list(steered._spawn_senders)},
-                )
-            except Exception:  # noqa: BLE001 -- the live run still holds them
-                logger.warning("senders of %s could not be saved", agent_id, exc_info=True)
     if not ok:
         if detail == "not_found":
             native = _native_child_refusal(state, agent_id)
@@ -952,6 +958,26 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
         # landed start was settled with its id, and a spawn that raised with
         # SUCCESSOR_UNKNOWN; this call leaves both alone.
         state.subagents.settle_retry(old, None)
+
+
+async def _senders_saved(state: "DashboardState", run: Any) -> bool:
+    """Save who the sub-agent *run* rests on with its record. A run not seeded yet has no
+    record: the session record it writes carries them (``turn_session``)."""
+    from kiro_crew.shared_crew import turn_sender
+
+    if getattr(run, "_folder_seeded", False) is not True:
+        return True
+    try:
+        return bool(
+            await state.subagents._write_state_off_loop(
+                run,
+                "teammate senders",
+                **{turn_sender.RECORD_SENDERS_KEY: list(run._spawn_senders)},
+            )
+        )
+    except Exception:  # noqa: BLE001 -- refused below as retryable
+        logger.warning("senders of %s could not be saved", getattr(run, "id", ""), exc_info=True)
+        return False
 
 
 async def _retry_failed_run(

@@ -545,9 +545,13 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
         if getattr(info, "queued", False) is True and not info.done:
             from kiro_crew.dashboard import deny_override
 
-            if deny_override.SPAWN_FOLLOWS_CHAT_MODE.get():
-                # The pump builds this member's real record when it starts it.
-                self.carry_spawn_follows(info.id, deny_override.SPAWN_DASHBOARD_STATE.get())
+            # The pump builds this member's real record when it starts it. Its senders
+            # are carried whether or not it follows: a continuation of it runs their words.
+            follows = deny_override.SPAWN_FOLLOWS_CHAT_MODE.get()
+            if follows or deny_override.SPAWN_SENDERS.get():
+                self.carry_spawn_follows(
+                    info.id, deny_override.SPAWN_DASHBOARD_STATE.get(), follows=follows
+                )
         await self._await_spawn_record(info)
     return info
 
@@ -947,27 +951,32 @@ def _take_spawn_attempt(self: SubagentManager, agent_id: str) -> Any:
     return carried.pop(agent_id, None) if carried else None
 
 
-def carry_spawn_follows(self: SubagentManager, agent_id: str, state: Any) -> None:
-    """Keep, for a queued member, that its spawn follows its chat's approval mode.
+def carry_spawn_follows(
+    self: SubagentManager, agent_id: str, state: Any, *, follows: bool = True
+) -> None:
+    """Keep, for a queued member, whether its spawn follows its chat's approval mode and
+    who it rests on.
 
-    :func:`spawn_async` calls it for a member the gate queued whose start follows the
-    chat's mode (``deny_override.SPAWN_FOLLOWS_CHAT_MODE``), so the run the pump starts
-    later answers under that mode as one started at once does. *state* is the dashboard
-    state the chat lives in, one per process. In memory, bounded like the attempts above;
-    a dropped or forgotten member follows no mode.
+    :func:`spawn_async` calls it for a member the gate queued whose start *follows* the
+    chat's mode (``deny_override.SPAWN_FOLLOWS_CHAT_MODE``) or names senders
+    (``SPAWN_SENDERS``), so the run the pump starts later answers as one started at once
+    does. *state* is the dashboard state the chat lives in, one per process. In memory,
+    bounded like the attempts above; a dropped or forgotten member follows no mode.
     """
-    self.spawn_dashboard_state = state
+    if state is not None:
+        self.spawn_dashboard_state = state
     from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
     from kiro_crew.shared_crew.turn_sender import merge
 
     senders = SPAWN_SENDERS.get()
     live = self._agents.get(agent_id)
     if live is not None:
-        live._deny_follows_chat_mode = True
+        if follows:
+            live._deny_follows_chat_mode = True
         # Merged: admission may already have named the conversation's earlier runs.
         live._spawn_senders = merge(getattr(live, "_spawn_senders", ()), senders)
         return
-    for kept, value in (("_queued_spawn_follows", True), ("_queued_spawn_senders", senders)):
+    for kept, value in (("_queued_spawn_follows", follows), ("_queued_spawn_senders", senders)):
         carried = self.__dict__.setdefault(kept, {})
         carried.pop(agent_id, None)
         carried[agent_id] = value

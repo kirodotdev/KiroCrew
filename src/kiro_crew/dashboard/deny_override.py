@@ -1240,10 +1240,11 @@ def stop_following_chat_mode(state: Any, agent_id: str) -> None:
     info = agents.get(agent_id)
     if info is not None and getattr(info, "_deny_follows_chat_mode", None) is not False:
         info._deny_follows_chat_mode = False
-    if info is not None:
+    pre = getattr(info, "_pre_steer", None) if info is not None else None
+    if pre is not None:
         # For good: a refused steer pending now (``turn_sender.run_steer_refused``) does
         # not bring it back.
-        info._pre_steer_follows = False
+        info._pre_steer = (pre[0], False)
 
 
 def key_may_be_overridden(key: str) -> bool:

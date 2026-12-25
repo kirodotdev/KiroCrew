@@ -598,3 +598,35 @@ async def test_a_steer_the_client_still_holds_unresolved_keeps_its_sender(
         teammate_origin=_sender("A"),
     )
     assert world.slot._turn_contributors == (_sender("A") if unresolved else ())
+
+
+@pytest.mark.parametrize("first_refused", [0, 1])
+def test_two_refused_steers_leave_nobody_in_either_order(first_refused: int) -> None:
+    slot = _chat_turn()
+    chat = [turn_sender.steer_reached(slot, _sender("A"), keeps_rights=True) for _ in range(2)]
+    turn_sender.steer_refused(slot, chat[first_refused])
+    turn_sender.steer_refused(slot, chat[1 - first_refused])
+    assert slot._turn_contributors == () and slot._turn_owner_sent is True
+    run = _run()
+    runs = [turn_sender.run_steered(run, _sender("A")) for _ in range(2)]
+    turn_sender.run_steer_refused(run, runs[first_refused])
+    turn_sender.run_steer_refused(run, runs[1 - first_refused])
+    assert run._spawn_senders == ()
+
+
+def test_a_refused_steer_after_a_workflows_end_leaves_the_owners_turn_its_rights() -> None:
+    slot = _chat_turn()
+    token = turn_sender.steer_reached(slot, _sender("B"), keeps_rights=True)
+    turn_sender.reached(slot, _sender("A"))
+    turn_sender.steer_refused(slot, token)
+    assert slot._turn_owner_sent is True
+    assert slot._turn_contributors == _sender("A"), "the workflow's end still counts"
+    assert deny_override.turn_is_owners(slot) is True
+
+
+def test_a_queued_child_that_does_not_follow_keeps_its_senders() -> None:
+    manager = SimpleNamespace(_agents={})
+    with deny_override.spawn_mode(None, False, _sender("A")):
+        admission_surface.carry_spawn_follows(manager, "q1", None, follows=False)
+    assert admission_surface._take_spawn_follows(manager, "q1", True) is False
+    assert admission_surface._take_spawn_senders(manager, "q1", True) == _sender("A")

@@ -877,8 +877,8 @@ class _ChatSlot:
     _row_senders: dict[str, tuple[str, ...]]
     #: The running turn's steers not refused so far, and its marks before the first
     #: (``turn_sender.steer_reached``): a refused one takes back only its own senders.
-    _turn_steer_holds: dict[object, tuple[tuple[str, ...], tuple[str, ...]]]
-    _turn_pre_steer: tuple[bool, bool, tuple[str, ...]] | None
+    _turn_steer_holds: dict[object, tuple[tuple[str, ...], bool]]
+    _turn_pre_steer: tuple[bool, bool, tuple[str, ...], tuple[str, ...]] | None
     #: The turn running now is one of a Bot's own check-ins (``goal_reminder.fire``).
     _turn_goal_checkin: bool
     #: The turn running now is one the agent started on its own between prompts

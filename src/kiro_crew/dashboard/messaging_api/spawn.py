@@ -1007,12 +1007,7 @@ async def api_spawn(request: web.Request) -> web.Response:
     from kiro_crew.shared_crew.admission_entry import admitted_scope
 
     _card_seen = bool(parent_session) and card_turn_seen(request, parent_session)
-    _follows = (
-        arrived_follows
-        and senders_known
-        and bool(parent_session)
-        and parent_session == caller_session
-    )
+    _follows = arrived_follows and bool(parent_session) and parent_session == caller_session
     with (
         admitted_scope(child_admission),
         deny_override.spawn_mode(state, _follows, arrived_senders),
@@ -1400,10 +1395,19 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     # kept conversation's first run resolved (the prelude's own inheritance
     # still ORs in the run's recorded flag for every other caller).
     silent = await _parent_run_is_silent(state, parent_session)
-    _follows = arrived_follows and bool(parent_session) and parent_session == caller_session
+    _follows = (
+        arrived_follows
+        and senders_known
+        and bool(parent_session)
+        and parent_session == caller_session
+    )
+    from kiro_crew.shared_crew import turn_sender
+
+    # Earlier runs whose senders no record names: whatever this starts rests on them.
+    _senders = turn_sender.merge(arrived_senders, () if senders_known else turn_sender.UNNAMED)
     with (
         admitted_scope(child_admission),
-        deny_override.spawn_mode(state, _follows, arrived_senders),
+        deny_override.spawn_mode(state, _follows, _senders),
         owner_grants.dispatching(arrived_withheld),
     ):
         info = await _continue_on_loop(
