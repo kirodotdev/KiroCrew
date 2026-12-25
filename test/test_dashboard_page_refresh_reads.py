@@ -23,7 +23,7 @@ def approved(monkeypatch, tmp_path) -> tuple[str, Any]:
     monkeypatch.setattr(paths, "config_dir", lambda: home)
     path = page_refresh.script_path("ada-bot", _SRC)
     path.parent.mkdir(parents=True)
-    path.write_text(_SRC)
+    path.write_bytes(_SRC.encode("utf-8"))
     return page_refresh.script_spec("ada-bot", _SRC), path
 
 
@@ -35,7 +35,7 @@ def test_an_untouched_file_is_intact(approved) -> None:
 def test_a_link_at_the_name_is_changed_even_to_the_approved_bytes(approved) -> None:
     spec, path = approved
     copy = path.parent / "elsewhere.py"
-    copy.write_text(_SRC)  # the very bytes the name hashes
+    copy.write_bytes(_SRC.encode("utf-8"))  # the very bytes the name hashes
     path.unlink()
     path.symlink_to(copy)
     assert page_refresh._file_state(spec)[0] == "changed"

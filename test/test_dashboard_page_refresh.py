@@ -353,7 +353,7 @@ def test_remove_scripts_refuses_a_slug_outside_the_root(monkeypatch, tmp_path, b
 
 def test_remove_scripts_does_not_follow_a_linked_bot_folder(monkeypatch, tmp_path) -> None:
     home, outside = _home(monkeypatch, tmp_path)
-    os.symlink(outside, home / "crons" / "dashboard-refresh" / "ada-bot")
+    make_dir_link(home / "crons" / "dashboard-refresh" / "ada-bot", outside)
     page_refresh.remove_scripts("ada-bot")
     assert (outside / _DIGEST_NAME).is_file()
 
@@ -774,7 +774,9 @@ def test_a_denial_that_could_not_be_written_leaves_the_file_unrepaired(
 
 def test_a_new_version_the_bot_applies_is_not_a_changed_script(monkeypatch, tmp_path) -> None:
     store, job = _approved_then_changed(monkeypatch, tmp_path)
-    page_refresh._spec_file(job.script).write_text(_SRC)  # the approved bytes, intact
+    page_refresh._spec_file(job.script).write_bytes(
+        _SRC.encode("utf-8")
+    )  # the approved bytes, intact
     newer = _SRC + "# v2\n"
     _applied(monkeypatch, tmp_path, 4, [{"type": "ci", "every_min": 10, "script": newer}])
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
@@ -1010,7 +1012,7 @@ def test_a_refresh_link_the_resolver_refuses_is_refused_not_failed(
     job.command = ""
     path = page_refresh._spec_file(job.script)
     outside = tmp_path / "elsewhere.py"
-    outside.write_text(_SRC)
+    outside.write_bytes(_SRC.encode("utf-8"))
     path.unlink()
     path.symlink_to(outside)
 
@@ -1213,7 +1215,7 @@ def test_a_link_on_the_scripts_path_is_never_followed(monkeypatch, tmp_path) -> 
     victim = outside / ("x_" + "0" * 64 + ".py")
     victim.write_text("keep me")
     (tmp_path / "crons" / "dashboard-refresh").mkdir(parents=True)
-    (tmp_path / "crons" / "dashboard-refresh" / "ada-bot").symlink_to(outside)
+    make_dir_link(tmp_path / "crons" / "dashboard-refresh" / "ada-bot", outside)
     _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
     with pytest.raises(OSError):
         asyncio.run(page_refresh.sync(_Store(), "ada-bot", "ada"))
