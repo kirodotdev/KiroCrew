@@ -13807,9 +13807,6 @@
         "pod_host_sign_in_desc_summary": "Les machines de test Dev Fleet se connectent en ton nom, sauf si elles ont leur propre connexion. Leurs chats comptent dans ton forfait.",
         "visual_refresh": "Refonte visuelle",
         "visual_refresh_desc": "Un nouveau style du tableau de bord, encore en cours. Rien n’a encore changé.",
-        "background_compaction": "Résumer à l'avance les longues discussions Kiro Agent",
-        "background_compaction_desc": "{{productName}} rédige à l'avance un résumé d'une longue discussion, pour qu'elle s'arrête moins souvent pour raccourcir son historique. Les tâches planifiées ne sont pas concernées.",
-        "background_compaction_cost": "Chaque résumé est une requête de plus au modèle de la discussion et consomme des crédits.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Ajoute des machines distantes gérées par Kiro au bouton Ajouter une Crew, dans Paramètres > Crew distante. Tant que tu utilises leur connexion d’entreprise, tu ne peux pas discuter avec l’agent sur cet ordinateur.",
         "app_browser_sdk": "Accès des apps au navigateur",
@@ -17949,7 +17946,11 @@
         "default_session_folder_none": "Aucun (non classé)",
         "default_session_folder_deleted": "Dossier supprimé",
         "default_session_folder_save_failed": "Impossible d'enregistrer le dossier par défaut. Réessaie.",
-        "default_session_folder_load_failed": "Impossible de charger tes dossiers de la barre latérale, ils ne sont donc pas listés ici."
+        "default_session_folder_load_failed": "Impossible de charger tes dossiers de la barre latérale, ils ne sont donc pas listés ici.",
+        "background_compaction": "Compacter les longues discussions en arrière-plan",
+        "background_compaction_desc": "{{productName}} rédige à l'avance un résumé d'une longue discussion, pour qu'elle s'arrête moins souvent pour raccourcir son historique. Les tâches planifiées ne sont pas concernées.",
+        "background_compaction_cost": "Chaque résumé est une requête de plus au modèle de la discussion et consomme des crédits.",
+        "failed_to_save_background_compaction": "Impossible d'enregistrer la compaction en arrière-plan"
       },
       "computerUsePanel": {
         "more_title": "Plus",

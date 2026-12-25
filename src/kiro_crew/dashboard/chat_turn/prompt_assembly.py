@@ -233,9 +233,9 @@ async def _session_replay_history(
             if _bg_seed is not None:
                 from kiro_crew import background_compaction_scope
 
-                if not background_compaction_scope.preview_on():
-                    # The preview was turned off since the switch: the ordinary tail.
-                    _reject_background_seed(session_key, "preview off")
+                if not background_compaction_scope.enabled():
+                    # The setting was turned off since the switch: the ordinary tail.
+                    _reject_background_seed(session_key, "setting off")
                     _bg_seed = None
             from kiro_crew.dashboard.background_compaction_rows import CorpusUnavailable
 

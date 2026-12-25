@@ -13807,9 +13807,6 @@
         "pod_host_sign_in_desc_summary": "Le macchine di test di Dev Fleet accedono come te, a meno che abbiano un proprio accesso. Le loro chat contano nel tuo piano.",
         "visual_refresh": "Rinnovo visivo",
         "visual_refresh_desc": "Un nuovo aspetto della dashboard, ancora in lavorazione. Per ora non cambia nulla.",
-        "background_compaction": "Riassumi in anticipo le chat lunghe di Kiro Agent",
-        "background_compaction_desc": "{{productName}} scrive in anticipo un riassunto di una chat lunga, così la chat si ferma meno spesso per accorciare la cronologia. Le attività pianificate non sono incluse.",
-        "background_compaction_cost": "Ogni riassunto è una richiesta in più al modello della chat e consuma crediti.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Aggiunge macchine remote gestite da Kiro ad Aggiungi Crew in Impostazioni > Crew remota. Finché usi il loro accesso aziendale, non puoi chattare con l’agente su questo computer.",
         "app_browser_sdk": "Accesso delle app al browser",
@@ -17949,7 +17946,11 @@
         "default_session_folder_none": "Nessuna (senza cartella)",
         "default_session_folder_deleted": "Cartella eliminata",
         "default_session_folder_save_failed": "Impossibile salvare la cartella predefinita. Riprova.",
-        "default_session_folder_load_failed": "Non è stato possibile caricare le tue cartelle della barra laterale, quindi non sono elencate qui."
+        "default_session_folder_load_failed": "Non è stato possibile caricare le tue cartelle della barra laterale, quindi non sono elencate qui.",
+        "background_compaction": "Compatta le chat lunghe in background",
+        "background_compaction_desc": "{{productName}} scrive in anticipo un riassunto di una chat lunga, così la chat si ferma meno spesso per accorciare la cronologia. Le attività pianificate non sono incluse.",
+        "background_compaction_cost": "Ogni riassunto è una richiesta in più al modello della chat e consuma crediti.",
+        "failed_to_save_background_compaction": "Impossibile salvare la compattazione in background"
       },
       "computerUsePanel": {
         "more_title": "Altro",

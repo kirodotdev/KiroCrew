@@ -13465,9 +13465,6 @@
         "pod_host_sign_in_desc_summary": "Dev-Fleet-Testrechner ohne eigene Anmeldung melden sich in deinem Namen an. Die Chats dieser Rechner zählen zu deinem Tarif.",
         "visual_refresh": "Visuelle Auffrischung",
         "visual_refresh_desc": "Ein neues Aussehen für das Dashboard, noch in Arbeit. Bisher ist nichts umgestaltet.",
-        "background_compaction": "Lange Chats mit Kiro Agent vorab zusammenfassen",
-        "background_compaction_desc": "{{productName}} schreibt vorab eine Zusammenfassung eines langen Chats, damit der Chat seltener anhält, um seinen Verlauf zu kürzen. Geplante Aufgaben sind nicht eingeschlossen.",
-        "background_compaction_cost": "Jede Zusammenfassung ist eine zusätzliche Anfrage an das Modell des Chats und verbraucht Credits.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Fügt unter Einstellungen > Remote-Crew bei „Crew hinzufügen“ von Kiro verwaltete entfernte Rechner hinzu. Solange du deren Firmenanmeldung nutzt, kannst du auf diesem Computer nicht mit dem Agenten chatten.",
         "app_browser_sdk": "App-Browserzugriff",
@@ -17497,7 +17494,11 @@
         "default_session_folder_none": "Keiner (ohne Ordner)",
         "default_session_folder_deleted": "Gelöschter Ordner",
         "default_session_folder_save_failed": "Der Standardordner konnte nicht gespeichert werden. Versuche es erneut.",
-        "default_session_folder_load_failed": "Deine Seitenleistenordner konnten nicht geladen werden, daher sind sie hier nicht aufgeführt."
+        "default_session_folder_load_failed": "Deine Seitenleistenordner konnten nicht geladen werden, daher sind sie hier nicht aufgeführt.",
+        "background_compaction": "Lange Chats im Hintergrund komprimieren",
+        "background_compaction_desc": "{{productName}} schreibt vorab eine Zusammenfassung eines langen Chats, damit der Chat seltener anhält, um seinen Verlauf zu kürzen. Geplante Aufgaben sind nicht eingeschlossen.",
+        "background_compaction_cost": "Jede Zusammenfassung ist eine zusätzliche Anfrage an das Modell des Chats und verbraucht Credits.",
+        "failed_to_save_background_compaction": "Hintergrund-Komprimierung konnte nicht gespeichert werden"
       },
       "computerUsePanel": {
         "more_title": "Mehr",

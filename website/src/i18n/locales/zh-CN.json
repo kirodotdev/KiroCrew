@@ -13123,9 +13123,6 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet 测试机器以你的身份登录，除非它们有自己的登录。它们的对话计入你的套餐。",
         "visual_refresh": "视觉焕新",
         "visual_refresh_desc": "正在制作的仪表板新外观。目前还没有任何变化。",
-        "background_compaction": "提前总结较长的 Kiro Agent 对话",
-        "background_compaction_desc": "{{productName}} 会提前为较长的对话写好摘要，对话因缩短历史而暂停的次数更少。不包括定时任务。",
-        "background_compaction_cost": "每次摘要会用对话的模型多发一次请求，会消耗额度。",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "在“设置 > 远程 Crew”的“添加 Crew”里加入由 Kiro 管理的远程机器。使用它们的公司登录期间，无法在这台电脑上与代理聊天。",
         "app_browser_sdk": "应用浏览器访问",
@@ -17045,7 +17042,11 @@
         "default_session_folder_none": "无（不归档）",
         "default_session_folder_deleted": "已删除的文件夹",
         "default_session_folder_save_failed": "无法保存默认文件夹。请重试。",
-        "default_session_folder_load_failed": "无法加载侧边栏文件夹，因此这里没有列出它们。"
+        "default_session_folder_load_failed": "无法加载侧边栏文件夹，因此这里没有列出它们。",
+        "background_compaction": "在后台压缩较长的对话",
+        "background_compaction_desc": "{{productName}} 会提前为较长的对话写好摘要，对话因缩短历史而暂停的次数更少。不包括定时任务。",
+        "background_compaction_cost": "每次摘要会用对话的模型多发一次请求，会消耗额度。",
+        "failed_to_save_background_compaction": "保存后台压缩失败"
       },
       "computerUsePanel": {
         "more_title": "更多",

@@ -14305,9 +14305,6 @@
         "visual_refresh_desc": "Pano için hazırlanmakta olan yeni bir görünüm. Henüz hiçbir şeyin stili değişmedi.",
         "widgets": "Telefon widget'ları",
         "widgets_desc": "Bot'lar, Panolarıyla birlikte ana ekran widget'ları kaydedebilir. Kiro Mobile uygulaması bunları henüz gösteremiyor.",
-        "background_compaction": "Uzun Kiro Agent sohbetlerini önceden özetle",
-        "background_compaction_desc": "{{productName}} uzun bir sohbetin özetini önceden yazar, böylece sohbet geçmişini kısaltmak için daha az durur. Zamanlanmış işler dahil değildir.",
-        "background_compaction_cost": "Her özet, sohbetin modeline bir istek daha gönderir ve kredi harcar.",
         "bot_messaging": "Bot mesajlaşma",
         "bot_messaging_desc": "Bot'larının ve insanların konuştuğu kanallar ve doğrudan mesajlar. Açıp kapattıktan sonra {{productName}}'u yeniden başlat.",
         "automations": "Otomasyonlar sekmesi",
@@ -19161,7 +19158,11 @@
         "which_model_new_sessions_start_with_pick_a_model_tip": "Ajanı bir model sabitlemediğinde yeni oturumların hangi modelle başlayacağını belirler. Ajan başına modeli Özelleştir → Botlar altında ayarlayın veya yalnızca o oturumda geçersiz kılmak için oturum içinde bir model seçin. Kendi modeli yapılandırılmış ajanlar bu ayarı yok sayar. “Varsayılan”, ajan yapılandırmasındaki modeli, hiçbiri yapılandırılmamışsa sistem varsayılanını kullanır. Bu ayarı değiştirmek, zaten açık olan oturumları etkilemez.",
         "which_part_of_a_subagent_s_stream_to_keep_when_i": "Bir alt ajanın tamamlanma olayı üst oturuma eklenirken akışının hangi bölümünün tutulacağını belirler. Baş, başlangıcı korur (varsayılan). Son, nihai özeti korur. Her ikisi, iki uçtan birer dilim alır ve aralarına bir işaret koyar.",
         "widget_density": "Pencere öğesi yoğunluğu",
-        "your_role": "Rolünüz"
+        "your_role": "Rolünüz",
+        "background_compaction": "Uzun sohbetleri arka planda sıkıştır",
+        "background_compaction_desc": "{{productName}} uzun bir sohbetin özetini önceden yazar, böylece sohbet geçmişini kısaltmak için daha az durur. Zamanlanmış işler dahil değildir.",
+        "background_compaction_cost": "Her özet, sohbetin modeline bir istek daha gönderir ve kredi harcar.",
+        "failed_to_save_background_compaction": "Arka plan sıkıştırması kaydedilemedi"
       },
       "computerUsePanel": {
         "also_capture_the_target_window_and_pass_its_file": "Hedef pencerenin görüntüsünü de alır ve dosya yolunu ajana verir. Ajan önce pencerenin denetimlerini okur. Parola alanı içeren pencerenin görüntüsü hiçbir zaman alınmaz.",

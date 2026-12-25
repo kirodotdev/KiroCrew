@@ -13807,9 +13807,6 @@
         "pod_host_sign_in_desc_summary": "Máquinas de teste do Dev Fleet entram como você, a menos que tenham login próprio. Os chats delas contam no seu plano.",
         "visual_refresh": "Renovação visual",
         "visual_refresh_desc": "Um novo visual do painel, ainda em desenvolvimento. Nada mudou ainda.",
-        "background_compaction": "Resumir com antecedência conversas longas do Kiro Agent",
-        "background_compaction_desc": "O {{productName}} escreve com antecedência um resumo de uma conversa longa, para que ela pare menos vezes para encurtar o histórico. Tarefas agendadas não são incluídas.",
-        "background_compaction_cost": "Cada resumo é uma solicitação extra ao modelo da conversa e consome créditos.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Adiciona máquinas remotas gerenciadas pelo Kiro a Adicionar Crew em Configurações > Crew remota. Enquanto você usa o login corporativo delas, não pode conversar com o agente neste computador.",
         "app_browser_sdk": "Acesso de apps ao navegador",
@@ -17949,7 +17946,11 @@
         "default_session_folder_none": "Nenhuma (sem pasta)",
         "default_session_folder_deleted": "Pasta excluída",
         "default_session_folder_save_failed": "Não foi possível salvar a pasta padrão. Tente novamente.",
-        "default_session_folder_load_failed": "Não foi possível carregar suas pastas da barra lateral, então elas não aparecem aqui."
+        "default_session_folder_load_failed": "Não foi possível carregar suas pastas da barra lateral, então elas não aparecem aqui.",
+        "background_compaction": "Compactar conversas longas em segundo plano",
+        "background_compaction_desc": "O {{productName}} escreve com antecedência um resumo de uma conversa longa, para que ela pare menos vezes para encurtar o histórico. Tarefas agendadas não são incluídas.",
+        "background_compaction_cost": "Cada resumo é uma solicitação extra ao modelo da conversa e consome créditos.",
+        "failed_to_save_background_compaction": "Falha ao salvar a compactação em segundo plano"
       },
       "computerUsePanel": {
         "more_title": "Mais",
