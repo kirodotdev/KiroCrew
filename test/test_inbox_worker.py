@@ -245,18 +245,17 @@ async def test_a_refused_save_is_not_taken_on_the_next_try(crew: Crew) -> None:
 async def test_a_long_closed_session_gets_every_row_once_in_order(crew: Crew) -> None:
     names = [str(n) for n in range(6)]
     crew.send(*names)
-    crew.patch.setattr("kiro_crew.channel_host.deliver._resolve_slot", _none)
-    for _ in range(50):
-        assert await crew.step() is False
-        crew.now += 3600
+    with crew.patch.context() as patch:
+        patch.setattr("kiro_crew.channel_host.deliver._resolve_slot", _none)
+        for _ in range(50):
+            assert await crew.step() is False
+            crew.now += 3600
     assert crew.first()["reason"] == "the session is not open" and crew.first()["attempt"] == 0
-    crew.patch.undo()
-    reopened = Crew(crew.root, crew.patch)
-    reopened.now = crew.now
-    reopened.open()
-    while await reopened.step() is not None:
+    crew.start()
+    crew.open()
+    while await crew.step() is not None:
         pass
-    assert [t.rsplit(" ", 1)[1] for t in reopened.turns] == names
+    assert [t.rsplit(" ", 1)[1] for t in crew.turns] == names
 
 
 async def _none(*args: Any) -> None:
@@ -649,6 +648,7 @@ async def test_the_gateway_start_and_stop_touch_it_only_when_set(
         assert calls == [{"build": _entry()}, "stopped"]
 
 
+@pytest.mark.xdist_group("portable_inbox_child")
 def test_with_no_inbox_nothing_of_it_is_imported(tmp_path: Path) -> None:
     run = subprocess.run(
         [

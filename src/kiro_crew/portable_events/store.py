@@ -209,10 +209,14 @@ class Account:
         with self._store.transaction() as db:
             self._own(db, address)
             old = db.execute(
-                "SELECT id, digest FROM delivery WHERE address=? AND sender=? AND dedupe=?",
+                """SELECT seq, id, digest, done FROM delivery
+                   WHERE address=? AND sender=? AND dedupe=?""",
                 (address, self._account, event["id"]),
             ).fetchone()
-            if old:
+            if old and old["done"] is not None and old["done"] < now - _KEEP_DONE_SECS:
+                # Kept longer than promised, because nothing was finished since.
+                self._drop(db, [old["seq"]])
+            elif old:
                 if old["digest"] != digest:
                     raise Fault("conflict")
                 return {"delivery_id": old["id"]}
@@ -240,12 +244,18 @@ class Account:
                ORDER BY done LIMIT 100""",
             (self._account,),
         ).fetchall()
-        gone = [
-            (row["seq"],)
-            for n, row in enumerate(oldest)
-            if n < over or row["done"] < now - _KEEP_DONE_SECS
-        ]
-        db.executemany("DELETE FROM delivery WHERE seq=?", gone)
+        self._drop(
+            db,
+            [
+                row["seq"]
+                for n, row in enumerate(oldest)
+                if n < over or row["done"] < now - _KEEP_DONE_SECS
+            ],
+        )
+
+    def _drop(self, db: sqlite3.Connection, gone: list[int]) -> None:
+        """Remove these finished rows of this account."""
+        db.executemany("DELETE FROM delivery WHERE seq=?", [(seq,) for seq in gone])
         db.execute(
             "UPDATE account SET finished=finished-? WHERE name=?", (len(gone), self._account)
         )

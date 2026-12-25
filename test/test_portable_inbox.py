@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import http.client
+import io
 import json
 import logging
 import os
@@ -12,7 +13,6 @@ import sqlite3
 import subprocess
 import sys
 import threading
-import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -214,6 +214,25 @@ def test_finished_rows_go_after_the_keep_time(store: SqliteStore, clock: Clock) 
     assert left == ["waits", "new"]
 
 
+@pytest.mark.parametrize("data", [EVENT["data"], {"text": "other"}])
+def test_an_id_is_new_again_after_the_keep_time(
+    store: SqliteStore, clock: Clock, data: dict
+) -> None:
+    """Also when nothing else was finished in between, which is what clears old rows."""
+    alice = store.for_account("alice")
+    address = alice.ensure(key="k")["address"]
+    old = alice.send(address=address, event=EVENT)
+    alice.ack(**held(alice.claim(address=address)))
+    clock.now += store_mod._KEEP_DONE_SECS
+    assert alice.send(address=address, event=EVENT) == old
+    clock.now += 1
+    assert alice.send(address=address, event={**EVENT, "data": data}) != old
+    row = alice.claim(address=address)
+    assert row is not None and row["event"]["data"] == data
+    used, size, finished = unread(store, "alice")
+    assert (used, finished) == (size, 0)
+
+
 def test_this_build_works_on_a_later_minor_and_back(tmp_path: Path) -> None:
     """A PR 1 build after an upgrade and a rollback: the 101 file has more in it."""
     path = tmp_path / "inbox.db"
@@ -317,6 +336,7 @@ def test_a_store_takes_turns_between_threads(store: SqliteStore, monkeypatch: An
     assert most == 1 and len(alice.backlog()["inboxes"]) == 64
 
 
+@pytest.mark.xdist_group("portable_inbox_child")
 def test_a_process_killed_inside_an_ack_keeps_the_row(tmp_path: Path) -> None:
     path = tmp_path / "inbox.db"
     code = """
@@ -428,44 +448,40 @@ def test_a_bad_tokens_file_is_refused(tmp_path: Path, text: str) -> None:
         read_tokens(path)
 
 
-def test_the_shell_command_sends_and_inspects(tmp_path: Path) -> None:
-    def run(*args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, "-m", "kiro_crew.portable_events", *args],
-            input=stdin,
-            capture_output=True,
-            encoding="utf-8",
-            timeout=default_timeout(),
-            cwd=tmp_path,
-        )
+@pytest.fixture
+def shell(tmp_path: Path, monkeypatch: Any) -> Callable[..., Any]:
+    """``shell(*args, stdin=)`` runs the command here, on a console that is cp1252."""
+    from kiro_crew.portable_events.__main__ import main
 
-    local = ("--db", str(tmp_path / "inbox.db"), "--account", "alice")
-    address = json.loads(run(*local, "create", "build").stdout)["address"]
-    sent = json.loads(run(*local, "send", address, stdin=json.dumps(EVENT)).stdout)
-    box = json.loads(run(*local, "backlog").stdout)["inboxes"][0]
-    assert box["waiting"] == 1 and box["first"]["id"] == sent["delivery_id"]
-    refused = run(*local, "send", "elsewhere", stdin=json.dumps(EVENT))
-    assert (refused.returncode, refused.stderr) == (1, "forbidden\n")
-
-
-def test_the_shell_command_works_on_any_code_page(tmp_path: Path) -> None:
     def run(*args: str, stdin: bytes = b"") -> Any:
-        done = subprocess.run(
-            [sys.executable, "-m", "kiro_crew.portable_events", *local, *args],
-            input=stdin,
-            capture_output=True,
-            env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"},
-            timeout=default_timeout(),
-            cwd=tmp_path,
-        )
-        assert done.returncode == 0, done.stderr
-        return json.loads(done.stdout)
+        local = ["--db", str(tmp_path / "inbox.db"), "--account", "alice"]
+        out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "argv", ["portable_events", *local, *args])
+            patch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin), encoding="cp1252"))
+            patch.setattr(sys, "stdout", out)
+            main()
+        out.flush()
+        return json.loads(out.buffer.getvalue())
 
-    local = ("--db", str(tmp_path / "inbox.db"), "--account", "alice")
+    return run
+
+
+def test_the_shell_command_sends_and_inspects(shell: Any, capsys: Any) -> None:
+    address = shell("create", "build")["address"]
+    sent = shell("send", address, stdin=json.dumps(EVENT).encode())
+    box = shell("backlog")["inboxes"][0]
+    assert box["waiting"] == 1 and box["first"]["id"] == sent["delivery_id"]
+    with pytest.raises(SystemExit) as refused:
+        shell("send", "elsewhere", stdin=json.dumps(EVENT).encode())
+    assert (refused.value.code, capsys.readouterr().err) == (1, "forbidden\n")
+
+
+def test_the_shell_command_works_on_any_code_page(shell: Any, tmp_path: Path) -> None:
     alice = SqliteStore(tmp_path / "inbox.db").for_account("alice")
-    made = run("create", "雪")
+    made = shell("create", "雪")
     assert made == alice.ensure(key="雪")
-    run("send", made["address"], stdin=json.dumps(EVENT, ensure_ascii=False).encode())
+    shell("send", made["address"], stdin=json.dumps(EVENT, ensure_ascii=False).encode())
     row = alice.claim(address=made["address"])
     assert row is not None and row["event"] == EVENT
 
@@ -622,9 +638,7 @@ def test_the_largest_backlog_is_read_in_small_answers(tmp_path: Path) -> None:
     assert largest < service._MAX_OUT // 4
 
 
-def test_the_shell_command_reads_every_page(tmp_path: Path, monkeypatch: Any, capsys: Any) -> None:
-    from kiro_crew.portable_events import __main__ as shell
-
+def test_the_shell_command_reads_every_page(shell: Any, tmp_path: Path, monkeypatch: Any) -> None:
     monkeypatch.setattr(store_mod, "_PAGE_ROWS", 2)
     alice = SqliteStore(tmp_path / "inbox.db").for_account("alice")
     ids = []
@@ -636,16 +650,10 @@ def test_the_shell_command_reads_every_page(tmp_path: Path, monkeypatch: Any, ca
             alice.park(**held(row), reason="bad")
             ids.append(row["delivery_id"])
 
-    def shown(*args: str) -> dict:
-        local = ["--db", str(tmp_path / "inbox.db"), "--account", "alice"]
-        monkeypatch.setattr(sys, "argv", ["x", *local, "backlog", *args])
-        shell.main()
-        return json.loads(capsys.readouterr().out)
-
-    boxes = shown()["inboxes"]
+    boxes = shell("backlog")["inboxes"]
     assert [box["key"] for box in boxes] == ["a", "b"]
     assert [[row["id"] for row in box["parked_rows"]] for box in boxes] == [ids[5:], ids[:5]]
-    assert [box["key"] for box in shown(address)["inboxes"]] == ["a"]
+    assert [box["key"] for box in shell("backlog", address)["inboxes"]] == ["a"]
 
 
 def test_a_row_from_a_service_has_the_limits_of_a_local_one(monkeypatch: Any) -> None:
@@ -835,25 +843,32 @@ def test_a_call_whose_caller_left_is_not_done(
 
 def test_the_service_works_on_a_few_calls_at_once(store: SqliteStore, monkeypatch: Any) -> None:
     monkeypatch.setattr(service, "_CONNECTIONS_MAX", 2)
-    lock, now, most = threading.Lock(), 0, 0
+    lock, end, now, most = threading.Lock(), threading.Event(), 0, 0
 
-    def slow_backlog(self: Any, **args: Any) -> dict:
+    def held_backlog(self: Any, **args: Any) -> dict:
         nonlocal now, most
         with lock:
             now += 1
             most = max(most, now)
-        time.sleep(0.05)  # The work of one call.
+        assert end.wait(timeout=default_timeout())
         with lock:
             now -= 1
         return {"next": None}
 
-    monkeypatch.setattr(store_mod.Account, "backlog", slow_backlog)
-    with running(store) as url, ThreadPoolExecutor(8) as pool:
-        port = Remote(url, "a" * 40, timeout=default_timeout())
-        assert list(pool.map(lambda _: port.backlog(), range(8))) == [{"next": None}] * 8
-    assert 1 <= most <= 2
+    monkeypatch.setattr(store_mod.Account, "backlog", held_backlog)
+    with serving(store) as server, ThreadPoolExecutor(8) as pool:
+        port = Remote(f"http://127.0.0.1:{server.server_port}", "a" * 40, timeout=default_timeout())
+        calls = [pool.submit(port.backlog) for _ in range(8)]
+        try:
+            wait_until(lambda: now == 2)
+            assert len(server._since) == 2 and not server._free.acquire(blocking=False)
+        finally:
+            end.set()
+        assert [call.result(timeout=default_timeout()) for call in calls] == [{"next": None}] * 8
+    assert most == 2
 
 
+@pytest.mark.xdist_group("portable_inbox_child")
 def test_the_service_starts_without_the_gateway(tmp_path: Path) -> None:
     code = (
         "import sys, kiro_crew.portable_events.http, kiro_crew.portable_events.worker;"
