@@ -169,7 +169,8 @@ def _take_end_marks(
         if sess.shell_ready or 0 <= found < len(probe) + said.start():
             # The shell says it once, just before it is ready. A second word, or one that
             # comes later, is another's: no mark can be trusted, so none is.
-            sess.end_mark_id, sess.run_end, sess.run_lines = "", None, 0
+            sess.end_mark_id, sess.run_end = "", None
+            sess.run_lines = sess.run_marks = 0
         else:
             sess.end_mark_id = said[1].decode("ascii")
     out, marks = bytearray(), []
@@ -216,7 +217,8 @@ def _note_end_mark(sess: _TerminalSession, at: int, status: int | None) -> None:
     so a run of N lines never writes more than N; a later one is another command's.
     """
     sess.run_took_line = False
-    if status in _STOPPED and (sess.run_end is None or sess.run_marks < sess.run_lines):
+    waits = sess.run_end is None or sess.run_marks < sess.run_lines
+    if status in _STOPPED and sess.run_lines and waits:
         # Stopped from elsewhere (`kill -STOP`), as after Ctrl-Z. A command that really
         # exits with that code only starts no turn. Also once typing has ended the count:
         # the prompt must not end that run.
@@ -226,10 +228,26 @@ def _note_end_mark(sess: _TerminalSession, at: int, status: int | None) -> None:
     if sess.run_suspended:
         # Ctrl-Z may have left the command suspended, whatever the line's status is
         # (`x; echo` goes on to the echo), and no later mark is surely its own.
-        sess.run_end, sess.run_lines = None, 0
+        sess.run_end, sess.run_lines = None, -1
         return
     sess.run_marks += 1
     sess.run_end = (at, status)
+
+
+#: What may leave something running or printing after the command: a lone ``&``, or a
+#: process substitution (``> >(tee log)``, ``<(x)``). Searched for in the whole
+#: text, quotes included.
+_LEAVES_WORK = re.compile(rb"[<>]\(|(?<![&<>|])&(?![&>])")
+
+
+def lines_to_mark(data: bytes) -> int:
+    """How many end marks a run sent as *data* waits for: one for each line.
+
+    None for a command that may leave work behind: the end of its line is not the end of
+    its output, so our marks count for nothing and what the terminal shows decides.
+    Bash takes a line at CR and at LF, so CRLF is two, the second blank.
+    """
+    return 0 if _LEAVES_WORK.search(data) else data.count(b"\r") + data.count(b"\n")
 
 
 def run_marked_end(sess: _TerminalSession, *, quiet: bool) -> bool:
@@ -264,4 +282,4 @@ def _settle_run_end(sess: _TerminalSession, data: bytes) -> None:
     if reading and run_marked_end(sess, quiet=True):
         sess.run_lines = sess.run_marks
     elif reading or (sess.run_lines > 1 and (b"\r" in data or b"\n" in data)):
-        sess.run_end, sess.run_lines = None, 0
+        sess.run_end, sess.run_lines = None, -1

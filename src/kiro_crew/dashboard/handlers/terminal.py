@@ -1492,6 +1492,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CHAINED,
         _END_MARK_MAX,
         _HAND_ON,
+        _LEAVES_WORK,
         _PROMPT_CODE_VAR,
         _PROMPT_LINE,
         _PROMPT_SETUP,
@@ -1500,6 +1501,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _note_end_mark,
         _settle_run_end,
         _take_end_marks,
+        lines_to_mark,
         run_marked_end,
     )
     from kiro_crew.dashboard.handlers.terminal_complete import (  # noqa: F401

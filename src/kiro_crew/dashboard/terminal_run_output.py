@@ -428,10 +428,6 @@ def _prompt_again(raw: bytes, prompt: list[str]) -> bool:
     return len(lines) >= 2 and _shape(lines[-1]) == _shape(prompt[-1])
 
 
-#: What may leave something running or printing after the command: a lone ``&``, or a
-#: process substitution (``> >(tee log)``, ``<(x)``). Searched for in the whole
-#: text, quotes included.
-_LEAVES_WORK = re.compile(r"[<>]\(|(?<![&<>|])&(?![&>])")
 #: One piece of a plain word: a character, a closed quote, or a variable.
 _PIECE = (
     r"(?:[^\s;&|<>()`'\"\\$!]|\\[^\n]|'[^'\n]*'|\$(?:\w+|\{\w+\}|[?#@*])"
@@ -565,7 +561,6 @@ async def collect(
     end: int | None = None
     poll = _POLL_SECONDS
     to_end = still_running is not None
-    marks_decide = _LEAVES_WORK.search(command) is None
     told, extended, exited = -1, False, 0.0
 
     def tell() -> None:
@@ -592,14 +587,14 @@ async def collect(
     ) -> bool:
         """Whether the run is over. The one place that decides it, by one of two rules.
 
-        1. This tab's own Bash marked it, which nothing a command prints can do. Not for a
-           command that may leave work behind: its end is not the end of its output.
+        1. This tab's own Bash marked it, which nothing a command prints can do. No mark is
+           counted for a command that may leave work behind (:func:`lines_to_mark`).
         2. Without that, *shown*: whether the shell's editor reads a line, and the
            output it reads it after. Also when the marks stop, as a lost hook leaves it.
            *child*: whether a child was seen before, None where the look is not live.
         """
         nonlocal end, status, interrupted
-        if marks_decide and run_marked_end(sess, quiet=quiet):
+        if run_marked_end(sess, quiet=quiet):
             end, status = sess.run_end
             interrupted = sess.run_output_next is not None and sess.run_output_next < end
             return True

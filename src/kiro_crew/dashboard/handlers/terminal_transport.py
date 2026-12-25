@@ -27,6 +27,7 @@ from kiro_crew.dashboard.handlers.terminal_bash_prompt import (
     _note_end_mark,
     _settle_run_end,
     _take_end_marks,
+    lines_to_mark,
 )
 from kiro_crew.dashboard.handlers.terminal_session import PASTE_OFF, PASTE_ON, run_editor_open
 
@@ -591,8 +592,7 @@ async def _write_terminal_input(
             if b"\r" in data or b"\n" in data:
                 # The first submitted line: in a Run in terminal tab, the command.
                 sess.run_output_from = sess.output_bytes
-                # Bash takes a line at each of them, so CRLF is two, the second blank.
-                sess.run_lines = data.count(b"\r") + data.count(b"\n")
+                sess.run_lines = lines_to_mark(data)
                 if sess.run is not None:
                     sess.run.send()
         elif sess.run_output_next is None and not _is_terminal_reply(data):

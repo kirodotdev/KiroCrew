@@ -178,7 +178,8 @@ class _TerminalSession:
     #: then may leave it suspended.
     run_suspended: bool = False
     run_accept_probe: bytes = b""
-    #: How many lines the run was sent as, and how many end marks came for them.
+    #: How many lines the run was sent as (0: no mark of ours counts for it; -1: typing
+    #: or a stop has ended the count), and how many end marks came for them.
     run_lines: int = 0
     run_marks: int = 0
     #: The last of those: the output offset it came at and the exit status, if known.
@@ -249,7 +250,7 @@ def line_editor_reading(sess: _TerminalSession) -> bool:
 
 def run_part_done(sess: _TerminalSession) -> bool:
     """Whether this tab's own end marks came for some lines of the run, but not for all:
-    also once typing has ended their count (``run_lines`` is 0 then)."""
+    also once typing has ended their count."""
     return 0 < sess.run_marks != sess.run_lines
 
 

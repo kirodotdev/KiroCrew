@@ -6984,7 +6984,7 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | N lines, each a command | N marks | either | at mark N | the last one's |
   | A loop, function or here-document over several lines | fewer than N | yes | the editor has taken all N lines and reads again | the last one's |
   | The same | fewer than N | no (Bash before 5.1, macOS 3.2) | no: a missed turn | - |
-  | A block whose last line asks, or where `read` or a program takes a later line of it as input | fewer than N | either | no: a missed turn | - |
+  | A block whose last line asks, or where `read` (not `read -e`, whose line the editor takes) or a program takes a later line of it as input | fewer than N | either | no: a missed turn | - |
   | Any that may leave work behind: a lone `&`, `>(` or `<(` in its text, quotes included (`cmd &`, `(cmd &)`, `make > >(tee log)`) | not counted | either | by what the terminal shows, so no; a plain command with a quoted `&` does | not known |
   | Any that changed `$!` (a function that starts a job), or in a shell whose own output or errors go through a reader (`exec > >(tee log)`) | no | either | by what the terminal shows | not known |
   | Ctrl-Z was typed into it, or the mark says it was stopped (128 + `SIGSTOP`, `SIGTSTP`, `SIGTTIN` or `SIGTTOU`, as after `kill -STOP`); a command that really exits with such a code too | any | either | no | - |

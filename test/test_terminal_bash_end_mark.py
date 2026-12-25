@@ -756,14 +756,23 @@ async def test_a_gateway_started_from_a_dock_tab_gets_one_mark_a_line(real_tab, 
         "errors through a reader",
     ],
 )
-async def test_no_mark_once_work_may_be_left_behind(real_tab, profile, command):
+async def test_no_mark_once_work_may_be_left_behind(real_tab, monkeypatch, profile, command):
+    """Seen where the marks are taken out: the text of some of these stops the count, too."""
+    take, seen = terminal._take_end_marks, []
+
+    def note(sess, data):
+        data, marks = take(sess, data)
+        seen.extend(marks if sess.run_output_from is not None else [])
+        return data, marks
+
+    monkeypatch.setattr(terminal, "_take_end_marks", note)
     async with real_tab(profile) as tab:
         sess = tab.sess
         await tab.ws.send_bytes(command.encode() + b"\n")
         await async_wait_until(lambda: sess.run_output_from is not None)
         await tab.ws.send_bytes(b"echo do''ne\n")
         await async_wait_until(lambda: b"done" in tab.seen.split(b"do''ne")[-1])
-        assert sess.run_marks == command.startswith("echo a")
+        assert len(seen) == command.startswith("echo a")
 
 
 @real_bash
@@ -895,7 +904,7 @@ async def test_an_answer_sent_while_the_browser_is_slow_ends_nothing(instant, mo
 @pytest.mark.parametrize("still_busy", [False, True], ids=["read again", "wedged"])
 @pytest.mark.parametrize(
     "shell,command",
-    [("/bin/zsh", "ls"), ("/bin/bash", "ls"), ("/bin/bash", "ls 'a&b'")],
+    [("/bin/zsh", "ls"), ("/bin/bash", "ls"), ("/bin/bash", "ls 'a&b'\nls")],
     ids=["zsh", "hook lost", "mark not used"],
 )
 async def test_a_slow_browser_changes_nothing_where_the_prompt_decides(
@@ -937,7 +946,7 @@ async def test_a_command_stopped_from_elsewhere_has_not_ended(real_tab):
         sess = tab.sess
         await tab.ws.send_bytes(b"sh -c 'kill -STOP $$; echo LA''TER'\n")
         await async_wait_until(lambda: sess.run_suspended)
-        assert (sess.run_end, sess.run_lines, b"LATER" in tab.seen) == (None, 0, False)
+        assert (sess.run_end, sess.run_lines, b"LATER" in tab.seen) == (None, -1, False)
         await tab.ws.send_bytes(b"kill -KILL %1\n")
 
 
