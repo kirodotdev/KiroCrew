@@ -95,6 +95,7 @@ _SESSION_ROOT_DIRNAME = "goose-session-root"
 _ROOT_UNLINKED = frozenset(
     {"permission.yaml", "permission.yaml.lock", "config.yaml", "config.yaml.lock"}
 )
+_WINDOWS_ROOT_UNLINKED = frozenset({"secrets.yaml", "secrets.yaml.lock"})
 # goose's platform extensions a Crew-built home switches off. ``summon`` serves
 # ``delegate``, whose sub-agent's tool calls reach the client with no tool identity
 # (measured on goose 1.61.1: the ``delegate`` call itself asked; the sub-agent's shell
@@ -175,8 +176,9 @@ def build_side_goose_root(source_config_dir: Path, parent: Path) -> Path:
 
     The new ``config`` directory links every entry of the user's own config
     directory (provider secrets, OAuth tokens, custom providers) except
-    ``permission.yaml``, and carries a copy of ``config.yaml`` whose ``extensions``
-    block only switches off :data:`_DISABLED_PLATFORM_EXTENSIONS`. ``data`` and
+    ``permission.yaml`` and, on Windows, ``secrets.yaml`` and its lock. It
+    carries a copy of ``config.yaml`` whose ``extensions`` block only switches
+    off :data:`_DISABLED_PLATFORM_EXTENSIONS`. ``data`` and
     ``state`` start empty. Any earlier home at the same path is removed first, so
     one spawn never inherits another's grants.
 
@@ -255,11 +257,14 @@ def _build_goose_root(source_config_dir: Path, root: Path, linked: Mapping[str, 
     for name, target in linked.items():
         mkdirs_owner_only(target)
         _link_entry(target, root / name)
+    unlinked = (
+        _ROOT_UNLINKED | _WINDOWS_ROOT_UNLINKED if platform_compat.IS_WINDOWS else _ROOT_UNLINKED
+    )
     if source_config_dir.is_dir():
         for entry in sorted(source_config_dir.iterdir()):
             # Case-folded: on case-insensitive storage ``Permission.yaml`` is the
             # file goose opens as ``permission.yaml``.
-            if entry.name.casefold() in _ROOT_UNLINKED:
+            if entry.name.casefold() in unlinked:
                 continue
             _link_entry(entry, config_dir / entry.name)
     data: Any = {}
@@ -364,8 +369,7 @@ class GooseLaunch(ProcessAdapter):
         :func:`build_session_goose_root`. FAIL CLOSED: a session with no scratch
         window, or on a host where no home can be built, is refused, never started
         on the user's own home, where ``permission.yaml`` can pre-approve a tool and
-        ``delegate`` runs a sub-agent whose calls name no tool. On Windows a goose
-        whose config folder holds ``secrets.yaml`` is refused too.
+        ``delegate`` runs a sub-agent whose calls name no tool.
         """
         self.apply_spawn_env(env)
         if self._session_scratch is None:
@@ -377,16 +381,6 @@ class GooseLaunch(ProcessAdapter):
             raise AcpError(
                 f"{what} needs its own scratch directory for a separate goose home, "
                 f"and none was allocated; {refused}."
-            )
-        secrets = goose_config_dir(env) / "secrets.yaml"
-        if platform_compat.IS_WINDOWS and await to_thread(secrets.is_file):
-            raise AcpError(
-                f"on Windows {what} cannot start while goose's secrets.yaml "
-                f"({secrets}) exists; {refused}. Move secrets.yaml out of that folder. "
-                "Then use a locally served model, or run `goose configure` with "
-                "GOOSE_DISABLE_KEYRING unset, and start a new chat.",
-                transient=False,
-                user_worded=True,
             )
         if self._side_read_only:
             root = await to_thread(build_side_goose_root, goose_config_dir(env), Path(scratch))
