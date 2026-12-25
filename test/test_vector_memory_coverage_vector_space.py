@@ -479,7 +479,7 @@ class TestLessonDedupPaths:
     @pytest.mark.parametrize(
         ("taught", "submitted", "cosine", "reason"),
         [
-            # A near-duplicate by cosine: the pre-pass no longer leaves the row to the scan.
+            # A near-duplicate by cosine: the pre-pass does not leave the row to the scan.
             ("Use tab", "Always use tabs", 0.95, "semantic_similarity"),
             # Half the keywords shared ("config" of "config", "lint" / "linting").
             ("Config lint", "Config linting", 0.0, "higher_authority_overlap"),
