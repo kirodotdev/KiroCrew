@@ -7,6 +7,11 @@ import { isSystemNoticeRow } from '../../lib/systemNotice'
 import { injectOpensTurn } from './RecoveryCard'
 import { liveWakeStart, wakeTurnStartingAt, type LiveWake, type WakeOrigin } from './backgroundTasks/wakeRows'
 
+/** The role a call's MCP App is drawn under in a crewmate's chat
+ *  (`crewmateLiveCards`). `ChatMessageList` keeps such a row out of every turn
+ *  block: moving it into one remounts the iframe, which reloads the app. */
+export const CREWMATE_MCP_APP_ROLE = 'crewmate_mcp_app'
+
 /** Roles that fold into a collapsible group in the turn view. Thinking is NOT
  *  here: it carries real content and renders as its own standalone block (a
  *  content-bearing reasoning trace), so grouping it into the "N tool calls"

@@ -9,7 +9,7 @@ import { useLanguage } from '../../i18n/LanguageProvider'
 import { deriveShellSummary, pickToolLabel } from '../../utils/toolLabel'
 import { deriveToolCallTitle, relDisplayPath } from '../../utils/toolCallTitle'
 import { showInvisible } from '../../utils/invisibleText'
-import { LoaderCircle, CircleSlash, CircleAlert, CircleDot, Lock, PanelRight, ChevronDown, AppWindow } from 'lucide-react'
+import { LoaderCircle, CircleSlash, CircleAlert, CircleDot, Lock, ChevronDown } from 'lucide-react'
 import { SidePanelGlyph } from '../../components/SidePanelGlyph'
 import ErrorNotice from '../../components/ErrorNotice'
 import { lazyRetry } from '../../components/lazyRetry'
@@ -28,7 +28,7 @@ import { isSafePath } from '../../utils/safePath'
 import { usePathKind } from '../../hooks/usePathKind'
 import { ChatProjectDirCtx } from '../../components/markdown/contexts'
 import { joinProjectRelative } from '../../components/markdown/pathReferences'
-import McpAppFrame from '../../components/McpAppFrame'
+import McpAppSlot from './McpAppSlot'
 import DiffBlock, { extractFilePath as extractDiffHeaderPath } from '../../components/DiffBlock'
 import { presentToolDiff } from './toolDiff'
 import { FileDiff, CircleCheck } from 'lucide-react'
@@ -1534,53 +1534,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
       {isDone && !denied && computerUseSetupNeeded({ mcpServer, trustedToolName, output }) && <ComputerUseSetupLink />}
       {cronForkOffer && <CronForkHint />}
 
-      {/* MCP App (SEP-1865): inline sandboxed render attached to this tool
-          call. Appears below the details panel; presence is driven by the
-          `mcp_app_render` WS event stored in chat.mcpApps. */}
-      {/* With dashboard.mcp_app_panel on, the app is hosted by its own side-panel
-          tab instead of here. The bubble keeps a compact affordance: a
-          historical transcript has no live panel, and an empty gap where a
-          diagram used to be reads as a broken render. Clicking it re-focuses —
-          or re-creates — the tab, which is the route back after the user closes
-          it, since auto-open does not re-open a tab they dismissed. */}
-      {mcpApp ? (appInPanel
-        ? (
-          <button
-            type="button"
-            onClick={() => { if (toolCallId) onOpenApp?.(toolCallId) }}
-            className="mt-1.5 flex items-center gap-2 px-1.5 py-0.5 -ml-1.5 rounded text-[12px] leading-5 text-muted hover:text-text hover:bg-bg-hover bg-transparent border-none cursor-pointer transition-colors focus-ring-accent"
-          >
-            <PanelRight size={13} aria-hidden />
-            <span>{i18nT('pages.chat.toolCallLine.opened_in_the_side_panel')}</span>
-          </button>
-        )
-        : <McpAppFrame payload={mcpApp} />)
-        /* The app this call produced is not on screen. Say so where the frame
-           would have been: the tool's own text survives a reload and can
-           describe a diagram the reader cannot see, and an unmarked gap gives
-           them no way to tell a degraded view from a turn that was only ever
-           text. The copy names the outcome and the way back rather than the
-           cause, because the causes differ (reload, eviction, a guest socket,
-           an unattended run) while the remedy is one: ask the agent again.
-           Plain content rather than an ErrorNotice -- nothing failed, and this
-           is the designed lifecycle. */
-        : hadMcpApp && isFirstRowForCall && (
-          <div className="mt-1.5 flex items-center gap-2 px-1.5 py-0.5 -ml-1.5 text-[12px] leading-5 text-muted">
-            <AppWindow size={13} aria-hidden />
-            {/* Name the app when the ROW knows which one it was -- `noticeServer`,
-                the row's own persisted `meta.mcp_server` (`_tool_identity_fields`),
-                never the log-preferring `mcpServer`, which a reused `tool_call_id`
-                can point at a newer call's server. It survives a reload for the
-                same reason, which matters because a reload is the main way this
-                notice is reached. The backend omits the field rather than sending
-                it empty when it has no identity, and the generic string covers
-                exactly that case. Two notices in one transcript then name two
-                different apps instead of reading as one app reported twice. */}
-            <span>{noticeServer
-              ? i18nT('pages.chat.toolCallLine.app_not_viewable_here_named', { server: noticeServer })
-              : i18nT('pages.chat.toolCallLine.app_not_viewable_here')}</span>
-          </div>
-        )}
+      <McpAppSlot payload={mcpApp} notice={hadMcpApp && isFirstRowForCall} server={noticeServer} toolCallId={toolCallId} appInPanel={appInPanel} onOpenApp={onOpenApp} />
     </motion.div>
   )
 }
