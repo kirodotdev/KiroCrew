@@ -13,7 +13,12 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.server import DashboardState, KiroCrewConfig, logger
+    from kiro_crew.dashboard.server import (
+        DashboardState,
+        KiroCrewConfig,
+        hold_file_to_ring,
+        logger,
+    )
 
 
 def _register_config_watch(
@@ -266,7 +271,8 @@ def _register_config_watch(
         state.push_refresh("agents")
 
     def _recheck_owner_wakes(change: ConfigChange) -> None:
-        # A Bot that was deleted or lost its approval mode ends the wakes it holds.
+        # A Bot that was deleted, lost its approval mode or has another chat now ends the
+        # wakes it holds.
         from kiro_crew.dashboard.crew_api_owner_bot_wake import recheck
 
         recheck(state)
@@ -348,6 +354,21 @@ def _register_config_watch(
         # another dashboard reaches every open one only through this frame.
         if change.touched("decisions"):
             state.push_refresh("decisions")
+
+    smart_notification_keys = ("dashboard.smart_notification", "session_summary.enabled")
+
+    def _push_smart_notification(change: ConfigChange) -> None:
+        # The bell, its badge, the banner and the sounds read the saved value off the
+        # shared config query, so a switch set from the CLI, $EDITOR or another
+        # dashboard redraws every open one only through a refresh frame. Delivery
+        # reads it from the live snapshot at each note and needs nothing here. The bell's
+        # briefs carry a chat's summary only while session summaries are on.
+        if change.touched(*smart_notification_keys):
+            state.push_refresh("config")
+        # The file is held to the rule it was written under, so a restart keeps the notes
+        # the running gateway lists.
+        if change.old is not None and change.touched("dashboard.smart_notification"):
+            hold_file_to_ring(on=change.old.dashboard.smart_notification)
 
     sandbox_posture_keys = ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
 
@@ -631,6 +652,11 @@ def _register_config_watch(
         ),
         live.subscribe("decisions", callback=_push_decisions, name="decisions.card"),
         live.subscribe(
+            *smart_notification_keys,
+            callback=_push_smart_notification,
+            name="dashboard.smart_notification",
+        ),
+        live.subscribe(
             *sandbox_posture_keys, callback=_push_sandbox_posture, name="agent.sandbox.posture"
         ),
         live.subscribe(
@@ -725,6 +751,15 @@ def _kick_config_watch(app: web.Application, state: DashboardState) -> None:
         watcher.prime(initial)
 
     async def _start() -> None:
+        # The setting is known now: the notification boot load, which kept what either
+        # ring rule keeps, is held to the one rule (the in-memory trim each delivery
+        # runs, ``inbox.kept_in_ring``). Here rather than on the boot path.
+        try:
+            coordinator = getattr(state, "_notification_coordinator", None)
+            if coordinator is not None and live.snapshot() is not None:
+                coordinator._trim_held_notes(state)
+        except Exception:  # noqa: BLE001 — the next delivery trims again
+            logger.warning("Notification ring trim failed to run", exc_info=True)
         current = initial
         try:
             current = live.snapshot() or initial

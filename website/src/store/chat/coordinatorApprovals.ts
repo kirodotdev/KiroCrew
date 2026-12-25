@@ -25,6 +25,14 @@ export function isPendingCoordinatorApproval(m: ChatMessage): boolean {
     && typeof aid === 'string' && aid !== ''
 }
 
+/** A pending card that no turn's end and no later message settles: a coordinator
+ *  card waits on its registry, and an `outlives_turn` card stays open after its
+ *  turn went on without the answer. The server says when either one is settled. */
+export function cardOutlivesTurn(m: ChatMessage): boolean {
+  return isPendingCoordinatorApproval(m)
+    || (m.role === 'permission' && m.meta?.outlives_turn === '1' && !m.meta.resolved && !!m.meta.approval_id)
+}
+
 /** *next* with every pending coordinator row of *prior* that it does not carry.
  *
  *  For a reducer that rebuilds a chat from a server page: the page cannot hold

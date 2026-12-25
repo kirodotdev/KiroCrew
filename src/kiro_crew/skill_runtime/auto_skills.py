@@ -256,7 +256,8 @@ def update_auto_skill(
     # dropping ``pinned`` would silently remove the skill's archival exemption;
     # dropping ``inject_on_trigger`` would turn full-body injection back on for
     # a skill the user had made pointer-only — a setting undoing itself behind
-    # an unrelated refine.
+    # an unrelated refine. Dropping ``disable-model-invocation`` would offer the
+    # model a skill only the user may start.
     _carry: list[str] = []
     _ver = existing_meta.get("version", "")
     try:
@@ -269,6 +270,8 @@ def update_auto_skill(
         _carry.append("pinned: true")
     if str(existing_meta.get("inject_on_trigger", "")).strip().lower() == "false":
         _carry.append("inject_on_trigger: false")
+    if sk.invocation_disabled(existing_meta):
+        _carry.append("disable-model-invocation: true")
     if _carry:
         content = content.replace("\n---\n", "\n" + "\n".join(_carry) + "\n---\n", 1)
     # Atomic replace through update_skill's pinned-directory write, which keeps
@@ -523,10 +526,11 @@ def run_skill_lifecycle(
         hits, anchor = loader._auto_activity(key, s["path"], meta)
         pinned = sk.frontmatter_pinned(meta)
         slug = key.split("/")[-1]
+        # ``$name`` starts a skill by its own name too, in any case.
+        spellings = {key, slug, slug.casefold(), str(meta.get("name", "")).strip().casefold()}
         exempt_row = (
             pinned
-            or key in cron_referenced
-            or slug in cron_referenced
+            or not spellings.isdisjoint(cron_referenced)
             or key in extra_exempt
             or slug in extra_exempt
         )

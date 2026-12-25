@@ -325,6 +325,39 @@ def test_wecom_listed_transcript_keeps_the_operator_agent(tmp_path, monkeypatch)
     assert meta.get("agent") == "kirocrew"
 
 
+# ── The key alone says a guest's session is one: a dashboard turn starts it by its key ──
+
+
+def _keys(channel: str, tmp_path, monkeypatch) -> tuple[str, str]:
+    """The session keys *channel* builds for a guest and for a listed sender."""
+    if channel == "whatsapp":
+        from test_whatsapp_dispatch import _make as _whatsapp
+
+        d, scope = _whatsapp()[0], "447711111111@s.whatsapp.net"
+        return d._session_key(scope, is_operator=False), d._session_key(scope)
+    if channel == "weixin":
+        d = _weixin(tmp_path, monkeypatch, dm_policy="open", allowed=["owner-1"])[0]
+        return d._session_key("stranger-1"), d._session_key("owner-1")
+    d = _wecom(monkeypatch, allow_all=True, allowed=["alice"])[0]
+    return d._session_key("mallory"), d._session_key("alice")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["weixin", "wecom", "whatsapp"])
+async def test_a_dashboard_start_knows_a_guests_session_by_its_key(channel, tmp_path, monkeypatch):
+    from kiro_crew.messaging.dispatch import guest_allocation_kwargs, is_guest_session_key
+    from kiro_crew.messaging.dispatch_tools import _toolless_turn_work_dir
+
+    guest, listed = _keys(channel, tmp_path, monkeypatch)
+    assert (is_guest_session_key(guest), is_guest_session_key(listed)) == (True, False)
+    as_the_channel = {"crew_agent": "", "cwd": str(_toolless_turn_work_dir(guest))}
+    assert await guest_allocation_kwargs(guest, TOOLLESS_TURN_AGENT) == as_the_channel
+    # A guest's tab on another agent, and a listed sender's tab on this one: neither is a
+    # start the channel makes.
+    assert await guest_allocation_kwargs(guest, "shop-helper") == {}
+    assert await guest_allocation_kwargs(listed, TOOLLESS_TURN_AGENT) == {}
+
+
 # ── Generation seed: the guest bucket counts, so /new after a restart never reuses it ──
 
 

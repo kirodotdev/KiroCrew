@@ -7,10 +7,11 @@
  * with `waiting_until`), so stubbing that response renders the real page: real
  * classes, real Tailwind output, real theme tokens.
  *
- * Three scenes: `rows` is the job list with one job waiting to start, one
+ * Four scenes: `rows` is the job list with one job waiting to start, one
  * executing and one idle; `panel` is the job panel's banner in the waiting and
  * the executing state; `backoff` is the job list with two failing jobs, one
- * whose failure delay ends while the page is open and one still delayed.
+ * whose failure delay ends while the page is open and one still delayed;
+ * `missed` is a paused one-shot whose time passes while the page is open.
  *
  * Theme via query string: ?theme=dark|light
  */
@@ -68,6 +69,8 @@ const failing = { last_status: 'error', last_run_ts: NOW - 540, consecutive_fail
 const JOBS = scene === 'backoff' ? [
   job('back0001', 'delay-just-ended', { ...failing, failure_backoff_until: NOW + 1, next_run_ts: NOW + 240 }),
   job('back0002', 'delay-still-ahead', { ...failing, failure_backoff_until: NOW + 1800, next_run_ts: NOW + 1860 }),
+] : scene === 'missed' ? [
+  job('miss0001', 'book-the-room', { enabled: false, user_paused: true, cron_expr: null, schedule: 'at 09:00 AM UTC', at: NOW + 1, next_run_ts: null }),
 ] : [
   job('wait0001', 'nightly-export', { is_running: true, running_since: DUE, waiting_until: STARTS_AT }),
   job('run00001', 'nightly-backup', { is_running: true, running_since: DUE }),

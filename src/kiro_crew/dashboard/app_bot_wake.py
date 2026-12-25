@@ -105,6 +105,7 @@ async def request_wake(state: Any, app: str, slug: str, ref: str) -> str:
     if state is None:
         return NO_THREAD
     from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.crew_api_owner_bot_wake import is_owner_entry
     from kiro_crew.dashboard.handlers.members import _resolve, _thread_key
 
     # The same lookups the app's roster reads, off the loop (config and binding IO).
@@ -135,12 +136,19 @@ async def request_wake(state: Any, app: str, slug: str, ref: str) -> str:
         create_rate_limit.APP_BOT_WAKE, f"{app}/{slug}", now=_now()
     ):
         return RATE_LIMITED
+    # Every app's refs go in one turn; the owner's program's are a turn of their own.
+    first = next(iter(held.get(key, ())), app)
+    ready = (
+        mate_thread_wakes._idle(slot)
+        and not mate_thread_wakes.wake_held(state, key, slot)
+        and not mate_thread_wakes.goes_before_wakes(state, key)
+        and not is_owner_entry(first)
+    )
     refs = held.setdefault(key, {}).setdefault(app, [])
     if ref not in refs:
         refs.append(ref)
-    idle = mate_thread_wakes._idle(slot) and not mate_thread_wakes.wake_held(state, key, slot)
     mate_thread_wakes.schedule_flush(state, key)
-    return STARTED if idle else QUEUED
+    return STARTED if ready else QUEUED
 
 
 __all__ = [

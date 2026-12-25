@@ -180,6 +180,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, slot_key: 'str', msg: 'dict') -> 'None'",
     ),
+    "_redact_brief": (
+        "function",
+        False,
+        False,
+        "(self, brief: 'dict[str, str] | None') -> 'dict[str, str]'",
+    ),
     "_redact_questions": (
         "function",
         False,
@@ -284,7 +290,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         True,
         False,
-        "(self, hidden: 'Callable[[dict[str, Any]], bool]') -> 'bool'",
+        "(self, hidden: 'Callable[[dict[str, Any]], bool] | None') -> 'list[Any] | None'",
     ),
     "add_fold_watch_listener": (
         "function",
@@ -528,7 +534,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "url: 'str | None' = None, actions: 'list[dict[str, Any]] | None' = None, channel: "
         "'str | None' = None, member: 'dict[str, str] | None' = None, publisher_session: "
         "'str | None' = None, i18n: 'dict[str, Any] | None' = None, dnd_exempt: 'bool' = "
-        "False) -> 'None'",
+        "False, waits_on_person: 'bool' = False, kas_ask: 'str' = '') -> 'dict[str, Any] | None'",
     ),
     "notify_dashboard_card": (
         "function",
@@ -541,7 +547,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         True,
         False,
         "(self, ask_id: 'str', slot_key: 'str', session_key: 'str', questions: "
-        "'list[dict]') -> 'int | None'",
+        "'list[dict]', brief: 'dict[str, str] | None' = None) -> 'int | None'",
     ),
     "pending_coordinator_approvals": (
         "function",
@@ -677,7 +683,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         True,
         False,
         "(self, ask_id: 'str', slot_key: 'str', questions: 'list[dict]', "
-        "timeout: 'int | None' = None) -> 'dict[str, str] | None'",
+        "timeout: 'int | None' = None, brief: 'dict[str, str] | None' = None) -> "
+        "'dict[str, str] | None'",
     ),
     "reseed_slot_counter": ("function", False, False, "(self) -> 'None'"),
     "resolve_approval": (

@@ -23,8 +23,8 @@ export function noteLinkLocalSlot(url: string): string {
 }
 
 /**
- * Open a note's dashboard link, as the bell feed, the banner and the detail
- * panel do. The link is navigated to as written, so the rest of its query (a
+ * Open a note's dashboard link, as the bell feed and inbox, the banner and the
+ * detail panel do. The link is navigated to as written, so the rest of its query (a
  * session link's `prefill`, a crew address's `crewSid`) reaches the page it
  * names. A local session link first opens that session the way an in-app link
  * does (`switchOrResumeLinkedSession`), because ChatPage reads `?sid=` only while

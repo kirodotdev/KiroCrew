@@ -523,8 +523,9 @@ def test_revoked_store_locks_the_file_down_to_its_owner(tmp_path, monkeypatch) -
         "lockdown replaces the DACL rather than setting it at create time, so "
         "the nonces would sit under the parent-inherited DACL until it landed"
     )
-    assert locked_path.startswith(
-        str(state_path)
+    # The store's own temp, beside the state file under a random name.
+    assert os.path.dirname(locked_path) == str(
+        state_path.parent
     ), f"locked down {locked_path}, which is not the store's own temp file"
 
     # The store still works, and on POSIX the resulting mode is observable.

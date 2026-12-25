@@ -99,7 +99,9 @@ def install_root_targets_for(package_dir: str) -> list[str]:
     ``site-packages`` (or ``dist-packages``) directory: an installer copied it there (a wheel, the desktop
     bundle's embedded interpreter). The seal is the package directory itself, which
     holds the gateway's own sources and its served static assets (``static/dist`` with
-    the precompressed ``.br``/``.gz`` siblings). The surrounding ``site-packages`` and
+    the precompressed ``.br``/``.gz`` siblings). A universal macOS backend serves that
+    bundle from one copy beside both backends instead (:func:`served_dist.shared_dist_dir`),
+    so its seal names that directory too. The surrounding ``site-packages`` and
     the rest of the environment (its ``bin`` scripts, ``pyvenv.cfg``, other
     distributions, ``.pth`` files) stay writable to the child: sandboxed provisioning
     steps (an optional extra, an app's Python build) install into that same
@@ -119,10 +121,13 @@ def install_root_targets_for(package_dir: str) -> list[str]:
 
 def _install_root_targets_with(package_dir: str, paths: ModuleType) -> list[str]:
     """:func:`install_root_targets_for` against one platform's path module."""
+    from kiro_crew.served_dist import shared_dist_dir
+
     normalized = paths.normpath(paths.abspath(package_dir))
     parent = paths.basename(paths.dirname(normalized))
     if paths.normcase(parent) in _PACKAGED_INSTALL_DIR_NAMES:
-        return [normalized]
+        shared = shared_dist_dir(Path(normalized))
+        return [normalized] + ([paths.normpath(str(shared))] if shared is not None else [])
     return []
 
 

@@ -953,10 +953,11 @@ def get_or_create_slot(
                 slot.linked_session_key = resolved
                 self.note_crew_log_class(slot)
     # The history key is final now: share the binding of any live alias on it, so
-    # this slot and its peers hold one project directory for their one session.
+    # this slot and its peers hold one project directory for their one session. Its
+    # saved line, if it has one, is the caller's to read next.
     from kiro_crew.dashboard.transcript_binding import bind_transcript
 
-    bind_transcript(self, slot)
+    bind_transcript(self, slot, line_pending=True)
     try:
         if self.sessions:
             from kiro_crew.dashboard.chat_utils import effective_session_key

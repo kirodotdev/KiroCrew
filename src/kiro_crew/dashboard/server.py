@@ -22,7 +22,7 @@ from urllib.parse import quote  # noqa: F401
 
 from aiohttp import web
 
-from kiro_crew import platform_compat, port_resolution, shutdown_event  # noqa: F401
+from kiro_crew import platform_compat, port_resolution, served_dist, shutdown_event  # noqa: F401
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.agent_sdk import kas_bundle as _kas_bundle
 from kiro_crew.apps.backend import (  # noqa: F401
@@ -302,6 +302,8 @@ from kiro_crew.dashboard.server_runtime.listener import (  # noqa: F401
     _export_bound_port,
     _export_reserved_bind_evidence,
     _holds_every_loopback_family,
+    _is_windows_port_refusal,
+    _log_port_refused,
     _log_port_still_in_use,
     _port_wait_message,
     _register_unix_socket_cleanup,
@@ -341,6 +343,7 @@ from kiro_crew.dashboard.server_runtime.listener_claims import (  # noqa: F401
 from kiro_crew.dashboard.server_runtime.maintenance import (  # noqa: F401
     _kick_connections_warm_scavenge,
     _kick_display_verdicts,
+    _kick_driver_removal,
     _kick_kiro_cli_carry_over,
     _kick_knowledge_orphan_reclaim,
     _kick_local_decision_model,
@@ -459,7 +462,11 @@ from kiro_crew.dashboard.slowloris import (  # noqa: F401
     build_hardened_runner,
     reject_compressed_body_middleware,
 )
-from kiro_crew.dashboard.state import _DEFAULT_PORT, DashboardState
+from kiro_crew.dashboard.state import (  # noqa: F401
+    _DEFAULT_PORT,
+    DashboardState,
+    hold_file_to_ring,
+)
 from kiro_crew.dashboard.token_auth import (  # noqa: F401
     _cookie_port_from_host,
     _is_spa_shell_request,
@@ -551,7 +558,7 @@ from kiro_crew.dashboard.dist_file_response import _AIOHTTP_CONTENT_TYPES
 logger = logging.getLogger(__name__)
 
 _STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
-_DIST_DIR = _STATIC_DIR / "dist"
+_DIST_DIR = served_dist.dist_dir()
 
 # How often the prevent-sleep poll re-evaluates whether the host should be kept
 # awake. It only needs to beat OS idle-sleep timers (minutes), so a coarse
@@ -724,6 +731,10 @@ _APP_WINDOWS_SUBDIR = "src/apps"
 # this budget ONLY on Windows and ONLY when the reclaim probe found no live
 # holder — see _reserve_dashboard_port.
 _TIME_WAIT_BUDGET_SECS = 240
+
+# Winsock's WSAEACCES, the ``winerror`` of a bind Windows refuses: an excluded
+# port range, or a holder whose bind bars ours. See _is_windows_port_refusal.
+_WSAEACCES = 10013
 
 
 SECONDARY_LOOPBACK_FOR = {
@@ -1582,6 +1593,7 @@ async def start_dashboard(
     # history, so they start once the saved chats are back.
     _kick_owner_only_sweep(state, after=state.startup_tabs_rebuilt)
     _kick_display_verdicts(state)
+    _kick_driver_removal(state)
     _kick_kiro_cli_carry_over(state)
     # Bind the crew-log push to this loop and register it with the session emitter,
     # once the listener is serving: installing it imports and builds the publisher,

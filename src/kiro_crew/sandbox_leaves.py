@@ -762,12 +762,12 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # as ``browser-harness``: a write would choose code the gateway runs, so it is
     # sealed; the installer runs in the gateway, outside the sandbox.
     "extras",
-    # The computer-use driver runtime (``computer_use.driver_runtime.install``): the
-    # pinned desktop driver the unsandboxed gateway EXECUTES, the record that names
-    # it, its private home and the setup progress file. Same class as
-    # ``browser-harness``: a write would choose the program that drives the user's
-    # desktop, or forge a passed setup check. The installer runs in the gateway,
-    # outside the sandbox, and can still lay down a new version.
+    # The Computer Use leaf (``computer_use.check_record.LEAF``): the desktop check
+    # record a native driver's check writes, and the files an older release's
+    # downloaded driver left there until the gateway removes them
+    # (``computer_use.driver_removal_migration``). Same class as ``browser-harness``:
+    # a write could record a check as passed that never ran. The check and the
+    # removal run in the gateway, outside the sandbox.
     "computer-use",
     # The KAS engine bundles Kiro Crew installs itself (``acp.kas_bundle``): a
     # pinned ``@kiro/agent`` tree and the Node runtime that executes it. Same
@@ -1031,6 +1031,12 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # runs outside the sandbox. Pre-created and no-follow: the gateway creates it only
     # once the preview runs, and a link at the name would leave the name replaceable.
     "channel-host",
+    # The CloudFront hosts this install deployed (``deploy.deployed_hosts``): the only
+    # proof a webapp card may frame a remote site. A sandboxed writer could add a
+    # foreign host and have the dashboard frame it. Read-only, not hidden: it names
+    # hosts, no secret. Its only writer is the gateway's deploy and Deployments
+    # listing. Pre-created and no-follow for the same reasons as ``channel-host``.
+    "deployed-hosts",
 )
 
 #: Crew-home leaves that MUST stay read-write for a sandboxed process. Every entry is
@@ -1223,8 +1229,8 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
     # The optional channel SDKs, withheld for the ``browser-harness`` reason: only the
     # gateway imports them, so no child needs to read them.
     "extras",
-    # The computer-use driver runtime, for the ``browser-harness`` reason: only the
-    # gateway executes anything out of it, so no harness's child needs to read it.
+    # The Computer Use leaf, for the ``browser-harness`` reason: only the gateway
+    # reads its check record, so no harness's child needs to read it.
     "computer-use",
     # KAS MCP launch snapshots hold MCP servers' env values, and only a KAS child
     # (not an enforced harness's) starts the launcher that reads them.
@@ -1311,6 +1317,9 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # Allowed hosts for the exfiltration check. Host names, not credentials; the
     # risk is a write, answered by the read-only seal.
     "redaction-allow",
+    # CloudFront hosts this install deployed. Host names, not credentials; the risk
+    # is a write, answered by the read-only seal.
+    "deployed-hosts",
     # The steering files each chat switched off: resolved paths keyed by session key,
     # no credential and no consent. Unlike the withheld consent records it settles
     # nothing about the agent's own ceiling, and the gateway reads it outside the

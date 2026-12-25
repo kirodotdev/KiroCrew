@@ -33,6 +33,7 @@ import { i18nT } from '../../i18n/t'
 import { compareText, fmtTime, fmtUnit, fmtWeekday } from '../../i18n/format'
 import { MUTE_CHOICES, MUTED_NOW, muteEnd, muteLabel, type MuteChoice } from './muteChoices'
 import { DoNotDisturbRow } from './NotificationsDndRow'
+import { SmartNotificationSetting } from './SmartNotificationSetting'
 const PRESET_OPTIONS: SoundPreset[] = ['none', ...SOUND_PRESETS]
 
 /** localStorage key the sound settings persist under. Mirrors the private
@@ -932,6 +933,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
         case 'sources':
           return (
             <>
+              <SmartNotificationSetting />
               <ChannelsSection patch={patchChannel} />
               <AppSessionMuteSection />
             </>

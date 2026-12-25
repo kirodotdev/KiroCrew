@@ -1888,6 +1888,29 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   non-string, and a provider without the method (read through `getattr`) fold
   nothing. Default returns the token unchanged. v1 addition, no
   `CONTRACT_VERSION` bump.
+- `McpToolingProvider.mcp_call_meta(server: str, session_key: str,
+  command_args_hash: str, env_hash: str) -> Dict[str, Optional[str]]` — WIRED:
+  the `params._meta` keys the gateway alone sets on a `tools/call` to `server`
+  from `session_key` (`""` when the gateway cannot name the caller).
+  `backend_stubs.forward_from_stub` calls it for every `tools/call`,
+  synchronously on gatewayd's loop, in the same step as the caller block, so no
+  await separates the two; `backend_wire._apply_edition_call_meta` applies the
+  answer right after `backend._strip_caller_meta`. Each named key is first
+  removed from what the stub sent, then set when its value is a non-empty
+  string, so a stub can never name its own value. Every key must have the form
+  `prefix/name`; an answer with any other key, a non-string value, or a hook that
+  raises is a failed lookup, and the gateway then drops every `prefix/name` key
+  the stub sent and sets none (fail closed; the call is still forwarded).
+  `command_args_hash` and `env_hash` are the receiving backend's launch identity:
+  `Backend.launch_hash` (`hashing.hash_command` of the command and args the spawn
+  ran) and `Backend.launch_env_hash` (`launch_approval.env_fingerprint` of the
+  declared env that spawn applied), so an edition binds a value to its own launch
+  rather than to any server of that name. gatewayd composes no platform, so the
+  provider is composed alone (`bootstrap.compose_mcp_tooling_provider`), once,
+  off the loop, at gatewayd start (`backend_wire._compose_call_meta_provider`);
+  with none composed every lookup fails closed. The hook must be cheap and must
+  not raise. Read through `getattr`, so a provider without it names no key.
+  Default returns `{}`. v1 addition, no `CONTRACT_VERSION` bump.
 - `McpToolingProvider.folder_free_mcp_servers() -> FrozenSet[str]` — WIRED:
   `mcp_gateway.folder_use` reads it through `getattr`, so MCP Management shares a
   listed server with the page-wide switch like Kiro Crew's own instead of keeping

@@ -19,7 +19,7 @@ from kiro_crew.apps.builtin_unavailable import record_unavailable_builtin
 from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.apps.routes import register_app_routes
 from kiro_crew.constants import env_flag_enabled
-from kiro_crew.dashboard import handlers
+from kiro_crew.dashboard import app_token_denials, handlers
 from kiro_crew.dashboard.handlers import agent_plugins_list
 from kiro_crew.dashboard.handlers import automations as automations_handlers
 from kiro_crew.dashboard.handlers import gateway_cutover as gateway_cutover_handlers
@@ -60,6 +60,22 @@ async def _desktop_agent_opened(request: web.Request) -> web.StreamResponse:
     return await api_desktop_agent_opened(request)
 
 
+#: ``handlers.notification_inbox.PATH``, spelled here so registering the route imports
+#: nothing (``test_notification_inbox_route`` checks the two agree).
+NOTIFICATION_INBOX_PATH = "/api/notifications/inbox"
+
+
+async def _lazy_notification_inbox(request: web.Request) -> web.Response:
+    """The Smart notification inbox, imported on its first request.
+
+    The setting is off by default, so the route's module graph stays off the gateway's
+    boot path until a device reads it.
+    """
+    from kiro_crew.dashboard.handlers import notification_inbox
+
+    return await notification_inbox.api_notification_inbox(request)
+
+
 def register(app: web.Application) -> None:
     """Register the system routes on *app*."""
     # Every trigger store, for the Automations tab (Feature Preview ``automations``).
@@ -84,6 +100,9 @@ def register(app: web.Application) -> None:
     )
     app.router.add_get("/api/notifications/dnd", handlers.api_notification_dnd_get)
     app.router.add_put("/api/notifications/dnd", handlers.api_notification_dnd_put)
+    # Smart notification's waiting list for a phone or another device: a literal
+    # path, so it needs no place before a pattern.
+    app.router.add_get(NOTIFICATION_INBOX_PATH, _lazy_notification_inbox)
     # Web Push (dashboard-user): browser subscription lifecycle + VAPID key.
     app.router.add_get("/api/notifications/push/vapid-public-key", handlers.api_vapid_public_key)
     app.router.add_post("/api/notifications/push/subscribe", handlers.api_push_subscribe)
@@ -427,3 +446,5 @@ def register(app: web.Application) -> None:
 
     # App token exchange (App Kit §5.1 — must be before auth middleware bypass)
     app.router.add_post("/api/apps/{name}/token", handlers.api_app_token)
+    # Refusals it is still counting are written before the process exits.
+    app_token_denials.install(app)

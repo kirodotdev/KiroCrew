@@ -603,7 +603,8 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
         apiKeys.add(k)
         if (!statePerms.has(k)) statePerms.set(k, m)
       }
-      // A PENDING elicitation card the server page no longer lists is over:
+      // A PENDING elicitation card, or a card that outlives its turn, that the
+      // server page no longer lists is over:
       // the gateway keeps an open ask in its bounded tail and drops it only
       // once answered or expired, so a local copy still showing buttons (this
       // tab missed the answer while disconnected) is retired as `stale`, the
@@ -622,7 +623,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       const pageOldest = pageTs.length ? Math.min(...pageTs) : Infinity
       const pageNewest = pageTs.length ? Math.max(...pageTs) : -Infinity
       if (noLiveFrameSince) for (const [k, m] of statePerms) {
-        if (m.role !== 'elicitation' || m.meta?.resolved || apiKeys.has(k)) continue
+        if ((m.role !== 'elicitation' && m.meta?.outlives_turn !== '1') || m.meta?.resolved || apiKeys.has(k)) continue
         const at = transcriptTsMs(m.ts == null ? '' : String(m.ts))
         if (at !== null && at >= pageOldest && at <= pageNewest) statePerms.set(k, { ...m, meta: { ...m.meta, resolved: 'stale' } })
       }

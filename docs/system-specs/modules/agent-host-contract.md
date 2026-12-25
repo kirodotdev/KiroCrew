@@ -792,6 +792,18 @@ then fails. The opposite skew needs no row state: when the file a spawn cached i
 gone (a harness moved or reinstalled elsewhere), the spawn resolves again
 (`acp.launch.resolution_gone`), and it caches the new answer only if it found one.
 
+The owner's **Check again** (`POST /api/acp-backends/recheck`) clears both
+caches for one harness and re-probes. On Windows it first reads the PATH saved in
+the registry for the user and the machine (`env_windows_path.persisted_path_additions`)
+and appends, through `env.extend_process_path`, only the folders the process lacks,
+behind every existing entry (the machine's new folders before the user's, the
+order Windows gives a new process), so an installer's PATH edit after the gateway started
+reaches the re-probe and every later spawn without shadowing a folder already
+searched. If the read fails, or Windows refuses the joined PATH as too long, and the harness
+is still missing, it answers 503 `saved_path_read_failed`, and the row says to quit the
+terminal or desktop app that started Kiro Crew and start Kiro Crew again: the restart in
+System settings keeps the old PATH. The GET never does this: a read has no side effects.
+
 **A provider must declare:** every runtime it needs beyond its own entry point,
 how each is discovered, and how a missing one is reported *before* a session is
 attempted rather than during it. The backend-install registry now answers the

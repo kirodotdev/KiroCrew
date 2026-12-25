@@ -38,6 +38,7 @@ from kiro_crew.security.credential_sources import CredentialEvidence
 
 if TYPE_CHECKING:
     from kiro_crew.agent_sdk.drivers.acp_turn_vocab import TurnUsage
+    from kiro_crew.dashboard.deferred_approvals import DeferredApproval, LateAnswer
     from kiro_crew.dashboard.git_repo_touches import TouchCandidates
     from kiro_crew.dashboard.live_thinking import LiveThinking
     from kiro_crew.dashboard.steer_retract import SteerClear, SteerRetract
@@ -129,6 +130,8 @@ class _ChatSlot:
         "_approval_instances",
         "_approval_stopped",
         "_rejection_reasons",
+        "_deferred_approvals",
+        "_late_answers",
         "_trust_held",
         "_trust_card_scoped",
         "_trust_owner_set",
@@ -681,6 +684,8 @@ class _ChatSlot:
     _approval_instances: dict[str, tuple[asyncio.Future[str], str]]
     _approval_stopped: set[str]
     _rejection_reasons: dict[str, tuple[asyncio.Future[str], str]]
+    _deferred_approvals: dict[str, DeferredApproval]
+    _late_answers: dict[str, LateAnswer]
     _trust_held: bool
     _trust_card_scoped: bool
     _trust_owner_set: bool

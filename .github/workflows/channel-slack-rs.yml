@@ -8,7 +8,8 @@ name: Slack channel server (Rust)
 # host families the platform wheels are built on, and runs the Python server's
 # end-to-end checks (scripts/channel_slack/e2e_*.py) against the built binary,
 # so a control added to one server and not the other goes red here. Path-scoped:
-# a change to neither server, the channel host, the e2e scripts nor this file
+# a change to neither server, the kit the Python one runs on, the channel host,
+# the e2e scripts nor this file
 # cannot change its result.
 
 on:
@@ -16,6 +17,7 @@ on:
     paths:
       - "channel-servers/slack-rs/**"
       - "src/kirocrew_channel_slack/**"
+      - "src/kirocrew_channel_kit/**"
       - "src/kiro_crew/channel_host/**"
       - "scripts/channel_slack/**"
       - ".github/workflows/channel-slack-rs.yml"
@@ -24,6 +26,7 @@ on:
     paths:
       - "channel-servers/slack-rs/**"
       - "src/kirocrew_channel_slack/**"
+      - "src/kirocrew_channel_kit/**"
       - "src/kiro_crew/channel_host/**"
       - "scripts/channel_slack/**"
       - ".github/workflows/channel-slack-rs.yml"

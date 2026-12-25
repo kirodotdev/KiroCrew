@@ -2,8 +2,9 @@
 // notice under it, and one Review dialog block, with mocked data. `?scene=`
 // picks `page` (card + notice), `review` (one block's launch columns), `value`
 // (a launch whose PATH value changed), `dialog`
-// (the Review dialog), `memory` (the sharing card with readings under 1 GB) or
-// `row` (two shared, approved Sharing rows). `?w=` sets the width.
+// (the Review dialog), `memory` (the sharing card with readings under 1 GB),
+// `row` (two shared, approved Sharing rows: a short name and a long one) or
+// `credentials` (a credential server's open Details). `?w=` sets the width.
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -11,7 +12,7 @@ import { initI18n } from '../src/i18n/all'
 import { api, type McpManagedServer } from '../src/api/client'
 import McpShareRefusedNotice from '../src/pages/overview/McpShareRefusedNotice'
 import { ApprovalCard, ReviewApprovalsDialog, SharingHero } from '../src/pages/settings/McpManagementHero'
-import { RefusalLaunch, ServerName, ShareAction } from '../src/pages/settings/McpManagementLaunchReview'
+import { RefusalLaunch, ServerDetailsBody, ServerName, ShareAction } from '../src/pages/settings/McpManagementLaunchReview'
 import type { GatewayStatus, LaunchRefusal } from '../src/pages/settings/mcpManagementModel'
 import '../src/index.css'
 
@@ -118,6 +119,14 @@ createRoot(document.getElementById('root')!).render(
               })}
             </tbody>
           </table>
+        ) : scene === 'credentials' ? (
+          <div className="space-y-2">
+            <ServerName id="n-creds-agent" name="creds-agent" />
+            <ServerDetailsBody
+              server={{ name: 'creds-agent', stub: false, can_stub: false, agents: ['a'], transport: 'stdio', denylisted: true } as McpManagedServer}
+              state="no_stub"
+            />
+          </div>
         ) : scene === 'review' ? (
           <section className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-[12px] text-[var(--muted)]">
             <h3 className="m-0 mb-2 font-mono text-[13px] font-semibold text-[var(--text)]">artifactory-mcp</h3>
