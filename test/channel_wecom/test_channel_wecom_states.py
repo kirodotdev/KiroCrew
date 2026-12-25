@@ -226,6 +226,14 @@ async def secret_refused(run: Run) -> None:
     await async_wait_until(lambda: run.status() == wecom_server.CREDENTIALS_REJECTED, off_loop=True)
 
 
+async def rejected_then_down(run: Run) -> None:
+    await async_wait_until(lambda: run.status() == wecom_server.CREDENTIALS_REJECTED, off_loop=True)
+    # The next attempts fail on the network: after the wait, that is the reason shown.
+    run.mp.setattr(wecom_server, "UNREACHABLE_AFTER_S", 0.2)  # flake-ok: polled below
+    run.fake.down = True
+    await async_wait_until(lambda: run.status() == wecom_server.UNREACHABLE, off_loop=True)
+
+
 async def reconnect(run: Run) -> None:
     await run.fake.drop()
     await async_wait_until(lambda: run.fake.subscribes == 2)
@@ -276,7 +284,7 @@ async def file_too_big(run: Run) -> None:
     [(_, _, text)] = await run.delivered()
     # The message arrives; the Bot reads which file is missing and why.
     assert "(file not fetched) big.bin:" in text
-    with pytest.raises(ToolError, match="no file"):
+    with pytest.raises(ToolError, match="no longer here"):
         await run.tool("download_file", file_id="m13-0")
 
 
@@ -293,7 +301,7 @@ async def file_expired(run: Run) -> None:
     await run.delivered()
     later = media_store._now() + media_store.KEEP_S + 60
     run.mp.setattr(media_store, "_now", lambda: later)
-    with pytest.raises(ToolError, match="deleted"):
+    with pytest.raises(ToolError, match="no longer here"):
         await run.tool("download_file", file_id="m15-0")
 
 
@@ -354,6 +362,7 @@ ROWS: list[tuple[str, list[str], dict[str, str], Scenario]] = [
         policy_refused,
     ),
     ("secret_refused", ["alice"], {"WECOM_BOT_SECRET": "wrong"}, secret_refused),
+    ("rejected_then_down", ["alice"], {"WECOM_BOT_SECRET": "wrong"}, rejected_then_down),
     ("reconnect", ["alice"], {}, reconnect),
     ("unreachable", ["alice"], {}, unreachable),
     ("file_in", ["alice"], {}, file_in),
@@ -403,7 +412,7 @@ def test_state_table(
             async with _host(monkeypatch, tmp_path / "home", senders) as host:
                 async with mcp.settings.lifespan(mcp):
                     await mcp._tool_manager.get_tool("set_posting").fn(HARNESS, allowed=True)
-                    if name != "secret_refused":
+                    if name not in ("secret_refused", "rejected_then_down"):
                         with anyio.fail_after(default_timeout()):
                             await fake.subscribed.wait()
                     await scenario(Run(fake, mcp, host, tmp_path, monkeypatch, gated))

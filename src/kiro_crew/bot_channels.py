@@ -541,6 +541,9 @@ def connections_for(
             if not current:
                 # Written since the host read it: what the host said is the old entry's.
                 group, refused = None, ""
+            runs = current and _running(
+                state_dir, str(group["server"]) if group else name, str(key), listening
+            )
             row: dict[str, Any] = {
                 "entry": name,
                 # The server that runs the entry: its own, or the one it shares.
@@ -561,17 +564,13 @@ def connections_for(
                 # are refused again. So does a held one: its reason outlives a restart.
                 "restart_needed": name not in denied
                 and not held_why
-                and (
-                    not current
-                    or not (
-                        refused
-                        or _running(
-                            state_dir, str(group["server"]) if group else name, str(key), listening
-                        )
-                    )
-                ),
+                and (not current or not (refused or runs)),
             }
-            stopped = _stopped(server_dir(state_dir, row["server"]))
+            # The server's own word counts only for the entry the host applied, while
+            # its server runs: a file an earlier run left says nothing about this one.
+            stopped = (
+                _stopped(server_dir(state_dir, row["server"])) if runs and kind == "wecom" else ""
+            )
             row["taken_over"] = stopped == "taken_over"
             row["credentials_rejected"] = stopped == "credentials_rejected"
             row["unreachable"] = stopped == "unreachable"

@@ -82,6 +82,12 @@ def test_the_bots_page_reads_a_held_entry_and_a_takeover(tmp_path: Path) -> None
     folder = server_dir(tmp_path, "wecom-momo")
     folder.mkdir(parents=True)
     (folder / "status.json").write_text(json.dumps({"state": "taken_over"}), encoding="utf-8")
+    # Its server runs (it listens and the Bot's key file is there): its word counts.
+    from kiro_crew.channel_host.host import runtime_file
+
+    key = runtime_file(tmp_path, "wecom-momo", "momo")
+    key.parent.mkdir(parents=True)
+    key.write_text("{}", encoding="utf-8")
     [row] = bot_channels.connections_for(servers, "Momo", "momo", tmp_path, applied)
     assert row["taken_over"] is True and row["held"] == ""
 
@@ -143,7 +149,23 @@ def test_the_bots_page_reads_rejected_credentials(tmp_path: Path) -> None:
     (folder / "status.json").write_text(
         json.dumps({"state": "credentials_rejected"}), encoding="utf-8"
     )
+    # Not the entry the host applied, or not running: a status file says nothing.
     [row] = bot_channels.connections_for({"wecom-momo": raw}, "Momo", "momo", tmp_path, {})
+    assert row["credentials_rejected"] is False and row["restart_needed"] is True
+    applied = {"wecom-momo": entry_fingerprint(raw)}
+    [row] = bot_channels.connections_for(
+        {"wecom-momo": raw}, "Momo", "momo", tmp_path, applied, listening=lambda name: False
+    )
+    assert row["credentials_rejected"] is False
+    # Applied and running: the server's own word counts.
+    from kiro_crew.channel_host.host import runtime_file
+
+    key = runtime_file(tmp_path, "wecom-momo", "momo")
+    key.parent.mkdir(parents=True)
+    key.write_text("{}", encoding="utf-8")
+    [row] = bot_channels.connections_for(
+        {"wecom-momo": raw}, "Momo", "momo", tmp_path, applied, listening=lambda name: True
+    )
     assert row["credentials_rejected"] is True and row["taken_over"] is False
 
 
@@ -194,3 +216,18 @@ def test_the_save_asks_under_the_config_lock_against_the_entries_as_they_are() -
     with pytest.raises(bot_channels.ChannelRequestError) as refused:
         mutate({"channel_servers": {"servers": {"wecom-other": taken}}})
     assert refused.value.code == app_previews.SAME_BOT_TWICE
+
+
+def test_a_slack_entry_never_reads_a_wecom_status_left_under_its_name(tmp_path: Path) -> None:
+    from kiro_crew.channel_host.host import runtime_file
+
+    raw = _entry("slack")
+    folder = server_dir(tmp_path, "slack-momo")
+    folder.mkdir(parents=True)
+    (folder / "status.json").write_text(json.dumps({"state": "taken_over"}), encoding="utf-8")
+    key = runtime_file(tmp_path, "slack-momo", "momo")
+    key.parent.mkdir(parents=True)
+    key.write_text("{}", encoding="utf-8")
+    applied = {"slack-momo": entry_fingerprint(raw)}
+    [row] = bot_channels.connections_for({"slack-momo": raw}, "Momo", "momo", tmp_path, applied)
+    assert row["taken_over"] is False

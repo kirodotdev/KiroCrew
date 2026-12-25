@@ -21,7 +21,6 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from kiro_crew.testing.wait import async_wait_until, default_timeout
 from kirocrew_channel_wecom import server as wecom_server
-from kirocrew_channel_wecom import store as media_store
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_wecom import BOT_ID, SECRET, FakeWeCom, encrypt_media, text_body  # noqa: E402
@@ -77,7 +76,7 @@ async def _one_dm(fake: FakeWeCom, mcp: Any, msgid: str, file: bool = False) -> 
     raise AssertionError(f"{msgid} never reached the inbox")
 
 
-def test_a_new_bot_id_starts_empty_and_a_new_secret_keeps_everything(tmp_path: Path) -> None:
+def test_a_new_bot_id_starts_empty_and_a_new_secret_keeps_the_inbox(tmp_path: Path) -> None:
     state = tmp_path / "servers" / "wecom-momo"
 
     async def main() -> None:
@@ -101,34 +100,9 @@ def test_a_new_bot_id_starts_empty_and_a_new_secret_keeps_everything(tmp_path: P
             again = wecom_server.create_server(_env(state, fake.url, secret="rotated"))
             async with again.settings.lifespan(again):
                 assert [e["data"]["message_id"] for e in await _pending(again)] == ["m1"]
-                got = await _tool(again, "download_file", MODEL, file_id="m1-0")
-                assert Path(got["path"]).read_bytes() == b"%PDF old"
-        finally:
-            await fake.stop()
-
-    anyio.run(main)
-
-
-def test_a_start_sweeps_expired_files_of_other_bot_ids(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A deleted connection's folder, with one expired file and one still fresh.
-    gone = wecom_server.account_dir(tmp_path / "servers" / "wecom-gone", "aib-9") / "media"
-    kept = media_store.MediaStore(gone, 1_000, 10_000)
-    now = media_store._now()
-    monkeypatch.setattr(media_store, "_now", lambda: now - media_store.KEEP_S - 60)
-    kept.put("old-0", b"old", {"conversation": "u:alice", "name": "a"})
-    monkeypatch.setattr(media_store, "_now", lambda: now)
-    kept.put("new-0", b"new", {"conversation": "u:alice", "name": "b"})
-
-    async def main() -> None:
-        fake = FakeWeCom()
-        await fake.start()
-        try:
-            mcp = wecom_server.create_server(_env(tmp_path / "servers" / "wecom-momo", fake.url))
-            async with mcp.settings.lifespan(mcp):
-                await async_wait_until(lambda: kept.get("old-0") is None, off_loop=True)
-                assert kept.get("new-0") is not None
+                # Files live in the server's memory only: after a restart, gone.
+                with pytest.raises(ToolError, match="no longer here. Ask the sender"):
+                    await _tool(again, "download_file", MODEL, file_id="m1-0")
         finally:
             await fake.stop()
 
@@ -187,42 +161,6 @@ def test_switching_back_to_a_bot_shows_what_it_still_had(tmp_path: Path) -> None
     anyio.run(main)
 
 
-def test_other_bot_ids_files_expire_on_the_hourly_sweep_too(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    gone = wecom_server.account_dir(tmp_path / "servers" / "wecom-gone", "aib-9") / "media"
-    kept = media_store.MediaStore(gone, 1_000, 10_000)
-    kept.put("fresh-0", b"x", {"conversation": "u:alice", "name": "a"})
-    sweeps: list[int] = []
-    real_sleep = anyio.sleep
-
-    async def sleep(seconds: float) -> None:
-        if seconds == media_store.SWEEP_S:
-            sweeps.append(1)
-            # An hour on: the file that was fresh at start is now past its time.
-            later = media_store._now() + media_store.KEEP_S + 60
-            monkeypatch.setattr(media_store, "_now", lambda: later)
-            if len(sweeps) > 1:
-                await real_sleep(3600)
-            return
-        await real_sleep(seconds)
-
-    monkeypatch.setattr(wecom_server.anyio, "sleep", sleep)
-
-    async def main() -> None:
-        fake = FakeWeCom()
-        await fake.start()
-        try:
-            mcp = wecom_server.create_server(_env(tmp_path / "servers" / "wecom-momo", fake.url))
-            async with mcp.settings.lifespan(mcp):
-                # Gone from disk, not only refused on read.
-                await async_wait_until(lambda: not list(gone.iterdir()), off_loop=True)
-        finally:
-            await fake.stop()
-
-    anyio.run(main)
-
-
 def test_a_first_connection_that_never_signs_in_reads_unreachable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -247,6 +185,28 @@ def test_a_first_connection_that_never_signs_in_reads_unreachable(
                         return ""
 
                 await async_wait_until(lambda: status() == wecom_server.UNREACHABLE, off_loop=True)
+        finally:
+            await fake.stop()
+
+    anyio.run(main)
+
+
+def test_nothing_decrypted_touches_the_disk(tmp_path: Path) -> None:
+    state = tmp_path / "servers" / "wecom-momo"
+
+    async def main() -> None:
+        fake = FakeWeCom()
+        await fake.start()
+        try:
+            mcp = wecom_server.create_server(_env(state, fake.url))
+            async with mcp.settings.lifespan(mcp):
+                await _one_dm(fake, mcp, "m1", file=True)
+                got = await _tool(mcp, "download_file", MODEL, file_id="m1-0")
+                assert Path(got["path"]).read_bytes() == b"%PDF old"
+            # Only the Bot's own copy, written after the check; none in the state.
+            assert not [
+                p for p in state.rglob("*") if p.is_file() and b"%PDF old" in p.read_bytes()
+            ]
         finally:
             await fake.stop()
 

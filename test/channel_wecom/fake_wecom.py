@@ -130,10 +130,11 @@ class FakeWeCom:
             if cmd == "aibot_subscribe":
                 ok = (body.get("bot_id"), body.get("secret")) in self.accept
                 await self._ack(ws, rid, 0 if ok else 40058)
-                if ok:
-                    self.ws = ws
-                    self.subscribes += 1
-                    self.subscribed.set()
+                if not ok:
+                    break  # WeCom closes a socket whose subscribe it refused
+                self.ws = ws
+                self.subscribes += 1
+                self.subscribed.set()
             elif cmd in self.refuse:
                 await self._ack(ws, rid, self.refuse[cmd])
             elif cmd == "aibot_upload_media_init":

@@ -188,9 +188,10 @@ How it behaves:
 - **Strangers** (anyone not on the list by their own ID) are dropped.
 - **Tools always ask.** A WeCom message never runs a tool without your approval on
   the dashboard, whatever the Bot chat's approval setting.
-- **Files.** A file someone on the list sends is kept as the message arrives, so
-  the Bot can open it later even though WeCom's link dies after about 5 minutes. It
-  is deleted 24 hours later. A file that is too large (20 MB by default) or cannot
+- **Files.** A file someone on the list sends is kept in memory as the message
+  arrives, so the Bot can open it later even though WeCom's link dies after about 5
+  minutes. It is gone 24 hours later, after a restart, or when newer files need the
+  room (about 200 MB in all); then ask the sender to send it again. A file that is too large (20 MB by default) or cannot
   be fetched does not stop the message: the Bot reads which file is missing and
   why. Each file the Bot sends arrives as its own message.
 - **Approvals** are answered in the dashboard; WeCom shows none.

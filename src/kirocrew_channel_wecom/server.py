@@ -74,6 +74,8 @@ STATUS_FILE = "status.json"
 TAKEN_OVER = "taken_over"
 CREDENTIALS_REJECTED = "credentials_rejected"
 UNREACHABLE = "unreachable"
+#: What download_file says of a file it no longer holds.
+NO_LONGER_HERE = "This file is no longer here. Ask the sender to send it again."
 #: How long the reconnect must keep failing before the Bots page says WeCom cannot be
 #: reached: a short drop that heals on its own changes nothing there.
 UNREACHABLE_AFTER_S = 60.0
@@ -103,8 +105,8 @@ def _vet_url(url: str, real: bool) -> str:
 
 
 def account_dir(state_dir: Path, bot_id: str) -> Path:
-    """The folder WeCom bot *bot_id* keeps its inbox and files in, under the entry's
-    *state_dir*: a new bot id starts empty, a new Secret for the same id keeps all."""
+    """The folder WeCom bot *bot_id* keeps its inbox in, under the entry's *state_dir*:
+    a new bot id starts empty, a new Secret for the same id keeps it."""
     return state_dir / "bots" / hashlib.sha256(bot_id.encode("utf-8")).hexdigest()[:16]
 
 
@@ -120,14 +122,6 @@ def _highest_id(state_dir: Path, skip: Path | None = None) -> int:
         except (OSError, ValueError, TypeError, AttributeError):
             continue
     return best
-
-
-def _expire_others(state_dir: Path, own: Path, per_file: int) -> None:
-    """Expired files in every other WeCom bot-id folder beside this entry's, a deleted
-    connection's included: no server runs for those to expire them."""
-    for folder in sorted(state_dir.parent.glob("*/bots/*/media")):
-        if folder != own:
-            media_store.MediaStore(folder, per_file).expire()
 
 
 def _write_status(state_dir: Path | None, state: str) -> None:
@@ -229,7 +223,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     }
     if len(set(allow) | {str(b) for b in json_env(env, "CHANNEL_ACTION_KEYS").values()}) > 1:
         # One Bot per WeCom AI bot: with two, one Bot's named sender would reach the
-        # other through its "*", and both would share one file store.
+        # other through its "*", and both would share one inbox and one file store.
         raise SystemExit("a WeCom entry serves one Bot: give each Bot its own WeCom AI bot")
 
     def named(user: str) -> bool:
@@ -247,16 +241,10 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     file_max = int(env.get("CHANNEL_FILE_MAX_BYTES") or kit_files.DEFAULT_MAX_BYTES)
     # What this connection keeps belongs to its WeCom bot id, not to the entry's name.
     account = account_dir(state_dir, bot_id) if state_dir else None
-    # The server's own folder, which no Bot writes: an allowed sender's files are
+    # This process's own memory, never the disk: an allowed sender's files are
     # fetched into it as each message arrives (WeCom's link lives about 5 minutes).
-    store = (
-        media_store.MediaStore(
-            account / "media",
-            file_max,
-            int(env.get("WECOM_MEDIA_TOTAL_MAX_BYTES") or media_store.TOTAL_MAX_BYTES),
-        )
-        if account
-        else None
+    store = media_store.MemoryStore(
+        file_max, int(env.get("WECOM_MEDIA_TOTAL_MAX_BYTES") or media_store.TOTAL_MAX_BYTES)
     )
     unheard: set[str] = set()
     queue = PushQueue()
@@ -357,12 +345,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     async def keep_file(
         fid: str, conversation: str, name: str, mimetype: str, url: str, aeskey: str
     ) -> int | str:
-        """Fetch one file into the store: its size when kept, else why not, in plain words."""
+        """Fetch one file into memory: its size when kept, else why not, in plain words."""
         from kiro_crew.wecom.media import WeComMediaError
 
-        if store is None:
-            return "this channel has no file store (CHANNEL_STATE_DIR)"
-        kept = store
         try:
             data = await _media(url, aeskey, real, file_max, client.proxy)
         except WeComMediaError as exc:
@@ -371,24 +356,12 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             return f"the download failed ({type(exc).__name__})"
         meta = {"conversation": conversation, "name": name, "mimetype": mimetype}
         try:
-            await anyio.to_thread.run_sync(kept.put, fid, data, meta)
-        except (media_store.StoreError, OSError) as exc:
-            return str(exc) if isinstance(exc, media_store.StoreError) else "it could not be saved"
+            store.put(fid, data, meta)
+        except media_store.StoreError as exc:
+            return str(exc)
         return len(data)
 
     client = WeComClient(bot_id=bot_id, secret=bot_secret, ws_url=url, on_message=on_message)
-
-    async def sweep_store(kept: media_store.MediaStore) -> None:
-        """At start and every hour: an idle store keeps nothing past its time, and
-        neither do the other bot-id folders, which no server runs for."""
-        while True:
-            try:
-                await anyio.to_thread.run_sync(kept.sweep)
-                if state_dir is not None:
-                    await anyio.to_thread.run_sync(_expire_others, state_dir, kept.folder, file_max)
-            except OSError as exc:
-                log("media_sweep_failed", error=type(exc).__name__)
-            await anyio.sleep(media_store.SWEEP_S)
 
     #: The state status.json holds now, and the pending "cannot reach" mark.
     shown = {"state": ""}
@@ -401,15 +374,19 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         shown["state"] = state
         _write_status(state_dir, state)
 
+    #: What a minute of failed attempts may replace: nothing, or an earlier refused
+    #: Secret, which later attempts failing on the network no longer explain.
+    replaceable = ("", CREDENTIALS_REJECTED)
+
     def mark_unreachable() -> None:
         unreachable_mark.clear()
-        # A takeover or a refused Secret says more than "cannot reach": it stays.
-        if not shown["state"]:
+        # A takeover says more than "cannot reach": it stays.
+        if shown["state"] in replaceable:
             show(UNREACHABLE)
 
     def arm_unreachable() -> None:
-        """Start the minute's wait, unless it runs or the page already says why not."""
-        if not unreachable_mark and not shown["state"]:
+        """Start the minute's wait, unless it runs or a takeover already says why not."""
+        if not unreachable_mark and shown["state"] in replaceable:
             unreachable_mark.append(
                 asyncio.get_running_loop().call_later(UNREACHABLE_AFTER_S, mark_unreachable)
             )
@@ -433,6 +410,13 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
 
     client.on_status = on_status
 
+    async def expire_files() -> None:
+        """An idle server releases each file at its time too, not only on a read."""
+        while True:
+            left = store.seconds_left()
+            await anyio.sleep(3600.0 if left is None else min(left, 3600.0))
+            store.expire()
+
     @asynccontextmanager
     async def lifespan(_server: Any):  # type: ignore[no-untyped-def]
         async with anyio.create_task_group() as tg:
@@ -440,9 +424,8 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             # never signs in reads "cannot reach" after a minute, not "Connected".
             arm_unreachable()
             await client.start()
+            tg.start_soon(expire_files)
             tg.start_soon(inbox.run)
-            if store is not None:
-                tg.start_soon(sweep_store, store)
             try:
                 yield {}
             finally:
@@ -529,17 +512,16 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     @mcp.tool(
         description="Download a file a person posted (the id on its (file) line) into your work "
         f"dir's received/ folder; returns the local path. At most {file_max} bytes. A file is "
-        f"kept for {int(media_store.KEEP_S // 3600)} hours after its message arrived."
+        f"kept in memory for {int(media_store.KEEP_S // 3600)} hours after its message "
+        "arrived, and not across a restart."
     )
     async def download_file(ctx: Context, file_id: str) -> dict[str, Any]:
         bot = model_bot(keys, ctx)
         folder = folder_of(bot)
-        found = await anyio.to_thread.run_sync(store.get, file_id) if store else None
+        found = store.get(file_id)
         if found is None:
-            raise ToolError(
-                f"no file {file_id!r}: it is not from a message this server kept, or it was "
-                f"deleted {int(media_store.KEEP_S // 3600)} hours after it arrived"
-            )
+            # Gone at a restart, after its hours, or pushed out by newer files.
+            raise ToolError(NO_LONGER_HERE)
         meta, data = found
         conversation = str(meta.get("conversation") or "")
         if posting.conversation_ok is not None and not await posting.conversation_ok(conversation):

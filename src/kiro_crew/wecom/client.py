@@ -257,6 +257,8 @@ class WeComClient:
         self._last_status: bool | None = None
         #: What the last report was about (``_status_kind``), for the dedupe.
         self._last_kind = ""
+        #: Whether WeCom refused this attempt's subscribe (``_run_loop``).
+        self._rejected = False
 
     @property
     def proxy(self) -> str | None:
@@ -811,6 +813,9 @@ class WeComClient:
         while not self._closed and not self._kicked:
             started = time.monotonic()
             reason: object | None = None
+            # This attempt's own result: a refused subscribe stays the reason shown
+            # through the close of its socket, until the next attempt says its own.
+            self._rejected = False
             try:
                 await self._connect_and_serve()
             except asyncio.CancelledError:
@@ -857,8 +862,10 @@ class WeComClient:
             # would end this loop.
             delay = min(1.0 * (2 ** min(attempt - 1, 16)), 30.0)
             # Keep the settings badge truthful: surface the failure reason
-            # (deduped — only the transition and the first reason report).
-            self._notify_status(False, f"{reason}"[:120])
+            # (deduped — only the transition and the first reason report). A
+            # refused subscribe already said why this socket closed.
+            if not self._rejected:
+                self._notify_status(False, f"{reason}"[:120])
             logger.warning(
                 "WeCom WS disconnected (%s), reconnect in %.1fs",
                 reason,
@@ -1065,6 +1072,7 @@ class WeComClient:
         # ACK keeps). The operator's action does not depend on the number: a
         # rejected subscribe means the bot id or secret is wrong.
         logger.error("WeCom WS: subscribe rejected by the server")
+        self._rejected = True
         self._notify_status(False, "bot credentials rejected by WeCom (check bot ID / secret)")
 
     async def _handle_kick(self) -> None:
