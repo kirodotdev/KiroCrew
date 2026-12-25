@@ -45,6 +45,27 @@ def _current_slot_saver() -> SlotSaver:
     return _save_slot_to_history
 
 
+def _owes_first_stamp(log: Any, slot: Any) -> bool:
+    """Whether an append found *slot*'s file over the size cap and no save has stamped it.
+
+    Only a full save stamps the file, and a tab that is merely read never owes one, so
+    its file would grow with every append. Taken once: the caller marks the rotation
+    owed, which lasts until a save runs. A tab whose window is not loaded waits, since
+    its save writes only metadata.
+    """
+    stems = getattr(log, "unstamped_tab_files", None)
+    if not stems or not slot.loaded_messages():
+        return False
+    # circular import: state -> dashboard_persistence -> chat_utils_slots -> state
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+
+    stem = log._path(slot_history_key(slot)).stem
+    if stem not in stems:
+        return False
+    stems.discard(stem)
+    return True
+
+
 class DashboardPersistenceCoordinator:
     """Coordinate durable dashboard state while the facade owns its data."""
 
@@ -169,8 +190,18 @@ class DashboardPersistenceCoordinator:
             return True
         # A queued user prompt is persisted by the metadata line, not by a row,
         # so an enqueue does not make the transcript dirty. Save on either
-        # signal: ``_dirty`` for the window, queue drift for the queue.
-        if not slot._dirty and not getattr(slot, "queue_persist_pending", False):
+        # signal: ``_dirty`` for the window, queue drift for the queue. A clean slot
+        # whose file is due for rotation is saved too, once its turn has ended.
+        if _owes_first_stamp(owner.conversation_log, slot):
+            slot._rotation_owed = True
+        rotation_due = getattr(slot, "_rotation_owed", False) and not (
+            slot.running or slot.linked_turn_running
+        )
+        if (
+            not slot._dirty
+            and not getattr(slot, "queue_persist_pending", False)
+            and not rotation_due
+        ):
             return True
         # A message-less slot has no window to write, but it can still owe a
         # metadata edit: a newborn from ``session_create`` has a birth line, and
@@ -206,6 +237,7 @@ class DashboardPersistenceCoordinator:
             # metadata rebuild -- it does not request the ``rows_only`` deferral
             # that keeps another holder's folder, title and tag.
             if force:
+                slot._rotation_owed = False  # No window here, so no prefix to move.
                 saved = save_slot_to_history(
                     owner,
                     slot,

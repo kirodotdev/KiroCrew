@@ -244,23 +244,11 @@ def card_turn_cron_tool_refusal(
     return refusal
 
 
-def latest_user_row_is_card(messages: list[dict]) -> bool:
-    """Whether the newest user row in *messages* is a Dashboard card's.
-
-    Continue and retry re-run "the user's most recent request"; when that request is a
-    card's, the re-run is a card turn too.
-    """
-    for row in reversed(messages):
-        if row.get("role") == "user":
-            return (row.get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True
-    return False
-
-
 def older_request_is_card(conv_log: ConversationLog, key: str, before: int) -> bool | None:
     """Whether the newest request among *key*'s saved rows ``[0, before)`` is a card's.
 
-    :func:`latest_user_row_is_card` for a window a long turn has pushed its request out
-    of. BLOCKING. None when no request is found within ``PROMPT_ABOVE_SCAN_ROWS`` rows.
+    For a window a long turn has pushed its request out of. BLOCKING. None when no request
+    is found within ``PROMPT_ABOVE_SCAN_ROWS`` rows.
     """
     found = newest_durable_prompt_before(conv_log, key, before, budget=PROMPT_ABOVE_SCAN_ROWS)
     return None if found is None else (found[1].get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True
