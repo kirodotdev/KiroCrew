@@ -529,7 +529,7 @@ def test_the_names_are_read_before_the_first_app_its_own_manifest_declares(
 
 
 @pytest.mark.usefixtures("public")
-@pytest.mark.parametrize("unread", ["record", "manifest"])
+@pytest.mark.parametrize("unread", ["record", "record reads none", "manifest"])
 def test_an_app_unread_for_a_pass_keeps_its_stray_marks(
     tmp_path, monkeypatch, spec, rec, unread  # noqa: F811 -- imported fixtures
 ):
@@ -546,6 +546,9 @@ def test_an_app_unread_for_a_pass_keeps_its_stray_marks(
 
     if unread == "record":
         monkeypatch.setattr(manager, "_read_installed", broken)
+    elif unread == "record reads none":  # a torn record: there, and it does not read
+        monkeypatch.setattr(manager, "_read_installed", lambda name, **_: None)
+        monkeypatch.setattr(ae, "_record_present", lambda name: True)
     else:
         monkeypatch.setattr(manager, "get_app_manifest", lambda name: None)
     ae.drain_once()
@@ -558,3 +561,18 @@ def test_an_app_every_listing_of_which_declares_nothing_is_not_read_again(tmp_pa
     monkeypatch.setattr(manager, "_read_installed", lambda name, **_: reads.append(name))
     ae.drain_once()
     assert reads == []
+
+
+def test_an_identity_answer_reads_one_published_map(monkeypatch):
+    """A refresh that publishes between two reads cannot mix two scans in one answer."""
+    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
+    monkeypatch.setattr(fu, "_personal_app_ids_filled", False)
+    monkeypatch.setattr(fu, "_public_app_ids", {APP: "0.47.0"})
+
+    def record_read(app, ids=None):
+        monkeypatch.setattr(fu, "_public_app_ids", {})  # a refresh publishes right after
+        return True
+
+    monkeypatch.setattr(fu, "app_record_read", record_read)
+    monkeypatch.setattr(fu, "_record_read_in", record_read, raising=False)
+    assert fu.app_identity_known(APP) is True

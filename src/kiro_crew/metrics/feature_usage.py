@@ -398,7 +398,12 @@ def personal_app_ids_known() -> bool:
 def app_record_read(app: str) -> bool:
     """Whether the last scan read *app*'s install record, and its registry's index if any;
     false too for an app with no public id while the last personal scan failed."""
-    ids = _public_app_ids  # one map: the store-catalog gate sets travel with its scan
+    return _record_read_in(app, _public_app_ids)
+
+
+def _record_read_in(app: str, ids: "dict[str, str]") -> bool:
+    """:func:`app_record_read` against *ids*, one published map: the store-catalog gate
+    sets travel with its scan."""
     return (
         app not in _unread_app_ids
         and app not in getattr(ids, "event_unknown", ())
@@ -410,7 +415,8 @@ def app_identity_known(app: str) -> bool:
     """Whether :func:`app_public_id` names *app* as it will: its install record was read
     by the last scan and, for an app with no public id (whose name the personal ids decide),
     personal ids, when wanted, were read (:func:`personal_app_ids_known`)."""
-    return app_record_read(app) and (app in _public_app_ids or personal_app_ids_known())
+    ids = _public_app_ids  # one map for the whole answer: a refresh may publish meanwhile
+    return _record_read_in(app, ids) and (app in ids or personal_app_ids_known())
 
 
 def personal_ids_ever_wanted() -> bool:

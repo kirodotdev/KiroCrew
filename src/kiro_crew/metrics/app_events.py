@@ -1396,12 +1396,12 @@ def drain_once() -> int:
             continue
         key = inbox_key(root / "data")
         try:
-            # list_apps lists only folders holding a record, so none here means it went.
             meta = _read_installed(name, check_consent=False)
-            if meta is None or meta.name != name:
+            if (meta is None and not _record_present(name)) or (meta and meta.name != name):
                 logger.debug("app telemetry: %s skipped, its record is gone or names another", name)
                 continue
-            manifest = get_app_manifest(name)  # the one read admission and the spec both use
+            # A record there that reads as nothing is unread, as one that raises.
+            manifest = None if meta is None else get_app_manifest(name)  # admission's read too
         except Exception:
             manifest = meta = None
         if manifest is None:
