@@ -5489,6 +5489,7 @@
         "staged": "{{name}}'s App Store version is downloaded and verified. {{name}} switches to it the next time {{productName}} restarts.",
         "keeps_builtin_until": "Until then it stays a built-in app.",
         "keeps_builtin": "It stays a built-in app.",
+        "unavailable_until": "Until its App Store version is installed, this app is unavailable and none of its scheduled work runs.",
         "installed_needs_newer_host": "The installed version of {{name}} needs a newer {{productName}}. Update {{productName}}; your data is unchanged."
       },
       "grants_reconsent_composer_actions": "Composer buttons: lets the app add these buttons to the composer's + menu. A click inserts the app's text into your draft; the app can't see the draft or send it.",

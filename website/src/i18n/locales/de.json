@@ -9254,6 +9254,7 @@
         "staged": "Die App-Store-Version von {{name}} ist heruntergeladen und geprüft. {{name}} wechselt beim nächsten Neustart von {{productName}} zu ihr.",
         "keeps_builtin_until": "Bis dahin bleibt sie eine integrierte App.",
         "keeps_builtin": "Sie bleibt eine integrierte App.",
+        "unavailable_until": "Bis die App-Store-Version installiert ist, ist diese App nicht verfügbar, und ihre geplanten Aufgaben laufen nicht.",
         "installed_needs_newer_host": "Die installierte Version von {{name}} braucht ein neueres {{productName}}. Aktualisiere {{productName}}; deine Daten bleiben unverändert."
       },
       "grants_reconsent_composer_actions": "Eingabefeld-Schaltflächen: Die App darf diese Schaltflächen zum +-Menü des Eingabefelds hinzufügen. Ein Klick fügt den Text der App in deinen Entwurf ein; die App kann den Entwurf weder sehen noch senden.",

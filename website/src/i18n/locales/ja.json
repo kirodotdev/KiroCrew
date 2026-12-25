@@ -9080,6 +9080,7 @@
         "staged": "{{name}} の App Store 版はダウンロードと検証が完了しています。次に {{productName}} を再起動したときに、{{name}} は App Store 版に切り替わります。",
         "keeps_builtin_until": "それまではビルトインアプリのままです。",
         "keeps_builtin": "ビルトインアプリのままです。",
+        "unavailable_until": "App Store 版がインストールされるまで、このアプリは利用できず、予定された処理も実行されません。",
         "installed_needs_newer_host": "インストール済みの {{name}} には新しい {{productName}} が必要です。{{productName}} を更新してください。データは変更されていません。"
       },
       "grants_reconsent_composer_actions": "入力欄ボタン：入力欄の + メニューにこれらのボタンを追加できます。クリックするとアプリのテキストが下書きに挿入されます。アプリは下書きを見ることも送信することもできません。",
