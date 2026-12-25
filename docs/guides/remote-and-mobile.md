@@ -1115,14 +1115,16 @@ kirocrew config set dashboard.tailscale.trust_identity true
 |---|---|---|
 | Linux, `tailscaled` as root | Each person is named | Each person is named |
 | Linux, `tailscaled` as any other user | Each person is named | Allowed people get in, shown as Unattributed |
-| macOS | Each person is named | Allowed people get in, shown as Unattributed |
+| macOS, Tailscale app from tailscale.com (root network extension), `netstat -anv` with a `process:pid` column | Each person is named | Each person is named |
+| macOS, daemon running as your own user, the App Store build, or a `netstat` without that column | Each person is named | Allowed people get in, shown as Unattributed |
 | Windows | Each person is named | Allowed people get in, shown as Unattributed |
 
-Through `tailscale serve` on a Mac, teammates who were invited get in but their
-sessions and messages read Unattributed, and Settings > People points at the
-direct link. `GET /api/shared-crew/capabilities` reports the serve-only case as
-`attribution` `unavailable` with reason `platform_unprovable` (macOS, Windows)
-or `daemon_same_user`, and `degraded` with `daemon_not_found` when no
+Through `tailscale serve` on a Mac whose Tailscale daemon runs as your own user or whose
+`netstat -anv` has no `process:pid` column, or on Windows, teammates who were invited get in but their sessions and messages read
+Unattributed, and Settings > People points at the direct link.
+`GET /api/shared-crew/capabilities` reports the serve-only case as
+`attribution` `unavailable` with reason `platform_unprovable` (Windows, or a macOS
+whose `netstat` has no `process:pid` column) or `daemon_same_user`, and `degraded` with `daemon_not_found` when no
 `tailscaled` was running when the gateway started; with the direct link active
 it reports `available` and `attribution_via: tailscale_direct`.
 
