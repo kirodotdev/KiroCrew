@@ -268,6 +268,21 @@ def _normalize_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _unencodable_name(path: Path) -> str | None:
+    """*path* spelled in ASCII escapes when it cannot be bound to SQLite, else ``None``.
+
+    A file name whose bytes are not valid UTF-8 (``notes-caf\\xe9.md``) reaches Python
+    with a lone surrogate, and sqlite3 refuses to encode that as a bound parameter.
+    The escaped spelling is the only one safe to log: a raw surrogate in a log record
+    breaks the handler that writes it.
+    """
+    try:
+        str(path).encode("utf-8")
+    except UnicodeEncodeError:
+        return str(path).encode("ascii", "backslashreplace").decode("ascii")
+    return None
+
+
 def memory_zone(*, refresh: bool = True) -> tzinfo | None:
     """The zone memory names its history days in: the ``[CURRENT DATE]`` zone.
 
@@ -1600,6 +1615,8 @@ class MemoryStore:
                 unread = True
                 logger.debug("FTS drift scan: history glob failed; fixed only", exc_info=True)
             for path in paths:
+                if _unencodable_name(path) is not None:
+                    continue  # rebuild_index skips it too, so it has no row to drift from
                 path_str = str(path)
                 if path_str in self._index_stale:
                     continue  # already queued; the read happens under the catch-up lock
@@ -1671,6 +1688,11 @@ class MemoryStore:
 
         def _indexable(path: Path, *, require_present: bool) -> None:
             nonlocal refused
+            if (bad_name := _unencodable_name(path)) is not None:
+                # The index path is bound as UTF-8 text, so one name that is not
+                # would fail the whole transaction below. Skip just that file.
+                logger.warning("memory file %s has a non-UTF-8 name; skipped", bad_name)
+                return
             try:
                 text = self._files.read_text(path)
             except UnicodeDecodeError:
