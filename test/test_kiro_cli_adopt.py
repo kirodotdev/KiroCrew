@@ -35,6 +35,14 @@ def _host_takes_the_vault(_floor_monkeypatch: pytest.MonkeyPatch):
     _floor_monkeypatch.setattr(
         "kiro_crew.agent_sdk.kas_machine.configured_machine_auth", lambda: None
     )
+    _floor_monkeypatch.setattr(adopt, "_api_key_signs_in", lambda: False)
+    _floor_monkeypatch.setattr(adopt, "idc_profile", lambda start_url: None)
+
+
+def _key() -> str:
+    """The key the strip would carry for what kiro-cli keeps now."""
+    token = adopt.read_kiro_cli_sign_in()
+    return "" if token is None else adopt.offer_key(token)
 
 
 @pytest.fixture(name="vault")
@@ -57,6 +65,7 @@ def kiro_cli_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         registration_flow: str = "DeviceCode",
         secret_expires: str = "2099-01-01T00:00:00Z",
         scopes: list[str] | None = None,
+        region: str = "us-east-1",
     ) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
@@ -68,7 +77,7 @@ def kiro_cli_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             token = {
                 "access_token": "cli-access",
                 "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
-                "region": "us-east-1",
+                "region": region,
                 "start_url": start_url,
                 "oauth_flow": "device_code",
                 "scopes": scopes or ["codewhisperer:completions"],
@@ -88,7 +97,7 @@ def kiro_cli_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                                 "client_id": "cli-client",
                                 "client_secret": "cli-secret",
                                 "client_secret_expires_at": secret_expires,
-                                "region": "us-east-1",
+                                "region": region,
                                 "oauth_flow": registration_flow,
                                 "scopes": scopes or ["codewhisperer:completions"],
                             }
@@ -121,9 +130,9 @@ def _lapsed_vault_entry(vault: TokenStore) -> None:
 def test_a_company_sign_in_is_copied_into_the_empty_vault(vault, kiro_cli) -> None:
     store_file = kiro_cli()
     before = store_file.read_bytes()
-    assert adopt.offer(vault) == "company.awsapps.com"
+    assert adopt.offer(vault) == ("company.awsapps.com", _key())
 
-    assert adopt.adopt(vault, _HOST) == adopt.ADOPTED
+    assert adopt.adopt(vault, _key()) == adopt.ADOPTED
 
     saved = vault.load("identity_center")
     assert saved is not None
@@ -141,8 +150,8 @@ def test_a_company_sign_in_is_copied_into_the_empty_vault(vault, kiro_cli) -> No
 def test_a_builder_id_sign_in_needs_no_profile(vault, kiro_cli) -> None:
     kiro_cli(start_url="https://view.awsapps.com/start", profile_arn=None)
 
-    assert adopt.offer(vault) == ""
-    assert adopt.adopt(vault, "") == adopt.ADOPTED
+    assert adopt.offer(vault) == ("", _key())
+    assert adopt.adopt(vault, _key()) == adopt.ADOPTED
     saved = vault.load("builder_id")
     assert saved is not None and saved.provider == "BuilderId" and saved.profile_arn is None
 
@@ -150,7 +159,7 @@ def test_a_builder_id_sign_in_needs_no_profile(vault, kiro_cli) -> None:
 def test_amazon_q_cli_key_names_are_read(vault, kiro_cli) -> None:
     kiro_cli(prefix="codewhisperer")
 
-    assert adopt.adopt(vault, _HOST) == adopt.ADOPTED
+    assert adopt.adopt(vault, _key()) == adopt.ADOPTED
 
 
 def test_a_lapsed_kiro_crew_sign_in_is_never_replaced(vault, kiro_cli) -> None:
@@ -158,7 +167,7 @@ def test_a_lapsed_kiro_crew_sign_in_is_never_replaced(vault, kiro_cli) -> None:
     _lapsed_vault_entry(vault)
 
     assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, _HOST) == adopt.ALREADY_SIGNED_IN
+    assert adopt.adopt(vault, _key()) == adopt.ALREADY_SIGNED_IN
     assert vault.load("identity_center").access_token == "old"
 
 
@@ -171,7 +180,7 @@ def test_an_entry_that_will_not_read_still_counts_as_a_sign_in(
     monkeypatch.setattr(vault, "load", lambda identity: None)
 
     assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, _HOST) == adopt.ALREADY_SIGNED_IN
+    assert adopt.adopt(vault, _key()) == adopt.ALREADY_SIGNED_IN
 
 
 def test_a_vault_that_cannot_be_read_is_never_written(vault, kiro_cli, monkeypatch) -> None:
@@ -186,7 +195,7 @@ def test_a_vault_that_cannot_be_read_is_never_written(vault, kiro_cli, monkeypat
     monkeypatch.setattr(vault._vault, "list_names", unreadable)
 
     assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, _HOST) == adopt.STORE_FAILED
+    assert adopt.adopt(vault, _key()) == adopt.STORE_FAILED
     assert saved == []
 
 
@@ -205,13 +214,13 @@ def test_a_sign_in_that_cannot_renew_is_not_offered(vault, kiro_cli, shape) -> N
     kiro_cli(**shape)
 
     assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, _HOST) == adopt.NOT_OFFERED
+    assert adopt.adopt(vault, _key()) == adopt.NOT_OFFERED
     assert vault.load("identity_center") is None
 
 
 def test_no_kiro_cli_store_offers_nothing(vault, kiro_cli) -> None:
     assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, _HOST) == adopt.NOT_OFFERED
+    assert adopt.adopt(vault, _key()) == adopt.NOT_OFFERED
 
 
 def test_an_lts_build_offers_nothing(vault, kiro_cli, monkeypatch) -> None:
@@ -219,21 +228,21 @@ def test_an_lts_build_offers_nothing(vault, kiro_cli, monkeypatch) -> None:
     monkeypatch.setattr("kiro_crew.edition.is_lts", lambda: True)
 
     assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, _HOST) == adopt.NOT_OFFERED
+    assert adopt.adopt(vault, _key()) == adopt.NOT_OFFERED
 
 
 def test_a_read_that_cannot_be_audited_is_dropped(vault, kiro_cli, monkeypatch) -> None:
     kiro_cli()
     monkeypatch.setattr("kiro_crew.hooks.emit_internal_read_audit", lambda *a: False)
 
-    assert adopt.adopt(vault, _HOST) == adopt.NOT_OFFERED
+    assert adopt.adopt(vault, _key()) == adopt.NOT_OFFERED
 
 
 def test_no_secret_reaches_the_log(vault, kiro_cli, caplog) -> None:
     kiro_cli()
     caplog.set_level("DEBUG")
 
-    adopt.adopt(vault, _HOST)
+    adopt.adopt(vault, _key())
 
     for secret in ("cli-access", "cli-refresh", "cli-secret", "cli-client", _ARN):
         assert secret not in caplog.text
@@ -259,10 +268,10 @@ class _Request:
         self.path = "/api/kas-login/kiro-cli"
         self.headers = headers or {}
         self._items = {"app": "", "user": user}
-        self._body = {"company": _HOST} if body is None else body
+        self._body = body
 
     async def json(self):
-        return self._body
+        return {"offer": _key()} if self._body is None else self._body
 
     def __getitem__(self, key):
         return self._items[key]
@@ -348,7 +357,9 @@ def test_the_bundle_status_offers_the_copy_only_to_the_machine_owner(
 
     assert owner["kiro_cli_sign_in_offered"] is True
     assert owner["kiro_cli_sign_in_company"] == "company.awsapps.com"
+    assert owner["kiro_cli_sign_in_offer"] == _key() != ""
     assert relayed["kiro_cli_sign_in_company"] == ""
+    assert relayed["kiro_cli_sign_in_offer"] == teammate["kiro_cli_sign_in_offer"] == ""
     assert teammate["kiro_cli_sign_in_offered"] is False
     assert relayed["kiro_cli_sign_in_offered"] is False
 
@@ -384,14 +395,17 @@ def test_a_sign_out_during_the_copy_is_never_undone(vault, kiro_cli, monkeypatch
 
     monkeypatch.setattr(adopt, "read_kiro_cli_sign_in", read_then_sign_out)
 
-    assert adopt.adopt(vault, _HOST) == adopt.SIGNED_OUT
+    assert adopt.adopt(vault, _key()) == adopt.SIGNED_OUT
     assert vault.holds_no_identity()
 
 
 def test_a_sign_in_other_than_the_offered_one_is_never_copied(vault, kiro_cli) -> None:
-    # The strip named the company sign-in; kiro-cli switched to a Builder ID since.
+    kiro_cli()
+    offered = _key()
+    # The strip offered the company sign-in; kiro-cli switched to a Builder ID since.
     kiro_cli(start_url="https://view.awsapps.com/start", profile_arn=None)
 
+    assert adopt.adopt(vault, offered) == adopt.OFFER_CHANGED
     assert adopt.adopt(vault, _HOST) == adopt.OFFER_CHANGED
     assert adopt.adopt(vault, None) == adopt.OFFER_CHANGED
     assert vault.holds_no_identity()
@@ -405,4 +419,54 @@ async def test_a_press_that_names_no_offer_copies_nothing(route, vault, kiro_cli
     resp = await module.api_kas_login_kiro_cli(_Request("local-app", body={}))
 
     assert resp.status == 409 and json.loads(resp.text)["code"] == "offer_changed"
+    assert vault.holds_no_identity()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"profile_arn": "arn:aws:codewhisperer:us-east-1:111122223333:profile/OTHER"},
+        {"refresh_token": "another-account-refresh"},
+    ],
+    ids=["another-profile", "another-account"],
+)
+def test_another_sign_in_on_the_same_portal_is_never_copied(vault, kiro_cli, change) -> None:
+    kiro_cli()
+    offered = adopt.offer(vault)
+    kiro_cli(**change)
+
+    assert adopt.offer(vault).label == offered.label
+    assert adopt.adopt(vault, offered.key) == adopt.OFFER_CHANGED
+    assert vault.holds_no_identity()
+
+
+@pytest.mark.parametrize("region", ["evil.example.com/x", "us-east-1.evil.example", "us-east-1#"])
+def test_a_region_that_is_not_an_aws_region_is_not_offered(vault, kiro_cli, region) -> None:
+    kiro_cli(region=region)
+
+    assert adopt.offer(vault) is None
+    assert adopt.adopt(vault, "x") == adopt.NOT_OFFERED
+    assert vault.holds_no_identity()
+
+
+def test_a_portal_an_edition_manages_is_not_offered(vault, kiro_cli, monkeypatch) -> None:
+    kiro_cli()
+    monkeypatch.setattr(
+        adopt, "idc_profile", lambda url: object() if url.startswith(_COMPANY) else None
+    )
+
+    assert adopt.offer(vault) is None
+    assert adopt.adopt(vault, "x") == adopt.NOT_OFFERED
+    kiro_cli(start_url="https://view.awsapps.com/start", profile_arn=None)
+    assert adopt.offer(vault) is not None
+
+
+def test_an_api_key_sign_in_is_never_displaced(vault, kiro_cli, monkeypatch) -> None:
+    kiro_cli()
+    offered = _key()
+    # The owner turned the API key on in another tab after the strip appeared.
+    monkeypatch.setattr(adopt, "_api_key_signs_in", lambda: True)
+
+    assert adopt.offer(vault) is None
+    assert adopt.adopt(vault, offered) == adopt.ALREADY_SIGNED_IN
     assert vault.holds_no_identity()

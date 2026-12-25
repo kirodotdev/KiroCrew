@@ -43,6 +43,7 @@ function setup({ backend = 'kas', needs = true, moves = false, signedIn = false,
       api_key_ignored: keyIgnored,
       kiro_cli_sign_in_offered: kiroCli,
       kiro_cli_sign_in_company: company,
+      kiro_cli_sign_in_offer: 'offer-key-1',
     } as never,
   )
   kasLoginStatus.mockResolvedValue(
@@ -79,7 +80,7 @@ describe('KiroSignInPrompt', () => {
     fireEvent.click(use)
     await waitFor(() => expect(kasLoginKiroCli).toHaveBeenCalledTimes(1), { timeout: CHAIN_TIMEOUT_MS })
     // The press names the sign-in the strip showed, so no other one is copied.
-    expect(kasLoginKiroCli).toHaveBeenCalledWith('company.awsapps.com')
+    expect(kasLoginKiroCli).toHaveBeenCalledWith('offer-key-1')
   })
 
   it('an AWS Builder ID sign-in is named as one', async () => {

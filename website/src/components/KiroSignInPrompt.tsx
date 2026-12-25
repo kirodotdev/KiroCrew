@@ -59,7 +59,10 @@ export default function KiroSignInPrompt() {
   // Machine owner only, and only while kiro-cli keeps a sign-in the gateway can
   // copy: the way in from a phone whose browser cannot open the sign-in page.
   const kiroCli = bundleQuery.data?.kiro_cli_sign_in_offered === true
-    ? <UseKiroCliSignIn company={bundleQuery.data.kiro_cli_sign_in_company ?? ''} onFailed={setKiroCliFailed} />
+    ? <UseKiroCliSignIn
+        company={bundleQuery.data.kiro_cli_sign_in_company ?? ''}
+        offer={bundleQuery.data.kiro_cli_sign_in_offer ?? ''}
+        onFailed={setKiroCliFailed} />
     : undefined
   const kiroCliRefused = kiroCliFailed ? (
     <ErrorNotice

@@ -35,7 +35,10 @@ The rules:
   in ``hooks._AUDIT_ONLY_READ_IDS``); a read whose ``success``
   event cannot be recorded is dropped.
 * No value leaves. Nothing here logs, raises or returns a token, a secret, a
-  client id or a profile ARN. :func:`offer` answers a bool and :func:`adopt` a code.
+  client id or a profile ARN. :func:`offer` answers what the strip names and an
+  opaque key, and :func:`adopt` a code.
+* Never a portal an edition manages (``endpoints.idc_profile``): a sign-in there
+  is the edition's own, with its pinned profile, so the owner signs in as usual.
 * No network. The copied token is saved as read; a refresh happens on first use.
 
 Off in an LTS build (the LTS decision record: an LTS build never asks for kiro-cli), and
@@ -46,15 +49,23 @@ identity, a pod that borrows its host's sign-in.
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import hmac
 import json
 import logging
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 from urllib.parse import urlsplit
 
-from kiro_crew.auth.login.endpoints import BUILDER_ID_START_URL, OIDC_SCOPES, OIDC_SCOPES_EXTRA_KEY
+from kiro_crew.auth.login.endpoints import (
+    AWS_REGION_RE,
+    BUILDER_ID_START_URL,
+    OIDC_SCOPES,
+    OIDC_SCOPES_EXTRA_KEY,
+    idc_profile,
+)
 from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.auth.whoami import START_URL_EXTRA_KEY
 
@@ -78,6 +89,16 @@ STORE_FAILED = "token_store_failed"
 MAX_HOST_CHARS = 253
 SIGNED_OUT = "signed_out"
 OFFER_CHANGED = "offer_changed"
+
+#: Keys :func:`offer_key` in this process only, so a key names nothing outside it.
+_OFFER_KEY_SECRET = os.urandom(32)
+
+
+class Offer(NamedTuple):
+    """What the strip offers: ``label`` to show, ``key`` to send back on the press."""
+
+    label: str
+    key: str
 
 
 def _flow(value: object) -> str:
@@ -137,6 +158,9 @@ def _token_from(con: Any, prefix: str, now: datetime) -> Optional[KasToken]:
     )
     if not (access and refresh and client_id and client_secret and region and start_url):
         return None
+    # The region becomes the refresh host's name (``endpoints.oidc_url``).
+    if not AWS_REGION_RE.fullmatch(region):
+        return None
     if expires_at is None:
         return None
     if _text(registration, "region") and _text(registration, "region") != region:
@@ -148,6 +172,8 @@ def _token_from(con: Any, prefix: str, now: datetime) -> Optional[KasToken]:
     if secret_expires is not None and secret_expires <= now.timestamp():
         return None
     builder_id = start_url.rstrip("/") == BUILDER_ID_START_URL
+    if not builder_id and idc_profile(start_url) is not None:
+        return None
     profile_arn = "" if builder_id else _profile_arn(con)
     if not builder_id and not profile_arn:
         return None
@@ -239,6 +265,13 @@ def _host_takes_the_vault() -> bool:
     return configured_machine_auth() is None
 
 
+def _api_key_signs_in() -> bool:
+    """Whether a new chat's engine signs in with the API key (``engine_sign_in``)."""
+    from kiro_crew.agent_sdk.engine_sign_in import API_KEY, engine_sign_in
+
+    return engine_sign_in(warn=False).kind == API_KEY
+
+
 def _vault_is_empty(store: TokenStore) -> bool:
     """True only when the vault was read and holds no identity entry, even one that will not decrypt.
 
@@ -248,20 +281,34 @@ def _vault_is_empty(store: TokenStore) -> bool:
     return store.holds_no_identity()
 
 
-def offer(store: TokenStore) -> Optional[str]:
+def offer(store: TokenStore) -> Optional[Offer]:
     """Which sign-in the owner may be offered now. Blocking; never raises.
 
-    ``None`` when nothing is offered. Otherwise what the strip names: the host of
-    a company sign-in's start URL (``company.awsapps.com``), or ``""`` for an AWS
-    Builder ID. Never a token, an email or a profile ARN.
+    ``None`` when nothing is offered. Otherwise the :class:`Offer`: its label is
+    what the strip names, the host of a company sign-in's start URL
+    (``company.awsapps.com``) or ``""`` for an AWS Builder ID, and its key is
+    :func:`offer_key`. Never a token, an email or a profile ARN.
     """
     try:
-        if not _host_takes_the_vault() or not _vault_is_empty(store):
+        if not _host_takes_the_vault() or _api_key_signs_in() or not _vault_is_empty(store):
             return None
     except Exception:  # noqa: BLE001 - unknown answers no offer
         return None
     token = read_kiro_cli_sign_in()
-    return None if token is None else _label(token)
+    return None if token is None else Offer(_label(token), offer_key(token))
+
+
+def offer_key(token: KasToken) -> str:
+    """An opaque key for exactly this sign-in: its account, profile and refresh token.
+
+    Keyed with a secret this process draws at import, so it reveals nothing and
+    matches nothing in another process. Another account, profile or sign-in on
+    the same portal gets another key.
+    """
+    parts = [token.identity, str(token.extra.get(START_URL_EXTRA_KEY) or "")]
+    parts += [token.profile_arn or "", token.region or "", token.refresh_token or ""]
+    digest = hmac.new(_OFFER_KEY_SECRET, "\0".join(parts).encode(), hashlib.sha256)
+    return digest.hexdigest()[:32]
 
 
 def _label(token: KasToken) -> str:
@@ -277,9 +324,10 @@ def adopt(store: TokenStore, offered: Optional[str]) -> str:
 
     Answers :data:`ADOPTED`, :data:`NOT_OFFERED` (nothing to copy, or a host whose
     engine does not take the vault), :data:`ALREADY_SIGNED_IN` (the vault holds a
-    sign-in, lapsed or not, or one landed while this ran), :data:`SIGNED_OUT` (a
-    sign-out landed while this ran), :data:`OFFER_CHANGED` (kiro-cli now keeps
-    another sign-in than *offered*, the :func:`offer` the strip showed) or
+    sign-in, lapsed or not, or one landed while this ran, or new chats now sign
+    in with the API key), :data:`SIGNED_OUT` (a sign-out landed while this ran),
+    :data:`OFFER_CHANGED` (kiro-cli now keeps another sign-in than *offered*, the
+    :attr:`Offer.key` the strip showed) or
     :data:`STORE_FAILED`.
     The emptiness check and the save run under the vault's sign-out lock, the lock
     every sign-in save and sign-out holds, so a sign-in that lands at the same time
@@ -299,8 +347,13 @@ def adopt(store: TokenStore, offered: Optional[str]) -> str:
     token = read_kiro_cli_sign_in()
     if token is None:
         return NOT_OFFERED
-    if offered is None or _label(token) != offered:
+    if offered is None or not hmac.compare_digest(offer_key(token), offered):
         return OFFER_CHANGED
+    try:
+        if _api_key_signs_in():
+            return ALREADY_SIGNED_IN
+    except Exception:  # noqa: BLE001 - unknown copies nothing
+        return NOT_OFFERED
     answer = [ADOPTED]
 
     def _save_if_empty() -> None:

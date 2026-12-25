@@ -132,13 +132,18 @@ All of these must hold:
 - the caller is the machine owner (`is_host_owner_dashboard_request`);
 - `chat_needs_sign_in` is true, so the next chat would fail;
 - the vault holds no entry in any slot, a lapsed one included;
+- new chats do not sign in with the API key;
 - not an LTS build, not KAS machine mode, not a workload identity, not a pod that
   borrows its host's sign-in;
 - kiro-cli's sign-in can renew: a refresh token, a client registration of the
   token's own OAuth flow (kiro-cli refreshes only with such a pair) whose secret is
-  in date, and for a company sign-in a profile ARN.
+  in date, and for a company sign-in a profile ARN;
+- its region is an AWS region name, since it names the host the refresh goes to;
+- its start URL is not one an edition manages with a pinned profile.
 
-`GET /api/kas-bundle` answers `kiro_cli_sign_in_offered`. It reads kiro-cli's
+`GET /api/kas-bundle` answers `kiro_cli_sign_in_offered`, the label the strip
+shows (`kiro_cli_sign_in_company`) and an opaque key for exactly that sign-in
+(`kiro_cli_sign_in_offer`, an HMAC under a secret of the gateway process). It reads kiro-cli's
 store only while the first two hold, so a signed-in Crew's poll never reads it.
 
 ### What the press does
@@ -148,9 +153,11 @@ store only while the first two hold, so a signed-in Crew's poll never reads it.
 
 1. Read the three rows again, in one read transaction. Each read is an
    audit-only SEL read event (`kiro_cli_adopt.kiro_cli_store`); a read whose
-   `success` event cannot be recorded is dropped. The press sends the sign-in the
-   strip named (`{company}`); if kiro-cli now keeps another one, answer
-   `offer_changed` and copy nothing.
+   `success` event cannot be recorded is dropped. The press sends the key of the
+   sign-in the strip offered (`{offer}`); if kiro-cli now keeps another one,
+   another profile or account on the same portal included, answer
+   `offer_changed` and copy nothing. If new chats now sign in with the API key,
+   answer `already_signed_in`.
 2. Under the vault's sign-out lock, the lock every sign-in save and sign-out
    holds: if a sign-out landed since step 1, answer `signed_out`. If the vault is
    still empty, bump the sign-in generation and save the

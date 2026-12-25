@@ -59,7 +59,7 @@ async function main() {
       if (path === '/api/config/kirocrew') { await json(route, KAS_CONFIG); return true }
       if (path === '/api/kas-login') { await json(route, signedIn ? SIGNED_IN : SIGNED_OUT); return true }
       if (path === '/api/kas-bundle') {
-        await json(route, { chat_needs_sign_in: !signedIn, kiro_cli_sign_in_offered: offered && !signedIn, kiro_cli_sign_in_company: company, sign_in_moves_to_engine: false, api_key_ignored: false })
+        await json(route, { chat_needs_sign_in: !signedIn, kiro_cli_sign_in_offered: offered && !signedIn, kiro_cli_sign_in_company: company, kiro_cli_sign_in_offer: 'offer-key', sign_in_moves_to_engine: false, api_key_ignored: false })
         return true
       }
       if (path === '/api/kas-login/kiro-cli') {

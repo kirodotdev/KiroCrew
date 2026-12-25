@@ -15,21 +15,24 @@ import { Btn } from './ui'
  * Kiro Crew's own sign-in (`POST /api/kas-login/kiro-cli`), with no browser, so a
  * phone whose browser cannot open the sign-in page can still sign the Crew in.
  * The line names which sign-in is copied: the company sign-in's host
- * (`kiro_cli_sign_in_company`), or an AWS Builder ID when that is empty.
+ * (`kiro_cli_sign_in_company`), or an AWS Builder ID when that is empty. The
+ * press sends back `kiro_cli_sign_in_offer`, so only that very sign-in is copied.
  * The strip goes away once the sign-in status reads authenticated.
  */
 export default function UseKiroCliSignIn({
   company,
+  offer,
   onFailed,
 }: {
   company: string
+  offer: string
   /** The strip keeps the refusal line, so it stays when the offer it came from goes. */
   onFailed: (failed: boolean) => void
 }) {
   const queryClient = useQueryClient()
   const resetSignInCache = useSignInCacheReset()
   const adopt = useMutation({
-    mutationFn: () => api.kasLoginKiroCli(company),
+    mutationFn: () => api.kasLoginKiroCli(offer),
     onMutate: () => onFailed(false),
     onSuccess: () => {
       resetSignInCache()

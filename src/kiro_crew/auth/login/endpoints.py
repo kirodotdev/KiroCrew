@@ -35,6 +35,11 @@ CALLBACK_PORTS: tuple[int, ...] = (
     53153,
 )
 
+# AWS region names: two-letter partition, one or more dash-joined words, numeric
+# suffix (us-east-1, us-gov-west-1, ap-southeast-3). Anchored and character-tight
+# so no URL metacharacter ('/', '@', ':', '.') can survive into the hostname.
+AWS_REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
+
 # AWS SSO-OIDC (Builder ID / IAM Identity Center).
 BUILDER_ID_REGION = "us-east-1"
 BUILDER_ID_START_URL = "https://view.awsapps.com/start"

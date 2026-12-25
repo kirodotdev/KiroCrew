@@ -164,15 +164,19 @@ def _reply_fields(
         # "Use my Kiro CLI sign-in" can copy (``auth.kiro_cli_adopt``). Read only
         # then, so the poll of a signed-in Crew never opens kiro-cli's store for it.
         # ``kiro_cli_sign_in_company`` names which one: a company sign-in's host,
-        # or "" for an AWS Builder ID.
+        # or "" for an AWS Builder ID. ``kiro_cli_sign_in_offer`` is the opaque key
+        # the press sends back, so only this very sign-in is copied.
         payload["kiro_cli_sign_in_offered"] = False
         payload["kiro_cli_sign_in_company"] = ""
+        payload["kiro_cli_sign_in_offer"] = ""
         if payload["chat_needs_sign_in"] and notice_owner:
             from kiro_crew.dashboard.handlers.kas_login_kiro_cli import kiro_cli_sign_in_offered
 
             offered = kiro_cli_sign_in_offered()
             payload["kiro_cli_sign_in_offered"] = offered is not None
-            payload["kiro_cli_sign_in_company"] = offered or ""
+            if offered is not None:
+                payload["kiro_cli_sign_in_company"] = offered.label
+                payload["kiro_cli_sign_in_offer"] = offered.key
         # Owner only as well: which sign-in this host's chats run on is the owner's
         # to see. warn=False: the dashboard polls this.
         signin = engine_sign_in(warn=False) if owner else None

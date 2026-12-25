@@ -1579,7 +1579,12 @@ started in a new process, runs on whatever account the vault holds then.
   SSO-OIDC sign-in (`<prefix>:odic:token` with `:device-registration`, prefix
   `kirocli` or `codewhisperer`) that can renew: a refresh token, a client
   registration of the token's own OAuth flow whose secret is in date, and for a
-  company sign-in the `api.codewhisperer.profile` ARN. It never offers or writes
+  company sign-in the `api.codewhisperer.profile` ARN. Its region must be an AWS
+  region name (`endpoints.AWS_REGION_RE`, the grammar `KasLoginService` checks),
+  since it names the refresh host. A start URL an edition manages
+  (`endpoints.idc_profile`) is never offered: that sign-in is the edition's own,
+  with its pinned profile. It never offers or writes while new chats sign in
+  with the API key (`engine_sign_in`, checked again on the press), nor
   while the vault holds any entry, a lapsed one included, and never in an LTS
   build, in KAS machine mode, on a workload identity or in a pod that borrows its
   host's sign-in. The emptiness check and the save run under the vault's
@@ -1589,9 +1594,12 @@ started in a new process, runs on whatever account the vault holds then.
   store is opened read-only, each read is audited as
   `kiro_cli_adopt.kiro_cli_store`, and no value is logged or answered: the route
   answers `{status: "authorized"}` or a code (`not_offered`, `already_signed_in`,
-  `signed_out`, `offer_changed`, `token_store_failed`). The press sends the
-  offer the strip showed (`{company}`), and the copy refuses with
-  `offer_changed` when kiro-cli now keeps another sign-in. The refusal line lives
+  `signed_out`, `offer_changed`, `token_store_failed`). The bundle also answers
+  `kiro_cli_sign_in_offer`, an opaque key (an HMAC, keyed by a secret the
+  gateway process draws at start, over the sign-in's kind, start URL, profile,
+  region and refresh token). The press sends it back (`{offer}`), and the copy
+  refuses with `offer_changed` when kiro-cli now keeps any other sign-in, on the
+  same portal included. The refusal line lives
   in the strip, so it stays when a re-read withdraws the offer. Machine owner only (`_require_machine_owner`);
   a relayed pane is refused, and the relay classes the route `DENY_CREDENTIAL`.
   It leaves as soon as the shared status reads authenticated.

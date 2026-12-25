@@ -301,6 +301,8 @@ export interface KasBundleStatus {
   kiro_cli_sign_in_offered?: boolean
   /** Which sign-in is offered: a company sign-in's host, or "" for an AWS Builder ID. */
   kiro_cli_sign_in_company?: string
+  /** An opaque key for the offered sign-in, sent back by `kasLoginKiroCli`. Never shown. */
+  kiro_cli_sign_in_offer?: string
   /**
    * A deployment policy denies every agent harness here, so no chat can start;
    * `policy_refusal` is the spawn's own sentence, shown verbatim.
@@ -650,10 +652,10 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
     // Copies the AWS sign-in kiro-cli keeps on this computer into Kiro Crew's empty
     // sign-in, once (machine owner only). Answers `{status: 'authorized'}`, or
     // throws with the refusal's code (`not_offered`, `already_signed_in`, ...).
-    // `company` is the offer the strip showed (`kiro_cli_sign_in_company`): the
-    // gateway copies only that sign-in, never one kiro-cli switched to since.
-    kasLoginKiroCli: (company: string) =>
-      post('/api/kas-login/kiro-cli', { company }).then(j) as Promise<{ status: 'authorized' }>,
+    // `offer` is the key of the offer the strip showed (`kiro_cli_sign_in_offer`):
+    // the gateway copies only that sign-in, never one kiro-cli switched to since.
+    kasLoginKiroCli: (offer: string) =>
+      post('/api/kas-login/kiro-cli', { offer }).then(j) as Promise<{ status: 'authorized' }>,
     // Kiro Crew's own KAS engine. The switch is the ordinary config PATCH of
     // `agent.kas_bundle`; these two only read and install the pinned engine. The
     // install answers 202 with the same status shape and runs in the background.

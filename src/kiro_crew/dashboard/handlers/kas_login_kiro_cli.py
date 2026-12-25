@@ -10,7 +10,7 @@ read from either store.
 from __future__ import annotations
 
 import asyncio
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from aiohttp import web
 
@@ -19,6 +19,9 @@ from kiro_crew.dashboard.handlers.kas_login import (
     _close_browser_relay_crews,
     _require_machine_owner,
 )
+
+if TYPE_CHECKING:
+    from kiro_crew.auth.kiro_cli_adopt import Offer
 
 _OPERATION = "kas_login_kiro_cli"
 
@@ -56,13 +59,13 @@ async def api_kas_login_kiro_cli(request: web.Request) -> web.Response:
         return denied
     from kiro_crew.auth import kiro_cli_adopt
 
-    # The sign-in the strip named (``kiro_cli_sign_in_company``); a body without
-    # one copies nothing.
+    # The key of the sign-in the strip offered (``kiro_cli_sign_in_offer``); a
+    # body without one copies nothing.
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001 - no readable body names no offer
         body = None
-    offered = body.get("company") if isinstance(body, dict) else None
+    offered = body.get("offer") if isinstance(body, dict) else None
     if not isinstance(offered, str):
         offered = None
     try:
@@ -80,7 +83,7 @@ async def api_kas_login_kiro_cli(request: web.Request) -> web.Response:
     return web.json_response({"status": "authorized"})
 
 
-def kiro_cli_sign_in_offered() -> Optional[str]:
+def kiro_cli_sign_in_offered() -> Optional["Offer"]:
     """Which sign-in the strip may offer now (:func:`kiro_cli_adopt.offer`). Blocking; never raises."""
     from kiro_crew.auth import kiro_cli_adopt
 
