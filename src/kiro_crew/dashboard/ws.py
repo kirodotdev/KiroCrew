@@ -393,6 +393,8 @@ def build_subagent_snapshot(a: Any, *, now: float | None = None) -> dict:
         "label": _r(getattr(a, "label", "") or ""),
         "model": a.resolved_model,
         "requested_model": _r(a.requested_model),
+        "backend": getattr(a, "harness_backend", ""),
+        "picked_model": _r(getattr(a, "picked_model", "")),
         "streaming": _r(a.streaming_text),
         "last_tool": _r(a.last_tool),
         "last_tool_call_id": _r(getattr(a, "last_tool_call_id", "") or ""),
@@ -1470,6 +1472,8 @@ async def _serve_ws(
                                                 "label": _r(getattr(a, "label", "") or ""),
                                                 "model": a.resolved_model,
                                                 "requested_model": _r(a.requested_model),
+                                                "backend": a.harness_backend,
+                                                "picked_model": _r(a.picked_model),
                                             },
                                         }
                                     )

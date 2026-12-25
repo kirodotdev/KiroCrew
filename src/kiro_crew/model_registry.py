@@ -1598,32 +1598,100 @@ def _is_family_alias_of(model_id: str, key: str) -> bool:
     alias = (model_id or "").strip().lower()
     if not alias or any(ch in "0123456789" for ch in alias):
         return False
-    return any(a.lower() == alias for a in _REGISTRY.get(key, {}).get("aliases", []))
+    row = _REGISTRY.get(key, {})
+    return any(
+        a.lower() == alias for a in (*row.get("aliases", []), *row.get("claude_code_aliases", []))
+    )
 
 
 _VERSION_TAIL_RE = re.compile(r"(?::\d+|-v\d+(?::\d+)?|-\d{6,})$", re.ASCII)
 _RAW_ROUTING_PREFIX_RE = re.compile(r"^(?:[a-z]{2}-)?(?:anthropic-|openai-|bedrock-|global-)+")
 
 
-def is_model_downgrade(requested: str, served: str) -> bool:
+# Keep textually equal to `claudeFamily` in website/src/providers/modelRegistry.ts.
+_CLAUDE_FAMILY_RE = re.compile(
+    r"(?:arn:[^:]*:bedrock:[^:]*:[^:]*:(?:foundation-model|inference-profile)/)?"
+    r"(?:(?:(?:us|eu|apac|global|au|us-gov|jp)\.)?(?:anthropic|amazon|openai|bedrock)[./])?"
+    r"(?:claude-(?:\d+(?:[-.]\d+)?-)?)?(opus|sonnet|haiku)(?![a-z])",
+    re.ASCII,
+)
+
+
+def _served_family(model_id: str) -> str:
+    """The Claude family (``opus``, ``sonnet``, ``haiku``) an id names, else ``""``.
+
+    Read only off a Claude id shape, never a registry alias list: the Sonnet row
+    lists ``claude-haiku-4.5``, and ``acme-opus-x`` names no family.
+    """
+    match = _CLAUDE_FAMILY_RE.match(model_id.strip().lower())
+    return match.group(1) if match else ""
+
+
+def is_family_change(alias: str, served: str) -> bool:
+    """True when *served* is another model family than the bare *alias* (``opus``).
+
+    An id naming no Claude family is a change only when the registry knows it, so an
+    opaque id leaves only the version unknown.
+    """
+    family = _served_family(served)
+    if family:
+        return family != alias.strip().lower()
+    return bool(served.strip()) and canonical_key(served.strip().lower()) is not None
+
+
+def is_window_downgrade(requested: str, picked: str, served: str) -> bool:
+    """True when a ``[1m]`` on a bare opus/sonnet pin or pick promised more window than *served* has.
+
+    It only adds a note: any other answer leaves the verdict to the same pin and pick
+    without the suffix. Mirrors the window block of ``isModelDowngrade`` in
+    ``website/src/lib/subagentCompletion.ts``.
+    """
+    asked, pick = (s.strip().lower() for s in (requested, picked))
+    family = asked.partition("[")[0]
+    bare = family in SESSION_PICKED_ALIASES and pick.partition("[")[0] in (
+        "",
+        *SESSION_PICKED_ALIASES,
+    )
+    if not (bare and "[1m]" in (asked[-4:], pick[-4:])):
+        return False
+    key = canonical_key(served.strip().lower())
+    window = _registry_window(key) if key else None
+    return window is not None and window < REFERENCE_WINDOW_TOKENS
+
+
+def is_model_downgrade(requested: str, served: str, picked: str = "") -> bool:
     """True only when a pinned *requested* model and a known *served* one are different models.
 
-    The same answers as ``isModelDowngrade`` in
-    ``website/src/lib/subagentCompletion.ts``, which colours the dashboard card's
-    downgrade chip. No pin (``""``, ``auto``, ``default``) or no served id is
-    never a downgrade. When the registry knows both ids their canonical keys
-    decide, and a bare family alias listed on the other side's row is the same
-    model. Otherwise both raw folds are compared, and a difference that is only
-    a routing prefix or a version tail is inconclusive, because a missed
-    downgrade is safer than a false one.
+    Mirrors ``isModelDowngrade`` in ``website/src/lib/subagentCompletion.ts``. The
+    no-note case for an unknown pick is ``SubagentInfo.served_model_downgrade``'s.
+    No pin (``""``, ``auto``, ``default``) or no served id is never a downgrade.
+    When the registry knows both ids their canonical keys decide, and a bare
+    family alias listed on the other side's row is the same model. Otherwise both
+    raw folds are compared, and a difference that is only a routing prefix or a
+    version tail is inconclusive, because a missed downgrade is safer than a false
+    one. *picked*, the id the run's backend chose for a bare pin (``opus``),
+    replaces *requested* only when *requested* is that bare alias; a versioned pin
+    is compared as asked.
     """
     req = (requested or "").strip()
     res = (served or "").strip()
     if not req or not res:
         return False
-    req_fold = req.lower().replace(".", "-")
-    if req_fold in ("auto", "default"):
+    if req.lower() in ("auto", "default"):
         return False
+    alias = req.lower().partition("[")[0]  # a window suffix leaves the pick versionless
+    if alias in SESSION_PICKED_ALIASES:
+        if is_window_downgrade(req, picked or "", res):
+            return True
+        pick = (picked or "").strip()
+        bare_pick = pick.lower().partition("[")[0] in ("", *SESSION_PICKED_ALIASES)
+        req = (pick.partition("[")[0] if bare_pick else pick) or alias  # versioned keeps `[1m]`
+        served_family = _served_family(res)
+        if served_family and served_family != (_served_family(req) or alias):
+            return True
+        if res.lower().partition("[")[0] in SESSION_PICKED_ALIASES:
+            res = res.partition("[")[0]  # the window was settled above
+    req_fold = req.lower().replace(".", "-")
     req_canon = canonical_key(req.lower())
     res_canon = canonical_key(res.lower())
     res_fold = res.lower().replace(".", "-")

@@ -1,0 +1,30 @@
+{
+ "$comment": [
+  "ONE table for 'which Claude family does a served model id name', consumed by BOTH suites:",
+  "  - pytest  test/test_model_registry.py  (model_registry._served_family)",
+  "  - vitest  (claudeFamily in website/src/providers/modelRegistry.ts)",
+  "",
+  "A Bedrock ARN that names its model (foundation-model/ or inference-profile/) carries the",
+  "family after the resource type, in every partition (aws, aws-us-gov, aws-cn). An",
+  "application-inference-profile/<opaque id> names no model, and a non-Claude ARN names no",
+  "family: those rows stay ''. '' means the id names no family. Keep the rows identical in",
+  "both suites."
+ ],
+ "rows": [
+  {"id": "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-6", "family": "sonnet"},
+  {"id": "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-3-5-sonnet-20241022-v2:0", "family": "sonnet"},
+  {"id": "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6", "family": "sonnet"},
+  {"id": "arn:aws:bedrock:eu-central-1:123456789012:inference-profile/global.anthropic.claude-opus-4-8[1m]", "family": "opus"},
+  {"id": "arn:aws-us-gov:bedrock:us-gov-west-1::foundation-model/anthropic.claude-opus-4-8", "family": "opus"},
+  {"id": "arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:inference-profile/us.anthropic.claude-haiku-4-5", "family": "haiku"},
+  {"id": "arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:inference-profile/us-gov.anthropic.claude-opus-4-8", "family": "opus"},
+  {"id": "arn:aws:bedrock:ap-northeast-1:123456789012:inference-profile/jp.anthropic.claude-sonnet-4-6", "family": "sonnet"},
+  {"id": "arn:aws:sagemaker:us-east-1::foundation-model/anthropic.claude-sonnet-4-6", "family": ""},
+  {"id": "arn:aws:bedrock:us-east-1:123456789012:inference-profile/anthropic.claude-sonnet-4-6-v2:0", "family": "sonnet"},
+  {"id": "ARN:AWS:BEDROCK:US-EAST-1::FOUNDATION-MODEL/ANTHROPIC.CLAUDE-OPUS-4-8", "family": "opus"},
+  {"id": "arn:aws-cn:bedrock:cn-north-1:123456789012:inference-profile/anthropic.claude-sonnet-4-6", "family": "sonnet"},
+  {"id": "arn:aws-cn:bedrock:cn-northwest-1::foundation-model/anthropic.claude-opus-4-8", "family": "opus"},
+  {"id": "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123def456", "family": ""},
+  {"id": "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0", "family": ""}
+ ]
+}

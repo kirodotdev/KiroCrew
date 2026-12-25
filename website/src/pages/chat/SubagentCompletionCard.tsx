@@ -246,7 +246,12 @@ export function CompletionCardFrame({
   // Namespace-aware: a short alias and the canonical provider id name the same
   // model, so compare normalized (see isModelDowngrade) rather than raw !==,
   // which falsely flagged aliases and the "auto" sentinel (GPT review on #3582).
-  const modelDowngraded = isModelDowngrade(requestedModel, resolvedModel)
+  const modelDowngraded = isModelDowngrade(
+    requestedModel,
+    resolvedModel,
+    parsed.kind === 'single' ? parsed.pickedModel : '',
+    parsed.kind === 'single' ? parsed.backend : '',
+  )
   // A digest chunk that is not the wave's last one reports a PARTIAL delivery.
   // Neither a success tick nor an in-progress spinner is honest about it: the
   // first reads "wave done" while siblings are still running, and the second

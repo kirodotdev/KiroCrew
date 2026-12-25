@@ -205,7 +205,12 @@ async def test_a_refused_first_request_restarts_on_the_next_member(block, monkey
         f"subagent:{info.id}", "refused-sid"
     )
     mgr._write_state_off_loop.assert_any_await(
-        info, "failover backend", backend="claude", resolved_model=""
+        info,
+        "failover backend",
+        backend="claude",
+        resolved_model="",
+        picked_model="",
+        harness_backend="",
     )
     assert info.error in (None, "")
     assert info.result == "done on the next backend"
@@ -234,6 +239,20 @@ async def test_a_hop_does_not_keep_the_refused_backends_model(block, monkeypatch
     assert info.result == "done on the next backend"
     assert info.resolved_model == ""
     assert done_models == [""]
+
+
+@pytest.mark.asyncio
+async def test_a_hop_does_not_keep_the_refused_backends_pick(block, monkeypatch):
+    # The pick is an id on the refused backend; the next member's model must not be
+    # compared with it.
+    monkeypatch.setattr(acp_failover_chain, "_available_backends", lambda: ["codex", "claude"])
+    mgr = _manager(_mock_sessions(lambda _msg: None))
+
+    info, _attempts = await _run_refused_first(
+        mgr, refusal=_refusal("usage_limit"), before={"picked_model": "gpt-5.1-codex"}
+    )
+
+    assert info.picked_model == ""
 
 
 @pytest.mark.asyncio

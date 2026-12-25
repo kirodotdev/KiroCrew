@@ -681,6 +681,8 @@ async def apply_configured_model(
     started = time.monotonic()
     try:
         await handle.set_model(send_model)
+        if not handle.model_pin_refused:
+            handle.picked_model = handle._model
         logger.info("Kiro runtime model set: %s", send_model)
     except AcpAnswerSuperseded as exc:
         logger.info("Kiro runtime model %s %s; the later write stands", send_model, exc)

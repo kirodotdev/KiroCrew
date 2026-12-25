@@ -1386,6 +1386,7 @@ class AcpSessionProvider(LLMProvider):
     # ``kiro_crew.acp.session_provider_claim``.
     rekey = _sp_claim.rekey
     reclaim = _sp_claim.reclaim
+    picked_model = _sp_claim.picked_model
     _model = _sp_claim._model
     model_pin_refused = _sp_claim.model_pin_refused  # type: ignore[assignment]
     model_pin_partial = _sp_claim.model_pin_partial  # type: ignore[assignment]

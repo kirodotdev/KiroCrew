@@ -1231,6 +1231,7 @@ async def _get_or_create_impl(
                         # harness's current pooled model, and the warm process's
                         # own startup refusal is not about this pin.
                         cast(Any, provider).client.model_pin_refused = ""
+                        cast(Any, provider).client.picked_model = ""
                         self._deps.logger.info(
                             "Pool post-claim: model %s belongs to another harness, "
                             "not %s; leaving the claimed process on %s",
@@ -1240,8 +1241,10 @@ async def _get_or_create_impl(
                         )
                     elif pool_model and switch_model != comparable_pool:
                         # This claim decides the model afresh, so the warm
-                        # process's refusal of its own pin does not describe it.
+                        # process's refusal of its own pin and the pool-default
+                        # pick do not describe it.
                         cast(Any, provider).client.model_pin_refused = ""
+                        cast(Any, provider).client.picked_model = ""
                         _send_model = switch_model
                         if advertised and self._deps.model_is_unusable(switch_model, advertised):
                             # A literal miss can be a stale `<namespace>::`
@@ -1276,10 +1279,11 @@ async def _get_or_create_impl(
                             # chat cold-starts on the pin instead, which is cheaper.
                             launch_pin = True
                         else:
-                            await cast(Any, provider).client.set_model(_send_model)
+                            client = cast(Any, provider).client
+                            await client.set_model(_send_model)
+                            client.picked_model = "" if client.model_pin_refused else client._model
                             self._deps.logger.info(
-                                "Pool post-claim: switched model to %s",
-                                _send_model,
+                                "Pool post-claim: switched model to %s", _send_model
                             )
                 _effort_override = extra_factory_kwargs.get("reasoning_effort_override")
                 if _effort_override and not launch_pin:

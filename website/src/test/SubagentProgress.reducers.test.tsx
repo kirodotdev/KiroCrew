@@ -10,7 +10,8 @@
  */
 import { describe, it, expect } from 'vitest'
 import { createTestStore } from './helpers'
-import { setActiveSlot, sseSubagentSpawn, sseSubagentTool, sseSubagentStalled, sseSubagentSnapshot } from '../store/chatSlice'
+import { setActiveSlot, sseSubagentSpawn, sseSubagentTool, sseSubagentStalled, sseSubagentSnapshot, sseSubagentDone } from '../store/chatSlice'
+import { isModelDowngrade } from '../lib/subagentCompletion'
 
 const ID = 'a1b2c3d4'
 const SNAPSHOT_SLOT = 'chat-subagent-progress'
@@ -118,5 +119,120 @@ describe('subagent progress reducers', () => {
     expect(a.stalled).toBe(true)
     expect(a.idleSecs).toBeUndefined()
     expect(a.stalledAt).toBeUndefined()
+  })
+
+  // ── Backend on the frames (backend rule for the downgrade check) ────────
+  it('folds the backend from the spawn frame and keeps it across a later frame without one', () => {
+    const store = createTestStore()
+    const SLOT = store.getState().chat.activeSlot
+    store.dispatch(sseSubagentSpawn({ slot: SLOT, id: ID, task: 'do a thing', agent: 'kirocrew', backend: 'claude' }))
+    expect(sub(store).backend).toBe('claude')
+    store.dispatch(sseSubagentTool({ slot: SLOT, id: ID, tool: 'grep', tool_count: 4 }))
+    expect(sub(store).backend).toBe('claude')
+  })
+
+  it('folds the backend from the done frame', () => {
+    const store = createTestStore()
+    const SLOT = spawn(store)
+    store.dispatch(sseSubagentDone({ slot: SLOT, id: ID, elapsed: 3, backend: 'claude' }))
+    expect(sub(store).backend).toBe('claude')
+  })
+
+  it('a done frame with an empty backend after a hop does not resurrect the old one', () => {
+    const store = createTestStore()
+    const SLOT = store.getState().chat.activeSlot
+    store.dispatch(sseSubagentSpawn({ slot: SLOT, id: ID, task: 'do a thing', agent: 'kirocrew', backend: 'claude' }))
+    store.dispatch(sseSubagentDone({ slot: SLOT, id: ID, elapsed: 3, backend: '' }))
+    expect(sub(store).backend).toBe('')
+  })
+
+  it('a done frame without a backend keeps the known one for a run that never hopped', () => {
+    const store = createTestStore()
+    const SLOT = store.getState().chat.activeSlot
+    store.dispatch(sseSubagentSpawn({ slot: SLOT, id: ID, task: 'do a thing', agent: 'kirocrew', backend: 'claude' }))
+    store.dispatch(sseSubagentDone({ slot: SLOT, id: ID, elapsed: 3 }))
+    expect(sub(store).backend).toBe('claude')
+  })
+
+  it('folds the backend from the snapshot frame', () => {
+    const store = snapshotStore()
+    store.dispatch(sseSubagentSnapshot(snap({ slot: SNAPSHOT_SLOT, backend: 'claude' })))
+    expect(sub(store).backend).toBe('claude')
+  })
+
+  it('a snapshot with an empty backend after a hop clears the stale one', () => {
+    // Kiro's harness_backend is '' and turn_session sends it on every frame, so
+    // a post-hop snapshot names the new backend by EMPTYING the field — the
+    // refused 'claude' must not resurrect (adversarial review A4).
+    const store = snapshotStore()
+    store.dispatch(sseSubagentSnapshot(snap({ slot: SNAPSHOT_SLOT, backend: 'claude' })))
+    store.dispatch(sseSubagentSnapshot(snap({ slot: SNAPSHOT_SLOT, backend: '' })))
+    expect(sub(store).backend).toBe('')
+  })
+
+  it('a snapshot without a backend keeps the known one for a run that never hopped', () => {
+    const store = snapshotStore()
+    store.dispatch(sseSubagentSnapshot(snap({ slot: SNAPSHOT_SLOT, backend: 'claude' })))
+    store.dispatch(sseSubagentSnapshot(snap({ slot: SNAPSHOT_SLOT })))
+    expect(sub(store).backend).toBe('claude')
+  })
+
+  // ── Picked id on the frames (the live row's downgrade check) ──────────
+  it('folds the picked id from the spawn frame and keeps it across a tool frame', () => {
+    const store = createTestStore()
+    const SLOT = store.getState().chat.activeSlot
+    store.dispatch(sseSubagentSpawn({ slot: SLOT, id: ID, task: 'do a thing', agent: 'kirocrew', requested_model: 'opus', backend: 'claude', picked_model: 'claude-opus-5.5' }))
+    expect(sub(store).pickedModel).toBe('claude-opus-5.5')
+    store.dispatch(sseSubagentTool({ slot: SLOT, id: ID, tool: 'grep', tool_count: 4 }))
+    expect(sub(store).pickedModel).toBe('claude-opus-5.5')
+  })
+
+  it('a failover hop re-spawn clears the picked id and takes the empty backend', () => {
+    const store = createTestStore()
+    const SLOT = store.getState().chat.activeSlot
+    store.dispatch(sseSubagentSpawn({ slot: SLOT, id: ID, task: 'do a thing', agent: 'kirocrew', requested_model: 'opus', backend: 'claude', model: 'claude-opus-4.8', picked_model: 'claude-opus-5.5' }))
+    expect(sub(store).pickedModel).toBe('claude-opus-5.5')
+    // The hop re-spawns the run on the next chain member (Kiro's own harness
+    // sends backend ''): the refused backend's pick is stale, and the successor
+    // has picked nothing yet. The frame's empty backend must land too — the
+    // rebuilt entry must not keep judging by the refused backend's rule.
+    store.dispatch(sseSubagentSpawn({ slot: SLOT, id: ID, task: 'do a thing', agent: 'kirocrew', requested_model: 'opus', backend: '', model: '' }))
+    expect(sub(store).pickedModel).toBeFalsy()
+    expect(sub(store).backend).toBe('')
+  })
+
+  it('folds the picked id from the done frame', () => {
+    const store = createTestStore()
+    const SLOT = spawn(store)
+    store.dispatch(sseSubagentDone({ slot: SLOT, id: ID, elapsed: 3, requested_model: 'opus', backend: 'claude', picked_model: 'claude-opus-5.5', model: 'claude-opus-4.8' }))
+    expect(sub(store).pickedModel).toBe('claude-opus-5.5')
+  })
+
+  it('folds the picked id from the snapshot frame', () => {
+    const store = snapshotStore()
+    store.dispatch(sseSubagentSnapshot(snap({ slot: SNAPSHOT_SLOT, requested_model: 'opus', backend: 'claude', picked_model: 'claude-opus-5.5' })))
+    expect(sub(store).pickedModel).toBe('claude-opus-5.5')
+  })
+
+  it('a reconnect snapshot without a picked id keeps the held one', () => {
+    const store = snapshotStore()
+    store.dispatch(sseSubagentSnapshot(snap({ slot: SNAPSHOT_SLOT, requested_model: 'opus', backend: 'claude', picked_model: 'claude-opus-5.5' })))
+    store.dispatch(sseSubagentSnapshot(snap({ slot: SNAPSHOT_SLOT, requested_model: 'opus', backend: 'claude' })))
+    expect(sub(store).pickedModel).toBe('claude-opus-5.5')
+  })
+})
+
+describe('downgrade verdict on the post-hop entry (adversarial review A4)', () => {
+  it('judges a Kiro run by the registry rule once the hop cleared the backend', () => {
+    const store = createTestStore()
+    const SLOT = store.getState().chat.activeSlot
+    store.dispatch(sseSubagentSpawn({ slot: SLOT, id: ID, task: 'do a thing', agent: 'kirocrew', requested_model: 'opus', backend: 'claude', picked_model: 'claude-opus-5.5' }))
+    // The hop re-spawns on Kiro: backend '' and no picked id. The done frame
+    // carries the model Kiro actually served — opus 4.7, a real downgrade.
+    store.dispatch(sseSubagentSpawn({ slot: SLOT, id: ID, task: 'do a thing', agent: 'kirocrew', requested_model: 'opus', backend: '', model: '' }))
+    store.dispatch(sseSubagentDone({ slot: SLOT, id: ID, elapsed: 3, requested_model: 'opus', backend: '', model: 'claude-opus-4.7' }))
+    const a = sub(store)
+    // The same call the live row makes.
+    expect(isModelDowngrade(a.requestedModel ?? '', a.model, a.pickedModel ?? '', a.backend ?? '')).toBe(true)
   })
 })

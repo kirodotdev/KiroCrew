@@ -7,7 +7,7 @@ reaches every caller. The claim helpers are read off ``acp.session_provider`` at
 call time, so a patch of them there reaches these methods.
 
 Instance fields written: ``_channel_id``, ``_session_crew_agent``, ``_session_key``;
-``_model`` and ``model_pin_refused`` are properties on the handle's fields.
+``picked_model``, ``_model`` and ``model_pin_refused`` are properties on the handle's fields.
 
 Instance fields read: ``_channel_id``, ``_handle``, ``_runtime``, ``_session_key``.
 """
@@ -103,6 +103,18 @@ def rekey(
         getattr(self._handle, "stub_session_token", ""), session_key
     )
     return claim_task, publication
+
+
+def _read_picked_model(self: AcpSessionProvider) -> str:
+    return self._handle.picked_model
+
+
+def _write_picked_model(self: AcpSessionProvider, value: str) -> None:
+    self._handle.picked_model = value
+
+
+#: The handle's pick, so a claim's write lands on it and never shadows it.
+picked_model = property(_read_picked_model, _write_picked_model)
 
 
 def _write_model_pin_refused(self: AcpSessionProvider, value: str) -> None:

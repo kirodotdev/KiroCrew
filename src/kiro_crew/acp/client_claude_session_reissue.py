@@ -11,7 +11,7 @@ keeps every patch seam whole. Each function whose first parameter is ``self`` is
 ``ClaudeAcpClient`` method: the class binds it by name.
 
 Instance fields written: ``_last_substitution_model``, ``_listed_models``,
-``_model``, ``_resolved_model_id``, ``_session_mcp_cache``.
+``_model``, ``_resolved_model_id``, ``_session_mcp_cache``, ``picked_model``.
 
 Instance fields read: ``_agent_version``, ``_claude_config_dir``, ``_launch_mcp_servers``.
 """
@@ -38,6 +38,7 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_FORK,
     METHOD_SESSION_NEW,
 )
+from kiro_crew.model_registry import is_family_change, resolve_wire_model_id
 from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -199,6 +200,13 @@ async def _reissue_naming_model(
         "adopting gateway-served model %r and retrying session creation.",
         _sub_log,
     )
+    # A retry naming the pin's own id, or its family when that is not the advisory's
+    # substitute, is the pick; a later retry keeps it.
+    names_pin = model == resolve_wire_model_id(self._model, self._model_registry_namespace) or (
+        model != self._last_substitution_model
+        and not is_family_change(self._model.partition("[")[0], model)
+    )
+    self.picked_model = self.picked_model or (model if names_pin else self._model)
     self._model = model
     # Named so the re-seed writes ``model`` warm cache or cold: without it the
     # user's own settings still name the restricted model and the retry is

@@ -810,9 +810,30 @@ row lists it under `claude_code_aliases`, which only the `claude_code` index rea
 while the older row keeps it in `aliases`, so `acp` (Kiro) still resolves bare
 `opus` to Opus 4.8 and `sonnet` to Sonnet 4.6. The website TS loader ignores
 `claude_code_aliases`, so the web chip still labels bare `opus` / `sonnet` as 4.8 /
-4.6 (known limitation). `is_model_downgrade` and `isModelDowngrade` do not depend on
-it: a requested bare `opus` / `sonnet` (not `haiku` or `fable`) matches any served
-version of the family, read off the served id (`_claude_family`, `claudeFamily`).
+4.6 (known limitation). `is_model_downgrade` does not depend on it: it compares the
+served id with the id the run picked for its pin (`SubagentInfo.picked_model`, the
+model the session was first sent), and a bare `opus` / `sonnet` is not a version. The
+picked id stands in only for a request that is itself a bare `opus` / `sonnet` (a
+window suffix, `opus[1m]`, keeps it bare); a versioned or other-vendor request is
+compared as asked. On a Claude run pinned to a
+bare `opus` / `sonnet` with no picked id, or a bare one, an unknown pick hides only the
+version: the family is read off a Claude-shaped served id (`claude-<family>-…`, a
+routing prefix allowed, or a Bedrock ARN naming its model after `foundation-model/`
+or `inference-profile/`; never a row's alias list, since the Sonnet row lists
+`claude-haiku-4.5`), and a served id of another family, or a known
+non-Claude model, is still a downgrade. On any run with a bare `opus` / `sonnet` pin, Claude
+or not, so is a served id whose registry row has a known window below 1M when the pin or the
+pick carries `[1m]` (`is_window_downgrade`; the row decides, never the id's spelling, so
+`us.anthropic.claude-opus-5-5` is the 1M row). Only `us.` / `eu.` / `apac.` / `global.` and a vendor
+prefix are peeled; any other shape (another region prefix such as `au.`, a path form, an ARN) has no
+known window. The window only adds a note: when it is unknown, equal or larger, it decides
+nothing and the pin and pick without the `[1m]` suffix decide (the family-only rule on a Claude
+run with an unknown or bare pick, the registry rule elsewhere), so a suffix never removes a note
+the bare form gives. Only a bare or absent pick drops its suffix; a versioned pick
+(`global.anthropic.claude-opus-4-8[1m]`) keeps it. A Kiro run
+with no pick takes the registry rule, as before. The spawn, done and snapshot frames
+carry the pick as `picked_model`, so the live chip and the report compare with it
+([subagent](../modules/subagent.md)).
 
 Every passthrough alias is also listed on a registry row (`haiku` on
 `haiku-5.5-1m`, as `opus` and `sonnet` are on their rows), and that row answers

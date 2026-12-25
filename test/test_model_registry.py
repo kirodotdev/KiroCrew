@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+from pathlib import Path
 
 import pytest
 from model_registry_row_helpers import (
@@ -1354,3 +1356,30 @@ class TestBareFamilyAliases:
     ):
         monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {"claude_code": advertised})
         assert mr.resolve_wire_model_id(family, "claude_code") == expected
+
+
+_FAMILY_ROWS = json.loads(
+    (Path(__file__).parent / "fixtures" / "claude_family_rows.json").read_text(encoding="utf-8")
+)["rows"]
+
+
+class TestTheClaudeFamilyOfABedrockArn:
+    """A Bedrock ARN that names its model carries the family after the resource type;
+    the rows are the shared table the served-family copy in the card reads too."""
+
+    @pytest.mark.parametrize("row", _FAMILY_ROWS, ids=[row["id"] for row in _FAMILY_ROWS])
+    def test_the_family_is_read_off_the_arn(self, row: dict):
+        assert mr._served_family(row["id"]) == row["family"]
+
+
+class TestAWindowSuffixedPinComparesThroughItsPick:
+    """``is_model_downgrade`` is the non-claude-seam path's compare (only the claude
+    path is window-aware in run_record): a window-suffixed family pin is still
+    versionless, so it compares through the id its run picked."""
+
+    def test_a_window_suffixed_family_pin_served_its_own_version_is_no_downgrade(self):
+        # Main 0836bf2560 answered True here (a false downgrade); the partition
+        # change is the behaviour this pins.
+        assert (
+            mr.is_model_downgrade("opus[1m]", "claude-opus-5-5[1m]", "claude-opus-5-5[1m]") is False
+        )
