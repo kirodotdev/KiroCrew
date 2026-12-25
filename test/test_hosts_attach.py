@@ -405,7 +405,9 @@ def test_the_recovery_command_runs_the_job_the_host_has(world, tmp_path) -> None
 def test_the_preflight_reads_the_host_over_ssh_and_names_its_driver(world) -> None:
     job = _attach(world)
     seen = _run(ha.preflight(job))
-    assert seen["driver"] == "installed" and "detached runner" in seen["driver_reason"]
+    # A pod on a macOS host runs under launchd; elsewhere this fake host has no user manager.
+    runner = "launchd" if sys.platform == "darwin" else "detached"
+    assert seen["driver"] == "installed" and f"{runner} runner" in seen["driver_reason"]
     assert seen["platform"] in ("Linux", "Darwin") and seen["runner"] == "detached"
     assert isinstance(seen["missing"], list) and seen["checked_at"] > 0
 
