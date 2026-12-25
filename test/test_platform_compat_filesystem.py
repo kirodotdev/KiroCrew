@@ -328,6 +328,36 @@ class TestPinDirectoryLinksOnly:
         with pytest.raises(NotADirectoryError):
             links.pin_directory(tmp_path / "placeholder.txt", links_only=True)
 
+    def _pinned(self, links, state, tmp_path, *, links_only):
+        pin = links.pinned_directory(tmp_path / "OneDrive", links_only=links_only)
+        state["attrs"] = links._WIN_FILE_ATTRIBUTE_REPARSE_POINT
+        return pin
+
+    def test_a_links_only_pin_reads_a_dedup_file(self, windows_pin, tmp_path):
+        links, state = windows_pin
+        with self._pinned(links, state, tmp_path, links_only=True) as pin:
+            try:
+                text: str | OSError = pin.read_text("record.json")
+            except OSError as exc:
+                text = exc
+            assert text == "x"
+
+    def test_a_links_only_pin_still_refuses_a_linked_file(self, windows_pin, tmp_path):
+        links, state = windows_pin
+        with self._pinned(links, state, tmp_path, links_only=True) as pin:
+            state["is_link"] = True
+            with pytest.raises(OSError) as raised:
+                pin.read_text("record.json")
+            assert raised.value.errno == errno.ELOOP
+
+    def test_a_default_pin_still_refuses_a_dedup_file(self, windows_pin, tmp_path):
+        links, state = windows_pin
+        state["attrs"] = links._WIN_FILE_ATTRIBUTE_DIRECTORY
+        with self._pinned(links, state, tmp_path, links_only=False) as pin:
+            with pytest.raises(OSError) as raised:
+                pin.read_text("record.json")
+            assert raised.value.errno == errno.ELOOP
+
 
 # POSIX-branch coverage for the new platform_compat helpers. The
 # tests below deliberately exercise the ``if IS_POSIX:`` / Linux ``/proc`` paths
