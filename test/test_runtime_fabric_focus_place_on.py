@@ -428,7 +428,7 @@ async def test_on_a_waiting_start_that_joins_a_shared_place_holds_no_permit(
 
     async def start():
         async with fab.start_place(BG, focus_resume) as joins_shared:
-            joined.append(joins_shared)
+            joined.append(joins_shared is fab.join)
 
     task = asyncio.ensure_future(start())
     await async_wait_until(lambda: sem.queued == 1)
@@ -480,7 +480,7 @@ async def test_on_a_held_focus_permit_is_released_at_the_class_it_was_taken_at(m
     monkeypatch.setattr(fab, "table", lambda: ownership)
     sem = fab.place_sem()
     async with fab.start_place(BG, True) as joins_shared:
-        assert joins_shared is False
+        assert joins_shared is None
         assert sem._held == {FG: 1, BG: 0}
         await sem.acquire(BG)
     assert sem._held == {FG: 0, BG: 1}
@@ -504,7 +504,11 @@ async def test_on_a_place_keeps_the_starts_own_class_for_what_reads_it(
 
     async def inside() -> tuple:
         async with fab.start_place(priority, focus_resume) as joins_shared:
-            return joins_shared, cpu_lane.PRIORITY.get(), cpu_lane.PERSON_PLACEMENT.get()
+            return (
+                joins_shared is fab.join,
+                cpu_lane.PRIORITY.get(),
+                cpu_lane.PERSON_PLACEMENT.get(),
+            )
 
     # A task of its own, so the context it sets ends with it.
     assert await asyncio.create_task(inside()) == (True, priority, focus_resume)

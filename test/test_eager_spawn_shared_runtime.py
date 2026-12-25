@@ -311,7 +311,7 @@ async def test_a_pre_warm_joins_only_an_engine_of_its_own_harness(monkeypatch, p
     slot.backend = picked
     start = chat_eager_spawn_fabric.start_place(StartPriority.BACKGROUND, False, slot)
     async with start as joins_shared:
-        assert joins_shared is joins
+        assert joins_shared is (chat_eager_spawn_fabric.join if joins else None)
 
 
 @pytest.mark.asyncio
