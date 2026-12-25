@@ -747,7 +747,7 @@ def _refuse_corrupt_source_databases(
         """The product database that *rel* spells in another case, or ``""``.
 
         NTFS matches names without case, so ``workspace/knowledge/KNOWLEDGE.DB`` is
-        opened as ``knowledge.db`` once installed. A store's name is checked as written.
+        opened as ``knowledge.db`` once installed. A store's folder is matched the same way.
         Only names are read here: no file is touched.
         shortcut: product paths are lower case; compare key to key if one ever is not.
         """
@@ -757,7 +757,9 @@ def _refuse_corrupt_source_databases(
             # that no other name loads the module that owns the store layout.
             if parts[2].lower() not in CORE_FILES["memory"]:
                 return ""
-            lower = f"{parts[0]}/{parts[1]}/{parts[2].lower()}"
+            lower = f"{parts[0]}/{parts[1].lower()}/{parts[2].lower()}"
+            if _ntfs_case_key(lower) != _ntfs_case_key(rel):
+                return ""  # asked before the store layout is, which loads its module
         else:
             lower = rel.lower()
         if lower == rel or not is_product_tree_database(lower):
@@ -862,8 +864,8 @@ def _refuse_corrupt_source_databases(
                 # well: a merge that keeps the live database does not read this copy.
                 ours = bool(product)
                 if ours:
-                    # A store is installed whole, so for its files the question
-                    # above was the product's own. Any other product path is asked.
+                    # A store is installed whole, under the folder name the bundle gives:
+                    # the question above was the one. Any other product path is asked.
                     parts = PurePosixPath(rel).parts
                     if not (len(parts) == 3 and parts[0] == MEMORY_STORES_DIR_NAME):
                         ours = _will_install(product)

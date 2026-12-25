@@ -380,6 +380,8 @@ _CASE_VARIANTS = [
     ("workspace", "workspace/Knowledge/knowledge.db"),
     ("memory", "memory_stores/alpha/MEMORY.DB"),
     ("memory", "memory_stores/alpha/Memory_Index.Db"),
+    ("memory", "memory_stores/Alpha/MEMORY.DB"),
+    ("memory", "memory_stores/Alpha/memory.db"),
 ]
 #: Names that are no product database, Windows or not. The Kelvin sign lowers to `k`
 #: in Python, and NTFS keeps it apart from `K`.
@@ -391,7 +393,11 @@ _OTHER_NAMES = [
     "workspace/knowledge/\u212aNOWLEDGE.DB",
     "memory_stores/alpha/sub/MEMORY.DB",
     "memory_stores/alpha/OTHER.DB",
-    "memory_stores/Alpha/MEMORY.DB",
+    # Folders the store rule refuses for another reason than their case.
+    "memory_stores/DEFAULT/MEMORY.DB",
+    "memory_stores/Al pha/MEMORY.DB",
+    "memory_stores/\u212aelvin/MEMORY.DB",
+    f"memory_stores/A{'b' * 80}/MEMORY.DB",
 ]
 
 
@@ -455,6 +461,9 @@ class TestOnWindowsAProductDatabaseInAnotherCaseIsChecked:
             ("memory_stores/alpha/MEMORY.DB", ["memory"], ["alpha"]),
             ("memory_stores/alpha/MEMORY.DB", None, ["alpha"]),
             ("memory_stores/alpha/Memory_Index.db", None, ["alpha"]),
+            # A store's folder in another case: asked once, by the name merge installs.
+            ("memory_stores/Alpha/MEMORY.DB", ["memory"], ["Alpha"]),
+            ("memory_stores/Alpha/memory.db", None, ["Alpha"]),
         ],
     )
     def test_a_merge_asks_the_home_once_more_only_for_the_lower_case_name(
@@ -474,6 +483,7 @@ class TestOnWindowsAProductDatabaseInAnotherCaseIsChecked:
             ("workspace/knowledge/knowledge.db", "workspace/knowledge/KNOWLEDGE.DB"),
             ("workspace/knowledge/KNOWLEDGE.DB", "workspace/knowledge/KNOWLEDGE.DB"),
             ("memory_stores/alpha/notes.txt", "memory_stores/alpha/MEMORY.DB"),
+            ("memory_stores/Alpha/notes.txt", "memory_stores/Alpha/MEMORY.DB"),
         ],
     )
     @pytest.mark.parametrize("data", _UNSOUND)
@@ -500,6 +510,20 @@ class TestOnWindowsAProductDatabaseInAnotherCaseIsChecked:
 
         with pytest.raises(snap.SourceComponentUnsound):
             snap._refuse_corrupt_source_databases(payload, ["memory"], mc_for_merge=home)
+
+    def test_a_store_kept_under_its_lower_case_folder_is_not_opened(
+        self, on_windows, home, tmp_path, monkeypatch
+    ):
+        """Shown only where names match without case, as on NTFS: the folder is the live one."""
+        (home / "memory_stores" / "alpha").mkdir(parents=True)
+        if not (home / "memory_stores" / "Alpha").exists():
+            pytest.skip("this temp folder keeps names that differ only in case apart")
+        payload = _staged(tmp_path, "memory_stores/Alpha/MEMORY.DB", _UNSOUND[0])
+        opened = _opened_by_the_check(monkeypatch)
+
+        snap._refuse_corrupt_source_databases(payload, ["memory"], mc_for_merge=home)
+
+        assert opened == []
 
     def test_the_restore_is_refused_and_the_live_database_stays(
         self, on_windows, home, tmp_path, capsys
