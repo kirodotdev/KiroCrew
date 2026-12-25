@@ -6,7 +6,8 @@ background after the listener serves (STAGE), and at the NEXT boot, before any
 route is registered, swaps the record onto it (APPLY). From then on the wheel copy
 is *released*: it registers no route, runs no hook and is no root any chooser
 resolves (:func:`builtin_released`). A host that cannot adopt keeps running the
-wheel copy unchanged.
+wheel copy unchanged. Once a release has deleted that copy there is nothing left to
+keep running, so the swap follows the fetch at once instead of waiting for a boot.
 
 This module stays light at import (``dashboard/routes/system.py`` imports it at
 module level): the boot work is in ``builtin_adoption_apply``, imported on use.
@@ -350,11 +351,16 @@ async def stage_builtin_adoptions(
     *,
     now: Callable[[], datetime] | None = None,
     sleep: Callable[[float], Awaitable[Any]] | None = None,
+    bring_up: Callable[[str], Awaitable[None]] | None = None,
 ) -> None:
-    """Run STAGE passes in the background until nothing is pending and no pin raised."""
+    """Run STAGE passes in the background until nothing is pending and no pin raised.
+
+    With *bring_up*, a staged pin whose wheel copy is gone is applied at once and
+    handed to it; every other one waits for the next boot.
+    """
     from kiro_crew.apps.builtin_adoption_apply import staging_loop
 
-    await staging_loop(now=now, sleep=sleep)
+    await staging_loop(now=now, sleep=sleep, bring_up=bring_up)
 
 
 def pinned_tree_refusal(
