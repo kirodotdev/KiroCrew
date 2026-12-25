@@ -681,8 +681,8 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         signed_out_message=(
             (
                 "goose has no provider it can use here: none is configured, or goose "
-                "cannot read its key. Run `goose configure` in PowerShell on the gateway "
-                "host with GOOSE_DISABLE_KEYRING unset"
+                "cannot read its key. Run `goose configure` in a PowerShell terminal on "
+                "the gateway host with GOOSE_DISABLE_KEYRING unset"
                 if os.name == "nt"
                 else "goose has no provider it can use here: none is configured, or its "
                 "key is in the system keyring, which Kiro Crew's sandbox cannot open. Run "

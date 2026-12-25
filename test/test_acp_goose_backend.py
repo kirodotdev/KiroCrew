@@ -1232,7 +1232,7 @@ def test_the_install_command_is_goose_s_installer_for_this_platform() -> None:
 
     command = launch_for(sdk_backends.ACP_BACKEND_GOOSE).install_command
     if os.name == "nt":
-        assert command.startswith(f"$env:GOOSE_VERSION='{GOOSE_TESTED_VERSION}'; ")
+        assert command.startswith(f'$env:GOOSE_VERSION="{GOOSE_TESTED_VERSION}"; ')
         assert "download_cli.ps1" in command and "curl" not in command
     else:
         assert command.endswith(f"download_cli.sh | GOOSE_VERSION={GOOSE_TESTED_VERSION} bash")

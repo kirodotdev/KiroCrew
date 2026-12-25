@@ -390,7 +390,7 @@ class TestReadOnlyHookOnWindows:
         assert all(not os.stat(shared / n).st_mode & stat.S_IWRITE for n in names)
 
     def test_a_file_with_another_name_is_deleted_by_handle_not_chmodded(self, monkeypatch) -> None:
-        monkeypatch.setattr(compat, "IS_POSIX", False)
+        monkeypatch.setattr(platform_compat, "IS_POSIX", False)
         monkeypatch.setattr(
             os, "lstat", lambda _p: types.SimpleNamespace(st_mode=stat.S_IFREG | 0o444, st_nlink=2)
         )
@@ -401,8 +401,8 @@ class TestReadOnlyHookOnWindows:
         failed: list[str] = []
 
         compat._clear_readonly_and_retry(
-            os.unlink, "C:/home/secrets.yaml", OSError("denied"), failed=failed
+            os.unlink, "C:/goose/config/secrets.yaml", OSError("denied"), failed=failed
         )
 
-        assert deleted == ["C:/home/secrets.yaml"]
+        assert deleted == ["C:/goose/config/secrets.yaml"]
         assert chmods == [] and failed == []

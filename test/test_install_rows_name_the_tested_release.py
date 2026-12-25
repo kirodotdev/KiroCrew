@@ -125,7 +125,7 @@ def test_the_release_the_row_pins_is_inside_the_tested_range(backend, monkeypatc
     tested range is the whole major, so npm's pick inside it is inside too.
     """
     row = _missing_row(backend, monkeypatch)
-    pinned = re.search(r"(?:@|GOOSE_VERSION=)(\d+(?:\.\d+){0,2})(?:\s|$)", row)
+    pinned = re.search(r'(?:@|GOOSE_VERSION="?)(\d+(?:\.\d+){0,2})(?:[\s"]|$)', row)
     assert pinned, row
     parts = pinned.group(1).split(".")
     release = ".".join(parts + ["0"] * (3 - len(parts)))

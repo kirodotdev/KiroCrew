@@ -315,7 +315,7 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         # Windows the hint is goose's own PowerShell installer, which puts goose in
         # ``%USERPROFILE%\.local\bin``, a folder the binary search already covers.
         install_command=(
-            f"$env:GOOSE_VERSION='{GOOSE_TESTED_VERSION}'; Invoke-WebRequest -Uri "
+            f'$env:GOOSE_VERSION="{GOOSE_TESTED_VERSION}"; Invoke-WebRequest -Uri '
             "https://raw.githubusercontent.com/block/goose/main/download_cli.ps1 "
             "-OutFile download_cli.ps1; .\\download_cli.ps1"
             if os.name == "nt"
