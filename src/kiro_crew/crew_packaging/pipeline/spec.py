@@ -13,6 +13,12 @@ import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from kiro_crew.platform.tool_names import (
+    ALLOWED_TOOLS_BUILTINS,
+    KIRO_TOOL_ALIASES,
+    canonical_kiro_cli_tool_name,
+)
+
 from . import prompt as _prompt
 from . import scan as _scan
 from .contract import ExportRefused
@@ -169,6 +175,12 @@ def build_spec(
     # wrote. allowedTools is checked with it because it feeds the same expression.
     for field_name in ("tools", "allowedTools"):
         value = spec.get(field_name)
+        # ``"tools": "*"`` is the documented whole-value form of "every tool". Written
+        # out as ``["*"]``, the form every reader takes (a reader that wants a list
+        # reads the scalar as no tools at all).
+        if field_name == "tools" and value == "*":
+            spec["tools"] = ["*"]
+            continue
         if value is not None and not isinstance(value, list):
             raise ExportRefused(
                 f"{field_name!r} in the agent spec is {type(value).__name__}, not a list. "
@@ -195,8 +207,38 @@ def build_spec(
             notes.append("removed tool references with no surviving server: " + ", ".join(orphans))
 
     # allowedTools cannot inflate past the surviving tools: a grant for a tool the
-    # bundle does not carry is dropped.
-    final_tools = set(spec.get("tools") or [])
+    # bundle does not carry is dropped. "Carries" is what ``tools`` mounts, not
+    # string equality, over what the bundle ships: a built-in, or a server in its
+    # ``mcpServers`` -- never one the plan left out or one the deploy host happens to
+    # have. ``@srv``, ``@srv/`` or ``@srv/*`` mounts that server whole, so every grant
+    # on it (``@srv/tool``, ``@srv/*``) is carried when the bundle ships ``srv``;
+    # ``@builtin`` mounts every built-in, so a bare grant naming one (``web_fetch``)
+    # is carried; ``*`` mounts both.
+    final_tools = spec.get("tools") or []
+    every_tool = "*" in final_tools
+    whole_servers = {
+        e.split("/", 1)[0]
+        for e in final_tools
+        if e.startswith("@") and e.partition("/")[2] in ("", "*")
+    }
+
+    def _shipped(server: str) -> bool:
+        return server[1:] in _BUILTIN_TOOL_GROUPS or server[1:] in mcp
+
+    def _carried(grant: str) -> bool:
+        if grant in final_tools:
+            return True
+        server = grant.split("/", 1)[0] if grant.startswith("@") else ""
+        if not server:
+            # A bare grant is carried only when it names one built-in: a pattern
+            # (``*``, ``web_*``) also reaches the tools of servers the bundle does not
+            # ship, so it stays literal-match only, as on main.
+            name = canonical_kiro_cli_tool_name(KIRO_TOOL_ALIASES.get(grant, grant))
+            if name not in ALLOWED_TOOLS_BUILTINS:
+                return False
+            return every_tool or any(f"@{g}" in whole_servers for g in _BUILTIN_TOOL_GROUPS)
+        return _shipped(server) and (every_tool or server in whole_servers)
+
     # REFUSE a non-string allowedTools element rather than silently dropping it (the same
     # invented-vs-omitted concern as tools above: a dropped grant is a silent capability
     # change in a signed bundle). Shape of the list itself is checked at the top of this
@@ -209,7 +251,7 @@ def build_spec(
                 f"It grants a capability in a signed bundle and cannot be coerced or dropped "
                 f"silently. Fix the spec."
             )
-    granted = sorted(t for t in raw_allowed if t in final_tools)
+    granted = sorted(t for t in raw_allowed if _carried(t))
     if sorted(raw_allowed) != granted:
         notes.append(f"allowedTools narrowed to surviving tools ({len(granted)} kept)")
     spec["allowedTools"] = granted
