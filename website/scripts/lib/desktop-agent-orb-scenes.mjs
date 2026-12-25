@@ -396,7 +396,8 @@ export function orbScenes(kit) {
       },
     },
     {
-      // The same orb with the pointer over it: its edge alone changes.
+      // The same orb with the pointer over it: its edge turns accent, and the
+      // button that hides the panel comes in beside the ghost, which stays.
       name: 'panel-rest-hover',
       state: agentState(),
       input: 'typing',
@@ -408,6 +409,7 @@ export function orbScenes(kit) {
         await field.blur()
         await viewIs(page, 'orb')
         await page.mouse.move(18, 18)
+        await page.locator('[data-testid="desktop-agent-rest"][data-revealed="true"]').waitFor({ timeout: 5_000 })
       },
       check: async page => {
         const seen = await page.locator('[data-desktop-agent-edge]').first().evaluate(edge => {
@@ -420,7 +422,25 @@ export function orbScenes(kit) {
         })
         assert('the edge is accent', seen.edge === seen.accent, JSON.stringify(seen))
         const frame = await page.getByTestId('desktop-agent-frame').boundingBox()
-        assert('nothing grew', Math.ceil(frame.width) === 36 && Math.ceil(frame.height) === 36, JSON.stringify(frame))
+        const cross = await boxIn(page, 'desktop-agent-hide')
+        const orb = await boxIn(page, 'desktop-agent-orb')
+        assert('the ghost stays', orb.x === 0 && orb.y === 0 && orb.width === 36, JSON.stringify(orb))
+        assert('the button in the slot, whole inside the window', cross.x === STOP_AT.x && cross.y === STOP_AT.y && cross.width === 24 && cross.height === STOP_AT.height && Math.ceil(frame.width) === 70 && Math.ceil(frame.height) === 36, JSON.stringify({ cross, frame }))
+        assert('it is named for what it does', (await page.getByTestId('desktop-agent-hide').getAttribute('aria-label')) === 'Hide Ask Kiro Crew')
+      },
+      after: async page => {
+        // From the ghost onto the button, across the face: it stays; off the
+        // panel it goes, and the window is the orb's again.
+        await page.mouse.move(52, 18, { steps: 6 })
+        await page.waitForTimeout(700)
+        assert('it stays under the pointer', (await page.getByTestId('desktop-agent-rest').getAttribute('data-revealed')) === 'true')
+        await page.mouse.move(300, 300)
+        await page.waitForFunction(() => window.__desktopAgentFixture.sizes.at(-1).width === 36, null, { timeout: 5_000 })
+        await page.mouse.move(18, 18)
+        await page.locator('[data-testid="desktop-agent-rest"][data-revealed="true"]').waitFor({ timeout: 5_000 })
+        await page.locator('[data-desktop-agent-surface][data-morphing="false"]').waitFor({ timeout: 5_000 })
+        await page.mouse.click(52, 18)
+        assert('a press hides the panel, and opens nothing', (await page.evaluate(() => window.__desktopAgentFixture.hidden)) === 1 && (await panelOf(page).getAttribute('data-view')) === 'orb')
       },
     },
     {
@@ -681,7 +701,7 @@ export function orbScenes(kit) {
         const lines = await page.getByTestId('desktop-agent-voice-error').allTextContents()
         assert('the error on its line', lines.length === 1 && lines[0].includes(cause), lines.join())
         assert('one alert says it, the ErrorNotice', (await page.getByRole('alert').count()) === 1 && (await page.getByTestId('desktop-agent-voice-error').getAttribute('role')) === 'alert')
-        const actions = await row.evaluate(el => [...el.querySelectorAll('button')].map(b => `${b.dataset.testid}:${b.textContent.trim()}`).join())
+        const actions = await row.evaluate(el => [...el.querySelectorAll('button:not([data-testid="desktop-agent-hide"])')].map(b => `${b.dataset.testid}:${b.textContent.trim()}`).join())
         assert('two actions: Retry, or the settings another try waits for, then Type instead', actions === `${way},desktop-agent-type-instead:Type instead`, actions)
         assert('the error ring', (await ringOf(page)) === 'error')
         assert('no button shows a keyboard ring', await page.evaluate(() => !document.activeElement?.matches('button:focus-visible')))
@@ -1459,6 +1479,13 @@ export function orbScenes(kit) {
         const field = page.getByTestId('desktop-agent-field')
         assert('the field holds the keys', await field.evaluate(el => el === document.activeElement))
         const fresh = (await page.getByTestId('desktop-agent-new').innerText()).trim()
+        const cut = await page.getByTestId('desktop-agent-field').evaluate(el => {
+          const pen = document.createElement('canvas').getContext('2d')
+          const { font, paddingLeft, paddingRight } = getComputedStyle(el)
+          pen.font = font
+          return pen.measureText(el.placeholder).width - (el.clientWidth - Number.parseFloat(paddingLeft) - Number.parseFloat(paddingRight))
+        })
+        assert('the empty field shows its words whole beside New', cut <= 0, String(cut))
         assert('New beside the field, with its word', fresh === 'New', fresh)
         assert('no steps and no reply on the typing face', (await page.getByTestId('desktop-agent-step').count()) === 0 && (await page.getByTestId('desktop-agent-reply').count()) === 0)
         assert('the idle ghost', (await ghostMoodOf(page)) === 'idle')

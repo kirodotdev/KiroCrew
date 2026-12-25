@@ -29,7 +29,8 @@
  *   adds words after Stop, so Stop and the orb keep their boxes.
  * - An ending: the outcome's glyph in the slot, and its words: the reply (up
  *   to three lines), Done, Stopped, or Not done with the step that failed (up
- *   to three lines too). An error shown at the end (the run's own, or a
+ *   to three lines too), which stays until it is opened and so ends its row
+ *   with the button that hides the panel (`HideButton`). An error shown at the end (the run's own, or a
  *   capture's) is the face's error line under them, an `ErrorNotice`, never
  *   the words. The person sees it by hovering or pressing the face or
  *   focusing its orb, and the pointer over it or a focus inside it holds its
@@ -55,6 +56,7 @@ import { OpenCue, OrbButton } from './DesktopAgentGhost'
 import { ownPress, SlotGlyph, StopButton, VoiceStop } from './DesktopAgentSlot'
 import { BarsRoom, KeptRow, LevelBars, VoiceBar, VoiceWayOut } from './DesktopAgentVoiceRow'
 import { NewButton } from './DesktopAgentFieldRow'
+import { HideButton, HideTipLine } from './DesktopAgentHide'
 import { buttonIn, faceRuling, faceState, type FaceLine } from './faceRuling'
 import { actAs } from './desktopAgentActs'
 import { carryAs } from './useFocusCarry'
@@ -109,11 +111,20 @@ export type OrbRef = (el: HTMLElement | null) => void
 export const OPEN_RUN = { key: 'ArrowDown' } as const
 
 /** The orb the panel rests as: the ghost alone. A press, Space or Enter opens
- *  typing, never the microphone. */
-export function RestOrb({ onOpen, orbRef }: { onOpen: () => void; orbRef?: OrbRef }) {
+ *  typing, never the microphone. *revealed*: the pointer is over it or the
+ *  panel has the keyboard (`useOrbReveal`), and the button that hides the
+ *  panel shows in the slot. The face grows right for it, so the ghost and its
+ *  press stay where they are. *closes* false: no button, on an older app whose
+ *  window keeps its center, where the face would grow both ways and bring the
+ *  button under a pointer that rests on the ghost. */
+export function RestOrb({ panel, revealed, closes = true, onOpen, orbRef }: { panel: DesktopAgentPanel; revealed: boolean; closes?: boolean; onOpen: () => void; orbRef?: OrbRef }) {
   return (
-    <div className="relative size-9" data-testid="desktop-agent-rest">
+    <div className="relative" data-testid="desktop-agent-rest" data-revealed={revealed ? 'true' : 'false'}>
       <OrbButton label={i18nT('desktopAgent.ask')} onPress={onOpen} act="ask" orbRef={orbRef} testId="desktop-agent-orb" />
+      <div className={`flex h-9 items-center ${revealed ? 'pr-1.5 pl-10' : 'w-9'}`} data-testid="desktop-agent-rest-row">
+        {closes && <HideButton panel={panel} unseen={!revealed} />}
+      </div>
+      {revealed && <HideTipLine panel={panel} widens />}
     </div>
   )
 }
@@ -312,7 +323,7 @@ export interface MarkProps {
 export function Mark({ panel, view, slot, status, step, stopping, still, press, revealed: revealing = false, alert = '', orbRef }: MarkProps) {
   const { live } = panel
   const ending = live ? null : view.ending
-  const { run, voice, kept } = faceRuling(faceState('mark', panel, { stopping, caption: Boolean(view.caption), revealed: revealing, still }))
+  const { run, voice, kept, hide } = faceRuling(faceState('mark', panel, { notDone: ending === 'not-done', stopping, caption: Boolean(view.caption), revealed: revealing, still }))
   const line = run?.line ?? 'none'
   // A reply, or a not done ending's reason, takes up to three lines.
   const wraps = (ending === 'done' || ending === 'not-done') && Boolean(view.caption)
@@ -336,8 +347,8 @@ export function Mark({ panel, view, slot, status, step, stopping, still, press, 
     return () => orbRef?.(null)
   }, [orbless, orbRef])
   const row = wraps
-    ? 'relative py-2.25 pr-7 pl-18'
-    : `flex h-9 items-center gap-2 pl-10 ${resume || inline ? 'pr-1.5' : 'pr-2.5'}`
+    ? `relative py-2.25 pl-18 ${hide ? 'pr-13.5' : 'pr-7'}`
+    : `flex h-9 items-center gap-2 pl-10 ${hide ? 'pr-9.5' : resume || inline ? 'pr-1.5' : 'pr-2.5'}`
   return (
     // The handlers here only press what the face's own key or its orb presses,
     // and follow what holds an ending.
@@ -368,7 +379,7 @@ export function Mark({ panel, view, slot, status, step, stopping, still, press, 
         <span className={`pointer-events-none ${inline && line !== 'none' ? '-ml-2 flex h-5 min-w-0 shrink-[999] flex-wrap overflow-hidden before:h-5 before:w-2.25 *:max-w-max *:grow *:basis-6' : 'contents'}`} aria-live={ending === 'stopped' ? undefined : 'polite'}>{words}</span>
         {/* The orb opens the run: said here at rest, by a chevron after the
             words, at their first line when they wrap. */}
-        {inline ? <span className="pointer-events-none -ml-2 flex h-3 w-5.5 min-w-0 shrink flex-wrap overflow-hidden before:h-3 before:w-2.25"><OpenCue /></span> : <OpenCue className={wraps ? 'absolute top-3 right-3' : ''} />}
+        {inline ? <span className="pointer-events-none -ml-2 flex h-3 w-5.5 min-w-0 shrink flex-wrap overflow-hidden before:h-3 before:w-2.25"><OpenCue /></span> : <OpenCue className={wraps ? `absolute top-3 ${hide ? 'right-9.5' : 'right-3'}` : ''} />}
         {resume && <span className="min-w-0 flex-1" />}
         {inline && <BarsRoom>{run?.bars && <LevelBars level={panel.handsFree.level} />}</BarsRoom>}
         {resume && (
@@ -399,7 +410,10 @@ export function Mark({ panel, view, slot, status, step, stopping, still, press, 
         </div>
       )}
       {kept && <KeptRow panel={panel} />}
+      {hide && <HideTipLine panel={panel} />}
       {!orbless && <OrbButton label={i18nT('desktopAgent.panel.steps')} onPress={view.expand} act="open" expanded={false} orbRef={orbRef} testId="desktop-agent-mark" />}
+      {/* At the first row's end by position, and after the orb in the order. */}
+      {hide && <span className="absolute top-1.5 right-1.5"><HideButton panel={panel} /></span>}
     </div>
   )
 }

@@ -24,13 +24,15 @@
 // after it; a refusal is never kept; and the top frame and the panel's own
 // contents are checked on every call.
 //
-// Main to renderer, no payload: `desktop-agent:shortcut`,
+// Main to renderer, no payload but for the last to the panel: `desktop-agent:shortcut`,
 // `desktop-agent:summon` (the Ask app's `kirocrew://ask`, a link any program
 // can open: the field takes the keys, and it is never a listen, a send or a
 // stop), `desktop-agent:shell-stop` (a stop the shell sent, so the panel
 // ends its own listening and sends) and `desktop-agent:panel-hidden` (the
 // panel's window hid, so the panel ends its listening) and
-// `desktop-agent:panel-shown` (it is in view again) to the panel,
+// `desktop-agent:panel-shown` (it is in view again) and
+// `desktop-agent:first-click` (where the click that activated it went down and
+// came up, `{ down, x, y }` in CSS pixels) to the panel,
 // `desktop-agent:stop-other-voice` to every other dashboard document.
 
 const { SUGGESTED_HOTKEY } = require("./hotkey");
@@ -38,7 +40,7 @@ const { reportedTrayFace } = require("./tray-face");
 
 /** What `get-config` answers a sender it refuses, or when the read fails. */
 function refusedConfig() {
-  return { enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: false, owned: false };
+  return { enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: false, owned: false, registered: "", menuBarIcon: false };
 }
 
 /**
@@ -55,6 +57,8 @@ function refusedConfig() {
  *   contents; without it every panel call goes through the gate) and
  *   `openInApp(request)` (open-in-app.js; without it an open answers false)
  * @param {(line: string) => void} [deps.log]
+ * @returns {{ inTurn: (run: () => void) => Promise<void> }} `inTurn` runs the shell's
+ *   own act on the panel after every call of the panel's that already arrived
  */
 function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, agent, log = () => {} }) {
   async function admitted(event, channel) {
@@ -268,6 +272,17 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
     });
     return shown;
   });
+
+  return {
+    inTurn(run) {
+      const done = panelQueue.then(run);
+      panelQueue = done.then(() => true, (err) => {
+        log(`desktop agent: an act on the panel failed: ${err && err.message}`);
+        return false;
+      });
+      return panelQueue.then(() => {});
+    },
+  };
 }
 
 module.exports = { registerDesktopAgentIpc, refusedConfig };

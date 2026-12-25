@@ -146,7 +146,7 @@ export function reachScenes({ assert, agentState, listen, viewIs, speechPosts, R
     return {
       text: el.textContent, lines: Math.round(Math.max(...[...el.querySelectorAll('span')].map(n => n.getBoundingClientRect().height)) / Number.parseFloat(getComputedStyle(el).lineHeight)), cut, face: `${Math.round(face.width)}x${Math.round(face.height)}`,
       inside: rects.every(r => r.right <= face.right - 4 && r.bottom <= face.bottom) && buttons.every(b => b.box.right <= face.right - 4 && b.box.bottom <= face.bottom && !b.cut),
-      apart: buttons.every((b, i) => i === 0 || b.box.left >= buttons[i - 1].box.right || b.box.top >= buttons[i - 1].box.bottom),
+      apart: buttons.every((b, i) => i === 0 || b.box.left >= buttons[i - 1].box.right || b.box.top >= buttons[i - 1].box.bottom || b.box.bottom <= buttons[i - 1].box.top),
       buttons: buttons.map(b => b.says),
     }
   }, [testId, row ?? ''])
@@ -208,7 +208,7 @@ export function reachScenes({ assert, agentState, listen, viewIs, speechPosts, R
             await page.waitForTimeout(500)
             const line = await inFull(page, 'desktop-agent-voice-error', 'desktop-agent-voice-failed')
             got[`${lang} ${way}`] = `${line.face} ${line.buttons.join(' / ')}`
-            assert(`${lang} ${way}: both ways out whole, inside the face, apart, over the whole reason`, line.inside && line.apart && !line.cut && line.buttons.length === 2, JSON.stringify(line))
+            assert(`${lang} ${way}: both ways out and the button that hides whole, inside the face, apart, over the whole reason`, line.inside && line.apart && !line.cut && line.buttons.filter(says => says !== '').length === 2, JSON.stringify(line))
           }
         }
         console.log('check-voice-failed-ways', JSON.stringify(got))
