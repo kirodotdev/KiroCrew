@@ -456,8 +456,7 @@ def recorded_conversation(conversation_key: str) -> Senders | None:
     """Everyone the saved runs of the sub-agent conversation *conversation_key* rested on,
     read from their records, or ``None`` when one of them says nothing (:func:`recorded`).
     For a continuation no run of which this process holds (after a restart). BLOCKING."""
-    from kiro_crew.subagent_persistence import _subagents_dir
-    from kiro_crew.subagent_persistence_state import read_state
+    from kiro_crew.subagent_persistence import _subagents_dir, read_state
 
     found: list[Senders] = []
     base = _subagents_dir()
