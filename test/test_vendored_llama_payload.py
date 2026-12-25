@@ -701,3 +701,68 @@ class TestVendoredLoaderLibPathPrecedence:
         assert f'sys.modules.get("{embeddings_mod._LIB_PATH_SEAM}")' in source
         readme = (_VENDOR_SRC / "README.md").read_text(encoding="utf-8")
         assert embeddings_mod._LIB_PATH_SEAM in readme
+
+
+class TestVendoredLoaderToolkitDllDirs:
+    _EXTENSIONS = _VENDOR_SRC / "llama_cpp" / "_ctypes_extensions.py"
+
+    def _load(self, monkeypatch, tmp_path: Path, env: dict[str, str]) -> tuple[list[str], list]:
+        import ctypes
+        import importlib.util
+        import types
+
+        spec = importlib.util.spec_from_file_location(
+            "_kiro_crew_test_ctypes_extensions", self._EXTENSIONS
+        )
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        added: list[str] = []
+
+        def _add_dll_directory(path: str) -> None:
+            if not os.path.isdir(path):
+                raise FileNotFoundError(2, "The system cannot find the path specified", path)
+            added.append(path)
+
+        loaded: list = []
+        monkeypatch.setattr(
+            module, "sys", types.SimpleNamespace(platform="win32", version_info=sys.version_info)
+        )
+        monkeypatch.setattr(
+            module,
+            "ctypes",
+            types.SimpleNamespace(
+                CDLL=lambda path, **kw: loaded.append((path, kw)),
+                RTLD_GLOBAL=getattr(ctypes, "RTLD_GLOBAL", 0),
+            ),
+        )
+        monkeypatch.setattr(os, "add_dll_directory", _add_dll_directory, raising=False)
+        monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
+        for name in ("CUDA_PATH", "HIP_PATH"):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        libs = tmp_path / "libs"
+        libs.mkdir()
+        (libs / "llama.dll").write_bytes(b"")
+        try:
+            module.load_shared_library("llama", libs)
+        except FileNotFoundError as exc:
+            added.append(f"raised: {exc}")
+        return added, loaded
+
+    def test_a_missing_cuda_folder_still_loads_the_library(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        added, loaded = self._load(monkeypatch, tmp_path, {"CUDA_PATH": str(tmp_path / "nope")})
+        assert [path for path, _kw in loaded] == [str(tmp_path / "libs" / "llama.dll")]
+        assert added == [str(tmp_path / "libs")] * 2
+
+    def test_an_existing_toolkit_folder_is_still_added(self, monkeypatch, tmp_path: Path) -> None:
+        (tmp_path / "hip" / "bin").mkdir(parents=True)
+        (tmp_path / "cuda" / "lib").mkdir(parents=True)
+        env = {"CUDA_PATH": str(tmp_path / "cuda"), "HIP_PATH": str(tmp_path / "hip")}
+        added, loaded = self._load(monkeypatch, tmp_path, env)
+        assert len(loaded) == 1
+        assert added[2:] == [str(tmp_path / "cuda" / "lib"), str(tmp_path / "hip" / "bin")]
