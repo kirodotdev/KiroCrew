@@ -17,6 +17,7 @@ import { MicButton, HoldToTalkBar } from '../components/chat-input/VoiceControls
 import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import { readsOfflineNow } from '../lib/offlineReading'
 import { KeptPaneCard } from '../components/KeptOfflinePane'
+import ShownLink from '../components/ShownLink'
 import type { ChatMessage } from '../types'
 
 vi.mock('../lib/embedded', () => ({ isEmbeddedPane: vi.fn(() => true) }))
@@ -113,6 +114,17 @@ describe('surfaces open when the pane goes offline', () => {
     const held = screen.getAllByRole('button').filter(b => !b.closest('[data-offline-local]'))
     expect(held.length).toBeGreaterThan(0)
     for (const b of held) expect(b.getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('leaves a shown sign-in address live in a held region and refuses a plain one', () => {
+    const { store } = renderWithProviders(<><OfflineWatcher /><OfflineInert>
+      <ShownLink url="https://issuer.example/device" testId="local" offlineLocal />
+      <ShownLink url="https://issuer.example/other" testId="held" />
+    </OfflineInert></>)
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    const press = (id: string) => { const e = new MouseEvent('click', { bubbles: true, cancelable: true }); screen.getByTestId(id).dispatchEvent(e); return e.defaultPrevented }
+    expect(press('local')).toBe(false)
+    expect(press('held')).toBe(true)
   })
 
   it('disables a held elicitation choice offline, so its keys cannot change it', () => {

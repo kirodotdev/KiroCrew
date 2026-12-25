@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, memo, useMemo, useCallback, useContext, useId, type SyntheticEvent } from 'react'
+import { readsOffline } from '../lib/offlineReading'
 import { LayoutGroup, AnimatePresence } from 'framer-motion'
 import { X, Tag as TagIcon } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -386,6 +387,11 @@ function ChatSidebarBody({
   const [broadcastOpen, setBroadcastOpen] = useState(false)  // header ⋮ → "Broadcast message…" panel
   // 'folders': the board notice's Show opened the menu for its folder list (SearchDock).
   const [filterSortOpen, setFilterSortOpen] = useState<boolean | 'folders'>(false)
+  // Its trigger is held offline and its folder-order rows write to the
+  // gateway, so a Sort and filter menu left open closes on the drop: a pick
+  // made now would queue and run on reconnect.
+  const filterMenuHeld = readsOffline() && !connected && !gatewayConnecting
+  useEffect(() => { if (filterMenuHeld) setFilterSortOpen(false) }, [filterMenuHeld])
   // The preview excludes the open session, so the panel reads it while it is open.
   const cleanupOpenSlot = useRowStatusSelect(cleanupOpen ? selectActiveSlot : selectNoSlot)
   const sessionCleanup = useSessionCleanup({ cleanupOpen, setCleanupOpen, activeSlot: cleanupOpenSlot, dispatch, queryClient })

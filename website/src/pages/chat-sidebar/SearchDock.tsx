@@ -741,6 +741,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                       // a no-op against the still-Custom cache. A pick that is a
                       // change goes into `folderSortMut`'s one-at-a-time queue.
                       onSelect={() => {
+                        if (readsOffline() && !connected && !gatewayConnecting) return
                         const current = folderSortMut.isPending ? folderSortMut.variables : folderSortMode
                         if (mode !== current) folderSortMut.mutate(mode)
                       }}

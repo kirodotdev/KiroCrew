@@ -119,4 +119,16 @@ describe('chat sidebar Sessions menu offline', () => {
     act(() => { store.dispatch(sseDisconnected()) })
     await waitFor(() => expect(queryByTestId('collapse-all-folders')).toBeNull())
   })
+
+  it('closes a Sort and filter menu left open when the pane goes offline', async () => {
+    const folders = [{ id: 'work', name: 'work', collapsed: false, order: 0 }]
+    mocks.chatFolders.mockResolvedValue(folders)
+    const slots = [{ key: 'chat-1-100', title: 'in work', running: false, messages: 2, folder_id: 'work' }] as ChatSlot[]
+    const { findByTestId, queryByTestId, getByLabelText, store } = renderSidebar(slots, folders)
+    act(() => { store.dispatch(sseConnected()) })
+    fireEvent.keyDown(getByLabelText('Sort and filter sessions'), { key: 'Enter' })
+    expect(await findByTestId('folder-order-name')).toBeTruthy()
+    act(() => { store.dispatch(sseDisconnected()) })
+    await waitFor(() => expect(queryByTestId('folder-order-name')).toBeNull())
+  })
 })

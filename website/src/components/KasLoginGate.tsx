@@ -288,7 +288,7 @@ function DeviceCodeCard({
           {i18nT('components.kasLogin.open_sign_in_page')}
         </a>
       ) : null}
-      <ShownLink url={session.verification_uri_complete} wrap className="mt-2" testId="kas-login-verification-url" />
+      <ShownLink url={session.verification_uri_complete} wrap className="mt-2" testId="kas-login-verification-url" offlineLocal />
       <Btn type="button" onClick={() => void copyLink()} className={`mx-auto mt-2 ${SIGN_IN_TEXT_BUTTON}`} data-testid="kas-login-copy-link-text" data-offline-local="">
         {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
         {copied ? i18nT('components.kasLogin.copied') : i18nT('components.kasLogin.copy_link')}
