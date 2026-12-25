@@ -1356,6 +1356,101 @@ def test_a_job_naming_no_bot_is_refused_as_naming_no_page(monkeypatch, roster, r
     assert page_refresh.run_refusal(job) == refusal
 
 
+def _gated(job: Any) -> Any:
+    from kiro_crew import mcp_cron_vet
+
+    with (
+        patch.object(mcp_cron_vet, "_vet_app_owner_enabled", lambda _job: None),
+        patch.object(mcp_cron_vet, "_vet_cron_capability_governance", lambda **_kw: None),
+        patch.object(mcp_cron_vet, "_audit_fire_time_decision", lambda *_a: None),
+    ):
+        return mcp_cron_vet.vet_job_at_fire_time(job)
+
+
+@pytest.mark.parametrize("policy", ["body-scan", "schedule-mask"])
+def test_a_stored_body_todays_policy_refuses_never_runs_or_turns_on(
+    monkeypatch, tmp_path, policy
+) -> None:
+    """Policy on write, and again at run time: a body stored under an older policy
+    (synced in by a rollback, Keep, a start-up sync or a file written back) is refused
+    at fire and claim (one gate) and cannot be turned on, while its file is intact."""
+    from kiro_crew import mcp_cron
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    if policy == "body-scan":
+        body = _SRC + "# today's scan refuses this line\n"
+        real = mcp_cron._vet_script_contents
+        monkeypatch.setattr(
+            mcp_cron,
+            "_vet_script_contents",
+            lambda text: "Error: refused by today's scan" if "today's scan" in text else real(text),
+        )
+    else:
+        # The mask alone: today's body scan lets it through.
+        body = _SRC + f"TOKEN = {github_classic()!r}\n"
+        monkeypatch.setattr(mcp_cron, "_vet_script_contents", lambda _text: None)
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": body}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.command = ""
+    assert page_refresh.script_intact(job.script)  # nothing changed on disk
+    assert page_refresh.turn_on_refusal(job) is not None  # never turned on
+    job.enabled = True  # turned on before the policy changed
+    refused = page_refresh.run_refusal(job)
+    assert refused is not None and "refused by the current policy" in refused
+    assert _gated(job) == refused  # the fire gate, which the claim gate runs again
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [True, False], ids=["refused", "clean"])
+async def test_schedule_turns_on_only_a_refresh_job_todays_policy_would_run(
+    monkeypatch, refused
+) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard.handlers import cron as handlers
+
+    job = _foreign_job(enabled=False)
+    job.managed_by = page_refresh.managed_key("ada-bot", "ci")
+    monkeypatch.setattr(
+        page_refresh, "turn_on_refusal", lambda _job: "Error: no" if refused else None
+    )
+    crons = MagicMock()
+    crons.get_job_async = AsyncMock(return_value=job)
+    crons.enable_job_async = AsyncMock(return_value=True)
+
+    @web.middleware
+    async def owner(request: web.Request, handler: Any) -> Any:
+        request["user"], request["app"] = "U0OWNER0000", ""
+        return await handler(request)
+
+    app = web.Application(middlewares=[owner])
+    app["state"] = MagicMock(crons=crons, owner_id="U0OWNER0000")
+    app.router.add_post("/api/crons/{job_id}/enable", handlers.api_cron_enable)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post("/api/crons/theirs/enable", json={"enabled": True})
+        body = await resp.json()
+    if refused:
+        assert resp.status == 409 and body["code"] == "refresh_script_refused"
+        crons.enable_job_async.assert_not_awaited()
+    else:
+        assert resp.status == 200 and body == {"ok": True}
+        crons.enable_job_async.assert_awaited_once()
+
+
+def test_a_clean_intact_refresh_job_can_be_turned_on(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    assert page_refresh.turn_on_refusal(job) is None
+    assert page_refresh.turn_on_refusal(_foreign_job()) == page_refresh.MALFORMED_KEY_ERROR
+
+
 def test_a_type_masked_since_its_page_was_applied_is_refused_and_still_owned(
     monkeypatch, tmp_path
 ) -> None:

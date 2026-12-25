@@ -254,28 +254,78 @@ def _tab_read(content: str) -> Any:
 
     read = tab._package_model("ada", "dashboard-1", 1, content, 1)
     assert read.state != tab.STATE_ERROR, read
-    return read
+    return read.model
+
+
+def _pinned(monkeypatch, content: str) -> None:
+    """A page record in force that pins *content* (the gateway's own snapshot)."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    record = SimpleNamespace(
+        state="live",
+        instance_version=3,
+        package_slug="dashboard-1",
+        package_digest="d" * 64,
+        package_malformed=False,
+    )
+    monkeypatch.setattr(instance_store, "read", lambda _slug: record)
+    monkeypatch.setattr(
+        instance_store,
+        "pinned_package",
+        lambda _rec: SimpleNamespace(slug="dashboard-1", version=1, content=content),
+    )
+
+
+def _sync_read(content: str) -> Any:
+    """The read every sync makes: apply, rollback, Keep, start-up."""
+    from kiro_crew.dashboard import page_refresh
+
+    return page_refresh.applied_refresh("ada")[1]
+
+
+def _snapshot_read(content: str) -> Any:
+    from kiro_crew.dashboard.handlers import agent_panel_snapshot
+
+    return agent_panel_snapshot._page_in_force("ada")[0]
 
 
 @pytest.mark.parametrize(
     "reader, outcome",
     [
-        (pkg.parse_package, "reads"),  # sync, start-up sync, fields, snapshot, write, Bot delete
+        (pkg.parse_package, "reads"),  # fields, dashboard_write, Bot delete's page read
         (_tab_read, "reads"),  # the Dashboard tab's own read
-        (lambda c: pkg.revert_package(c, _clean()), "reads"),  # roll back away from it
-        (lambda c: pkg.revert_package(_clean(), c), "reads"),  # its old version, read for a revert
+        (_sync_read, "reads"),  # the pinned page every sync reads
+        (_snapshot_read, "reads"),  # the snapshot of the page in force
+        (lambda c: pkg.revert_package(c, _clean()), "reads"),  # an artifact revert away
         (pkg.decode_package, "reads"),  # the save's binding read
-        (pkg.canonical_package_content, "refused"),  # the write gate: save, apply, artifact writes
+        (pkg.canonical_package_content, "refused"),  # the write gate: save, apply, writes
+        (lambda c: pkg.revert_package(_clean(), c), "refused"),  # writing it back is a write
     ],
-    ids=["read", "tab-read", "rollback-away", "rollback-onto", "save-binding", "write-gate"],
+    ids=[
+        "read",
+        "tab-read",
+        "sync-read",
+        "snapshot",
+        "revert-away",
+        "save-binding",
+        "write-gate",
+        "revert-onto",
+    ],
 )
 def test_a_type_masked_after_its_save_leaves_every_reader_working(monkeypatch, reader, outcome):
-    """Policy is checked where something is written, never where a stored package is
-    read: the Bot can always roll back or repair, and the run gate refuses the job
-    (``page_refresh.run_refusal``, MASKED_TYPE_ERROR)."""
+    """Policy on write, and again at run time, never on a read: the page in force
+    stays readable, the Bot can repair it or roll back, and the run gate refuses the
+    job (``page_refresh.run_refusal``, MASKED_TYPE_ERROR)."""
     content = _stored_with_masked_type(monkeypatch)
+    _pinned(monkeypatch, content)
     if outcome == "refused":
         with pytest.raises(ArtifactValidationError):
             reader(content)
-    else:
-        reader(content)
+        return
+    result = reader(content)
+    if reader in (_sync_read,):
+        assert [e["type"] for e in result] == [_MASKED]
+    elif isinstance(result, dict) and "refresh" in result:
+        assert [e["type"] for e in result["refresh"]] == [_MASKED]

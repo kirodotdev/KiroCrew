@@ -234,20 +234,62 @@ def script_intact(spec: str) -> bool:
     reads and runs only those (``cron_script_verified``), so a swap after this check
     runs nothing it did not verify.
     """
+    body = _read_body(spec)
+    want = _spec_file(spec).stem.rpartition("_")[2]
+    return body is not None and hashlib.sha256(body).hexdigest() == want
+
+
+def _read_body(spec: str) -> bytes | None:
+    """The bytes of the file a job spec names, or ``None`` when it cannot be read.
+    Blocking IO."""
     from kiro_crew.artifact_store.dashboard_refresh import MAX_SCRIPT_BYTES
     from kiro_crew.hooks import safe_read_file_bytes_nolink
 
-    path = _spec_file(spec)
-    want = path.stem.rpartition("_")[2]
     try:
         # The guarded reader: no link at the name, a regular file, bounded, and the
         # opened file must be inside crons/ (a stored spec can name anything).
-        body = safe_read_file_bytes_nolink(
-            str(path), str(scripts_dir(_ANY_SLUG).parent.parent), max_bytes=MAX_SCRIPT_BYTES
+        return safe_read_file_bytes_nolink(
+            str(_spec_file(spec)),
+            str(scripts_dir(_ANY_SLUG).parent.parent),
+            max_bytes=MAX_SCRIPT_BYTES,
         )
     except Exception:
-        return False
-    return body is not None and hashlib.sha256(body).hexdigest() == want
+        return None
+
+
+def body_policy_refusal(job: Any) -> str | None:
+    """The deny reason for a refresh job whose script body today's policy refuses
+    (the cron body scan, the Schedule mask), else ``None``. Policy on write, and again
+    at run time: a body saved under an older policy, restored by a rollback, Keep, a
+    sync or a file written back, never runs or turns on once the policy refuses it.
+    An unreadable or undecodable body is the tamper check's. Blocking IO."""
+    from kiro_crew.artifact_store.dashboard_refresh import script_policy_refusal
+
+    body = _read_body(str(getattr(job, "script", "")))
+    if body is None:
+        return None
+    try:
+        text = body.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None
+    refused = script_policy_refusal(text)
+    return POLICY_SCRIPT_ERROR.format(why=refused) if refused else None
+
+
+def turn_on_refusal(job: Any) -> str | None:
+    """Why a refresh job may not be turned on, else ``None`` (and ``None`` for every
+    other job): what no turn-on could make runnable, the key, today's policy on its
+    type and body, and a file that does not hold its bytes. Blocking IO."""
+    if not under_prefix(job):
+        return None
+    owner = job_owner(job)
+    if owner is None:
+        return MALFORMED_KEY_ERROR
+    from kiro_crew.artifact_store.dashboard_refresh import refresh_type_ok
+
+    if not refresh_type_ok(owner[1]):
+        return MASKED_TYPE_ERROR
+    return tamper_reason(job) or body_policy_refusal(job)
 
 
 #: The deny reason a run of a changed refresh script fails with.
@@ -387,6 +429,12 @@ UNREADABLE_PAGE_ERROR: Final[str] = (
 
 
 #: The deny reason a run of a refresh job the page in force does not declare fails with.
+#: The deny reason for a refresh script whose body today's policy refuses.
+POLICY_SCRIPT_ERROR: Final[str] = (
+    "Error: this Dashboard refresh script is refused by the current policy ({why}), so it "
+    "will not run; ask the Bot to change it and apply the page again"
+)
+
 #: The deny reason for a command or message job under the refresh prefix.
 NOT_A_SCRIPT_ERROR: Final[str] = (
     "Error: this job's key starts like a Dashboard refresh job's, but it is not a "
@@ -454,6 +502,9 @@ def run_refusal(job: Any) -> str | None:
     tampered = tamper_reason(job)
     if tampered:
         return tampered
+    refused = body_policy_refusal(job)
+    if refused:
+        return refused
     off = recording_off()
     if off:
         return RefreshSkip(NOT_RECORDING_SKIP.format(what=off))

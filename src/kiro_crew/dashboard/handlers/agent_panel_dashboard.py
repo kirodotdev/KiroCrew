@@ -937,19 +937,27 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
             except ArtifactValidationError:
                 decoded = {}
             stored = decoded if isinstance(decoded, dict) else {}
-            if stored.get("bound_to") != binding:
+            if (
+                getattr(current, "kind", None) != _dashboard.DASHBOARD_KIND
+                or stored.get("bound_to") != binding
+            ):
                 raise ArtifactValidationError(
                     f"the dashboard package {existing!r} is not bound to you any more; "
                     "nothing was written -- save again"
                 )
             if not (widgets_sent and refresh_sent):
                 content = _keep_stored_widgets(content, stored)
+            # Fenced on that read's token AND its kind, under the store's lock: the
+            # decoded check above skips layout validation, so a record converted to
+            # another kind with the same binding text must not be written.
             art = store.update(
                 existing,
                 content=content,
                 actor="agent",
                 snapshot=True,
                 snapshot_token=current.content_token,
+                expected_token=current.content_token,
+                expected_kind=_dashboard.DASHBOARD_KIND,
             )
             return art, content
         art = store.create(

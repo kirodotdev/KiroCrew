@@ -117,3 +117,39 @@ async def test_a_save_that_leaves_out_a_masked_stored_type_says_how_to_repair_it
     assert "stored refresh scripts no longer pass" in body["error"]
     assert "not bound" not in body["error"]
     assert store.records[slug].content == before  # nothing written
+
+
+@pytest.mark.asyncio
+async def test_a_record_converted_to_another_kind_is_never_written_by_a_save(monkeypatch, store):
+    """The save reads its binding without validating the layout, so the record's kind
+    is checked on that same read: JSON with the same binding in a converted record is
+    not this Bot's page."""
+    async with _client(monkeypatch) as client:
+        assert (await _save(client, _package_body())).status == 200
+        [slug] = store.records
+        before = store.records[slug].content
+        real_get = store.get
+
+        def converted_on_the_token_read(key: str, **kw: object) -> object:
+            if kw.get("assign_token"):
+                store.records[key].kind = "markdown"  # converted after the lookup
+            return real_get(key, **kw)
+
+        monkeypatch.setattr(store, "get", converted_on_the_token_read)
+        refused = await _save(client, _package_body())
+        body = await refused.json()
+    assert refused.status == 400
+    assert "not bound to you" in body["error"]
+    assert store.records[slug].content == before and store.records[slug].kind == "markdown"
+
+
+def test_the_store_writes_nothing_when_the_record_changed_kind(tmp_path):
+    """``expected_kind`` is checked under the lock that writes."""
+    from kiro_crew.artifact_store.model import ArtifactConflictError
+    from kiro_crew.artifacts import ArtifactStore
+
+    store = ArtifactStore(root=tmp_path / "artifacts")
+    art = store.create(name="notes", content="# notes", kind="markdown")
+    with pytest.raises(ArtifactConflictError):
+        store.update(art.slug, content="# changed", expected_kind="dashboard")
+    assert store.get(art.slug).content == "# notes"

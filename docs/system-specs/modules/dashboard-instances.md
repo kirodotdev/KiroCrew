@@ -120,11 +120,21 @@ refresh job with no digest to pin is never launched (`UNPINNED_ERROR`, uncounted
 no changed-script alert, since no digest was compared). Today's edition policy (the redactor on a
 type, the cron body scan, the Schedule mask) is checked where a package is WRITTEN
 (`canonical_package_content`: the save, apply of the Bot's own package, artifact
-writes), never where a stored one is READ (`parse_package`, shape only): a stored type
+writes, and an artifact revert, whose target bytes arrive from its caller and pass the
+same policy in `revert_package`), never where a stored one is READ (`parse_package`,
+shape only): a stored type
 a policy change masks leaves the page, its fields, snapshot, start-up sync, Bot delete
 and rollback working, the save reads its binding from the decoded snapshot
-(`decode_package`), so `refresh: []` or a renamed entry repairs it, and a save that
-leaves `refresh` out is refused saying so, while the run gate refuses the job. Their stored `member_id` is the cron store's
+(`decode_package`, on a record whose kind is still `dashboard`, and writes fenced on
+that read's token and kind under the store's lock, `expected_kind`), so `refresh: []`
+or a renamed entry repairs it, and a save that
+leaves `refresh` out is refused saying so, while the run gate refuses the job. The rule
+is policy on write, and again at run time: the fire and claim gates (one function,
+`page_refresh.run_refusal`) apply today's body scan and Schedule mask to the script
+body the job runs (`body_policy_refusal`, over `dashboard_refresh.script_policy_refusal`,
+the save's own check), and Schedule's turn-on refuses the same (`turn_on_refusal`, 409
+`refresh_script_refused`), so a body stored under an older policy and brought back by
+a rollback, Keep, a start-up sync or a file written back never runs and never turns on. Their stored `member_id` is the cron store's
 resolved id for the Bot, a paused or auto-paused job stays paused with its history, and
 a job whose interval alone changed is rescheduled in place (`update_job_async`), keeping
 its id, history and on/off state.

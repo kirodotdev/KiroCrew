@@ -154,6 +154,32 @@ def refresh_type_ok(name: Any) -> bool:
     return refresh_type_syntax_ok(name) and not refuses(name, redact_via_context)
 
 
+#: Why a script Schedule would show masked is refused.
+MASKED_SCRIPT_REASON: Final[str] = (
+    "holds text the Schedule page masks (a credential-shaped value, such as a token in a "
+    "URL), so the owner could not review it; keep secrets out of the script"
+)
+
+
+def script_policy_refusal(script: str) -> str | None:
+    """Why today's edition policy refuses this script body, else ``None``: the cron
+    body scan, then the Schedule mask. Read at save (:func:`validate_refresh`) and again
+    at run time and turn-on (``dashboard.page_refresh``), on the bytes the job runs."""
+    from kiro_crew.mcp_cron import _vet_script_contents
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+    vetted = _vet_script_contents(script)
+    if vetted:
+        return vetted
+    # The owner reviews it in Schedule, which masks credential-shaped text (and the URLs
+    # the exfiltration filter matches; an ordinary https address is shown as it is): a
+    # script Schedule cannot show as it is cannot be reviewed (its turn-on would bless
+    # bytes the owner never saw).
+    if redact_credentials(redact_exfiltration_urls(script)[0])[0] != script:
+        return MASKED_SCRIPT_REASON
+    return None
+
+
 def validate_refresh(raw: Any, *, policy: bool = True) -> list[dict[str, Any]]:
     """The canonical ``refresh`` list (sorted by ``type``), or raise saying why not.
 
@@ -163,7 +189,6 @@ def validate_refresh(raw: Any, *, policy: bool = True) -> list[dict[str, Any]]:
     a save never makes the page unreadable or the save that repairs it impossible;
     the run gate refuses what the policy now refuses (``page_refresh.run_refusal``)."""
     from kiro_crew.crew_log.projection_dashboard import custom_type_name_ok
-    from kiro_crew.mcp_cron import _vet_script_contents
 
     if not isinstance(raw, list):
         raise _refuse(REFRESH_KEY, f"must be a list, got {type(raw).__name__}")
@@ -228,21 +253,8 @@ def validate_refresh(raw: Any, *, policy: bool = True) -> list[dict[str, Any]]:
                 "must be valid Python that defines def refresh(ctx); the gateway runs "
                 "it and the script writes with ctx.crew_log_append",
             )
-        vetted = _vet_script_contents(script) if policy else None
-        if vetted:
-            raise _refuse(f"{path}.script", vetted)
-        from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-
-        # The owner reviews it in Schedule, which masks credential-shaped text (and
-        # the URLs the exfiltration filter matches; an ordinary https address is
-        # shown as it is): a script Schedule cannot show as it is cannot be reviewed
-        # (its turn-on would bless bytes the owner never saw), so it is not stored.
-        if policy and redact_credentials(redact_exfiltration_urls(script)[0])[0] != script:
-            raise _refuse(
-                f"{path}.script",
-                "holds text the Schedule page masks (a credential-shaped value, such as "
-                "a token in a URL), so the owner could not review it; keep secrets out "
-                "of the script",
-            )
+        refused = script_policy_refusal(script) if policy else None
+        if refused:
+            raise _refuse(f"{path}.script", refused)
         out[type_name] = {"type": type_name, "every_min": every, "script": script}
     return [out[name] for name in sorted(out)]

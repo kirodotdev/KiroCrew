@@ -1165,7 +1165,9 @@ def revert_package(stored_content: str, target_content: str) -> str:
     Unparseable live content (nothing valid stored yet) falls back to the
     target's own binding: there is no live binding to preserve.
     """
-    target = parse_package(target_content)
+    # The bytes written are the target's, so they pass the write gate's policy: a
+    # revert's content arrives from its caller, not from a version this store holds.
+    target = validate_package(_decode_package(target_content))
     try:
         live = parse_package(stored_content)
     except ArtifactValidationError:
