@@ -480,6 +480,28 @@ describe('DashboardRefreshBar', () => {
     expect(screen.queryByTestId('dashboard-refresh-press-failed')).toBeNull()
   })
 
+  it.each([
+    ['nothing left', 0, false],
+    ['some left', 7, true],
+  ])('a press whose state read failed after its scripts started waits what the gateway says is left (%s)', async (_name, left, held) => {
+    const read = vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci')], wait_s: 0 })
+    vi.spyOn(api, 'memberDashboardRefresh').mockRejectedValue(
+      new ApiError(503, 'refresh_state_unreadable', JSON.stringify({ error: 'x', code: 'refresh_state_unreadable', started: 1, wait_s: left })),
+    )
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    const button = await screen.findByTestId('dashboard-refresh-button')
+    // The read again after the press never answers here: the hold is the answer's own.
+    read.mockReturnValue(new Promise(() => {}))
+    fireEvent.click(button)
+    await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(1))
+    if (held) {
+      await waitFor(() => expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled())
+      expect(screen.getByTestId('dashboard-refresh-actions')).toHaveTextContent(/7/)
+    } else {
+      expect(screen.getByTestId('dashboard-refresh-button')).not.toBeDisabled()
+    }
+  })
+
   it('a failed read is an error notice, not an empty bar', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockRejectedValue(new ApiError(500, 'boom', '{}'))
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)

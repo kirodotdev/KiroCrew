@@ -17,6 +17,9 @@ from kiro_crew.testing.clock import ManualClock
 #: The runner the press calls, for the tests that run it against a store stand-in.
 _REAL_RUN = page_refresh.run_page_refresh
 
+#: The real owner gate, before ``_wire`` stubs it.
+_REAL_OWNER_GATE = route.require_owner_dashboard_request
+
 #: The real reader, before ``_wire`` stubs it.
 _REAL_SOURCES = route._sources
 
@@ -52,7 +55,7 @@ def _wire(monkeypatch) -> list[tuple]:
     async def resolve(_request: Any) -> tuple[str, str]:
         return "ada-bot", "ada"
 
-    async def owner_ok(_request: Any, _op: str) -> None:
+    async def owner_ok(_request: Any, _op: str, **_kw: Any) -> None:
         return None
 
     async def run(crons: Any, slug: str, member: str, **_kw: Any) -> int:
@@ -874,3 +877,40 @@ def test_a_source_is_labelled_only_by_a_field_bound_to_its_whole_record() -> Non
         }
     }
     assert page_refresh.source_labels(package) == {"deploys": "Deploys", "prs": "Pull requests"}
+
+
+def test_a_press_is_the_host_owners_alone_a_teammate_is_refused(monkeypatch) -> None:
+    """A Shared Crew teammate passes the dashboard's owner gate and reads the bar; a
+    press runs scripts on the owner's host, so it is refused, audited, and runs none."""
+    from kiro_crew.dashboard.handlers import source_providers
+
+    ran = _wire(monkeypatch)
+    monkeypatch.setattr(route, "require_owner_dashboard_request", _REAL_OWNER_GATE)
+    monkeypatch.setattr(source_providers, "is_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: False)
+    monkeypatch.setattr(source_providers, "stale_owner_session_response", lambda _r: None)
+    status, body = _press({"state": SimpleNamespace(crons=_Crons())})
+    assert (status, body["code"]) == (403, "owner_only") and ran == []
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
+    assert _press({"state": SimpleNamespace(crons=_Crons())})[0] == 200
+
+
+def test_a_started_press_whose_state_read_failed_says_what_is_left_of_its_window(
+    monkeypatch,
+) -> None:
+    _wire(monkeypatch)
+    clock = ManualClock(monotonic_start=1000.0)
+    clock.install(monkeypatch, route)
+
+    async def slow_failed_read(*_a: Any) -> list[dict[str, Any]]:
+        clock.advance(30)  # the cold fold's whole wait
+        raise route.RefreshStateUnreadable("the records are still being read")
+
+    monkeypatch.setattr(route, "_read_sources", slow_failed_read)
+    status, body = _press({"state": SimpleNamespace(crons=_Crons())})
+    assert (status, body["code"], body["started"], body["wait_s"]) == (
+        503,
+        "refresh_state_unreadable",
+        1,
+        0,
+    )

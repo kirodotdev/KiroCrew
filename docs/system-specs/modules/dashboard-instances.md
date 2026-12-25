@@ -213,7 +213,7 @@ Schedule row (`cron_exec` sets `last_error` to the gate's text) and records no f
 on the page. The bar shows a changed or missing script from its file (`changed`,
 `missing`); a policy or retired refusal shows only on Schedule.
 After a start, a records read that fails answers 503 `refresh_state_unreadable` with
-`started`, and the press is spent.
+`started` and what is left of the window (`wait_s`), and the press is spent.
 `test_a_press_answers_one_way_for_each_store_and_script_outcome` covers every cell.
 
 A cold `custom` fold is read the one-shot way: subscribed before
@@ -316,7 +316,7 @@ every failure.
 The jobs run on their schedule, on each Heartbeat (`run_page_refresh`; a Heartbeat whose
 model wake waits for a host sign-in still runs them, `goal_reminder.refresh_without_wake`), and when the
 person presses the Dashboard tab's **Refresh data** button (`POST
-/api/members/{slug}/dashboard/refresh`, owner only, one press per 30 s per page;
+/api/members/{slug}/dashboard/refresh`, the press the host owner's alone (a Shared Crew teammate, who reads the bar, is refused: `require_owner_dashboard_request(host_only=True)`), one press per 30 s per page;
 `GET` returns each script's latest `at`, `stale_after` and `failed_at`, the label of the
 field bound to its whole record (`latest.<type>` or its `.data`; one bound to a part, such
 as `latest.ci.data.failed` "Failed", names no source), and the seconds left before the next press). The state read marks an off job `off` and names each source's `job`, and the owner's

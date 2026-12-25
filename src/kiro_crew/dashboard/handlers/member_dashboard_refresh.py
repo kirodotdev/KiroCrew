@@ -320,7 +320,11 @@ async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
     resolved = await _resolve(request)
     if isinstance(resolved, web.Response):
         return resolved
-    owner_denied = await require_owner_dashboard_request(request, "members.dashboard_refresh")
+    # The host owner alone, as the bar offers it: a press runs scripts on the owner's
+    # host, so a Shared Crew teammate, who reads the bar, is refused.
+    owner_denied = await require_owner_dashboard_request(
+        request, "members.dashboard_refresh", host_only=True
+    )
     if owner_denied is not None:
         return owner_denied
     slug, member = resolved
@@ -450,7 +454,13 @@ async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
     except RefreshStateUnreadable:
         # The scripts started; only the state read after them failed.
         return web.json_response(
-            {"error": _UNREADABLE_ERROR, "code": "refresh_state_unreadable", "started": started},
+            {
+                "error": _UNREADABLE_ERROR,
+                "code": "refresh_state_unreadable",
+                "started": started,
+                # What is left of the window, as on success: the bar waits that long.
+                "wait_s": _wait_s(presses, slug, time.monotonic()),
+            },
             status=503,
         )
     return web.json_response(

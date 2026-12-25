@@ -276,7 +276,7 @@ def _caller_bounds(request: web.Request) -> tuple[dict[str, str], int]:
 
 
 async def require_owner_dashboard_request(
-    request: web.Request, operation: str
+    request: web.Request, operation: str, *, host_only: bool = False
 ) -> web.Response | None:
     """Owner gate shared across dashboard handler modules.
 
@@ -291,10 +291,13 @@ async def require_owner_dashboard_request(
     imports chat-state helpers that reach back into sibling handler modules.
     """
     from kiro_crew.dashboard.handlers.source_providers import (
+        is_host_owner_dashboard_request,
         is_owner_dashboard_request,
     )
 
-    if is_owner_dashboard_request(request):
+    # *host_only*: the machine owner alone, for a step that runs on the owner's host
+    # in the owner's name; a Shared Crew teammate is refused and audited the same way.
+    if (is_host_owner_dashboard_request if host_only else is_owner_dashboard_request)(request):
         return None
 
     # SEL is warmed at gateway startup (sel.warm_sel_singleton), so this

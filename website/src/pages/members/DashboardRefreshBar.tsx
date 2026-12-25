@@ -170,9 +170,9 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
       }
       if (code === 'refresh_state_unreadable' && pressStarted(err)) {
         // The scripts started; only the read after them failed. The press is spent,
-        // so the button waits out the gateway's hold, and the state read's own
+        // so the button waits out what is left of the gateway's hold (`wait_s`), and the state read's own
         // notice says when the ages cannot be read.
-        setWaitUntil(Date.now() + 30_000)
+        setWaitUntil(Date.now() + pressWait(err) * 1000)
         setNow(Date.now())
       }
       if (code === 'refresh_too_soon' || code === 'refresh_state_unreadable' || code === 'refresh_not_recording' || code === 'refresh_bot_paused' || code === 'refresh_not_started' || code === 'refresh_refused') void queryClient.invalidateQueries({ queryKey: key })
