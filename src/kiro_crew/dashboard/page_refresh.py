@@ -802,9 +802,10 @@ async def refresh_jobs(crons: Any, slug: str) -> list[Any]:
 #: of two transitions the later sync installs the newer version, whatever order the
 #: two callers resumed in. Keyed by event loop (weakly), because an asyncio lock
 #: belongs to one loop and a loop that ends takes its locks with it.
-_SYNC_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]]" = (
-    weakref.WeakKeyDictionary()
-)
+_SYNC_LOCKS: (
+    "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, "
+    "weakref.WeakValueDictionary[str, asyncio.Lock]]"
+) = weakref.WeakKeyDictionary()
 
 
 def _names_a_bot(slug: str, member: str) -> bool:
@@ -823,8 +824,13 @@ def _names_a_bot(slug: str, member: str) -> bool:
 
 
 def _lock(slug: str) -> asyncio.Lock:
-    locks = _SYNC_LOCKS.setdefault(asyncio.get_running_loop(), {})
-    return locks.setdefault(slug, asyncio.Lock())
+    """Bot *slug*'s lock on this loop. Held weakly: holders and waiters keep it, so
+    they share one, and an idle one goes with its last user."""
+    locks = _SYNC_LOCKS.setdefault(asyncio.get_running_loop(), weakref.WeakValueDictionary())
+    lock = locks.get(slug)
+    if lock is None:
+        lock = locks[slug] = asyncio.Lock()
+    return lock
 
 
 @contextlib.asynccontextmanager
@@ -977,6 +983,13 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
         counts["added"] += 1
     # Last, so a sync that fails above leaves every file a remaining job still runs.
     await asyncio.to_thread(_drop_unused_scripts, slug, entries, unreported)
+    if unreported:
+        # Every other job is reconciled; a changed file whose denial was not written
+        # keeps its job and file, and the caller says the sync failed (start-up logs it).
+        raise RuntimeError(
+            "a changed refresh script could not be reported, so its job is kept until "
+            "the next sync"
+        )
     return counts
 
 

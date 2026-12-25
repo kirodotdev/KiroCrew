@@ -144,7 +144,8 @@ def test_a_dropped_change_whose_denial_fails_keeps_its_job_and_file(monkeypatch,
 
     monkeypatch.setattr(store, "report_changed_script_async", busy)
     base._applied(monkeypatch, tmp_path, 4, [{"type": "ci", "every_min": 10, "script": _NEW}])
-    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    with pytest.raises(RuntimeError):
+        asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     assert [j.id for j in store.jobs] == [job.id] and old.exists()  # the next sync tells it
 
 
@@ -163,3 +164,72 @@ def test_a_denial_found_outside_a_run_shows_no_earlier_output(tmp_path) -> None:
     fresh._load()
     assert fresh.get_job(job.id).last_error == "Error: changed"
     assert fresh.get_job(job.id).last_result == ""
+
+
+def test_a_denial_the_store_lock_times_out_on_fails_the_sync_after_the_rest(
+    monkeypatch, tmp_path
+) -> None:
+    """The changed file keeps its job and file, every other entry is reconciled, and
+    the sync then raises, so Apply, rollback and Keep say it failed."""
+    import test_dashboard_page_refresh as base
+
+    from kiro_crew.cron_service.store import CronStoreBusy
+
+    store, job = base._approved_then_changed(monkeypatch, tmp_path)
+    old = page_refresh._spec_file(job.script)
+
+    async def busy(_ids: list[str], _reason: str) -> None:
+        raise CronStoreBusy("the cron store lock timed out")
+
+    monkeypatch.setattr(store, "report_changed_script_async", busy)
+    entries = [
+        {"type": "ci", "every_min": 10, "script": _NEW},
+        {"type": "tickets", "every_min": 10, "script": _SRC},
+    ]
+    base._applied(monkeypatch, tmp_path, 4, entries)
+    with pytest.raises(RuntimeError, match="could not be reported"):
+        asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert old.exists() and job in store.jobs
+    assert [page_refresh.job_type(j) for j in store.jobs] == ["ci", "tickets"]
+
+
+def test_start_up_logs_a_failed_sync_and_goes_on(monkeypatch, tmp_path, caplog) -> None:
+    import test_dashboard_page_refresh as base
+
+    store, job = base._approved_then_changed(monkeypatch, tmp_path)
+
+    async def busy(_ids: list[str], _reason: str) -> None:
+        raise OSError("store busy")
+
+    monkeypatch.setattr(store, "report_changed_script_async", busy)
+    asyncio.run(page_refresh.sync_all(store))  # does not raise
+    assert "syncing ada-bot's refresh jobs failed" in caplog.text
+
+
+def test_a_bots_lock_is_shared_while_used_and_gone_when_idle(monkeypatch) -> None:
+    import gc
+
+    order: list[str] = []
+
+    async def apply(name: str, gate: asyncio.Event) -> None:
+        async with page_refresh.transition("ada-bot"):
+            order.append(f"{name} in")
+            await gate.wait()
+            order.append(f"{name} out")
+
+    async def two_applies() -> int:
+        first, second = asyncio.Event(), asyncio.Event()
+        a = asyncio.ensure_future(apply("a", first))
+        await asyncio.sleep(0)
+        b = asyncio.ensure_future(apply("b", second))
+        await asyncio.sleep(0)
+        second.set()  # b may go on, but must wait for a's turn
+        await asyncio.sleep(0)
+        first.set()
+        await asyncio.gather(a, b)
+        del a, b
+        gc.collect()
+        return len(page_refresh._SYNC_LOCKS[asyncio.get_running_loop()])
+
+    assert asyncio.run(two_applies()) == 0
+    assert order == ["a in", "a out", "b in", "b out"]

@@ -179,7 +179,9 @@ under `refresh`.
 Apply, rollback and Keep tell an open tab (`dashboard_instance_changed`) only after the
 sync, so a tab that refetches finds the new scripts written. Syncs of one Bot run one at a time, each reading the version in force inside its lock,
 so the later of two transitions installs the newer version. Apply, rollback and Keep hold
-that lock across their commit and their sync (`page_refresh.transition`, `sync(held=True)`),
+that lock across their commit and their sync (`page_refresh.transition`, `sync(held=True)`;
+the locks are held weakly per event loop, so holders and waiters share one and an idle
+one is dropped),
 so each reply counts the scripts of the version it committed; a commit by another process
 between the two steps is not covered. Types that differ only in
 case are refused, so a page never declares two sources a person cannot tell apart. A type the
@@ -238,7 +240,9 @@ Schedule, with no alert. The denial is result-less, as the fire-time one: no ear
 output shows beside it. A sync tells an outgoing job too (one whose script the page no
 longer names) before it removes the job and its file. A file whose denial could not be
 written is not repaired by that sync, and an outgoing job on it is not removed, nor its
-file deleted, so the change stays for the next finder; a second report of a job whose
+file deleted, so the change stays for the next finder; that sync finishes the other
+jobs and then fails, so Apply, rollback and Keep say the sync failed and start-up logs
+it and goes on; a second report of a job whose
 alert is still on its way sends nothing; the alert's hash is kept only while the job
 still holds that denial; and the Heartbeat and the launcher report from the read that
 decided, never a second one. Three known limits change only when or how often the owner
