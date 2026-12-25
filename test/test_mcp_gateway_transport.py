@@ -1168,7 +1168,7 @@ class _LoopProbe:
 
 @pytest.mark.asyncio
 async def test_manager_offloads_prepare_dir_from_the_event_loop(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from unittest.mock import AsyncMock, MagicMock
 
@@ -1178,7 +1178,7 @@ async def test_manager_offloads_prepare_dir_from_the_event_loop(
     monkeypatch.setattr(mgr.transport, "prepare_dir", probe)
 
     spec = MagicMock()
-    spec.socket_path = tmp_path / "gateway.sock"
+    spec.socket_path = short_sock_dir / "gateway.sock"
     manager = mgr.GatewayManager(spec)
 
     # Drive _start_locked as far as prepare_dir, then stop: no incumbent to

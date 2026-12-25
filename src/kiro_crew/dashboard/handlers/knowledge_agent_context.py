@@ -213,12 +213,35 @@ async def search_for_context(request: web.Request) -> web.Response:
     )
 
 
+async def _session_keeps_nothing(request: web.Request) -> bool:
+    """Whether the calling session is incognito or temporary.
+
+    Read from the session's attested execution record (a worker or a sub-agent
+    carries the mode of the chat that started it), then from the live session
+    the dashboard tracks, the test every memory write takes.
+    """
+    from kiro_crew.dashboard.handlers._shared import _is_restricted_session, member_request_scope
+
+    scope = await member_request_scope(request)
+    execution = scope.execution if scope.verified else None
+    if execution is not None and getattr(execution, "memory_mode", "persistent") != "persistent":
+        return True
+    state = request.app.get("state")
+    if state is None:
+        return False
+    # On the loop, as every other caller runs it: it walks maps the loop changes.
+    return _is_restricted_session(state, request)
+
+
 async def add_agent_document_route(request: web.Request) -> web.Response:
     """POST /api/knowledge/agent-document -- the agent adds one document.
 
-    Gated on ``knowledge.auto_add_documents``. Lives on the gateway rather than in
-    the MCP process because ingestion needs the pipeline (reader, chunker,
-    extraction pool, embedder), which only the gateway holds.
+    A document for the Global library is gated on ``knowledge.auto_add_documents``,
+    which keeps that library to what the owner asked it to hold. A bot's document
+    goes to its own source, which other bots' knowledge searches leave out, so the
+    switch does not stop it. Lives on the gateway rather than in the MCP process
+    because ingestion needs the pipeline (reader, chunker, extraction pool,
+    embedder), which only the gateway holds.
     """
     owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.agent_document.add")
     if owner_denied is not None:
@@ -226,16 +249,6 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
     # A local grant's session adds a document only under the read_write memory setting.
     if (grant_denied := await knowledge_document_refusal(request)) is not None:
         return grant_denied
-    cfg = KiroCrewConfig.load()
-    if not cfg.knowledge.auto_add_documents:
-        return web.json_response(
-            {
-                "error": "Adding documents to the knowledge library is turned off "
-                "(knowledge.auto_add_documents).",
-                "code": "auto_add_documents_disabled",
-            },
-            status=403,
-        )
     pipeline = _pipeline(request)
     if not pipeline:
         return web.json_response(
@@ -245,10 +258,33 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    # Decided after the body is in, so a grant lost or a chat turned incognito
+    # during the upload stops the write.
     # A bot's document goes to that bot's own source, read from its session.
     member_id, unproven = await knowledge_writer(request)
     if unproven is not None:
         return unproven
+    # A bot's incognito or temporary chat, and a worker or child it started, adds
+    # nothing to the bot's memory, so it adds no document either.
+    if member_id is not None and await _session_keeps_nothing(request):
+        return refusal(
+            "agent_document.add",
+            "restricted_session",
+            "This chat adds nothing to memory or knowledge. Add the document from a "
+            "chat that keeps memory.",
+        )
+    if (
+        member_id is None
+        and not (await asyncio.to_thread(KiroCrewConfig.load)).knowledge.auto_add_documents
+    ):
+        return web.json_response(
+            {
+                "error": "Adding documents to the knowledge library is turned off "
+                "(knowledge.auto_add_documents).",
+                "code": "auto_add_documents_disabled",
+            },
+            status=403,
+        )
     result = await add_agent_document(
         pipeline,
         title=str(body.get("title") or ""),

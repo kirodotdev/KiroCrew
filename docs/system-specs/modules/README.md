@@ -124,7 +124,6 @@ agent loads only the one it needs.
 | [aws-control.md](aws-control.md) | The AWS account portal and S3-backed cloud drive app: accounts, Drive/Library/Backup, consent and confirmation guards, and sharing. |
 | [command-bar.md](command-bar.md) | The dashboard's quick-search launcher and its on/off setting: the request-free root, ranking, scopes, and the fold of the former Command Bar app. |
 | [mochi.md](mochi.md) | The Mochi app. |
-| [auto-improvement.md](auto-improvement.md) | Measurement-first self-improvement loop: ruler calibration, keep-or-revert cycles, draft PRs, and the integration coverage over its endpoint surface. |
 
 ## Operations
 

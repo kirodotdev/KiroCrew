@@ -17,7 +17,7 @@ import logging
 import math
 import re
 import statistics
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -33,6 +33,7 @@ from kiro_crew.config.memory_sections import (
     relevance_rule_mode_from,
     rule_authority_order_mode_from,
 )
+from kiro_crew.constants import MAX_SHORT_STRING
 from kiro_crew.embeddings import PRIORITY_INTERACTIVE
 from kiro_crew.lesson_validation import (
     _NON_WORD_TO_SPACE,
@@ -1212,6 +1213,9 @@ def get_lessons_context(
                 pairs=pairs,
             )
         unclassified = len(untagged)
+        # Scrubbed for the block only: ranking, the fold and the topic index read
+        # the stored text.
+        placed_directives = startup_lesson_entries(directives)
         # The model-safety ceiling bounds the two blocks TOGETHER, and the
         # directive block is served first: when room is short, a past finding
         # yields to a standing rule rather than the two sharing the shortfall.
@@ -1235,7 +1239,7 @@ def get_lessons_context(
             # already unmet, falls back to the ordinary lessons budget. Naming a
             # tier budget is what asks for a window-independent bound instead,
             # so the two mechanisms never both decide one block.
-            whole = render_lesson_tier(directives, 0, **directive_tier)[0]
+            whole = render_lesson_tier(placed_directives, 0, **directive_tier)[0]
             directive_room = (
                 0
                 if not hard_cap or len(whole) <= hard_cap
@@ -1249,7 +1253,7 @@ def get_lessons_context(
             )
         kept_directives: list[tuple[object, str]] = []
         directive_block, directive_omitted = render_lesson_tier(
-            directives,
+            placed_directives,
             directive_room,
             omission_kind=context_omissions.LESSON_RULES,
             kept_out=kept_directives,
@@ -1310,7 +1314,7 @@ def get_lessons_context(
             experience_omitted = len(experiences)
         else:
             experience_block, experience_omitted = render_lesson_tier(
-                experiences,
+                startup_lesson_entries(experiences),
                 experience_room,
                 omission_kind=context_omissions.LESSON_FINDINGS,
                 kept_out=kept_experiences,
@@ -1449,6 +1453,47 @@ def _stored_lesson_applies(value_json: str) -> str:
     string alone, never the decoded value a caller could change.
     """
     return _lesson_applies(json.loads(value_json))
+
+
+#: Longest text the startup scrub memo keeps: a rule and a NOT-clause at the write
+#: cap, joined. A longer text (a migrated or hand-edited row) is scrubbed on every
+#: render instead, so the memo's row bound also bounds what it holds.
+_STARTUP_SCRUB_MEMO_CHARS = 2 * MAX_SHORT_STRING + len(_LESSON_NEGATIVE_SEP)
+
+
+def _scrub_startup_lesson(text: str) -> str:
+    from kiro_crew.context_assembly.markers import _MULTIBYTE_TABLE, _scrub_turn_lesson
+
+    scrubbed = _scrub_turn_lesson(text)
+    # The scrub ends with the punctuation fold ``build_message`` gives the whole
+    # message, so a scrubbed lesson reaches the model as it would have anyway.
+    return text if scrubbed == text.translate(_MULTIBYTE_TABLE) else scrubbed
+
+
+# Keyed on the text, of which the scrub is a pure function.
+_memoised_startup_scrub = functools.lru_cache(maxsize=_LESSON_RENDER_CACHE_SIZE)(
+    _scrub_startup_lesson
+)
+
+
+def startup_lesson_text(text: str, *, memo: bool = True) -> str:
+    """One lesson's text as the session-start and post-compaction blocks place it.
+
+    The per-message scrub (``_scrub_turn_lesson``), so a stored lesson cannot close
+    its frame or open another one in these blocks either. A lesson the scrub leaves
+    alone is returned as stored: the scrub also folds punctuation, which no marker
+    needs. ``_ShownLessons.shown`` finds a lesson in these blocks by this text.
+    """
+    if memo and len(text) <= _STARTUP_SCRUB_MEMO_CHARS:
+        return _memoised_startup_scrub(text)
+    return _scrub_startup_lesson(text)
+
+
+def startup_lesson_entries(entries: Sequence[tuple[object, str]]) -> list[tuple[object, str]]:
+    """*entries* (``(row, text)`` pairs) with each text made safe for a startup block."""
+    # Same width guard as the render memo: a pass wider than the memo cannot hit it.
+    memo = len(entries) <= _LESSON_RENDER_CACHE_SIZE
+    return [(row, startup_lesson_text(text, memo=memo)) for row, text in entries]
 
 
 #: Request words in ``lesson_keywords``' stop list and words of two letters or

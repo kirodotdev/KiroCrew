@@ -14,7 +14,8 @@ durable queue lost 0.
 
 Sender check: a bot sees only events whose sender is on that bot's allow list.
 The list is deny by default: a bot with no list sees nothing. ``"*"`` on the
-list lets every person through (the bot's own posts are still dropped).
+list lets every sender through, a person or another bot (the bot's own posts
+are still dropped).
 
 Held: over the Kiro relay the queue shows no bot an event until the gateway's
 workspace gate has passed (:meth:`Inbox.admit`), so a message this server reads
@@ -62,11 +63,10 @@ def _frozen(event: dict[str, Any]) -> str:
 def _hears(allowed: frozenset[str], data: dict[str, Any]) -> bool:
     """Whether a bot whose allow list is *allowed* hears this sender.
 
-    ``"*"`` is every person; a bot author is heard only when its own id is listed.
+    ``"*"`` is every sender, a person or another bot: the gateway bounds how many
+    posts in a row a thread takes from bots heard only through it.
     """
-    if data.get("user_id") in allowed:
-        return True
-    return "*" in allowed and data.get("sender_is_bot") != "true"
+    return data.get("user_id") in allowed or "*" in allowed
 
 
 class Inbox:

@@ -987,6 +987,19 @@ def is_own_worker_execution(execution: Any) -> bool:
     )
 
 
+def is_told_of_own_library(execution: Any) -> bool:
+    """Whether this turn is told of the member's own knowledge library.
+
+    Read from the execution record, not from the desk: the member runs as itself on
+    its thread, on a channel and on a schedule, and its own worker works for it. A
+    delegate on any other template is not told. A record with no member id has no
+    library of its own.
+    """
+    if execution is None or not execution.member_id:
+        return False
+    return execution.selection_kind == "member" or is_own_worker_execution(execution)
+
+
 def is_conducting_worker_execution(session_key: str, execution: Any, config: Any = None) -> bool:
     """Whether *execution* on *session_key* is a crewmate's own worker that conducts.
 

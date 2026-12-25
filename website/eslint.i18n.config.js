@@ -1065,15 +1065,6 @@ export default [
               // "Running" as prose stays reported.
               '^Running: @$',
               '^mcp__(?:kirocrew_computer__)?$',
-              // Persisted IDENTITY, not copy: this prefix builds the chat-folder NAME that
-              // is also the lookup key (`folders.find(f => f.name === name)`, because there
-              // is no upsert endpoint). Translating it would make a language switch fail to
-              // find the existing folder and silently create a second one per language,
-              // orphaning every prior session. Anchored WITHOUT the trailing space: the
-              // plugin trims the literal before matching (`no-literal-string.js`: `const
-              // trimed = value.trim()`), so a pattern that requires the space can never
-              // match. Verified — the space-bearing version left the warning in place.
-              '^Auto-Improve -$',
               // Electron accelerator API tokens, which are the INPUT side of the key
               // caps above: `accelerator: "CmdOrCtrl+R"` is the string Electron parses
               // to bind the shortcut, and the Windows titlebar menu rewrites those

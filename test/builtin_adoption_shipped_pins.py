@@ -522,12 +522,80 @@ SHIPPED_PINS = [
     {
         "name": "auto-improvement",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-        "commit": "834855c597b9571a081e1907ff30ce685cf8cf59",
-        "version": "1.0.16",
-        "treeSha256": "20ba1efa50eb9df5182dfd6f3dc6bac5ac82c6f535e95a2f157fc8a36c51f49f",
-        "archiveSha256": "036bc389393bc70cae1bf3a5ebe544417b0226b6f72adef31ebb384896773648",
-        "minAppSdkLevel": 94,
+        "commit": "0a6f93d75675aa6836b08555e3472b757dd261fa",
+        "version": "1.0.19",
+        "treeSha256": "3c90dbcf10c1ad782fb945684fcd2ba5d8df1cce93aa4de3b4a0c341c1d9f0d6",
+        "archiveSha256": "903cbcacd29a4acfff78bb64fcc1ff264ca9bf8edd8710de94cf2138ba041629",
+        "minAppSdkLevel": 98,
         "legacyNav": {"route": "/auto-improvement", "icon": "Brain"},
+        # ``adoption_pin.py freeze auto-improvement``: the copy at the parent of the
+        # commit that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/auto-improvement",
+                    "/api/apps/auto-improvement/*",
+                    "/api/chat",
+                    "/api/chat/slots/*",
+                    "/api/chat/folders",
+                    "/api/source/pull-request",
+                ],
+                "events": [
+                    "notification",
+                ],
+                "network": True,
+                "storage": True,
+                "members": True,
+                "agentTurns": True,
+                "unattended": True,
+                "pullRequests": True,
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/auto-improvement",
+                    "/api/apps/auto-improvement/*",
+                    "/api/chat",
+                    "/api/chat/slots/*",
+                    "/api/chat/folders",
+                    "/api/source/pull-request",
+                ],
+                "events": [
+                    "notification",
+                ],
+                "members": [
+                    "ownBots",
+                ],
+                "unattended": [
+                    "ownAgentTurns",
+                ],
+                "pullRequests": [
+                    "read",
+                ],
+            },
+            "mcpServers": {
+                "auto-improvement": {
+                    "command": "python3",
+                    "args": [
+                        "-m",
+                        "kiro_crew.apps.builtins.auto_improvement.backend.mcp_server",
+                    ],
+                    "autoApprove": [
+                        "get_status",
+                        "get_ruler",
+                        "list_findings",
+                        "get_finding",
+                        "get_progress",
+                        "get_deps",
+                    ],
+                },
+            },
+            "agentNames": [
+                "auto-improvement-discovery",
+                "auto-improvement-pr-author",
+                "auto-improvement-scout",
+                "auto-improvement-engineer",
+            ],
+        },
     },
     {
         "name": "design-tweak",
@@ -769,6 +837,7 @@ SHIPPED_PINS = [
                 ],
                 "pods": [
                     "pinnedCheckouts",
+                    "detachedLifecycle",
                 ],
                 "agentTools": [
                     "pod_up@399f04141cbd6151c9bf95d3c0b22042520eaf5019e641c0e28696edce9967e8",
@@ -1450,6 +1519,21 @@ SHIPPED_PINS = [
 # Each row's `disclosure`, as `adoption_pin.py compute` printed it: what the store's
 # trust card shows when a catalog row takes that pin.
 SHIPPED_DISCLOSURES = {
+    "auto-improvement": {
+        "permissions": {
+            "members": True,
+            "unattended": True,
+            "pullRequests": True,
+            "api": [
+                "/api/apps/auto-improvement",
+                "/api/apps/auto-improvement/*",
+                "/api/chat",
+                "/api/chat/slots/*",
+                "/api/chat/folders",
+                "/api/source/pull-request",
+            ],
+        }
+    },
     "dev-fleet": {
         "permissions": {
             "pods": True,

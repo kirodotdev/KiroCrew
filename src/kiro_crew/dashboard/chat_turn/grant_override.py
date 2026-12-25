@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         _note_override_used,
         _override_waivers,
     )
+    from kiro_crew.dashboard.chat_turn.pre_tool_gate import _steer_pre_tool_hook_notes
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _audit_approve_refused,
         _no_override_offer,
@@ -154,4 +155,5 @@ async def _answer_override_by_grant(
             "answered_by": answered_by,
         },
     )
+    await _steer_pre_tool_hook_notes(turn)
     return _Flow.CONTINUE

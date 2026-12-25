@@ -288,7 +288,7 @@ Read `references/apps-and-artifacts.md` for the `kirocrew app` commands.
 | `kirocrew config get` | Show all config |
 | `kirocrew config get agent.provider` | Get specific value (dot-separated key) |
 | `kirocrew config set dashboard.url http://localhost:5476` | Set a config value (port is the KIROCREW_PORT env var, not a config key) |
-| `kirocrew config set --file config.json` | Load full config from JSON file |
+| `kirocrew config set --file config.json` | Load full config from JSON file (refused if it drops every Bot) |
 | `kirocrew config pending list` | Show each settings file changed outside Kiro Crew and held for review, and what changed (the default of `kirocrew config pending`; needs no dashboard) |
 | `kirocrew config pending apply FILE SIGNATURE` | Keep the outside change (`FILE` is the file name, e.g. `config.json`; `SIGNATURE` the version `kirocrew config pending` printed) |
 | `kirocrew config pending discard FILE SIGNATURE` | Put the saved version back |

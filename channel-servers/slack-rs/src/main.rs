@@ -244,7 +244,9 @@ async fn run(env: HashMap<String, String>, port: u16) {
     if let Some(d) = &state_dir {
         std::fs::create_dir_all(d).unwrap_or_else(|e| die(format!("{}: {e}", d.display())));
     }
-    let own: HashSet<String> = [bot_user.clone()]
+    // The app's own posts: under its user id, or under its bot id when Slack
+    // names no user. `"*"` hears every other bot, so both are dropped here.
+    let own: HashSet<String> = [bot_user.clone(), util::py_str(auth.get("bot_id"))]
         .into_iter()
         .filter(|u| !u.is_empty())
         .collect();

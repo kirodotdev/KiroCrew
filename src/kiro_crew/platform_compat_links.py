@@ -1391,7 +1391,8 @@ def open_create_no_reparse(path: str | os.PathLike, mode: int = 0o600) -> int:
     is race-safe against a sibling creator. Windows:
     :func:`win_open_no_reparse` with ``links_only``, refusing a link or junction
     at the name with ``ELOOP`` the same way while a regular file carrying a
-    cloud-files or dedup tag still opens. Never truncates. What was opened is still the
+    cloud-files or dedup tag still opens, and waiting out a short sharing hold
+    (:func:`platform_lock_compat.open_past_sharing_hold`). Never truncates. What was opened is still the
     caller's to check (``fstat``): a directory, FIFO or socket at the name can
     open or fail with its own errno. Release the descriptor with ``os.close``.
     """
@@ -1399,4 +1400,6 @@ def open_create_no_reparse(path: str | os.PathLike, mode: int = 0o600) -> int:
         return platform_lock_compat.open_create_or_existing(
             path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), mode
         )
-    return win_open_no_reparse(path, directory=False, links_only=True)
+    return platform_lock_compat.open_past_sharing_hold(
+        lambda: win_open_no_reparse(path, directory=False, links_only=True), path
+    )

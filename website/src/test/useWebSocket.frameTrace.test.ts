@@ -299,6 +299,7 @@ const FRAME_CASES: Array<[string, Frame[], Frame[]]> = [
   ['credential_redaction_changed', [], [{ type: 'credential_redaction_changed', data: { enabled: true, changed_at: TS } }]],
   ['credential_redaction_changed without a boolean', [], [{ type: 'credential_redaction_changed', data: { enabled: 'yes', changed_at: 3 } }]],
   ['skills.pending_changed', [], [{ type: 'skills.pending_changed', data: {} }]],
+  ['skills.drafting_changed', [], [{ type: 'skills.drafting_changed', data: { active: true } }]],
   ['kas_workflow_revision', [], [{ type: 'kas_workflow_revision', data: { revision: 4 } }]],
   ['kas_step_transcript_changed', [], [
     { type: 'kas_step_transcript_changed', data: { workflowId: 'wf-1', nodeId: 'plan' } },
@@ -1034,6 +1035,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'action chat/reconcileSubagentQueuedFromSlots [{"key":"slot-a","title":"Active","last_ts":"2026-09-01T00:00:00.000Z"},{"key":"slot-b","title":"Background","last_ts":"2026-09-01T00:00:00.000Z"}]',
     'action dashboard/sseSlotListHolds {"heldKeys":[],"holdChannels":false}',
     'action dashboard/sseSlotsPartial false',
+    'action dashboard/sseSlotsRestoring null',
     'action dashboard/sseYolo true',
     'action dashboard/setChannelTrusted false',
     'action dashboard/sseSlots [{"key":"slot-a","title":"Active","last_ts":"2026-09-01T00:00:00.000Z"},{"key":"slot-b","title":"Background","last_ts":"2026-09-01T00:00:00.000Z"}]',
@@ -1048,11 +1050,13 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'action chat/reconcileSubagentQueuedFromSlots [{"key":"slot-a","title":"Active","last_ts":"2026-09-01T00:00:00.000Z"},{"key":"slot-b","title":"Background","last_ts":"2026-09-01T00:00:00.000Z"}]',
     'action dashboard/sseSlotListHolds {"heldKeys":[],"holdChannels":false}',
     'action dashboard/sseSlotsPartial false',
+    'action dashboard/sseSlotsRestoring null',
   ],
   "slots unchanged generations": [
     'action chat/reconcileSubagentQueuedFromSlots [{"key":"slot-b","title":"Background","last_ts":"2026-09-01T00:00:00.000Z"},{"key":"slot-a","title":"Active","last_ts":"2026-09-01T00:00:00.000Z"}]',
     'action dashboard/sseSlotListHolds {"heldKeys":[],"holdChannels":false}',
     'action dashboard/sseSlotsPartial false',
+    'action dashboard/sseSlotsRestoring null',
     'action dashboard/sseSlots [{"key":"slot-b","title":"Background","last_ts":"2026-09-01T00:00:00.000Z"},{"key":"slot-a","title":"Active","last_ts":"2026-09-01T00:00:00.000Z"}]',
     'event mc:app:slots',
   ],
@@ -1060,6 +1064,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'action chat/reconcileSubagentQueuedFromSlots [{"key":"slot-a","title":"Active","last_ts":"2026-09-01T00:00:00.000Z"},{"key":"slot-b","title":"Background","last_ts":"2026-09-01T00:00:00.000Z"}]',
     'action dashboard/sseSlotListHolds {"heldKeys":[],"holdChannels":false}',
     'action dashboard/sseSlotsPartial true',
+    'action dashboard/sseSlotsRestoring null',
     'action dashboard/sseSlots [{"key":"slot-a","title":"Active","last_ts":"2026-09-01T00:00:00.000Z"},{"key":"slot-b","title":"Background","last_ts":"2026-09-01T00:00:00.000Z"}]',
     'event mc:app:slots',
   ],
@@ -1084,6 +1089,10 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query invalidateQueries ["skills-pending"]',
     'query invalidateQueries ["skills"]',
     'query invalidateQueries ["skills-audit"]',
+  ],
+  "skills.drafting_changed": [
+    'query cancelQueries ["skills-pending"]',
+    'query invalidateQueries ["skills-pending"]',
   ],
   "kas_workflow_revision": [
     'query invalidateQueries ["kas-workflows","state"]',

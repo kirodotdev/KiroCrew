@@ -25,13 +25,14 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 from kiro_crew import env as env_mod
-from kiro_crew import model_registry, platform_compat
+from kiro_crew import model_registry, platform_compat, session_head
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp import raw_sdk_tasks
 from kiro_crew.acp.claude_settings_sources import (
     a_source_decides_prompt_cache_ttl,
     a_source_decides_thinking,
     a_source_keeps_commands_in_its_sandbox,
+    claude_config_dir,
     environment_loads_user_memory,
     note_found_claude,
 )
@@ -48,7 +49,12 @@ from kiro_crew.acp.harness.base import (
     TeardownPolicy,
 )
 from kiro_crew.acp.transport_errors import AcpError
-from kiro_crew.acp.types import METHOD_SESSION_CLOSE, METHOD_SESSION_UPDATE
+from kiro_crew.acp.types import (
+    METHOD_SESSION_CLOSE,
+    METHOD_SESSION_UPDATE,
+    UPDATE_SESSION_INFO,
+    UPDATE_USER_MESSAGE_CHUNK,
+)
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_NODE_ADAPTER_PACKAGES,
@@ -210,6 +216,69 @@ def is_stdin_settings_refusal(error: BaseException) -> bool:
     Claude Code older than 2.1.328 (:data:`CLAUDE_SETTINGS_STDIN_UNKNOWN`)."""
     text = str(error)
     return CLAUDE_SETTINGS_FLAG_CONFLICT in text or CLAUDE_SETTINGS_STDIN_UNKNOWN in text
+
+
+#: How the name of every claude session Crew creates starts, and the whole name of one
+#: Crew has no label for (:func:`session_title`).
+CLAUDE_SESSION_TITLE = "Kiro Crew"
+
+
+def session_title(label: str) -> str:
+    """The name of the claude session Crew calls *label* (``session_names.session_label``)."""
+    return f"{CLAUDE_SESSION_TITLE}: {label}" if label else CLAUDE_SESSION_TITLE
+
+
+def advertises_session_title(agent_capabilities: object) -> bool:
+    """Whether a handshake's ``agentCapabilities`` advertise ``session/set_title``:
+    ``sessionCapabilities.title`` is an object, as claude-agent-acp 0.115.0 sends it."""
+    if not isinstance(agent_capabilities, dict):
+        return False
+    session_capabilities = agent_capabilities.get("sessionCapabilities")
+    return isinstance(session_capabilities, dict) and isinstance(
+        session_capabilities.get("title"), dict
+    )
+
+
+def is_session_title_echo(msg: Any, name: str) -> bool:
+    """Whether *msg* is the ``session_info_update`` claude-agent-acp sends a client
+    that renamed a session, before it answers ``session/set_title``: one that carries
+    *name*, the name that was sent, and nothing else."""
+    if getattr(msg, "id", None) is not None or getattr(msg, "method", None) != (
+        METHOD_SESSION_UPDATE
+    ):
+        return False
+    params = getattr(msg, "params", None)
+    update = params.get("update") if isinstance(params, dict) else None
+    return isinstance(update, dict) and update == {
+        "sessionUpdate": UPDATE_SESSION_INFO,
+        "title": name,
+    }
+
+
+def replayed_user_text(msg: Any) -> str:
+    """The text of the stored user message that *msg* replays, or ``""``.
+
+    claude-agent-acp sends the stored messages before it answers ``session/load``. It
+    echoes no live prompt, so every ``user_message_chunk`` is a stored one.
+    """
+    if getattr(msg, "method", None) != METHOD_SESSION_UPDATE:
+        return ""
+    params = getattr(msg, "params", None)
+    update = params.get("update") if isinstance(params, dict) else None
+    if not isinstance(update, dict) or update.get("sessionUpdate") != UPDATE_USER_MESSAGE_CHUNK:
+        return ""
+    content = update.get("content")
+    text = content.get("text") if isinstance(content, dict) else None
+    return text if isinstance(text, str) else ""
+
+
+def _bounded_session_id(msg: Any) -> str:
+    """The session id *msg* names; ``""`` for none, or for one too long to keep a record by."""
+    from kiro_crew.acp.client_transport import ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS
+
+    params = getattr(msg, "params", None)
+    session_id = str(params.get("sessionId") or "") if isinstance(params, dict) else ""
+    return session_id if len(session_id) <= ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS else ""
 
 
 def name_settings_delivery(options: dict[str, Any], *, over_stdin: bool) -> None:
@@ -511,6 +580,7 @@ class ClaudeProcessSession(ProcessSession, Protocol):
 
     _claude_adapter_argv: tuple[str, ...]
     _claude_adapter_disk_version: str
+    _claude_config_dir: Path | None
     _claude_keeps_commands_in_own_sandbox: bool
     _claude_process_loads_user_memory: bool
 
@@ -648,6 +718,11 @@ class ClaudeLaunch(ProcessAdapter):
         argv = await _resolve_claude_argv()
         await _refuse_claude_without_node(argv, session._extra_env)
         self._pinned_claude_code = await asyncio.to_thread(_pin_required_run, session, argv)
+        # The child's own, before the seed reads it: the launch lays these over the
+        # gateway's environment, and ``agent.env`` can set neither variable.
+        self._session._claude_config_dir = claude_config_dir(
+            {**os.environ, **session._extra_env}, work_dir=self._work_dir
+        )
         await prepare_claude_session(cast(ClaudeProcessSession, session), argv)
         # Bound here rather than in AcpClient.__init__ for the same reason: the
         # constructor is shared with kiro-cli.
@@ -687,24 +762,26 @@ class ClaudeLaunch(ProcessAdapter):
             self._session._claude_process_loads_user_memory = loads_user_memory
             self._session._claude_keeps_commands_in_own_sandbox = (
                 _settings_keep_commands_in_own_sandbox(
-                    self._session, self._work_dir, env.get("CLAUDE_CONFIG_DIR")
+                    self._session, self._work_dir, claude_config_dir(env, work_dir=self._work_dir)
                 )
             )
 
 
 async def _resolve_claude_argv() -> list[str]:
-    """The claude-agent-acp entry argv, resolved once per resolution generation.
+    """The claude-agent-acp entry argv, resolved once per resolution generation, and
+    again when a cached file is gone (``acp.launch.resolution_gone``).
 
     Shared by both drivers' launches. Raises ``AcpError`` naming the install
     command when no adapter is found.
     """
     global _claude_acp_argv_cache  # noqa: PLW0603
     cached: tuple[list[str] | None, str] | object = _claude_acp_argv_cache
-    if cached is launch_mod._UNRESOLVED:
+    gone = await asyncio.to_thread(launch_mod.resolution_gone, cached)
+    if gone or cached is launch_mod._UNRESOLVED:
         # Fenced on the resolution generation -- see ``acp.launch._resolution_generation``.
         epoch = launch_mod._resolution_epoch(ACP_BACKEND_CLAUDE)
-        cached = await asyncio.to_thread(_resolve_claude_acp_bin)
-        if launch_mod._resolution_epoch(ACP_BACKEND_CLAUDE) == epoch:
+        cached = resolved = await asyncio.to_thread(_resolve_claude_acp_bin)
+        if launch_mod._resolution_epoch(ACP_BACKEND_CLAUDE) == epoch and (resolved[0] or not gone):
             _claude_acp_argv_cache = cached
     claude_argv, acp_search_path = cached if isinstance(cached, tuple) else (None, "")
     if not isinstance(claude_argv, list) or not claude_argv:
@@ -765,7 +842,7 @@ def _claude_node_missing_message(entry: str, search_path: str) -> str:
 
 
 def _settings_keep_commands_in_own_sandbox(
-    host: Any, work_dir: Path | None, config_dir: str | None
+    host: Any, work_dir: Path | None, config_dir: str | Path | None
 ) -> bool:
     """Whether Claude Code's own sandbox stays as the settings leave it, for *host*.
 
@@ -893,8 +970,7 @@ def _apply_claude_env_defaults(
     """
     if backend in ACP_BACKENDS_PLAN_CHECKLIST:
         env.setdefault(CLAUDE_TODO_TOOLS_ENV, "1")
-    config_dir = env.get("CLAUDE_CONFIG_DIR")
-    user_dir = Path(config_dir) if config_dir else None
+    user_dir = claude_config_dir(env, work_dir=work_dir) if env.get("CLAUDE_CONFIG_DIR") else None
     if (
         chat
         and backend == ACP_BACKEND_CLAUDE
@@ -978,9 +1054,9 @@ class ClaudeHarness(MembershipHarness):
     _work_dir: Path | None = None
     #: As :attr:`ClaudeLaunch.prompt_cache_lifetime_secs`, for the shared process.
     prompt_cache_lifetime_secs: float | None = None
-    #: The ``CLAUDE_CONFIG_DIR`` the process is launched with, recorded by
-    #: :meth:`apply_spawn_env` for the settings read in :meth:`adopt_session_spec`.
-    _child_config_dir: str | None = None
+    #: The user's config directory the process reads, recorded by :meth:`apply_spawn_env`
+    #: for the settings read in :meth:`prepare_session` and :meth:`adopt_session_spec`.
+    _child_config_dir: Path | None = None
     #: Whether the process's environment lets its sessions load the user's memory files,
     #: recorded by :meth:`apply_spawn_env` and handed to each in :meth:`session_meta`.
     _process_loads_user_memory: bool = False
@@ -990,6 +1066,10 @@ class ClaudeHarness(MembershipHarness):
     #: the old state and registers a new one, as the per-session client replaces
     #: its session on one object. Per instance (:meth:`_carried_raw_sdk`).
     _CARRIED_RAW_SDK_CAP = 64
+
+    #: Whether this process's handshake advertised ``session/set_title``, read from
+    #: the capabilities every :meth:`session_request` is asked with.
+    _advertises_session_title = False
 
     def _carried_raw_sdk(self) -> OrderedDict[str, Any]:
         carried = self.__dict__.get("_carried_raw_sdk_by_session")
@@ -1004,6 +1084,14 @@ class ClaudeHarness(MembershipHarness):
         if early is None:
             early = self.__dict__["_early_command_lists_by_session"] = OrderedDict()
         return early
+
+    def _replayed_histories(self) -> OrderedDict[str, dict[str, str]]:
+        """What the history each load replayed shows (``session_head.note_replayed``), by
+        session id until that session starts, bounded as :meth:`_early_command_lists`."""
+        shown = self.__dict__.get("_replayed_histories_by_session")
+        if shown is None:
+            shown = self.__dict__["_replayed_histories_by_session"] = OrderedDict()
+        return shown
 
     # ── Seam 1: spawn ──
 
@@ -1042,7 +1130,7 @@ class ClaudeHarness(MembershipHarness):
         # The shared runtime serves only chats (ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS).
         _apply_claude_env_defaults(env, self.backend, self._work_dir, chat=True)
         self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
-        self._child_config_dir = env.get("CLAUDE_CONFIG_DIR")
+        self._child_config_dir = claude_config_dir(env)
         self._process_loads_user_memory = _name_claude_code(env)
 
     @property
@@ -1084,6 +1172,19 @@ class ClaudeHarness(MembershipHarness):
         """No: the adapter finds the session from its id."""
         return False
 
+    def session_request(
+        self,
+        method: str,
+        params: dict[str, Any],
+        agent: str | None,
+        *,
+        agent_capabilities: dict[str, Any],
+    ) -> tuple[dict[str, Any], str | None]:
+        """Both of the caller's objects unchanged, so the request is the one the runtime
+        built. Read on the way: whether the host advertises ``session/set_title``."""
+        self._advertises_session_title = advertises_session_title(agent_capabilities)
+        return params, agent
+
     async def prepare_session(
         self,
         *,
@@ -1099,7 +1200,8 @@ class ClaudeHarness(MembershipHarness):
 
         *options* carry the chat's own ``permission_mode``, ``side_read_only`` and
         ``include_memory``, the three a per-chat client takes at construction, and
-        its ``model``, which wins over the runtime's *model*.
+        its ``model``, which wins over the runtime's *model*. ``restored`` is the
+        runtime's own, set for a ``session/load``: that session keeps its title.
 
         On a process-per-session client the seed is written at spawn, which on a
         shared process would seed only the first session: a later one, in another
@@ -1116,6 +1218,7 @@ class ClaudeHarness(MembershipHarness):
         # The chat's own model, over the runtime's, which on a process shared by a
         # session tree is the founder's (``ChatRuntimeKey`` leaves it unkeyed).
         model = str(chosen.pop("model", "") or "") or model
+        restored = bool(chosen.pop("restored", False))
         # The spec freshness gate the spawn runs for the founder's agent, run for
         # THIS session's agent too: its spec is read per session, not per process.
         try:
@@ -1133,6 +1236,10 @@ class ClaudeHarness(MembershipHarness):
             **chosen,
         )
         state.memory_mode = memory_mode
+        state._claude_names_new_session = not restored
+        if self._child_config_dir is not None:
+            # Claude Code runs in the chat's folder, so a relative directory is read there.
+            state._claude_config_dir = Path(work_dir) / self._child_config_dir
         argv = await _resolve_claude_argv()
         try:
             await state.prepare(argv)
@@ -1203,6 +1310,7 @@ class ClaudeHarness(MembershipHarness):
             )
         state._claude_held_asks = tuple(dict.fromkeys(held_asks))
         state._claude_process_loads_user_memory = self._process_loads_user_memory
+        state._shared_title_advertised = self._advertises_session_title
         meta = state._harness_session_meta(mcp_servers)
         identity = state.session_identity_env(stub_token)
         if identity:
@@ -1286,27 +1394,35 @@ class ClaudeHarness(MembershipHarness):
         Claude Code's background-task and API-retry messages
         (``acp.raw_sdk_tasks.take``), read as the per-session client's transport
         reader reads them: into the session's own ``_raw_sdk``, put on no queue, so
-        a turn, a waiting request and an idle reader all read past them. Any other
-        frame is not taken.
+        a turn, a waiting request and an idle reader all read past them. The echo of
+        a rename Crew sent (:func:`is_session_title_echo`) is taken too, because nothing
+        reads it. Any other frame is not taken.
         """
+        replayed = replayed_user_text(msg)
+        session_id = _bounded_session_id(msg) if replayed or state is None else ""
+        if replayed and session_id:
+            # A load replays its history before it is answered, so before this session's
+            # own state is registered: kept until the session starts.
+            shown = self._replayed_histories()
+            session_head.note_replayed(shown.setdefault(session_id, {}), replayed)
+            shown.move_to_end(session_id)
+            while len(shown) > self._CARRIED_RAW_SDK_CAP:
+                shown.popitem(last=False)
         if state is None:
             # A command list can arrive in the same burst as ``session/new``'s
             # answer, before the session's state is registered: kept by session
             # id (bounded) and applied when the session starts
             # (:meth:`after_session_start`).
-            if _is_command_list(msg):
-                from kiro_crew.acp.client_transport import (
-                    ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS,
-                )
-
+            if session_id and _is_command_list(msg):
                 early = self._early_command_lists()
-                session_id = str((msg.params or {}).get("sessionId") or "")
-                if session_id and len(session_id) <= ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS:
-                    early[session_id] = _bounded_command_list(session_id, msg)
-                    early.move_to_end(session_id)
-                    while len(early) > self._CARRIED_RAW_SDK_CAP:
-                        early.popitem(last=False)
+                early[session_id] = _bounded_command_list(session_id, msg)
+                early.move_to_end(session_id)
+                while len(early) > self._CARRIED_RAW_SDK_CAP:
+                    early.popitem(last=False)
             return False
+        if is_session_title_echo(msg, getattr(state, "_claude_named_as", "")):
+            # Between two turns it would count as a frame lost on its way to a session.
+            return True
         try:
             # The session's own command list, kept as the per-chat client keeps it
             # and within the same bounds as an early one
@@ -1330,23 +1446,39 @@ class ClaudeHarness(MembershipHarness):
         backend serves it, else *substitute* (``_substitution_retry_model``), and
         re-seeds ``settings.local.json`` with it, so the runtime's one retry starts on
         a model the gateway serves. When the seed already names the served pin and the
-        gateway refused it, this falls back once to *substitute*; when the seed already
-        names *substitute*, it answers False.
+        gateway refused it, this falls back once to *substitute*. When the seed already
+        names *substitute*, it names the user's own enforced list in turn
+        (``_next_listed_model``), raises :class:`AcpModelListRefused` naming that list once
+        none is left, and answers False when there is no list.
         """
         if state is None or not substitute:
             return False
+        adopted = getattr(state, "_adopted_substitute_model", None)
+        if state._listed_models is None:
+            from kiro_crew.acp.client_claude_session_reissue import ListedModels
+
+            sent = {adopted} if adopted and adopted == state._model else set()
+            state._listed_models = ListedModels(state._model or "", sent)
+        walk = state._listed_models
         model = state._substitution_retry_model(substitute)
-        if model == getattr(state, "_adopted_substitute_model", None):
-            if model == substitute:
-                return False
+        if model == adopted:
             # The served pin was refused as well: fall back once to the model the
             # backend offers, since a session on it beats one that never starts.
             model = substitute
+        # A backend that offers a new name each time gets no endless start: the list ends it.
+        if model in walk.named or walk.left is not None or len(walk.named) >= 2:
+            model = await state._next_listed_model()
+            if not model:
+                if walk.tier:
+                    from kiro_crew.acp.no_model_provider import AcpModelListRefused
+
+                    raise AcpModelListRefused(walk.refusal())
+                return False
         # The name comes from the backend's advisory, so the log line does not
         # carry it: the session's own model row shows which model it runs.
         logger.warning(
             "claude shared session: session/new named a substitute model; "
-            "adopting it and retrying once"
+            "adopting it and retrying"
         )
         state._model = model
         state._adopted_substitute_model = model
@@ -1356,6 +1488,7 @@ class ClaudeHarness(MembershipHarness):
             logger.warning(
                 "claude shared session: re-seed after substitution failed", exc_info=True
             )
+        walk.about_to_send(model)
         return True
 
     async def adopt_session_spec(
@@ -1379,12 +1512,13 @@ class ClaudeHarness(MembershipHarness):
             _settings_keep_commands_in_own_sandbox,
             state,
             state._work_dir,
-            self._child_config_dir,
+            state._claude_config_dir or self._child_config_dir,
         )
 
     def bind_session_handle(self, state: Any, handle: Any) -> None:
         """Stamp the spec's ``toolsSettings`` shell and write allowlists on the handle,
-        and record the agent prompt the envelope carried as a native document.
+        and record the agent prompt the envelope carried as a native document, with what
+        a restored session's history shows of it.
 
         Claude never reads ``toolsSettings``; the per-chat client stamps these on its
         own permission requests (``client_mcp_array``), and on the shared runtime the
@@ -1397,6 +1531,10 @@ class ClaudeHarness(MembershipHarness):
         handle.spec_write_cwd = str(getattr(state, "_spec_write_cwd", "") or "")
         # The agent prompt the envelope sent, so the context builder leaves its block out.
         handle.native_context_documents.update(getattr(state, "_harness_native_documents", {}))
+        if not getattr(state, "_claude_names_new_session", True):
+            shown = self._replayed_histories().pop(handle.session_id, {})
+            handle.native_context_documents.update(shown)
+            session_head.mark_restored(handle.native_context_documents)
 
     # ── Seam 4: inbound requests the host answers ──
 

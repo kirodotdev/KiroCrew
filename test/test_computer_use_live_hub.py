@@ -21,12 +21,16 @@ from __future__ import annotations
 import asyncio
 import sys
 import threading
+from contextvars import Context
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from chat_regenerate_cov80_helpers import state_fixture  # noqa: F401
+from chat_runner_coverage_helpers import _complete
+from chat_runner_coverage_helpers import _drive as _run_turn
+from chat_runner_coverage_helpers import _runner_state
 
 from kiro_crew import live_frames
 from kiro_crew.browser_harness import screencast as browser_screencast
@@ -39,6 +43,7 @@ from kiro_crew.config.sections import ComputerUseLiveConfig
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard import computer_use_live_hub as hub_mod
 from kiro_crew.live_frames import decode_frame
+from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.testing.fake_computer_use import FakeComputerUseBackend
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import finished
@@ -163,6 +168,30 @@ async def _bound(wire: Wire, hub: hub_mod.ComputerUseLiveHub) -> None:
 
 
 class TestATick:
+    @pytest.mark.asyncio
+    async def test_a_sub_agents_frame_names_its_run_and_its_follow_ups_names_that_one(
+        self, facts_on, audit
+    ) -> None:
+        """Both runs have one session, so the key says nothing of which one it is."""
+        wire = Wire()
+        hub, registry, clock = _hub(Service())
+        await _bound(wire, hub)
+        for run in ("d1", "f1"):
+            registry.turn_began("subagent:d1")
+            registry.dispatch_started("subagent:d1", run=run)
+            registry.target_published("subagent:d1", APP, BUDGET, had_image=True)
+            registry.dispatch_ended("subagent:d1")
+            clock.now += 1
+            hub.source.set_visible("subagent:d1", True, run, run)
+            assert hub.run_step(threading.Event())
+        await wire.settle(lambda: len(wire.frames) == 2)
+        headers = [decode_frame(frame)[0] for frame in wire.frames]
+        assert [(h["session_key"], h["run"]) for h in headers] == [
+            ("subagent:d1", "d1"),
+            ("subagent:d1", "f1"),
+        ]
+        assert headers[0]["stream"] != headers[1]["stream"]
+
     @pytest.mark.asyncio
     async def test_a_frame_leaves_through_the_host_owner_sender_with_the_shared_header(
         self, facts_on, audit
@@ -974,7 +1003,10 @@ def test_the_shared_hub_is_one_instance() -> None:
 
 @pytest.fixture(name="shared_registry")
 def shared_registry_fixture(monkeypatch: pytest.MonkeyPatch) -> ls.DrivingRegistry:
+    from kiro_crew.dashboard.state import _normalize_slot_key
+
     fresh = ls.DrivingRegistry()
+    fresh.set_key_fold(_normalize_slot_key)
     monkeypatch.setattr(ls, "_shared_driving", fresh)
     return fresh
 
@@ -1002,27 +1034,111 @@ class TestTheChatTurnsEnd:
         self, state, shared_registry, depth, monitor_wake, reached_provider, ends
     ) -> None:
         slot = state.get_or_create_slot("s1")
-        shared_registry.dispatch_started(slot.key)
+        turn = shared_registry.dispatch_started(slot.key)
         turn_exit = _turn_exit(
             depth=depth, monitor_wake=monitor_wake, reached_provider=reached_provider
         )
+        turn_exit.live_turn = ls.TurnRecord(slot.key, turn)
         with patch.object(chat_runner, "_hand_off_queue", new=AsyncMock()):
             await chat_runner._end_turn_tail(state, slot, turn_exit)
         assert shared_registry.view(slot.key).turn_open is (not ends)
 
     @pytest.mark.asyncio
+    async def test_a_wake_queued_while_the_runner_still_reads_its_own_events_goes_on(
+        self, tmp_path, shared_registry
+    ) -> None:
+        """Through the real runner. The engine's wake starts, and reaches a window, before
+        the runner has read the last text of its own turn."""
+        state, client = _runner_state(tmp_path)
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+        wake = SimpleNamespace()
+
+        async def stream(*_a: Any, **_k: Any):
+            ls.prompt_began("dashboard:s1")
+            _drive(shared_registry, slot.key)
+            # The reader task has a context of its own.
+            Context().run(ls.wake_began, "dashboard:s1", wake)
+            _drive(shared_registry, slot.key)
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="All done.")
+            yield _complete()
+
+        client.stream = stream
+        await _run_turn(state, slot)
+        view = shared_registry.view(slot.key)
+        assert view.turn_open and view.turn == wake.live_turn
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("wake", [False, True], ids=["prompt", "wake"])
+    async def test_the_runners_end_ends_its_own_turn(self, tmp_path, shared_registry, wake) -> None:
+        state, client = _runner_state(tmp_path)
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+        frame = SimpleNamespace()
+        if wake:
+            Context().run(ls.wake_began, "dashboard:s1", frame)
+
+        async def stream(*_a: Any, **_k: Any):
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Before it starts.")
+            if wake:
+                ls.own_turn("dashboard:s1", frame)
+            else:
+                ls.prompt_began("dashboard:s1")
+            # A helper of this task prompts a session of its own.
+            ls.prompt_began("dashboard:another")
+            _drive(shared_registry, slot.key)
+            yield _complete()
+
+        client.stream = stream
+        await _run_turn(state, slot)
+        assert not shared_registry.view(slot.key).turn_open
+
+    @pytest.mark.asyncio
+    async def test_the_end_of_a_chat_linked_to_a_channel_ends_the_channels_turn(
+        self, tmp_path, shared_registry
+    ) -> None:
+        """Its prompt and its calls carry the channel's key, not the slot's."""
+        state, client = _runner_state(tmp_path)
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+        slot.linked_session_key = channel = "slack:1700000000.000100"
+
+        async def stream(*_a: Any, **_k: Any):
+            ls.prompt_began(channel)
+            _drive(shared_registry, channel)
+            yield _complete()
+
+        client.stream = stream
+        await _run_turn(state, slot)
+        assert not shared_registry.view(channel).turn_open
+
+    @pytest.mark.asyncio
+    async def test_a_runner_that_started_no_turn_ends_none(self, tmp_path, shared_registry) -> None:
+        state, client = _runner_state(tmp_path)
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+        _drive(shared_registry, slot.key)
+
+        async def stream(*_a: Any, **_k: Any):
+            yield _complete()
+
+        client.stream = stream
+        await _run_turn(state, slot)
+        assert shared_registry.view(slot.key).turn_open
+
+    @pytest.mark.asyncio
     async def test_a_failing_registry_never_fails_the_hand_off(self, state, monkeypatch) -> None:
         class Broken(ls.DrivingRegistry):
-            def turn_ended(self, session_key: str) -> None:
+            def turn_ended(self, session_key: str, **_: Any) -> None:
                 raise RuntimeError("registry")
 
         monkeypatch.setattr(ls, "_shared_driving", Broken())
         slot = state.get_or_create_slot("s1")
         hand_off = AsyncMock()
         with patch.object(chat_runner, "_hand_off_queue", new=hand_off):
-            await chat_runner._end_turn_tail(
-                state, slot, _turn_exit(depth=0, monitor_wake=False, reached_provider=True)
-            )
+            turn_exit = _turn_exit(depth=0, monitor_wake=False, reached_provider=True)
+            turn_exit.live_turn = ls.TurnRecord(slot.key, 1)
+            await chat_runner._end_turn_tail(state, slot, turn_exit)
         hand_off.assert_awaited()
 
 

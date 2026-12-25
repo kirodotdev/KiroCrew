@@ -21,9 +21,10 @@ from typing import TYPE_CHECKING, Any, NamedTuple  # noqa: F401
 
 from aiohttp import web
 
-from kiro_crew import members as members_mod  # noqa: F401
+from kiro_crew import chat_names  # noqa: F401 -- chat_api runs on these globals
 from kiro_crew import model_registry  # noqa: F401
 from kiro_crew import turn_timing  # noqa: F401 -- chat_api.chat_send runs on these globals
+from kiro_crew import members as members_mod  # noqa: F401
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.acp.client import AcpModelUnavailable
 from kiro_crew.agent_discovery import (  # noqa: F401
@@ -1266,7 +1267,7 @@ _SESSION_START_REPEAT_REFUSAL_AT = 2
 #: ``website/src/pages/chat/RecoveryCard.tsx`` (``recovery`` and
 #: ``user_replay`` continue the same turn and are deliberately absent).
 _TURN_OPENING_INJECT_KINDS = frozenset(
-    {"cron", "synthesis", "workflow", "heartbeat", "resource", "subagent_health"}
+    {"cron", "synthesis", "workflow", "heartbeat", "resource", "subagent_health", "terminal_run"}
 )
 
 

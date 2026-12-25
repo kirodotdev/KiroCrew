@@ -423,6 +423,7 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
         status="cancelled",
         summary=note,
         error=note,
+        trigger=marker.trigger,
     )
     if run is not None:
         record.run_id = run

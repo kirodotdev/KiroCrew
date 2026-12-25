@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         _keep_background_open_at_release,
         _native_flush_cut_short,
         _native_subagent_close_all,
+        _open_native_output,
         _retain_terminal_native,
     )
     from kiro_crew.dashboard.chat_turn.queue_cycle import _send_chat_done
@@ -408,12 +409,14 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         elif not (_kas_wake_turn or _synthetic_recovery_turn):
             # A recovery goes on with the work of the turn before it, an outside one's too.
             end_outside_mark(state, slot, turn.message)
+        _vouched = creator_vouches(state, slot, turn._live_sender_key)
+        turn._vouched_sender = turn._live_sender_key if _vouched else ""
         note_turn_opener(
             slot,
             _crew_log_actor,
             slot._turn_owner_sent,
             background=_kas_wake_turn,
-            creator_sent=creator_vouches(state, slot, turn._live_sender_key),
+            creator_sent=_vouched,
             outside_text=opener_is_outside(turn),
         )
         if _kas_wake_turn and wake_withholds_grants(slot):
@@ -986,6 +989,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # ``_pending_steers``, so they do not lift it.
     _person_steered_turn = False
     turn._person_steered_turn = _person_steered_turn
+    turn._steer_break_owed = None
     # Post-terminal text chunks that arrived while a steer was pending: streamed by
     # _release_held_text (stream_chunks) at the steer's echo or before the next tool
     # call, dropped if the turn ends and requeues the steer.
@@ -1030,10 +1034,13 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # native card id -> accumulated activity feed (tool calls + outputs). The
     # published frontend replaces a card's live `streaming` text with `result`
     # on done, so we persist the feed here and send it as the done `result`.
-    _native_card_output: dict[str, list[str]] = {}
+    # It starts with what the cards an earlier turn left open have shown.
+    _native_card_output: dict[str, list[str]] = _open_native_output(slot)
     turn._native_card_output = _native_card_output
     slot._native_subagent_output = _native_card_output
-    _native_card_output_len: dict[str, int] = {}
+    _native_card_output_len: dict[str, int] = {
+        card: sum(map(len, out)) for card, out in _native_card_output.items()
+    }
     turn._native_card_output_len = _native_card_output_len
     needs_session_reset = False
     turn.needs_session_reset = needs_session_reset
@@ -1312,7 +1319,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
         )
     finally:
         slot._native_subagent_tracker = _retain_terminal_native(_native_tracker)
-        slot._native_subagent_output = {}
+        slot._native_subagent_output = _open_native_output(slot)
     slot._batch_rejected = False
     slot._batch_rejected_cause = ""
     # A top-level turn ends its retry cycle unless a retry still waits to continue it
@@ -1388,8 +1395,9 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
 async def _turn_flush_file_changes(turn: _ChatTurn) -> asyncio.CancelledError | None:
     """Surface the turn's file changes on every exit, cancel and error included.
 
-    The one phase of the ``finally`` before ``_turn_release_session`` that
-    suspends: the after-content reads run off the loop. A cancellation landing
+    One of the two phases of the ``finally`` before ``_turn_release_session`` that
+    suspend (``_close_event_stream`` is the other): the after-content reads run off the
+    loop. A cancellation landing
     on this await comes back up only after the attach, and is HELD and
     returned rather than let through -- raised here it would pass every
     ``except Exception`` in the turn's finally, skip the session permit release

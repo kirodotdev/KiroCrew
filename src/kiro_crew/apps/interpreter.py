@@ -37,6 +37,7 @@ from pathlib import Path
 
 from kiro_crew import platform_compat, sandbox
 from kiro_crew.apps.registry import minimal_env
+from kiro_crew.apps.setup_mask import app_setup_mask_targets
 
 
 def venv_python_path(root: Path) -> Path:
@@ -198,7 +199,7 @@ def _venv_is_usable(root: Path) -> bool:
         argv, cleanup_path = sandbox.wrap_argv(
             [str(venv_py), "-I", "-c", probe],
             mode="standard",
-            extra_hidden_dirs=sandbox.app_backend_secret_mask_targets(),
+            extra_hidden_dirs=app_setup_mask_targets(),
         )
         argv = sandbox.cgroup_scope_argv(argv)
         # Bounded capture: the probe executable is app-controlled and

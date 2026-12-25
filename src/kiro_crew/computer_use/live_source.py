@@ -11,8 +11,8 @@ Three parts:
 
 * :class:`DrivingRegistry`, fed by ``screencast.frame_scope`` (a dispatch in flight),
   ``service.snapshot`` (the target window, its walk budget, and whether the model's own
-  capture returned an image) and the end of a turn. It answers whether a session
-  drives its target.
+  capture returned an image) and the start and end of a turn. It answers whether a
+  session drives its target, which belongs to the turn that reached it.
 * :class:`LiveFrame`, what one tick produced: a JPEG, or the closed reason it was held.
 * :class:`LiveSource`, the start, stop, rate and flow rules. Each watched session that
   drives gets a stream of its own, up to :data:`MAX_LIVE_STREAMS` at once; a session past
@@ -36,13 +36,15 @@ that fails waits and tries again.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import logging
 import secrets
 import threading
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from typing import Protocol
+from typing import Any, Protocol
 
 from kiro_crew.computer_use.types import AppRef, Snapshot, SnapshotRequest
 from kiro_crew.live_frames import CARD_ACK_TIMEOUT_S
@@ -161,9 +163,10 @@ LIVE_TURN_HOLD_SECS = 1.0
 #: pins the two together. Every tick runs on the hub's one thread, so the cap bounds how
 #: many sessions share the one duty budget, not how many captures run at once.
 MAX_LIVE_STREAMS = 3
-#: Sessions the registry remembers, the oldest one that is not driving first, and as
-#: many windows a model capture returned an image of, the oldest first.
-MAX_TRACKED_SESSIONS = 64
+#: Sessions the registry remembers, the one whose turn is the oldest dropped first unless a
+#: call or the runner of it runs, and as many windows a model capture returned an image of, the oldest
+#: first. Every chat that starts a turn is one, so many more than those that drive.
+MAX_TRACKED_SESSIONS = 1024
 #: A tick that answers one of these ends the stream: Computer Use turned off under it, or a
 #: backend that cannot stream after all. The session's next dispatch may start one again,
 #: and, for Computer Use, so may a panel's post that passes with it back on.
@@ -238,8 +241,12 @@ class DrivingView:
     started_at: float
     ended_at: float
     turn_open: bool
+    #: The window the running turn, or the last one while none runs, reached last;
+    #: ``None`` from a turn's start until one of its calls reaches a window.
     target: "AppRef | None"
     budget: "SnapshotRequest | None"
+    #: Counts the session's turns: a target is kept only from a call of this one.
+    turn: int
     agent: str
     scope_app: str
     #: The session key the last dispatch named, before the registry folded it: the
@@ -247,6 +254,8 @@ class DrivingView:
     scope_key: str
     #: Whether the transport attested that key for the last dispatch.
     attested: bool
+    #: The sub-agent's run that made that dispatch, ``""`` for a chat's own.
+    run: str
 
     def driving(self, now: float) -> bool:
         """True while a dispatch runs, or the last one returned under LIVE_IDLE_STOP_SECS ago."""
@@ -263,10 +272,12 @@ class _Driving:
     turn_open: bool = True
     target: "AppRef | None" = None
     budget: "SnapshotRequest | None" = None
+    turn: int = 0
     agent: str = ""
     scope_app: str = ""
     scope_key: str = ""
     attested: bool = True
+    run: str = ""
 
 
 class DrivingRegistry:
@@ -285,6 +296,10 @@ class DrivingRegistry:
         self._fold: Callable[[str], str] = _same_key
         self._lock = threading.Lock()
         self._sessions: dict[str, _Driving] = {}
+        #: Numbers every session's turns, so none comes back for a session that was let go.
+        self._turns = itertools.count(1)
+        #: The sessions whose turn has a runner that has not finished.
+        self._running: set[str] = set()
         #: window_key -> when a model capture of it last returned an image.
         self._model_images: dict[str, float] = {}
         self._listeners: list[Callable[[], None]] = []
@@ -302,6 +317,37 @@ class DrivingRegistry:
         with self._lock:
             self._fold = fold
 
+    def turn_began(self, session_key: str) -> int:
+        """A turn of *session_key* starts: its number, which its own records carry.
+
+        The one place a number is made (:func:`prompt_began`, :func:`wake_began`), rising
+        across all sessions and never made again. The last turn's window goes here, however
+        that turn ended, also when nobody saw it end.
+        """
+        with self._lock:
+            turn = self._renew(self._key(session_key))
+        self._notify()
+        return turn
+
+    def _renew(self, key: str) -> int:
+        """Give *key* a new number and nothing of the last one. The caller holds the lock."""
+        entry = self._entry(key)
+        self._running.discard(key)
+        entry.turn = next(self._turns)
+        entry.target = entry.budget = None
+        # It has not acted yet, so nothing keeps its frames back either.
+        entry.turn_open = False
+        # A call that never returned is the last turn's, and holds up no tick now.
+        entry.in_flight = 0
+        return entry.turn
+
+    def turn_of(self, session_key: str) -> int:
+        """The turn a call of *session_key* belongs to, for the gateway as it accepts the call."""
+        if not session_key:
+            return 0
+        with self._lock:
+            return self._entry(self._key(session_key)).turn
+
     def dispatch_started(
         self,
         session_key: str,
@@ -310,46 +356,66 @@ class DrivingRegistry:
         scope_app: str = "",
         attested: bool = True,
         withheld: bool = False,
-    ) -> None:
+        turn: int | None = None,
+        run: str = "",
+    ) -> int:
         """A dispatch for *session_key* began; a new dispatch also reopens its turn.
 
+        *turn* is the one the call was accepted in (:meth:`turn_of`): it may have waited for
+        a worker while the next turn started, which it neither opens nor names itself in.
         One whose screenshots are *withheld* leaves no window to stream, an earlier one
-        included, until a later call publishes one.
+        included, until a later call publishes one. Returns the turn it belongs to, for
+        :meth:`target_published`.
         """
         if not session_key:
-            return
+            return 0
         with self._lock:
             entry = self._entry(self._key(session_key))
+            if turn is not None and turn != entry.turn:
+                return turn
             entry.in_flight += 1
             entry.started_at = self._clock()
             entry.turn_open = True
             entry.agent, entry.scope_app, entry.scope_key = agent, scope_app, session_key
-            entry.attested = attested
+            entry.attested, entry.run = attested, run
             if withheld:
                 entry.target = None
+            turn = entry.turn
         self._notify()
+        return turn
 
-    def dispatch_ended(self, session_key: str) -> None:
-        """A dispatch for *session_key* returned."""
+    def dispatch_ended(self, session_key: str, *, turn: int | None = None) -> None:
+        """A dispatch for *session_key* returned; one of an earlier *turn* says nothing."""
         if not session_key:
             return
         with self._lock:
             entry = self._sessions.get(self._key(session_key))
-            if entry is None:
+            if entry is None or turn not in (None, entry.turn):
                 return
             entry.in_flight = max(0, entry.in_flight - 1)
             entry.ended_at = self._clock()
         self._notify()
 
     def target_published(
-        self, session_key: str, app: AppRef, budget: SnapshotRequest, *, had_image: bool
+        self,
+        session_key: str,
+        app: AppRef,
+        budget: SnapshotRequest,
+        *,
+        had_image: bool,
+        turn: int | None = None,
     ) -> None:
-        """The model's walk of *app* at *budget*; *had_image* when its capture returned one."""
+        """The model's walk of *app* at *budget*; *had_image* when its capture returned one.
+
+        *turn* is the walk's own, from :meth:`dispatch_started`: one that returns in a
+        later turn leaves that one no window.
+        """
         if not session_key:
             return
         with self._lock:
             entry = self._entry(self._key(session_key))
-            entry.target, entry.budget = app, budget
+            if turn is None or turn == entry.turn:
+                entry.target, entry.budget = app, budget
             if had_image:
                 images = self._model_images
                 images[app.window_key] = self._clock()
@@ -357,14 +423,51 @@ class DrivingRegistry:
                     del images[min(images, key=images.__getitem__)]
         self._notify()
 
-    def turn_ended(self, session_key: str) -> None:
-        """The session's turn ended, or it ran ``computer_end_turn``."""
+    def turn_ended(self, session_key: str, *, turn: int | None = None, final: bool = False) -> None:
+        """The session's turn ended, or it ran ``computer_end_turn``: it drives no more.
+
+        *turn* is the one that ended: nothing changes once a later one began. Its next call
+        opens it again, unless the end is *final*, the runner's own: the number is then used
+        up, so a call that was accepted before that end belongs to a turn that is over.
+        """
         with self._lock:
-            entry = self._sessions.get(self._key(session_key))
-            if entry is None:
+            key = self._key(session_key)
+            entry = self._sessions.get(key)
+            if entry is None or turn not in (None, entry.turn):
                 return
             entry.turn_open = False
+            if final:
+                self._renew(key)
         self._notify()
+
+    def runs(self, runner_key: str, session_key: str, turn: int) -> bool:
+        """The runner of *runner_key* runs *turn* of *session_key*, if both name one session:
+        its number is kept until that runner ends it."""
+        with self._lock:
+            key = self._key(session_key)
+            if self._key(runner_key) != key:
+                return False
+            entry = self._sessions.get(key)
+            if entry is not None and entry.turn == turn:
+                self._running.add(key)
+            return True
+
+    def in_turn(self, session_key: str, turn: int) -> bool:
+        """Whether *turn* is still the one *session_key* drives in: it has not ended, and no
+        later one has started."""
+        with self._lock:
+            return self._in_turn(session_key, turn)
+
+    def keep_in_turn(self, session_key: str, turn: int, keep: Callable[[], None]) -> None:
+        """Call *keep* if *turn* is still that one, which neither ends nor is followed until
+        *keep* returns. It must not call back into the registry."""
+        with self._lock:
+            if self._in_turn(session_key, turn):
+                keep()
+
+    def _in_turn(self, session_key: str, turn: int) -> bool:
+        entry = self._sessions.get(self._key(session_key))
+        return entry is not None and entry.turn_open and entry.turn == turn
 
     def view(self, session_key: str) -> "DrivingView | None":
         with self._lock:
@@ -396,10 +499,14 @@ class DrivingRegistry:
         entry = self._sessions.get(session_key)
         if entry is None:
             if len(self._sessions) >= MAX_TRACKED_SESSIONS:
-                idle = [k for k, v in self._sessions.items() if v.in_flight == 0]
+                idle = [
+                    k
+                    for k, v in self._sessions.items()
+                    if v.in_flight == 0 and k not in self._running
+                ]
                 if idle:
-                    del self._sessions[min(idle, key=lambda k: self._sessions[k].ended_at)]
-            entry = self._sessions[session_key] = _Driving()
+                    del self._sessions[min(idle, key=lambda k: self._sessions[k].turn)]
+            entry = self._sessions[session_key] = _Driving(turn=next(self._turns))
         return entry
 
     def _notify(self) -> None:
@@ -422,6 +529,147 @@ _shared_driving = DrivingRegistry()
 def driving() -> DrivingRegistry:
     """The registry the dispatch path feeds in this process."""
     return _shared_driving
+
+
+@dataclass
+class TurnRecord:
+    """The number of the turn a runner runs, written as that turn starts."""
+
+    session_key: str
+    turn: int | None = None
+
+
+#: The record of the runner this task runs in. A prompt is written in its runner's own
+#: context, whatever provider stands between them, so the number needs no other way back.
+_runner_turn: ContextVar[TurnRecord | None] = ContextVar("computer_use_runner_turn", default=None)
+
+
+def track_turn(session_key: str) -> TurnRecord:
+    """A record for the runner of this task, for *session_key*: its turns' numbers land there."""
+    record = TurnRecord(session_key)
+    _runner_turn.set(record)
+    return record
+
+
+def prompt_began(session_key: "str | None") -> None:
+    """A prompt of *session_key* goes out now, under the write lock. Never raises.
+
+    The two functions that send one do it (:class:`PromptStart`), whoever asked for the turn:
+    a person, a schedule, a sub-agent's run or its follow-up, a channel, a retry.
+    """
+    try:
+        if session_key:
+            _note(session_key, _shared_driving.turn_began(session_key))
+    except Exception:
+        logger.debug("a turn's start was not recorded for the live view", exc_info=True)
+
+
+def wake_began(session_key: "str | None", frame: Any) -> None:
+    """*frame* starts a turn the engine or the agent began by itself. Never raises.
+
+    Told as the frame is taken from the wire (:class:`WireTurns`), not as somebody comes to
+    read the turn, whose calls may have run by then: the frame keeps the number until its
+    reader takes it (:func:`own_turn`).
+    """
+    try:
+        if session_key:
+            frame.live_turn = _shared_driving.turn_began(session_key)
+    except Exception:
+        logger.debug("a turn's start was not recorded for the live view", exc_info=True)
+
+
+def own_turn(session_key: "str | None", frame: Any) -> None:
+    """A runner opened for a wake reads *frame*: a turn it starts is that runner's own.
+
+    Never asked for a runner that wrote a prompt, whose turn is the one that write began.
+    """
+    turn = getattr(frame, "live_turn", None)
+    if turn and session_key:
+        _note(session_key, turn)
+
+
+class WireTurns:
+    """Finds the turns an agent starts by itself in the frames of one session's wire.
+
+    Told each frame once, as it is taken from the wire, so a turn has its number whatever the
+    session's reader does then: it may read another turn, wait for a control reply, or be
+    gone. A prompt's frames are its own from its write to its answer. Used for an agent whose
+    wakes have no start frame of their own; KAS sends one (``note_engine_turn``).
+    """
+
+    __slots__ = ("_prompt", "_wake")
+
+    def __init__(self) -> None:
+        #: The turn the next frame belongs to: a prompt's request id, a wake's number, or none.
+        self._prompt: int | None = None
+        self._wake: int | None = None
+
+    def prompt_began(self, request_id: int) -> None:
+        """The prompt *request_id* goes out now, under the write lock."""
+        self._prompt, self._wake = request_id, None
+
+    def reader_left(self, *, prompt: int | None = None, wake: int | None = None) -> None:
+        """The reader of that turn is gone, so it is over; one that began since goes on.
+
+        A wake may send no closing frame, and a prompt that was given up may get no answer.
+        """
+        if prompt is not None and prompt == self._prompt:
+            self._prompt = None
+        if wake is not None and wake == self._wake:
+            self._wake = None
+
+    def frame(self, session_key: "str | None", frame: Any, *, starts: bool, ends: bool) -> None:
+        """*frame* came off the wire; *starts* when it is a turn's work, *ends* when it
+        closes a turn the agent started, a reply nobody waits for included."""
+        if frame.method is None and frame.id == self._prompt:
+            # An error is an answer too.
+            self._prompt = None
+        elif ends:
+            self._wake = None
+        elif starts and self._prompt is None and self._wake is None:
+            wake_began(session_key, frame)
+            self._wake = frame.live_turn or 0
+
+
+class PromptStart:
+    """What the write of one prompt tells: its request id, then that it goes out.
+
+    *session* is the ACP client or handle that writes it. *gate*, when given, is asked first
+    and may raise, which stops the write; then *refused* runs, and no turn began.
+    """
+
+    def __init__(
+        self,
+        session: Any,
+        gate: Callable[[], None] | None,
+        *,
+        refused: Callable[[], None] = lambda: None,
+    ) -> None:
+        self._session, self._gate, self._refused = session, gate, refused
+        self._request_id: int | None = None
+
+    def reserved(self, request_id: int) -> None:
+        """Told before the write, so before any answer can arrive."""
+        self._request_id = request_id
+
+    def under_lock(self) -> None:
+        """Runs under the write lock, right before the frame goes out."""
+        if self._gate is not None:
+            try:
+                self._gate()
+            except BaseException:
+                self._refused()
+                raise
+        prompt_began(getattr(self._session, "_session_key", ""))
+        wire = getattr(self._session, "_live_wire", None)
+        if wire is not None and self._request_id is not None:
+            wire.prompt_began(self._request_id)
+
+
+def _note(session_key: str, turn: int) -> None:
+    record = _runner_turn.get()
+    if record is not None and _shared_driving.runs(record.session_key, session_key, turn):
+        record.turn = max(turn, record.turn or 0)
 
 
 # ── The stream ──
@@ -477,6 +725,8 @@ class OutFrame:
     height: int
     app_name: str
     jpeg: bytes
+    #: The sub-agent's run it shows, ``""`` for a chat's own window.
+    run: str = ""
 
 
 class LiveSink(Protocol):
@@ -494,6 +744,10 @@ class _Stream:
     stream: str
     session_key: str
     started_at: float
+    #: The turn it shows. A later one has a stream of its own.
+    turn: int = 0
+    #: The sub-agent's run it shows: the turn's own.
+    run: str = ""
     frames: int = 0
     seq: int = 0
     rung: int = 0
@@ -516,6 +770,8 @@ class _Watch:
     changed_at: float
     #: client id -> that panel's last visible post.
     beats: dict[str, float] = field(default_factory=dict)
+    #: client id -> the sub-agent run that panel shows, "" for a chat's own.
+    runs: dict[str, str] = field(default_factory=dict)
 
     def prune(self, now: float) -> None:
         self.beats = {
@@ -523,15 +779,15 @@ class _Watch:
             for client, beat in self.beats.items()
             if now - beat <= LIVE_WATCH_TIMEOUT_SECS
         }
+        self.runs = {client: run for client, run in self.runs.items() if client in self.beats}
 
 
 @dataclass
 class _Sticky:
-    """An end reason that holds until something clears it."""
+    """An end reason that holds until the session's next dispatch clears it."""
 
     reason: str
     at: float
-    window_key: str = ""
 
 
 @dataclass
@@ -583,10 +839,13 @@ class LiveSource:
         self._streams: dict[str, _Stream] = {}
         self._watch: dict[str, _Watch] = {}
         self._sticky: dict[str, _Sticky] = {}
+        #: ``(session, window_key)`` -> when a slow tick of that window returned.
+        self._stalls: dict[tuple[str, str], float] = {}
         self._reported: dict[str, _Report] = {}
         self._tick_started_at: "float | None" = None
         #: The session whose tick is out, while one is.
         self._tick_owner = ""
+        self._tick_turn = 0
         #: When the last tick of any stream began, and the gap the duty cap leaves after
         #: it: the next tick of every stream keeps both, so all of them together hold the
         #: windows' threads for at most LIVE_TARGET_DUTY of the time.
@@ -599,7 +858,7 @@ class LiveSource:
 
     # ── the routes' side ──
 
-    def set_visible(self, session_key: str, visible: bool, client: str = "") -> None:
+    def set_visible(self, session_key: str, visible: bool, client: str = "", run: str = "") -> None:
         """The owner's panel *client* for *session_key* opened or beat (visible), or closed.
 
         A visible post is also that panel's heartbeat. Each panel (a card in a tab) watches
@@ -608,7 +867,8 @@ class LiveSource:
         floors reaches it even when the window has not changed. A beat while a tick has
         been held past LIVE_SLOW_CALL_SECS tells the watching panels so (:meth:`held_check`).
         The route lets a visible post through only while Computer Use and the live view are
-        on, so an end that named either as off is over.
+        on, so an end that named either as off is over. *run* is the sub-agent run the
+        panel shows: a session outlives its run, and the watch does not (:meth:`run_over`).
         """
         try:
             with self._lock:
@@ -628,18 +888,37 @@ class LiveSource:
                             # This panel holds no frame of the window: send the next one.
                             stream.digest = ""
                     watch.beats[client] = now
+                    watch.runs[client] = run
                     self._tell_held(now)
                 else:
-                    if watch is not None:
+                    # A late leave of the run before must not end the watch of this one.
+                    if watch is not None and watch.runs.get(client, "") == run:
                         watch.beats.pop(client, None)
-                    if not self._is_watched(session_key, now):
-                        self._watch.pop(session_key, None)
-                        if stream is not None:
-                            self._end(stream, REASON_NOT_WATCHED, now)
-                        self._forget_report(session_key)
+                    self._leave(session_key, now)
             self.woken.set()
         except Exception:
             logger.debug("live visibility could not be recorded", exc_info=True)
+        self._flush()
+
+    def run_over(self, session_key: str, run: str) -> None:
+        """*run*, which drove *session_key*, is over: its panels watch no more. Never raises.
+
+        A follow-up runs on the same session. A panel that went away without saying so
+        would keep watching until its last beat lapses, and the follow-up's window would be
+        captured with nobody there. A panel of the follow-up's own keeps its watch.
+        """
+        try:
+            with self._lock:
+                watch = self._watch.get(session_key)
+                if watch is None:
+                    return
+                for client in [c for c, r in watch.runs.items() if r == run]:
+                    watch.beats.pop(client, None)
+                    watch.runs.pop(client, None)
+                self._leave(session_key, self._clock())
+            self.woken.set()
+        except Exception:
+            logger.debug("a run's watches could not be dropped", exc_info=True)
         self._flush()
 
     def ack(self, session_key: str, stream: str, seq: int) -> bool:
@@ -770,6 +1049,10 @@ class LiveSource:
     def _step(self, now: float, facts: LiveFacts) -> "Tick | Wait":
         for stream in list(self._streams.values()):
             reason = self._stop_reason(stream.session_key, now, facts)
+            if not reason and not self._registry.in_turn(stream.session_key, stream.turn):
+                reason = REASON_NOT_DRIVING
+            if not reason and self._stalled(stream.session_key):
+                reason = REASON_STALLED
             if reason:
                 self._end(stream, reason, now)
         self._start(now, facts)
@@ -790,7 +1073,13 @@ class LiveSource:
                 stream.in_flight = None
             view = self._registry.view(stream.session_key)
             target = view.target if view is not None else None
-            if view is None or target is None:
+            # A turn that starts on another thread since the check above has its own stream.
+            if view is None or target is None or view.turn != stream.turn:
+                continue
+            if self._stalled(stream.session_key, view):
+                # A call came back to a window that stalled since that check: the next step
+                # ends the stream.
+                soonest = 0.0
                 continue
             if view.in_flight > 0:
                 # A model walk or capture of this window may be running: skip, never queue.
@@ -818,7 +1107,7 @@ class LiveSource:
         stream.last_tick = now
         self._last_tick_start = now
         self._tick_started_at = now
-        self._tick_owner = stream.session_key
+        self._tick_owner, self._tick_turn = stream.session_key, stream.turn
         budget = view.budget if view.budget is not None else SnapshotRequest()
         return Tick(
             session_key=stream.session_key,
@@ -840,15 +1129,25 @@ class LiveSource:
         self._duty_gap = min(max(0.0, elapsed), LIVE_SLOW_CALL_SECS) / LIVE_TARGET_DUTY
         if elapsed > LIVE_SLOW_CALL_SECS:
             # The window holds a slow call whether or not its stream still runs.
-            self._sticky[tick.session_key] = _Sticky(REASON_STALLED, now, tick.app.window_key)
+            stall = (tick.session_key, tick.app.window_key)
+            self._stalls.pop(stall, None)
+            self._stalls[stall] = now
+            if len(self._stalls) > MAX_TRACKED_SESSIONS:
+                del self._stalls[next(iter(self._stalls))]
             if stream is not None and current:
-                self._end(stream, REASON_STALLED, now)
+                # A turn that began meanwhile has not driven the slow window.
+                own = self._registry.in_turn(stream.session_key, stream.turn)
+                self._end(stream, REASON_STALLED if own else REASON_NOT_DRIVING, now)
             # The others' next ticks wait out the gap it leaves. Told from the tick's own
             # result: one that returns at its deadline, before the held check runs, has
             # held the thread past the bound all the same.
             self._tell_waiting(tick.session_key)
             return
         if stream is None or not current:
+            return
+        if not self._registry.in_turn(stream.session_key, stream.turn):
+            # The turn ended, or the next one began, while the window was captured: the
+            # picture is not that one's to show. The next step ends the stream.
             return
         if frame.yielded:
             view = self._registry.view(stream.session_key)
@@ -889,8 +1188,19 @@ class LiveSource:
             height=frame.height,
             app_name=tick.app.name,
             jpeg=frame.jpeg,
+            run=stream.run,
         )
         self._outbox.append(lambda: self._sink.frame(out))
+
+    def _leave(self, session_key: str, now: float) -> None:
+        """Drop all of *session_key* once no panel watches it: its stream, and what it said."""
+        if self._is_watched(session_key, now):
+            return
+        self._watch.pop(session_key, None)
+        stream = self._streams.get(session_key)
+        if stream is not None:
+            self._end(stream, REASON_NOT_WATCHED, now)
+        self._forget_report(session_key)
 
     def _is_watched(self, session_key: str, now: float) -> bool:
         watch = self._watch.get(session_key)
@@ -917,19 +1227,33 @@ class LiveSource:
             return REASON_CONSENT_PENDING
         return ""
 
+    def _stalled(self, session_key: str, view: "DrivingView | None" = None) -> bool:
+        """Whether the window *session_key* drives now, or in *view*, is the one a slow tick
+        stalled.
+
+        Another window of the session streams meanwhile. The stall is over once a model
+        capture of its own window returned an image.
+        """
+        view = view or self._registry.view(session_key)
+        if view is None or view.target is None:
+            return False
+        stall = (session_key, view.target.window_key)
+        at = self._stalls.get(stall)
+        if at is not None and self._registry.model_image_since(stall[1], at):
+            del self._stalls[stall]
+            return False
+        return at is not None
+
     def _start_block(self, session_key: str, now: float, facts: LiveFacts) -> str:
         reason = self._stop_reason(session_key, now, facts)
         if reason:
             return reason
+        if self._stalled(session_key):
+            return REASON_STALLED
         sticky = self._sticky.get(session_key)
         if sticky is None:
             return ""
         view = self._registry.view(session_key)
-        if sticky.reason == REASON_STALLED:
-            if self._registry.model_image_since(sticky.window_key, sticky.at):
-                del self._sticky[session_key]
-                return ""
-            return REASON_STALLED
         if view is not None and view.started_at > sticky.at:
             del self._sticky[session_key]
             return ""
@@ -947,6 +1271,9 @@ class LiveSource:
         for session_key in list(self._sticky):
             if self._registry.view(session_key) is None:
                 del self._sticky[session_key]
+        for stall in list(self._stalls):
+            if self._registry.view(stall[0]) is None:
+                del self._stalls[stall]
         for session_key in sorted(self._watch, key=lambda key: self._watch[key].since):
             if session_key in self._streams:
                 continue
@@ -968,6 +1295,8 @@ class LiveSource:
                 stream=self._new_stream_id(),
                 session_key=session_key,
                 started_at=now,
+                turn=view.turn,
+                run=view.run,
                 fingerprint_changed_at=now,
             )
             self._streams[session_key] = stream
@@ -1027,7 +1356,10 @@ class LiveSource:
         if held_since is None or now - held_since <= LIVE_SLOW_CALL_SECS:
             return
         owner = self._tick_owner
-        if self._is_watched(owner, now):
+        view = self._registry.view(owner)
+        # A turn that began meanwhile has not driven the slow window.
+        own = view is None or view.turn == self._tick_turn
+        if own and self._is_watched(owner, now):
             mine = self._streams.get(owner)
             self._report(
                 owner, mine.stream if mine is not None else "", STATE_ENDED, REASON_STALLED
@@ -1120,7 +1452,7 @@ def publish_target(snap: Snapshot, req: SnapshotRequest) -> None:
         if scope is None or not scope.session_key:
             return
         driving().target_published(
-            scope.session_key, snap.app, req, had_image=bool(snap.image_path)
+            scope.session_key, snap.app, req, had_image=bool(snap.image_path), turn=scope.turn
         )
     except Exception:
         logger.debug("live target could not be published", exc_info=True)
@@ -1160,5 +1492,9 @@ __all__ = [
     "held",
     "publish_target",
     "rung_request",
+    "own_turn",
+    "prompt_began",
+    "track_turn",
+    "wake_began",
     "walk_fingerprint",
 ]

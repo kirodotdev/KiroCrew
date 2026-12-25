@@ -35,6 +35,7 @@ from kiro_crew.dashboard import (
     crew_api_idempotency,
     crew_api_response_records,
     local_authorization,
+    session_import_keys,
 )
 from kiro_crew.testing.links import make_dir_link
 
@@ -146,6 +147,7 @@ def test_the_spelled_names_match_their_owners() -> None:
         protected_app_state.APP_TOKEN_FLOORS_KIND,
         crew_api_file_records.FILES_KIND,
         crew_api_conversations.WORK_FOLDERS_KIND,
+        session_import_keys.KIND,
     )
     assert member_records.MIGRATED_KINDS == (
         members.RULES_DIR_NAME,
@@ -204,6 +206,112 @@ def test_a_sealed_move_never_promotes_a_file_written_under_trust_later(home) -> 
     assert member_records.ensure_migrated()
     assert members.read_member_rules(_SLUG, _MEMBER) == "never push to main"
     assert (planted / f"{_SLUG}.json").exists(), "the move does not touch it once sealed"
+
+
+def _stranded_warnings(caplog) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == member_records.__name__
+        and r.levelname == "WARNING"
+        and "not read" in r.getMessage()
+    ]
+
+
+def _restart() -> None:
+    member_records._sealed_homes.clear()
+    member_records._stranded_checked.clear()
+
+
+def test_a_sealed_home_warns_once_about_records_left_under_trust(home, caplog, monkeypatch) -> None:
+    _write_all_three()
+    assert member_records.ensure_migrated()
+    planted = home / "trust" / "member-rules"
+    planted.mkdir(parents=True)
+    (planted / "newbot.json").write_text('{"rules": "secret words"}', encoding="utf-8")
+    _restart()
+
+    caplog.set_level("DEBUG", logger=member_records.__name__)
+    monkeypatch.setenv(member_records._IN_SANDBOX_MARKER, "1")
+    assert member_records.ensure_migrated() is False, "a sandbox neither moves nor checks"
+    monkeypatch.delenv(member_records._IN_SANDBOX_MARKER)
+    assert member_records.ensure_migrated() is True
+    assert member_records.ensure_migrated() is True
+    assert member_records.ensure_migrated(recheck=True) is True
+    member_records._sealed_homes.clear()
+    assert member_records.ensure_migrated() is True
+
+    (line,) = _stranded_warnings(caplog)
+    assert str(home / "trust") in line and "member-rules" in line
+    assert "newbot" not in line and "secret words" not in line
+    assert (planted / "newbot.json").exists()
+    assert not (home / "member-records" / "member-rules" / "newbot.json").exists()
+
+
+@pytest.mark.parametrize("leftover", ["nothing", "dot-files", "trust-is-a-file"])
+def test_a_sealed_home_with_no_records_under_trust_logs_nothing(home, caplog, leftover) -> None:
+    _write_all_three()
+    assert member_records.ensure_migrated()
+    if leftover == "dot-files":
+        (home / "trust" / "member-goals").mkdir(parents=True)
+        (home / "trust" / "member-goals" / ".hidden.json").write_text("{}", encoding="utf-8")
+    elif leftover == "trust-is-a-file":
+        (home / "trust").write_text("x", encoding="utf-8")
+    _restart()
+
+    caplog.set_level("DEBUG", logger=member_records.__name__)
+    assert member_records.ensure_migrated(recheck=True) is True
+    assert _stranded_warnings(caplog) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="POSIX modes")
+def test_an_unreadable_trust_kind_warns_as_may_hold(home, caplog) -> None:
+    _write_all_three()
+    assert member_records.ensure_migrated()
+    kind = home / "trust" / "member-bindings"
+    kind.mkdir(parents=True)
+    kind.chmod(0)
+    _restart()
+    try:
+        caplog.set_level("WARNING", logger=member_records.__name__)
+        assert member_records.ensure_migrated() is True
+    finally:
+        kind.chmod(0o700)
+    (line,) = _stranded_warnings(caplog)
+    assert "may still hold" in line and "member-bindings" in line
+
+
+def test_each_home_warns_once_and_odd_paths_are_fine(tmp_path, monkeypatch, caplog) -> None:
+    monkeypatch.delenv(member_records._IN_SANDBOX_MARKER, raising=False)
+    caplog.set_level("WARNING", logger=member_records.__name__)
+    homes = [(tmp_path / name).resolve() for name in ("one", "two  ü %s {x}")]
+    for each in homes:
+        each.mkdir()
+        monkeypatch.setenv("KIROCREW_HOME", str(each))
+        assert member_records.ensure_migrated()
+        (each / "trust" / "member-goals").mkdir(parents=True)
+        (each / "trust" / "member-goals" / "g.json").write_text("{}", encoding="utf-8")
+    member_records._sealed_homes.clear()
+    for _ in range(2):
+        for each in homes:
+            monkeypatch.setenv("KIROCREW_HOME", str(each))
+            assert member_records.ensure_migrated(recheck=True) is True
+    lines = _stranded_warnings(caplog)
+    assert len(lines) == 2
+    assert [str(h / "trust") in line for h, line in zip(homes, lines)] == [True, True]
+
+
+def test_the_stranded_check_never_raises(home, caplog, monkeypatch) -> None:
+    _write_all_three()
+    assert member_records.ensure_migrated()
+    _restart()
+
+    def boom() -> list[str]:
+        raise RuntimeError("listing failed")
+
+    monkeypatch.setattr(member_records, "outstanding_kinds", boom)
+    assert member_records.ensure_migrated() is True
+    assert _stranded_warnings(caplog) == []
 
 
 def test_a_pass_stopped_after_its_copy_is_finished_by_the_next(home) -> None:

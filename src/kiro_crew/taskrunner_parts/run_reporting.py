@@ -28,6 +28,7 @@ from kiro_crew.learn import Lesson
 from kiro_crew.llm_helpers import stream_and_collect_json
 from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 from kiro_crew.session import BACKGROUND_AGENT, BACKGROUND_KEY
+from kiro_crew.session_background import leave_unanswered_prompt
 from kiro_crew.task_models import Project, Task
 from kiro_crew.task_reporter import notify
 from kiro_crew.taskrunner_log import logger
@@ -295,6 +296,7 @@ async def _call_llm_for_lesson(
         from kiro_crew.context import inherit_session_memory
 
         await inherit_session_memory(self._ctx, runtime_key, session_key)
+    client = None
     try:
         if runtime_key:
             client, _is_new, _resumed = await self._sessions.open_task_session(
@@ -305,6 +307,7 @@ async def _call_llm_for_lesson(
                 session_key,
                 agent=agent or None,
             )
+            await leave_unanswered_prompt(client)
         # Not a person's turn: a person-only directive is refused and audited;
         # the JSON text is left as it is, so the refusal lives in its SEL row.
         from kiro_crew.dashboard.handlers.usage import turn_usage_row
@@ -329,8 +332,11 @@ async def _call_llm_for_lesson(
         logger.debug("LLM lesson extraction call failed", exc_info=True)
         return None
     finally:
-        self._sessions.release(session_key)
+        # Without a client the claim never returned: the permit on the shared session is
+        # the running turn's, and a recycle would wait for that turn to end.
+        if client is not None:
+            self._sessions.release(session_key)
         if runtime_key:
             await self._sessions.reset(session_key)
-        else:
+        elif client is not None:
             await self._sessions.recycle_background()

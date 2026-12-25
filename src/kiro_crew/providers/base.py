@@ -177,6 +177,12 @@ class LLMProvider(ABC):
         """Only a remote agent may keep its turn when the gateway detaches."""
         return False
 
+    @property
+    def listed_model_notice(self) -> str:
+        """The notice naming a model the harness took from the user's own model list
+        because it refused the chat's. Default: ``""``, no such model."""
+        return ""
+
     startup_notice: tuple[str, str] | None = None
     """One-shot (wire token, channel fallback text), surfaced at the next chat claim."""
 
@@ -213,7 +219,11 @@ class LLMProvider(ABC):
 
     @property
     def native_context_documents(self) -> dict[str, str]:
-        """Exact documents supplied at native startup, empty without evidence."""
+        """Exact documents supplied at native startup, empty without evidence.
+
+        A restored Claude session adds what its replayed history shows of the agent
+        prompt (``session_head.note_replayed``).
+        """
         return {}
 
     @property
@@ -660,6 +670,14 @@ class LLMProvider(ABC):
         return ""
 
     @property
+    def reported_effort(self) -> str | None:
+        """Reasoning effort confirmed by the harness, or None when unknown.
+
+        A configured level or a model-id suffix is not a runtime report.
+        """
+        return None
+
+    @property
     def prompts_written(self) -> int | None:
         """Prompts this provider's turns have written to the backend, or ``None``.
 
@@ -842,8 +860,9 @@ class LLMProvider(ABC):
         """Remove the last prompt, which got no answer, from the backend's history.
 
         For a caller about to re-send it, so the model does not read the failed
-        copy beside the new one. True only when the backend confirmed it. Default
-        False: the backend keeps the failed copy.
+        copy beside the new one. True only when the backend confirmed it. Raises
+        when the backend recorded the prompt and still holds it. Default False:
+        this provider knows of no recorded copy it could remove.
         """
         return False
 
@@ -917,6 +936,12 @@ class LLMProvider(ABC):
     def swaps_conversation_in_place(self) -> bool:
         """True when a fresh conversation can start on this session's live process
         now, keeping the sub-agent sessions that process hosts. Default False."""
+        return False
+
+    @property
+    def prompt_unanswered(self) -> bool:
+        """True when the last prompt of this conversation was sent and has no answer.
+        Default False."""
         return False
 
     @property

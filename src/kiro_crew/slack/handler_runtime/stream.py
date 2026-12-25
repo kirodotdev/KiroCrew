@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         QuotedDirectiveFilter,
         SlackClientOps,
         StreamRedactor,
+        SwitchNotice,
         _append_pieces,
         _convert_tables,
         _end_fenced,
@@ -313,6 +314,8 @@ class _AnswerStream:
         # it at the start of a turn after one that ended on a tool result. ``None``
         # once the answer's text has started.
         self.echo_held: str | None = ""
+        self.switched = SwitchNotice()  # the line for a turn another model answered
+        self.notices_only = True  # so far every chunk was the adapter's own notice
         self.carried = ""  # the held run carried across a ``wait`` (see ``take_carried``)
         # The message a run held at a ``wait`` ended, and that run. The first text
         # sent after the wait puts the run back on that message (see ``_give_back``).
@@ -910,6 +913,9 @@ class _AnswerStream:
     async def on_text(self, event: LLMEvent) -> None:
         """Project one answer chunk: redact it, hold back what may be a trailer, and edit
         the message at most once per ``_EDIT_INTERVAL``."""
+        # Compared against True, as the driver reads it.
+        if event.text and getattr(event, "control_notice", False) is not True:
+            self.notices_only = False
         text = self.quoted_filter.feed(
             "".join(
                 payload for kind, payload in self.steer_filter.feed(event.text) if kind == "text"
@@ -927,14 +933,13 @@ class _AnswerStream:
         held = (self.quoted_filter.feed(steered) if steered else "") + self.quoted_filter.flush()
         if held:
             await self._hold_opening(held)
-        opening = self.echo_held
-        if not opening:
-            return
-        if is_echo(opening):
+        if (opening := self.echo_held) and is_echo(opening):
             self.echo_held = ""
-            return
-        self.echo_held = None
-        await self._project_text(opening)
+        elif opening:
+            self.echo_held = None
+            await self._project_text(opening)
+        if unshown := self.switched.release():
+            await self._project_text(unshown, joined=True)
 
     async def _hold_opening(self, text: str) -> None:
         """Hold the turn's first text while it could still be the alternation placeholder;
@@ -950,7 +955,11 @@ class _AnswerStream:
             text = held[cut:].lstrip() if cut else held
         await self._project_text(text)
 
-    async def _project_text(self, text: str) -> None:
+    async def _project_text(self, text: str, *, joined: bool = False) -> None:
+        if text and not joined and not self.notices_only:
+            text = self.switched.join(text)
+            if not text:
+                return
         self.take_carried()
         if self.tool_gap and self.accumulated and self.accumulated[-1:] not in ("\n", " "):
             first = text[:1]
@@ -1320,6 +1329,8 @@ class _AnswerStream:
             if self.accumulated.strip():
                 self.last_refused = self.accumulated
             self.refused_drop = True
+            self.switched.taken_back(self.accumulated)
+            self.switched.release()
             # Discard every content-bearing buffer so the fallback's answer opens
             # a fresh segment. The live-channel state (``stream_ts``,
             # ``use_slack_stream``, ``delivered``) is untouched: the seal's

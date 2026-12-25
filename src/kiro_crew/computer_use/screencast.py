@@ -133,7 +133,7 @@ _APP_LABEL_RE = re.compile(r"[A-Za-z0-9 ._+&()-]{1,96}")
 class FrameScope:
     """Which surface a capture belongs to, for the duration of one dispatch.
 
-    The three fields are exactly the identity axes
+    The first three fields are exactly the identity axes
     ``gate.permitted_observation_channels`` resolves against, so the mirror is
     governed by the same decision as the tool result it accompanies.
     """
@@ -141,6 +141,10 @@ class FrameScope:
     session_key: str
     agent: str = ""
     app: str = ""
+    #: The live registry's count of the session's turns as the dispatch began.
+    turn: int = 0
+    #: The sub-agent's run that made the call, ``""`` for a chat's own.
+    run: str = ""
 
 
 # Per-thread, because the dispatch runs synchronously on ONE worker thread of
@@ -158,36 +162,58 @@ def frame_scope(
     app: str = "",
     attested: bool = True,
     withheld: bool = False,
+    turn: int | None = None,
+    run: str = "",
 ) -> Iterator[None]:
     """Publish the calling surface's identity for the enclosed dispatch.
 
     Installed by ``handlers/computer_use.api_computer_use_invoke`` around the one
     blocking dispatch call. Restores the previous value on exit (rather than
-    clearing) so nesting can never strand a stale identity on a pooled thread.
+    clearing) so nesting can never strand a stale identity on a pooled thread. *turn* is
+    the session's turn as the gateway accepted the call; without one, the turn now. *run* is
+    the sub-agent's run it belongs to, which its screenshots name.
 
     A call whose screenshots are *withheld* gets no scope, so no capture of it reaches a
     live view. Only that its session acts is recorded, for the card to say why.
     """
     previous = getattr(_scope_local, "scope", None)
-    _scope_local.scope = (
-        None if withheld else FrameScope(session_key=session_key, agent=agent, app=app)
-    )
+    previous_turn = active_turn()
+    of = turn or 0
     # The live stream skips its ticks while a dispatch runs and ticks again when it
     # returns. The registry never raises; the guard keeps the dispatch safe anyway.
     try:
-        live_source.driving().dispatch_started(
-            session_key, agent=agent, scope_app=app, attested=attested, withheld=withheld
+        of = live_source.driving().dispatch_started(
+            session_key,
+            agent=agent,
+            scope_app=app,
+            attested=attested,
+            withheld=withheld,
+            turn=turn,
+            run=run,
         )
     except Exception:
         logger.debug("live dispatch start was not recorded", exc_info=True)
+    _scope_local.scope = (
+        None
+        if withheld
+        else FrameScope(session_key=session_key, agent=agent, app=app, turn=of, run=run)
+    )
+    _scope_local.turn = of
     try:
         yield
     finally:
         _scope_local.scope = previous
+        _scope_local.turn = previous_turn
         try:
-            live_source.driving().dispatch_ended(session_key)
+            live_source.driving().dispatch_ended(session_key, turn=of)
         except Exception:
             logger.debug("live dispatch end was not recorded", exc_info=True)
+
+
+def active_turn() -> "int | None":
+    """The session's turn the dispatch on this thread belongs to, also when its screenshots
+    are withheld; ``None`` outside one."""
+    return getattr(_scope_local, "turn", None)
 
 
 def active_scope() -> "FrameScope | None":
@@ -201,7 +227,7 @@ def build_frame_payload(body: dict[str, Any]) -> "dict[str, Any] | None":
 
     ``body`` is the JSON :func:`emit_snapshot_frame` sends:
     ``{"data": "<base64 jpeg>", "format": "jpeg", "width": …, "height": …,
-    "session_key": …, "app": …}``.
+    "session_key": …, "run": …, "app": …}``.
 
     Returns the payload the panel renders, or ``None`` when the body carries no
     usable frame (the caller answers 400). Every field is bounded at this
@@ -234,6 +260,9 @@ def build_frame_payload(body: dict[str, Any]) -> "dict[str, Any] | None":
     session_key = body.get("session_key")
     if isinstance(session_key, str) and _SESSION_KEY_RE.fullmatch(session_key):
         payload["session_key"] = session_key
+    run = body.get("run")
+    if isinstance(run, str) and _SESSION_KEY_RE.fullmatch(run):
+        payload["run"] = run
     app = app_label(body.get("app"))
     if app:
         payload["app"] = app
@@ -286,6 +315,9 @@ def emit_snapshot_frame(snap: Snapshot) -> bool:
             "width": snap.image_width,
             "height": snap.image_height,
             "session_key": scope.session_key,
+            # The capture's turn, which may be over by now: the ingress asks.
+            "turn": scope.turn,
+            "run": scope.run,
             # The resolved application's display name, for the panel header. NOT
             # the window title: titles are their own observation channel and can
             # carry document names and paths.
@@ -389,6 +421,7 @@ __all__ = [
     "FrameScope",
     "MAX_FRAME_B64_CHARS",
     "active_scope",
+    "active_turn",
     "app_label",
     "build_frame_payload",
     "emit_snapshot_frame",

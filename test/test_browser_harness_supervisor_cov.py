@@ -76,6 +76,12 @@ class _Relay:
     def agent_targets(self) -> list[str]:
         return []
 
+    def session_context_ids(self) -> list[str]:
+        return []
+
+    def opening(self) -> bool:
+        return False
+
 
 class _Provider:
     """An edition credential provider with a name, a fingerprint and defaults."""
@@ -259,7 +265,7 @@ async def test_status_reads_current_choice_after_a_failed_chromium_start(
     assert status["connection"] == supervisor.ERROR and "not downloaded" in status["detail"]
 
 
-@pytest.mark.parametrize("lifecycle", ["connected", "dead_daemon", "starting"])
+@pytest.mark.parametrize("lifecycle", ["connected", "dead_daemon", "starting", "direct_start"])
 @pytest.mark.asyncio
 async def test_status_keeps_the_held_browser_choice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lifecycle: str
@@ -273,6 +279,9 @@ async def test_status_keeps_the_held_browser_choice(
     if lifecycle == "starting":
         task = asyncio.create_task(asyncio.Event().wait())
         monkeypatch.setattr(sup, "_ensure_task", task)
+    elif lifecycle == "direct_start":
+        # A helper call's own ensure() is starting a browser, with no background task.
+        sup._starts_running = 1
     else:
         sup._handle = _handle(daemon=_Proc(None if lifecycle == "connected" else 1))
         sup._handle.choice = sup._choice
@@ -1329,7 +1338,7 @@ def test_fd_at_or_above_keeps_an_fd_already_above_the_floor_and_makes_it_inherit
     read_fd, write_fd = os.pipe()
     try:
         assert not os.get_inheritable(read_fd)
-        assert supervisor._fd_at_or_above(read_fd, read_fd) == read_fd
+        assert supervisor.fd_at_or_above(read_fd, read_fd) == read_fd
         assert os.get_inheritable(read_fd)
     finally:
         os.close(read_fd)
@@ -1491,7 +1500,7 @@ def test_fd_at_or_above_moves_a_low_fd_up_even_with_free_slots_below_the_floor()
     low, spare = r, w
     floor = max(r, w) + 40
     os.close(spare)  # a second free slot below the floor, next to *low*
-    moved = supervisor._fd_at_or_above(low, floor)
+    moved = supervisor.fd_at_or_above(low, floor)
     assert moved >= floor
     assert os.get_inheritable(moved)
     with pytest.raises(OSError):

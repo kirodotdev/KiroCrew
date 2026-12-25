@@ -702,7 +702,11 @@ def wake_held(state: Any, key: str, slot: Any) -> bool:
 
 
 def _idle(slot: Any) -> bool:
-    return not slot.running and not getattr(slot, "_queue", None)
+    """No turn runs and nothing queued would start one: a held restored card
+    waits for a person, so it does not keep a wake waiting."""
+    from kiro_crew.dashboard.slot_queue_repository import holds_sendable_entry
+
+    return not slot.running and not holds_sendable_entry(getattr(slot, "_queue", None))
 
 
 async def _flush(state: Any, key: str) -> None:

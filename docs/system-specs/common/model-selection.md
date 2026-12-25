@@ -197,7 +197,10 @@ Crew reads that row once after `initialize` (`_kiro/configuration/getState`,
 `_kiro/configuration/state` of the connection view (the reader loop's
 `_follow_shared_model_picker`), only from an engine whose `agentCapabilities` carry
 the flag and the method (`serves_shared_picker`), and records it beside the catalog
-under the vault identity (`kas_model_catalog.record_hidden_models`). The bundle-route
+under the vault identity (`kas_model_catalog.record_hidden_models`). The read after
+`initialize` logs an INFO line with the number of hidden models when the view holds the
+row, and one when the read fails; a view without the row, the answer on every start of
+an account that hid nothing, is logged at DEBUG. The bundle-route
 picker marks each such model's row `hidden_by_account: true`
 (`models_kas_bundle._picker_row`); the chat picker leaves those models out on top of
 Crew's own hidden list (`filterInteractiveModels`), the Selectable Models editor
@@ -499,8 +502,8 @@ A session on an `AcpRuntime` is put on its configured model by ONE function,
 - A sub-agent's session on its parent's runtime (`_apply_shared_start_model` in
   `subagent_parts/model_choice.py`, reached from `subagent_manager/run_start.py`
   through `agent_sdk/drivers/acp.py`).
-- A fresh Task Runner Codex session on its run's shared runtime
-  (`_apply_codex_task_model` in `session_allocation.py`, through the same SDK driver).
+- A fresh Task Runner session on its run's shared Codex or KAS runtime: planner, step,
+  review and lesson (`_apply_task_model` in `session_allocation.py`, through the same SDK driver).
 
 These paths share the model selection steps:
 
@@ -515,6 +518,12 @@ These paths share the model selection steps:
    withheld pin logs a warning and is recorded in `model_pin_refused`.
 4. Anything else goes to `AcpSessionHandle.set_model`. By default a failed
    write is logged and the session starts on its current model.
+
+On KAS a Task Runner session starts as a chat does: a pin or an effort that does not
+land is logged and the run goes on with the model the session has, so a refused pin
+never ends an unattended run. With no pin it inherits kiro-cli's `chat.defaultModel`.
+The effort goes after the model, because KAS offers its effort option only on a model
+that takes one.
 
 Task Runner passes `raise_on_error=True` for a configured Codex model pin.
 A failed write or a refused pin fails that session's start. Task Runner also

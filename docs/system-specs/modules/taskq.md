@@ -177,10 +177,13 @@ and the legacy importer drops a persisted `auto_approve` for the same reason
 
 `taskq.store_work` adds two tables to the same file: `accepted_work` (one admission
 record per accepted unit of work, unique on its idempotency `scope`, written through
-the writer thread with compare-and-set on `revision`) and `principal_storage` (the
-per-principal byte ledger). Both are created by `apply_schema` with `IF NOT EXISTS`;
-the schema version is unchanged because an older build that does not know the tables
-leaves them in place. `shared_crew.work_store` is their only writer.
+the writer thread with compare-and-set on `revision`) and `principal_storage` (a
+per-principal byte ledger admission no longer reads or writes). A work row's
+`request_bytes` column is what it counts against its person's storage limit;
+`release_work_bytes` zeroes it for a deleted session. `apply_schema` creates both tables
+with `IF NOT EXISTS` and adds the column to a table made before it; the schema version
+is unchanged because an older build that does not know the tables or the column leaves
+them in place. `shared_crew` (`work_store`, `accounting`) is the only writer.
 
 ## State machine
 

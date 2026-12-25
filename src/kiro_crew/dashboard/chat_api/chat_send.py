@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from kiro_crew import turn_timing
+from kiro_crew import chat_names, turn_timing
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_handlers import (
@@ -237,6 +237,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     """The send itself; :func:`api_chat` adds the Crew Mode worker steer record."""
     # Imported here: this module's bodies run in the chat_handlers namespace.
     from kiro_crew.dashboard import card_send, channel_prompt, draft_hold, redaction_audience
+    from kiro_crew.dashboard.crew_api_chat_send import named_chat_gone, sent_meta
 
     _timing_t0 = turn_timing.now()
     state: DashboardState = request.app["state"]
@@ -322,6 +323,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             for k, v in user_meta.items()
             if k not in RESERVED_ROW_META_KEYS and k != MESSAGE_AUTHOR_META_KEY
         }
+        user_meta = sent_meta(request, user_meta)
         # The whole-message quote is bounded HERE, once, for every path below:
         # the immediate row persists `user_meta` verbatim, so a bound applied
         # only where the queue paths read it would leave that row unbounded.
@@ -365,12 +367,16 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         color_theme = ""
     if not isinstance(slot_name, str) and slot_name is not None:
         slot_name = None  # coerce non-string slot to auto-generate
-    _requested_key = _normalize_slot_key(slot_name) if slot_name else ""
     # A card claim is judged on its caller before anything below names, loads or
     # reads the thread, so a refused caller learns nothing about that thread's state.
     card_origin = card_send.claims_card_origin(body)
     if card_origin and (card_caller_refused := card_send.card_caller_refusal(request)):
         return card_caller_refused
+    if slot_name:
+        slot_name = await chat_names.usable(state, slot_name, request.get("app", ""))
+        if not slot_name:
+            return chat_names.refuse("chat_send", request.get("app", ""))
+    _requested_key = _normalize_slot_key(slot_name) if slot_name else ""
     # Which of the owner's tabs is talking in this slot, so a live guide
     # observation asks that tab and no other (``guide_observe``), and which
     # language that tab's dashboard shows (``X-UI-Lang``), so ``find_ui`` quotes
@@ -543,7 +549,13 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         )
         if denied is not None:
             return denied
+    # A Crew API send reaches the listed chat it named or none: the chat can close or be
+    # replaced during the awaits above. No await sits between this and the slot read below.
+    if named_chat_gone(request):
+        return slot_not_found()
     created_in_send = slot_name is None or _normalize_slot_key(slot_name) not in state._slots
+    if created_in_send and slot_name and slot_name.reuse_only:  # its chat closed meanwhile
+        return chat_names.refuse("chat_send", request_app)
     if created_in_send and not message:
         # Refused before the mint, so an empty send leaves no new chat behind.
         return message_required_error()
@@ -1870,10 +1882,14 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 # the turn's task published (or known not to come): both wait for
                 # that turn's prompt handoff before they use the background kiro-cli
                 # session. No-ops once titled / in-flight; the instant 60-char
-                # provisional stays as the fallback if the LLM SKIPs or errors. Not
-                # from an app's text on a user's session: the user's turns name it.
+                # provisional stays as the fallback if the LLM SKIPs or errors, or
+                # if the opener is only a greeting and its turn reached the
+                # engine (``on_send``: that turn's chat_done names it). Not from an
+                # app's text on a user's session: the user's turns name it.
                 if may_configure and not slot._titled and not slot._title_in_flight:
-                    _tt = asyncio.create_task(_maybe_auto_title(state, slot))
+                    _tt = asyncio.create_task(
+                        _maybe_auto_title(state, slot, on_send=turn_dispatched)
+                    )
                     # The handle lets chat_done's chained title→refresh pass wait
                     # for this attempt to settle (see title_then_refresh).
                     slot._title_task = _tt

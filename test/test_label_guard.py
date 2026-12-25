@@ -10,9 +10,11 @@ private copy that could drift.
 
 from __future__ import annotations
 
+import pytest
+
 from kiro_crew import label_guard
 from kiro_crew.dashboard import chat_title
-from kiro_crew.label_guard import is_verdict_reply, looks_like_prose
+from kiro_crew.label_guard import is_small_talk, is_verdict_reply, looks_like_prose
 
 
 def test_dashboard_title_delegates_to_the_shared_guard():
@@ -116,3 +118,73 @@ def test_verdict_with_reason_versus_title_opening_with_the_word():
 def test_title_defaults_match_the_documented_contract():
     assert label_guard.TITLE_MAX_WORDS == 12
     assert label_guard.TITLE_MAX_UNSPACED_CHARS == 24
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "hi",
+        "HELLO",
+        "Hi, how are you doing today?",
+        "how\u2019s it going?",
+        "you there?",
+        "one sec",
+        "Thanks a lot!!",
+        "ok thanks",
+        "great, thank you so much",
+        "hi team",
+        "<@U0BOT> hi",
+        "<@U0BOT|crew> hello :wave:",
+        "hi \u2764\ufe0f",
+        "hi \U0001f44b\U0001f3fd",
+        "你好，在吗？",
+        "谢谢！",
+        "नमस्ते",
+        "buenos días",
+        "Ça va ?",
+        "ধন্যবাদ",
+        "Olá, tudo bem?",
+        "Привет! Как дела?",
+        "Guten Morgen",
+        "ありがとうございます。",
+        "günaydın",
+        "İyi günler!",
+        "안녕하세요!",
+        "ciao",
+    ],
+)
+def test_small_talk_is_recognised_in_every_shipped_language(text):
+    assert is_small_talk(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "?",
+        "\U0001f44d",
+        # A go-ahead: the reply to it may be the work the chat is about.
+        "ok",
+        "ok cool",
+        "yes",
+        "go ahead",
+        "continue",
+        "help",
+        # Fillers alone greet nobody.
+        "Kiro Crew",
+        "all good",
+        # A greeting word inside a topic.
+        "hello world",
+        "morning routine",
+        "thanks for the fix, now deploy it",
+        "hello.py",
+        "docs/hello",
+        "hi 2",
+        "你好世界",
+        "登录",
+        "hi " * 100,
+    ],
+)
+def test_a_text_in_doubt_is_not_small_talk(text):
+    """A wrong yes costs a chat its name for that exchange; a wrong no costs one call."""
+    assert not is_small_talk(text)

@@ -18,9 +18,10 @@ module's:
 Keys are looked up in the server's own keyboard map (GetKeyboardMapping) and
 modifier map (GetModifierMapping), in the keyboard group QueryPointer reports as
 active. A shifted glyph such as ``@`` or ``I`` is looked up as itself, never as
-the US key ``keymap`` folds it onto. The map is never changed: a character no key
-produces is refused before anything is sent, because borrowing a spare keycode
-rewrites every client's keyboard map while the call runs.
+the US key ``keymap`` folds it onto. A map may list a letter by a legacy keysym
+(Cyrillic_ef) or by its Unicode one, and either is found. The map is never
+changed: a character no key produces is refused before anything is sent, because
+borrowing a spare keycode rewrites every client's keyboard map while the call runs.
 
 Every key and button pressed here is released in the same call, newest first.
 Buttons and modifiers are then read back from the server's pointer state, and a
@@ -33,6 +34,7 @@ from __future__ import annotations
 import contextlib
 import struct
 import time
+import unicodedata
 from typing import Callable, Iterator, Sequence
 
 from kiro_crew.computer_use import keymap
@@ -291,6 +293,82 @@ def _char_to_keysym(char: str) -> int:
     return code if 0x20 <= code <= 0x7E or 0xA0 <= code <= 0xFF else _UNICODE_KEYSYM | code
 
 
+#: Legacy keysym sets whose low byte is the character's byte in an 8-bit charset
+#: (keysymdef.h): (first keysym, codec).
+_LEGACY_CHARSETS: tuple[tuple[int, str], ...] = (
+    (0x01A1, "iso8859_2"),
+    (0x02A1, "iso8859_3"),
+    (0x03A1, "iso8859_4"),
+    (0x05AC, "iso8859_6"),
+    (0x06C0, "koi8_r"),
+    (0x07C1, "iso8859_7"),
+    (0x0CDF, "iso8859_8"),
+    (0x0DA1, "tis_620"),
+    (0x13BC, "iso8859_15"),
+)
+#: Legacy keysyms that follow no charset: (first keysym, characters of it and the
+#: keysyms after it). A space is a keysym with no character.
+_LEGACY_RUNS: tuple[tuple[int, str], ...] = (
+    # Kana, whose keysyms are the JIS X 0201 bytes of the full-width characters.
+    (0x04A1, unicodedata.normalize("NFKC", bytes(range(0xA1, 0xDE)).decode("shift_jis"))),
+    (0x04DE, "\u309b\u309c"),
+    # Serbian, Macedonian, Ukrainian and Belarusian letters, small then capital.
+    (0x06A1, "\u0452\u0453\u0451\u0454\u0455\u0456\u0457\u0458"),
+    (0x06A9, "\u0459\u045a\u045b\u045c\u0491\u045e\u045f\u2116"),
+    (0x06B1, "\u0402\u0403\u0401\u0404\u0405\u0406\u0407\u0408"),
+    (0x06B9, "\u0409\u040a\u040b\u040c\u0490\u040e\u040f"),
+    # Accented Greek, and the sigmas, which sit apart from their ISO 8859-7 bytes.
+    (0x07A1, "\u0386\u0388\u0389\u038a\u03aa \u038c\u038e\u03ab \u038f  \u0385\u2015"),
+    (0x07B1, "\u03ac\u03ad\u03ae\u03af\u03ca\u0390\u03cc\u03cd\u03cb\u03b0\u03ce"),
+    (0x07D2, "\u03a3"),
+    (0x07F2, "\u03c3\u03c2"),
+    # The technical set: bracket pieces, mathematical signs and arrows.
+    (0x08A1, "\u23b7\u250c\u2500\u2320\u2321\u2502\u23a1\u23a3"),
+    (0x08A9, "\u23a4\u23a6\u239b\u239d\u239e\u23a0\u23a8\u23ac"),
+    (0x08BC, "\u2264\u2260\u2265\u222b\u2234\u221d\u221e  \u2207  \u223c\u2243"),
+    (0x08CD, "\u21d4\u21d2\u2261      \u221a   \u2282\u2283\u2229\u222a\u2227\u2228"),
+    (0x08EF, "\u2202      \u0192    \u2190\u2191\u2192\u2193"),
+    # The publishing set: spaces, dashes, fractions, quotation marks, bullets, shapes.
+    (0x0AA1, "\u2003\u2002\u2004\u2005\u2007\u2008\u2009\u200a\u2014\u2013 \u2423 \u2026\u2025"),
+    (0x0AB0, "\u2153\u2154\u2155\u2156\u2157\u2158\u2159\u215a\u2105  \u2012"),
+    (0x0AC3, "\u215b\u215c\u215d\u215e  \u2122\u2613 \u25c1\u25b7\u25cb\u25af"),
+    (0x0AD0, "\u2018\u2019\u201c\u201d\u211e\u2030\u2032\u2033 \u271d"),
+    (0x0ADB, "\u25ac\u25c0\u25b6\u25cf\u25ae\u25e6\u25ab\u25ad\u25b3\u25bd\u2606\u2022"),
+    (0x0AE7, "\u25aa\u25b2\u25bc\u261c\u261e\u2663\u2666\u2665 \u2720\u2020\u2021"),
+    (0x0AF3, "\u2713\u2717\u266f\u266d\u2642\u2640\u260e\u2315\u2117\u2038\u201a\u201e"),
+    # Currency signs.
+    (0x20A0, "".join(map(chr, range(0x20A0, 0x20AD)))),
+)
+
+
+def _legacy_keysyms() -> dict[int, int]:
+    """Each legacy keysym to the keysym :func:`_char_to_keysym` gives its character.
+
+    A character has one legacy keysym, in the first set that holds it, and none
+    when it is in Latin-1.
+    """
+    charsets = (
+        (first, bytes(range(first & 0xFF, 0x100)).decode(codec, errors="replace"))
+        for first, codec in _LEGACY_CHARSETS
+    )
+    table: dict[int, int] = {}
+    seen = {"\ufffd"}
+    for first, chars in (*_LEGACY_RUNS, *charsets):
+        for keysym, char in enumerate(chars, start=first):
+            if ord(char) > 0xFF and char not in seen:
+                seen.add(char)
+                table[keysym] = _char_to_keysym(char)
+    return table
+
+
+_LEGACY_KEYSYMS = _legacy_keysyms()
+
+
+def _canonical(keysym: int) -> int:
+    """*keysym*, or the Unicode keysym of the same character when it is a legacy one."""
+    return _LEGACY_KEYSYMS.get(keysym, keysym)
+
+
 def _is_keypad(keysym: int) -> bool:
     return _KEYPAD_FIRST <= keysym <= _KEYPAD_LAST
 
@@ -345,16 +423,17 @@ class Keymap:
     def _levels(self, keycode: int, group: int) -> tuple[int, int]:
         """The (unshifted, shifted) keysyms of *keycode* in *group* (0 or 1).
 
-        A key whose list holds at most two keysyms reads the same in both groups,
-        as the core protocol says.
+        A legacy keysym is given as its Unicode one (:func:`_canonical`). A key
+        whose list holds at most two keysyms reads the same in both groups, as the
+        core protocol says.
         """
         row = self._row(keycode)
         used = len(row)
         while used and not row[used - 1]:
             used -= 1
         base = 2 * group if used > 2 else 0
-        first = row[base] if base < len(row) else 0
-        second = row[base + 1] if base + 1 < len(row) else 0
+        first = _canonical(row[base]) if base < len(row) else 0
+        second = _canonical(row[base + 1]) if base + 1 < len(row) else 0
         if not second:
             return _case_pair(first)
         return first, second
@@ -394,7 +473,7 @@ class Keymap:
         """
         if group not in (0, 1) or not keysym:
             return None
-        return self._lookup_index(group, numlock).get(keysym)
+        return self._lookup_index(group, numlock).get(_canonical(keysym))
 
     def modifier_bit(self, keycode: int) -> int:
         """The state bit pressing *keycode* sets, or 0 when it is no modifier."""

@@ -177,11 +177,11 @@ def _probe_the_restore(
     """List every extracted copy before the bundle is installed, then go on or refuse."""
     real = snap._hold_back_executables
 
-    def probe(staged: Path, mc: Path, components: list[str] | None, mode: str):
+    def probe(staged: Path, mc: Path, components: list[str] | None, mode: str, *rest):
         seen.extend(_copies(target))
         if refuse:
             raise OSError(errno.EIO, "refused once extracted")
-        return real(staged, mc, components, mode)
+        return real(staged, mc, components, mode, *rest)
 
     monkeypatch.setattr(snap, "_hold_back_executables", probe)
 

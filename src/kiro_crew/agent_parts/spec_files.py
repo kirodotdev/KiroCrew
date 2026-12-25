@@ -55,8 +55,7 @@ def _declined_foreign_spec_write(path: Path) -> bool:
     covered the day it is added, and such a writer cannot forget the check. It
     is NOT every spec write in the tree — ``apps/bridges_agents.py`` renders app agent
     specs into the same directory through :func:`atomic_write`, a different
-    primitive this guard never sees; that writer, the auto_improvement runner's
-    self-registration call this function themselves, under
+    primitive this guard never sees; that writer calls this function itself, under
     :func:`agents_spec_lock`. What this covers on its own is the set that goes
     through
     :func:`_atomic_json_write`: ``worker_agent``, the conductor agents, the

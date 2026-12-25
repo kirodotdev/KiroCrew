@@ -761,6 +761,10 @@ class TestThirdPartyCredentialsKeepTheirExistingTiering:
         pod_home = "/pods/x/os-home"
         monkeypatch.setenv("KIROCREW_POD", "1")
         monkeypatch.setenv("KIROCREW_OS_HOME", pod_home)
+        from kiro_crew.sandbox_moved_stores import _MOVED_STORE_VARS
+
+        for _rel, name, _leaf, _is_file in _MOVED_STORE_VARS:  # pin the tier list alone
+            monkeypatch.delenv(name, raising=False)
         profile = sandbox._build_seatbelt_profile(mode)
 
         prefix = '(deny file-write-unlink (subpath "'
@@ -1511,8 +1515,21 @@ class TestTheBotMoveLedgerIsSealedInEveryMode:
 
         return os.path.normpath(str(mate_config_migration._ledger_path()))
 
+    @staticmethod
+    def _revoked() -> str:
+        from kiro_crew import mate_approval_revocations
+
+        return os.path.normpath(str(mate_approval_revocations._path()))
+
+    def _journal(self) -> str:
+        return os.path.join(os.path.dirname(self._revoked()), "revoked-approvals.next.json")
+
     def test_the_resolver_names_the_ledger_the_gate_reads(self) -> None:
-        assert sandbox._resolved_mate_ledger_targets() == [self._ledger()]
+        assert sandbox._resolved_mate_ledger_targets() == [
+            self._ledger(),
+            self._revoked(),
+            self._journal(),
+        ]
 
     @_POSIX_ONLY
     def test_a_linked_kiro_home_seals_the_resolved_ledger_too(self, tmp_path, monkeypatch):
@@ -1522,6 +1539,8 @@ class TestTheBotMoveLedgerIsSealedInEveryMode:
 
         real = tmp_path / "real-kiro"
         (real / "mates").mkdir(parents=True)
+        (real / "mates" / "revoked-approvals.json").write_text("{}\n", encoding="utf-8")
+        (real / "mates" / "revoked-approvals.next.json").write_text("{}\n", encoding="utf-8")
         (real / "mates" / "migrated.json").write_text("{}\n", encoding="utf-8")
         link = tmp_path / "kiro-link"
         link.symlink_to(real, target_is_directory=True)
@@ -1530,9 +1549,20 @@ class TestTheBotMoveLedgerIsSealedInEveryMode:
         resolved = str(real / "mates" / "migrated.json")
         assert self._ledger() == lexical
 
-        assert sandbox._resolved_mate_ledger_targets() == [lexical, resolved]
+        resolved_journal = str(real / "mates" / "revoked-approvals.next.json")
+        resolved_revoked = str(real / "mates" / "revoked-approvals.json")
+        assert sandbox._resolved_mate_ledger_targets() == [
+            lexical,
+            resolved,
+            str(link / "mates" / "revoked-approvals.json"),
+            resolved_revoked,
+            str(link / "mates" / "revoked-approvals.next.json"),
+            resolved_journal,
+        ]
         profile = sandbox._build_seatbelt_profile("strict")
         assert f'(deny file-write* (literal "{resolved}"))' in profile
+        assert f'(deny file-write* (literal "{resolved_revoked}"))' in profile
+        assert f'(deny file-write* (literal "{resolved_journal}"))' in profile
 
     @_POSIX_ONLY
     @pytest.mark.parametrize("mode", _MODES)
@@ -1573,7 +1603,7 @@ class TestTheBotMoveLedgerIsSealedInEveryMode:
         ledger = self._ledger()
         assert not os.path.lexists(ledger)
 
-        assert sandbox._materialize_mate_ledger() == [ledger]
+        assert sandbox._materialize_mate_ledger() == [ledger, self._revoked(), self._journal()]
         with open(ledger, "rb") as fh:
             assert fh.read() == b"{}\n"
         assert os.stat(ledger).st_mode & 0o777 == 0o600

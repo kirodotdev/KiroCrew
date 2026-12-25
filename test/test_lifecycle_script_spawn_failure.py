@@ -35,6 +35,7 @@ async def test_a_spawn_that_fails_is_a_failed_script(
     monkeypatch.setattr(lifecycle_scripts, "wrap_argv", lambda argv, **k: (argv, str(wrapper_file)))
     monkeypatch.setattr(lifecycle_scripts, "cgroup_scope_argv", lambda argv: argv)
     monkeypatch.setattr(lifecycle_scripts.platform_compat, "IS_POSIX", True)
+    monkeypatch.setattr(lifecycle_scripts, "hook_bash", lambda: "/bin/bash")
 
     async def _spawn(*argv, **kwargs):
         raise error
