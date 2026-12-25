@@ -57,6 +57,8 @@ from prepare_pr_prove_helpers import (
 from python_script_child import PythonScriptChild
 from skill_script_helpers import no_bytecode
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 # A cold interpreter start per case, fanned out to several workers at once, stalls a
 # whole shard (D8). So every prove.py run here goes through one child, and the group
 # keeps the module, with the pytest runs prove.py starts, on one worker.
@@ -213,6 +215,78 @@ def test_a_red_baseline_is_refused_before_mutating(tmp_path: Path) -> None:
     assert r.returncode == EXIT_BASELINE_RED, r.stdout + r.stderr
 
 
+def _an_interpreter_without_pytest(root: Path) -> Path:
+    """A bare virtual environment's interpreter: the standard library and nothing else."""
+    venv = root / "bare-venv"
+    subprocess.run(
+        [sys.executable, "-I", "-m", "venv", "--without-pip", str(venv)],
+        check=True,
+        capture_output=True,
+        cwd=str(root),
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    if os.name == "nt":
+        return venv / "Scripts" / "python.exe"
+    return venv / "bin" / "python"
+
+
+def test_an_interpreter_without_pytest_is_an_environment_error(tmp_path: Path) -> None:
+    """pytest that never starts says nothing about the tests, so it is no red baseline."""
+    repo = _repo(tmp_path)
+    (repo / "mod.py").write_text(_FIXED_MOD)
+    (repo / "test_mod.py").write_text(_FIXED_TEST)
+    _git(repo, "commit", "-aqm", "fix off-by-one")
+    python = _an_interpreter_without_pytest(tmp_path)
+
+    r = subprocess.run(
+        [str(python), PROVE, "--base", "main"],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+
+    assert r.returncode == EXIT_ENV, r.stdout + r.stderr
+    assert "BASELINE_RED" not in r.stdout
+    assert str(python) in r.stderr
+    assert "No module named pytest" in r.stderr
+
+
+def test_a_changed_test_file_that_holds_no_test_is_an_environment_error(
+    tmp_path: Path,
+) -> None:
+    """pytest exits 5 when it collects nothing; no test failed, so the baseline is not red."""
+    repo = _repo(tmp_path)
+    (repo / "mod.py").write_text(_FIXED_MOD)
+    (repo / "test_helpers.py").write_text("EXPECTED = 'c'\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "fix off-by-one with a helper and no test")
+
+    r = _run(repo)
+
+    assert r.returncode == EXIT_ENV, r.stdout + r.stderr
+    assert "BASELINE_RED" not in r.stdout
+    assert "no test" in r.stderr
+
+
+def test_a_session_hook_that_fails_a_passing_run_is_a_red_baseline(tmp_path: Path) -> None:
+    """pytest exits 1 with every test passed when a hook fails the session; that is red."""
+    repo = _repo(tmp_path)
+    (repo / "mod.py").write_text(_FIXED_MOD)
+    (repo / "test").mkdir()
+    (repo / "test" / "conftest.py").write_text(
+        "def pytest_sessionfinish(session, exitstatus):\n    session.exitstatus = 1\n"
+    )
+    (repo / "test" / "test_mod.py").write_text(_FIXED_TEST)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "fix off-by-one under a hook that fails the session")
+
+    r = _run(repo)
+
+    assert r.returncode == EXIT_BASELINE_RED, r.stdout + r.stderr
+
+
 def test_uncommitted_edits_in_files_under_proof_are_refused(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     (repo / "mod.py").write_text("def last_char(s):\n    return s[len(s) - 1]\n")
@@ -242,6 +316,7 @@ def test_pytest_runs_with_bytecode_writing_disabled(monkeypatch, tmp_path: Path)
 
     class _Done:
         returncode = 0
+        stderr = ""
 
     def fake_run(cmd, **kwargs):
         seen.update(kwargs)
@@ -251,6 +326,25 @@ def test_pytest_runs_with_bytecode_writing_disabled(monkeypatch, tmp_path: Path)
     prove.run_pytest(Path("/nonexistent"), ["test_mod.py"], tmp_path / "x.json")
 
     assert seen["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
+
+
+def test_a_run_retains_only_the_last_stderr_line_within_the_cap(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Every run's stderr stays on disk until the proof ends, so only the line read is kept."""
+    prove = _load_prove()
+    last_line = "E" * (prove._MAX_STDERR_TAIL_CHARS * 2)
+
+    class _Done:
+        returncode = 2
+        stderr = "noise\n" * 1000 + last_line + "\n\n"
+
+    monkeypatch.setattr(prove.subprocess, "run", lambda cmd, **kwargs: _Done())
+    report = tmp_path / "x.json"
+    prove.run_pytest(Path("/nonexistent"), ["test_mod.py"], report)
+
+    kept = prove._stderr_file(report).read_text(encoding="utf-8")
+    assert kept == last_line[: prove._MAX_STDERR_TAIL_CHARS]
 
 
 def test_a_non_python_production_file_is_still_reverted(tmp_path: Path) -> None:

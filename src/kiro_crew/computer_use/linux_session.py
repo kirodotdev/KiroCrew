@@ -88,9 +88,10 @@ _T = TypeVar("_T")
 #: The whole classification for setup: the X handshake, three requests and the
 #: session-bus questions.
 CLASSIFY_DEADLINE_SECS = 3.0
-#: Numeric /proc entries read when looking for an X server process. A scan that
-#: reaches this many proves nothing: an Xwayland check refuses the display, and the
-#: search for a service-started gateway's display (``x11_discovery``) finds none.
+#: This user's /proc entries read when looking for an X server process; another
+#: user's cost one owner read each and do not count. A scan that passes this many
+#: proves nothing: an Xwayland check refuses the display, and the search for a
+#: service-started gateway's display (``x11_discovery``) finds none.
 MAX_PROC_SCAN = 32768
 #: Bytes of one /proc/<pid>/cmdline read.
 MAX_CMDLINE_BYTES = 65536
@@ -486,6 +487,15 @@ def _process_uid(entry: os.DirEntry[str]) -> int | None:
         return None
 
 
+def candidate_deadline(deadline: float, clock: Callable[[], float]) -> float:
+    """When a /proc walk that only lists candidates stops: half of the time left to *deadline*.
+
+    The other half stays for trying what the walk, or a step before it, found.
+    """
+    now = clock()
+    return now + (deadline - now) / 2
+
+
 def server_argvs(
     names: frozenset[bytes],
     *,
@@ -503,8 +513,8 @@ def server_argvs(
 
     The command line is read only where the kernel name allows it: reading another
     process's command line waits on its memory lock, which a busy process can hold,
-    and its name never does. A scan that reaches :data:`MAX_PROC_SCAN` entries or
-    *deadline* raises :class:`ProcScanIncomplete`.
+    and its name never does. A scan that passes :data:`MAX_PROC_SCAN` processes that
+    count, or that reaches *deadline* at any entry, raises :class:`ProcScanIncomplete`.
     """
     try:
         entries = os.scandir(proc_root)
@@ -515,11 +525,13 @@ def server_argvs(
         for entry in entries:
             if not (entry.name.isascii() and entry.name.isdecimal()):
                 continue
-            scanned += 1
-            if scanned > MAX_PROC_SCAN or clock() >= deadline:
+            if clock() >= deadline:
                 raise ProcScanIncomplete()
             if uid is not None and _process_uid(entry) != uid:
                 continue
+            scanned += 1
+            if scanned > MAX_PROC_SCAN:
+                raise ProcScanIncomplete()
             comm = _comm(entry.path)
             if comm is not None and comm not in names:
                 continue

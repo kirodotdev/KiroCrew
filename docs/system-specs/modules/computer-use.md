@@ -1159,7 +1159,7 @@ and gives a downstream edition one place to reintroduce a decision.
 | Stale / drifted element index | `index` + `service.verify_fingerprint`, or the backend's own lookup (`lookup_checks_drift`, mapped by `service.drift_refusal`) | Correctness, not authorization: acting on a stale index clicks the wrong control. |
 | Credential-shaped output | `policy.redact_result` | The repo-wide egress control every other surface already runs. Applied to the action HEADER as well as the tree — the header interpolates app-supplied text (a process name), so it was an unredacted egress path on its own. |
 | Indexless keyboard input | `tools._ELEMENT_REQUIRED_TOOLS` | `computer_type_text` / `computer_press_key` REQUIRE `element_index`. An unnamed target has no role or subrole, so the password-field check above has nothing to inspect and the keystroke would land in whatever the app happened to have focused. `press_key("tab")` is included because it can *move* focus onto a password box. An earlier draft of this document listed this under "no longer refuses"; that was never implemented, and the doc was the thing that was wrong. |
-| A Windows chord that acts on the whole desktop | `policy.check_session_chord`, in `service.press_key` | On Windows a key press reaches the shell whichever window holds focus, so these chords act on the user's desktop, not in the target app. The closed set `policy.SESSION_CHORDS` refuses before any input, on every Windows driver, and the refusal names the effect: `win+d`, `win+m`, `win+shift+m`, `win+comma` and `win+home` hide or show every window; `alt+tab`, `alt+shift+tab`, `alt+esc`, `alt+shift+esc`, `ctrl+alt+tab`, `win+tab`, `win+t`, `win+b`, `win+<digit>` and `win+ctrl+<digit>` switch the user's front app; `win+ctrl+left`, `win+ctrl+right`, `win+ctrl+d` and `win+ctrl+f4` switch, add or close a virtual desktop; `win+shift+<digit>` and `win+ctrl+shift+<digit>` start a taskbar app; `ctrl+esc`, `ctrl+shift+esc`, `win+e`, `win+r`, `win+s`, `win+x`, `win+i`, `win+a`, `win+n`, `win+v`, `win+g`, `win+h`, `win+k`, `win+p`, `win+u`, `win+c`, `win+shift+s`, `win+space`, `win+period`, `win+ctrl+enter`, `win+alt+d` and `win+alt+<digit>` open a system surface over the user's app; `win+l` locks the session. A bad row refuses every Windows key press. A chord is matched as `keymap.parse_spec` returns it, so an alias (`option+tab`, `cmd+esc`) or an implied shift (`win+M`) is its row's chord, and a spec with a capital letter is also matched in lowercase, so `win+L` is refused as `win+l` is. `win` alone is not a key the grammar names, so the parser refuses it. Other `win` chords, and every chord on macOS and Linux, are unchanged. No setting turns it off. Pinned by `test_computer_use_session_chords.py`. |
+| A Windows chord that acts on the whole desktop | `policy.check_session_chord`, in `service.press_key` | On Windows a key press reaches the shell whichever window holds focus, so these chords act on the user's desktop, not in the target app. The closed set `policy.SESSION_CHORDS` refuses before any input, on every Windows driver, and the refusal names the effect: `win+d`, `win+m`, `win+shift+m`, `win+comma` and `win+home` hide or show every window; `alt+tab`, `alt+shift+tab`, `alt+esc`, `alt+shift+esc`, `ctrl+alt+tab`, `win+tab`, `win+t`, `win+b`, `win+<digit>` and `win+ctrl+<digit>` switch the user's front app; `win+ctrl+left`, `win+ctrl+right`, `win+ctrl+d` and `win+ctrl+f4` switch, add or close a virtual desktop; `win+shift+<digit>` and `win+ctrl+shift+<digit>` start a taskbar app; `ctrl+esc`, `ctrl+shift+esc`, `win+e`, `win+r`, `win+s`, `win+q`, `win+x`, `win+i`, `win+a`, `win+n`, `win+v`, `win+g`, `win+h`, `win+k`, `win+p`, `win+u`, `win+c`, `win+shift+s`, `win+space`, `win+period`, `win+ctrl+enter`, `win+alt+d` and `win+alt+<digit>` open a system surface over the user's app; `win+l` locks the session. A bad row refuses every Windows key press. A chord is matched as `keymap.parse_spec` returns it, so an alias (`option+tab`, `cmd+esc`) or an implied shift (`win+M`) is its row's chord, and a spec with a capital letter is also matched in lowercase, so `win+L` is refused as `win+l` is. `win` alone is not a key the grammar names, so the parser refuses it. Other `win` chords, and every chord on macOS and Linux, are unchanged. No setting turns it off. Pinned by `test_computer_use_session_chords.py`. |
 | A macOS Cmd chord that is a menu shortcut of a background native app | `menu_bar_macos.background_chord_refusal`, in `macos_driver.press_key` | macOS hands a Cmd shortcut to the frontmost app, so one posted to a background app can do nothing while the result says it was sent. Before the post, a Cmd chord to an app that does not read as frontmost, is not a browser and is not an Electron app is matched against the app's menu shortcuts; a match refuses, naming the item and whether it is enabled, and no key is sent. The rule and what keeps the key route are under [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_menu_chords_macos.py`. |
 | A macOS character key the current keyboard layout does not type | `macos_keyboard_layout.parse_key`, in `macos_driver.press_key` | A macOS key code is a key position on a US keyboard, so on a French layout `cmd+a` sent on the US code arrives as Cmd+Q, and on a German one `cmd+z` arrives as Cmd+Y. A character key goes on the key that types it on the current layout; a character no key of it types with or without Shift, or a layout that cannot be read, refuses with nothing sent and no menu or focus read, because the US code would press a different key. Named keys are not asked. See [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_macos_keyboard_layout.py`. |
 | Launch query that is not a name | `floors.check_launch_query`, in `service.launch_app` | A path, a flag or a URL would make `computer_launch_app` run an arbitrary program. Checked before any driver is called, so it holds for every driver, not only for the ones whose catalog happens to match no path. Shell syntax is refused only on the downloaded driver's backend, whose driver accepts a command line: a native driver compares the query with its catalog's names, and an installed app's name can hold `&`. |
@@ -6394,9 +6394,11 @@ uses is Pillow, for the JPEG).
   a refused cookie and a timeout are `no_desktop_session`. The `Xwayland` scan
   reads each process's kernel name first and its command line only when that
   name is `Xwayland` or unreadable, since a command-line read waits on the
-  process's memory lock. It stops at the connect deadline or after
-  `MAX_PROC_SCAN` entries, and a scan that stopped proves nothing, so the display
-  is `unsupported_session` (`R_PROC_SCAN`). The two codes equal
+  process's memory lock. It looks at each entry's owner first
+  and counts only this user's processes, so other users' processes never use up the
+  cap. It stops at the connect deadline, which covers every entry, or past
+  `MAX_PROC_SCAN` processes of this user, and a scan that stopped proves nothing, so
+  the display is `unsupported_session` (`R_PROC_SCAN`). The two codes equal
   `setup.PROBLEM_UNSUPPORTED_SESSION` and `setup.PROBLEM_NO_DESKTOP_SESSION`, and a
   pin test holds them equal.
 - **Routes** (the route classifier, `SessionVerdict.route`). Two signals decide the
@@ -6679,8 +6681,10 @@ uses is Pillow, for the JPEG).
   overlay names only the file. A found display is classified like any other: a
   network display gets `R_TCP`, and an Xwayland one route `wx`, observed with no
   raw input. The /proc scan is `linux_session.server_argvs`, the Xwayland check's
-  scan too, bounded by `MAX_PROC_SCAN` and the classify deadline
-  (`CLASSIFY_DEADLINE_SECS`), and a scan that stopped finds nothing. When it found
+  scan too, bounded by `MAX_PROC_SCAN` of this user's processes and the classify
+  deadline (`CLASSIFY_DEADLINE_SECS`), and a scan that stopped finds nothing. Beside a
+  compositor it did use the scan gets half of the time left, so the compositor can
+  still be tried. When it found
   no display and its scan stopped, the environment comes back as a
   `desktop_session.DiscoveredEnv` with `search_cut`, and the refusal is
   `R_DISPLAY_SEARCH_CUT`, which says the search did not finish, instead of
@@ -6719,9 +6723,10 @@ uses is Pillow, for the JPEG).
   exec-time environment of this user's own processes, for a gateway started over
   ssh or as a unit with none of those, such as one whose desktop's user bus listens
   at a private path. Last comes the X root window's `AT_SPI_BUS` property, which
-  names the a11y bus itself. The /proc scan reads at most `MAX_PROC_SCAN` entries
-  and stops at the deadline. It reads a process only while its entry belongs to
-  this uid, checked again once the read is done, so a pid another user took over in
+  names the a11y bus itself. The /proc scan ranks at most `MAX_PROC_SCAN`
+  processes of this uid, not counting other users', and stops at half of the time
+  left (`linux_session.candidate_deadline`), so those it ranked are still tried. It
+  reads a process only while its entry belongs to this uid, checked again once the read is done, so a pid another user took over in
   between is dropped. It asks
   `at-spi-bus-launcher` first (`launch_linux.exe_name`), then the session leaders,
   then the rest, each oldest first (`platform_compat.read_proc_stat`), so the
@@ -7184,7 +7189,16 @@ uses is Pillow, for the JPEG).
   such as the AltGr `@` of a German layout, refuses with nothing sent
   (`x11_input.ERR_UNMAPPED_GLYPH`), never as Shift and the US key. A written
   `shift+2` names the `2` key and stays Shift+2 on every layout, as `shift+i`
-  stays Shift and the `i` key.
+  stays Shift and the `i` key. A chord that holds Ctrl, Alt or Super and whose key
+  the active layout does not have, such as `ctrl+s` while the Russian layout of a
+  `us,ru` keyboard is active, takes the key from the other layout and leaves the
+  active one as it is (`x11_input.Keymap.shortcut_lookup`), because an app matches
+  a shortcut against every layout of the pressed key. It does so only when the
+  active layout types a non-Latin letter or vowel sign on that key. Where it types a
+  Latin letter, a digit, a sign or a tone mark (`q` is `;` on a Greek layout, `[` is
+  `ğ` on a Turkish one), the app could read another chord
+  than the one named, so the chord refuses. Bare keys, shifted keys and typed text
+  follow the active layout alone.
 - **Capture** (`x11_capture`, route `x` alone). In order: a hidden or unmapped window is
   `minimized`, a window any other toplevel overlaps is `obscured` (GetImage would
   return that window's pixels). So is a window that another one stacked above it

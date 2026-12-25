@@ -142,6 +142,7 @@ async def test_an_update_holding_back_an_api_entry_rings_one_note(tmp_path, app_
     assert "Display Name" not in note["title"] + note["body"]
     assert note["i18n"] == {"id": "app_permissions_waiting", "params": {"name": APP}}
     assert not note.get("actions")
+    assert note["waits_on_person"] is True
     assert note["key"] == f"app-permissions-waiting:{APP}"
     assert note_mod.waiting_permissions(APP) == {"api": [NEW_API]}
 

@@ -4756,6 +4756,7 @@
         "chat_stopped_busy_body": "聊天一直处于忙碌状态，无法恢复。请打开聊天，开始新的聊天。",
         "chat_stopped_refused_body": "模型拒绝回答，聊天已停止。请打开聊天查看原因。",
         "chat_stopped_stalled_body": "聊天已停滞且无法恢复。请打开聊天，开始新的聊天。",
+        "chat_stopped_time_limit_body": "已达到时间上限。打开聊天查看详情。",
         "chat_stopped_step_limit_body": "代理达到了步数上限。请打开聊天查看停在了哪里。",
         "folder_agent_label_title": "检查文件夹的默认智能体",
         "folder_agent_label_body": "这些文件夹的默认智能体与某个 Bot 同名，但其中的新聊天不会在该 Bot 上运行：{{folders}}。要使用该 Bot，请在文件夹设置中把它选为默认智能体。",
@@ -4920,6 +4921,35 @@
       },
       "notificationCard": {
         "from_app": "来自 {{name}}"
+      },
+      "notificationInbox": {
+        "approve_leads_to": "批准本次：这一次调用现在运行。下一次需要审批的调用仍会再问你。",
+        "approve_request_leads_to": "批准：上面的请求现在运行。之后需要审批的请求仍会再问你。",
+        "approve_session_leads_to": "{{button}}：上面的请求现在运行。之后同类的请求在本会话结束前都会直接运行，不再问你。",
+        "bell_count_other": "{{count}} 件事等你回应",
+        "brief_background": "背景",
+        "brief_consequences": "后果",
+        "brief_last_reply": "最后回复",
+        "brief_truncated": "此处已截短，完整内容请打开聊天查看。",
+        "brief_reason_given": "给出的理由",
+        "brief_why_you": "为什么需要你",
+        "brief_you_asked": "你的请求",
+        "done": "完成",
+        "mark_read_leads_to": "标为已读：只把这条通知移出列表。不会取消任何事，事情仍在等你处理。",
+        "continue_in_task_runner": "在 Task Runner 中继续",
+        "done_failed": "无法把“{{title}}”移出列表，请重试。",
+        "decision_not_taken": "你对“{{title}}”的决定没有生效：这个请求已在别处决定或已先结束。",
+        "brief_load_failed": "无法加载这一项的背景，你仍然可以回答。",
+        "done_unknown": "无法确认你能否把它移出列表。确认后会显示按钮。",
+        "chat_only": "只能在它所在的聊天中回应。",
+        "chat_only_options": "部分选项只能在聊天中回复。",
+        "empty": "没有等你回应的事",
+        "open_chat": "打开聊天",
+        "reject_leads_to": "拒绝本次：这次调用不会运行，代理会收到你的拒绝。它可以再问一次，或换一种做法。",
+        "reject_request_leads_to": "拒绝：这个请求不会运行，发起它的一方会收到你的拒绝。",
+        "row_meta": "{{chat}} · {{time}}",
+        "title": "等你回应",
+        "waiting_title": "等你回复"
       }
     },
     "onboardingChapterShell": {
@@ -5269,7 +5299,8 @@
       "question_x_of_y": "问题 {{current}} / {{total}}",
       "submit": "提交",
       "select_one_rule": "选择一个选项。再次选择可清除。",
-      "select_many_rule": "选择一个或多个选项。"
+      "select_many_rule": "选择一个或多个选项。",
+      "recommended": "推荐"
     },
     "queueStack": {
       "cancel_and_move_back_to_input": "取消并退回到输入框",
@@ -7414,6 +7445,7 @@
       "select_pick_named": "你问的是“{{name}}”。",
       "predicate_goal_loop_running": "这个会话里没有正在运行的目标循环，所以没有可暂停的。",
       "predicate_monitor_running": "这个会话没有正在运行的监控，所以没有可停止的。",
+      "predicate_smart_notification_on": "智能通知已关闭，所以铃铛列出所有通知。要只列出等你处理的事项，请在 设置 → 通知 中开启它。",
       "select_the_only_one_tick": "勾选“{{name}}”的复选框，这个列表里只有它一个。勾选后指引会继续。",
       "select_the_only_one_app": "打开“{{name}}”卡片上的 ⋯ 菜单，这个列表里只有它一个应用。菜单打开后指引会继续。"
     },
@@ -10247,6 +10279,8 @@
       "recoveryCard": {
         "action_not_taken": "未执行操作",
         "announced_no_action_continuing": "已声明但未执行 · 已自动发送续接指令",
+        "approval_answered_no": "已拒绝",
+        "approval_answered_yes": "已批准",
         "backend_error_continuing": "后端错误 · 已自动发送续接指令",
         "cancelled_continuing": "已取消停滞的工具调用 · 已自动发送续接指令",
         "command_finished": "命令已结束",
@@ -10566,6 +10600,7 @@
       },
       "toolCallLine": {
         "answers_load_failed": "无法加载回答。请检查与网关的连接，然后重试。",
+        "did_not_run_waiting_for_approval": "未运行：当时正在等待审批",
         "diff_truncated": "diff 已截断",
         "edit_count_other": "{{count}} 处编辑",
         "edit_n_of_m": "第 {{n}} 处编辑，共 {{total}} 处",
@@ -11326,7 +11361,8 @@
         "outcome_kept": "已保留。现在这就是正式页面。",
         "outcome_discarded": "已丢弃。正式页面没有变化。",
         "outcome_closed": "预览已结束。现在这就是正式页面。",
-        "outcome_undo": "想撤销，就让 {{name}} 恢复之前的仪表板。"
+        "outcome_undo": "想撤销，就让 {{name}} 恢复之前的仪表板。",
+        "outcome_refresh_failed": "重启 {{productName}}，以完成清理这个页面的旧刷新任务。"
       },
       "browserLiveStage": {
         "stage_load_failed": "无法加载代理浏览器视图。请检查与网关的连接，然后重试。",
@@ -12751,6 +12787,7 @@
         "in_use": "正在使用。",
         "in_use_status": "正在使用。{{status}}",
         "install_check_failed": "无法检查本机是否已安装。",
+        "saved_path_unread": "无法检查是否有新安装的程序。请退出启动了 {{productName}} 的终端或桌面应用，然后重新启动 {{productName}}。",
         "install_check_failed_can_still_switch": "无法检查本机是否已安装。仍然可以切换到它。如果未安装，会话启动时会说明。",
         "kas_kiro_agent": "Kiro Agent",
         "kiro_cli": "Kiro CLI",
@@ -14874,6 +14911,7 @@
         "import_crons_unrunnable_merge": "其中，运行 shell 命令的任务无法在 Windows 上运行。将每个新任务重新创建为脚本定时任务或消息定时任务，不要恢复它。",
         "import_hooks_disabled": "这些 Hooks 会运行 shell 命令，因此导入后已禁用：{{names}}。逐个检查，然后在{{link}}页面启用。",
         "import_mcp_servers_disabled": "这些 MCP 服务器可以运行命令或连接 URL，因此导入后已禁用：{{names}}。在 {{link}}页面逐个检查每个服务器。",
+        "import_mcp_servers_left_on": "这些 MCP 服务器的设置与之前相同，仍保持启用：{{names}}。归档可能替换了其中某个服务器运行的文件。在 {{link}}页面逐个检查每个服务器。",
         "import_settings_kept": "此安装保留了{{files}}。如需改用归档版本，请把模式改为“替换”，勾选“同时用归档中的设置和 hooks 替换我的设置和 hooks”后重新导入。“替换”会先备份此安装。",
         "import_settings_kept_in_replace": "此安装保留了{{files}}。如需改用归档版本，请勾选“同时用归档中的设置和 hooks 替换我的设置和 hooks”后重新导入。",
         "import_settings_kept_replace": "此安装保留了自己的{{files}}。如需改用归档中的，请把“选择文件”旁的“合并”改为“替换”，然后重新导入。“替换”会先备份此安装，再用归档中的设置覆盖它的设置。",
@@ -17661,6 +17699,10 @@
         "owner_only": "只有 Crew 所有者可以管理远程团队。"
       },
       "notificationsPanel": {
+        "smart_notification": "智能通知",
+        "smart_notification_hint": "铃铛只列出所有聊天中等你回应的事，例如审批、提问和选择。大多数都可以直接在那里回应。定时任务自己发到聊天应用的消息仍会送达。",
+        "smart_notification_hides": "不需要你处理的通知都会隐藏，也不再提醒，包括定时任务失败和任务失败。失败仍可在“日程”和 Task Runner 页面看到；关闭此开关后，隐藏的通知会重新显示。",
+        "smart_notification_save_failed": "无法更改智能通知，请重试。",
         "deliver_floor_all": "所有优先级",
         "deliver_floor_critical": "仅紧急",
         "deliver_floor_default": "默认和紧急",

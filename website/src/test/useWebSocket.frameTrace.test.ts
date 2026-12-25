@@ -1071,6 +1071,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query resetQueries ["file-diff-summary"]',
     'query resetQueries ["file-diff-hunks"]',
     'query resetQueries ["file-diff-lines"]',
+    'query resetQueries ["notifications","inbox"]',
   ],
   "credential_redaction_changed without a boolean": [
     'query invalidateQueries ["credential-redaction"]',
@@ -1079,6 +1080,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query resetQueries ["file-diff-summary"]',
     'query resetQueries ["file-diff-hunks"]',
     'query resetQueries ["file-diff-lines"]',
+    'query resetQueries ["notifications","inbox"]',
   ],
   "skills.pending_changed": [
     'query invalidateQueries ["skills-pending"]',
@@ -1126,6 +1128,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
   ],
   "session_summary": [
     'query invalidateQueries ["session-summary","slot-a"]',
+    'query invalidateQueries ["notifications","inbox"]',
   ],
   "pins_changed": [
     'query invalidateQueries ["chat-pins","slot-a"]',
@@ -1472,6 +1475,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
   ],
   "chat_status and variant switch": [
     'action chat/refreshSlot/pending',
+    'query invalidateQueries ["notifications","inbox"]',
     'frame',
     'cancel-frame 1',
     'action stream/flush {"slots":[{"slot":"slot-a","status":{"content":false,"thinking":false,"label":{"kind":"thinking","label":"Compacting"}}}],"subagents":[],"recency":[]}',
@@ -1661,6 +1665,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'cancel-frame 1',
     'action dashboard/sseConnected undefined',
     'query invalidateQueries ["session-summary"]',
+    'query invalidateQueries ["notifications","inbox"]',
     'query invalidateQueries ["chat-pins"]',
     'query resetQueries ["dashboard-card"]',
     'query invalidateQueries ["command-center"]',
@@ -1746,6 +1751,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries ["shared-crew"] {"cancelRefetch":false}',
     'action dashboard/sseConnected undefined',
     'query invalidateQueries ["session-summary"]',
+    'query invalidateQueries ["notifications","inbox"]',
     'query invalidateQueries ["chat-pins"]',
     'query resetQueries ["dashboard-card"]',
     'query invalidateQueries ["command-center"]',

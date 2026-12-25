@@ -181,6 +181,7 @@ def _register_pending_skill_hooks(state: DashboardState) -> None:
                                 "skills", title, body, payload, url=review_url, actions=actions
                             )
                             note.no_sound = True
+                            note.waits_on_person = True
                             state.notification_bus.push(note)
                         except NotificationValidationError:
                             # Dropped, as notify() drops an invalid note; the queue

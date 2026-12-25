@@ -4756,6 +4756,7 @@
         "chat_stopped_busy_body": "チャットが使用中のままで、復旧できませんでした。チャットを開いて新しいチャットを開始してください。",
         "chat_stopped_refused_body": "モデルが回答を拒否したため、チャットが停止しました。チャットを開いて理由を確認してください。",
         "chat_stopped_stalled_body": "チャットが停滞し、復旧できませんでした。チャットを開いて新しいチャットを開始してください。",
+        "chat_stopped_time_limit_body": "制限時間です。開いて確認してください。",
         "chat_stopped_step_limit_body": "エージェントがステップ数の上限に達しました。チャットを開いて、どこで止まったか確認してください。",
         "folder_agent_label_title": "フォルダーのデフォルトエージェントを確認",
         "folder_agent_label_body": "これらのフォルダーのデフォルトエージェントは Bot と同じ名前ですが、新しいチャットはその Bot では実行されません：{{folders}}。その Bot を使うには、フォルダーの設定でデフォルトエージェントとして選択してください。",
@@ -4920,6 +4921,35 @@
       },
       "notificationCard": {
         "from_app": "{{name}} から"
+      },
+      "notificationInbox": {
+        "approve_leads_to": "今回のみ承認：この呼び出しが今すぐ実行されます。次に承認が必要な呼び出しでは、また確認されます。",
+        "approve_request_leads_to": "承認：上のリクエストを今すぐ実行します。後で承認が必要なリクエストは、もう一度確認します。",
+        "approve_session_leads_to": "{{button}}：上のリクエストを今すぐ実行します。同じ種類のリクエストは、以後このセッションが終わるまで確認せずに実行します。",
+        "bell_count_other": "対応待ち {{count}} 件",
+        "brief_background": "経緯",
+        "brief_consequences": "結果",
+        "brief_last_reply": "最後の返信",
+        "brief_truncated": "ここでは省略しています。続きはチャットを開いて確認してください。",
+        "brief_reason_given": "提示された理由",
+        "brief_why_you": "あなたが必要な理由",
+        "brief_you_asked": "あなたの依頼",
+        "done": "完了",
+        "mark_read_leads_to": "既読にする：この通知をリストから外すだけです。何もキャンセルされず、作業は引き続きあなたの対応を待ちます。",
+        "continue_in_task_runner": "Task Runner で続ける",
+        "done_failed": "「{{title}}」をリストから外せませんでした。もう一度お試しください。",
+        "decision_not_taken": "「{{title}}」への判断は反映されませんでした。リクエストは別の場所で判断されたか、先に終了しました。",
+        "brief_load_failed": "この項目の経緯を読み込めませんでした。回答はそのままできます。",
+        "done_unknown": "これをリストから外せるか確認できませんでした。確認できるとボタンが表示されます。",
+        "chat_only": "これには該当のチャットでのみ回答できます。",
+        "chat_only_options": "一部の選択肢はチャット内でのみ回答できます。",
+        "empty": "対応待ちのものはありません",
+        "open_chat": "チャットを開く",
+        "reject_leads_to": "今回のみ拒否：この呼び出しは実行されず、エージェントに伝えられます。エージェントは再度確認するか、別の方法を試せます。",
+        "reject_request_leads_to": "却下：このリクエストは実行されず、依頼元には却下されたことが伝えられます。",
+        "row_meta": "{{chat}} · {{time}}",
+        "title": "あなたの対応待ち",
+        "waiting_title": "返信待ち"
       }
     },
     "onboardingChapterShell": {
@@ -5269,7 +5299,8 @@
       "question_x_of_y": "質問 {{current}} / {{total}}",
       "submit": "送信",
       "select_one_rule": "オプションを1つ選択してください。もう一度選択すると解除されます。",
-      "select_many_rule": "オプションを1つ以上選択してください。"
+      "select_many_rule": "オプションを1つ以上選択してください。",
+      "recommended": "おすすめ"
     },
     "queueStack": {
       "cancel_and_move_back_to_input": "キャンセルして入力に戻る",
@@ -7414,6 +7445,7 @@
       "select_pick_named": "お尋ねのものは「{{name}}」です。",
       "predicate_goal_loop_running": "このチャットでは目標ループが動いていないので、一時停止するものはありません。",
       "predicate_monitor_running": "このチャットを見守っているモニターはないので、停止するものはありません。",
+      "predicate_smart_notification_on": "スマート通知がオフなので、ベルにはすべての通知が表示されます。あなたを待っているものだけを表示するには、設定 → 通知でオンにしてください。",
       "select_the_only_one_tick": "この一覧で唯一の「{{name}}」のチェックボックスをオンにしてください。オンにするとガイドが続きます。",
       "select_the_only_one_app": "この一覧で唯一のアプリ「{{name}}」の ⋯ メニューを開いてください。メニューを開くとガイドが続きます。"
     },
@@ -10247,6 +10279,8 @@
       "recoveryCard": {
         "action_not_taken": "アクションは実行されませんでした",
         "announced_no_action_continuing": "宣言のみで未実行 · 継続を自動送信しました",
+        "approval_answered_no": "拒否済み",
+        "approval_answered_yes": "承認済み",
         "backend_error_continuing": "バックエンドエラー・継続を自動送信しました",
         "cancelled_continuing": "停止したツール呼び出しをキャンセルしました・継続を自動送信しました",
         "command_finished": "コマンドが終了しました",
@@ -10566,6 +10600,7 @@
       },
       "toolCallLine": {
         "answers_load_failed": "回答を読み込めませんでした。ゲートウェイへの接続を確認して、もう一度お試しください。",
+        "did_not_run_waiting_for_approval": "未実行: 承認待ちでした",
         "diff_truncated": "diff は切り詰められました",
         "edit_count_other": "{{count}} 件の編集",
         "edit_n_of_m": "編集 {{n}}/{{total}}",
@@ -11326,7 +11361,8 @@
         "outcome_kept": "残しました。これが今のライブページです。",
         "outcome_discarded": "破棄しました。ライブページは変わっていません。",
         "outcome_closed": "プレビューは終わりました。これが今のライブページです。",
-        "outcome_undo": "元に戻すには、{{name}} に前のダッシュボードに戻すよう頼んでね。"
+        "outcome_undo": "元に戻すには、{{name}} に前のダッシュボードに戻すよう頼んでね。",
+        "outcome_refresh_failed": "{{productName}} を再起動して、このページの古い更新ジョブの整理を終わらせてね。"
       },
       "browserLiveStage": {
         "stage_load_failed": "エージェントのブラウザー表示を読み込めませんでした。ゲートウェイへの接続を確認して、もう一度お試しください。",
@@ -12751,6 +12787,7 @@
         "in_use": "使用中。",
         "in_use_status": "使用中。{{status}}",
         "install_check_failed": "このマシンにインストールされているか確認できませんでした。",
+        "saved_path_unread": "新しいインストールを確認できませんでした。{{productName}} を起動したターミナルまたはデスクトップアプリを終了してから、{{productName}} をもう一度起動してください。",
         "install_check_failed_can_still_switch": "このマシンにインストールされているか確認できませんでした。それでも切り替えられます。未インストールなら、セッション開始時に知らせます。",
         "kas_kiro_agent": "Kiro Agent",
         "kiro_cli": "Kiro CLI",
@@ -14874,6 +14911,7 @@
         "import_crons_unrunnable_merge": "このうち、シェルコマンドを実行するジョブは Windows では実行できません。新しくインポートしたジョブはそれぞれ、再開せずにスクリプト cron ジョブまたはメッセージ cron ジョブとして作り直してください。",
         "import_hooks_disabled": "シェルコマンドを実行するため、無効の状態でインポートしたフック: {{names}}。それぞれを確認してから、「{{link}}」ページで有効にしてください。",
         "import_mcp_servers_disabled": "コマンドを実行したり URL に接続したりできるため、無効の状態でインポートした MCP サーバー: {{names}}。各サーバーを「{{link}}」ページで確認してください。",
+        "import_mcp_servers_left_on": "以前と同じ設定のため、有効のままの MCP サーバー: {{names}}。いずれかが実行するファイルがアーカイブのもので置き換えられた可能性があります。各サーバーを「{{link}}」ページで確認してください。",
         "import_settings_kept": "このインストールは自身の{{files}}を保持しました。代わりにアーカイブのものを使うには、モードを「置換」にして「自分の設定と hooks もアーカイブのもので置き換える」をオンにし、もう一度インポートしてください。「置換」は先にこのインストールをバックアップします。",
         "import_settings_kept_in_replace": "このインストールは自身の{{files}}を保持しました。代わりにアーカイブのものを使うには、「自分の設定と hooks もアーカイブのもので置き換える」をオンにして、もう一度インポートしてください。",
         "import_settings_kept_replace": "このインストールは自身の{{files}}を保持しました。代わりにアーカイブのものを使うには、「ファイルを選択」の横の「マージ」を「置換」に変えて、もう一度インポートしてください。「置換」はまずこのインストールをバックアップしてから、その設定をアーカイブの設定で上書きします。",
@@ -17661,6 +17699,10 @@
         "owner_only": "リモートのクルーを管理できるのは Crew のオーナーだけです。"
       },
       "notificationsPanel": {
+        "smart_notification": "スマート通知",
+        "smart_notification_hint": "ベルには、すべてのチャットのうち承認・質問・選択など、あなたの対応を待っているものだけが表示されます。ほとんどはその場で対応できます。ジョブ自身がチャットアプリに送るメッセージは引き続き届きます。",
+        "smart_notification_hides": "あなたの対応が要らない通知は、失敗したスケジュール済みジョブやタスクも含めて、表示されず音も鳴りません。失敗は「スケジュール」と「Task Runner」のページで引き続き確認でき、オフにすると非表示の通知も再び表示されます。",
+        "smart_notification_save_failed": "スマート通知を保存できませんでした。もう一度お試しください。",
         "deliver_floor_all": "すべての優先度",
         "deliver_floor_critical": "緊急のみ",
         "deliver_floor_default": "デフォルトと緊急",

@@ -7,6 +7,7 @@ import inspect
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard import deferred_approvals
 from kiro_crew.dashboard.chat_delivery import (
     EXPANSIONS_OFF_META_KEY,
     MIRROR_REPLY_ONLY_META_KEY,
@@ -524,7 +525,9 @@ def _wt_maybe_cadence(turn) -> None:
 
 
 def _wt_note_approved(turn, event) -> None:  # noqa: ANN001 -- ACP event union
-    """Count one approved coding call without retaining its id."""
+    """Count one approved coding call without retaining its id, and spend the answer a
+    person gave this call after an earlier turn went on without it."""
+    deferred_approvals.note_call_approved(turn.slot, event)
     if turn._wt_deciding_coding:
         turn._wt_coded_this_turn = True
         _wt_maybe_cadence(turn)

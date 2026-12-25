@@ -4926,6 +4926,7 @@
         "chat_stopped_busy_body": "El chat siguió ocupado y no pudo recuperarse. Abre el chat para iniciar uno nuevo.",
         "chat_stopped_refused_body": "El modelo se negó a responder y el chat se detuvo. Abre el chat para ver por qué.",
         "chat_stopped_stalled_body": "El chat se atascó y no pudo recuperarse. Abre el chat para iniciar uno nuevo.",
+        "chat_stopped_time_limit_body": "Se agotó el tiempo. Abre para ver más.",
         "chat_stopped_step_limit_body": "El agente alcanzó su límite de pasos. Abre el chat para ver dónde se detuvo.",
         "folder_agent_label_title": "Revisa el agente predeterminado de una carpeta",
         "folder_agent_label_body": "El agente predeterminado de estas carpetas tiene el nombre de un Bot, pero los chats nuevos en ellas no se ejecutan en ese Bot: {{folders}}. Para usar el Bot, elígelo como agente predeterminado en la configuración de la carpeta.",
@@ -5102,6 +5103,37 @@
       },
       "notificationCard": {
         "from_app": "De {{name}}"
+      },
+      "notificationInbox": {
+        "approve_leads_to": "Aprobar una vez: esta llamada se ejecuta ahora. La próxima llamada que necesite aprobación volverá a preguntar.",
+        "approve_request_leads_to": "Aprobar: la solicitud de arriba se ejecuta ahora. Una solicitud posterior que necesite aprobación volverá a preguntar.",
+        "approve_session_leads_to": "{{button}}: la solicitud de arriba se ejecuta ahora. Las solicitudes posteriores del mismo tipo se ejecutan sin preguntar hasta que termine esta sesión.",
+        "bell_count_many": "{{count}} de elementos te esperan",
+        "bell_count_one": "{{count}} elemento te espera",
+        "bell_count_other": "{{count}} elementos te esperan",
+        "brief_background": "Contexto",
+        "brief_consequences": "Consecuencias",
+        "brief_last_reply": "Última respuesta",
+        "brief_truncated": "Recortado aquí. Abre el chat para leer el resto.",
+        "brief_reason_given": "Motivo indicado",
+        "brief_why_you": "Por qué tú",
+        "brief_you_asked": "Tu petición",
+        "done": "Listo",
+        "mark_read_leads_to": "Marcar como leída: solo quita este aviso de la lista. No se cancela nada y el trabajo sigue esperándote.",
+        "continue_in_task_runner": "Continuar en Task Runner",
+        "done_failed": "No se pudo quitar «{{title}}» de la lista. Inténtalo de nuevo.",
+        "decision_not_taken": "Tu decisión sobre «{{title}}» no se aplicó: la solicitud se decidió en otro lugar o terminó antes.",
+        "brief_load_failed": "No se pudo cargar el contexto de este elemento. Aun así puedes responder.",
+        "done_unknown": "No se pudo comprobar si puedes quitar esto de la lista. El botón aparece cuando la comprobación funcione.",
+        "chat_only": "Esto solo se puede responder en su chat.",
+        "chat_only_options": "Algunas opciones solo se pueden responder en el chat.",
+        "empty": "No tienes nada pendiente",
+        "open_chat": "Abrir chat",
+        "reject_leads_to": "Rechazar una vez: esta llamada no se ejecuta y se avisa al agente. Puede volver a preguntar o intentarlo de otra forma.",
+        "reject_request_leads_to": "Rechazar: la solicitud no se ejecuta, y a quien la pidió se le avisa de que fue rechazada.",
+        "row_meta": "{{chat}} · {{time}}",
+        "title": "Pendiente de ti",
+        "waiting_title": "Esperando tu respuesta"
       }
     },
     "onboardingChapterShell": {
@@ -5475,7 +5507,8 @@
       "question_x_of_y": "Pregunta {{current}} de {{total}}",
       "submit": "Enviar",
       "select_one_rule": "Elige una opción. Vuelve a elegirla para borrarla.",
-      "select_many_rule": "Elige una o más opciones."
+      "select_many_rule": "Elige una o más opciones.",
+      "recommended": "Recomendado"
     },
     "queueStack": {
       "cancel_and_move_back_to_input": "Cancelar y volver al cuadro de entrada",
@@ -7690,6 +7723,7 @@
       "select_pick_named": "El que preguntaste es “{{name}}”.",
       "predicate_goal_loop_running": "No hay ningún bucle de objetivo en marcha en este chat, así que no hay nada que pausar.",
       "predicate_monitor_running": "Ningún monitor está vigilando este chat, así que no hay nada que detener.",
+      "predicate_smart_notification_on": "La notificación inteligente está desactivada, así que la campana muestra todas las notificaciones. Actívala en Configuración → Notificaciones para ver solo lo que espera por ti.",
       "select_the_only_one_tick": "Marca la casilla de “{{name}}”, el único de esta lista. La guía sigue en cuanto esté marcada.",
       "select_the_only_one_app": "Abre el menú ⋯ de “{{name}}”, la única app de esta lista. La guía sigue en cuanto su menú esté abierto."
     },
@@ -10655,6 +10689,8 @@
       "recoveryCard": {
         "action_not_taken": "Acción no realizada",
         "announced_no_action_continuing": "anunciado pero no realizado · continuación enviada automáticamente",
+        "approval_answered_no": "Rechazado",
+        "approval_answered_yes": "Aprobado",
         "backend_error_continuing": "error de backend · continuación enviada automáticamente",
         "cancelled_continuing": "llamada a herramienta sin respuesta cancelada · continuación enviada automáticamente",
         "command_finished": "Comando finalizado",
@@ -11046,6 +11082,7 @@
       },
       "toolCallLine": {
         "answers_load_failed": "No se pudieron cargar las respuestas. Comprueba la conexión con el gateway y vuelve a intentarlo.",
+        "did_not_run_waiting_for_approval": "No se ejecutó: estaba a la espera de aprobación",
         "diff_truncated": "diff truncado",
         "edit_count_many": "{{count}} ediciones",
         "edit_count_one": "{{count}} edición",
@@ -11838,7 +11875,8 @@
         "outcome_kept": "Guardada. Esta es la página activa ahora.",
         "outcome_discarded": "Descartada. La página activa no cambió.",
         "outcome_closed": "Vista previa terminada. Esta es la página activa ahora.",
-        "outcome_undo": "Para deshacerlo, pídele a {{name}} que restaure el panel anterior."
+        "outcome_undo": "Para deshacerlo, pídele a {{name}} que restaure el panel anterior.",
+        "outcome_refresh_failed": "Reinicia {{productName}} para terminar de limpiar las tareas de actualización antiguas de esta página."
       },
       "browserLiveStage": {
         "stage_load_failed": "No se pudo cargar la vista del navegador del agente. Comprueba la conexión con el gateway y vuelve a intentarlo.",
@@ -13431,6 +13469,7 @@
         "in_use": "En uso.",
         "in_use_status": "En uso. {{status}}",
         "install_check_failed": "No se pudo comprobar si esto está instalado en esta máquina.",
+        "saved_path_unread": "No se pudo comprobar si hay una instalación nueva. Cierra el terminal o la app de escritorio que inició {{productName}} y vuelve a iniciar {{productName}}.",
         "install_check_failed_can_still_switch": "No se pudo comprobar si esto está instalado en esta máquina. Aún puedes cambiar a este agente. Si no está instalado, la sesión lo indicará al iniciarse.",
         "kas_kiro_agent": "Kiro Agent",
         "kiro_cli": "Kiro CLI",
@@ -15652,6 +15691,7 @@
         "import_crons_unrunnable_merge": "De estas, las tareas que ejecutan un comando de shell no pueden ejecutarse en Windows. En lugar de reanudar cada tarea nueva, vuelve a crearla como cron de script o cron de mensaje.",
         "import_hooks_disabled": "Hooks importados desactivados porque ejecutan un comando de shell: {{names}}. Revisa cada uno y luego actívalo en la página {{link}}.",
         "import_mcp_servers_disabled": "Servidores MCP importados desactivados porque pueden ejecutar un comando o conectarse a una URL: {{names}}. Revisa cada servidor en la página {{link}}.",
+        "import_mcp_servers_left_on": "Servidores MCP que siguen activados, con los mismos ajustes que antes: {{names}}. Puede que el archivo importado haya reemplazado un fichero que alguno de ellos ejecuta. Revisa cada servidor en la página {{link}}.",
         "import_settings_kept": "Esta instalación conservó sus propios ajustes: {{files}}. Para usar los del archivo, cambia el modo a Reemplazar, marca «Reemplazar también mis ajustes y hooks por los del archivo» e importa de nuevo. Reemplazar primero hace una copia de esta instalación.",
         "import_settings_kept_in_replace": "Esta instalación conservó sus propios ajustes: {{files}}. Para usar los del archivo, marca «Reemplazar también mis ajustes y hooks por los del archivo» e importa de nuevo.",
         "import_settings_kept_replace": "Esta instalación conservó sus propios ajustes: {{files}}. Para usar los del archivo, cambia Combinar a Reemplazar junto a Elegir archivo e importa de nuevo. Reemplazar primero hace una copia de seguridad de esta instalación y después sobrescribe sus ajustes con los del archivo.",
@@ -18565,6 +18605,10 @@
         "owner_only": "Solo el propietario de la Crew puede gestionar las crews remotas."
       },
       "notificationsPanel": {
+        "smart_notification": "Notificaciones inteligentes",
+        "smart_notification_hint": "La campana solo muestra lo que te espera en todos los chats, como aprobaciones, preguntas y opciones. Puedes responder a la mayoría allí mismo. Lo que un trabajo envía por sí mismo a una app de chat sigue llegando.",
+        "smart_notification_hides": "Oculta y silencia todo lo que no necesita nada de ti, incluidos los trabajos programados y las tareas que fallan. Los fallos se siguen viendo en las páginas Programación y Task Runner, y al desactivarlo vuelven a aparecer las notificaciones ocultas.",
+        "smart_notification_save_failed": "No se pudieron guardar las notificaciones inteligentes. Inténtalo de nuevo.",
         "deliver_floor_all": "Todas las prioridades",
         "deliver_floor_critical": "Solo críticas",
         "deliver_floor_default": "Predeterminadas y críticas",

@@ -1031,6 +1031,12 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # runs outside the sandbox. Pre-created and no-follow: the gateway creates it only
     # once the preview runs, and a link at the name would leave the name replaceable.
     "channel-host",
+    # The CloudFront hosts this install deployed (``deploy.deployed_hosts``): the only
+    # proof a webapp card may frame a remote site. A sandboxed writer could add a
+    # foreign host and have the dashboard frame it. Read-only, not hidden: it names
+    # hosts, no secret. Its only writer is the gateway's deploy and Deployments
+    # listing. Pre-created and no-follow for the same reasons as ``channel-host``.
+    "deployed-hosts",
 )
 
 #: Crew-home leaves that MUST stay read-write for a sandboxed process. Every entry is
@@ -1311,6 +1317,9 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # Allowed hosts for the exfiltration check. Host names, not credentials; the
     # risk is a write, answered by the read-only seal.
     "redaction-allow",
+    # CloudFront hosts this install deployed. Host names, not credentials; the risk
+    # is a write, answered by the read-only seal.
+    "deployed-hosts",
     # The steering files each chat switched off: resolved paths keyed by session key,
     # no credential and no consent. Unlike the withheld consent records it settles
     # nothing about the agent's own ceiling, and the gateway reads it outside the

@@ -4386,7 +4386,8 @@ route all the same.
     whether or not the restart was automatic, or `null`.
   - `reason`: why a restart is manual, worded for the person; `null` while it is
     automatic.
-  - `manual_restart_command`: `"kirocrew restart"`, the command the person runs instead.
+  - `manual_restart_command`: `"kirocrew restart"`, the command the person runs instead,
+    or `null` when it would restart another Gateway.
 
   The facts come from the Gateway's cached probes (up to 30 seconds old, the start
   identity up to 2), so `?fresh=1` does not refresh them. An older host answers no
