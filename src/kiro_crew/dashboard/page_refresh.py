@@ -127,19 +127,27 @@ def is_refresh_job(job: Any, slug: str) -> bool:
     )
 
 
-async def run_page_refresh(crons: Any, slug: str, member: str) -> int:
+async def run_page_refresh(
+    crons: Any, slug: str, member: str, *, store_raises: bool = False
+) -> int:
     """Start each refresh job of Bot *slug* now; returns how many started.
 
     *crons* is the gateway's cron service (``state.crons``), ``None`` when there is
     none. A job with a run in flight is left to that run (``trigger_run`` answers
     False). TOTAL: a heartbeat never fails because a refresh could not start.
+    *store_raises*: a busy or unreadable store raises (``CronStoreBusy``,
+    ``CronStoreUnreadable``) instead, for a caller that names that cause (the press).
     """
     if crons is None:
         return 0
     try:
         # Strict: a busy or unreadable store starts nothing from a stale cache.
         jobs = await crons.list_jobs_async(strict=True)
-    except Exception:
+    except Exception as exc:
+        from kiro_crew.cron_service.store import CronStoreBusy, CronStoreUnreadable
+
+        if store_raises and isinstance(exc, (CronStoreBusy, CronStoreUnreadable)):
+            raise
         logger.warning("page refresh for %s: the cron list could not be read", slug, exc_info=True)
         return 0
     started = 0
@@ -394,6 +402,23 @@ def _no_such_bot(slug: str) -> bool:
         return False
     slugs, complete = read
     return complete and slug not in slugs
+
+
+async def bot_paused(slug: str) -> bool:
+    """Whether Bot *slug*'s thread is paused (``crew_pause``): the scheduler then skips
+    every run of its own jobs, refresh jobs included. ``False`` when it has no binding."""
+    from kiro_crew import crew_pause
+    from kiro_crew import members as members_mod
+
+    try:
+        binding = await asyncio.to_thread(members_mod.read_dm_binding, slug)
+    except (OSError, members_mod.MemberSlugError):
+        return False
+    slot = binding.get("slot_key", "") if isinstance(binding, dict) else ""
+    if not slot:
+        return False
+    await crew_pause.ensure_loaded()
+    return bool(crew_pause.root_paused(slot))
 
 
 def recording_off() -> str:
@@ -724,6 +749,20 @@ def applied_package(slug: str) -> tuple[int, dict[str, Any] | None]:
         raise PageUnreadable(f"{slug}'s pinned page does not parse: {exc}") from None
 
 
+def source_labels(package: Mapping[str, Any] | None) -> dict[str, str]:
+    """``{refresh type: label}``: the label of the field that binds ``custom.latest.<type>``."""
+    out: dict[str, str] = {}
+    types = ((package or {}).get("model") or {}).get("types") or {}
+    for name, spec in sorted(types.items()):
+        source = spec.get("source") if isinstance(spec, Mapping) else None
+        if not isinstance(source, Mapping) or source.get("fold") != "custom":
+            continue
+        parts = str(source.get("path") or "").split(".")
+        if len(parts) >= 2 and parts[0] == "latest" and parts[1] not in out:
+            out[parts[1]] = str(spec.get("label") or name)
+    return out
+
+
 def applied_refresh(slug: str) -> tuple[int, list[dict[str, Any]]]:
     """``(instance version, refresh entries)`` of the page in force for Bot *slug*.
 
@@ -807,9 +846,17 @@ async def strict_jobs(crons: Any) -> list[Any]:
     return list(jobs)
 
 
-async def refresh_jobs(crons: Any, slug: str) -> list[Any]:
-    """Every refresh job of Bot *slug*, enabled or not: its key parses to *slug*."""
-    return [j for j in await strict_jobs(crons) if (job_owner(j) or ("",))[0] == slug]
+async def refresh_jobs(crons: Any, slug: str, *, strict: bool = True) -> list[Any]:
+    """Every refresh job of Bot *slug*, enabled or not: its key parses to *slug*.
+
+    *strict* (:func:`strict_jobs`) for a step that decides, writes or deletes. A view
+    passes ``False``: it reads the cache when the store is busy, so a save in progress
+    does not make what it shows flicker."""
+    if strict:
+        jobs = await strict_jobs(crons)
+    else:
+        jobs = await crons.list_jobs_async(include_disabled=True)
+    return [j for j in jobs if (job_owner(j) or ("",))[0] == slug]
 
 
 #: One sync at a time per Bot. Each reads the version in force INSIDE the lock, so

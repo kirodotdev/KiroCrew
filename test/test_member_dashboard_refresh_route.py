@@ -1,0 +1,625 @@
+"""The Dashboard tab's Refresh press: runs the page's scripts, one press per 30 s."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from aiohttp.test_utils import make_mocked_request
+
+from kiro_crew.dashboard import page_refresh
+from kiro_crew.dashboard.handlers import member_dashboard_refresh as route
+from kiro_crew.testing.clock import ManualClock
+
+#: The runner the press calls, for the tests that run it against a store stand-in.
+_REAL_RUN = page_refresh.run_page_refresh
+
+#: The real reader, before ``_wire`` stubs it.
+_REAL_SOURCES = route._sources
+
+
+@pytest.fixture(autouse=True)
+def _recording_on(_floor_monkeypatch):
+    """The suite runs with the crew log off; these tests are about a page that can
+    record, and the ones about a switch that is off set it themselves."""
+    _floor_monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
+
+    async def _not_paused(_slug: str) -> bool:
+        return False
+
+    _floor_monkeypatch.setattr(page_refresh, "bot_paused", _not_paused)
+
+
+class _Crons:
+    """A cron service that answers its list, strict or not, with no jobs."""
+
+    async def list_jobs_async(self, include_disabled: bool = False, **_kw: Any) -> list[Any]:
+        return []
+
+    def list_jobs(self, include_disabled: bool = False) -> list[Any]:
+        return []
+
+    def raise_if_store_unreadable(self) -> None:
+        return None
+
+
+def _wire(monkeypatch) -> list[tuple]:
+    ran: list[tuple] = []
+
+    async def resolve(_request: Any) -> tuple[str, str]:
+        return "ada-bot", "ada"
+
+    async def owner_ok(_request: Any, _op: str) -> None:
+        return None
+
+    async def run(crons: Any, slug: str, member: str, **_kw: Any) -> int:
+        ran.append((crons, slug, member))
+        return 1
+
+    monkeypatch.setattr(route, "_resolve", resolve)
+    monkeypatch.setattr(route, "require_owner_dashboard_request", owner_ok)
+
+    async def not_teammate(*_a: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(route, "_teammate_reader", not_teammate)
+    monkeypatch.setattr(route, "_refuse_agent_caller", lambda *_a: None)
+    monkeypatch.setattr(page_refresh, "run_page_refresh", run)
+    monkeypatch.setattr(route, "_sources", lambda _slug, _member, *_a: [{"type": "ci", "at": None}])
+
+    async def no_jobs(_request: Any, _slug: str, *_a: Any) -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(route, "_job_types", no_jobs)
+    return ran
+
+
+def _press(app: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    request = make_mocked_request(
+        "POST", "/api/members/ada-bot/dashboard/refresh?member=ada", app=app
+    )
+    response = asyncio.run(route.api_member_dashboard_refresh(request))
+    return response.status, json.loads(response.body)
+
+
+def test_a_press_runs_the_scripts_and_a_second_press_inside_30s_is_refused(monkeypatch) -> None:
+    ran = _wire(monkeypatch)
+    clock = ManualClock(monotonic_start=1000.0)
+    clock.install(monkeypatch, route)
+    state = SimpleNamespace(crons=_Crons())
+    app = {"state": state}
+    status, body = _press(app)
+    assert status == 200 and body["started"] == 1 and body["wait_s"] == 30
+    # The fields the bar reads hold lines from, as the press found them.
+    assert body["recording"] is True and body["paused"] is False
+    assert ran == [(state.crons, "ada-bot", "ada")]
+    clock.advance(5)
+    for _ in range(5):  # a burst of presses starts nothing more
+        status, body = _press(app)
+        assert status == 429 and body["code"] == "refresh_too_soon" and body["wait_s"] == 25
+    assert len(ran) == 1
+    clock.advance(25)
+    status, _body = _press(app)
+    assert status == 200 and len(ran) == 2
+
+
+def test_a_script_that_never_landed_a_record_reads_as_failed(monkeypatch) -> None:
+    from kiro_crew.crew_log import projection
+
+    package = {
+        "model": {
+            "types": {
+                "ci_state": {"label": "CI", "source": {"fold": "custom", "path": "latest.ci.data"}},
+            }
+        },
+        "refresh": [{"type": "ci", "every_min": 10}, {"type": "boom", "every_min": 10}],
+    }
+    monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
+    monkeypatch.setattr(route, "_dashboard_slot", lambda _member, _slug: "s1")
+    value = {
+        "latest": {"ci": {"data": {}, "at": "2026-12-17T18:00:00+00:00", "writer": "cron:j1"}},
+        "failures": [
+            {"writer": "cron:j2", "at": "2026-12-17T18:01:00+00:00", "error": "upstream 503"}
+        ],
+    }
+    monkeypatch.setattr(
+        projection, "read_slot_projection", lambda *_a, **_k: SimpleNamespace(value=value)
+    )
+    rows = {
+        r["type"]: r
+        for r in route._sources("ada-bot", "ada", {"j1": "ci", "j2": "boom", "off:boom": "boom"})
+    }
+    assert rows["ci"]["at"] and rows["ci"]["failed_at"] is None
+    # A source is named by the label of the field that shows it, else by its type.
+    assert rows["ci"]["label"] == "CI" and rows["boom"]["label"] == "boom"
+    # An off job (new or changed, waiting for the owner) is said so.
+    assert rows["boom"]["off"] is True and rows["ci"]["off"] is False
+    # Each source names its job, for the owner's link to it in Schedule.
+    assert rows["ci"]["job"] == "j1" and rows["boom"]["job"] == "j2"
+    assert rows["boom"]["failed_at"] == "2026-12-17T18:01:00+00:00"
+    assert rows["boom"]["last_error"] == "upstream 503"
+
+
+def test_another_writers_record_does_not_hide_the_jobs_failure(monkeypatch) -> None:
+    from kiro_crew.crew_log import projection
+
+    package = {"model": {"types": {}}, "refresh": [{"type": "ci", "every_min": 10}]}
+    monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
+    monkeypatch.setattr(route, "_dashboard_slot", lambda _member, _slug: "s1")
+    value = {
+        # A user's own cron wrote ``ci`` after the page's job failed.
+        "latest": {"ci": {"data": {}, "at": "2026-12-17T18:05:00+00:00", "writer": "cron:mine"}},
+        "failures": [
+            {"writer": "cron:j1", "at": "2026-12-17T18:01:00+00:00", "error": "upstream 503"}
+        ],
+    }
+    monkeypatch.setattr(
+        projection, "read_slot_projection", lambda *_a, **_k: SimpleNamespace(value=value)
+    )
+    (row,) = route._sources("ada-bot", "ada", {"j1": "ci"})
+    assert row["at"] == "2026-12-17T18:05:00+00:00"
+    assert row["failed_at"] == "2026-12-17T18:01:00+00:00" and row["last_error"] == "upstream 503"
+
+
+def test_the_records_are_read_from_the_slot_the_page_reads(monkeypatch) -> None:
+    """A malformed DM binding does not hide the records the page itself shows."""
+    from kiro_crew import members as members_mod
+    from kiro_crew.crew_log import projection
+    from kiro_crew.dashboard.handlers import member_dashboard
+
+    package = {"model": {"types": {}}, "refresh": [{"type": "ci", "every_min": 10}]}
+    monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
+    monkeypatch.setattr(members_mod, "read_dm_binding", lambda _slug: None)
+    monkeypatch.setattr(member_dashboard, "_member_thread_slot", lambda *_a: ("page-slot", None))
+    read: list[str] = []
+    value = {"latest": {"ci": {"data": {}, "at": "2026-12-17T18:05:00+00:00", "writer": "cron:j1"}}}
+
+    def _read(slot, *_a, **_k):
+        read.append(slot)
+        return SimpleNamespace(value=value)
+
+    monkeypatch.setattr(projection, "read_slot_projection", _read)
+    (row,) = route._sources("ada-bot", "ada", {"j1": "ci"})
+    assert read == ["page-slot"]
+    assert row["at"] == "2026-12-17T18:05:00+00:00"
+
+
+def test_a_press_that_starts_nothing_says_so_and_keeps_the_window(monkeypatch) -> None:
+    _wire(monkeypatch)
+
+    async def none_started(*_a: Any, **_kw: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(page_refresh, "run_page_refresh", none_started)
+    app = {"state": SimpleNamespace(crons=_Crons())}
+    status, body = _press(app)
+    assert status == 409 and body["code"] == "refresh_not_started"
+    status, body = _press(app)  # not rate-limited: the first press was not spent
+    assert status == 409 and body["code"] == "refresh_not_started"
+
+
+def test_the_state_read_is_the_owners_or_a_teammates(monkeypatch) -> None:
+    from aiohttp import web
+
+    _wire(monkeypatch)
+
+    async def refuse(_request: Any, _op: str) -> web.Response:
+        return web.json_response({"code": "owner_only"}, status=403)
+
+    monkeypatch.setattr(route, "require_owner_dashboard_request", refuse)
+    request = make_mocked_request(
+        "GET", "/api/members/ada-bot/dashboard/refresh?member=ada", app={"state": SimpleNamespace()}
+    )
+    response = asyncio.run(route.api_member_dashboard_refresh_read(request))
+    assert response.status == 403
+
+    async def teammate(*_a: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(route, "_teammate_reader", teammate)
+    response = asyncio.run(route.api_member_dashboard_refresh_read(request))
+    assert response.status == 200
+
+
+def test_another_sources_job_failure_is_not_this_sources(monkeypatch) -> None:
+    from kiro_crew.crew_log import projection
+
+    package = {
+        "model": {"types": {}},
+        "refresh": [{"type": "ci", "every_min": 10}, {"type": "tickets", "every_min": 10}],
+    }
+    monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
+    monkeypatch.setattr(route, "_dashboard_slot", lambda _member, _slug: "s1")
+    # The ci job wrote a tickets record, then failed: the fold marks that row failed.
+    row = {"data": {}, "at": "2026-12-17T18:00:00+00:00", "writer": "cron:j1"}
+    value = {"latest": {"tickets": {**row, "failed_at": "2026-12-17T18:01:00+00:00"}}}
+    monkeypatch.setattr(
+        projection, "read_slot_projection", lambda *_a, **_k: SimpleNamespace(value=value)
+    )
+    rows = {r["type"]: r for r in route._sources("ada-bot", "ada", {"j1": "ci", "j2": "tickets"})}
+    assert rows["tickets"]["at"] and rows["tickets"]["failed_at"] is None
+
+
+def test_the_refresh_bar_masks_with_the_platform_redactor(monkeypatch) -> None:
+    """A label the page masks by the active platform's patterns is masked in the bar."""
+    from kiro_crew.dashboard.handlers import member_dashboard_refresh
+    from kiro_crew.platform import context
+
+    monkeypatch.setattr(context, "redact_via_context", lambda text: text.replace("hush", "[X]"))
+    assert member_dashboard_refresh._scrub("CI hush") == "CI [X]"
+
+
+def test_an_unreadable_page_reads_as_unreadable_never_as_no_scripts(monkeypatch) -> None:
+    """The bar shows its read-failed notice: a page that cannot be read is not a page
+    with no refresh scripts, which would hide the bar."""
+    _wire(monkeypatch)
+
+    def unreadable(_slug: str) -> Any:
+        raise page_refresh.PageUnreadable("pin does not hash to its digest")
+
+    monkeypatch.setattr(page_refresh, "applied_package", unreadable)
+    monkeypatch.setattr(route, "_sources", _REAL_SOURCES)
+    request = make_mocked_request(
+        "GET", "/api/members/ada-bot/dashboard/refresh?member=ada", app={}
+    )
+    response = asyncio.run(route.api_member_dashboard_refresh_read(request))
+    assert response.status == 503
+    assert json.loads(response.body)["code"] == "refresh_state_unreadable"
+
+
+def test_a_job_listing_that_fails_is_not_read_as_no_jobs(monkeypatch) -> None:
+    """Read as empty, every job that is off would look on."""
+
+    async def fails(_crons: Any, _slug: str, **_kw: Any) -> list[Any]:
+        raise OSError("cron store busy")
+
+    monkeypatch.setattr(page_refresh, "refresh_jobs", fails)
+    request = make_mocked_request("GET", "/", app={"state": SimpleNamespace(crons=_Crons())})
+    with pytest.raises(route.RefreshStateUnreadable):
+        asyncio.run(route._job_types(request, "ada-bot", {}))
+
+
+def test_an_unreadable_cron_store_listed_as_empty_reads_as_unreadable(monkeypatch) -> None:
+    """The store lists as empty and sets its unreadable latch: that empty list is not
+    "no jobs", or a job that is off would look runnable."""
+
+    class _UnreadableStore(_Crons):
+        def raise_if_store_unreadable(self) -> None:
+            raise OSError("the cron store could not be read")
+
+    async def empty(_crons: Any, _slug: str, **_kw: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(page_refresh, "refresh_jobs", empty)
+    request = make_mocked_request(
+        "GET", "/", app={"state": SimpleNamespace(crons=_UnreadableStore())}
+    )
+    with pytest.raises(route.RefreshStateUnreadable):
+        asyncio.run(route._job_types(request, "ada-bot", {}))
+
+
+def test_a_press_on_an_unreadable_cron_store_is_unreadable_not_off(monkeypatch) -> None:
+    """A store that cannot be read starts nothing, and that is not "each one is off"."""
+    _wire(monkeypatch)
+
+    async def none_started(*_a: Any, **_kw: Any) -> int:
+        return 0
+
+    class _UnreadableStore(_Crons):
+        def raise_if_store_unreadable(self) -> None:
+            raise OSError("the cron store could not be read")
+
+    monkeypatch.setattr(page_refresh, "run_page_refresh", none_started)
+    status, body = _press({"state": SimpleNamespace(crons=_UnreadableStore())})
+    assert status == 503 and body["code"] == "refresh_state_unreadable"
+    # Not spent: nothing ran.
+    status, body = _press({"state": SimpleNamespace(crons=_UnreadableStore())})
+    assert status == 503
+
+
+def test_the_state_read_takes_no_foreign_key_under_the_prefix_as_a_source(monkeypatch) -> None:
+    spec = page_refresh.script_spec("ada-bot", _CI["script"])
+    ours = SimpleNamespace(
+        id="j1", managed_by=page_refresh.managed_key("ada-bot", "ci"), enabled=False, script=spec
+    )
+    theirs = SimpleNamespace(
+        id="j2", managed_by="dashboard-refresh:ada-bot:ci:nightly", enabled=False, script=spec
+    )
+
+    class _Store:
+        async def list_jobs_async(self, include_disabled: bool = False, **_kw: Any) -> list[Any]:
+            return [ours, theirs]
+
+        def raise_if_store_unreadable(self) -> None:
+            return None
+
+    request = make_mocked_request("GET", "/", app={"state": SimpleNamespace(crons=_Store())})
+    assert asyncio.run(route._job_types(request, "ada-bot", {"ci": _CI["script"]})) == {
+        "j1": "ci",
+        "off:ci": "ci",
+    }
+
+
+@pytest.mark.parametrize("off", ["the Crew Dashboard", "the crew log"])
+def test_a_press_while_nothing_records_starts_nothing_and_says_why(monkeypatch, off) -> None:
+    ran = _wire(monkeypatch)
+    monkeypatch.setattr(page_refresh, "recording_off", lambda: off)
+    status, body = _press({"state": SimpleNamespace(crons=_Crons())})
+    assert status == 409 and body["code"] == "refresh_not_recording" and off in body["error"]
+    assert ran == []
+    monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
+    status, _body = _press({"state": SimpleNamespace(crons=_Crons())})
+    assert status == 200  # the refused press did not spend the 30 s
+
+
+def test_the_state_read_says_whether_a_refresh_can_record(monkeypatch) -> None:
+    _wire(monkeypatch)
+    request = make_mocked_request(
+        "GET",
+        "/api/members/ada-bot/dashboard/refresh?member=ada",
+        app={"state": SimpleNamespace(crons=_Crons())},
+    )
+    monkeypatch.setattr(page_refresh, "recording_off", lambda: "the crew log")
+    body = json.loads(asyncio.run(route.api_member_dashboard_refresh_read(request)).body)
+    assert body["recording"] is False
+    monkeypatch.setattr(page_refresh, "recording_off", lambda: "")
+    body = json.loads(asyncio.run(route.api_member_dashboard_refresh_read(request)).body)
+    assert body["recording"] is True
+
+
+def test_a_press_on_a_paused_bot_starts_nothing_and_says_so(monkeypatch) -> None:
+    """A paused Bot's own schedule skips every run, so a press would claim a start
+    that never runs: it is refused, spends nothing, and the read says paused."""
+    ran = _wire(monkeypatch)
+
+    async def paused(_slug: str) -> bool:
+        return True
+
+    monkeypatch.setattr(page_refresh, "bot_paused", paused)
+    status, body = _press({"state": SimpleNamespace(crons=_Crons())})
+    assert status == 409 and body["code"] == "refresh_bot_paused" and ran == []
+    request = make_mocked_request(
+        "GET",
+        "/api/members/ada-bot/dashboard/refresh?member=ada",
+        app={"state": SimpleNamespace(crons=_Crons())},
+    )
+    body = json.loads(asyncio.run(route.api_member_dashboard_refresh_read(request)).body)
+    assert body["paused"] is True
+
+
+#: A refresh entry of the page in force.
+_CI = {"type": "ci", "every_min": 10, "script": "def refresh(ctx):\n    pass\n"}
+
+
+def test_a_retired_job_under_the_same_type_is_not_the_sources_job(monkeypatch) -> None:
+    """A changed script whose old job a failed sync left: the old job is refused at
+    every run, so the source reads as having no job, never as that one."""
+    old = SimpleNamespace(
+        id="old",
+        managed_by=page_refresh.managed_key("ada-bot", "ci"),
+        enabled=True,
+        script=page_refresh.script_spec("ada-bot", "def refresh(ctx):\n    return 1\n"),
+    )
+
+    class _Store:
+        async def list_jobs_async(self, include_disabled: bool = False, **_kw: Any) -> list[Any]:
+            return [old]
+
+        def raise_if_store_unreadable(self) -> None:
+            return None
+
+    request = make_mocked_request("GET", "/", app={"state": SimpleNamespace(crons=_Store())})
+    assert asyncio.run(route._job_types(request, "ada-bot", {"ci": _CI["script"]})) == {}
+
+
+def test_a_press_on_a_page_that_cannot_be_read_is_unreadable_not_off(monkeypatch) -> None:
+    _wire(monkeypatch)
+
+    async def none_started(_crons: Any, _slug: str, _member: str, **_kw: Any) -> int:
+        return 0
+
+    def unreadable(_slug: str) -> Any:
+        raise page_refresh.PageUnreadable("the pinned page cannot be read")
+
+    monkeypatch.setattr(page_refresh, "run_page_refresh", none_started)
+    monkeypatch.setattr(page_refresh, "applied_package", unreadable)
+
+    class _Store(_Crons):
+        def raise_if_store_unreadable(self) -> None:
+            return None
+
+    status, body = _press({"state": SimpleNamespace(crons=_Store())})
+    assert status == 503 and body["code"] == "refresh_state_unreadable"
+
+
+def test_a_press_that_starts_nothing_on_unreadable_records_is_unreadable(monkeypatch) -> None:
+    """The press names the cause the state read names: the records cannot be read,
+    not "each one is off or running"."""
+    _wire(monkeypatch)
+
+    async def none_started(_crons: Any, _slug: str, _member: str, **_kw: Any) -> int:
+        return 0
+
+    def unreadable(*_a: Any) -> Any:
+        raise route.RefreshStateUnreadable("the records could not be read")
+
+    monkeypatch.setattr(page_refresh, "run_page_refresh", none_started)
+    monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, {"refresh": [_CI]}))
+    monkeypatch.setattr(route, "_sources", unreadable)
+
+    class _Store(_Crons):
+        def raise_if_store_unreadable(self) -> None:
+            return None
+
+    status, body = _press({"state": SimpleNamespace(crons=_Store())})
+    assert status == 503 and body["code"] == "refresh_state_unreadable"
+
+
+def _read(app: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    request = make_mocked_request(
+        "GET", "/api/members/ada-bot/dashboard/refresh?member=ada", app=app
+    )
+    response = asyncio.run(route.api_member_dashboard_refresh_read(request))
+    return response.status, json.loads(response.body)
+
+
+def test_a_source_whose_job_was_deleted_in_schedule_says_so(monkeypatch) -> None:
+    """The owner deleted the job: the page still declares it, but nothing runs it, so
+    the bar must not offer a press that starts nothing."""
+    from kiro_crew.crew_log import projection
+
+    package = {"model": {"types": {}}, "refresh": [{"type": "ci", "every_min": 10}]}
+    monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
+    monkeypatch.setattr(route, "_dashboard_slot", lambda _member, _slug: "s1")
+    monkeypatch.setattr(
+        projection, "read_slot_projection", lambda *_a, **_k: SimpleNamespace(value={})
+    )
+    (row,) = route._sources("ada-bot", "ada", {})
+    assert row["missing"] is True and row["job"] is None and row["off"] is False
+    (row,) = route._sources("ada-bot", "ada", {"j1": "ci"})
+    assert row["missing"] is False
+    # With no scheduler to ask, no job is said to be gone.
+    (row,) = route._sources("ada-bot", "ada", None)
+    assert row["missing"] is False
+
+
+@pytest.mark.parametrize("settles", [True, False])
+def test_a_cold_read_waits_for_the_records_and_then_fails_never_reads_empty(
+    monkeypatch, settles: bool
+) -> None:
+    """After a gateway start the fold is primed and waited for; a prime that does not
+    settle is a failed read (the bar's read-failed notice), never "no data yet"."""
+    from kiro_crew.crew_log import projection, slot_prime
+    from kiro_crew.crew_log.projection_slot_memo import SlotFoldNotReady
+
+    package = {"model": {"types": {}}, "refresh": [{"type": "ci", "every_min": 10}]}
+    monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
+    monkeypatch.setattr(route, "_dashboard_slot", lambda _member, _slug: "s1")
+    warm = {"latest": {"ci": {"at": "2026-12-17T18:00:00+00:00", "writer": "cron:j1"}}}
+    primed: list[str] = []
+
+    def read(*_a: Any, **_k: Any) -> Any:
+        if not primed or not settles:
+            raise SlotFoldNotReady("s1")
+        return SimpleNamespace(value=warm)
+
+    monkeypatch.setattr(projection, "read_slot_projection", read)
+    monkeypatch.setattr(slot_prime, "schedule", lambda _s, name, **_k: primed.append(name) or True)
+    monkeypatch.setattr(slot_prime, "wait", lambda *_a: settles)
+    if settles:
+        (row,) = route._sources("ada-bot", "ada", {"j1": "ci"})
+        assert row["at"] == "2026-12-17T18:00:00+00:00"
+    else:
+        with pytest.raises(route.RefreshStateUnreadable):
+            route._sources("ada-bot", "ada", {"j1": "ci"})
+    assert primed == ["custom"]
+
+
+@pytest.mark.parametrize("declares", [False, True])
+def test_an_unreadable_cron_store_fails_the_read_only_for_a_page_with_scripts(
+    monkeypatch, declares: bool
+) -> None:
+    _wire(monkeypatch)
+
+    async def unreadable(_request: Any, _slug: str, *_a: Any) -> dict[str, str]:
+        raise route.RefreshStateUnreadable("the refresh jobs could not be listed")
+
+    entries = [{"type": "ci", "every_min": 10}] if declares else []
+    monkeypatch.setattr(route, "_job_types", unreadable)
+    monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, {"refresh": entries}))
+    status, body = _read({"state": SimpleNamespace(crons=_Crons())})
+    if declares:
+        assert status == 503 and body["code"] == "refresh_state_unreadable"
+    else:
+        assert status == 200 and body["sources"] == []
+
+
+class _BusyStore(_Crons):
+    """A store whose lock is held by a save in progress: a strict read raises, the
+    cached one answers with *jobs*."""
+
+    def __init__(self, jobs: list[Any]) -> None:
+        self.jobs = jobs
+
+    async def list_jobs_async(self, include_disabled: bool = False, **kw: Any) -> list[Any]:
+        from kiro_crew.cron_service.store import CronStoreBusy
+
+        if kw.get("strict"):
+            raise CronStoreBusy("the cron store lock is held")
+        return list(self.jobs)
+
+    def list_jobs(self, include_disabled: bool = False) -> list[Any]:
+        return list(self.jobs)
+
+
+def test_the_state_read_on_a_busy_store_shows_the_cached_jobs(monkeypatch) -> None:
+    """The bar only shows: a save in progress must not make it flicker to an error."""
+    spec = page_refresh.script_spec("ada-bot", _CI["script"])
+    ours = SimpleNamespace(
+        id="j1", managed_by=page_refresh.managed_key("ada-bot", "ci"), enabled=False, script=spec
+    )
+    request = make_mocked_request(
+        "GET", "/", app={"state": SimpleNamespace(crons=_BusyStore([ours]))}
+    )
+    assert asyncio.run(route._job_types(request, "ada-bot", {"ci": _CI["script"]})) == {
+        "j1": "ci",
+        "off:ci": "ci",
+    }
+
+
+def test_a_press_on_a_busy_store_starts_nothing_says_so_and_is_not_spent(monkeypatch) -> None:
+    """The press's one strict read is the runner's own: busy there is said as busy,
+    never as "each one is off", and the press is not spent on the same gateway."""
+    _wire(monkeypatch)
+    monkeypatch.setattr(page_refresh, "run_page_refresh", _REAL_RUN)
+    store = _BusyStore([])
+    app = {"state": SimpleNamespace(crons=store)}
+    status, body = _press(app)
+    assert status == 503 and body["code"] == "refresh_store_busy"
+    reads: list[bool] = []
+    real_list = _Crons().list_jobs_async
+
+    async def finished(include_disabled: bool = False, **kw: Any) -> list[Any]:
+        reads.append(bool(kw.get("strict")))
+        return await real_list(include_disabled, **kw)
+
+    store.list_jobs_async = finished  # type: ignore[method-assign]
+    status, body = _press(app)  # the save finished: not refused as too soon
+    assert status == 409 and body["code"] == "refresh_not_started"
+    # One strict read decides: a second could be busy where the first was not, and
+    # that press would then be told "each one is off".
+    assert reads.count(True) == 1
+
+
+def test_the_press_table_holds_only_presses_inside_their_window(monkeypatch) -> None:
+    _wire(monkeypatch)
+    clock = ManualClock(monotonic_start=1000.0)
+    clock.install(monkeypatch, route)
+    app = {"state": SimpleNamespace(crons=_Crons())}
+    assert _press(app)[0] == 200
+    clock.advance(route.PRESS_FLOOR_S)
+
+    async def other(_request: Any) -> tuple[str, str]:
+        return "bea-bot", "bea"
+
+    monkeypatch.setattr(route, "_resolve", other)
+    assert _press(app)[0] == 200
+    assert set(route._presses(make_mocked_request("GET", "/", app=app))) == {"bea-bot"}
+
+
+def test_a_press_answer_says_what_is_left_of_its_window(monkeypatch) -> None:
+    """The state read the answer waits on takes time: the button waits what is left."""
+    _wire(monkeypatch)
+    clock = ManualClock(monotonic_start=1000.0)
+    clock.install(monkeypatch, route)
+
+    async def slow_read(*_a: Any) -> list[dict[str, Any]]:
+        clock.advance(5)
+        return [{"type": "ci", "at": None}]
+
+    monkeypatch.setattr(route, "_read_sources", slow_read)
+    status, body = _press({"state": SimpleNamespace(crons=_Crons())})
+    assert status == 200 and body["wait_s"] == 25
