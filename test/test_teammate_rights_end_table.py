@@ -90,6 +90,32 @@ def _sub_agent_follow_up(who):
     return lambda: answering_mode.run_follows(info)
 
 
+def _continued(who):
+    # The owner's Continue of a turn the teammate's words reached: the new turn names
+    # them (``continue_turn`` reads ``turn_sender.of_rows``), and ``turn_entry`` adopts it.
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    done = _ChatSlot("chat-1")
+    row = done.append("user", "go", "msg msg-u", broadcast=False)
+    turn_sender.note_row(done, row, who)
+    slot = _turn_slot((), sender=False)
+    slot._turn_owner_sent = slot._turn_user_sent = True
+    slot._turn_contributors = turn_sender.merge(turn_sender.of_rows(done, done.messages))
+    return lambda: deny_override.turn_is_owners(slot)
+
+
+def _sub_agent_continuation(who):
+    # A continuation of a conversation a teammate's run started, asked by the owner.
+    from kiro_crew.subagent_parts import admission_surface
+
+    first = SimpleNamespace(id="r0", conversation_key="", _spawn_senders=who)
+    manager = SimpleNamespace(_agents={"r0": first})
+    with deny_override.spawn_mode(None, True, ()):
+        senders = admission_surface._take_spawn_senders(manager, "r1", False, "subagent:r0")
+    info = SimpleNamespace(_deny_follows_chat_mode=True, _spawn_senders=senders, app="")
+    return lambda: answering_mode.run_follows(info)
+
+
 def _kas_run(origin: RunOrigin):
     def build(who):
         from kiro_crew.dashboard.chat_turn.kas_step_mode import _kas_turn_channel_reader
@@ -135,6 +161,8 @@ _ROWS: dict[str, tuple[Callable[[tuple[str, ...]], Callable[[], bool]], bool]] =
     "steer": (_steer, True),
     "sub-agent": (_sub_agent, True),
     "sub-agent-follow-up": (_sub_agent_follow_up, True),
+    "sub-agent-continuation": (_sub_agent_continuation, True),
+    "continue-or-regenerate": (_continued, True),
     "workflow-run": (_kas_run(RunOrigin.CHAT), True),
     "channel-run": (_kas_run(RunOrigin.CHANNEL), True),
     "dynamic-workflow": (_dynamic_workflow, True),
@@ -181,6 +209,10 @@ def test_a_restart_keeps_no_teammates_rights_in_memory() -> None:
     assert RunLaunches(None).of_run("r1", "wf:r1:s1").follows_now is False
     # A queue entry read back from disk takes no chat mode.
     assert deny_override.opener_is_outside(SimpleNamespace(_turn_provenance_restored=True))
+    # A row a teammate's words reached, with nobody named in memory: a Continue or a
+    # Regenerate of it takes no chat mode.
+    row = {"role": "user", "meta": {turn_sender.TEAMMATE_WORDS_META_KEY: True, "mid": "m1"}}
+    assert turn_sender.of_rows(SimpleNamespace(_row_senders={}), [row]) is None
     # A Kiro Workflows run with no record of its start counts as a channel's, as on main.
     router = SimpleNamespace(_run_origins={}, _run_holds={})
     assert router_gate._run_origin(router, "w0") is RunOrigin.CHANNEL
