@@ -962,14 +962,16 @@ def _prune(drained: set[str], listed: set[str]) -> None:
 
 def _queued(data_dir: Path) -> bool:
     """Whether *data_dir*'s inbox may still hold a published file; true when it cannot be
-    listed. Names only are read, so a link at the inbox's name is no risk here."""
+    listed, or holds more names than a pass scans (:data:`MAX_NAMES_SCANNED`). Names only
+    are read, at most that many, so a link at the inbox's name costs no more than an inbox."""
     try:
-        names = os.listdir(data_dir / TELEMETRY_DIR / INBOX)
+        with os.scandir(data_dir / TELEMETRY_DIR / INBOX) as listing:
+            names = [entry.name for entry in itertools.islice(listing, MAX_NAMES_SCANNED + 1)]
     except FileNotFoundError:
         return False
     except OSError:
         return True
-    return any(_INBOX_RE.fullmatch(name) for name in names)
+    return len(names) > MAX_NAMES_SCANNED or any(_INBOX_RE.fullmatch(name) for name in names)
 
 
 def _forgettable(root: Path) -> bool:

@@ -502,6 +502,9 @@ def app_public_id(app: object, ids: dict[str, str] | None = None) -> str:
         return OTHER
     known = _public_app_ids if ids is None else ids
     if app not in known:
+        if app in _unread_app_ids:
+            # Not read this scan: a kept personal id may be another install's by now.
+            return APP_PRIVATE
         # A personal app's random id, while a destination asks for them; only a
         # destination that lists ``personal`` is sent it (``destination_filter``).
         return _personal_app_ids.get(app, APP_PRIVATE) if _personal_ids_wanted else APP_PRIVATE
