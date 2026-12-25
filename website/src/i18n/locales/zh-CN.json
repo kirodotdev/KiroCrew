@@ -15959,6 +15959,7 @@
       "cancel_waiting_run": "在开始前取消此次运行",
       "waiting_to_start": "等待中",
       "starts_by": "最晚 {{time}} 开始",
+      "one_shot_missed_while_paused": "暂停期间错过了运行时间",
       "last_ran_at": "上次运行 {{time}}",
       "started_at": "{{time}}开始",
       "last_run_failed": "失败",

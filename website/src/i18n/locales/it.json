@@ -16819,6 +16819,7 @@
       "cancel_waiting_run": "Annulla questa esecuzione prima che inizi",
       "waiting_to_start": "In attesa",
       "starts_by": "Avvio entro le {{time}}",
+      "one_shot_missed_while_paused": "Ha mancato il suo orario mentre era in pausa",
       "last_ran_at": "Ultima esecuzione {{time}}",
       "started_at": "Avviato {{time}}",
       "last_run_failed": "Non riuscito",
