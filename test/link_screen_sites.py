@@ -216,6 +216,7 @@ DECLARED_SITES = frozenset(
         ("mcp_gateway/temp_result_copy.py", "cleanup_old_copy_folders"),
         ("member_essential_context.py", "_is_absent"),
         ("member_essential_context.py", "_matches"),
+        ("member_workspace.py", "_holds_anything"),
         ("memory_files.py", "LocalMemoryFiles._atomic_write_text"),
         ("memory_files.py", "LocalMemoryFiles._guarded_entry"),
         ("memory_files.py", "LocalMemoryFiles._open_lock_nofollow"),
