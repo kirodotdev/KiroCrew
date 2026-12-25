@@ -1584,9 +1584,12 @@ def _until(deadline: float, verb: str) -> float:
 def down(name: str) -> dict:
     """Stop pod *name* and its jobs, and remove its worktree and folder.
 
-    All of it ends within :data:`DOWN_SECS`, or ``down_failed`` with the name kept.
+    All of it ends within :data:`DOWN_SECS`, or ``down_failed`` with the name kept. An
+    ``up`` of the same name that started meanwhile (its ``started_at`` differs once this
+    ``down`` holds the clone's lock) keeps its checkout and state: ``down_failed`` too.
     """
     deadline = time.monotonic() + DOWN_SECS
+    begun = read_state(name).get("started_at")
     for each in (unit(name), token_unit(name)):
         stop_job(each, name, if_active=True)
         reset_job(each, name)
@@ -1601,12 +1604,14 @@ def down(name: str) -> dict:
     tree = os.path.join(ROOT, "wt", name)
     repo = os.path.join(ROOT, "repo")
     with repo_lock(deadline, "down"):
+        if read_state(name).get("started_at") != begun:
+            raise JobError("down_failed", "an up of this pod started during the down")
         if os.path.isdir(tree):
             run([git, "-C", repo, "worktree", "remove", "--force", tree])
             shutil.rmtree(tree, ignore_errors=True)
         if os.path.isdir(os.path.join(repo, ".git")):
             run([git, "-C", repo, "update-ref", "-d", IN_REF + name], timeout=60)
-    shutil.rmtree(pod_dir(name), ignore_errors=True)
+        shutil.rmtree(pod_dir(name), ignore_errors=True)
     return {"outcome": result.get("outcome", ""), "error": result.get("error", "") or ""}
 
 

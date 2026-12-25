@@ -1535,6 +1535,52 @@ def test_a_down_that_cannot_get_the_clone_lock_in_time_fails_and_keeps_the_name(
     assert caught.value.code == "down_failed" and tree.is_dir()
 
 
+def test_a_down_waiting_on_the_clone_lock_keeps_a_new_ups_checkout_and_state(
+    host, monkeypatch
+) -> None:
+    """The order of the review: ``down`` stops the pod and waits on the clone's lock, which
+    another fetch holds; a new ``up`` of the pod then takes the lock first, makes its
+    checkout and starts; the old ``down`` gets the lock last and removes nothing of it."""
+    tree = Path(job_mod.ROOT) / "wt" / POD
+    tree.mkdir(parents=True)
+    job_mod.write_state(POD, phase="up", commit="a" * 40, started_at=1.0)
+    host.on((job_mod.kirocrew(), "pod", "down"), (0, json.dumps({"outcome": "stopped"}), ""))
+    waiting, go = threading.Event(), threading.Event()
+    real_until = job_mod._until
+
+    def _until(deadline: float, verb: str) -> float:
+        if host.ran(job_mod.kirocrew(), "pod", "down"):  # the down is at the clone's lock
+            waiting.set()
+            go.wait(FALLBACK_TIMEOUT_SECS)
+        return real_until(deadline, verb)
+
+    monkeypatch.setattr(job_mod, "_until", _until)
+    out: dict = {}
+
+    def _down() -> None:
+        try:
+            out["answer"] = job_mod.down(POD)
+        except job_mod.JobError as exc:
+            out["code"] = exc.code
+
+    with job_mod.repo_lock(time.monotonic() + 60):  # another pod's fetch
+        thread = threading.Thread(target=_down, daemon=True)
+        thread.start()
+        assert waiting.wait(FALLBACK_TIMEOUT_SECS)
+    # The new up: `start` writes its state, and its job takes the lock and checks out.
+    job_mod.write_state(POD, phase="starting", commit="b" * 40, started_at=2.0)
+    with job_mod.repo_lock(time.monotonic() + 60):
+        tree.mkdir(parents=True, exist_ok=True)
+        (tree / "new.txt").write_text("new\n", encoding="utf-8")
+        job_mod.write_state(POD, phase="provisioning")
+    go.set()
+    thread.join(FALLBACK_TIMEOUT_SECS)
+    assert out == {"code": "down_failed"}
+    assert (tree / "new.txt").is_file()
+    assert job_mod.read_state(POD)["started_at"] == 2.0
+    assert not [c for c in host.calls if c[3:5] == ["worktree", "remove"]]
+
+
 def test_the_gateway_waits_past_the_hosts_own_bound_on_down() -> None:
     from kiro_crew.apps import host_pods_sdk as hp
 
