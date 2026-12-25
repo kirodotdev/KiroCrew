@@ -1081,7 +1081,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       if (!walkUnanchored || cacheUnchanged) {
         // Row reuse keeps every position, so `boundedLen` still indexes the
         // page's last row in the array written.
-        writeSlotPage(state, key, reuseUnchangedRows(plainRows(cacheAtFulfil), revived), warmIsPrefix ? hasMore : undefined,
+        writeSlotPage(state, key, reuseUnchangedRows(plainRows(cacheAtFulfil), preserveSettledUpsertRows(plainRows(cacheAtFulfil), revived)), warmIsPrefix ? hasMore : undefined,
           warmIsPrefix && hasMore ? boundedLen : undefined,
           action.payload.nextBefore)
       }

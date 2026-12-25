@@ -851,6 +851,7 @@ export interface ToolActivity {
   /** True while `output` holds only a MID-STREAM frame (a shell's streamed
    *  stdout): the call is still running. Cleared by its terminal result. */
   output_partial?: boolean
+  output_at?: number    // when `output` last changed; survives remount
   /** The call's turn ended with no result for it (the stall watchdog cancelled
    *  it, its backend died, a Stop left it pending): it reads finished, not
    *  running, though it never returned (`settleUnreturnedToolCalls`). */
