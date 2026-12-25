@@ -1471,7 +1471,7 @@ def _write_target_uncovered(target: str, patterns: Sequence[str], cwd: str) -> s
     Resolution is bounded: one that does not complete, or fails, leaves the
     target uncovered. On Windows a local-drive alias (``\\?\C:\...``) is judged as its plain
     spelling only when Win32 reads that spelling as written, so both open one file; UNC never."""
-    from kiro_crew.platform import allowed_paths
+    from kiro_crew.platform import allowed_paths, spec_denied_gate
     from kiro_crew.security.paths_resolver import (
         PathResolutionStalled,
         _fold_same_file_alias,
@@ -1479,6 +1479,8 @@ def _write_target_uncovered(target: str, patterns: Sequence[str], cwd: str) -> s
     )
 
     expanded = _fold_same_file_alias(os.path.expanduser(target), loopback=False)
+    if spec_denied_gate.drive_relative(expanded):
+        return "it is relative to its drive's current directory, not the session directory"
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return "it is a relative path and the session directory is unknown"
