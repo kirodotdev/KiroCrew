@@ -72,6 +72,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/webhooks/tokens/{token_id}/rotate"): RouteAccess(
         "webhooks.tokens.rotate", UNSTABLE
     ),
+    # The owner gate, which a Shared Crew teammate passes too (handlers/event_watches.py).
+    # A watch may hold a command the gateway runs, so no agent or app reaches these.
+    ("GET", "/api/watches"): RouteAccess("watches.list", UNSTABLE),
+    ("POST", "/api/watches"): RouteAccess("watches.create", UNSTABLE),
+    ("GET", "/api/watches/tools"): RouteAccess("watches.tools", UNSTABLE),
+    ("POST", "/api/watches/test"): RouteAccess("watches.test", UNSTABLE),
+    ("PATCH", "/api/watches/{watch_id}"): RouteAccess("watches.update", UNSTABLE),
+    ("DELETE", "/api/watches/{watch_id}"): RouteAccess("watches.delete", UNSTABLE),
     # Strict internal paths: the ``webhook_connection`` tool's gateway legs, called with
     # the internal secret for an attested session (same module). A session reaches only
     # connections it made, each bound to its own chat.
