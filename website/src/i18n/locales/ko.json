@@ -16952,7 +16952,7 @@
         "follow_default_confirm_body": "각 채팅은 직접 선택한 모델이라도 자체 모델을 더 이상 사용하지 않습니다. Bot, 앱, 일정, 채널이 시작한 채팅은 포함되지 않습니다. 되돌릴 수는 없지만, 어떤 채팅에서든 계속 모델을 선택할 수 있습니다.",
         "follow_default_confirm_target": "다음 메시지부터 ‘기본 모델’ 설정을 사용합니다: <model/>",
         "follow_default_confirm_target_auto": "다음 메시지부터 ‘자동’을 사용합니다: 에이전트 구성의 모델이며, 구성된 모델이 없으면 시스템 기본값입니다.",
-        "follow_default_confirm_target_routed": "다음 메시지부터 ‘자동 (판단 모델)’을 사용합니다: 판단 모델이 메시지마다 모델을 고릅니다. 자체 모델을 설정한 에이전트의 채팅은 그 모델을 사용합니다.",
+        "follow_default_confirm_target_routed": "다음 메시지부터 ‘자동 (판단 모델)’을 사용합니다: 판단 모델이 메시지마다 모델을 고릅니다. 판단 모델이 적용되지 않는 채팅은 ‘자동’을 사용합니다. 자체 모델을 설정한 에이전트의 채팅은 그 모델을 사용합니다.",
         "follow_default_models_heading": "더 이상 쓰지 않는 모델",
         "follow_default_model_chats_other": "채팅 {{count}}개",
         "follow_default_titles_heading": "바뀌는 채팅",

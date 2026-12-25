@@ -17842,7 +17842,7 @@
         "follow_default_confirm_body": "Ognuna smette di usare il proprio modello, anche se l’hai scelto tu. Le chat avviate da Bot, app, pianificazioni o canali non sono incluse. Non si può annullare, ma puoi sempre scegliere un modello in qualsiasi chat.",
         "follow_default_confirm_target": "Dal prossimo messaggio usano l’impostazione Modello predefinito: <model/>.",
         "follow_default_confirm_target_auto": "Dal prossimo messaggio usano Auto: il modello della configurazione dell’agente oppure quello predefinito del sistema quando non ne è configurato nessuno.",
-        "follow_default_confirm_target_routed": "Dal prossimo messaggio usano Auto (modello decisionale): il modello decisionale sceglie il modello di ogni messaggio. Una chat su un agente che imposta un proprio modello usa quel modello.",
+        "follow_default_confirm_target_routed": "Dal prossimo messaggio usano Auto (modello decisionale): il modello decisionale sceglie il modello di ogni messaggio. Una chat non coperta dal modello decisionale usa Auto. Una chat su un agente che imposta un proprio modello usa quel modello.",
         "follow_default_models_heading": "Modelli che smettono di usare",
         "follow_default_model_chats_one": "{{count}} chat",
         "follow_default_model_chats_many": "{{count}} chat",

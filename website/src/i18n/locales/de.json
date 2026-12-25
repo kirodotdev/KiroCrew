@@ -17397,7 +17397,7 @@
         "follow_default_confirm_body": "Jeder davon gibt sein eigenes Modell auf, auch eines, das du selbst gewählt hast. Chats, die Bots, Apps, Zeitpläne oder Kanäle gestartet haben, sind nicht enthalten. Das lässt sich nicht rückgängig machen, aber in jedem Chat kannst du weiterhin ein Modell wählen.",
         "follow_default_confirm_target": "Ab ihrer nächsten Nachricht nutzen sie die Einstellung Standardmodell: <model/>.",
         "follow_default_confirm_target_auto": "Ab ihrer nächsten Nachricht nutzen sie Auto: das Modell aus der Agentenkonfiguration oder den Systemstandard, wenn keines konfiguriert ist.",
-        "follow_default_confirm_target_routed": "Ab ihrer nächsten Nachricht nutzen sie Auto (Entscheidungsmodell): Das Entscheidungsmodell wählt das Modell jeder Nachricht. Ein Chat mit einem Agenten, der ein eigenes Modell festlegt, nutzt stattdessen dieses Modell.",
+        "follow_default_confirm_target_routed": "Ab ihrer nächsten Nachricht nutzen sie Auto (Entscheidungsmodell): Das Entscheidungsmodell wählt das Modell jeder Nachricht. Ein Chat, den das Entscheidungsmodell nicht abdeckt, verwendet Auto. Ein Chat mit einem Agenten, der ein eigenes Modell festlegt, nutzt stattdessen dieses Modell.",
         "follow_default_models_heading": "Modelle, die sie nicht mehr nutzen",
         "follow_default_model_chats_one": "{{count}} Chat",
         "follow_default_model_chats_other": "{{count}} Chats",

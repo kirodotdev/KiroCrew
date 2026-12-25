@@ -16952,7 +16952,7 @@
         "follow_default_confirm_body": "各チャットは、自分で選んだモデルであっても独自のモデルの使用をやめます。Bot、アプリ、スケジュール、チャネルが開始したチャットは対象外です。元に戻すことはできませんが、どのチャットでも引き続きモデルを選べます。",
         "follow_default_confirm_target": "次のメッセージから「デフォルトモデル」の設定を使います：<model/>",
         "follow_default_confirm_target_auto": "次のメッセージから「自動」を使います：エージェント設定のモデル、未設定の場合はシステムデフォルトです。",
-        "follow_default_confirm_target_routed": "次のメッセージから「自動 (判断モデル)」を使います：判断モデルがメッセージごとにモデルを選びます。独自のモデルを設定したエージェントのチャットはそのモデルを使います。",
+        "follow_default_confirm_target_routed": "次のメッセージから「自動 (判断モデル)」を使います：判断モデルがメッセージごとにモデルを選びます。判断モデルの対象外のチャットは「自動」を使います。独自のモデルを設定したエージェントのチャットはそのモデルを使います。",
         "follow_default_models_heading": "使用をやめるモデル",
         "follow_default_model_chats_other": "{{count}} 件のチャット",
         "follow_default_titles_heading": "変更されるチャット",

@@ -16952,7 +16952,7 @@
         "follow_default_confirm_body": "这些聊天将不再使用各自的模型（即使是你自己选择的）。由 Bot、应用、计划或频道发起的聊天不包括在内。此操作无法撤销，但你仍可在任何聊天中选择模型。",
         "follow_default_confirm_target": "从下一条消息起，它们使用“默认模型”设置：<model/>。",
         "follow_default_confirm_target_auto": "从下一条消息起，它们使用“自动”：代理配置中的模型；若未配置，则使用系统默认模型。",
-        "follow_default_confirm_target_routed": "从下一条消息起，它们使用“自动 (决策模型)”：由决策模型为每条消息选择模型。使用自带模型的代理的对话改用该模型。",
+        "follow_default_confirm_target_routed": "从下一条消息起，它们使用“自动 (决策模型)”：由决策模型为每条消息选择模型。决策模型未覆盖的对话使用“自动”。使用自带模型的代理的对话改用该模型。",
         "follow_default_models_heading": "将不再使用的模型",
         "follow_default_model_chats_other": "{{count}} 个聊天",
         "follow_default_titles_heading": "将更改的聊天",

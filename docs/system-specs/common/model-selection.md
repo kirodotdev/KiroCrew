@@ -1128,14 +1128,16 @@ its own once the cache refreshes with a list that carries it.
   app, cron, channel and remote sessions are never counted. Neither is a chat on a
   Bot whose config pins a model: that pin outranks the default, so a cleared chat
   would land on the Bot's model, not the default. While the Default Model is
-  `Auto (decision model)` and no `config.local.json` pins `agent.model`, a chat on
-  `auto` (open or closed) already follows it and is not counted: `auto` routes
-  while the decision model is on, and clearing it to `""` would turn that off.
-  Every other counted chat is set to `auto` (with `jev_route` when it is open),
-  where a new chat would start, unless its agent pins a model of its own, which
-  clears it to `""` as before. The count answers `routed_default` so the confirm
-  says the chats land on the decision model, and the digest covers it, so a
-  confirm counted under the other default is refused `409 chats_changed`. A slot kind a person does not start must set a
+  `Auto (decision model)` and no `config.local.json` pins `agent.model`, each chat
+  lands where a new chat would start (`_follow_targets`): on `auto` (with
+  `jev_route` when it is open) when it keeps memory, its agent pins no model and
+  `gate.is_enabled("model.route")` holds for its session, else on `""`. A chat on
+  `auto` (open or closed) whose target is `auto` already follows it and is not
+  counted; one whose target is `""` is counted and cleared, so it is not routed
+  when the gate admits it again. The count answers `routed_default`, true when any
+  counted chat lands on `auto`, so the confirm names the decision model only then.
+  The digest covers each chat's answer, so a confirm that would now land a chat
+  elsewhere is refused `409 chats_changed`. A slot kind a person does not start must set a
   non-person origin or a `created_by`: the origin check is the guard that keeps it
   out. Config pins are read, never written. An open chat's clear is saved at once
   and confirmed as a guarded write, so a close waits for it or refuses it. A
