@@ -401,7 +401,7 @@ def signs_in_custom(name: str, entry: Any) -> bool:
         isinstance(entry, dict)
         and entry.get("type") != "sse"
         and not _card_claims(name, entry)
-        and not has_credential_header(entry.get("headers"))
+        and not signs_in_itself(entry)
         and enabled()
         and _chat_backend_bridged()
     )
@@ -449,6 +449,45 @@ def manages(slug: str) -> bool:
 _CREDENTIAL_HEADER_WORDS = ("auth", "token", "key", "secret", "cookie", "session")
 
 
+#: Set on an entry rebuilt from a discovered server (``McpServerInfo``), which keeps
+#: whether the configured entry runs a ``headersHelper`` but never its command.
+RUNS_HELPER_KEY = "runsHeadersHelper"
+
+
+def discovered_entry(
+    url: str, headers: Any, declared_type: str | None = None, *, runs_helper: Any = False
+) -> dict[str, Any]:
+    """The entry :func:`routed_slug` reads for a discovered server or dashboard row."""
+    entry: dict[str, Any] = {"url": url, "headers": headers if isinstance(headers, dict) else {}}
+    if declared_type is not None:
+        entry["type"] = declared_type
+    if runs_helper is True:
+        entry[RUNS_HELPER_KEY] = True
+    return entry
+
+
+def signs_in_itself(entry: Any, backend: str | None = None) -> bool:
+    """Whether a remote *entry* brings its own credential on *backend* (the chat
+    backend when none is given): a credential header, or a ``headersHelper`` that
+    backend's projection runs (the KAS bridge only; others omit the field). Such an
+    entry keeps its own path: Crew's OAuth never routes it and no vault grant is
+    credited for it. Blocking only for an entry with a helper and no *backend*."""
+    if not isinstance(entry, dict):
+        return False
+    if has_credential_header(entry.get("headers")):
+        return True
+    from kiro_crew.mcp_gateway.remote_sign_in import helper_argv
+
+    if entry.get(RUNS_HELPER_KEY) is not True:
+        from kiro_crew.mcp_cleanup import mcp_entry_is_remote
+
+        if helper_argv(entry.get("headersHelper")) is None or not mcp_entry_is_remote(entry):
+            return False
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+
+    return (backend if backend is not None else _chat_backend()) == ACP_BACKEND_KAS
+
+
 def has_credential_header(headers: Any) -> bool:
     """Whether *headers* carries its own credential (``Authorization``, an API key…)."""
     if not isinstance(headers, dict):
@@ -469,7 +508,7 @@ def routed_slug(name: str, entry: Any, provider_for_server: Any, backend: str | 
     credential header keeps its own path. An owner-added server named for a slug
     whose card yields (:func:`_left_to_owner`) is the owner's, not the card's.
     """
-    if has_credential_header(entry.get("headers")):
+    if signs_in_itself(entry, backend):
         return ""
     if name in SUPPORTED_SLUGS and not _left_to_owner(name, entry):
         provider = (
@@ -501,7 +540,7 @@ def bridge_serves_entry(name: str, entry: Any, provider_for_server: Any) -> bool
     """
     from kiro_crew.connections.owner_servers import is_signable_name, remote_url
 
-    if not isinstance(entry, dict) or has_credential_header(entry.get("headers")):
+    if not isinstance(entry, dict) or signs_in_itself(entry):
         return False
     if name in SUPPORTED_SLUGS and not _left_to_owner(name, entry):
         provider = (
@@ -542,21 +581,24 @@ def configured_entry_routed(slug: str) -> bool | None:
 
     for server in list_servers():
         if server.name == slug and server.url:
-            headers = server.headers if isinstance(server.headers, dict) else {}
-            entry = {"url": server.url, "headers": headers}
+            entry = discovered_entry(
+                server.url, server.headers, runs_helper=server.runs_headers_helper
+            )
             return bool(routed_slug(slug, entry, provider_for_server))
     return None
 
 
-def routed_custom_key(name: str, url: str, headers: Any, declared_type: str) -> str:
+def routed_custom_key(
+    name: str, url: str, headers: Any, declared_type: str, runs_helper: bool = False
+) -> str:
     """The :func:`custom_key` a chat reaches this owner-added row through, else ``""``. Blocking.
 
-    :func:`routed_slug` for the chat backend over the row's url, headers and
-    type (a legacy SSE server keeps its own path), so the row agrees with the bridge.
+    :func:`routed_slug` for the chat backend over the row's url, headers, type (a
+    legacy SSE server keeps its own path) and helper, so the row agrees with the bridge.
     """
     from kiro_crew.connections.oauth_clients import provider_for_server
 
-    entry = {"url": url, "headers": headers, "type": declared_type}
+    entry = discovered_entry(url, headers, declared_type, runs_helper=runs_helper)
     key = routed_slug(name, entry, provider_for_server)
     return key if is_custom_key(key) else ""
 

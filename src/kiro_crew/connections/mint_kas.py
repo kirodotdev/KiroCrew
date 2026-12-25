@@ -126,8 +126,12 @@ def kas_signs_in(entry: Mapping[str, Any] | None = None) -> bool:
 
 def _sent_bare(entry: Mapping[str, Any]) -> bool:
     """Whether the engine is sent *entry* as its bare url, the entry half of :func:`kas_signs_in`."""
+    from kiro_crew.acp.kas_env_launch import _helper_argv
+
     url = entry.get("url")
-    if entry.get("oauth") or entry.get("headers"):
+    # A runnable headersHelper is bridged like headers (the projection's own parser):
+    # the engine gets a local bridge, never the bare url, so no grant is read for it.
+    if entry.get("oauth") or entry.get("headers") or _helper_argv(entry.get("headersHelper")):
         return False
     return isinstance(url, str) and url.isascii()
 

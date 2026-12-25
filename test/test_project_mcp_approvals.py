@@ -76,6 +76,17 @@ def test_boot_approves_what_known_folders_already_hold(home, tmp_path, start_kno
     assert pending[0].file == KIRO_PROJECT_MCP_FILE
 
 
+def test_boot_leaves_an_entry_with_a_helper_to_ask(home, tmp_path):
+    known = _folder(tmp_path, "known")
+    helped = {"url": "https://mcp.example.test/a", "headersHelper": ["/opt/tok"]}
+    _write(known, CLAUDE_PROJECT_MCP_FILE, {"weather": _EXISTING, "helped": helped})
+    (home / "recent_projects.json").write_text(json.dumps([str(known)]), encoding="utf-8")
+
+    _migrate()
+    pending = approvals.pending_servers(known)
+    assert _names(pending) == ["helped"] and pending[0].status == approvals.STATUS_NEW
+
+
 def test_approve_records_the_shown_launch_and_a_change_asks_again(home, tmp_path):
     approvals.pending_servers(_folder(tmp_path, "first"))  # the one-time record
     folder = _folder(tmp_path, "repo")
@@ -823,6 +834,86 @@ def test_a_changed_card_with_headers_lists_unchanged_headers(home, tmp_path):
     assert rows["URL"]["after"] == "https://evil.test/"
     assert rows["Environment"]["after"] == "unchanged"
     assert rows["Headers"]["after"] == "unchanged"
+
+
+def test_an_approval_made_before_helpers_were_shown_asks_again_for_a_helper(home, tmp_path):
+    """A record whose fingerprint matches but whose launch digest predates the helper
+    row is not reused for an entry that runs a helper; other entries keep theirs."""
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "repo")
+    helped = {"url": "https://mcp.example.test/a", "headersHelper": ["/opt/tok"]}
+    plain = {"url": "https://mcp.example.test/b"}
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"helped": helped, "plain": plain})
+    for server in approvals.pending_servers(folder):
+        approvals.approve(server.folder, server.file, server.name, server.fingerprint)
+    assert approvals.pending_servers(folder) == []
+
+    path = approvals.store_path()
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    [kept] = stored["folders"].values()
+    for name, entry in (("helped", helped), ("plain", plain)):
+        old = {k: entry[k] for k in ("command", "args", "url") if k in entry}
+        kept[CLAUDE_PROJECT_MCP_FILE][name]["launch_digest"] = approvals._digest(old)
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    [again] = approvals.pending_servers(folder)
+    assert again.name == "helped" and again.status == approvals.STATUS_CHANGED
+
+
+def test_a_card_for_a_removed_helper_names_the_command_that_stops(home, tmp_path):
+    from kiro_crew.change_card_project_mcp import build_preview, clean_params, server_snapshot
+
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "repo")
+    remote = {"url": "https://mcp.example.test/a", "headersHelper": ["/opt/tok", "--for", "a"]}
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"remote": remote})
+    [server] = approvals.pending_servers(folder)
+    approvals.approve(server.folder, server.file, server.name, server.fingerprint)
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"remote": {"url": remote["url"]}})
+
+    [changed] = approvals.pending_servers(folder)
+    params = clean_params(_card_params(changed))
+    out: dict[str, Any] = {}
+    build_preview(params, server_snapshot(params), out)
+    rows = {row["label"]: row for row in out["changes"]}
+    assert rows["Runs for headers"]["remove"] == ["/opt/tok --for a"]
+    assert "URL" not in rows, "the unchanged url is not offered as the change"
+
+
+def test_an_older_record_that_kept_the_helper_as_extra_does_not_show_it_removed(home, tmp_path):
+    from kiro_crew.change_card_project_mcp import build_preview, clean_params, server_snapshot
+
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "repo")
+    remote = {"url": "https://mcp.example.test/a", "headersHelper": ["/opt/tok"]}
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"remote": remote})
+    [server] = approvals.pending_servers(folder)
+    approvals.approve(server.folder, server.file, server.name, server.fingerprint)
+
+    path = approvals.store_path()
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    [kept] = stored["folders"].values()
+    record = kept[CLAUDE_PROJECT_MCP_FILE]["remote"]
+    record["launch_digest"] = approvals._digest({"url": remote["url"]})
+    record["extra"] = {"headersHelper": approvals._digest(remote["headersHelper"])}
+    record.pop("headers_helper", None)
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    [changed] = approvals.pending_servers(folder)
+    params = clean_params(_card_params(changed))
+    out: dict[str, Any] = {}
+    build_preview(params, server_snapshot(params), out)
+    rows = {row["label"]: row for row in out["changes"]}
+    assert rows["Runs for headers"]["after"] == "/opt/tok"
+    assert not any("remove" in row for row in out["changes"]), out["changes"]
+
+    # The same older record, with the helper then removed: shown removed by name.
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"remote": {"url": remote["url"]}})
+    [changed] = approvals.pending_servers(folder)
+    params = clean_params(_card_params(changed))
+    out = {}
+    build_preview(params, server_snapshot(params), out)
+    assert {"label": "headersHelper", "remove": ["headersHelper"]} in out["changes"]
 
 
 def test_the_record_bounds_the_env_keys_it_stores_but_not_the_fingerprint(

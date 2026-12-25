@@ -31,8 +31,9 @@ same way: see :func:`_picked`. Each other one keeps the engine's own launch and 
   and args as written, while the engine expands ``${NAME}`` in them, so an entry
   with any reference in those fields is not shadowed;
 * a stdio entry with a ``cwd``, which the launch snapshot does not carry;
-* a remote entry the bridge cannot dial or that carries an ``oauth`` block, whose
-  sign-in is the engine's;
+* a remote entry the bridge cannot dial, or one with static headers and an
+  ``oauth`` block, whose sign-in is the engine's (a ``headersHelper`` signs in by
+  itself, so its entry is shadowed either way);
 * ``powers.mcpServers`` and agent-plugin servers, which Kiro Crew does not model.
 
 shortcut: a shadow follows an edit of its file at the next session or MCP re-inject,
@@ -250,8 +251,9 @@ def _needs_shadow(entry: Any) -> bool:
     value. And only when the shadow launches it as the engine would: a stdio entry
     with string ``args``, no ``cwd`` and no reference in ``command`` or ``args``; a
     remote entry the bridge dials (``kas_env_launch.bridgeable``) at a url KAS itself
-    connects to (``kas_env_launch.kas_accepts_url``), with no ``oauth`` block and no
-    reference in its ``url``. Plain substring tests.
+    connects to (``kas_env_launch.kas_accepts_url``), with no reference in its
+    ``url``, and either a runnable ``headersHelper`` or such a header and no
+    ``oauth`` block. Plain substring tests.
 
     The url test keeps a shadow from sending a resolved header where KAS would not:
     KAS refuses plain ``http`` to another host, and the bridge would dial it in
@@ -262,9 +264,19 @@ def _needs_shadow(entry: Any) -> bool:
     if not isinstance(entry, dict):
         return False
     if mcp_cleanup.mcp_entry_is_remote(entry):
+        # A runnable headersHelper qualifies the entry on its own: KAS ignores the
+        # field, so without the shadow the engine would open the bare url.
+        runs_helper = kas_env_launch._helper_argv(entry.get("headersHelper")) is not None
+        # The oauth block rules out only the static-header case: a helper signs in
+        # by itself, as discovery and Crew's OAuth routing read the same entry.
         return (
-            _any_holds(_values(entry.get("headers")), _ENV_SPELLING)
-            and "oauth" not in entry
+            (
+                runs_helper
+                or (
+                    _any_holds(_values(entry.get("headers")), _ENV_SPELLING)
+                    and "oauth" not in entry
+                )
+            )
             and not _any_holds([entry.get("url")], _ANY_REFERENCE)
             and kas_env_launch.kas_accepts_url(entry.get("url"))
             # KAS's projection drops a remote entry's ``command`` before it bridges.
@@ -301,8 +313,9 @@ def _say_shadowed(agent_id: str, names: list[str]) -> None:
     verdict_log.say(
         logger,
         ("env shadows", agent_id),
-        "agent %r: Kiro Crew launches the MCP settings file server(s) %s, whose "
-        "${env:NAME} references KAS does not expand",
+        # One reason does not fit all: an entry may be launched for its ${env:NAME}
+        # references, which KAS does not expand, or for its headersHelper.
+        "agent %r: Kiro Crew launches the MCP settings file server(s) %s itself",
         agent_id,
         shown,
     )

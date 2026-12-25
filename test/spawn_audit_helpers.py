@@ -1023,6 +1023,13 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # match its reference. A spawn only because Windows has no in-place exec;
         # the POSIX path is ``os.execvpe``. It must keep this process's stdio pipe.
         "kas_env_shim.py::_spawn_child",
+        # The KAS bridge's ``headersHelper`` run, the same shape as the launcher
+        # above: the bridge is that launcher's child, inside the session's sandbox,
+        # and the helper argv comes from the same owner-only snapshot of the
+        # operator's own entry (a project entry's helper only after its approval
+        # card showed the full command). No shell unless the operator wrote a string
+        # helper; bounded in time and bytes; stdout is parsed as headers only.
+        "kas_http_bridge.py::_run_helper",
         # The update seam's one read-only git chokepoint: `git config` (the
         # `updates.source` pin's remote, the repo-driver probe, and which remote a
         # branch tracks) and `git ls-remote --get-url`. Fixed list-argv (no

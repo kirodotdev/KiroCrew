@@ -376,6 +376,7 @@ async def _read_crew_custody(server: McpServerInfo) -> bool:
         server.url,
         server.headers,
         server.declared_type,
+        server.runs_headers_helper,
     )
     if not key and await asyncio.to_thread(crew_oauth.owns, server.name):
         key = server.name
@@ -394,6 +395,14 @@ async def _read_crew_custody(server: McpServerInfo) -> bool:
 async def _record_grant_presence(server: McpServerInfo) -> None:
     """Set ``auth_grant_present``: Crew's vault when Crew holds the sign-in, else the runtimes'."""
     if await _record_crew_custody(server):
+        return
+    from kiro_crew.connections import crew_oauth
+
+    helper_only = crew_oauth.discovered_entry(server.url, {}, runs_helper=server.runs_headers_helper)
+    if await asyncio.to_thread(crew_oauth.signs_in_itself, helper_only):
+        # On KAS the bridge sends the helper's headers, never a stored grant, and the
+        # probe did not run the helper: no OAuth store says whether it signs in.
+        server.auth_grant_present = None
         return
     server.auth_grant_present = await _runtime_grant_present(
         server.url, server.name, has_headers=bool(server.headers)

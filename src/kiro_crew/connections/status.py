@@ -689,10 +689,9 @@ def _crew_sign_in_offered_slugs(providers: list[Provider]) -> frozenset[str]:
     ):
         return frozenset()
     entries = {
-        server.name: {
-            "url": server.url,
-            "headers": server.headers if isinstance(server.headers, dict) else {},
-        }
+        server.name: crew_oauth.discovered_entry(
+            server.url, server.headers, runs_helper=server.runs_headers_helper
+        )
         for server in list_servers()
         if server.url
     }
@@ -724,7 +723,10 @@ def _keeps_own_sign_in(provider: Provider) -> bool:
 
     for server in list_servers():
         if server.name == provider["slug"] and server.url:
-            return crew_oauth.has_credential_header(server.headers) or card_url(
+            entry = crew_oauth.discovered_entry(
+                server.url, server.headers, runs_helper=server.runs_headers_helper
+            )
+            return crew_oauth.signs_in_itself(entry) or card_url(
                 server.url
             ) != card_url(str(provider["mcp_url"]))
     return False

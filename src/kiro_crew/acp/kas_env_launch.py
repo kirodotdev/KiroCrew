@@ -565,6 +565,16 @@ def bridgeable(entry: Mapping[str, Any]) -> bool:
     return not refuses_plain_http_headers()
 
 
+def _helper_argv(value: Any) -> list[str] | None:
+    """A ``headersHelper`` as the argv the bridge runs, or ``None``: the one parser
+    the holder uses too (:func:`kiro_crew.mcp_gateway.remote_sign_in.helper_argv`),
+    so the engine and the holder agree on which entries sign in through a helper."""
+    from kiro_crew.mcp_gateway.remote_sign_in import helper_argv
+
+    argv = helper_argv(value)
+    return None if argv is None else list(argv)
+
+
 def relay_withheld_headers(
     projected: dict[str, Any],
     original_headers: Any,
@@ -572,9 +582,15 @@ def relay_withheld_headers(
     session_key: str,
     agent_id: str,
     server: str,
+    headers_helper: Any = None,
 ) -> tuple[dict[str, Any], bool]:
     """``(entry, relayed)``: a remote *projected* entry with withheld headers,
     rewritten to start the launcher as a local stdio bridge, else unchanged.
+
+    A ``headersHelper`` (*headers_helper*, an argv list) is bridged too: the
+    bridge runs it on this machine for its headers, before the first request and
+    once more after a 401 (:mod:`kiro_crew.kas_http_bridge`). A helper that cannot
+    run here (a string on Windows) is not bridged and stays withheld.
 
     The snapshot holds the url and the header values; the engine gets the same
     launcher reference a stdio server does, so the values never cross the wire.
@@ -583,24 +599,34 @@ def relay_withheld_headers(
     so the server reports why it did not start instead of connecting without its
     headers and falling into a sign-in it never needs.
     """
-    if not session_key or not isinstance(original_headers, dict) or not bridgeable(projected):
+    helper = _helper_argv(headers_helper)
+    if not session_key or not bridgeable(projected):
         return projected, False
+    if not isinstance(original_headers, dict):
+        original_headers = {}
     headers = {
         k: str(v)
         for k, v in original_headers.items()
         if isinstance(k, str) and k and isinstance(v, (str, int, float))
     }
-    if not headers:
+    if not headers and helper is None:
         return projected, False
     from kiro_crew.mcp_gateway.rewriter_env import _expand_env_map
 
-    stdio = {k: v for k, v in projected.items() if k not in ("url", "type", "headers", "env")}
+    stdio = {
+        k: v
+        for k, v in projected.items()
+        if k not in ("url", "type", "headers", "env", "headersHelper")
+    }
+    snapshot: dict[str, Any] = {
+        "url": bridge_url(projected["url"]),
+        "headers": dict(_expand_env_map(headers, server=server)),
+    }
+    if helper is not None:
+        snapshot["headers_helper"] = helper
     try:
         version = _write_snapshot(
-            {
-                "url": bridge_url(projected["url"]),
-                "headers": dict(_expand_env_map(headers, server=server)),
-            },
+            snapshot,
             session_key=SHARED_SESSION,
             agent_id=agent_id,
             server=server,
