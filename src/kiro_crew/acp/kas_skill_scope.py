@@ -1030,6 +1030,8 @@ class _KasReading(NamedTuple):
     #: The front matter's ``name`` when the document read as a mapping whose ``name``
     #: is a string, kept even when another field fails the schema, ``None`` otherwise.
     name: str | None
+    #: The non-empty mapping the document read as, before the skill schema judges it.
+    mapping: dict[str, Any] | None = None
 
 
 def _kas_front_matter(text: str) -> tuple[dict[str, Any] | None, str]:
@@ -1099,8 +1101,8 @@ def _kas_reading(text: str) -> _KasReading:
         k in data and not isinstance(data[k], str)
         for k in ("name", "description", "license", "compatibility")
     ) or ("metadata" in data and not isinstance(data["metadata"], dict)):
-        return _KasReading(None, body, unclosed, True, name)
-    return _KasReading(data, body, unclosed, False, name)
+        return _KasReading(None, body, unclosed, True, name, data)
+    return _KasReading(data, body, unclosed, False, name, data)
 
 
 def _utf16_len(text: str) -> int:
