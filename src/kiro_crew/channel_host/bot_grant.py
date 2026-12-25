@@ -298,6 +298,15 @@ def granted_chat_spec(spec: dict[str, Any], session_key: str) -> dict[str, Any]:
         or _limits_server(spec, bot_messaging.SERVER)
     ):
         return granted
+    if bot_messaging.SERVER in (granted.get("mcpServers") or {}):
+        # A channel server granted to this Bot under the home facade's name keeps
+        # that name and its tools; the Bot's home channel gets no tools here.
+        logger.warning(
+            "bot messaging: a channel server granted to this Bot is named %r, so its "
+            "chat keeps that server's tools and gets no home-channel tools",
+            bot_messaging.SERVER,
+        )
+        return granted
     return home_chat_spec(granted, session_key)
 
 
