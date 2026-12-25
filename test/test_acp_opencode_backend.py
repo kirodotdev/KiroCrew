@@ -1020,6 +1020,19 @@ def test_a_kept_sub_agent_run_on_opencode_never_takes_a_pooled_session(key, bypa
     assert ("bypass_subagent_mcp" in decisions) is bypassed, decisions
 
 
+@pytest.mark.parametrize("session_key", ["dashboard:member-atlas", "dashboard:chat-1"])
+def test_custom_agent_native_servers_depend_on_the_chat(monkeypatch, tmp_path, session_key):
+    """Only the Bot chat must refuse a custom agent whose native server stays active."""
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path, native=frozenset({"decoy"}), still_enabled=True)
+    rig.client._session_key = session_key
+    if session_key == "dashboard:member-atlas":
+        with pytest.raises(acp_client.AcpToolGateUnroutable, match="isolate"):
+            rig.run(agent="custom")
+    else:
+        rig.run(agent="custom")
+        assert len(rig.seeds()) == 1
+
+
 @pytest.mark.parametrize("native", [frozenset(), frozenset({"decoy"})])
 @pytest.mark.parametrize("agent", [MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT])
 def test_bot_session_refuses_active_native_servers(monkeypatch, tmp_path, native, agent):
