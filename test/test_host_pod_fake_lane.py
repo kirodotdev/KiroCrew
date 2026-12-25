@@ -403,6 +403,32 @@ def test_the_clean_script_removes_the_pod_units_and_nothing_else(tmp_path) -> No
     assert sorted(p.name for p in units.iterdir()) == ["kirocrew-pod@.service"]
 
 
+def test_the_clean_keeps_a_pod_an_earlier_detach_could_not_stop(tmp_path) -> None:
+    """A detach while the host was unreachable left a pod running and forgot its name; a
+    reattach and a clean detach must not delete that pod's checkout and state."""
+    from kiro_crew.cloud import host_pod_scripts as hps
+
+    home = tmp_path / "home"
+    units = home / ".config" / "systemd" / "user"
+    units.mkdir(parents=True)
+    (units / "kchp-pod@.service").write_text("x", encoding="utf-8")
+    state = home / "kirocrew-host-pods" / "pods" / "left" / "state.json"
+    state.parent.mkdir(parents=True)
+    state.write_text('{"phase": "up"}', encoding="utf-8")
+    (home / "kirocrew-host-pods" / "wt" / "left").mkdir(parents=True)
+    done = subprocess.run(
+        ["sh", "-c", hps.CLEAN_SCRIPT],
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+    )
+    assert '"code": "pods_left"' in done.stdout and done.returncode == 1
+    assert state.is_file() and (home / "kirocrew-host-pods" / "wt" / "left").is_dir()
+    assert (units / "kchp-pod@.service").is_file()
+
+
 def test_the_clean_keeps_the_owners_own_override_beside_the_pods_drop_in(tmp_path) -> None:
     from kiro_crew.cloud import host_pod_scripts as hps
 

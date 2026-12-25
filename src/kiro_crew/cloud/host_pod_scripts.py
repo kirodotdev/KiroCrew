@@ -88,12 +88,16 @@ _CLEAN_FAILED = '{ echo \'KCHP-RESULT {"ok": false, "code": "clean_failed"}\'; e
 #: The fixed script that cleans an attached host on the owner's detach: it deletes the
 #: pod unit files of :data:`UNIT_FILES` (a drop-in folder only once it is empty, so the
 #: owner's own overrides stay), then the host pods folder, and nothing else. It refuses
-#: when the folder's path is a symlink, and answers ``clean_failed`` when a removal
-#: fails, so a unit file it could not remove keeps the folder.
+#: when the folder's path is a symlink, and when a pod's record is still in ``pods/`` (a
+#: pod an earlier detach could not stop, which the gateway no longer lists), and answers
+#: ``clean_failed`` when a removal fails, so a unit file it could not remove keeps the folder.
 CLEAN_SCRIPT = (
     "set -u\n"
     'D="$HOME/kirocrew-host-pods"\n'
     'if [ -L "$D" ]; then echo \'KCHP-RESULT {"ok": false, "code": "clean_refused"}\'; exit 1; fi\n'
+    'if [ -n "$(ls -A -- "$D/pods" 2>/dev/null)" ]; then\n'
+    '  echo \'KCHP-RESULT {"ok": false, "code": "pods_left"}\'; exit 1\n'
+    "fi\n"
     'U="$HOME/.config/systemd/user"\n'
     'if [ -d "$U" ] && [ ! -L "$U" ]; then\n'
     f'  rm -f -- "$U"/kchp-pod@.service || {_CLEAN_FAILED}\n'
