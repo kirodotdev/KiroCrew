@@ -995,7 +995,7 @@ function OtherCodingAgents({
                     reason={configuredReason}
                     name={acpBackendName(configuredProbe)}
                     probe={configuredProbe}
-                    sandboxRemedy={status.sandbox_remedy}
+                    sandboxRemedy={status.sandbox_remedy} sandboxFixCommand={status.sandbox_fix_command}
                   />
                   {configuredRecheckable && (
                     <>
@@ -1107,7 +1107,7 @@ function OtherCodingAgents({
                       {selected && shown && (
                         <>
                           {shownReason ? (
-                            <AgentNotReadyDetail reason={shownReason} name={name} probe={shown} workloadPodNoSandbox={!podHint && workloadPodNoSandbox(status, shown.id)} sandboxRemedy={status.sandbox_remedy} />
+                            <AgentNotReadyDetail reason={shownReason} name={name} probe={shown} workloadPodNoSandbox={!podHint && workloadPodNoSandbox(status, shown.id)} sandboxRemedy={status.sandbox_remedy} sandboxFixCommand={status.sandbox_fix_command} />
                           ) : (
                             <p className="text-[13px] leading-relaxed text-text">
                               {i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })}

@@ -4448,6 +4448,7 @@
       "tool_command_debian_ubuntu": "Debian ou Ubuntu",
       "tool_command_fedora_rhel": "Fedora ou RHEL",
       "tool_needs_administrator": "Les deux commandes nécessitent sudo. Si tu ne peux pas utiliser sudo sur cette machine, demande à son administrateur d’installer {{tool}}, puis vérifie à nouveau.",
+      "sandbox_fix_appimage": "Garde l’application ouverte et exécute cette commande dans un terminal. Elle nécessite sudo. Redémarre ensuite l’application.",
       "sandbox_fix_needs_administrator": "Cette commande nécessite sudo et doit s’exécuter depuis le compte de la passerelle, pour que le service soit installé pour ce compte. Si tu ne peux pas utiliser sudo ici, demande à un administrateur de cette machine de donner à ce compte les droits sudo pour cela. Exécutée depuis son propre compte, elle installe le service pour lui, pas pour toi.",
       "install_kiro_cli_then_run_on_host": "Ensuite, exécute ceci sur l’hôte de la passerelle {{platform}} pour installer Kiro CLI.",
       "setup_intro": "Lance un agent de codage sur ton <0>hôte de passerelle {{platform}}</0>, puis le tableau de bord s'ouvrira automatiquement.",

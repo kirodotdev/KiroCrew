@@ -28,7 +28,6 @@ import functools
 import inspect
 import json
 import logging
-import shlex
 import sys
 import threading
 import time
@@ -75,7 +74,6 @@ from kiro_crew.sandbox import (
     REMEDY_USERNS_CAP_ZERO,
     SandboxCeilingUnsealable,
     SandboxUnavailableError,
-    _bundled_cli_invocation,
 )
 from kiro_crew.sel import sel
 from kiro_crew.validation import ValidationError
@@ -451,25 +449,7 @@ async def _in_executor(func, *args):
     return await asyncio.get_event_loop().run_in_executor(None, func, *args)
 
 
-def _apparmor_fix_command() -> str:
-    """The install guide's fix for an AppArmor userns denial, for this launch.
-
-    ``service install`` attaches its profile to the kirocrew launcher, which an
-    AppImage launch never runs, and an AppImage puts no ``kirocrew`` on the
-    user's PATH. So an AppImage gets its bundled CLI by absolute path and
-    ``sandbox install-profile`` for the AppImage file, quoted for a shell, as the
-    sandbox's own refusal text names them.
-    """
-    from kiro_crew.service.apparmor import default_exec_path
-
-    appimage = default_exec_path()
-    if appimage is None:
-        return "kirocrew service install"
-    cli = _bundled_cli_invocation() or "kirocrew"
-    return f"{cli} sandbox install-profile --path {shlex.quote(appimage)}"
-
-
-def _sandbox_unavailable_response(
+async def _sandbox_unavailable_response(
     op: str, exc: SandboxUnavailableError, what: str, *, request_id: str = ""
 ) -> web.Response:
     """The typed 503 for an ``aws`` call the sandbox refused to start.
@@ -519,7 +499,9 @@ def _sandbox_unavailable_response(
             "outside that sandbox."
         )
     elif exc.remedy == REMEDY_APPARMOR_USERNS:
-        fix_command = _apparmor_fix_command()
+        from kiro_crew.service.apparmor import userns_fix_command
+
+        fix_command = await _in_executor(userns_fix_command)
         reason = (
             "an AppArmor setting on this computer stops the sandbox for the aws "
             f"command, so {not_sent} Run `{fix_command}` in a terminal (it asks "
@@ -563,7 +545,7 @@ async def api_cloud_preflight(request: web.Request) -> web.Response:
     try:
         reach = await _in_executor(iam.reachability_check, profile, region)
     except SandboxUnavailableError as exc:
-        return _sandbox_unavailable_response("preflight", exc, "The AWS check")
+        return await _sandbox_unavailable_response("preflight", exc, "The AWS check")
     plugin = await _in_executor(ssm.session_manager_plugin_installed)
     # Installed but refused by the provenance check is not "not installed": the
     # install command would reinstall the same refused file. The row then shows the
@@ -862,7 +844,9 @@ async def api_cloud_launch_task(request: web.Request) -> web.Response:
         _audit("launch_task", "failure", request_id=job.id, error=str(e))
         return web.json_response({"error": str(e), "code": "aws_call_failed"}, status=502)
     except SandboxUnavailableError as exc:
-        return _sandbox_unavailable_response("launch_task", exc, "The AWS call", request_id=job.id)
+        return await _sandbox_unavailable_response(
+            "launch_task", exc, "The AWS call", request_id=job.id
+        )
     _audit("launch_task", "success", request_id=job.id)
     return web.json_response(
         {
@@ -1031,7 +1015,7 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
             _audit("launch_create", "denied", error=f"invalid subnet: {e}")
             return web.json_response({"error": str(e), "code": "invalid_subnet"}, status=400)
         except SandboxUnavailableError as exc:
-            return _sandbox_unavailable_response("launch_create", exc, "The subnet check")
+            return await _sandbox_unavailable_response("launch_create", exc, "The subnet check")
     # One launch at a time, under the launch lock (``cloud_launch_start``): without it a
     # double-click or a retried request creates two jobs with two tags and two
     # CloudFormation stacks, two billed instances the caller cannot undo.
@@ -1717,7 +1701,7 @@ async def _mutate_instance(request: web.Request, op: str) -> web.Response:
         _audit(op, "failure", request_id=tag, error=str(e))
         return web.json_response({"error": str(e), "code": "aws_call_failed"}, status=502)
     except SandboxUnavailableError as exc:
-        return _sandbox_unavailable_response(op, exc, "The AWS call", request_id=tag)
+        return await _sandbox_unavailable_response(op, exc, "The AWS call", request_id=tag)
     if op == "destroy":
         from kiro_crew.apps.hosts_sdk import note_owner_removal
 

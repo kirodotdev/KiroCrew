@@ -3732,7 +3732,9 @@ specified compatibility change.
   run the engine), a notice when that read fails, and otherwise the setup
   check's reason (sandbox, agent specs, engine missing or unverified); for a
   spec problem, on a first run or an established install, its Check again runs
-  the spec repair. The other-agents picker stays under it. The one kiro-cli text
+  the spec repair. While the reason shown is `sandbox_blocked`, off a workload
+  pod, the card's heading and the aside name the sandbox (**Sandbox
+  unavailable**) instead of the agent. The other-agents picker stays under it. The one kiro-cli text
   left is `lts_boot.KAS_FIX_ENGINE_UNAVAILABLE`, on a host that cannot run the
   engine.
   `kirocrew setup` prints no kiro-cli line in an LTS build.
@@ -7296,7 +7298,10 @@ still refresh while the dashboard body is blocked. On a new gateway it:
    from the gateway's own account (`service install` installs for whoever runs it), so a
    user without sudo asks an administrator to grant this account sudo for it, above
    `kirocrew service install`, a line the full-page sandbox
-   screen's AppArmor remedy also carries), and for KAS missing
+   screen's AppArmor remedy also carries; on an AppImage launch, which has no
+   `kirocrew` on the PATH, the status's `sandbox_fix_command` replaces both commands:
+   the bundled CLI's `sandbox install-profile` for `apparmor_userns`, else its
+   `doctor`), and for KAS missing
    specs with `kirocrew setup --agent-only` or rejected specs with `--clean`), no
    catch-all, and nothing while the configured agent's own open row already says
    it. The recheckable reasons (not installed, restart needed, unverified) carry

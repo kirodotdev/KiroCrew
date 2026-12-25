@@ -5419,6 +5419,7 @@
       "retry_the_gateway_check_before_starting_a_sessio": "Oturum başlatmadan önce ağ geçidi denetimini yeniden deneyin.",
       "run_kirocrew_doctor_on_the_gateway_host_for_a_ful": "Hangi korumalı alan adımının başarısız olduğunu da içeren eksiksiz bir ön koşul raporu için bunu ağ geçidi ana makinesinde çalıştırın.",
       "sandbox_blocked_agent_detail": "{{productName}}, {{name}} ajanını kimlik bilgilerinizi ajanın erişiminden uzak tutan bir korumalı alanda çalıştırır. Bu ana makine şu anda bu korumalı alanı sağlayamıyor; sağlayana kadar {{name}} kullanılamaz.",
+      "sandbox_fix_appimage": "Uygulamayı açık tutun ve bunu bir terminalde çalıştırın. Komut sudo gerektirir. Ardından uygulamayı yeniden başlatın.",
       "sandbox_fix_needs_administrator": "Bu komut sudo gerektirir ve hizmetin o hesap için kurulması amacıyla ağ geçidinin kendi hesabından çalıştırılmalıdır. Burada sudo kullanamıyorsanız bu makinenin bir yöneticisinden bu hesaba bunun için sudo yetkisi vermesini isteyin. Yönetici komutu kendi hesabından çalıştırırsa hizmet sizin için değil, onun için kurulur.",
       "sandbox_off_agent_detail": "{{productName}}, {{name}} ajanını kimlik bilgilerinizi ajanın erişiminden uzak tutan bir korumalı alanda çalıştırır, ancak korumalı alan {{productName}} ayarlarında (agent.sandbox) kapatılmış. {{name}} ajanını kullanmak için yeniden açın.",
       "sandbox_unavailable": "Korumalı alan kullanılamıyor",

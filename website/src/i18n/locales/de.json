@@ -4363,6 +4363,7 @@
       "tool_command_debian_ubuntu": "Debian oder Ubuntu",
       "tool_command_fedora_rhel": "Fedora oder RHEL",
       "tool_needs_administrator": "Beide Befehle brauchen sudo. Wenn du auf diesem Rechner kein sudo nutzen kannst, bitte seinen Administrator, {{tool}} zu installieren, und prüfe dann erneut.",
+      "sandbox_fix_appimage": "Lass die App geöffnet und führe dies in einem Terminal aus. Der Befehl braucht sudo. Starte danach die App neu.",
       "sandbox_fix_needs_administrator": "Dieser Befehl braucht sudo und muss vom eigenen Konto des Gateways ausgeführt werden, damit der Dienst für dieses Konto installiert wird. Wenn du hier kein sudo nutzen kannst, bitte einen Administrator dieses Rechners, diesem Konto dafür sudo-Rechte zu geben. Von seinem eigenen Konto aus installiert der Befehl den Dienst für ihn, nicht für dich.",
       "install_kiro_cli_then_run_on_host": "Führe dann dies auf dem {{platform}}-Gateway-Host aus, um Kiro CLI zu installieren.",
       "setup_intro": "Bring einen Coding-Agenten auf dem <0>{{platform}}-Gateway-Host</0> zum Laufen, dann öffnet sich das Dashboard automatisch.",
