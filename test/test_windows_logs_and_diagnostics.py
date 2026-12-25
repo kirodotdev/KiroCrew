@@ -398,6 +398,7 @@ def test_follow_drops_a_code_split_across_reads(windows_log, monkeypatch, capsys
 @pytest.mark.parametrize(
     ("kind", "first_line"),
     [("replace", "title new line\n"), ("truncate", "title new line\n"), ("append", "\n")],
+    ids=["rotated", "truncated", "same-file"],
 )
 def test_follow_half_code_stops_at_a_new_file(windows_log, monkeypatch, capsys, kind, first_line):
     """A code the old file never finished takes no text of the file that replaces it."""
