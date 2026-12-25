@@ -13,82 +13,36 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from portable_inbox_helpers import (  # noqa: F401 -- fixtures
+    EVENT,
+    TOKENS,
+    Clock,
+    account_fixture,
+    clock_fixture,
+    fault,
+    held,
+    running,
+    serving,
+    store_fixture,
+    unread,
+)
 
 from kiro_crew.portable_events import http as service
 from kiro_crew.portable_events import store as store_mod
 from kiro_crew.portable_events.api import Fault, Port
-from kiro_crew.portable_events.http import Remote, read_tokens, serve
+from kiro_crew.portable_events.http import Remote, read_tokens
 from kiro_crew.portable_events.store import SqliteStore
 from kiro_crew.portable_events.worker import MAX_TRIES, Message, NotNow, dispatch_one
 from kiro_crew.testing.wait import default_timeout, wait_until
-
-EVENT = {"id": "one", "type": "deploy.done", "data": {"text": "hello 雪"}}
-TOKENS = {"a" * 40: "alice", "b" * 40: "bob"}
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1_000_000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-@contextlib.contextmanager
-def serving(store: SqliteStore) -> Iterator[Any]:
-    server = serve(0, store, TOKENS)
-    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
-    thread.start()
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
-
-
-@contextlib.contextmanager
-def running(store: SqliteStore) -> Iterator[str]:
-    with serving(store) as server:
-        yield f"http://127.0.0.1:{server.server_port}"
-
-
-@pytest.fixture
-def clock() -> Clock:
-    return Clock()
-
-
-@pytest.fixture
-def store(tmp_path: Path, clock: Clock) -> SqliteStore:
-    return SqliteStore(tmp_path / "inbox.db", clock=clock)
-
-
-@pytest.fixture(params=["file", "http"])
-def account(request: Any, store: SqliteStore) -> Iterator[Callable[[str], Port]]:
-    """``account(name)`` is that account's provider, over each transport."""
-    if request.param == "file":
-        yield store.for_account
-        return
-    with running(store) as url:
-        by_name = {name: token for token, name in TOKENS.items()}
-        yield lambda name: Remote(url, by_name[name])
-
-
-def fault(call: Callable[..., Any], **args: Any) -> str:
-    with pytest.raises(Fault) as caught:
-        call(**args)
-    return caught.value.code
-
-
-def held(row: dict) -> dict:
-    return {"delivery_id": row["delivery_id"], "lease": row["lease"]}
 
 
 def test_a_repeated_send_is_one_delivery(account: Any, clock: Clock) -> None:
@@ -234,17 +188,17 @@ def test_an_id_is_new_again_after_the_keep_time(
 
 
 def test_this_build_works_on_a_later_minor_and_back(tmp_path: Path) -> None:
-    """A PR 1 build after an upgrade and a rollback: the 101 file has more in it."""
+    """A build after an upgrade and a rollback: the later file has more in it."""
     path = tmp_path / "inbox.db"
     alice = SqliteStore(path).for_account("alice")
     address = alice.ensure(key="k")["address"]
     old = alice.send(address=address, event=EVENT)
     with contextlib.closing(sqlite3.connect(path)) as db, db:
-        db.execute("CREATE TABLE timer(id TEXT PRIMARY KEY, due INTEGER)")
-        db.execute("INSERT INTO timer VALUES('t', 5)")
+        db.execute("CREATE TABLE later(id TEXT PRIMARY KEY, due INTEGER)")
+        db.execute("INSERT INTO later VALUES('t', 5)")
         db.execute("ALTER TABLE inbox ADD COLUMN metadata TEXT")
         db.execute("ALTER TABLE delivery ADD COLUMN source TEXT")
-        db.execute("PRAGMA user_version=101")
+        db.execute("PRAGMA user_version=102")
     # A store opened before the upgrade, and one opened after it.
     for port in (alice, SqliteStore(path).for_account("alice")):
         address_2 = port.ensure(key="k")["address"]
@@ -256,8 +210,8 @@ def test_this_build_works_on_a_later_minor_and_back(tmp_path: Path) -> None:
         alice.ack(**held(row))
     alice.ensure(key="another")
     with contextlib.closing(sqlite3.connect(path)) as db:
-        assert db.execute("SELECT * FROM timer").fetchall() == [("t", 5)]
-        assert db.execute("PRAGMA user_version").fetchone() == (101,)
+        assert db.execute("SELECT * FROM later").fetchall() == [("t", 5)]
+        assert db.execute("PRAGMA user_version").fetchone() == (102,)
 
 
 @pytest.mark.parametrize(
@@ -472,6 +426,15 @@ def test_the_shell_command_sends_and_inspects(shell: Any, capsys: Any) -> None:
     sent = shell("send", address, stdin=json.dumps(EVENT).encode())
     box = shell("backlog")["inboxes"][0]
     assert box["waiting"] == 1 and box["first"]["id"] == sent["delivery_id"]
+    later = {**EVENT, "id": "later"}
+    soon = datetime.fromtimestamp(time.time() + 86400, timezone.utc).isoformat()
+    timed = shell("send", address, "--at", soon, stdin=json.dumps(later).encode())
+    assert shell("backlog")["inboxes"][0]["scheduled"] == 1
+    shell("cancel", timed["delivery_id"])
+    assert shell("backlog")["inboxes"][0]["scheduled"] == 0
+    with pytest.raises(SystemExit):
+        shell("send", address, "--at", "2100-01-01T00:00:00", stdin=b"{}")
+    assert "invalid _seconds value" in capsys.readouterr().err
     with pytest.raises(SystemExit) as refused:
         shell("send", "elsewhere", stdin=json.dumps(EVENT).encode())
     assert (refused.value.code, capsys.readouterr().err) == (1, "forbidden\n")
@@ -484,17 +447,6 @@ def test_the_shell_command_works_on_any_code_page(shell: Any, tmp_path: Path) ->
     shell("send", made["address"], stdin=json.dumps(EVENT, ensure_ascii=False).encode())
     row = alice.claim(address=made["address"])
     assert row is not None and row["event"] == EVENT
-
-
-def unread(store: SqliteStore, name: str) -> tuple[int, int, int]:
-    """The account's counter, what its rows come to, and how many finished rows it has."""
-    with store.transaction() as db:
-        kept = db.execute("SELECT unread, finished FROM account WHERE name=?", (name,)).fetchone()
-        rows = db.execute("SELECT payload, done FROM delivery WHERE sender=?", (name,)).fetchall()
-    bodies = [row["payload"] for row in rows if row["done"] is None]
-    size = sum(len(body.encode()) + store_mod._ROW_BYTES for body in bodies)
-    assert kept["finished"] == len(rows) - len(bodies)
-    return kept["unread"], size, kept["finished"]
 
 
 def test_a_full_account_refuses_only_new_messages(
@@ -871,7 +823,7 @@ def test_the_service_works_on_a_few_calls_at_once(store: SqliteStore, monkeypatc
         assert end.wait(timeout=default_timeout())
         with lock:
             now -= 1
-        return {"next": None}
+        return {"inboxes": [], "next": None}
 
     monkeypatch.setattr(store_mod.Account, "backlog", held_backlog)
     with serving(store) as server, ThreadPoolExecutor(8) as pool:
@@ -882,7 +834,9 @@ def test_the_service_works_on_a_few_calls_at_once(store: SqliteStore, monkeypatc
             assert full(server)
         finally:
             end.set()
-        assert [call.result(timeout=default_timeout()) for call in calls] == [{"next": None}] * 8
+        assert [call.result(timeout=default_timeout()) for call in calls] == [
+            {"inboxes": [], "next": None}
+        ] * 8
     assert most == 2
 
 

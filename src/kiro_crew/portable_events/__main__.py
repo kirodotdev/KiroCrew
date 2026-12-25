@@ -1,8 +1,8 @@
 """Send to an inbox, and look after one, from a shell.
 
 Name a provider with ``--db FILE --account NAME`` or ``--url URL --token-file FILE``, then
-``create KEY``, ``send ADDRESS`` (the event as JSON on stdin), ``backlog [ADDRESS]`` or
-``requeue DELIVERY_ID``.
+``create KEY``, ``send ADDRESS [--at TIME]`` (the event as JSON on stdin), ``backlog
+[ADDRESS]``, ``requeue DELIVERY_ID`` or ``cancel DELIVERY_ID``.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import argparse
 import json
 import sqlite3
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from kiro_crew.bounded_read import bounded_read
@@ -18,6 +19,14 @@ from kiro_crew.bounded_read import bounded_read
 from .api import Fault, Port
 from .http import _MAX_IN, Remote, unique_keys
 from .store import SqliteStore
+
+
+def _seconds(text: str) -> float:
+    """A time in ISO 8601 with its UTC offset, as seconds since 1970."""
+    at = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if at.tzinfo is None:
+        raise ValueError("no UTC offset")
+    return at.timestamp()
 
 
 def _whole_backlog(port: Port, address: str | None) -> dict:
@@ -42,13 +51,18 @@ def main() -> None:
     parser.add_argument("--token-file", type=Path)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("create").add_argument("key")
-    commands.add_parser(
+    send = commands.add_parser(
         "send",
         description="Send the event on stdin. The same id again is one delivery, until 14 days "
         "after it was read or 50,000 later events were. Then it is a new one.",
-    ).add_argument("address")
+    )
+    send.add_argument("address")
+    send.add_argument(
+        "--at", type=_seconds, help="not before this time, such as 2026-05-04T09:00:00+02:00"
+    )
     commands.add_parser("backlog").add_argument("address", nargs="?")
     commands.add_parser("requeue").add_argument("delivery_id")
+    commands.add_parser("cancel").add_argument("delivery_id")
     args = parser.parse_args()
     try:
         port: Port
@@ -67,9 +81,11 @@ def main() -> None:
             if len(raw) > _MAX_IN:
                 raise Fault("too_large")
             event = json.loads(raw, object_pairs_hook=unique_keys)
-            result = port.send(address=args.address, event=event)
+            result = port.send(address=args.address, event=event, at=args.at)
         elif args.action == "backlog":
             result = _whole_backlog(port, args.address)
+        elif args.action == "cancel":
+            port.cancel(delivery_id=args.delivery_id)
         else:
             port.requeue(delivery_id=args.delivery_id)
         print(json.dumps(result))

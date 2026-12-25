@@ -1283,10 +1283,64 @@ message can still run twice when:
 - the chat closed and could not be saved within 120 s;
 - its sender sends the same id again more than 14 days, or 50,000 messages, after it was read.
 
+**A time.** `send` takes an optional `at` (seconds since 1970; `--at` in the shell, ISO 8601
+with its offset). The event then waits in the table `timer`, at most 366 days ahead, and
+`claim` moves it into the inbox once its time has come, in the same transaction, in the
+order of the times. No process runs a clock: time counts when somebody reads. The time is
+part of the event, so the same id with another time is a `conflict`. `timers` lists what
+waits and `cancel` takes one back (`already_delivered` once it was moved, `not_waiting`
+when it is gone or another account's). A waiting event counts towards the 64 MiB.
+
 **The file.** `user_version` is `major * 100 + minor` beside an application id. A build
 opens every minor of its own major, so a later minor may only add tables and nullable
-columns, and an older build keeps working on the file after a rollback. Another major,
+columns, and an older build keeps working on the file after a rollback. Version 101 adds
+the table `timer` and the column `delivery.due`; a build of version 100 does not see the
+events that wait for a time, and hands none over early. Another major,
 or another program's file, is refused untouched.
+
+## Wakes (`channel_servers.wakes`, the `wake_me` tool)
+
+A chat wakes itself at a later time, with its own context. Off by default: with
+`channel_servers.wakes` empty the gateway imports nothing of it and the tool is not
+listed. Else it names one store, `{path, account}` or `{url, token}` as an inbox entry
+does, and takes effect after a restart. `cron_add` stays the tool for what repeats, for a
+plain reminder and for work that needs no chat.
+
+- **Set, list, cancel.** `wake_me` calls `POST /api/wakes` (`handlers/wakes.py`) for the
+  attested calling session, and only during a turn of an open chat. The chat is never an
+  argument. A chat has at most 20 waiting wakes of 2,000 characters each, 10 seconds to
+  365 days ahead.
+- **Wait.** `channel_host/wakes.py` gives each chat an inbox named `wakes:<session key>` and
+  sends the wake to it with its time. One task reads a chat's inbox while something in it
+  waits: it sleeps until the next time, at most 30 s, as the store may be on a machine with
+  another clock. After a start `backlog` says which chats to read. A chat keeps
+  its inbox. The limit is 100,000 for the gateway's own wakes (`CHAT_INBOXES_MAX`) and 1,000
+  for every other user of an account. Whoever opens the account decides which: the gateway
+  for its file, and `--wakes-account NAME` of the service for a remote one. At most 1,000
+  chats can have a waiting wake at the same time.
+- **Come.** As an inbox message does (above): once, by the signed id of the wake, after the running
+  turn, never steered. The line says when it was due and how late it is. A closed chat
+  keeps its wake until it opens, with one bell note. A chat with no transcript a
+  day after the wake was due is a deleted one, and the wake is dropped.
+
+**Rights.** What comes out of the store proves nothing by itself. When a turn sets a wake,
+the gateway signs the chat, the id, the time, the text and one answer: whether that turn
+itself followed the chat's mode (`setter_follows` in `channel_host/wake_rights.py`). It is
+read from the turn, however the tool call was approved. The key is derived from the
+token-signing key, which agents cannot read.
+
+| When the wake comes | Its turn |
+|---|---|
+| signed for this chat, and the answer is yes | as any other background turn of the chat, by the same rule (`deny_override.turn_opens_in_chat_mode`) |
+| the answer is no | untrusted |
+| not signed, changed, or moved from another chat | untrusted, and only when the policy permits `@crew-inbox` for the chat's agent, as for an inbox message |
+
+So Trust or YOLO counts as it is when the wake comes, and a wake never has a right that the
+turn which set it lacked. The answer is yes for the owner's turn, and for the crew's own
+work while the Shared Crew preview is off. It is no for a channel, a card, an app, an inbox
+message and another person, and for the crew's own work while the preview is on.
+
+Tests: `test/test_wakes.py`, `test/test_wake_rights.py`, `test/test_portable_timer.py`.
 
 ## Tool approvals
 

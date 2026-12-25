@@ -24,10 +24,15 @@ from .api import EVENT_MAX_BYTES, Fault
 _APPLICATION_ID = 0x4B43494E  # "KCIN"
 #: ``major * 100 + minor``. This build opens every minor of its major: a later one may
 #: add tables and nullable columns, so an older build still works on its file.
-_VERSION = 100
+_VERSION = 101
 _LEASE_MAX_SECS = 3600
+#: How far ahead the time of a message may be.
+AHEAD_MAX_SECS = 366 * 86400
 #: What one account may keep, so that it cannot fill the disk for the others.
 INBOXES_MAX = 1000
+#: The same for a gateway that makes one inbox for each of its own chats with a wake: a
+#: person's chats bound their number, and an empty one is one small row.
+CHAT_INBOXES_MAX = 100_000
 UNREAD_MAX_BYTES = 64 << 20
 #: Counted for each unread row beside its event: its ids, its sender and its reason.
 _ROW_BYTES = 1024
@@ -59,6 +64,30 @@ _SCHEMA = (
     # Only an inbox's own account sends to it, so the sender is the account.
     "CREATE INDEX finished ON delivery(sender, done) WHERE done IS NOT NULL",
 )
+#: What each minor adds to the one before. ``_SCHEMA`` stays that of version 100.
+_UPGRADES = {
+    101: (
+        # Messages that wait for their time. Apart from ``delivery``: a build of version
+        # 100 would hand one over at once.
+        """CREATE TABLE timer (
+             seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+             address TEXT NOT NULL REFERENCES inbox, sender TEXT NOT NULL,
+             dedupe TEXT NOT NULL, digest TEXT NOT NULL, payload TEXT NOT NULL,
+             created REAL NOT NULL, due REAL NOT NULL,
+             UNIQUE(address, sender, dedupe))""",
+        "CREATE INDEX due ON timer(address, due, seq)",
+        "ALTER TABLE delivery ADD COLUMN due REAL",
+        # A page of the backlog must not sort every inbox of the account.
+        "CREATE INDEX place ON inbox(owner, address)",
+    )
+}
+
+
+#: For a row with an ``address``: its inbox is this account's. One look, however many
+#: inboxes the account has.
+_MINE = "?=(SELECT owner FROM inbox WHERE inbox.address=row.address)"
+#: Before the event id of a second event with that id. No sender's id holds a NUL.
+_SECOND = "\0"
 
 
 def _check_version(db: sqlite3.Connection) -> None:
@@ -89,6 +118,19 @@ def _reason(value: object) -> str:
     return value.encode("utf-8", "replace").decode()[:_REASON_MAX]
 
 
+def _time(value: object, now: float) -> float:
+    """*value* as a time a message may wait for: seconds since 1970."""
+    if type(value) not in (int, float):
+        raise Fault("invalid")
+    try:
+        at = float(value)  # type: ignore[arg-type]
+    except OverflowError as exc:
+        raise Fault("invalid") from exc
+    if not 0 <= at <= now + AHEAD_MAX_SECS:
+        raise Fault("invalid")
+    return at
+
+
 def _event_json(event: object) -> str:
     if (
         not isinstance(event, dict)
@@ -112,6 +154,15 @@ def _event_json(event: object) -> str:
     if size > EVENT_MAX_BYTES:
         raise Fault("too_large")
     return raw
+
+
+def _digest(said: str) -> str:
+    return hashlib.sha256(said.encode()).hexdigest()
+
+
+def _size(payload: str) -> int:
+    """What an unread event counts towards its account's room."""
+    return len(payload.encode()) + _ROW_BYTES
 
 
 def _shown(row: sqlite3.Row) -> dict:
@@ -140,8 +191,13 @@ class SqliteStore:
                 for statement in _SCHEMA:
                     db.execute(statement)
                 db.execute(f"PRAGMA application_id={_APPLICATION_ID}")
-                db.execute(f"PRAGMA user_version={_VERSION}")
+                db.execute("PRAGMA user_version=100")
             _check_version(db)
+            for version, statements in _UPGRADES.items():
+                if db.execute("PRAGMA user_version").fetchone()[0] < version:
+                    for statement in statements:
+                        db.execute(statement)
+                    db.execute(f"PRAGMA user_version={version}")
 
     def _connect(self, mode: str = "mode=rw") -> sqlite3.Connection:
         # Never ``rwc``: a file that went away must not come back empty.
@@ -164,17 +220,19 @@ class SqliteStore:
             _check_version(db)
             yield db
 
-    def for_account(self, account: str) -> Account:
-        """The provider as *account*. Never let a remote caller choose the name."""
-        return Account(self, _text(account))
+    def for_account(self, account: str, *, own_chats: bool = False) -> Account:
+        """The provider as *account*. With *own_chats* the caller is a gateway that makes an
+        inbox for each of its chats. Never let a remote caller choose either."""
+        return Account(self, _text(account), own_chats)
 
 
 class Account:
     """:class:`.api.Port` for one account of a :class:`SqliteStore`."""
 
-    def __init__(self, store: SqliteStore, account: str):
+    def __init__(self, store: SqliteStore, account: str, own_chats: bool):
         self._store = store
         self._account = account
+        self._own_chats = own_chats
 
     def _own(self, db: sqlite3.Connection, address: str) -> None:
         # The same answer for another account's inbox and for none.
@@ -191,7 +249,7 @@ class Account:
             if row:
                 return {"address": row["address"], "key": key}
             held = db.execute("SELECT count(*) FROM inbox WHERE owner=?", (self._account,))
-            if held.fetchone()[0] >= INBOXES_MAX:
+            if held.fetchone()[0] >= (CHAT_INBOXES_MAX if self._own_chats else INBOXES_MAX):
                 raise Fault("full")
             address = secrets.token_hex(24)
             db.execute("INSERT OR IGNORE INTO account(name) VALUES(?)", (self._account,))
@@ -201,25 +259,32 @@ class Account:
             )
             return {"address": address, "key": key}
 
-    def send(self, *, address: str, event: dict) -> dict:
+    def send(self, *, address: str, event: dict, at: float | None = None) -> dict:
         raw = _event_json(event)
-        digest = hashlib.sha256(raw.encode()).hexdigest()
-        size = len(raw.encode()) + _ROW_BYTES
         now = self._store.clock()
+        due = None if at is None else _time(at, now)
+        said = raw if due is None else f"{raw}@{due!r}"
+        digest = _digest(said)
+        size = _size(raw)
         with self._store.transaction() as db:
             self._own(db, address)
-            old = db.execute(
-                """SELECT seq, id, digest, done FROM delivery
-                   WHERE address=? AND sender=? AND dedupe=?""",
-                (address, self._account, event["id"]),
-            ).fetchone()
-            if old and old["done"] is not None and old["done"] < now - _KEEP_DONE_SECS:
-                # Kept longer than promised, because nothing was finished since.
-                self._drop(db, [old["seq"]])
-            elif old:
-                if old["digest"] != digest:
-                    raise Fault("conflict")
-                return {"delivery_id": old["id"]}
+            mine = "WHERE address=? AND sender=? AND dedupe"
+            named = (address, self._account, event["id"])
+            known = {}
+            for old in db.execute(
+                f"""SELECT seq, id, digest, done FROM delivery {mine} IN (?,?)
+                    UNION ALL SELECT NULL, id, digest, NULL FROM timer {mine}=?""",
+                (*named, _SECOND + event["id"], *named),
+            ).fetchall():
+                if old["done"] is not None and old["done"] < now - _KEEP_DONE_SECS:
+                    # Kept longer than promised, because nothing was finished since.
+                    self._drop(db, [old["seq"]])
+                else:
+                    known[old["digest"]] = old["id"]
+            if digest in known:
+                return {"delivery_id": known[digest]}
+            if known:
+                raise Fault("conflict")
             if not db.execute(
                 "UPDATE account SET unread=unread+? WHERE name=? AND unread+?<=?",
                 (size, self._account, size, UNREAD_MAX_BYTES),
@@ -227,12 +292,76 @@ class Account:
                 raise Fault("full")
             self._forget(db, now)
             delivery_id = secrets.token_hex(24)
-            db.execute(
-                """INSERT INTO delivery(id, address, sender, dedupe, digest, payload, created)
-                   VALUES(?,?,?,?,?,?,?)""",
-                (delivery_id, address, self._account, event["id"], digest, raw, now),
-            )
+            row = (delivery_id, address, self._account, event["id"], digest, raw, now)
+            columns = "id, address, sender, dedupe, digest, payload, created"
+            if due is None:
+                db.execute(f"INSERT INTO delivery({columns}) VALUES(?,?,?,?,?,?,?)", row)
+            else:
+                db.execute(
+                    f"INSERT INTO timer({columns}, due) VALUES(?,?,?,?,?,?,?,?)", (*row, due)
+                )
             return {"delivery_id": delivery_id}
+
+    def _move_due(self, db: sqlite3.Connection, address: str, now: float) -> None:
+        """Put the messages of *address* whose time has come behind those that wait."""
+        columns = "id, address, sender, dedupe, digest, payload, created, due"
+        for row in db.execute(
+            f"SELECT {columns} FROM timer WHERE address=? AND due<=? ORDER BY due, seq LIMIT 100",
+            (address, now),
+        ).fetchall():
+            values = list(row)
+            if db.execute(
+                "SELECT 1 FROM delivery WHERE address=? AND sender=? AND dedupe=?",
+                (row["address"], row["sender"], row["dedupe"]),
+            ).fetchone():
+                # A build of version 100 took this event id meanwhile: it sees no timers.
+                # Both were accepted, so both are handed over.
+                values[3] = _SECOND + row["dedupe"]
+            db.execute(f"INSERT INTO delivery({columns}) VALUES(?,?,?,?,?,?,?,?)", values)
+            db.execute("DELETE FROM timer WHERE id=?", (row["id"],))
+
+    def _free(self, db: sqlite3.Connection, payload: str) -> None:
+        db.execute(
+            "UPDATE account SET unread=unread-? WHERE name=?", (_size(payload), self._account)
+        )
+
+    def cancel(self, *, delivery_id: str) -> None:
+        mine = f"id=? AND {_MINE}"
+        named = (_text(delivery_id), self._account)
+        with self._store.transaction() as db:
+            row = db.execute(f"SELECT payload FROM timer AS row WHERE {mine}", named).fetchone()
+            if row is None:
+                moved = db.execute(f"SELECT 1 FROM delivery AS row WHERE {mine}", named).fetchone()
+                raise Fault("already_delivered" if moved else "not_waiting")
+            self._free(db, row["payload"])
+            db.execute("DELETE FROM timer WHERE id=?", (delivery_id,))
+
+    def timers(self, *, address: str, after: str | None = None) -> dict:
+        since = 0
+        if after is not None:
+            if not isinstance(after, str) or not re.fullmatch(r"[0-9]{1,18}", after):
+                raise Fault("invalid")
+            since = int(after)
+        with self._store.transaction(write=False) as db:
+            self._own(db, address)
+            rows = db.execute(
+                """SELECT seq, id, payload, created, due FROM timer
+                   WHERE address=? AND seq>? ORDER BY seq LIMIT ?""",
+                (address, since, _PAGE_ROWS + 1),
+            ).fetchall()
+        shown = rows[:_PAGE_ROWS]
+        return {
+            "timers": [
+                {
+                    "delivery_id": row["id"],
+                    "event": json.loads(row["payload"]),
+                    "created": row["created"],
+                    "due": row["due"],
+                }
+                for row in shown
+            ],
+            "next": str(shown[-1]["seq"]) if len(rows) > len(shown) else None,
+        }
 
     def _forget(self, db: sqlite3.Connection, now: float) -> None:
         """Drop this account's oldest finished rows: those past their time or number."""
@@ -265,12 +394,13 @@ class Account:
             raise Fault("invalid")
         with self._store.transaction() as db:
             self._own(db, address)
+            now = self._store.clock()
+            self._move_due(db, address, now)
             row = db.execute(
-                """SELECT id, sender, payload, attempt, until FROM delivery
+                """SELECT id, sender, payload, attempt, until, due FROM delivery
                    WHERE address=? AND done IS NULL AND parked IS NULL ORDER BY seq LIMIT 1""",
                 (address,),
             ).fetchone()
-            now = self._store.clock()
             # A lease further ahead than any lease lasts means the clock was set back.
             if row is None or now < row["until"] <= now + _LEASE_MAX_SECS:
                 return None
@@ -285,6 +415,7 @@ class Account:
                 "sender": row["sender"],
                 "event": json.loads(row["payload"]),
                 "attempt": row["attempt"] + 1,
+                "due": row["due"],
             }
 
     def _settle(
@@ -316,10 +447,10 @@ class Account:
                     (_ROW_BYTES, _text(delivery_id), self._account),
                 )
             if not db.execute(
-                """UPDATE delivery SET lease=NULL, until=0, reason=?, attempt=attempt+?,
+                f"""UPDATE delivery AS row SET lease=NULL, until=0, reason=?, attempt=attempt+?,
                      parked=?, done=?, payload=CASE WHEN ? THEN NULL ELSE payload END
                    WHERE id=? AND lease=?
-                     AND address IN (SELECT address FROM inbox WHERE owner=?)""",
+                     AND {_MINE}""",
                 (
                     reason,
                     int(failed or parked),
@@ -347,9 +478,9 @@ class Account:
     def requeue(self, *, delivery_id: str) -> None:
         with self._store.transaction() as db:
             if not db.execute(
-                """UPDATE delivery SET parked=NULL, reason=NULL, attempt=0
+                f"""UPDATE delivery AS row SET parked=NULL, reason=NULL, attempt=0
                    WHERE id=? AND parked IS NOT NULL
-                     AND address IN (SELECT address FROM inbox WHERE owner=?)""",
+                     AND {_MINE}""",
                 (_text(delivery_id), self._account),
             ).rowcount:
                 raise Fault("not_parked")
@@ -367,11 +498,11 @@ class Account:
         with self._store.transaction(write=False) as db:
             if address is not None:
                 self._own(db, address)
+            which, place = (">=", at) if address is None else ("=", address)
             for box in db.execute(
-                """SELECT address, name FROM inbox
-                   WHERE owner=? AND address>=? AND address=coalesce(?, address)
-                   ORDER BY address LIMIT ?""",
-                (self._account, at, address, _PAGE_ROWS + 1),
+                f"""SELECT address, name FROM inbox WHERE owner=? AND address{which}?
+                    ORDER BY address LIMIT ?""",
+                (self._account, place, _PAGE_ROWS + 1),
             ).fetchall():
                 here = box["address"]
                 since = seq if here == at else 0
@@ -397,6 +528,9 @@ class Account:
                         "waiting": db.execute(f"SELECT count(*) {waiting}", (here,)).fetchone()[0],
                         "first": _shown(first) if first else None,
                         "parked": db.execute(f"SELECT count(*) {parked}", (here,)).fetchone()[0],
+                        "scheduled": db.execute(
+                            "SELECT count(*) FROM timer WHERE address=?", (here,)
+                        ).fetchone()[0],
                         "parked_rows": [_shown(row) for row in shown],
                     }
                 )

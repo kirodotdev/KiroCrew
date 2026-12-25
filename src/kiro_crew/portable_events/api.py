@@ -27,8 +27,11 @@ class Port(Protocol):
 
         ``full`` when the account has all the inboxes it may."""
 
-    def send(self, *, address: str, event: dict) -> dict:
+    def send(self, *, address: str, event: dict, at: float | None = None) -> dict:
         """``{delivery_id}`` once the event is stored; a repeat answers the same id.
+
+        With *at*, seconds since 1970, no reader gets it before that time. The time is part
+        of the event: the same id with another time is ``conflict``.
 
         A repeat is caught until 14 days after the first one was read, or until 50,000 more
         of the account's events were. After that the same id is a new event.
@@ -36,8 +39,17 @@ class Port(Protocol):
         ``full`` while the account's unread events take all the room it has: nothing of
         this one is stored, so send it again later. A repeat of a stored one still works."""
 
+    def timers(self, *, address: str, after: str | None = None) -> dict:
+        """The events of *address* that wait for their time: ``{timers, next}``, a page."""
+
+    def cancel(self, *, delivery_id: str) -> None:
+        """Take back an event that waits for its time. ``already_delivered`` once it came."""
+
     def claim(self, *, address: str, lease_seconds: int = 60) -> dict | None:
         """Lease the first waiting row. None while it is leased: order is kept.
+
+        Events whose time has come join the queue here, so time counts only when somebody
+        reads. ``due`` is the time the event was sent for, or None.
 
         ``attempt`` counts the failed tries and this one, never a lost lease."""
 

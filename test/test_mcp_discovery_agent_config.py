@@ -572,6 +572,10 @@ class TestManagedToolsInProcessNamesOnly:
         import kiro_crew.mcp_tools.permissions as permission_tools
 
         monkeypatch.setattr(permission_tools, "_somebody_is_listed", lambda: True)
+        # And the wake tool, for the same reason.
+        import kiro_crew.mcp_tools.wakes as wake_tools
+
+        monkeypatch.setattr(wake_tools, "_store_is_set", lambda: True)
         # And the result tool: the full build never lists it (a session's policy adds
         # it), and the names-only build names it.
         import kiro_crew.mcp_tools.catalog.result as result_catalog

@@ -88,6 +88,9 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # it posts a role or permission card for the caller's attested session, so a
         # dashboard cookie must not reach it. No browser caller.
         "/api/slack/permissions",
+        # The ``wake_me`` tool's gateway leg. MCP-only: it acts for the caller's
+        # attested session. No browser caller.
+        "/api/wakes",
         # The ``pinned_memory`` tool's gateway leg. MCP-only: it changes the
         # pinned memory of the caller's attested session. No browser caller.
         "/api/pinned-memory",

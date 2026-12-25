@@ -1135,6 +1135,18 @@ class ChannelServersConfig:
             sensitive=True,
         ),
     )
+    wakes: dict[str, Any] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Wakes",
+            "Where the wakes a chat sets for itself wait: {path, account} for a local "
+            "file, or {url, token} for an inbox service. token is a secret://NAME "
+            "reference to a Settings -> Secrets entry, never a value. Empty (the default) "
+            "turns the wake_me tool off. Takes effect after a restart.",
+            restart=True,
+            sensitive=True,
+        ),
+    )
 
 
 def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
@@ -1142,6 +1154,7 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
     subs = data.get("auto_event_subscriptions")
     sessions = data.get("auto_event_sessions")
     inboxes = data.get("inboxes")
+    wakes = data.get("wakes")
     return ChannelServersConfig(
         servers=(
             {str(k): dict(v) for k, v in servers.items() if isinstance(v, dict)}
@@ -1161,4 +1174,5 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
             if isinstance(inboxes, dict)
             else {}
         ),
+        wakes=dict(wakes) if isinstance(wakes, dict) else {},
     )

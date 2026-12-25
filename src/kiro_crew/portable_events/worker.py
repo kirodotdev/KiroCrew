@@ -20,6 +20,8 @@ class Message:
     delivery_id: str
     sender: str
     event: dict = field(repr=False)
+    #: The time it was sent for, or None for one that did not wait.
+    due: float | None = None
 
 
 @dataclass(frozen=True)
@@ -45,7 +47,7 @@ async def dispatch_one(port: Port, address: str, receive: Receiver) -> bool | No
         return None
     delivery_id, lease = row["delivery_id"], row["lease"]
     try:
-        answer = await receive(Message(delivery_id, row["sender"], row["event"]))
+        answer = await receive(Message(delivery_id, row["sender"], row["event"], row.get("due")))
     except Exception as exc:  # noqa: BLE001 - one bad row must not hold the rest for ever
         reason = f"failed: {type(exc).__name__}"
         if row["attempt"] < MAX_TRIES:

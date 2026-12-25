@@ -396,6 +396,7 @@ async def deliver_to_session(
     verified: bool = False,
     owner: bool = False,
     delivery_id: str = "",
+    crew: bool = False,
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -427,6 +428,9 @@ async def deliver_to_session(
     or steers the running one, with the owner's provenance, as the owner's text
     typed into the chat does (``session_deliver.Origin.owner``); never under the
     launch flag, and never for anyone else's words.
+    *crew* (with *trusted*) says the chat's own agent wrote the text, proven by the
+    gateway's signature (``channel_host.wake_rights``): its turn is one of the chat's own
+    background turns, whose rights ``deny_override.turn_opens_in_chat_mode`` decides.
     *delivery_id* (with *admit*) names a message its source may hand over again: the
     row it starts a turn with carries the id, and a chat that holds that row answers
     True once the row is on disk, with no second turn. Before a turn starts the saved
@@ -454,7 +458,8 @@ async def deliver_to_session(
     # answer read here holds for the turn.
     # shortcut: that withholds the session's Trust as well under the launch flag;
     # carry the channel origin on the turn to withhold the launch grant alone.
-    untrusted = not trusted or safety_override().is_cli_launch is True
+    # A turn of the chat's own (*crew*) is no chat message: that grant is for it as well.
+    untrusted = not trusted or (not crew and safety_override().is_cli_launch is True)
     owner = owner and verified and not untrusted
     slot = await _resolve_slot(state, session_key)
     if slot is None or slot.is_closing:
@@ -539,7 +544,7 @@ async def deliver_to_session(
                 untrusted=untrusted,
                 start_only=admit is not None,
                 owner=owner,
-                outside_text=not untrusted and not owner,
+                outside_text=not untrusted and not owner and not crew,
             ),
             queue_meta=(
                 {session_deliver.DELIVERY_ID_META_KEY: delivery_id} if delivery_id else None

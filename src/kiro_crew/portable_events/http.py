@@ -19,13 +19,14 @@ import re
 import socket
 import threading
 import time
+from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from .api import Fault, Port
-from .store import _CURSOR, SqliteStore, _event_json, _text
+from .store import _CURSOR, CHAT_INBOXES_MAX, SqliteStore, _event_json, _text
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +81,15 @@ def _place(cursor: str | None) -> tuple[str, int]:
     return found[1], int(found[2])
 
 
+def _kept(row: Any, *names: str) -> None:
+    """The caller keeps these texts of an answer, so they get the limits a local store has."""
+    try:
+        for name in names:
+            _text(row[name])
+    except (Fault, KeyError, TypeError) as exc:
+        raise Fault("unavailable") from exc
+
+
 class _Timed(io.RawIOBase):
     """What a caller sends, until one time for all of it. A limit on each read alone
     would let a caller that sends a byte now and then stay for ever."""
@@ -126,9 +136,15 @@ class _Server(ThreadingHTTPServer):
         logger.debug("inbox service: a connection failed", exc_info=True)
 
 
-def serve(port: int, store: SqliteStore, tokens: dict[str, str]) -> ThreadingHTTPServer:
-    """The service on loopback *port* (0 picks one), not yet running."""
-    accounts = {"Bearer " + token: store.for_account(name) for token, name in tokens.items()}
+def serve(
+    port: int, store: SqliteStore, tokens: dict[str, str], wakes: Sequence[str] = ()
+) -> ThreadingHTTPServer:
+    """The service on loopback *port* (0 picks one), not yet running. The accounts *wakes*
+    are those of gateways that keep the wakes of their chats here."""
+    accounts = {
+        "Bearer " + token: store.for_account(name, own_chats=name in wakes)
+        for token, name in tokens.items()
+    }
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self) -> None:
@@ -247,24 +263,47 @@ class Remote:
         raise Fault("unavailable")
 
     def ensure(self, *, key: str) -> dict:
-        return self._call("ensure", key=key)
+        box = self._call("ensure", key=key)
+        _kept(box, "address")
+        return box
 
-    def send(self, *, address: str, event: dict) -> dict:
-        result = self._call("send", address=address, event=event)
+    def send(self, *, address: str, event: dict, at: float | None = None) -> dict:
+        # A service that knows no times refuses *at*, and still takes a plain event.
+        timed = {} if at is None else {"at": at}
+        result = self._call("send", address=address, event=event, **timed)
         if not isinstance(result, dict) or not isinstance(result.get("delivery_id"), str):
             raise Fault("unavailable")
         return result
+
+    def timers(self, *, address: str, after: str | None = None) -> dict:
+        page = self._call("timers", address=address, after=after)
+        try:
+            cursor = page["next"]
+            if cursor is not None and int(cursor) <= int(after or 0):
+                raise Fault("unavailable")
+            for row in page["timers"]:
+                _kept(row, "delivery_id")
+                _event_json(row["event"])
+                if type(row["due"]) not in (int, float):
+                    raise Fault("unavailable")
+        except (Fault, KeyError, TypeError, ValueError) as exc:
+            raise Fault("unavailable") from exc
+        return page
+
+    def cancel(self, *, delivery_id: str) -> None:
+        self._call("cancel", delivery_id=delivery_id)
 
     def claim(self, *, address: str, lease_seconds: int = 60) -> dict | None:
         row = self._call("claim", address=address, lease_seconds=lease_seconds)
         if row is None:
             return None
         try:
-            # The receiver keeps these, so they get the limits a local store has.
-            for name in ("delivery_id", "lease", "sender"):
-                _text(row[name])
+            _kept(row, "delivery_id", "lease", "sender")
             _event_json(row["event"])
             if type(row["attempt"]) is not int:
+                raise Fault("invalid")
+            # Absent from a service of the first release.
+            if type(row.setdefault("due", None)) not in (int, float, type(None)):
                 raise Fault("invalid")
         except (Fault, KeyError, TypeError) as exc:
             raise Fault("unavailable") from exc
@@ -289,6 +328,8 @@ class Remote:
             # Each page must go further, or a caller that follows them never ends.
             if cursor is not None and _place(cursor) <= _place(after):
                 raise Fault("unavailable")
+            for box in page["inboxes"]:
+                _kept(box, "address", "key")
         except (KeyError, TypeError) as exc:
             raise Fault("unavailable") from exc
         return page
@@ -299,10 +340,17 @@ def main() -> None:
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--tokens", required=True, type=Path)
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument(
+        "--wakes-account",
+        action="append",
+        default=[],
+        help=f"an account whose Crew keeps its chats' wakes here: {CHAT_INBOXES_MAX} inboxes",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     try:
-        server = serve(args.port, SqliteStore(args.db), read_tokens(args.tokens))
+        tokens = read_tokens(args.tokens)
+        server = serve(args.port, SqliteStore(args.db), tokens, args.wakes_account)
     except (OSError, OverflowError, ValueError, RecursionError) as exc:
         parser.error(f"check the port, the database and the tokens file ({type(exc).__name__})")
     except Fault as exc:
