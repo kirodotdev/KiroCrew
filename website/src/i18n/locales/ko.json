@@ -14230,6 +14230,8 @@
       "with_sharing": "공유 시 메모리",
       "gb_value": "{{value}} GB",
       "gb_value_approx": "약 {{value}} GB",
+      "mb_value": "{{value}} MB",
+      "mb_value_approx": "약 {{value}} MB",
       "reload_confirm_body": "각 채팅은 에이전트를 다시 시작하고 대화는 유지합니다. 작업 중인 채팅은 건너뜁니다.",
       "review_approve": "검토 후 승인",
       "stale_banner_other": "열린 채팅 {{count}}개의 MCP가 완전히 공유되지 않음",

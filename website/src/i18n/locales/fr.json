@@ -14958,6 +14958,8 @@
       "with_sharing": "Mémoire avec partage",
       "gb_value": "{{value}} Go",
       "gb_value_approx": "~{{value}} Go",
+      "mb_value": "{{value}} Mo",
+      "mb_value_approx": "~{{value}} Mo",
       "reload_confirm_body": "Chaque chat redémarre son agent et garde sa conversation. Un chat occupé est ignoré.",
       "review_approve": "Vérifier et approuver",
       "stale_banner_one": "MCP de {{count}} chat ouvert pas entièrement partagés",

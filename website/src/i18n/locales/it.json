@@ -14958,6 +14958,8 @@
       "with_sharing": "Memoria con condivisione",
       "gb_value": "{{value}} GB",
       "gb_value_approx": "~{{value}} GB",
+      "mb_value": "{{value}} MB",
+      "mb_value_approx": "~{{value}} MB",
       "reload_confirm_body": "Ogni chat riavvia il suo agente e mantiene la conversazione. Una chat occupata viene saltata.",
       "review_approve": "Rivedi e approva",
       "stale_banner_one": "MCP di {{count}} chat aperta non del tutto condivisi",

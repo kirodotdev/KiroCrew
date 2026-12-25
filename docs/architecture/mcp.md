@@ -2331,7 +2331,16 @@ measured memory figures (`GET /api/mcp-gateway/footprint`, owner only, PSS read
 from `/proc`; both hidden when any process cannot be read). "Using now" shows
 whenever it was read, on its own; "with sharing" shows only when it was read
 too, so with sharing off, when no stub runs to price it, the row shows "Using
-now" alone. Turning that switch on
+now" alone. A figure under 1 GB shows in MB. The shared backends are asked of the
+daemon whether this gateway spawned it or adopted it, as on the Services page
+(`live_manager.broker_serving`); an adopted one is pinged first, and one ping reply
+says both that it is up and which targets it serves
+(`live_manager.adopted_target_stems`). A daemon that is down, whose start failed, or
+whose first start since the boot is pending leaves them unread, never zero. With an adopted daemon, a server counts as shared
+now only when this gateway routes it and the daemon's ping reply lists its target.
+The card sums
+PSS and counts the stubs; Pool RAM on the Services page sums the backends' RSS, so
+the two are close, not equal. Turning that switch on
 asks first and names every server it shares: the ones enabled by hand, and the
 shareable ones nobody chose for, each pinned to the launch read for it. It
 never enables a server turned off by hand (a `false` entry in
@@ -2495,7 +2504,8 @@ is still stubbed, restarted so every stub is re-emitted with or without
 `--poolable`, and sessions are relinked. A write that bypasses that endpoint takes
 effect at the next gateway start. That restart serves the servers the broker was
 already serving, so a server marked since the last start is served only from the
-next one. The answer then carries `restart_required: true`, and the page shows its
+next one. The answer then carries `restart_required: true`, as it does when the
+start adopted a daemon that lacks a marked server's target, and the page shows its
 restart notice (**Saved. Restart Kiro Crew to use it.**) instead of the
 not-running error it shows when `ping_ok` is false for any other reason.
 

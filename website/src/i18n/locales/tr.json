@@ -15340,6 +15340,8 @@
       "footprint_owner_only": "Bellek değerlerini yalnızca ekip sahibi görebilir.",
       "gb_value": "{{value}} GB",
       "gb_value_approx": "~{{value}} GB",
+      "mb_value": "{{value}} MB",
+      "mb_value_approx": "~{{value}} MB",
       "handoff_hint_staged_edits": "Ajana sormak için MCP sunucusu düzenlemelerinizi uygulayın veya atın.",
       "hero_title": "MCP sunucularını sohbetler arasında paylaşın",
       "launch_moved_review_notice": "{{name}} için daha yeni bir komut var. Aşağıda inceleyip onaylayın.",

@@ -14230,6 +14230,8 @@
       "with_sharing": "共有後のメモリ",
       "gb_value": "{{value}} GB",
       "gb_value_approx": "約 {{value}} GB",
+      "mb_value": "{{value}} MB",
+      "mb_value_approx": "約 {{value}} MB",
       "reload_confirm_body": "各チャットはエージェントを再起動し、会話はそのまま残ります。処理中のチャットはスキップします。",
       "review_approve": "確認して承認",
       "stale_banner_other": "開いている {{count}} 件のチャットの MCP が共有しきれていません",

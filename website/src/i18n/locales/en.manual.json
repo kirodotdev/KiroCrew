@@ -8134,6 +8134,8 @@
       "with_sharing": "Memory with sharing",
       "gb_value": "{{value}} GB",
       "gb_value_approx": "~{{value}} GB",
+      "mb_value": "{{value}} MB",
+      "mb_value_approx": "~{{value}} MB",
       "reload_confirm_body": "Each chat restarts its agent and keeps its conversation. A chat that is busy is skipped.",
       "review_approve": "Review and approve",
       "stale_banner_one": "{{count}} open chat's MCPs not fully shared",
