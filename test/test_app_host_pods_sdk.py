@@ -1001,7 +1001,7 @@ def test_an_expired_link_closes_while_every_pod_worker_is_busy(
         max_workers=hp.MAX_HOST_POD_WORKERS, thread_name_prefix="kc-host-pods"
     )
     monkeypatch.setattr(hp, "_lane_pool", pool)
-    monkeypatch.setattr(hp, "FORWARD_SECS", 0.2)
+    monkeypatch.setattr(hp, "FORWARD_SECS", 0.2)  # flake-ok: the link expires in the test
     monkeypatch.setattr(pods_sdk, "host_owner_refusal", _owner)
     job = _host_job(state, pods=(POD,))
     release, running = threading.Event(), threading.Semaphore(0)
@@ -1018,7 +1018,10 @@ def test_an_expired_link_closes_while_every_pod_worker_is_busy(
             assert await asyncio.to_thread(running.acquire, True, FALLBACK_TIMEOUT_SECS)
         try:
             # Inside ``_run``'s own bound, so a miss fails as this wait's assertion.
-            await async_wait_until(lambda: forwards["close"], timeout=default_timeout() / 2)
+            await async_wait_until(
+                lambda: forwards["close"],
+                timeout=default_timeout() / 2,  # flake-ok: half of _run's bound, from kc_testing
+            )
         finally:
             release.set()
 
