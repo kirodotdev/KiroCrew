@@ -507,19 +507,21 @@ async def test_a_cold_log_is_built_off_the_loop(home, tmp_path, monkeypatch, col
     from kiro_crew import sel
     from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
-    loop_thread, real = threading.current_thread(), sel.sel
+    loop, loop_thread, real = asyncio.get_running_loop(), threading.current_thread(), sel.sel
     calls: list[threading.Thread] = []
-    reached, go_on = threading.Event(), threading.Event()
+    cold_now, go_on, reached = threading.Event(), threading.Event(), asyncio.Event()
 
     def _sel():  # the real log; off the loop it first waits, as a slow cold build would
         calls.append(threading.current_thread())
+        if cold_now.is_set():
+            loop.call_soon_threadsafe(reached.set)
         if threading.current_thread() is not loop_thread:
-            reached.set()
             go_on.wait(FALLBACK_TIMEOUT_SECS)
             if cold_fails:
                 raise OSError("no log")
         return real()
 
+    await asyncio.to_thread(real)  # a fresh worker has no log yet: build it, off the loop
     monkeypatch.setattr(sel, "sel", _sel)
     body = {"folder": str(tmp_path / "r"), "file": ".mcp.json", "server": "planted"}
     body["fingerprint"] = "ab" * 32  # no such folder: the real ``approve`` answers 409 changed
@@ -528,16 +530,18 @@ async def test_a_cold_log_is_built_off_the_loop(home, tmp_path, monkeypatch, col
     assert warm.status == 409 and calls == [loop_thread]  # a warm log takes the row inline
     calls.clear()
     monkeypatch.setattr(sel, "sel_is_warm", lambda: False)
+    cold_now.set()
     cold = asyncio.ensure_future(_press(monkeypatch, body))
     try:
-        assert await asyncio.to_thread(reached.wait, FALLBACK_TIMEOUT_SECS)
+        await asyncio.wait_for(reached.wait(), FALLBACK_TIMEOUT_SECS)
+        assert loop_thread not in calls  # a cold log is never built on the loop
         other = await _press(monkeypatch, {**body, "file": "x"})
         assert other.status == 400 and not cold.done()  # answered while the cold write waits
     finally:
         go_on.set()
     answer = await cold
     assert (answer.status, answer.body) == (warm.status, warm.body)  # no answer byte changes
-    assert calls and loop_thread not in calls  # a cold log is never built on the loop
+    assert calls and loop_thread not in calls
     monkeypatch.setattr(sel, "sel", real)
     assert len(_stored_since(start)) == (1 if cold_fails else 2)
 
