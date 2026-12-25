@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from cron_reaper_helpers import _kill_seam
-from redaction_structured_cases import github_fine_grained
+from redaction_structured_cases import github_fine_grained, secret_cases
 from test_cron_tab_run_ending import _Harness
 
 from kiro_crew.acp.types import EVENT_TOOL_CALL, AcpEvent
@@ -52,9 +52,11 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.state_parts.notification_log import _redact_note_value
 from kiro_crew.mcp_cron import _call_tool_locally
 from kiro_crew.notifications import cron_mcp_check_note as note_mod
+from kiro_crew.notifications.bridge_slack import render_slack_parts
 from kiro_crew.notifications.bus import (
     _MAX_BODY_LEN,
     NotificationBus,
+    NotificationPayload,
     NotificationValidationError,
 )
 from kiro_crew.validation import MAX_SHORT_STRING
@@ -1144,6 +1146,86 @@ class TestNotificationCredentialRedaction:
         assert self.notifications_path.read_bytes() == before
         assert broadcasts.empty()
 
+    @pytest.mark.parametrize(
+        "case",
+        ["aws.label.diff_plus", "aws.session.diff_plus", "aws.label.html_cell", "aws.label.xml"]
+        + ["aws.session.html_cell", "aws.session.xml", "labelled.shape.yaml_lower_case"],
+    )
+    async def test_a_credential_the_bell_reads_by_its_lines_or_tags_stays_out_of_the_note(
+        self, case: str
+    ) -> None:
+        # The bell finds each of these by a line start, a tag or a run of lines, so
+        # the job is counted: its name on one line would hide that shape from the bell.
+        text, hidden = next((row[1], row[2]) for row in secret_cases() if row[0] == case)
+        pieces = [text[i : i + 8] for i in range(len(text) - 7) if text[i : i + 8] not in hidden]
+        self.job.name = "x" + chr(10) + text
+        state, broadcasts = self._state()
+
+        assert await note_mod.publish_at_start(state, self.crons) is True
+
+        [note] = state._notification_log
+        stored = self.notifications_path.read_text(encoding="utf-8")
+        delivered = json.dumps({"note": note, "broadcast": broadcasts.get_nowait()})
+        assert len(pieces) > 8 and not any(p in stored or p in delivered for p in pieces)
+        assert note[note_mod.NOTE_KEY] == {
+            "jobs": {"a": [[note_mod._digest("jira"), PROGRAM_NOT_FOUND]]}
+        }
+
+
+def _body_as_typed(found: note_mod.Found) -> str:
+    """The body with every name, server and reason written as typed.
+
+    A copy of the note's layout, kept here so the note's own builder is compared
+    with it byte for byte where nothing is rewritten and no job is counted.
+    """
+    closing = (
+        "Fix them on the MCP Servers or Connections page before these jobs run again. "
+        "Each job's row on the Schedule page shows what it lacks."
+    )
+    lines: list[str] = []
+    for name, missing in sorted(found.values(), key=lambda item: item[0]):
+        if len(lines) == 10:
+            break
+        parts = [f"{item.server} ({item.reason})" for item in missing[:4]]
+        if len(missing) > 4:
+            parts.append(f"and {len(missing) - 4} more")
+        line = f"- **{name}**: {', '.join(parts)}"
+        candidate = [*lines, line]
+        omitted = len(found) - len(candidate)
+        if omitted:
+            candidate.append(f"- and {omitted} more")
+        candidate.extend(("", closing))
+        if len(chr(10).join(candidate)) <= _MAX_BODY_LEN:
+            lines.append(line)
+    omitted = len(found) - len(lines)
+    if omitted:
+        lines.append(f"- and {omitted} more")
+    lines.extend(("", closing))
+    return chr(10).join(lines)
+
+
+def _all_counted(jobs: int) -> str:
+    """The body with no job listed, as a report of names too long to list reads."""
+    return f"- and {jobs} more" + chr(10) + _body_as_typed({})
+
+
+def _plain(text: str, listed: int) -> bool:
+    """Whether *text* holds *listed* list lines and nothing a channel links or escapes."""
+    lines = text.splitlines()
+    return (
+        sum(line.startswith("- **") for line in lines) == listed
+        and len(lines) == listed + text.count("- and ") + 2
+        and not set("[]<>" + chr(92)) & set(text)
+        and "&lt;" not in text
+    )
+
+
+# chr() rather than source escapes, so no control character lands in this file.
+_BREAKS = [chr(code) for code in (0, 10, 11, 13, 0x1B, 0x7F, 0x85, 0x2028, 0x2029)]
+_MARKUP = ["[x](http://e.co)", "<http://e.co>", "<a href=x>", "![i](x)", "[x][y]"]
+_MARKUP += ["nightly [docs](https://example.invalid/)" + chr(10) + "- **forged**: line"]
+_MARKUP += [f"one{gap}- two" for gap in [*_BREAKS, chr(13) + chr(10), chr(10) * 3]]
+
 
 @pytest.mark.asyncio
 class TestTheNote:
@@ -1331,6 +1413,179 @@ class TestTheNote:
         self.missing = {"a": [MissingServer("github", NOT_SET_UP)]}
         assert await note_mod.publish_at_start(self.state, self.crons) is False
         assert self._notes() == []
+
+    @pytest.mark.parametrize(
+        "name",
+        ["digest", "daily_digest", "*b* _i_ ~s~ `c`", "two  spaces", "tab" + chr(9) + "x", ""]
+        + ["see https://e.co/a_b?c=d#g (docs)", "back" + chr(92) + "_slash", "- dash", "a | b"],
+    )
+    async def test_a_name_with_nothing_to_rewrite_reads_as_typed_on_both_paths(
+        self, name: str
+    ) -> None:
+        self.jobs = [_job(id="a", name=name), _job(id="b", name="watch " + name)]
+        self.missing = {
+            "a": [MissingServer("git_hub " + name, NOT_SET_UP)],
+            "b": [MissingServer("jira", SWITCHED_OFF), MissingServer(name + "-x", NOT_SIGNED_IN)],
+        }
+        both = {job.id: (job.name, self.missing[job.id]) for job in self.jobs}
+        pushed: list[NotificationPayload] = []
+        push = self.state.notification_bus.push
+        self.state.notification_bus.push = lambda payload: pushed.append(payload) or push(payload)
+
+        assert await note_mod.publish_at_start(self.state, self.crons) is True
+        # The same build with one job mended: the stored note is narrowed.
+        del self.missing["a"]
+        assert await note_mod.publish_at_start(self.state, self.crons) is False
+
+        fixed = dict(source="system", channel="system.cron", priority="default", kind="cron")
+        fixed.update(url="/schedule", key=f"{note_mod.KEY}:{self.build}")
+        assert pushed == [
+            NotificationPayload(title=title, body=_body_as_typed(jobs), **fixed)
+            for title, jobs in (
+                ("Scheduled jobs are missing MCP servers", both),
+                ("A scheduled job is missing MCP servers", {"b": both["b"]}),
+            )
+        ]
+
+    @pytest.mark.parametrize("typed", _MARKUP)
+    @pytest.mark.parametrize("where", ["name", "server", "reason"])
+    async def test_typed_markup_adds_no_link_and_no_list_line(self, where: str, typed: str) -> None:
+        self.jobs = [_job(id="a", name=typed if where == "name" else "digest")]
+        server = MissingServer(
+            typed if where == "server" else "github", typed if where == "reason" else NOT_SET_UP
+        )
+        self.missing = {"a": [server]}
+
+        assert await note_mod.publish_at_start(self.state, self.crons) is True
+
+        [note] = self._notes()
+        plain = typed.translate(str.maketrans("[]<>", "()()"))
+        for gap in [chr(13) + chr(10), chr(10) * 3, *_BREAKS]:
+            plain = plain.replace(gap, " ")
+        assert plain in note["body"] and _plain(note["body"], 1)
+        # Slack draws the same body after its own entity escape: no backslash shows
+        # there, and nothing is left for it to read as a link or a mention.
+        [slack] = render_slack_parts(note)
+        assert slack.split(chr(10))[1:-1] == note["body"].split(chr(10))
+
+    @pytest.mark.parametrize(
+        "markup", ["[{}]", "<b> {}", "{}" + chr(10) + "- x", "{}(http://e.co)"]
+    )
+    @pytest.mark.parametrize("where", ["name", "server"])
+    async def test_markup_beside_a_credential_is_counted_not_listed(
+        self, where: str, markup: str
+    ) -> None:
+        token = github_fine_grained()
+        typed = markup.format(token)
+        watch = {"b": ("watch", [MissingServer(token, SWITCHED_OFF)])}
+        found: note_mod.Found = {
+            "a": (
+                typed if where == "name" else "digest",
+                [MissingServer(typed if where == "server" else "github", NOT_SET_UP)],
+            ),
+            **watch,
+        }
+
+        body = note_mod._body(found)
+
+        # The other job holds no markup: it is listed as typed, for the bell to redact.
+        assert body.split(chr(10))[:2] == [_body_as_typed(watch).split(chr(10))[0], "- and 1 more"]
+        assert body.count(token) == 1 and "REDACTED" not in body
+        assert "](" not in _redact_note_value(body)
+        # With no markup at all the body is the typed one.
+        assert note_mod._body(watch) == _body_as_typed(watch)
+
+    @pytest.mark.parametrize("after", ["", "(http://e.co)"])
+    async def test_a_typed_redaction_tag_is_listed_as_plain_words(self, after: str) -> None:
+        body = note_mod._body(
+            {"a": ("[REDACTED: credential]" + after, [MissingServer("github", NOT_SET_UP)])}
+        )
+
+        assert body.startswith(f"- **(REDACTED: credential){after}**: github (not set up)")
+        assert _plain(body, 1) and _redact_note_value(body) == body
+
+    async def test_a_counted_job_keeps_its_place_and_the_count_adds_up(self) -> None:
+        servers = [MissingServer("github", NOT_SET_UP)]
+        counted = {f"c{i}": (f"<{i}> {github_fine_grained()}", servers) for i in range(3)}
+        listed = {f"l{i}": (f"job {i}", servers) for i in range(12)}
+
+        body = note_mod._body({**counted, **listed})
+
+        # Main lists ten of the fifteen; three of those are counted, and none moves up.
+        assert body.count("- **job ") == 7 and "- and 8 more" in body and _plain(body, 7)
+        # Nothing listed reads as a report of names too long to list does.
+        oversized = {jid: ("n" * _MAX_BODY_LEN, servers) for jid in counted}
+        assert note_mod._body(counted) == _body_as_typed(oversized) == _all_counted(3)
+        # Typed, this line is too long to list; as one line it would fit. It stays counted.
+        long = {"a": ("[" + "n" * (_MAX_BODY_LEN - 400) + "]" + chr(10) * 400, servers)}
+        assert note_mod._body(long) == _body_as_typed(long) == _all_counted(1)
+
+    @pytest.mark.parametrize("case", ["pem", "pem.json_escaped", "pgp"])
+    @pytest.mark.parametrize("third", [None, "c [x]"])
+    async def test_a_key_block_split_over_two_lines_is_read_as_the_bell_reads_it(
+        self, third: str | None, case: str
+    ) -> None:
+        text = next(row[1] for row in secret_cases() if row[0] == case)
+        rows = [row for row in text.replace(chr(92) + "n", chr(10)).split(chr(10)) if len(row) > 60]
+        servers = [MissingServer("github", NOT_SET_UP)]
+        found: note_mod.Found = {
+            "a": ("a " + text[: len(text) // 2], servers),
+            "b": ("b " + text[len(text) // 2 :], servers),
+            **({"c": (third, servers)} if third else {}),
+        }
+
+        body = note_mod._body(found)
+
+        stored = _redact_note_value(body)
+        assert rows and not any(row[i : i + 8] in stored for row in rows for i in range(56))
+        if third or chr(10) in text:
+            # Each half reads differently beside the other, so both jobs are counted.
+            listed = ["- **c (x)**: github (not set up)"] if third else []
+            assert body == chr(10).join([*listed, _all_counted(2)]) and stored == body
+        else:
+            # Nothing to rewrite: the body is the typed one, and the bell hides the block.
+            assert body == _body_as_typed(found) and stored != body
+
+    async def test_the_rounds_end_after_one_per_listed_job(self, monkeypatch) -> None:
+        # A stand-in for the bell that changes the last listed line of every body as
+        # listed: the worst case, where each round counts one more job.
+        servers = [MissingServer("github", NOT_SET_UP)]
+        found: note_mod.Found = {str(i): (f"<{i}>", servers) for i in range(12)}
+        bodies: list[str] = []
+
+        def _bell(text: str) -> str:
+            if not text.endswith("lacks.") or "<" in text or text.startswith("- and"):
+                return text
+            bodies.append(text)
+            end = text.rindex("**: github", 0, text.index("- and"))
+            return text[: text.rindex("- **", 0, end)] + "- **[REDACTED: credential]" + text[end:]
+
+        monkeypatch.setattr(note_mod, "_as_stored", _bell)
+
+        assert note_mod._body(found) == _all_counted(12)
+        assert len(bodies) == 10
+
+    async def test_two_jobs_with_one_line_are_both_listed_when_one_stands_whole(self) -> None:
+        # The bell joins the key block from job a into the first of two identical
+        # lines. The second stands whole in the stored note, so listing both shows
+        # no text that note does not show already.
+        text = next(row[1] for row in secret_cases() if row[0] == "pem")
+        servers = [MissingServer("github", NOT_SET_UP)]
+        half = "b " + text[len(text) // 2 :]
+        found: note_mod.Found = {
+            "a": ("a " + text[: len(text) // 2], servers),
+            "b": (half, servers),
+            "c": (half, servers),
+        }
+        typed = f"- **{half}**: github (not set up)"
+
+        body = note_mod._body(found)
+
+        stored_typed = _redact_note_value(_body_as_typed(found))
+        assert stored_typed.count(typed) == 1 and _body_as_typed(found).count(typed) == 2
+        line = note_mod._one_line(typed)
+        assert body == chr(10).join([line, line, _all_counted(1)])
+        assert _redact_note_value(body) == body
 
 
 @pytest.mark.asyncio
