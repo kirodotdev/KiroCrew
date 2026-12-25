@@ -137,7 +137,8 @@ async def run_page_refresh(crons: Any, slug: str, member: str) -> int:
     if crons is None:
         return 0
     try:
-        jobs = await crons.list_jobs_async()
+        # Strict: a busy or unreadable store starts nothing from a stale cache.
+        jobs = await crons.list_jobs_async(strict=True)
     except Exception:
         logger.warning("page refresh for %s: the cron list could not be read", slug, exc_info=True)
         return 0
@@ -789,13 +790,26 @@ def _matches(job: Any, script: str, every_secs: int) -> bool:
     )
 
 
+async def strict_jobs(crons: Any) -> list[Any]:
+    """Every cron job, enabled or not, read for a step that decides, writes or deletes.
+
+    Strict: a busy or unreadable store raises before the caller counts a job or touches
+    a file, rather than deciding from a cache another process changed. A store file that
+    is gone while this service still holds jobs raises too: its next write would put
+    those jobs back beside whatever the caller decided from an empty list.
+    """
+    jobs = await crons.list_jobs_async(include_disabled=True, strict=True)
+    held = getattr(crons, "list_jobs", None)
+    if not jobs and held is not None and held(include_disabled=True):
+        from kiro_crew.cron_service.store import CronStoreUnreadable
+
+        raise CronStoreUnreadable("the cron store file is gone while jobs are still held")
+    return list(jobs)
+
+
 async def refresh_jobs(crons: Any, slug: str) -> list[Any]:
     """Every refresh job of Bot *slug*, enabled or not: its key parses to *slug*."""
-    return [
-        j
-        for j in await crons.list_jobs_async(include_disabled=True)
-        if (job_owner(j) or ("",))[0] == slug
-    ]
+    return [j for j in await strict_jobs(crons) if (job_owner(j) or ("",))[0] == slug]
 
 
 #: One sync at a time per Bot. Each reads the version in force INSIDE the lock, so
@@ -1050,7 +1064,7 @@ async def sync_all(crons: Any) -> None:
     if not sure:
         logger.warning("page refresh: the roster is unsure, so no refresh job is changed")
         return
-    jobs = await crons.list_jobs_async(include_disabled=True)
+    jobs = await strict_jobs(crons)
     # An unreadable store lists as empty; going on would decide from nothing.
     crons.raise_if_store_unreadable()
     stray: dict[str, list[Any]] = {}

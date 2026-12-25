@@ -46,7 +46,7 @@ class _Crons:
         self.busy = busy
         self.started: list[str] = []
 
-    async def list_jobs_async(self) -> list[_Job]:
+    async def list_jobs_async(self, **_kw: Any) -> list[_Job]:
         return self.jobs
 
     def trigger_run(self, job_id: str) -> bool:
@@ -81,7 +81,7 @@ def test_no_cron_service_or_an_unreadable_list_starts_nothing() -> None:
     assert asyncio.run(page_refresh.run_page_refresh(None, "ada-bot", "ada")) == 0
 
     class _Broken:
-        async def list_jobs_async(self) -> Any:
+        async def list_jobs_async(self, **_kw: Any) -> Any:
             raise OSError("store unreadable")
 
     assert asyncio.run(page_refresh.run_page_refresh(_Broken(), "ada-bot", "ada")) == 0
@@ -120,7 +120,7 @@ class _Store:
     async def report_changed_script_async(self, _job_ids: list[str], _reason: str) -> None:
         return None  # the denial is written; this fake tells no one
 
-    async def list_jobs_async(self, include_disabled: bool = False) -> list[_StoredJob]:
+    async def list_jobs_async(self, include_disabled: bool = False, **_kw: Any) -> list[_StoredJob]:
         return list(self.jobs)
 
     async def remove_job_async(self, job_id: str, **_kw: Any) -> bool:

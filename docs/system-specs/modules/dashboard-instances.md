@@ -183,7 +183,13 @@ that lock across their commit and their sync (`page_refresh.transition`, `sync(h
 the locks are held weakly per event loop, so holders and waiters share one and an idle
 one is dropped),
 so each reply counts the scripts of the version it committed; a commit by another process
-between the two steps is not covered. Types that differ only in
+between the two steps is not covered. Every step that decides, writes or deletes from
+the cron store's job list reads it strictly (`list_jobs_async(strict=True)`): the sync,
+the start-up sync, the Heartbeat and a Bot's removal stop on a busy or unreadable store
+before they count a job or touch a file, rather than deciding from a cache another
+process (the CLI) has changed since (`page_refresh.strict_jobs`); a store file that is gone
+while the service still holds jobs stops them too, since the next save would write those
+jobs back. Types that differ only in
 case are refused, so a page never declares two sources a person cannot tell apart. A type the
 credential redactor would rewrite is refused too, since types are served to the page's
 readers and name its jobs. A page that names no Bot (a root session's own page, keyed `session:<digest>`) has no refresh scripts, so `sync` reconciles nothing for it. The sync is
@@ -236,8 +242,8 @@ on the same job is not sent again; nothing is dispatched. The hash is the alert 
 which names no digest, so a second, other change of one job inside the reminder window
 is not told again; two jobs on one file found in two passes may be told twice (the safe
 side). A gateway that dies between the denial and the alert leaves the denial in
-Schedule, with no alert. The denial is result-less, as the fire-time one: no earlier
-output shows beside it. A sync tells an outgoing job too (one whose script the page no
+Schedule, with no alert. Nothing ran, so the denial clears the earlier run's output and error kind (a usage-limit
+hold would show it as held, not refused); the result's time stays. A sync tells an outgoing job too (one whose script the page no
 longer names) before it removes the job and its file. A file whose denial could not be
 written is not repaired by that sync, and an outgoing job on it is not removed, nor its
 file deleted, so the change stays for the next finder; that sync finishes the other

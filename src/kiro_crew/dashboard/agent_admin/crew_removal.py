@@ -169,7 +169,8 @@ async def _remove_goal_check_ins(
 
         # ONE listing, checked once: a second read could clear the unreadable mark the
         # first one set. The page's refresh scripts go with the check-ins.
-        every = await crons.list_jobs_async(include_disabled=True)
+        # Strict: a busy or gone store stops the removal before a script folder goes.
+        every = await page_refresh.strict_jobs(crons)
         # An unreadable store lists as empty; that is a failure, not "none".
         crons.raise_if_store_unreadable()
         check_ins = {goal_reminder.managed_key(slug, c) for c in member_goals.CADENCES}

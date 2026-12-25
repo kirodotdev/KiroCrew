@@ -350,7 +350,7 @@ class TestTheApplyAndRollbackRoutesOverHttp:
         monkeypatch.setattr(routes, "_resolve_dashboard_caller", root)
 
         class _Crons:
-            async def list_jobs_async(self, include_disabled: bool = False) -> list:
+            async def list_jobs_async(self, include_disabled: bool = False, **_kw: Any) -> list:
                 return []
 
             def raise_if_store_unreadable(self) -> None:

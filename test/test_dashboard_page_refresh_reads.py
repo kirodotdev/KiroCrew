@@ -232,3 +232,142 @@ def test_a_bots_lock_is_shared_while_used_and_gone_when_idle(monkeypatch) -> Non
 
     assert asyncio.run(two_applies()) == 0
     assert order == ["a in", "a out", "b in", "b out"]
+
+
+def _busy_lock(svc: Any, monkeypatch) -> None:
+    """The store lock is held elsewhere for longer than the wait: every locked step of
+    *svc* times out as it would on a real lock."""
+    import contextlib
+
+    from kiro_crew.cron_service.store import CronStoreBusy
+
+    @contextlib.contextmanager
+    def held(**_kw: Any) -> Any:
+        raise CronStoreBusy("the cron store lock is held")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(svc, "_file_lock", held)
+
+
+def _seed_refresh_job(svc: Any, slug: str) -> Any:
+    """Bot *slug*'s ci job in *svc*'s store, approved and on, with its script written."""
+    entries = [{"type": "ci", "every_min": 10, "script": _SRC}]
+    page_refresh._write_scripts(slug, entries, {page_refresh.script_spec(slug, _SRC)})
+    return svc.add_managed_job(
+        page_refresh.managed_key(slug, "ci"),
+        name="Dashboard refresh: ci",
+        message="x",
+        every_secs=600,
+        script=page_refresh.script_spec(slug, _SRC),
+    )
+
+
+def test_a_reapply_on_a_busy_store_counts_no_job_another_process_removed(
+    monkeypatch, tmp_path
+) -> None:
+    import test_dashboard_page_refresh as base
+
+    from kiro_crew.cron import CronService
+    from kiro_crew.cron_service.store import CronStoreBusy
+
+    base._applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    cli = CronService(base_dir=tmp_path / "store")  # another process: the CLI
+    cli._load()
+    job = _seed_refresh_job(cli, "ada-bot")
+    svc = CronService(base_dir=tmp_path / "store")
+    svc._load()  # the gateway's cache holds the job
+    assert cli.remove_job(job.id, actor="cli", source="test")
+    files = sorted(p.name for p in page_refresh.scripts_dir("ada-bot").iterdir())
+    _busy_lock(svc, monkeypatch)
+    with pytest.raises(CronStoreBusy):
+        asyncio.run(page_refresh.sync(svc, "ada-bot", "ada"))
+    assert sorted(p.name for p in page_refresh.scripts_dir("ada-bot").iterdir()) == files
+
+
+def test_start_up_on_a_busy_store_decides_nothing_from_the_cache(monkeypatch, tmp_path) -> None:
+    import test_dashboard_page_refresh as base
+
+    from kiro_crew.cron import CronService
+    from kiro_crew.cron_service.store import CronStoreBusy
+
+    base._applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    cli = CronService(base_dir=tmp_path / "store")
+    cli._load()
+    job = _seed_refresh_job(cli, "ada-bot")
+    svc = CronService(base_dir=tmp_path / "store")
+    svc._load()
+    assert cli.remove_job(job.id, actor="cli", source="test")
+    monkeypatch.setattr(page_refresh, "_roster", lambda: ({"ada-bot"}, {"ada-bot": "ada"}, True))
+    _busy_lock(svc, monkeypatch)
+    with pytest.raises(CronStoreBusy):
+        asyncio.run(page_refresh.sync_all(svc))
+
+
+def test_a_bot_removal_on_a_busy_store_keeps_the_scripts_a_job_still_runs(
+    monkeypatch, tmp_path
+) -> None:
+    """Another process added the Bot's refresh job after this service's last read: a
+    removal that read the cache would find no job and delete the folder it runs."""
+    import test_dashboard_page_refresh as base
+
+    from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+    from kiro_crew.cron import CronService
+    from kiro_crew.dashboard.agent_admin import crew_removal
+    from kiro_crew.members import member_slug
+
+    cfg = KiroCrewConfig()
+    cfg.agents = {"ada": KiroCrewAgentConfig(kiro_agent="ada")}
+    slug = member_slug("ada", cfg)
+    base._applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    svc = CronService(base_dir=tmp_path / "store")
+    svc._load()
+    other = CronService(base_dir=tmp_path / "store")
+    other._load()
+    _seed_refresh_job(other, slug)  # svc has not read it yet
+    folder = page_refresh.scripts_dir(slug)
+    monkeypatch.setattr(crew_removal, "_member_slug_is_claimed", lambda _slug: False)
+    _busy_lock(svc, monkeypatch)
+    removed, failed = asyncio.run(crew_removal._remove_goal_check_ins(svc, "ada", cfg, "dashboard"))
+    assert removed == [] and failed == {"goal check-in", "page refresh job"}
+    assert any(folder.iterdir())  # the job's script is still there
+
+
+def test_a_changed_script_denial_after_a_run_with_output_shows_none_of_it(tmp_path) -> None:
+    """A run's result, and the kind of its error, are that run's: a denial found
+    outside a run, where nothing ran, carries neither."""
+    from kiro_crew.cron import CronService
+
+    svc = CronService(base_dir=tmp_path)
+    svc._load()
+    job = svc.add_job(name="a", message="m", every_secs=600)
+    (live,) = svc._jobs
+    live.set_run_result("CI: 3 green")  # the run before, still in memory
+    live.last_status, live.last_error_kind = "error", "usage_limit_held"
+    asyncio.run(svc.report_changed_script_async([job.id], "Error: changed"))
+    fresh = CronService(base_dir=tmp_path)
+    fresh._load()
+    told = fresh.get_job(job.id)
+    assert (told.last_result, told.last_error_kind, told.last_error) == ("", "", "Error: changed")
+
+
+def test_a_reapply_after_the_store_was_moved_aside_brings_back_no_job(
+    monkeypatch, tmp_path
+) -> None:
+    """The cache still holds job A while its store file is gone: a sync that read the
+    empty store would add B, and the save would write A back beside it."""
+    import test_dashboard_page_refresh as base
+
+    from kiro_crew.atomic_write import rename_with_retry
+    from kiro_crew.cron import CronService
+    from kiro_crew.cron_service.store import CronStoreUnreadable
+
+    base._applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    svc = CronService(base_dir=tmp_path / "store")
+    svc._load()
+    _seed_refresh_job(svc, "ada-bot")
+    old = page_refresh._spec_file(page_refresh.script_spec("ada-bot", _SRC))
+    rename_with_retry(svc._path, tmp_path / "moved-aside.json")  # the operator moves the store
+    base._applied(monkeypatch, tmp_path, 4, [{"type": "tickets", "every_min": 10, "script": _NEW}])
+    with pytest.raises(CronStoreUnreadable):
+        asyncio.run(page_refresh.sync(svc, "ada-bot", "ada"))
+    assert not svc._path.exists() and old.exists()
