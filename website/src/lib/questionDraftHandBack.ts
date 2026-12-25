@@ -12,11 +12,12 @@ export function questionDraftText(card: PendingQuestion | undefined): string {
   return text.trim() ? text : ''
 }
 
-/** Hand a retired card's unsent picks to its composer, with a slice notice that survives the chat_done refresh. */
-export function handBackQuestionDraft(card: PendingQuestion | undefined, dispatch: (action: unknown) => void): boolean {
+/** Hand a retired card's unsent picks to its composer, with a slice notice that survives the chat_done refresh.
+ *  `notice: false` skips the notice, whose words say the agent stopped waiting: wrong when the user dismissed. */
+export function handBackQuestionDraft(card: PendingQuestion | undefined, dispatch: (action: unknown) => void, { notice = true } = {}): boolean {
   const text = questionDraftText(card)
   if (!card || !text) return false
   restoreToComposer(card.slot, text)
-  dispatch(setQuestionNotice({ slot: card.slot, message: answerRestoredNotice(card.questions), kind: 'restored' }))
+  if (notice) dispatch(setQuestionNotice({ slot: card.slot, message: answerRestoredNotice(card.questions), kind: 'restored' }))
   return true
 }
