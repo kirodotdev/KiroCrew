@@ -139,21 +139,6 @@ def serve(port: int, store: SqliteStore, tokens: dict[str, str]) -> ThreadingHTT
             self.end_headers()
             self.wfile.write(body)
 
-        def _caller_left(self) -> bool:
-            """Whether the caller of a claim gave up while it waited for a place.
-
-            The claim would lease a row to nobody and hold it from the caller's next try.
-            Not asked for other calls: a sender may close its side and still read."""
-            self.connection.setblocking(False)
-            try:
-                return not self.connection.recv(1, socket.MSG_PEEK)
-            except BlockingIOError:
-                return False
-            except OSError:
-                return True
-            finally:
-                self.connection.settimeout(self.timeout)
-
         def do_POST(self) -> None:
             given = self.headers.get_all("Authorization", [])
             account = accounts.get(given[0]) if len(given) == 1 else None
@@ -180,8 +165,6 @@ def serve(port: int, store: SqliteStore, tokens: dict[str, str]) -> ThreadingHTT
                 _METHODS[name].bind(None, **args)
             except (TypeError, ValueError, RecursionError):
                 return self._reply(400, {"error": "invalid"})
-            if name == "claim" and self._caller_left():
-                return self._reply(503, {"error": "unavailable"})
             try:
                 result = getattr(account, name)(**args)
             except Fault as exc:

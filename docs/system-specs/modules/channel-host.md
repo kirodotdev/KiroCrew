@@ -1210,9 +1210,10 @@ other accounts. Past that, `send` and `create` answer `full` and store nothing: 
 sender keeps the message and sends it again later. Repeats of stored messages, reading
 and `requeue` go on. The limits are constants of `portable_events/store.py`. The service
 takes 64 connections at once, for at most 30 s each; more wait their turn. So 64 stuck
-callers hold up a worker for 30 s and the pause before its next try. A call that is cut
-off is not done, nor is a `claim` whose caller left while it waited: the caller makes it
-again.
+callers hold up a worker for 30 s and the pause before its next try. If the worker gave
+up on a `claim` while it waited, the service still does it: the row then waits for that
+lease to end, 60 s more at most. A call that is cut off is not done, and the caller makes
+it again.
 An inbox cannot be deleted, so an account with 1,000 of them can make no more: reuse a key.
 
 **Service.** `python -m kiro_crew.portable_events.http --db FILE --tokens FILE --port N`

@@ -819,10 +819,10 @@ def test_a_caller_that_is_cut_off_loses_nothing(
     assert (row is None) if call == "ack" else (row["event"] == EVENT)
 
 
-def test_a_call_whose_caller_left_is_not_done(
+def test_a_claim_whose_caller_left_holds_the_row_for_one_lease(
     store: SqliteStore, clock: Clock, monkeypatch: Any
 ) -> None:
-    """A worker gives up while it waits for a place. Its claim must not lease the row."""
+    """A worker gives up while it waits for a place. The row comes again, and is not lost."""
     alice = store.for_account("alice")
     address = alice.ensure(key="k")["address"]
     alice.send(address=address, event=EVENT)
@@ -838,7 +838,9 @@ def test_a_call_whose_caller_left_is_not_done(
         # Behind the one that left, so that one was looked at first.
         assert remote.backlog()["inboxes"][0]["waiting"] == 1
         wait_until(lambda: not server._since)
-        assert remote.claim(address=address) is not None
+        assert remote.claim(address=address) is None
+        clock.now += 61
+        assert remote.claim(address=address)["event"] == EVENT
 
 
 def test_the_service_works_on_a_few_calls_at_once(store: SqliteStore, monkeypatch: Any) -> None:
