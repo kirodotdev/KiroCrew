@@ -703,7 +703,7 @@ export default function ChatPane({
   const {
     installedAgents, displayAgents, agentChoices, defaultAgent, paneAgentName, queryClient, navigate, agentDD, selectionCapabilitiesQ, codexPairModels,
     jevRouteOn, modelDD, anchorAgentBtn, anchorModelBtn, shownModel, effortSupported, defaultEffort, effectiveEffort, effortNotOffered,
-    chipDefault, modelMarker, agentSetsModel,
+    chipDefault, modelMarker,
   } = pickerModels
   // A read that failed during an outage stays quiet: the offline state already
   // says the link is down, and the read is asked again once it is back.
@@ -1780,7 +1780,7 @@ export default function ChatPane({
           modelIsAutoChosen={modelMarker === 'auto'} modelIsAgentSet={modelMarker === 'agent'}
           // See ComposerDockView: the slot's RAW model, because `shownModel` substitutes
           // the served id and would hide every routed turn.
-          modelIsJevRouted={jevRouteOn && isUnpinnedModel(paneSlot?.model) && agentSetsModel === false}
+          modelIsJevRouted={jevRouteOn && isUnpinnedModel(paneSlot?.model)}
           harnessBackend={selectionCapabilitiesQ.data?.models_backend}
           contextPct={contextPct ?? 0}
           contextUnknown={contextPct === undefined && contextTokens?.used == null}
