@@ -132,6 +132,26 @@ SITES: dict[str, str] = {
     ),
     "slack/handler_runtime/inbound.py::_route_linked_thread::_run_chat": "channel: Slack",
     "apps/chat_slot_sdk.py::send::run_chat": "no person: an app's own turn (its actor)",
+    "apps/chat_slot_sdk.py::_queue::queue_append": "no person: an app's own queued text",
+    "dashboard/chat_api/chat_send.py::_api_chat_send::queue_append": "route:send",
+    "dashboard/chat_delivery.py::queue_for_next_turn::queue_append": "route:queued",
+    "dashboard/cron_inject.py::queue_cron_notification::queue_append": "no person: a schedule",
+    "dashboard/handlers/side.py::api_side_turn::queue_append": (
+        "no person: a side question's answer queued back"
+    ),
+    "dashboard/session_deliver.py::_queue_entry::queue_append": "no person: a peer session",
+    "dashboard/state_parts/slot_turns.py::enqueue_or_run_prompt::queue_append": "route:queued",
+    "dashboard/state_parts/slot_turns.py::queue_append::queue_append": "route:queued",
+    "slack/gateway_runtime/subagent_injection.py::_route_subagent_to_tab::queue_append": (
+        "no person: a sub-agent's result"
+    ),
+    "slack/gateway_runtime/subagent_wiring.py::_init_subagents::queue_append": (
+        "no person: a sub-agent's result"
+    ),
+    "slack/gateway_runtime/subagent_wiring.py::_health_notify::queue_append": (
+        "no person: a health notice"
+    ),
+    "slack/handler_runtime/inbound.py::_route_linked_thread::queue_append": "channel: Slack",
     "dashboard/computer_use_live_runs.py::live_session::run_chat": (
         "not a turn: the chat key of a Computer Use run"
     ),
@@ -141,7 +161,14 @@ SITES: dict[str, str] = {
 }
 
 #: ``run_chat`` is the turn entry as the app SDK resolves it from the host.
-_CALLEES = {"_run_chat", "run_chat", "queue_insert", "enqueue_or_run_prompt", "spawn_mode"}
+_CALLEES = {
+    "_run_chat",
+    "run_chat",
+    "queue_insert",
+    "queue_append",
+    "enqueue_or_run_prompt",
+    "spawn_mode",
+}
 _SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
 
 
@@ -177,6 +204,16 @@ def test_a_place_no_person_presses_passes_no_teammate_origin(site: str) -> None:
         names = {k.arg for k in call.keywords}
         assert "_directive_teammate_origin" not in names
         assert "directive_teammate_origin" not in names
+    if any(None in {k.arg for k in call.keywords} for call in _calls()[site]):
+        # Its keywords come from a dict: the function that builds it names no teammate.
+        rel, fn_name, _callee = site.split("::")
+        tree = ast.parse((_SRC / rel).read_text(encoding="utf-8"))
+        (fn,) = [
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == fn_name
+        ][:1]
+        assert "teammate_origin" not in ast.unparse(fn)
 
 
 # -- the pressers -----------------------------------------------------------------------
@@ -360,9 +397,11 @@ async def _run_press(state: Any, route: str, who: str) -> tuple[str, tuple[str, 
     """Press *route* on a run as *who*: the owner's own chat turn (an internal caller
     presenting that chat), or a teammate's own request. What the run rests on after."""
     from kiro_crew.dashboard.handlers import messaging
-    from kiro_crew.dashboard.messaging_api.run_control import api_spawn_steer
+    from kiro_crew.dashboard.messaging_api.run_control import api_spawn_retry, api_spawn_steer
 
     run = await _spawn(state)
+    if route == "retry-run":
+        run.done, run.error = True, "the run failed"
     if route == "steer-run":
         run.done = False
         run.pending_followups = []
@@ -374,6 +413,7 @@ async def _run_press(state: Any, route: str, who: str) -> tuple[str, tuple[str, 
         "spawn": messaging.api_spawn,
         "continue-run": messaging.api_spawn_continue,
         "steer-run": api_spawn_steer,
+        "retry-run": api_spawn_retry,
     }[route]
     resp = await handler(req)
     assert resp.status == 200, resp.text
@@ -387,7 +427,7 @@ async def _run_press(state: Any, route: str, who: str) -> tuple[str, tuple[str, 
 #: A run route a teammate or the owner presses. A dashboard link with no turn rights and
 #: an app token are stopped before these handlers (the owner gate the routes share, and an
 #: app's manifest scope), so they are pressers of the turn routes above only.
-RUN_ROUTES = ("spawn", "continue-run", "steer-run")
+RUN_ROUTES = ("spawn", "continue-run", "steer-run", "retry-run")
 
 
 @pytest.mark.asyncio
@@ -412,13 +452,16 @@ DRIVEN = {
     "continue-run": "test_each_run_route_names_who_pressed_it",
     "steer-run": "test_each_run_route_names_who_pressed_it",
     "follow-up": "test_each_run_route_names_who_pressed_it[steer-run-*]",
-    "retry-run": "test_teammate_rights_routes / test_teammate_restart_paths (retry notes)",
+    "retry-run": "test_each_run_route_names_who_pressed_it[retry-run-*]",
 }
 
 
 def test_every_route_a_person_presses_is_driven() -> None:
+    """Each ``route:`` row names a test of this module that drives it."""
     routes = {v.partition(":")[2] for v in SITES.values() if v.startswith("route:")}
     assert routes <= set(DRIVEN), sorted(routes - set(DRIVEN))
+    for route in routes:
+        assert callable(globals().get(DRIVEN[route].partition("[")[0])), route
 
 
 @pytest.mark.asyncio
