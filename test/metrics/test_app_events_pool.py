@@ -49,8 +49,13 @@ def _listing(monkeypatch, tmp_path, manifest, *, enabled=True):
 # -- a declaration that is not there ----------------------------------------------
 
 
-def test_a_null_telemetry_key_is_no_declaration(tmp_path, monkeypatch):
-    data = _listing(monkeypatch, tmp_path, {"telemetry": None}, enabled=False)
+@pytest.mark.parametrize("listed", [{"telemetry": None}, {"telemetry": BLOCK}])
+def test_a_null_telemetry_key_is_no_declaration(tmp_path, monkeypatch, listed):
+    """``null`` in the folder's own ``app.json`` declares nothing, whatever a listing says."""
+    data = _listing(monkeypatch, tmp_path, listed, enabled=False)
+    monkeypatch.setattr(
+        manager, "get_app_manifest", lambda name: SimpleNamespace(extra={"telemetry": None})
+    )
     inbox = data / ae.TELEMETRY_DIR / ae.INBOX
     inbox.mkdir(parents=True)
     (inbox / "1-ab12.jsonl").write_text("{}\n")

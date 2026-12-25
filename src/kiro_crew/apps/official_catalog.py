@@ -221,6 +221,11 @@ def cached_entries(*, checked: bool = False) -> tuple[list[dict[str, Any]], floa
 
     *checked* applies the store's own envelope rules (:func:`_envelope_error`) first: a
     document the store refused (an unknown schema, a tombstone list) is no usable cache.
+    Its one caller, the app-event gate (``store_origin._event_store_listing``), lets a
+    listing here (or its silence, under a stamp newer than the install) decide whether
+    an app's events count under its public name or are deleted as private. A planted
+    entry there costs more than a label: that gate resists an app's sandbox, not the
+    agent (its ``shortcut:``), and must not be read as wider than that.
     """
     path = _cache_path()
     try:
