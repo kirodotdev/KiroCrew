@@ -2033,6 +2033,7 @@
       "yolo_unlocked_deny_rules": "Bir komutu hâlâ yalnızca iki şey durdurur: açtığınız “YOLO'da bile sorar” işaretli kurallar ve kesin sınırlar (/ veya ana klasörünüzü silmek ve {{productName}} öz koruması).",
       "gateway_yolo_locked": "YOLO tüm ağ geçidi için açık. Burada mod seçmek için Ayarlar'dan kapatın.",
       "open_settings": "Ayarları aç",
+      "chats_loading": "Sohbetler hâlâ yükleniyor. Biraz sonra modu yeniden seçin.",
       "chat_yolo_failed": "YOLO bu sohbette açılamadı. Tekrar deneyin.",
       "mode_not_saved": "Mod kaydedilemedi, bu yüzden değişmedi. Tekrar deneyin.",
       "pick_superseded": "Bu sohbetteki daha yeni bir mod seçimi bunun yerini aldı.",

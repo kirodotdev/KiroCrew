@@ -2446,6 +2446,7 @@
       "trust_default_tip_title": "Faire de Confiance le mode par défaut ?",
       "gateway_yolo_locked": "YOLO est activé pour toute la passerelle. Désactive-le dans les Réglages pour choisir un mode ici.",
       "open_settings": "Ouvrir les Réglages",
+      "chats_loading": "Les discussions sont encore en cours de chargement. Choisis à nouveau le mode dans un instant.",
       "chat_yolo_failed": "Impossible d’activer YOLO dans cette discussion. Réessaie.",
       "mode_not_saved": "Le mode n'a pas pu être enregistré, il n'a donc pas changé. Réessaie.",
       "pick_superseded": "Un choix de mode plus récent dans cette discussion a remplacé celui-ci.",

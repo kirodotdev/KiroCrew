@@ -2446,6 +2446,7 @@
       "trust_default_tip_title": "Tornar Confiança o padrão?",
       "gateway_yolo_locked": "O YOLO está ativado para todo o gateway. Desative-o nas Configurações para escolher um modo aqui.",
       "open_settings": "Abrir Configurações",
+      "chats_loading": "Os chats ainda estão carregando. Escolha o modo de novo em um instante.",
       "chat_yolo_failed": "Não foi possível ativar o YOLO neste chat. Tente novamente.",
       "mode_not_saved": "Não foi possível salvar o modo, então ele não mudou. Tente novamente.",
       "pick_superseded": "Uma escolha de modo mais recente neste chat substituiu esta.",

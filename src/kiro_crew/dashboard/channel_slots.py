@@ -1954,8 +1954,7 @@ async def surface_channel_state(state: object | None, dashboard_cfg: object) -> 
     call :func:`surface_dispatcher_session`, but Slack drives its turns through
     ``handle_message_transport`` with no dispatcher to hand over -- which is why
     it was the only transport with no dashboard hook at all, leaving the
-    30-second reconciler as the sole path by which a Slack turn reached an open
-    tab.
+    30-second reconciler as the sole path for a Slack turn to reach an open tab.
     """
     if state is None:
         return
@@ -1989,8 +1988,9 @@ async def _reconcile_pass(state: "DashboardState", window_minutes: int) -> bool:
 
 
 async def channel_slot_reconciler(state: "DashboardState", window_minutes: int) -> None:
-    """Reconcile now and every interval, clearing the partial label once complete."""
+    """Reconcile now and every interval; the first pass, complete or not, ends the restore."""
     while True:
         if await _reconcile_pass(state, window_minutes):
             state.finish_slot_list_rebuild()
+        state.end_restore_progress()  # nothing to end after the first pass
         await asyncio.sleep(RECONCILE_INTERVAL_SECS)

@@ -1176,6 +1176,7 @@
       "yolo_expiration_timed": "Turns itself off after {{duration}}, then asks again.",
       "gateway_yolo_locked": "YOLO is on for the whole gateway. Turn it off in Settings to pick a mode here.",
       "open_settings": "Open Settings",
+      "chats_loading": "Chats are still loading. Pick the mode again in a moment.",
       "chat_yolo_failed": "YOLO could not be turned on in this chat. Try again.",
       "mode_not_saved": "The mode could not be saved, so it did not change. Try again.",
       "pick_superseded": "A newer mode pick in this chat replaced this one.",
