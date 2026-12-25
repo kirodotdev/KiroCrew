@@ -6946,7 +6946,7 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   transport takes each mark out of the output as it is read (`_take_end_marks`), so the
   id reaches no client, scrollback, log or chat, and counts it for the run
   (`run_marks`, `run_end`). The shell makes the id itself: 16 bytes of `/dev/urandom`
-  read with `od`, on every Bash, never `$RANDOM`. When that cannot be read there is no id
+  read with the system's own `od` (`command -p`, never one from the user's `PATH`), on every Bash, never `$RANDOM`. When that cannot be read there is no id
   and no mark, and the second rule decides. It says the id once, with the tab's random
   token, just before it is ready (that is taken out too). A recording, a profile's text
   and a file shown with `cat` do not have that token. An id said before the shell's own
@@ -6983,7 +6983,7 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | A block whose last line asks | fewer than N | either | no | - |
   | Any that may leave work behind: a lone `&`, `>(` or `<(` in its text, quotes included (`cmd &`, `(cmd &)`, `make > >(tee log)`) | not counted | either | by what the terminal shows, so no; a plain command with a quoted `&` does | not known |
   | Any that changed `$!` (a function that starts a job), or in a shell whose own output or errors go through a reader (`exec > >(tee log)`) | no | either | by what the terminal shows | not known |
-  | Ctrl-Z was typed into it | any | either | no | - |
+  | Ctrl-Z was typed into it, or the mark says it was stopped (128 + `SIGSTOP`, `SIGTSTP`, `SIGTTIN` or `SIGTTOU`, as after `kill -STOP`); a command that really exits with such a code too | any | either | no | - |
   | It exits its shell | no | either | with the shell; a Bot's own thread hears that the tab closed | the shell's |
   | Any, the hook lost before the shell was ready | - | - | it is never typed (#7657) | - |
   | Any, no random source, a `PROMPT_COMMAND` array before Bash 5.1, text chained behind our line there (`&& history -a`), `set -T`, or `BASH_XTRACEFD` with `set -x` | no | either | by what the terminal shows | another tool's mark, else not known |

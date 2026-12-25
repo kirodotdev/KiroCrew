@@ -1491,6 +1491,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PROMPT_CODE_VAR,
         _PROMPT_LINE,
         _PROMPT_SETUP,
+        _STOPPED,
         _hold_back,
         _note_end_mark,
         _settle_run_end,

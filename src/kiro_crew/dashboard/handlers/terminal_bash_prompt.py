@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.handlers.terminal_session import run_editor_open
@@ -43,16 +44,18 @@ _PROMPT_LINE = (
     " && builtin :; } 3>&2 2>/dev/null"
 )
 
-#: Bash 3.2 (macOS) must parse this. ``%(line)s`` holds no single quote. The marks go to
-#: the terminal itself. None is written from inside a function, which may run
-#: ``$PROMPT_COMMAND`` half way through a command; starship's own runs it at the prompt.
-#: None is written
-#: while something the shell started may still run or print: since the tab was ready
-#: ``$!`` changed, or the shell's output or errors do not go to the terminal
-#: (``exec > >(tee log)``). Nor where the user would notice how: a ``RETURN`` trap that
-#: functions inherit (``set -T``), and a trace sent to a file of its own (``BASH_XTRACEFD``). Before Bash
-#: 5.1 only element zero of ``PROMPT_COMMAND`` runs, so there our line leaves an array to
-#: the profile that made it, and what was inherited with it in place.
+#: Bash 3.2 (macOS) must parse this. ``od`` is the only program it runs, from the system's
+#: own folders (``command -p``) and never the user's ``PATH``, whose hits an older Bash
+#: keeps in its table (``hash -r``, in the ``$(...)`` alone). ``%(line)s`` holds no single
+#: quote. The marks go to the terminal itself. None is written from inside a function, which
+#: may run ``$PROMPT_COMMAND`` half way through a command; starship's own runs it at the
+#: prompt. None is written while something the shell started may still run or print: since
+#: the tab was ready ``$!`` changed, or the shell's output or errors do not go to the
+#: terminal (``exec > >(tee log)``). Nor where the user would notice how: a ``RETURN`` trap
+#: that functions inherit (``set -T``), and a trace sent to a file of its own
+#: (``BASH_XTRACEFD``). Before Bash 5.1 only element zero of ``PROMPT_COMMAND`` runs, so
+#: there our line leaves an array to the profile that made it, and what was inherited with
+#: it in place.
 _PROMPT_SETUP = r"""_kirocrew_end() {
 if [[ "${PROMPT_COMMAND-}" == %(chained)s ]]; then builtin return 0; fi
 case "${#FUNCNAME[@]}${FUNCNAME[1]-}" in 1|2starship_precmd) ;; *) builtin return "$1";; esac
@@ -68,7 +71,7 @@ builtin return "$_kirocrew_s"
 case $- in *u*) builtin set +u; _kirocrew_job=$!; builtin set -u;; *) _kirocrew_job=$!;; esac
 %(var)s='%(hand_on)s'
 if [[ -z "${BASH_XTRACEFD-}" ]] &&
-_kirocrew_id=$(builtin command od -An -v -N16 -tx1 /dev/urandom) &&
+_kirocrew_id=$(builtin hash -r; builtin command -p od -An -v -N16 -tx1 /dev/urandom) &&
 _kirocrew_id=${_kirocrew_id//[!0-9a-f]/} && [[ ${#_kirocrew_id} == 32 ]] &&
 builtin printf '\033]697;KiroCrewEnd;%(token)s;%%s\007' "$_kirocrew_id" >/dev/tty
 then %(var)s='case $-${BASH_XTRACEFD+F} in *T*|*x*F) %(hand_on)s && builtin :;; *) _kirocrew_end "$?" && builtin :;; esac'
@@ -198,6 +201,14 @@ def _give_back_held(sess: _TerminalSession) -> bytes:
     return held
 
 
+#: What Bash says of a job that was stopped, not ended (their numbers differ on macOS).
+_STOPPED = {
+    128 + getattr(signal, name)
+    for name in ("SIGSTOP", "SIGTSTP", "SIGTTIN", "SIGTTOU")
+    if hasattr(signal, name)
+}
+
+
 def _note_end_mark(sess: _TerminalSession, at: int, status: int | None) -> None:
     """Keep the end mark at output offset *at* for the tab's run.
 
@@ -207,6 +218,10 @@ def _note_end_mark(sess: _TerminalSession, at: int, status: int | None) -> None:
     sess.run_took_line = False
     if sess.run_marks >= sess.run_lines:
         return
+    if status in _STOPPED:
+        # Stopped from elsewhere (`kill -STOP`), as after Ctrl-Z. A command that really
+        # exits with that code only starts no turn.
+        sess.run_suspended = True
     if sess.run_suspended:
         # Ctrl-Z may have left the command suspended, whatever the line's status is
         # (`x; echo` goes on to the echo), and no later mark is surely its own.

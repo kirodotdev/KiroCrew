@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import signal
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -318,6 +319,19 @@ async def test_ctrl_z_ends_nothing_whatever_the_status(instant, monkeypatch, sta
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["SIGSTOP", "SIGTSTP", "SIGTTIN", "SIGTTOU"])
+@pytest.mark.parametrize("command", ["vi $(x)", "make"])
+async def test_a_stopped_command_has_not_ended(instant, monkeypatch, name, command):
+    """Stopped from elsewhere: no Ctrl-Z was typed, and the prompt is back."""
+    monkeypatch.setattr(terminal, "run_editor_open", bool)
+    sess = await _tab(command + "\n")
+    mark = "{%d}" % (128 + getattr(signal, name))
+    shown = f"{command}\n{{off}}a\n[1]+  Stopped  {command}\n{mark}{{on}}{P}"
+    await terminal._record_and_forward_terminal_output(sess, _shown(shown))
+    assert (await _run(sess, command, monkeypatch)).done is False
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("marks,done", [("{0}", False), ("{0}{on}", True)])
 async def test_later_commands_never_finish_an_older_run(instant, monkeypatch, marks, done):
     """A loop over lines whose end an old Bash cannot show: the user goes on in the tab."""
@@ -567,7 +581,7 @@ async def test_an_err_trap_fires_only_for_the_users_own_failures(real_tab, tail)
         ("readonly _kirocrew_r=42", "echo hi", None),
         ("set -u; trap 'echo REAPED' CHLD", ":", 0),
         ("set -eE", "! true", 1),
-        ("set -e; PATH=/nowhere", "echo hi", None),
+        ("set -e; PATH=/nowhere", "echo hi", 0),
         # No mark where the user would notice it.
         ("set -T; trap 'echo RETURNED' RETURN", "echo hi", None),
         ("exec 9>trace; BASH_XTRACEFD=9; set -x", "echo hi", None),
@@ -642,10 +656,10 @@ async def test_no_profile_can_plant_an_id(real_tab, tmp_path, profile, trusted):
 
 @real_bash
 @pytest.mark.asyncio
-async def test_without_a_random_source_there_are_no_marks(real_tab, tmp_path):
-    (tmp_path / "od").write_text("#!/bin/sh\nexit 1\n")
-    (tmp_path / "od").chmod(0o755)
-    async with real_tab(f"PATH={tmp_path}:$PATH") as tab:
+async def test_without_a_random_source_there_are_no_marks(real_tab, monkeypatch):
+    setup = terminal._PROMPT_SETUP.replace("/dev/urandom", "/dev/no-such-file")
+    monkeypatch.setattr(terminal, "_PROMPT_SETUP", setup)
+    async with real_tab() as tab:
         out = await tab.run("echo hi")
         assert tab.sess.end_mark_id == "" and b"KiroCrewEnd" not in tab.seen
         assert (out.done, out.exit_code, out.text.splitlines()[-1]) == (True, None, "hi")
@@ -747,6 +761,34 @@ async def test_a_command_chained_behind_our_line_runs_after_a_failure(real_tab, 
         if where == "profile":
             out = await tab.run("echo a")
             assert (out.done, out.exit_code, tab.sess.run_marks) == (True, None, 0)
+
+
+@real_bash
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", ["", "od >/dev/null 2>&1"], ids=["", "in the shell's table"])
+async def test_no_program_of_the_users_path_runs_when_the_tab_opens(real_tab, tmp_path, profile):
+    """A project's own ``od`` may be first on ``PATH``. Every name there is a trap."""
+    bin_dir, ran = tmp_path / "bin", tmp_path / "ran"
+    bin_dir.mkdir()
+    for name in ("od", "command", "builtin", "printf", "case", "exit"):
+        fake = bin_dir / name
+        fake.write_text(f"#!/bin/sh\necho {name} >> '{ran}'\n")
+        fake.chmod(0o755)
+    async with real_tab(f"PATH='{bin_dir}':$PATH\n{profile}\n: > '{ran}'") as tab:
+        assert (ran.read_text(), len(tab.sess.end_mark_id)) == ("", 32)
+        out = await tab.run("for i in 1; do echo $i; done; (exit 4)")
+        assert (out.done, out.exit_code, ran.read_text()) == (True, 4, "")
+
+
+@real_bash
+@pytest.mark.asyncio
+async def test_a_command_stopped_from_elsewhere_has_not_ended(real_tab):
+    async with real_tab() as tab:
+        sess = tab.sess
+        await tab.ws.send_bytes(b"sh -c 'kill -STOP $$; echo LA''TER'\n")
+        await async_wait_until(lambda: sess.run_suspended)
+        assert (sess.run_end, sess.run_lines, b"LATER" in tab.seen) == (None, 0, False)
+        await tab.ws.send_bytes(b"kill -KILL %1\n")
 
 
 @real_bash
