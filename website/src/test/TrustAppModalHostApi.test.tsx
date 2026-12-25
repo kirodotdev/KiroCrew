@@ -63,7 +63,7 @@ describe('listedGrantsConsent', () => {
   it('sends back the pods flag and the api entries the dialog lists, an exact own entry included', () => {
     expect(listedGrantsConsent('crew-app', {
       pods: true, api: ['=/api/apps/crew-app/relay', '/api/apps/crew-app/read', '/api/chat'],
-    })).toEqual({ pods: ['pinnedCheckouts', 'detachedLifecycle'], api: ['=/api/apps/crew-app/relay', '/api/chat'], hosts: [] })
+    })).toEqual({ pods: ['pinnedCheckouts', 'detachedLifecycle'], api: ['=/api/apps/crew-app/relay', '/api/chat'], hosts: [], ownerActions: [] })
   })
 
   it('sends back the hosts entry only when the dialog shows the hosts box', () => {
@@ -72,8 +72,17 @@ describe('listedGrantsConsent', () => {
   })
 
   it('sends back nothing for a flag that is not true or no permissions', () => {
-    expect(listedGrantsConsent('crew-app', { pods: 'yes' })).toEqual({ pods: [], api: [], hosts: [] })
-    expect(listedGrantsConsent('crew-app', undefined)).toEqual({ pods: [], api: [], hosts: [] })
+    expect(listedGrantsConsent('crew-app', { pods: 'yes' })).toEqual({ pods: [], api: [], hosts: [], ownerActions: [] })
+    expect(listedGrantsConsent('crew-app', undefined)).toEqual({ pods: [], api: [], hosts: [], ownerActions: [] })
+  })
+
+  it('sends back the entry of each owner action the dialog lists', () => {
+    const rows = [
+      { kind: 'host.attach', performer: 'core', words: '', risk: 'high', entry: 'host.attach@aa' },
+      { kind: 'main.pull_build', performer: 'app', words: 'build main', risk: 'low', entry: 'main.pull_build@bb' },
+      { kind: 'no.entry', performer: 'app', words: '', risk: 'low' },
+    ]
+    expect(listedGrantsConsent('crew-app', undefined, rows).ownerActions).toEqual(['host.attach@aa', 'main.pull_build@bb'])
   })
 })
 

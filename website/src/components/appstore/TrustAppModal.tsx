@@ -42,6 +42,8 @@ import { appHostCost } from '../../utils/appHostCost'
 import { sourceLabel, type RegistryApp } from './types'
 import { desktopCapabilityLine, knownDesktopCapabilities } from './desktopCapabilities'
 import type { DeclaredAgentTool } from './agentTools'
+import { declaredOwnerActions, type DeclaredOwnerAction } from './ownerActions'
+import { OwnerActionList } from './OwnerActionList'
 import { browserVerbLine, knownBrowserVerbs } from './browserVerbs'
 import { knownHarnessRequirements } from './harnessRequirements'
 import { PODS_GRANT_ENTRIES } from './stagedGrants'
@@ -102,6 +104,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   browserRecipes?: unknown[]
   /** The tools its manifest `agentTools` block gives agents. Installing approves them. */
   agentTools?: DeclaredAgentTool[]
+  /** The owner actions its manifest `ownerActions` block lets its tools ask you for. Installing approves them. */
+  ownerActions?: DeclaredOwnerAction[]
   /** The app declares `permissions.webhookSource`: it takes inbound webhooks under its own name. */
   webhookSource?: boolean
   /** The app declares `permissions.mcpInventory`: it sees your MCP server and tool names and may probe one you turned on. */
@@ -556,16 +560,18 @@ export function hostApiPaths(name: string, api: unknown): string[] {
 }
 
 /**
- * The `pods`, `api` and `hosts` entries this dialog lists for *permissions*, as an
- * install it precedes sends them back (`grantsConsent`). The gateway counts a built-in's
- * owner-held entry approved only where the row's dialog lists it and this names it, and
- * approves `permissions.hosts` on a fresh install only where this names it.
+ * The `pods`, `api`, `hosts` and `ownerActions` entries this dialog lists for
+ * *permissions* and the disclosed *ownerActions* rows, as an install it precedes sends
+ * them back (`grantsConsent`). The gateway counts a built-in's owner-held entry approved
+ * only where the row's dialog lists it and this names it, and on a fresh install
+ * approves `permissions.hosts` and each owner action only where this names it.
  */
-export function listedGrantsConsent(name: string, permissions: { pods?: unknown; api?: unknown; hosts?: unknown } | undefined): Record<string, string[]> {
+export function listedGrantsConsent(name: string, permissions: { pods?: unknown; api?: unknown; hosts?: unknown } | undefined, ownerActions?: unknown): Record<string, string[]> {
   return {
     pods: permissions?.pods === true ? [...PODS_GRANT_ENTRIES] : [],
     api: hostApiPaths(name, permissions?.api),
     hosts: permissions?.hosts === true ? ['ownLaunches'] : [],
+    ownerActions: declaredOwnerActions(ownerActions).map(action => action.entry),
   }
 }
 
@@ -1167,6 +1173,8 @@ export default function TrustAppModal({
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.agent_tools_note')}</p>
             </div>
           )}
+          {/* The manifest `ownerActions`: what its tools may ask you to do, and who may answer. */}
+          <OwnerActionList actions={app.ownerActions ?? []} testId="trust-owner-actions" />
           {/* The Kiro Crew endpoints the manifest declares beyond the app's own
               namespace, listed as declared: the reach a page or backend of this
               app has into the host's API. */}

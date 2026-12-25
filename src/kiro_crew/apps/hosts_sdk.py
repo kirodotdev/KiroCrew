@@ -353,14 +353,15 @@ def lane_row(lane: Any, allowed_sizes: list[str]) -> dict[str, Any]:
     not ``False``; ``bills``, whether a machine of the lane is billed to the owner
     (``billed_to_owner``, ``False`` for a lane that does not say); ``sizes``, the owner's
     ``app_hosts.sizes`` in the owner's order, and ``default_size``, the first of them (``""``
-    for none). ``attach`` is ``False`` for a lane that launches, else ``{"notice"}``: the one
-    line the page shows before the owner confirms, with ``{user}`` the ``remote_user`` the
-    attach route answers; such a lane has no sizes. ``removal`` names what removing one of
+    for none). ``attach`` is ``False`` for a lane that launches, else ``{"notice",
+    "notice_id"}``: the one line the page shows before the owner confirms, with ``{user}``
+    the ``remote_user`` the attach route answers, and its id, under which a page translates
+    it; such a lane has no sizes. ``removal`` names what removing one of
     its hosts does: ``"detach"`` (the machine stays) or ``"delete"``. Every key is one the
     lanes in this repository fill.
     """
     from kiro_crew.apps.host_pods_sdk import pods_offered
-    from kiro_crew.cloud.attach_engine import ATTACH_NOTICE
+    from kiro_crew.cloud.attach_engine import ATTACH_NOTICE, ATTACH_NOTICE_ID
     from kiro_crew.platform.interfaces_pods import pod_parts
 
     pods = pods_offered(pod_parts(getattr(lane, "pod_transport", ())))
@@ -377,7 +378,7 @@ def lane_row(lane: Any, allowed_sizes: list[str]) -> dict[str, Any]:
         "bills": getattr(lane, "billed_to_owner", False) is True,
         "sizes": sizes,
         "default_size": sizes[0] if sizes else "",
-        "attach": {"notice": ATTACH_NOTICE} if attaches else False,
+        "attach": ({"notice": ATTACH_NOTICE, "notice_id": ATTACH_NOTICE_ID} if attaches else False),
         "removal": "detach" if attaches else "delete",
     }
 

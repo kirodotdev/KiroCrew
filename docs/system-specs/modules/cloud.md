@@ -1994,7 +1994,7 @@ with systemd whose user manager stops with the last session.
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /api/hosts/attached` | `{app, destination, port?, label?, acknowledged, page_app?}` | 201 `{job_id, host, preflight, remote_user, notice}` |
+| `POST /api/hosts/attached` | `{app, destination, port?, label?, acknowledged, page_app?}` | 201 `{job_id, host, preflight, remote_user, notice, notice_id, notice_params}` |
 | `GET /api/hosts/attached` | none | `{hosts}`: every standing attached host, each with its `app` |
 | `POST /api/hosts/attached/{id}/check` | `{app, page_app?}` | `{host, preflight}`: the preflight again |
 | `POST /api/hosts/attached/{id}/detach` | `{app, clean?, page_app?}` | `hosts_attach.detach`'s answer |
@@ -2009,11 +2009,16 @@ reaches them through three `permissions.api` entries (`PAGE_ENTRIES`):
 which reach these routes and no other route the gateway registers. An attach reads
 `ssh -G` first and, without `acknowledged: true`, refuses `not_acknowledged` with
 `remote_user` and `notice` (`ATTACH_NOTICE`: the pod runs as that user and can read and
-change their files), so the page shows that one line before the owner confirms. Other
+change their files), with its stable id `attach_notice` (`ATTACH_NOTICE_ID`) as
+`notice_id` and its `notice_params` (`{"user"}`), so the page shows that one line (in the
+owner's language, from its own catalogue under the id; core has no catalogue for
+owner-facing text, and the dashboard's is `components.changeCards.owner_action_notice.<id>`,
+which the `owner.action` card shows) before the owner confirms. `providers()`'s `attach`
+carries `notice_id` too, and the owner action card's facts carry it. Other
 refusals: 400 `invalid_destination`, `invalid_port`, `unknown_app`, `ssh_config_unreadable`,
 `unknown_provider` (the attach lane is not among `hosts_sdk.offered_lanes`, as on Windows,
-checked before `ssh -G`; `host_pods_sdk.lane_pod_parts` reads no pods for a lane
-`hosts_sdk.runs_here` refuses);
+checked before `ssh -G`, and before an owner action card is shown; `host_pods_sdk.lane_pod_parts`
+reads no pods for a lane `hosts_sdk.runs_here` refuses);
 403 `target_not_granted` (the app's `hosts` grant, `hosts_sdk.grant_refusal`); 409
 `attach_limit_reached`, `already_attached`, `attached_for_another_app`, and for a detach
 `pod_busy` (an `up` or `down` outlasted its wait; the host stays attached); 404 `unknown_host`; 403 `not_this_app` when the
@@ -2023,6 +2028,14 @@ in-page guardrail, not a boundary: the audit row records the app the host is for
 `page_app` the caller claimed. Audit operations: `hosts.attach`, `hosts.attach_list`,
 `hosts.attach_check`, `hosts.detach`; a `hosts.attach` row names the destination's host part
 and its port (`port=<n>`, or `port=config` when the owner's ssh configuration picks it).
+
+From a chat, an app's agent tool asks for the same actions as owner actions
+(`host.attach`, `host.check`, `host.detach`, `host.forget`, `host.sign_in_code`): core
+runs the routes' own functions (`owner_actions.kinds_hosts`) once the owner said yes on a
+card, on the channel or through a standing grant, and the audit rows carry the actor's
+`via= session= app= tool=` words. A tool may ask for another app's host with `for_app`
+when its app holds the approved `=/api/hosts/attached` entry.
+[owner-actions](owner-actions.md) is the contract.
 
 IAM: nothing new. The launcher policy (`iam.py`) already grants `ssm:SendCommand` with
 `AWS-RunShellScript`, `ssm:StartSession` with `AWS-StartPortForwardingSession` on managed

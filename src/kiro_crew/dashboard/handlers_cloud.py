@@ -61,6 +61,7 @@ from kiro_crew.dashboard.cloud_launch_start import (
     start_launch,
 )
 from kiro_crew.dashboard.handlers._shared import _owner_denial_response
+from kiro_crew.dashboard.handlers.owner_action_answer import action_response
 from kiro_crew.dashboard.handlers.sessions import fetch_local_identity
 from kiro_crew.dashboard.handlers.source_providers import (
     is_owner_dashboard_request,
@@ -1219,6 +1220,9 @@ async def api_cloud_launch_signin(request: web.Request) -> web.Response:
     ``signin_probe_failed`` (502), which the dashboard shows as unknown, never as
     "Needs sign-in".
     """
+    from kiro_crew.owner_actions.executor import perform
+    from kiro_crew.owner_actions.model import Actor
+
     denied = _guard(request, "launch_signin")
     if denied is not None:
         return denied
@@ -1229,38 +1233,10 @@ async def api_cloud_launch_signin(request: web.Request) -> web.Response:
         return web.json_response({"error": "not found", "code": "launch_job_not_found"}, status=404)
     if (refused := _lane_owner_refusal(request, job.provider_id, "launch_signin")) is not None:
         return refused
-    if job.removal_requested_at or job.removed_at:
-        # Whatever the job is doing: a retry can still hold a live code for a machine
-        # that is being deleted.
-        return _crew_removed("launch_signin", job)
-    if job.status != lj.AWAITING_SIGNIN or not job.signin:
-        if _unsigned_crew_may_be_reprobed(job):
-            # Query off the loop, write on it under the lock. Both halves must
-            # succeed to report the crew signed in: a probe that says yes but whose
-            # write is dropped means another writer moved the job on, and the
-            # caller must not claim a state that was not persisted.
-            signed = await _in_executor(functools.partial(_probe_signin_on_box, state, job))
-            if signed is None:
-                error = "could not reach the crew to check its sign-in"
-                _audit("launch_signin", "error", request_id=job.id, error=error)
-                return web.json_response(
-                    {"error": error, "code": "signin_probe_failed"}, status=502
-                )
-            if signed and await _record_probed_signin(state, job):
-                _audit("launch_signin", "success", request_id=job.id)
-                return web.json_response(
-                    {
-                        "error": "already signed in",
-                        "code": "signin_already_complete",
-                        "job": job.to_dict(),
-                    },
-                    status=409,
-                )
-        return web.json_response(
-            {"error": "no sign-in pending", "code": "no_signin_pending"}, status=409
-        )
-    _audit("launch_signin", "success", request_id=job.id)
-    return web.json_response({"signin": job.signin.to_dict()})
+    status, answer = await perform(
+        state, "host.sign_in_code", {"job_id": job.id}, Actor.on_page(request)
+    )
+    return action_response(status, answer)
 
 
 def _claim_signin(state: "DashboardState", job: lj.LaunchJob) -> None:
@@ -1377,8 +1353,18 @@ async def api_cloud_launch_signin_restart(request: web.Request) -> web.Response:
     denied = _guard(request, "launch_signin_restart")
     if denied is not None:
         return denied
-    state: "DashboardState" = request.app["state"]
-    job_id = request.match_info["id"]
+    return await restart_signin(request.app["state"], request.match_info["id"], request=request)
+
+
+async def restart_signin(
+    state: "DashboardState", job_id: str, *, request: Optional[web.Request] = None
+) -> web.Response:
+    """The sign-in restart itself, for the route and for ``host.sign_in_code`` with ``renew``.
+
+    *request* is the owner's page request, which the teammate lane check and the running
+    job's disclosure read. Without one (an owner action a chat asked for, on the calling
+    app's own host) there is no teammate, and a running job is never disclosed.
+    """
     # Same lock as create: the "nothing active" check awaits, so two restarts
     # arriving together would otherwise both pass it and race two remote logins.
     # One lock for every crew is enough: it covers the local check and the RUNNING
@@ -1392,8 +1378,10 @@ async def api_cloud_launch_signin_restart(request: web.Request) -> web.Response:
                 {"error": "not found", "code": "launch_job_not_found"}, status=404
             )
         if (
-            refused := _lane_owner_refusal(request, job.provider_id, "launch_signin_restart")
-        ) is not None:
+            request is not None
+            and (refused := _lane_owner_refusal(request, job.provider_id, "launch_signin_restart"))
+            is not None
+        ):
             return refused
         if job.signin_detected:
             # A stale tab asking to restart a sign-in that another tab (or the
@@ -1475,11 +1463,12 @@ async def api_cloud_launch_signin_restart(request: web.Request) -> web.Response:
         )
         if active is not None:
             _audit("launch_signin_restart", "denied", request_id=job_id, error="already running")
-            return _already_running(
-                request,
-                active,
-                "a crew setup or sign-in is already running; wait for it or cancel it",
-            )
+            message = "a crew setup or sign-in is already running; wait for it or cancel it"
+            if request is None:
+                return web.json_response(
+                    {"error": message, "code": "launch_already_running"}, status=409
+                )
+            return _already_running(request, active, message)
         try:
             engine = _engine(state, job.provider_id)
         except KeyError:

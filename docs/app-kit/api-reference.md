@@ -3163,6 +3163,85 @@ redaction first and is your own copy: changing it changes nothing the dashboard 
 Every call writes one Security Event Log row under your app, without the URL. There is
 no MCP tool for it.
 
+### Owner actions (`ctx.owner_actions`)
+
+Level 113. An owner action is something only the machine's owner may do: attach a
+machine, forget a host, lend this computer's sign-in to pods, restart the Gateway, or one
+of your app's own actions your manifest declares. Your agent tool asks for one by
+returning an envelope; Kiro Crew decides who may answer, asks the owner in the chat that
+called the tool (a card in a dashboard chat, the channel's own prompt on Telegram or
+Discord), performs the action as the owner and puts the outcome where the envelope was.
+Declare the kinds in [`ownerActions`](manifest-reference.md); a kind the owner did not
+approve is refused `kind_not_declared`.
+
+| Member | Returns | Notes |
+|---|---|---|
+| `ask(kind, args=None, *, wait=True)` | `dict` | `{"owner_action": {"kind", "args", "wait"}}`: return it from your tool, or as one key of a larger answer. Raises `ValueError` for a kind that is not an id, an argument named like a secret (`key`, `token`, `password`...) or an envelope over 4096 bytes. With `wait=False` the answer is `asked` at once |
+| `await grants()` | `list[dict]` | Your app's standing grants, `{"id", "kind", "scope", "uses_left", "created_at", "expires_at"}`. Read only: the owner makes and ends them |
+| `await call_of(request)` | `dict \| None` | For a route your `ownerActions.own` declares: the `owner_action` body of Kiro Crew's own call (`{"phase", "kind", "args", ...}`), `None` for any other request |
+
+The outcome your tool's caller reads:
+
+| `state` | Meaning |
+|---|---|
+| `done` | Performed. `result` is the action's answer (`{"saved": true}` only, for a secret) |
+| `asked` | The owner was asked and the tool did not wait (`wait=False`). Carries `request_id` |
+| `declined` | The owner said no. Do not ask again in this turn |
+| `owner_no_answer` | The wait ended (your tool's timeout less 15 s, at most the tool approval timeout). The question stays an hour and a later yes still acts. Carries `request_id` |
+| `owner_absent` | No owner to ask here: a sub-agent, a scheduled run, a background turn. `message` says which grant would cover it, or that none can |
+| `refused` | Not done. `code` says why: `unknown_kind`, `kind_not_declared`, `not_owner_chat`, `caller_unattributable`, `invalid_argument` (an argument the kind does not take, or a value of the wrong shape), `no_approval_surface`, `needs_dashboard`, `facts_changed`, or the action's own code (`target_not_granted`, `not_this_app`, `unknown_host`, `launch_job_kept`...) |
+
+`via` says how the yes was given: `card`, `channel:<name>`, `grant:<id>`, `mode:trust`,
+`mode:yolo`, or `tool` for a read with no question (`host.check`, `host.sign_in_code`).
+A live YOLO and an owner-set "Trust all tools" answer every owner action for the owner
+with no card, whatever its class, as they answer any confirm-only ask (both also for a
+sub-agent's call and the chat's background turns).
+No mode answers `pod_sign_in.set_key` (the owner types the key) or the creation of a
+standing grant. The core kinds, who answers each and what a grant may cover are in
+[owner-actions](../system-specs/modules/owner-actions.md#who-may-answer).
+
+`host.attached_for_others` (no arguments, no question, allowed by the same
+`=/api/hosts/attached` entry) answers the hosts your tools attached for another app,
+attached or since detached: `{"hosts": [{"job_id", "for_app", "destination", "label",
+"state", "detached_at"}]}`, `state` `attached` or `detached`. Read it to learn whether a
+detach happened rather than trusting an agent's word.
+
+`host.sign_in_code` takes `{job_id, renew?}`: with `renew: true` the host's sign-in starts
+again, as the page's "Show a new code" does, and the answer is the new code
+(`{"signin": {"url", "code", "shown_at"}, "renewed": true}`), or `renewed` with `code`
+`signin_starting` when the code is not up within 30 s: ask again without `renew`.
+
+`host.attach`, `host.detach` and `host.check` take an optional `for_app`: the host is for
+that installed app, which must hold the hosts grant. Your app needs the approved exact
+`permissions.api` entry `=/api/hosts/attached` for it; nothing else.
+
+Your own kind's route receives `POST` with `{"owner_action": {"phase": "check", "kind",
+"args"}}` before the owner is asked: answer `{"facts": {...}}` with the facts you declared
+(a string, or a list the card shows as at most 20 names and a count), or a 4xx with
+`{"code", "error"}` to refuse. On the owner's yes, timely or late, it receives `{"phase":
+"perform", "kind", "args", "facts", "request_id", "via"}`: do the action and answer its
+result (at most 4096 bytes kept). A late yes runs `check` again first and performs only on
+the same facts. A `backend.routes` handler tells this call from a page by `call_of`; a
+backend process by the signed principal kind `owner-action`.
+
+```python
+# backend.routes handlers, each (request, ctx).
+async def discard_tool(request, ctx):  # the agentTools route
+    body = await request.json()
+    worktree = body["arguments"]["worktree"]
+    return web.json_response(ctx.owner_actions.ask("worktree.discard", {"worktree": worktree}))
+
+async def discard_route(request, ctx):  # ownerActions.own[].route
+    call = await ctx.owner_actions.call_of(request)
+    if call is None:
+        return web.json_response({"code": "owner_action_only"}, status=403)
+    worktree = call["args"]["worktree"]
+    if call["phase"] == "check":
+        return web.json_response({"facts": {"worktree": worktree, "files": changed_files(worktree)}})
+    remove_worktree(worktree)
+    return web.json_response({"ok": True})
+```
+
 ### Remote hosts (`ctx.hosts`)
 
 Level 105. Remote hosts your app launches and removes through Kiro Crew's own cloud
@@ -6124,6 +6203,7 @@ The gateway assigns the first kind that matches:
 |---|---|---|
 | `agent-tool` | Internal authentication granted the call. MCP tools, agents, subagents and crons reach admitted gateway routes this way. | empty |
 | `app-token` | The caller authenticated with an app token. | empty |
+| `owner-action` | Kiro Crew itself calls a route your [`ownerActions.own`](manifest-reference.md) declares, because the owner said yes. Signed on every such call, with or without `backend.signedPrincipal`, and never for a request the proxy forwards. | empty |
 | `owner-session` | A dashboard session cookie authenticated the request, the request is not a `?token=` link exchange, and the caller is the dashboard owner. The owner of a personal Crew reaching it through the Kiro relay is this kind too. | the owner's user id |
 | `none` | Any other request, such as a `?token=` link exchange or an authenticated non-owner. | empty |
 

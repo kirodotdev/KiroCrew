@@ -37,10 +37,28 @@ ATTACH_REMOTE_PROVISIONER = RemoteProvisioner(
 
 #: The one line a page shows before an attach, with ``{user}`` the remote user ``ssh -G``
 #: resolves (the attach route answers it as ``remote_user``).
-ATTACH_NOTICE = (
-    "A pod on this machine runs as {user} and can read and change that user's files, "
-    "and so can an agent that uses this host."
-)
+ATTACH_NOTICE = "A pod there runs as {user} and can read and change that user's files."
+
+
+#: The stable id of the sentence. A page renders it in the owner's language from its own
+#: catalogue under this id, with :func:`notice_view`'s ``notice_params``; core answers the
+#: English sentence beside it.
+ATTACH_NOTICE_ID = "attach_notice"
+
+
+def attach_notice(user: str) -> str:
+    """The attach sentence for remote *user*."""
+    return ATTACH_NOTICE.format(user=user or "the ssh user")
+
+
+def notice_view(user: str) -> dict[str, Any]:
+    """``{"notice", "notice_id", "notice_params"}``: the English sentence, its id and the
+    values a page fills into its own translation (``{"user"}``)."""
+    return {
+        "notice": attach_notice(user),
+        "notice_id": ATTACH_NOTICE_ID,
+        "notice_params": {"user": user or "the ssh user"},
+    }
 
 
 def is_attached(job: Any) -> bool:
@@ -89,10 +107,13 @@ def engine_for_job(job: Any) -> AttachEngine:
 
 __all__ = [
     "ATTACH_NOTICE",
+    "ATTACH_NOTICE_ID",
     "ATTACH_PROVISIONER_ID",
     "ATTACH_REMOTE_PROVISIONER",
     "AttachEngine",
+    "attach_notice",
     "attach_port",
     "engine_for_job",
     "is_attached",
+    "notice_view",
 ]

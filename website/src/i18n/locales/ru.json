@@ -2826,6 +2826,26 @@
         "version": "Версия {{semver}}",
         "version_label": "Версия",
         "signin_timed_out": "Вход не завершён. Войди снова."
+      },
+      "ownerActions": {
+        "kind": {
+          "host_attach": "Подключение машины",
+          "host_check": "Проверка подключённой машины",
+          "host_detach": "Отключение машины",
+          "host_forget": "Забыть удалённую машину",
+          "host_sign_in_code": "Код входа машины",
+          "host_attached_for_others": "Список машин, подключённых для других приложений",
+          "pod_sign_in_set_mode": "Способ входа подов",
+          "pod_sign_in_set_key": "Сохранение ключа для входа подов",
+          "pod_sign_in_remove_key": "Удаление ключа для входа подов",
+          "gateway_restart": "Перезапуск шлюза",
+          "gateway_cutover": "Перенос шлюза в другой checkout"
+        },
+        "heading": "О чём его инструменты могут тебя попросить",
+        "risk_low": "Низкий риск: одобряется за тебя в режимах «Доверять всем инструментам» и YOLO",
+        "risk_high": "Высокий риск: одобряется за тебя в режимах «Доверять всем инструментам» и YOLO",
+        "risk_owner_types": "Ты вводишь это сам: ни один режим одобрения не отвечает за тебя",
+        "risk_no_question": "Выполняется без вопроса"
       }
     },
     "artifactBody": {
@@ -7952,6 +7972,23 @@
       "kind_schedule_create": "Новое расписание",
       "kind_schedule_update": "Изменение расписания",
       "kind_secret_save": "Секрет",
+      "kind_owner_action": "Действие владельца",
+      "owner_action_notice": {
+        "attach_notice": "Pod там работает от имени {{user}} и может читать и изменять файлы этого пользователя."
+      },
+      "owner_action_pod_hint": "Pod — это копия {{productName}}, которая выполняет работу этого приложения; {{user}} — учётная запись, под которой он работает на этой машине.",
+      "owner_action_undo_attach": "Чтобы потом отменить это, попроси приложение отключить эту машину.",
+      "owner_action_undo_key": "Чтобы потом отменить это, попроси приложение удалить сохранённый ключ подов; новые поды больше не получат ключ.",
+      "owner_action_key_hint": "Каждый новый pod хранит копию этого ключа на своей машине и входит с ним в Kiro. Pod — это копия {{productName}}, которая выполняет работу приложения.",
+      "owner_action_unanswered": "Если никто не ответит вовремя, срок карточки истечёт и ничего не изменится.",
+      "kind_owner_action_grant": "Разрешить без вопроса?",
+      "primary_owner_action_grant": "Разрешить",
+      "primary_owner_action_revoke": "Прекратить",
+      "kind_owner_action_revoke": "Перестать разрешать без вопроса",
+      "decline_owner_action_revoke": "Продолжать разрешать",
+      "primary_owner_action": "Разрешить один раз",
+      "primary_owner_action_lasting": "Разрешить",
+      "decline_owner_action": "Не разрешать",
       "kind_setting_change": "Настройка",
       "kind_template_update": "Шаблон агента",
       "kind_template_mcp_server": "MCP-сервер",
@@ -9521,6 +9558,16 @@
       "bots_made_hint": "Приложение может использовать их через Crew API без отметки.",
       "bots_none": "У тебя пока нет Bot.",
       "bots_save": "Сохранить доступ к Bot",
+      "owner_grants_title": "Разрешено без вопроса",
+      "owner_grant_attach": "Подключать машины, подходящие под {{glob}}",
+      "owner_grant_detach": "Отключать машины, подходящие под {{glob}}",
+      "owner_grant_detach_clean": "Отключать машины, подходящие под {{glob}}, и удалять их папку host-pods",
+      "owner_grant_mode": "Переключать поды на {{modes}}",
+      "owner_grant_ends": "Действует до {{date}}",
+      "owner_grant_uses": "Осталось использований: {{n}}",
+      "owner_grant_revoke": "Отозвать",
+      "owner_grants_failed": "Не удалось загрузить эти разрешения. Перезагрузи страницу и попробуй снова.",
+      "owner_grant_revoke_failed": "Не удалось отменить это разрешение. Попробуй снова.",
       "bots_saved": "Сохранено.",
       "grants_reconsent_link_hosts": "Хосты ссылок: позволяют карточкам приложения видеть ссылки на эти сайты в сообщениях чата.",
       "grants_reconsent_link_patterns": "Текстовые шаблоны: позволяют карточкам приложения видеть текст чата, подходящий под эти шаблоны.",
@@ -9655,7 +9702,8 @@
       "owner_ceilings_add_row": "Добавить строку",
       "owner_ceilings_remove_row": "Удалить строку",
       "owner_ceilings_ask_why": "Спросить агента почему",
-      "owner_ceilings_ask_why_prompt": "Объясни мне это и как исправить вручную. Ты сам не можешь открыть или изменить этот файл. {{message}}"
+      "owner_ceilings_ask_why_prompt": "Объясни мне это и как исправить вручную. Ты сам не можешь открыть или изменить этот файл. {{message}}",
+      "owner_grant_for_app": "{{what}}, для {{app}}"
     },
     "appPage": {
       "loading_app": "Загрузка приложения...",

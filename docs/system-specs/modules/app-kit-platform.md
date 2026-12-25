@@ -8369,6 +8369,12 @@ the issue time. The wire format and the verifier's steps are in
    owner id ([shared-crew § What a teammate may do](shared-crew.md#what-a-teammate-may-do)).
 4. `none` for every other request.
 
+A fifth kind, `owner-action`, is never assigned here: `apps/owner_action_calls.py` signs
+it on core's own call to a route an app's `ownerActions.own` declares, after the owner said
+yes, whether or not the app opted in, and an in-gateway route receives core's
+`OwnerActionCall` object instead, which `ctx.owner_actions.call_of` recognizes
+([owner-actions § App-owned kinds](owner-actions.md#app-owned-kinds)).
+
 The proxy strips any caller-sent `X-KiroCrew-Proxy` and `X-KiroCrew-Principal`
 for every app, opted in or not, so a backend sees only the gateway's values. It
 also drops every relay identity header (`x-kiro-relay-*`, matched by prefix in any

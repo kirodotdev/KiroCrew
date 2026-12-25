@@ -20,8 +20,9 @@ owner's own: the entry is an in-page guardrail, as for the live-target cutover.
     ``max_attached_per_app``. Without ``acknowledged: true`` it answers 400
     ``not_acknowledged`` with what the page shows first: the remote user the owner's ssh
     configuration resolves (``ssh -G``, no connect) and one sentence on what a pod there can
-    reach. Then one preflight run (``hosts_attach.preflight``); 201 with the host view and
-    the preflight, which may read ``ok: false``.
+    reach, with that sentence's ``notice_id`` and ``notice_params`` so the page can show it
+    in the owner's language. Then one preflight run (``hosts_attach.preflight``); 201 with
+    the host view and the preflight, which may read ``ok: false``.
 ``GET /api/hosts/attached``
     Every standing attached host, for every app.
 ``POST /api/hosts/attached/{job_id}/check`` ``{app}``
@@ -40,9 +41,8 @@ acknowledgement and the remote user.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from typing import Any, Optional
+from typing import Optional
 
 from aiohttp import web
 
@@ -51,6 +51,9 @@ from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_dashboard_request,
 )
+from kiro_crew.dashboard.handlers.owner_action_answer import action_response
+from kiro_crew.owner_actions import kinds_hosts as _kinds
+from kiro_crew.owner_actions.model import Actor
 
 logger = logging.getLogger(__name__)
 
@@ -64,15 +67,18 @@ PAGE_ENTRIES = (
     ATTACHED_PATH + "/*/detach",
 )
 
-ATTACH_OPERATION = "hosts.attach"
+ATTACH_OPERATION = _kinds.ATTACH_OPERATION
 LIST_OPERATION = "hosts.attach_list"
-CHECK_OPERATION = "hosts.attach_check"
-DETACH_OPERATION = "hosts.detach"
+CHECK_OPERATION = _kinds.CHECK_OPERATION
+DETACH_OPERATION = _kinds.DETACH_OPERATION
 
-NOT_ACKNOWLEDGED = "not_acknowledged"
-NOT_THIS_APP = "not_this_app"
-TARGET_NOT_GRANTED = "target_not_granted"
-UNKNOWN_APP = "unknown_app"
+# The codes and the app check live with the action (``owner_actions.kinds_hosts``); these
+# names stay for the callers that read them here.
+NOT_ACKNOWLEDGED = _kinds.NOT_ACKNOWLEDGED
+NOT_THIS_APP = _kinds.NOT_THIS_APP
+TARGET_NOT_GRANTED = _kinds.TARGET_NOT_GRANTED
+UNKNOWN_APP = _kinds.UNKNOWN_APP
+_app_refusal = _kinds.app_refusal
 
 _MAX_BODY_BYTES = 4096
 
@@ -93,11 +99,6 @@ def _audit(
         )
     except Exception:  # noqa: BLE001 - the audit never changes the answer
         logger.debug("SEL audit for %s failed", operation, exc_info=True)
-
-
-def _shown(destination: str) -> str:
-    """The host part of a destination, for an audit row."""
-    return destination.rsplit("@", 1)[-1][:255]
 
 
 def _refuse(
@@ -128,130 +129,36 @@ def _text(body: dict, key: str, limit: int = 128) -> str:
     return value.strip() if isinstance(value, str) and len(value) <= limit else ""
 
 
-def _app_refusal(app: str) -> tuple[str, str]:
-    """``(code, sentence)`` when *app* may not be given a host, else ``("", "")``. Blocking."""
-    from kiro_crew.apps.hosts_sdk import grant_refusal
-    from kiro_crew.apps.manager import get_app_manifest
-
-    if not app or get_app_manifest(app) is None:
-        return UNKNOWN_APP, "no app of that name is installed"
-    refusal = grant_refusal(app)
-    if refusal:
-        return TARGET_NOT_GRANTED, f"the app may not use hosts ({refusal})"
-    return "", ""
+async def _body(request: web.Request, op: str) -> tuple[dict, Optional[web.Response]]:
+    body, err = await read_bounded_json(request, max_bytes=_MAX_BODY_BYTES)
+    if err is not None or body is None:
+        _audit(request, op, "denied", request.path, "invalid_body")
+        return {}, err or web.json_response({"ok": False, "code": "invalid_body"}, status=400)
+    return body, None
 
 
-def _attach_lane_offered() -> bool:
-    """Whether the attach lane is among the lanes apps are offered here. Blocking."""
-    from kiro_crew.apps.hosts_sdk import offered_lanes
-    from kiro_crew.cloud.attach_engine import ATTACH_REMOTE_PROVISIONER
+async def _performed(request: web.Request, kind: str, args: dict) -> web.Response:
+    """Run owner action *kind* as the owner's own click on the page."""
+    from kiro_crew.owner_actions.executor import perform
 
-    return any(row.id == ATTACH_REMOTE_PROVISIONER.id for row in offered_lanes())
+    actor = Actor.on_page(request, page_app=_text(args, "page_app"))
+    status, answer = await perform(request.app["state"], kind, args, actor)
+    return action_response(status, answer)
 
 
 async def api_hosts_attach(request: web.Request) -> web.Response:
     """POST /api/hosts/attached — attach a machine the owner has for an app."""
-    from kiro_crew.apps import hosts_attach as ha
-    from kiro_crew.apps.hosts_sdk import MAX_LABEL_CHARS, UNKNOWN_PROVIDER, host_view
-    from kiro_crew.cloud import ssh_pod_transport as st
-    from kiro_crew.platform.interfaces_pods import PodTransportError
-
-    op = ATTACH_OPERATION
-    refused = await _owner_refusal(request, op)
+    refused = await _owner_refusal(request, ATTACH_OPERATION)
     if refused is not None:
         return refused
-    body, err = await read_bounded_json(request, max_bytes=_MAX_BODY_BYTES)
-    if err is not None or body is None:
-        _audit(request, op, "denied", request.path, "invalid_body")
-        return err or web.json_response({"ok": False, "code": "invalid_body"}, status=400)
-    app = _text(body, "app")
-    page_app = _text(body, "page_app") or "-"
-    label = _text(body, "label", MAX_LABEL_CHARS)
-    resources = f"for={app or '-'} page={page_app}"
-    try:
-        dest = st.destination(body.get("destination"))
-        number = st.port(body.get("port"))
-    except st.DestinationRefused as exc:
-        return _refuse(request, op, resources, exc.code, exc.detail, 400)
-    resources += f" destination={_shown(dest)} port={number or 'config'}"
-    code, sentence = await asyncio.to_thread(_app_refusal, app)
-    if code:
-        status = 400 if code == UNKNOWN_APP else 403
-        return _refuse(request, op, resources, code, sentence, status)
-    if not await asyncio.to_thread(_attach_lane_offered):
-        # The SDK's own decision and code for a lane not offered, before ssh or a record.
-        return _refuse(
-            request, op, resources, UNKNOWN_PROVIDER, "no attach lane is offered here", 400
-        )
-    try:
-        seen = await asyncio.to_thread(st.read_config, dest, number)
-    except PodTransportError as exc:
-        return _refuse(request, op, resources, "ssh_config_unreadable", str(exc), 400)
-    try:
-        # Every later call names this account (``st.pin``): one it cannot name is refused
-        # here, before a record is made.
-        st.pin(seen.hostname, seen.user)
-    except st.DestinationRefused as exc:
-        return _refuse(request, op, resources, exc.code, exc.detail, 400)
-    facts = {
-        "user": seen.user,
-        "hostname": seen.hostname,
-        "resolved_port": seen.port,
-        "host_key_checked": seen.host_key_checked,
-        "via_proxy": seen.via_proxy,
-        "page_app": page_app,
-    }
-    notice = ATTACH_NOTICE.format(user=seen.user or "the ssh user")
-    if body.get("acknowledged") is not True:
-        _audit(request, op, "denied", resources + f" user={seen.user}", NOT_ACKNOWLEDGED)
-        return web.json_response(
-            {
-                "ok": False,
-                "code": NOT_ACKNOWLEDGED,
-                "error": "show the owner what attaching means, then send acknowledged: true",
-                "remote_user": seen.user,
-                "hostname": seen.hostname,
-                "host_key_checked": seen.host_key_checked,
-                "via_proxy": seen.via_proxy,
-                "notice": notice,
-            },
-            status=400,
-        )
-    state = request.app["state"]
-    try:
-        job = await ha.create(
-            state, app=app, destination=dest, port=number, label=label, facts=facts
-        )
-    except ha.AttachRefused as exc:
-        return _refuse(request, op, resources, exc.code, exc.detail, 409)
-    preflight = await ha.preflight(job)
-    job = await ha.update_facts(
-        state, job.id, {**ha.preflight_facts(preflight), "acknowledged": True}
-    )
-    _audit(
-        request,
-        op,
-        "allowed",
-        f"job={job.id} {resources} acknowledged=yes user={seen.user} preflight={preflight['ok']}",
-    )
-    return web.json_response(
-        {
-            "ok": True,
-            "job_id": job.id,
-            "host": await asyncio.to_thread(host_view, job),
-            "preflight": preflight,
-            "remote_user": seen.user,
-            "notice": notice,
-        },
-        status=201,
-    )
+    body, err = await _body(request, ATTACH_OPERATION)
+    if err is not None:
+        return err
+    return await _performed(request, "host.attach", body)
 
 
 async def _jobs(request: web.Request) -> list:
-    from kiro_crew.dashboard import handlers_cloud as hc
-
-    store = await hc._astore(request.app["state"])
-    return list(await asyncio.to_thread(store.list))
+    return await _kinds.launch_jobs(request.app["state"])
 
 
 async def api_hosts_attached_list(request: web.Request) -> web.Response:
@@ -268,85 +175,24 @@ async def api_hosts_attached_list(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "hosts": views})
 
 
-async def _own_host(request: web.Request, op: str) -> tuple[Any, dict, Any]:
-    """``(job, body, None)`` for a standing host attached for the body's ``app``, else a refusal."""
-    from kiro_crew.apps import hosts_attach as ha
-
-    body, err = await read_bounded_json(request, max_bytes=_MAX_BODY_BYTES)
-    if err is not None or body is None:
-        _audit(request, op, "denied", request.path, "invalid_body")
-        return None, {}, err or web.json_response({"ok": False, "code": "invalid_body"}, status=400)
-    job_id = request.match_info.get("job_id", "")
-    app = _text(body, "app")
-    page_app = _text(body, "page_app") or "-"
-    resources = f"job={job_id[:32]} for={app or '-'} page={page_app}"
-    job = ha.find(await _jobs(request), job_id)
-    if job is None or job.removed_at:
-        return None, body, _refuse(request, op, resources, "unknown_host", "no such host", 404)
-    if job.launched_by != app:
-        # A page names the app the host is for; a host attached for another is not its.
-        return (
-            None,
-            body,
-            _refuse(
-                request, op, resources, NOT_THIS_APP, "the host is attached for another app", 403
-            ),
-        )
-    return job, body, None
+async def _per_host(request: web.Request, op: str, kind: str) -> web.Response:
+    refused = await _owner_refusal(request, op)
+    if refused is not None:
+        return refused
+    body, err = await _body(request, op)
+    if err is not None:
+        return err
+    return await _performed(request, kind, {**body, "job_id": request.match_info.get("job_id", "")})
 
 
 async def api_hosts_attached_check(request: web.Request) -> web.Response:
     """POST /api/hosts/attached/{job_id}/check — the preflight again."""
-    from kiro_crew.apps import hosts_attach as ha
-    from kiro_crew.apps.hosts_sdk import host_view
-
-    refused = await _owner_refusal(request, CHECK_OPERATION)
-    if refused is not None:
-        return refused
-    job, body, refused = await _own_host(request, CHECK_OPERATION)
-    if refused is not None:
-        return refused
-    preflight = await ha.preflight(job)
-    job = await ha.update_facts(request.app["state"], job.id, ha.preflight_facts(preflight))
-    _audit(
-        request,
-        CHECK_OPERATION,
-        "allowed",
-        f"job={job.id} for={job.launched_by} preflight={preflight['ok']}",
-    )
-    return web.json_response(
-        {"ok": True, "host": await asyncio.to_thread(host_view, job), "preflight": preflight}
-    )
+    return await _per_host(request, CHECK_OPERATION, "host.check")
 
 
 async def api_hosts_attached_detach(request: web.Request) -> web.Response:
     """POST /api/hosts/attached/{job_id}/detach — ``{app, clean?}``."""
-    from kiro_crew.apps import hosts_attach as ha
-    from kiro_crew.apps.hosts_sdk import AppHostRefused
-
-    refused = await _owner_refusal(request, DETACH_OPERATION)
-    if refused is not None:
-        return refused
-    job, body, refused = await _own_host(request, DETACH_OPERATION)
-    if refused is not None:
-        return refused
-    clean = body.get("clean", False)
-    if not isinstance(clean, bool):
-        return _refuse(
-            request, DETACH_OPERATION, f"job={job.id}", "invalid_argument", "clean is a bool", 400
-        )
-    try:
-        _updated, info = await ha.detach(request.app["state"], job, clean=clean)
-    except AppHostRefused as exc:
-        return _refuse(request, DETACH_OPERATION, f"job={job.id}", exc.code, exc.detail, 409)
-    _audit(
-        request,
-        DETACH_OPERATION,
-        "allowed",
-        f"job={job.id} for={job.launched_by} page={_text(body, 'page_app') or '-'} "
-        f"clean={clean} cleaned={info['cleaned']} left={len(info['pods_left'])}",
-    )
-    return web.json_response({"ok": True, **info})
+    return await _per_host(request, DETACH_OPERATION, "host.detach")
 
 
 def register(app: web.Application) -> None:

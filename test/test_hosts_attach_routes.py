@@ -64,8 +64,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: sink)
     granted = {APP: "", OTHER: ""}
     monkeypatch.setattr(
-        routes,
-        "_app_refusal",
+        "kiro_crew.owner_actions.kinds_hosts.app_refusal",
         lambda app: ("", "") if app in granted else (routes.UNKNOWN_APP, "x"),
     )
     monkeypatch.setattr(hosts, "grant_refusal", lambda app: "")

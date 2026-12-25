@@ -3306,6 +3306,20 @@ mediated routes, so the tool works from member conversations the gateway
 proxies. A harness approving the call in another process mints nothing the
 gateway can redeem, and the claim is refused.
 
+### Owner actions an app's tool asks for (`owner_actions/`)
+
+An app's agent tool asks for an action only the machine's owner may take (attach a
+machine, forget a host, lend this computer's sign-in, restart the gateway, an app's own
+declared action) by returning an envelope, never by calling the owner's routes. Core reads
+the asking chat only from the session the transport attests, refuses an app's own chat
+and a teammate's turn, and asks the owner where the chat is. A live YOLO and an
+owner-set "Trust all tools" answer an owner action as they answer a confirm-only ask
+(`grant_answers.owner_action_answered_by`, the deny-rule decider at the `approve_for_me`
+stop), with no decision of its own; no mode answers a secret or a grant's creation. A secret is typed into the owner's dashboard card
+and reaches only the action. A late yes acts only on the facts the owner saw. The grants
+file and the line kept across a restart are MACed under vault subkeys. Contract:
+[owner-actions](owner-actions.md).
+
 ### AWS hand-out after a person's confirm (`aws_vend/`)
 
 A chat whose AWS files are hidden can get AWS credentials from Kiro Crew itself.
