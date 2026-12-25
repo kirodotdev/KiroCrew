@@ -1063,6 +1063,8 @@ function adoptedGatewayHarness({
       } else if (args.includes("pgid=")) {
         // Every process leads its own group: none is a supervisor's child.
         callback(null, `${args[args.indexOf("-p") + 1]}`, "");
+      } else if (String(file).toLowerCase().includes("powershell")) {
+        callback(null, command.split("").map((unit) => unit.charCodeAt(0)).join(" "), "");
       } else {
         callback(null, command, "");
       }
