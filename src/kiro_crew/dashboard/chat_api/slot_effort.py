@@ -200,6 +200,9 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
 
     An absent session is unknown, not unsupported. The composer can preserve its
     cold-start behavior until the first ACP session has advertised its options.
+    ``workflow_launch`` is the chat's "Use workflows" option, present only while the
+    chat offers one (``kas_workflows.launch_setting.capability``), a chat with no
+    session yet included.
     """
     state: DashboardState = request.app["state"]
     name = request.match_info["slot"]
@@ -209,7 +212,8 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
     denied = deny_app_slot_access(request.get("app", ""), slot, name, "slot_selection_capabilities")
     if denied is not None:
         return denied
-    provider = state.sessions.get_provider(effective_session_key(slot))
+    session_key = effective_session_key(slot)
+    provider = state.sessions.get_provider(session_key)
     if not isinstance(provider, AcpProvider):
         # The slot can exist before its ACP session. The configured harness
         # still knows whether model IDs encode effort, so the picker can render
@@ -259,6 +263,7 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
                     "" if slot.agent_kind == "template" else slot.agent or "",
                     model_answers=backend not in ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS,
                 ),
+                **await _workflow_launch_field(provider, session_key, backend),
             }
         )
     backend = provider.capabilities.backend
@@ -327,6 +332,7 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
             # Present only on a harness that offers approve-for-me.
             **_approve_for_me_field(state, slot, backend),
             **_pin_row_field(slot, backend, provider),
+            **await _workflow_launch_field(provider, session_key, backend),
         }
     )
 
@@ -401,6 +407,16 @@ async def _push_live_effort(
         # clear_effort changed nothing: neither the overlay nor the provider's map.
         return "overlay_busy"
     return "applied" if pushed else "not_applied"
+
+
+async def _workflow_launch_field(
+    provider: object, session_key: str, backend: str
+) -> dict[str, dict[str, Any]]:
+    """``{"workflow_launch": ...}`` while the chat offers that option, else ``{}``."""
+    from kiro_crew.kas_workflows.launch_setting import capability
+
+    launch = await capability(provider, session_key, backend)
+    return {} if launch is None else {"workflow_launch": launch}
 
 
 async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:

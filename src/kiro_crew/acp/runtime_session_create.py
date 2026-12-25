@@ -734,29 +734,19 @@ async def create_session(
 
     kas_memory_mode = kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
     # KAS's own workflow surface, for a dashboard chat the operator opted in
-    # (kiro_crew.kas_workflows.chat). Only a runtime whose workflow sink routes
-    # runs can route the ones it would start (``workflow_sink.routes_runs``, which
-    # builds the router for a runtime that has none yet, so it is asked only for
-    # such a chat and a router that fails to build leaves the setting off).
-    # The agent's allowlist filters KAS's native tools too, so the wire copy
-    # of the active agent names the workflow tools the setting turns on.
+    # (``kas_workflows.chat.start_setting``).
     # Asked only on a harness that brings the engine (Kiro Agent): every other
     # harness's start is the one it was without workflows (harness-parity H13).
     wire_agents = kas_agents
     workflow_setting: dict[str, Any] | None = None
+    kas_workflows_on = False
     if self._acp_backend in ACP_BACKENDS_NATIVE_WORKFLOWS:
         # Imported only here, so a runtime on another harness loads no workflow module.
         from kiro_crew.kas_workflows import chat as kas_chat
 
-        kas_wants = await kas_chat.wants_workflows(session_key)
-        kas_workflows_on = kas_wants and routes_runs(self._workflow_sink)
-        kas_chat.record_session_workflows(session_key, kas_workflows_on)
-        if kas_workflows_on:
-            wire_agents = kas_chat.with_workflow_tools(kas_agents, active_agent)
-        if kas_chat.is_chat_session_key(session_key):
-            # A chat's start states the setting, on or off: KAS saves it on the
-            # session record and keeps it on any later load that states none.
-            workflow_setting = kas_chat.workflow_settings(kas_workflows_on)
+        kas_workflows_on, wire_agents, workflow_setting = await kas_chat.start_setting(
+            session_key, kas_agents, active_agent, lambda: routes_runs(self._workflow_sink)
+        )
     params = build_session_new_params(
         session_work_dir,
         mcp_servers=wire_servers,
@@ -1115,6 +1105,7 @@ async def create_session(
                 if self.acp_backend in ACP_BACKENDS_MCP_WIRE_REINJECT
                 else ""
             ),
+            kas_workflows_on=kas_workflows_on,
         )
         if harness_state is not None:
             # What the host's own setup decided that the handle enforces.
@@ -1400,6 +1391,7 @@ async def _finish_create_session(
     on_mode_set: Callable[[AcpSessionHandle], None] | None = None,
     phases: dict[str, float] | None = None,
     mcp_fingerprint: str = "",
+    kas_workflows_on: bool = False,
 ) -> AcpSessionHandle:
     """Everything after a successful ``session/new``: queue, handle, mode, drain.
 
@@ -1410,7 +1402,7 @@ async def _finish_create_session(
     (``SessionExtras.mcp_prereg_clients``) go to the engine before the session
     is claimed (``kas_client_secret.deliver_prereg_clients``). *phases* takes the
     ``session_new.mode`` and ``.mcp_ready`` steps (:func:`create_session`); an
-    adoption passes none.
+    adoption passes none, nor *kas_workflows_on* (``session/new`` set workflows on), so no pick.
     """
     # Register the session's queue, and its MCP report with it: no await in
     # between, so a frame that reaches the queue has reached the report.
@@ -1774,6 +1766,11 @@ async def _finish_create_session(
         # reach this session's report, and before the claim below, so a failure or a
         # cancellation in the wait still tears the session down.
         await kas_client_secret.deliver_prereg_clients(self, session_id, prereg_clients)
+    # A new dashboard chat takes the "Use workflows" pick here, unclaimed: its first prompt waits.
+    if kas_workflows_on:
+        from kiro_crew.kas_workflows import launch_setting  # only here: other harnesses load none
+
+        await launch_setting.apply_pick(handle, session_key)
 
     self._unclaimed_new_sessions.discard(session_id)
     logger.info("Created session %s on runtime PID %d", session_id, self._pid or 0)

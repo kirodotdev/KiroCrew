@@ -1,0 +1,97 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { QueryClient, QueryObserver } from '@tanstack/react-query'
+
+import { KAS_STATE_KEY, kasRecipesKey, kasStepTranscriptKey } from '../../components/workflows/kas/useKasWorkflows'
+import { refreshKasStepTranscript, refreshKasWorkflowReads, refreshKasWorkflowState } from './kasWorkflows'
+
+const clients: QueryClient[] = []
+const stops: (() => void)[] = []
+
+afterEach(() => {
+  for (const stop of stops.splice(0)) stop()
+  for (const client of clients.splice(0)) client.clear()
+})
+
+/** A query client whose `queryKey` is read by `queryFn` and watched by one observer, so a read goes out for it. */
+function watched(queryKey: readonly unknown[], queryFn: () => Promise<unknown>, seed?: unknown): QueryClient {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  if (seed !== undefined) client.setQueryData(queryKey, seed)
+  const observer = new QueryObserver(client, { queryKey, queryFn })
+  stops.push(observer.subscribe(() => {}))
+  return client
+}
+
+/** A read that answers `value` once `answer` is called. */
+function held<T>(value: T): { promise: Promise<T>; answer: () => void } {
+  let answer!: () => void
+  const promise = new Promise<T>(resolve => {
+    answer = () => resolve(value)
+  })
+  return { promise, answer }
+}
+
+describe('refreshKasWorkflowState', () => {
+  it('a revision frame while the first live-state read is out reads the state again once that read answers', async () => {
+    // Given: the tab's first live-state read out, its answer from before a change
+    const first = held({ runs: ['before'] })
+    const queryFn = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue({ runs: ['after'] })
+    const client = watched(KAS_STATE_KEY, queryFn)
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(1))
+    // When: the change's frame arrives, then the first read answers
+    refreshKasWorkflowState(client)
+    first.answer()
+    // Then: a second read follows, and its answer is the one kept
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(client.getQueryData(KAS_STATE_KEY)).toEqual({ runs: ['after'] }))
+  })
+
+  it('a revision frame while a read with data is out replaces it with one read, not two', async () => {
+    // Given: a cached live state, and a read of it out
+    const out = held({ runs: ['before'] })
+    const queryFn = vi.fn().mockReturnValueOnce(out.promise).mockResolvedValue({ runs: ['after'] })
+    const client = watched(KAS_STATE_KEY, queryFn, { runs: ['cached'] })
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(1))
+    // When: a frame arrives, and the read it replaced answers late
+    refreshKasWorkflowState(client)
+    out.answer()
+    await vi.waitFor(() => expect(client.getQueryData(KAS_STATE_KEY)).toEqual({ runs: ['after'] }))
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0))
+    // Then: the frame made one read in all
+    expect(queryFn).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('refreshKasStepTranscript', () => {
+  it("a step transcript frame while the step's first transcript read is out reads it again once that read answers", async () => {
+    // Given: the step's first transcript read out, its answer from before the step changed
+    const key = kasStepTranscriptKey('wf-1', 'plan')
+    const first = held({ entries: ['before'] })
+    const queryFn = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue({ entries: ['after'] })
+    const client = watched(key, queryFn)
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(1))
+    // When: the step's frame arrives, then the first read answers
+    refreshKasStepTranscript(client, { workflowId: 'wf-1', nodeId: 'plan' })
+    first.answer()
+    // Then: a second read follows, and its answer is the one kept
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(client.getQueryData(key)).toEqual({ entries: ['after'] }))
+  })
+})
+
+describe('refreshKasWorkflowReads', () => {
+  it("a socket open while a project's first recipe list read is out reads the list again once that read answers", async () => {
+    // Given: a project's first recipe list read out, its answer from before a gateway restart
+    const key = kasRecipesKey('/work/a')
+    const first = held({ recipes: ['before'] })
+    const queryFn = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue({ recipes: ['after'] })
+    const client = watched(key, queryFn)
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(1))
+    // When: the socket opens again, then the first read answers
+    refreshKasWorkflowReads(client)
+    first.answer()
+    // Then: a second read follows, and its answer is the one kept
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(client.getQueryData(key)).toEqual({ recipes: ['after'] }))
+  })
+})
