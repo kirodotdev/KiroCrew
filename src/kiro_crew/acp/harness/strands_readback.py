@@ -23,6 +23,7 @@ from typing import IO, Any
 
 from kiro_crew import agent_sdk, platform_compat
 from kiro_crew.acp.stderr_tail import safe_stderr_tail
+from kiro_crew.terminal_safe import escape_hidden_characters
 
 #: The most of either stream a capture keeps: the head of stdout, where the answer
 #: to the second request is, and the tail of stderr, where a traceback ends.
@@ -205,15 +206,28 @@ def session_new_error(stdout: bytes, request_id: int) -> str:
         # rejoined; the whitespace is folded only in a quote that passed.
         lines = [line.strip() for line in _error_text(error).splitlines() if line.strip()]
         judged = safe_stderr_tail(lines, " ", max_chars=READBACK_ERROR_MAX_CHARS)
-        return " ".join(judged.split())
+        return _spelled_out(" ".join(judged.split()))
     return ""
 
 
+def _spelled_out(text: str) -> str:
+    spelled = "".join(
+        (
+            ch
+            if ch.isprintable()
+            else f"\\u{ord(ch):04X}" if ord(ch) <= 0xFFFF else f"\\U{ord(ch):08X}"
+        )
+        for ch in escape_hidden_characters(text)
+    )
+    return spelled[-READBACK_ERROR_MAX_CHARS:]
+
+
 def stderr_tail(stderr: bytes, redact: Callable[[str], str] | None = None) -> str:
-    """The last :data:`READBACK_STDERR_LINES` stderr lines, judged whole, or ``""``."""
+    """The last :data:`READBACK_STDERR_LINES` stderr lines, judged whole, with hidden
+    characters spelled out, or ``""``."""
     lines = [line for line in stderr.decode("utf-8", errors="replace").splitlines() if line.strip()]
     tail = agent_sdk.published_stderr_tail(lines, " | ", READBACK_STDERR_LINES, redact=redact)
-    return tail[-READBACK_ERROR_MAX_CHARS:]
+    return _spelled_out(tail)
 
 
 def gate_not_loaded_issue(
