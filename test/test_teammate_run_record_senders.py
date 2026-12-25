@@ -153,3 +153,56 @@ async def test_a_steer_that_adds_a_teammate_marks_the_run_first(seeded, writes, 
     assert await turn_sender.save_mark(SimpleNamespace(_write_state_off_loop=write), run) is saved
     if seeded and writes is True:
         assert seen == [{turn_sender.RECORD_MARK_KEY: True}]
+
+
+@pytest.mark.asyncio
+async def test_a_main_build_record_that_withholds_the_owners_grants_still_does(
+    records, monkeypatch
+) -> None:
+    """A run a non-owner's channel turn reached (``owner_grants_withheld``, no mark): its
+    resume after a restart still dispatches withheld and follows no chat mode."""
+    from kiro_crew import subagent_restart_resume as resume
+    from kiro_crew.messaging import owner_grants
+
+    record = {"id": "r0", "conversation_key": "", "session_id": "s1", "owner_grants_withheld": True}
+    records("r0", **record)
+    seen: list[tuple[bool, bool, tuple[str, ...]]] = []
+
+    async def _continue(*_a, **_k):
+        seen.append(
+            (
+                owner_grants.DISPATCH_WITHHELD.get(),
+                deny_override.SPAWN_FOLLOWS_CHAT_MODE.get(),
+                deny_override.SPAWN_SENDERS.get(),
+            )
+        )
+        return SimpleNamespace(id="r1", done=False, error="")
+
+    monkeypatch.setattr(resume, "_refusal", lambda _s: "")
+    monkeypatch.setattr("kiro_crew.session_map.session_files_resumable", lambda *_a: True)
+    monkeypatch.setattr(resume, "resumes_so_far", lambda *_a, **_k: 0)
+    monkeypatch.setattr(resume, "note_resumes", lambda *_a, **_k: True)
+    manager = SimpleNamespace(recorded_cwd=lambda _i: "", continue_conversation_async=_continue)
+    assert await resume.resume_orphan(manager, "r0", record) == "r1"
+    assert seen == [(True, False, ())]
+    # The mark is not what withholds it: the record has none and still withholds.
+    assert turn_sender.record_marked(record) is False
+
+
+@pytest.mark.asyncio
+async def test_an_owner_run_a_teammate_steered_on_a_main_build_ends_as_main_leaves_it(
+    records,
+) -> None:
+    """On main a teammate's steer ends the run's chat mode and saves nothing about it, and
+    after a restart the owner's continuation answers as the owner's turn does. Here the
+    unmarked record is read the same way: no wider, and no narrower."""
+    records("r0", conversation_key="", session_id="s1", cwd="/w")
+    for asking_follows in (True, False):
+        state = _state()
+        known = await deny_override.continuation_senders_known(state, "r0")
+        with deny_override.spawn_mode(None, asking_follows and known, ()):
+            follows = deny_override.SPAWN_FOLLOWS_CHAT_MODE.get()
+            senders = admission_surface._take_spawn_senders(
+                state.subagents, "r1", False, "subagent:r0"
+            )
+        assert (follows, senders) == (asking_follows, ()), "as main: the asking turn decides"
