@@ -478,6 +478,7 @@ from conftest_resets_dashboard_verify import _drain_dashboard_verify_slot  # noq
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_decision_model_offers,
     _fresh_decision_provider_error_warnings,
+    _fresh_local_model_runtime,
     _fresh_spawn_guard_locks,
     _fresh_telegram_approval_nonces,
     _reset_built_metrics_recorder,

@@ -286,6 +286,10 @@ class LocalModelRuntime:
         self._sleep = sleep or _interruptible_sleep
         self._lock = threading.Lock()
         self._run: _Run | None = None
+        #: Workers of runs :meth:`deactivate` stopped that may still be ending.
+        self._stopped: list[threading.Thread] = []
+        #: Set by :meth:`request_stop`: the process is ending, so no run starts.
+        self._exiting = False
         self._status = _Status()
         #: Called from the worker's thread when the server starts or stops answering.
         self.on_serving_change: Callable[[], None] | None = None
@@ -355,7 +359,7 @@ class LocalModelRuntime:
 
         Re-activating the preset that is already running on the same port is a
         no-op; anything else stops the current run first, so a retry after an
-        error starts clean.
+        error starts clean. After :meth:`request_stop` nothing starts.
         """
         with self._lock:
             current = self._run
@@ -370,24 +374,50 @@ class LocalModelRuntime:
         self.deactivate()
         run = _Run(model=m, port=port)
         with self._lock:
+            # Published before the flag is read, and :meth:`request_stop` sets the flag
+            # before it reads the run: without the lock, one of the two sees the other.
             self._run = run
+            if self._exiting:
+                self._run = None
+                return
             self._status = _Status(preset=m.id, state=STATE_DOWNLOADING, port=port)
-        run.thread = threading.Thread(
-            target=self._work, args=(run,), name=f"local-model-{m.id}", daemon=True
-        )
-        run.thread.start()
+            # Started under the lock, so a stop never finds a run with no worker to wait for.
+            run.thread = threading.Thread(
+                target=self._work, args=(run,), name=f"local-model-{m.id}", daemon=True
+            )
+            run.thread.start()
 
     def deactivate(self, *, wait: bool = False) -> None:
-        """Stop whatever is running; the status returns to idle."""
+        """Stop whatever is running; the status returns to idle.
+
+        *wait* waits, under one deadline, for every stopped run whose worker is still
+        ending, a preset switched away from included: an exit must not cut a worker
+        before it has killed its installer.
+        """
         with self._lock:
             run, self._run = self._run, None
+            workers = [*self._stopped, run.thread if run is not None else None]
+            self._stopped = stopped = [t for t in workers if t is not None and t.is_alive()]
             self._status = _Status()
-        if run is None:
-            return
-        run.stop.set()
-        self._stop_proc(run)
-        if wait and run.thread is not None:
-            run.thread.join(timeout=STOP_GRACE_SECS + 5)
+        if run is not None:
+            run.stop.set()
+            self._stop_proc(run)
+        if wait:
+            deadline = time.monotonic() + STOP_GRACE_SECS + 5
+            for worker in stopped:
+                worker.join(timeout=max(0.0, deadline - time.monotonic()))
+
+    def request_stop(self) -> None:
+        """Tell the current run to stop and admit no other; :meth:`deactivate` still follows.
+
+        For an exit, whose later steps can be cut: the worker kills a running installer
+        by itself once told. Waits for neither the worker nor the lock, which
+        :meth:`activate` holds while a thread starts: a signal's loop callback calls it.
+        """
+        self._exiting = True
+        run = self._run
+        if run is not None:
+            run.stop.set()
 
     def remove(self, m: LocalModel) -> bool:
         """Delete *m*'s weights and environments; False while a worker still uses them.
@@ -734,6 +764,10 @@ def _sandboxed_run(
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
+                # A group of its own, for :func:`_kill_and_reap`. Not on macOS: launchd
+                # ends only the gateway's own group when it restarts the job, and an
+                # installer outside it would outlive that restart.
+                start_new_session=platform_compat.IS_POSIX and not platform_compat.IS_MACOS,
                 **UTF8_TEXT,
             )
         except (OSError, subprocess.SubprocessError) as exc:
@@ -755,7 +789,18 @@ def _sandboxed_run(
 
 
 def _kill_and_reap(proc: "subprocess.Popen[str]") -> None:
-    proc.kill()
+    """Kill the installer, on Linux and Windows with its whole tree, then reap it.
+
+    On Linux *proc* is the sandbox launcher, which forks the installer and waits for
+    it: a kill of the handle alone would leave the installer running. On Windows a
+    process whose own parent exited before the kill is out of its reach. On macOS *proc*
+    is the uv command itself and shares the gateway's group, so it alone is killed:
+    anything it started (a build child, or the real uv under a wrapper) may still run.
+    """
+    if platform_compat.IS_MACOS:
+        proc.kill()
+    else:
+        platform_compat.kill_popen_tree(proc)
     try:
         proc.communicate(timeout=STOP_GRACE_SECS)
     except subprocess.TimeoutExpired:

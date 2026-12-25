@@ -316,6 +316,96 @@ async def test_a_second_signal_drains_the_audit_tail_and_force_exits(
     assert "Force exit!" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("forced", [True, False])
+@pytest.mark.parametrize("fails", [True, False])
+@pytest.mark.asyncio
+async def test_both_exits_stop_the_local_model_before_the_process_ends(
+    monkeypatch, seams, caplog, forced: bool, fails: bool
+) -> None:
+    """Its installer's own session keeps the terminal's Ctrl-C from it, and both exits
+    can skip the dashboard cleanup that stops it. The request goes out on the loop; the
+    wait blocks, so it runs off the loop, and a failing one never holds the exit."""
+    from kiro_crew.decisions import local_runtime
+
+    order: list[tuple[str, bool]] = []
+    on_loop = threading.get_ident()
+
+    def _record(name: str) -> None:
+        order.append((name, threading.get_ident() == on_loop))
+        if fails:
+            raise RuntimeError("no stop")
+
+    runtime = SimpleNamespace(
+        request_stop=lambda: _record("request"),
+        deactivate=lambda *, wait: _record("wait" if wait else "no wait"),
+    )
+    monkeypatch.setattr(local_runtime, "get_runtime", lambda: runtime)
+    if forced:
+        seams.stop_log.side_effect = lambda **_k: order.append(("log", False))
+        seams.compat.hard_exit.side_effect = lambda _code: order.append(("exit", False))
+        handlers = _install(monkeypatch)
+        handlers[signal.SIGINT]()
+        handlers[signal.SIGINT]()
+        _join_force_exit(seams)
+        request = ("request", True)
+        assert [step for step in order if step != request] == [
+            ("log", False),
+            ("wait", False),
+            ("exit", False),
+        ]
+        assert order[0] == request and order.count(request) == 2
+        return
+    no_exit = _graceful_exit_seams(monkeypatch)
+    no_exit._exit.side_effect = lambda _code: order.append(("exit", True))
+    orch = _bare_orchestrator()
+    model_stop = [("request", True)] if fails else [("request", True), ("wait", False)]
+
+    async def _teardown() -> None:
+        # Ends only once the model's stop has run beside it, not after it.
+        await async_wait_until(lambda: order == model_stop, describe=lambda: order)
+        order.append(("teardown", True))
+
+    orch._shutdown = _teardown
+    await orch._shutdown_and_exit()
+    assert order == [*model_stop, ("teardown", True), ("exit", True)]
+    assert ("stopping the local decision model at exit failed" in caplog.text) is fails
+
+
+@pytest.mark.asyncio
+async def test_a_drain_that_outlasts_the_forced_exit_cannot_hold_back_the_model_stop(
+    monkeypatch, seams
+) -> None:
+    """The deadline ends the process with the first drain still blocked: the running
+    install has been told to stop by then."""
+    from kiro_crew.decisions import local_runtime
+
+    runtime = local_runtime.LocalModelRuntime()
+    run = local_runtime._Run(model=MagicMock(), port=1)
+    runtime._run = run
+    monkeypatch.setattr(local_runtime, "get_runtime", lambda: runtime)
+    release = threading.Event()
+
+    def _blocked_flush(*_a: Any, **_k: Any) -> None:
+        # Bounded: a host that cannot start a thread runs this drain on the test's own.
+        if not release.wait(FALLBACK_TIMEOUT_SECS):
+            raise AssertionError("the blocked SEL drain was never released")
+
+    seams.flush.side_effect = _blocked_flush
+    told: list[bool] = []
+    seams.compat.hard_exit.side_effect = lambda _code: told.append(run.stop.is_set())
+    handlers = _install(monkeypatch)
+    try:
+        handlers[signal.SIGTERM]()
+        run.stop.clear()  # the forcing signal must ask by itself
+        handlers[signal.SIGINT]()
+        (timer,) = seams.timers
+        timer.function(*timer.args)  # type: ignore[attr-defined]  # what it does at expiry
+        assert set(told) == {True}  # twice if the real timer fires on a stalled host
+    finally:
+        release.set()
+    _join_force_exit(seams)
+
+
 @pytest.mark.asyncio
 async def test_the_signal_handler_does_not_wait_for_the_drain(monkeypatch, seams) -> None:
     """The handler is a loop callback: it hands the drain off and returns while

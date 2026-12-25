@@ -367,8 +367,14 @@ def test_the_home_lock_is_held_for_the_whole_gateway_run(monkeypatch, run_fails)
     from unittest.mock import patch
 
     from kiro_crew.cli_logging import _stop_log_queue_listener
+    from kiro_crew.decisions import local_runtime
 
     order = []
+    model = SimpleNamespace(
+        request_stop=lambda: order.append("request"),
+        deactivate=lambda *, wait: order.append("wait" if wait else "no wait"),
+    )
+    monkeypatch.setattr(local_runtime, "get_runtime", lambda: model)
     lock_cls = MagicMock()
     held = MagicMock()
     held.release.side_effect = lambda: order.append("release")
@@ -404,7 +410,8 @@ def test_the_home_lock_is_held_for_the_whole_gateway_run(monkeypatch, run_fails)
         finally:
             _stop_log_queue_listener()
 
-    assert order == ["acquire", "run", "release"]
+    # A model's installer outlives a run that only unwound, so its stop comes first.
+    assert order == ["acquire", "run", "request", "wait", "release"]
 
 
 @pytest.mark.parametrize(

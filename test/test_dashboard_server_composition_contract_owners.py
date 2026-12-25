@@ -168,7 +168,8 @@ async def test_the_local_decision_model_release_waits_for_its_import(
 ) -> None:
     """The cleanup hook releases the local decision model only once its runtime module
     was imported at all -- a gateway that never ran one does not import it to stop it
-    -- and the release waits for the model off the event loop."""
+    -- and the release runs off the event loop. It does not wait for the workers: one
+    stuck in a download would use up the graceful shutdown's budget."""
     import kiro_crew.decisions as decisions
 
     name = "kiro_crew.decisions.local_runtime"
@@ -189,7 +190,7 @@ async def test_the_local_decision_model_release_waits_for_its_import(
     monkeypatch.setitem(sys.modules, name, runtime)
     monkeypatch.setattr(decisions, "local_runtime", runtime, raising=False)
     await hook(app)
-    assert calls == [({"wait": True}, False)]
+    assert calls == [({}, False)]
 
 
 @pytest.mark.asyncio

@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     import contextlib
     import os
     import signal
+    import sys
     import threading
 
     from kiro_crew.slack.gateway import (
@@ -680,6 +681,14 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
             _stop_log_queue_listener(timeout=2.0)
         except Exception:
             pass  # force exit must never be blocked by logging
+        # Wait for the local decision model's stop, which ``_on_signal`` requested. Last,
+        # so the deadline can cut only this wait, never a drain.
+        try:
+            local_models = sys.modules.get("kiro_crew.decisions.local_runtime")
+            if local_models is not None:
+                local_models.get_runtime().deactivate(wait=True)
+        except Exception:
+            pass  # force exit must never be blocked by a model stop
         platform_compat.hard_exit(0)
 
     def _mark_ctrl_c() -> None:
@@ -698,6 +707,15 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
         # flight (cancelled here), so its build child dies here, ahead of
         # any exit path.
         platform_compat.cancel_wheel_applies_in_flight("shutdown")
+        # And a local decision model's installer, which leads a session of its own on
+        # Linux that the terminal's Ctrl-C does not reach. Only a request, so it cannot
+        # block here, and no later step can cut it. Not loaded: none is running.
+        try:
+            local_models = sys.modules.get("kiro_crew.decisions.local_runtime")
+            if local_models is not None:
+                local_models.get_runtime().request_stop()
+        except Exception:
+            logger.debug("Could not request the local model's stop", exc_info=True)
         if _shutting_down:
             if force_exit_claimed.is_set():
                 # Single shot: a repeat signal while the force exit drains must
@@ -921,6 +939,24 @@ async def _shutdown_and_exit(
     # Remote session environments stop with the gateway that drives them, in
     # parallel with the graceful shutdown and under their own ceiling.
     _env_stop = asyncio.create_task(_stop_session_environments())
+
+    # The local decision model's installer too: a graceful shutdown that ran out of
+    # time may not have reached the dashboard hook that stops it. In parallel and
+    # shorter than that budget, so a stalled download takes no time from the drains
+    # below. Requested first, on the loop: a busy pool can hold the wait back.
+    async def _stop_local_model() -> None:
+        try:
+            local_models = sys.modules.get("kiro_crew.decisions.local_runtime")
+            if local_models is not None:
+                runtime = local_models.get_runtime()
+                runtime.request_stop()
+                await asyncio.wait_for(
+                    asyncio.to_thread(runtime.deactivate, wait=True), timeout=6.0
+                )
+        except Exception:  # noqa: BLE001 - shutdown must not raise
+            logger.warning("stopping the local decision model at exit failed", exc_info=True)
+
+    _model_stop = asyncio.create_task(_stop_local_model())
     # ``_shutdown`` writes each step's name to ``_shutdown_step`` as the step
     # starts, so the warning below says which step the stop was in when its
     # budget ran out or it raised. The deadline's step is read in the loop pass
@@ -971,6 +1007,7 @@ async def _shutdown_and_exit(
         )
     await _sign_in_drain
     await _env_stop
+    await _model_stop
     # The app backends this gateway spawned. The dashboard's cleanup hook stops
     # them, but the web server runs that hook only after its in-flight requests
     # drain, so a graceful shutdown that ran out of time may never have reached
@@ -1117,7 +1154,8 @@ _MARKER_WRITE_WAIT_SECS = 5.0
 # 3 s each), the session log's drain (about 7 s), the trace span flush
 # (``EXIT_FLUSH_SECS``, 5 s), the member event-log drain (``SHUTDOWN_DRAIN_SECONDS``,
 # 5 s) and the gateway.log drain (2 s) -- with room for the orphan sweep, which has
-# no bound of its own, so it only ever cuts a step that has overrun.
+# no bound of its own, so it only ever cuts a step that has overrun, or the wait
+# for the local decision model's stop, which comes after every drain.
 _FORCE_EXIT_DEADLINE_SECS = 30.0
 #: How long the first Ctrl+C waits for its user-stop mark before the stop starts.
 _CTRL_C_MARK_WAIT_SECS = 5.0

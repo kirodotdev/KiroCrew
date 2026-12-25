@@ -392,7 +392,6 @@ dashboard_verify.py::_UNUSABLE
 decisions/impl_llm.py::_runner
 decisions/impl_sagemaker.py::_clients
 decisions/impl_systemone.py::_sessions
-decisions/local_runtime.py::_RUNTIME
 decisions/log.py::_swept_on
 decisions/points/compaction_keep.py::_attempts
 decisions/points/compaction_keep.py::_pending

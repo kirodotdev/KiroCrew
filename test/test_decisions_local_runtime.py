@@ -25,6 +25,7 @@ from conftest import requires_symlinks
 from kiro_crew import sandbox, sandbox_plan
 from kiro_crew.decisions import local_models
 from kiro_crew.decisions import local_runtime as lr
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import wait_until
 
 _LAYA = local_models.get("laya")
@@ -513,6 +514,46 @@ class TestStop:
         assert proc.terminated is False, "no signal was needed"
         assert h.runtime.status()["state"] == "idle"
 
+    def test_a_waiting_stop_waits_for_every_worker_still_ending(self, tmp_path, monkeypatch):
+        """A preset switched away from is still killing its installer when an exit comes."""
+        from types import SimpleNamespace
+
+        clock = ManualClock()
+        clock.install(monkeypatch, lr)
+        rt = lr.LocalModelRuntime(tmp_path)
+        _RUNTIMES.append(rt)
+        waits: list = []
+
+        def _join(name: str, timeout: float) -> None:
+            waits.append((name, timeout))
+            clock.advance(2)
+
+        for name, alive in (("old", True), ("ended", False), ("new", True)):
+            run = lr._Run(model=_model(), port=1)
+            run.thread = SimpleNamespace(
+                is_alive=lambda alive=alive: alive,
+                join=lambda timeout, name=name: _join(name, timeout),
+            )
+            rt._run = run
+            rt.request_stop()
+            assert run.stop.is_set() and rt._run is run, "a request leaves the stop to follow"
+            rt.deactivate()
+        assert waits == []
+        rt.deactivate(wait=True)
+        assert [name for name, _ in waits] == ["old", "new"]
+        limit = lr.STOP_GRACE_SECS + 5  # one deadline: the first join used 2 s of it
+        assert [timeout for _, timeout in waits] == pytest.approx([limit, limit - 2])
+
+    def test_nothing_starts_once_an_exit_has_requested_the_stop(self, tmp_path):
+        """A preset change that finishes during the exit would start an unseen installer."""
+        h = _Harness(tmp_path)
+        lock, h.runtime._lock = h.runtime._lock, None
+        h.runtime.request_stop()  # on the event loop, so it fails here if it takes the lock
+        h.runtime._lock = lock
+        h.runtime.activate(_model(), 41033)
+        assert h.runtime._run is None and h.runtime.status()["state"] == "idle"
+        assert h.downloads == h.commands == []
+
     def test_switching_presets_stops_the_first(self, tmp_path, free_port, linux):
         h = _Harness(tmp_path)
         h.runtime.activate(_model(), 41031)
@@ -762,10 +803,12 @@ class TestSandboxedSeams:
         assert seen["mode"] == "strict" and seen["kw"]["strip_python_env"] is True
         assert not profile.exists()
 
-    def test_run_reports_a_timeout(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("system", ["linux", "macos", "windows"])
+    def test_run_reports_a_timeout(self, monkeypatch, tmp_path, system):
         import subprocess
 
         self._fake_sandbox(monkeypatch, tmp_path)
+        stops: list = []
 
         class _P:
             returncode = None
@@ -777,16 +820,27 @@ class TestSandboxedSeams:
                 raise subprocess.TimeoutExpired("uv", timeout)
 
             def kill(self):
+                stops.append("kill")
                 self.killed = True
 
+        def _kill_tree(proc):
+            stops.append("tree")
+            proc.killed = True
+
+        monkeypatch.setattr(lr.platform_compat, "IS_POSIX", system != "windows")
+        monkeypatch.setattr(lr.platform_compat, "IS_MACOS", system == "macos")
+        monkeypatch.setattr(lr.platform_compat, "kill_popen_tree", _kill_tree)
         monkeypatch.setattr(lr, "RUN_POLL_SECS", 0.01)
 
         def _run(argv, **kw):
+            # A group kill needs a group of its own; macOS stays in the gateway's.
+            assert kw["start_new_session"] is (system == "linux")
             return _P()
 
         monkeypatch.setattr(lr, "popen_limited", _run)
-        code, out = lr._sandboxed_run(["/x/uv", "pip"], 5, tmp_path)
-        assert code == 1 and "timed out after 5s" in out
+        code, out = lr._sandboxed_run(["/x/uv", "pip"], 0, tmp_path)
+        assert (code, out) == (1, "uv timed out after 0s")
+        assert stops == ["kill" if system == "macos" else "tree"]
 
     def test_spawn_adds_the_secret_after_the_scrub_and_returns_the_profile(
         self, monkeypatch, tmp_path

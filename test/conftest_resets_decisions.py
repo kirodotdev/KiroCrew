@@ -55,6 +55,24 @@ def _forget_decision_model_offers():
 
 
 @per_test_guard
+def _fresh_local_model_runtime():
+    """No gateway-wide local model runtime yet: a stop signal or exit an earlier test ran
+    closes ``local_runtime._RUNTIME`` for good, and this test's activation would then
+    start nothing. Dropped only when the module is already imported."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.decisions.local_runtime")
+        if module is not None:
+            module._RUNTIME = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _fresh_telegram_approval_nonces(_floor_monkeypatch):
     from kiro_crew.telegram.dispatch import spawn_approval
 

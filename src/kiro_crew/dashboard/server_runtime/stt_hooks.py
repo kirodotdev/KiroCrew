@@ -297,14 +297,15 @@ def _register_stt_hooks(app: web.Application) -> None:
     # The local decision model the provider names runs for as long as the gateway
     # does; ``_kick_local_decision_model`` starts it post-bind. Its server also exits
     # on its own when this process does (it watches the stdin pipe the runtime
-    # holds), so this cleanup is the orderly half only.
+    # holds), so this cleanup is the orderly half only. It does not wait for the
+    # workers: the gateway's exit does, beside the shutdown whose budget this shares.
     async def _local_decision_model_shutdown(app_: web.Application) -> None:
         if "kiro_crew.decisions.local_runtime" not in sys.modules:
             return
         from kiro_crew.decisions import local_runtime
 
         try:
-            await asyncio.to_thread(local_runtime.get_runtime().deactivate, wait=True)
+            await asyncio.to_thread(local_runtime.get_runtime().deactivate)
         except Exception:  # noqa: BLE001 — one cleanup hook must not suppress later hooks
             logger.warning("Local decision model stop failed during shutdown", exc_info=True)
 

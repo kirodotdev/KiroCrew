@@ -1113,9 +1113,18 @@ def main() -> None:
             sign_in_refused = refused
         finally:
             try:
-                _gw_lock.release()
+                # A Ctrl-C before the shutdown handlers are up only unwinds the run, and
+                # a model's installer leads a session it does not reach. Before the
+                # release: the next gateway rebuilds the folder that installer writes to.
+                local_models = sys.modules.get("kiro_crew.decisions.local_runtime")
+                if local_models is not None:
+                    local_models.get_runtime().request_stop()
+                    local_models.get_runtime().deactivate(wait=True)
             finally:
-                restore_console()
+                try:
+                    _gw_lock.release()
+                finally:
+                    restore_console()
         # Once the lock is released: the sign-in screen takes its own.
         _sign_in_after_refusal(args, sign_in_refused)
     elif args.command == "setup":
