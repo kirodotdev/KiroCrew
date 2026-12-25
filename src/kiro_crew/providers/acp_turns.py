@@ -110,6 +110,10 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # consumer never reads a contradicted call as an ordinary one.
         tool_call_id_reused=e.tool_call_id_reused,
         shell_classified=e.shell_classified,
+        # Dropping this refuses a codex read that breaks an owner's rule with no card.
+        stated_commands=e.stated_commands,
+        stated_input=e.stated_input,
+        judged_as=e.judged_as,
         # Dropping this would let a KAS spawn reach the prompt unvetted
         # against the spawn policy on this surface.
         spawn_target=e.spawn_target,
