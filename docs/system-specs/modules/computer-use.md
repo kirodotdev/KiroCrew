@@ -7184,7 +7184,16 @@ uses is Pillow, for the JPEG).
   such as the AltGr `@` of a German layout, refuses with nothing sent
   (`x11_input.ERR_UNMAPPED_GLYPH`), never as Shift and the US key. A written
   `shift+2` names the `2` key and stays Shift+2 on every layout, as `shift+i`
-  stays Shift and the `i` key.
+  stays Shift and the `i` key. A chord that holds Ctrl, Alt or Super and whose key
+  the active layout does not have, such as `ctrl+s` while the Russian layout of a
+  `us,ru` keyboard is active, takes the key from the other layout and leaves the
+  active one as it is (`x11_input.Keymap.shortcut_lookup`), because an app matches
+  a shortcut against every layout of the pressed key. It does so only when the
+  active layout types a non-Latin letter or vowel sign on that key. Where it types a
+  Latin letter, a digit, a sign or a tone mark (`q` is `;` on a Greek layout, `[` is
+  `ğ` on a Turkish one), the app could read another chord
+  than the one named, so the chord refuses. Bare keys, shifted keys and typed text
+  follow the active layout alone.
 - **Capture** (`x11_capture`, route `x` alone). In order: a hidden or unmapped window is
   `minimized`, a window any other toplevel overlaps is `obscured` (GetImage would
   return that window's pixels). So is a window that another one stacked above it
