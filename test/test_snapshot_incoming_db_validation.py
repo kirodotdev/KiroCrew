@@ -354,7 +354,7 @@ def _opened_by_the_check(monkeypatch) -> list[str]:
 
 
 def _asked_of_the_home(monkeypatch, home: Path) -> list[str]:
-    """Every path under *home* that is stat-ed from here on, relative to it."""
+    """Every path under *home* that is looked up from here on, relative to it."""
     asked: list[str] = []
 
     def watch(name: str) -> None:
@@ -367,8 +367,15 @@ def _asked_of_the_home(monkeypatch, home: Path) -> list[str]:
 
         monkeypatch.setattr(os, name, call)
 
+    def exists(path, *args, real=Path.exists, **kwargs):
+        mark, found = len(asked), real(path, *args, **kwargs)
+        if home in path.parents and len(asked) == mark:  # it asked without `os.stat`
+            asked.append(path.relative_to(home).as_posix())
+        return found
+
     watch("stat")
     watch("lstat")
+    monkeypatch.setattr(Path, "exists", exists)
     return asked
 
 
