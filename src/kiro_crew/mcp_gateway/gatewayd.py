@@ -114,7 +114,7 @@ from kiro_crew.mcp_gateway.backend import INTERNAL_STUB_PREFIXES  # noqa: F401
 from kiro_crew.mcp_gateway.backend import BackendGone  # noqa: F401 - not a seam
 from kiro_crew.mcp_gateway.backend import Backend, BackendSandboxRefused, spawn_backend
 from kiro_crew.mcp_gateway.backend_tmp import sweep_all_backend_tmp  # noqa: F401
-from kiro_crew.mcp_gateway.backend_wire import compose_call_meta_provider
+from kiro_crew.mcp_gateway.backend_wire import _compose_call_meta_provider
 from kiro_crew.mcp_gateway.breaker import CircuitBreaker
 
 # Every name an owner defines is bound here to the object the owner holds.
@@ -925,7 +925,7 @@ async def run_gatewayd(
     await asyncio.to_thread(hazards.install_sink, records_dir(socket_path))
     # The edition's ``mcp_call_meta`` provider, composed before any stub is
     # served, so the per-call lookup runs on the loop with nothing to await.
-    await asyncio.to_thread(compose_call_meta_provider)
+    await asyncio.to_thread(_compose_call_meta_provider)
 
     async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()

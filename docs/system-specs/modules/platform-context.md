@@ -1907,7 +1907,7 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   declared env that spawn applied), so an edition binds a value to its own launch
   rather than to any server of that name. gatewayd composes no platform, so the
   provider is composed alone (`bootstrap.compose_mcp_tooling_provider`), once,
-  off the loop, at gatewayd start (`backend_wire.compose_call_meta_provider`);
+  off the loop, at gatewayd start (`backend_wire._compose_call_meta_provider`);
   with none composed every lookup fails closed. The hook must be cheap and must
   not raise. Read through `getattr`, so a provider without it names no key.
   Default returns `{}`. v1 addition, no `CONTRACT_VERSION` bump.

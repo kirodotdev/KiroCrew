@@ -16,7 +16,8 @@ Instance fields written: ``_dead_reason``, ``_forward_id_seq``, ``_grant_callers
 ``_stub_agents``, ``_stub_inboxes``, ``last_attached_at``, ``refcount``.
 
 Instance fields read: ``_gone_broadcast``, ``_inbox_lock``, ``_lease_awaiting_release``,
-``exclusive_token``, ``last_used_at``, ``pool_key``, ``stdin``, ``supports_caller_identity``.
+``exclusive_token``, ``last_used_at``, ``launch_env_hash``, ``launch_hash``, ``pool_key``,
+``stdin``, ``supports_caller_identity``.
 """
 
 from __future__ import annotations

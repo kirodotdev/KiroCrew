@@ -64,6 +64,7 @@ from kiro_crew.mcp_gateway import backend_liveness as _backend_liveness
 from kiro_crew.mcp_gateway import backend_mcp_apps as _backend_mcp_apps
 from kiro_crew.mcp_gateway import backend_routing as _backend_routing
 from kiro_crew.mcp_gateway import backend_stubs as _backend_stubs
+from kiro_crew.mcp_gateway import hashing as _hashing
 from kiro_crew.mcp_gateway import hazards, lifecycle_log  # noqa: F401
 from kiro_crew.mcp_gateway.apps import (  # noqa: F401
     WithheldTools,
@@ -84,7 +85,6 @@ from kiro_crew.mcp_gateway.backend_tmp import (
     tmp_env,
 )
 from kiro_crew.mcp_gateway.backend_wire import _keep_stderr_line, _PendingRequest
-from kiro_crew.mcp_gateway.hashing import hash_command
 from kiro_crew.mcp_gateway.image_budget import (  # noqa: F401
     line_may_carry_image_block,
     parse_image_bearing_frame,
@@ -942,7 +942,7 @@ async def spawn_backend(
         initialize_timeout_secs=_effective_initialize_timeout_secs(initialize_timeout_secs),
         backend_generation_id=generation_id,
         attempt_id=attempt_id,
-        launch_hash=hash_command(command, list(args)),
+        launch_hash=_hashing.hash_command(command, list(args)),
     )
     backend._last_ping_response_mono = now  # cold-start: not insta-stale
     backend._stderr_task = stderr_task
@@ -1402,8 +1402,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _with_progress_token,
     )
     from kiro_crew.mcp_gateway.backend_wire import (  # noqa: F401
+        _CALL_META_FAILED_SAID,
+        _CALL_META_PROVIDER,
         _JSONRPC_SERVER_ERROR,
         _MCP_IDENT_LOG_MAX,
+        _NO_LOOKUP,
         _PEM_END_PREFIX,
         _STDERR_PEM_WITHHELD,
         _STDERR_TAIL_LINE_MAX,
@@ -1415,14 +1418,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         TOOL_SURFACE_STUB_PREFIX,
         BackendGone,
         ForwardWithdrawn,
+        _apply_edition_call_meta,
         _carry_tool_call_id,
         _collapse_nonprintable,
+        _compose_call_meta_provider,
+        _edition_call_meta,
         _inject_caller_meta,
         _inject_tenant_meta,
+        _is_namespaced,
         _log_safe_identifier,
         _mcp_result_error_text,
         _strip_caller_meta,
         _tool_call_error_text,
+        _without_namespaced_meta,
         _write_json_line,
         _write_json_lines,
     )

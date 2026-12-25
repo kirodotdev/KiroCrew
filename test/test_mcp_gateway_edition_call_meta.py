@@ -232,7 +232,7 @@ async def test_gatewayd_start_composes_the_edition_provider_once(monkeypatch) ->
 
     monkeypatch.setattr(context, "current_context", no_context)
     monkeypatch.setattr(bootstrap, "compose_mcp_tooling_provider", compose, raising=False)
-    await asyncio.to_thread(backend_wire.compose_call_meta_provider)
+    await asyncio.to_thread(backend_wire._compose_call_meta_provider)
     backend = _make_backend()
     a = CallerContext(session_key="dashboard:a", session_type="dashboard")
     await backend.forward_from_stub("s1", _call({KEY: "forged"}), caller=a)
@@ -254,7 +254,7 @@ def test_a_provider_that_cannot_be_composed_leaves_none(monkeypatch, caplog) -> 
     monkeypatch.setattr(context, "current_context", no_context)
     monkeypatch.setattr(bootstrap, "compose_mcp_tooling_provider", compose, raising=False)
     caplog.set_level(logging.WARNING, logger="kiro_crew.mcp_gateway.backend")
-    backend_wire.compose_call_meta_provider()
+    backend_wire._compose_call_meta_provider()
     assert backend_wire._CALL_META_PROVIDER is None
     assert any(
         r.name == "kiro_crew.mcp_gateway.backend" and "could not be composed" in r.getMessage()

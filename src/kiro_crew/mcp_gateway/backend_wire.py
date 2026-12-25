@@ -224,7 +224,7 @@ def _strip_caller_meta(msg: dict[str, Any]) -> dict[str, Any]:
 
 
 #: The edition's MCP tooling provider for ``mcp_call_meta``, composed once by
-#: :func:`compose_call_meta_provider` at gatewayd start, before it serves a stub;
+#: :func:`_compose_call_meta_provider` at gatewayd start, before it serves a stub;
 #: ``None`` in a process that never composed it.
 _CALL_META_PROVIDER: Any = None
 #: A lookup that could not run (no provider, the hook raised or answered a
@@ -232,7 +232,7 @@ _CALL_META_PROVIDER: Any = None
 _CALL_META_FAILED_SAID = False
 
 
-def compose_call_meta_provider() -> None:
+def _compose_call_meta_provider() -> None:
     """Compose the provider :func:`_edition_call_meta` asks, once. Blocking; never raises.
 
     This process's own provider when it has a platform context, else the edition's,
