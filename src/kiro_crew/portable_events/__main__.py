@@ -13,6 +13,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from kiro_crew.bounded_read import bounded_read
+
 from .api import Fault, Port
 from .http import _MAX_IN, Remote, unique_keys
 from .store import SqliteStore
@@ -61,7 +63,7 @@ def main() -> None:
             result = port.ensure(key=args.key)
         elif args.action == "send":
             # JSON is UTF-8, whatever the console's code page is.
-            raw = sys.stdin.buffer.read(_MAX_IN + 1)
+            raw = bounded_read(sys.stdin.buffer, _MAX_IN + 1)
             if len(raw) > _MAX_IN:
                 raise Fault("too_large")
             event = json.loads(raw, object_pairs_hook=unique_keys)
