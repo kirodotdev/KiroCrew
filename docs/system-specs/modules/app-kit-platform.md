@@ -19669,11 +19669,11 @@ caller can read. Half a surrogate pair in vendor text passes: the route writes i
 annotations are never an authorization input.
 
 **The token stays in the gateway.** It is in no answer, error body, log line or audit row.
-`call_connection_tool` is the single exit for the route and `ctx.connection_call`: every
-value leaving it (the result, the error message, the vendor's `upstream` text) passes one
-redaction, `sent_redaction.remove_sent` (one copy, shared with the Kiro call route), which
-replaces every token the call sent (the first and a renewed
-one) in every string of the value; vendor error text also passes the credential redactor
+`call_connection_tool` is the single exit for the route and `ctx.connection_call`: a
+value leaving it (the result, the error message, the vendor's `upstream` text) that holds a
+token the call sent (the first or a renewed one) in any key or string is refused whole as
+502 `credential_in_answer`, never handed over changed; the match is
+`sent_redaction.remove_sent` (one copy, shared with the Kiro call route); vendor error text also passes the credential redactor
 before it is cut to 300 characters (a registered redaction sink). The error is raised outside
 the handlers, so the original error, whose frames hold the token, is not attached; an
 unexpected error leaves as 500 `connection_call_internal_error` naming only its type. A hook

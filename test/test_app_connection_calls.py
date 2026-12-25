@@ -50,7 +50,7 @@ from kiro_crew.apps.manager import (
 )
 from kiro_crew.apps.manifest import CORE_APP_ROUTE_SEGMENTS, AppManifest
 from kiro_crew.apps.point_grants import explicit_only_grant_families, point_grant_families
-from kiro_crew.testing.synthetic_credentials import synth
+from kiro_crew.testing.synthetic_credentials import github_classic, synth
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until, finished
 
 APP = "jira-board"
@@ -883,12 +883,14 @@ async def test_a_vendor_error_passes_its_code_and_a_redacted_message(
     mcp: tuple[FakeMcp, FakeSeams],
 ) -> None:
     fake, _seams = mcp
-    fake.error = {"code": -32603, "message": f"failed for Bearer {TOKEN}"}
+    # A bearer value this call never sent: the credential redactor removes it.
+    other = github_classic()
+    fake.error = {"code": -32603, "message": f"failed for Bearer {other}"}
     with pytest.raises(calls.ConnectionCallError) as err:
         await _call()
     assert (err.value.status, err.value.code) == (502, "connection_call_failed")
     assert err.value.upstream is not None and err.value.upstream["type"] == "-32603"
-    assert TOKEN not in json.dumps(err.value.body())
+    assert other not in json.dumps(err.value.body())
     fake.error = None
     fake.status_for = {"tools/call": 500}
     with pytest.raises(calls.ConnectionCallError) as err:
@@ -980,82 +982,6 @@ def _no_token(*values: Any) -> None:
     for value in values:
         text = json.dumps(value)
         assert TOKEN not in text and RENEWED not in text, text
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("approved")
-async def test_a_token_the_vendor_echoes_in_a_tools_own_error_is_removed(
-    mcp: tuple[FakeMcp, FakeSeams],
-) -> None:
-    fake, _seams = mcp
-    fake.result = {"content": [{"type": "text", "text": f"bad key {TOKEN}"}], "isError": True}
-    out = await _call()
-    _no_token(out)
-    assert out == {"content": [{"type": "text", "text": "bad key [REDACTED]"}], "isError": True}
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("approved")
-async def test_a_token_the_vendor_echoes_deep_in_structured_content_is_removed(
-    mcp: tuple[FakeMcp, FakeSeams],
-) -> None:
-    fake, _seams = mcp
-    fake.result = {
-        "content": [],
-        "structuredContent": {"a": {"b": [1, None, True, f"x{TOKEN}y", {TOKEN: [TOKEN]}]}},
-    }
-    out = await _call()
-    _no_token(out)
-    redacted = {"[REDACTED]": ["[REDACTED]"]}
-    assert out["structuredContent"] == {"a": {"b": [1, None, True, "x[REDACTED]y", redacted]}}
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("approved")
-async def test_a_token_the_vendor_echoes_in_a_json_rpc_error_is_removed(
-    mcp: tuple[FakeMcp, FakeSeams],
-) -> None:
-    fake, _seams = mcp
-    # No "Bearer" before it: only the exact value this call sent can be matched.
-    fake.error = {"code": -1, "message": f"echo {TOKEN} back"}
-    with pytest.raises(calls.ConnectionCallError) as err:
-        await _call()
-    _no_token(err.value.body(), str(err.value))
-    assert "[REDACTED]" in err.value.message
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("approved")
-async def test_a_renewed_token_and_the_first_one_are_both_removed(
-    mcp: tuple[FakeMcp, FakeSeams], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fake, seams = mcp
-    fake.unauthorized = 1
-    fake.result = {"content": [], "structuredContent": {"old": TOKEN, "new": RENEWED}}
-    out = await _call()
-    assert seams.tokens == [False, True]
-    _no_token(out)
-    assert out["structuredContent"] == {"old": "[REDACTED]", "new": "[REDACTED]"}
-
-    # An error raised after the first token went out carries neither, in message or upstream.
-    async def renewal_echoes(_slug: str, refused: str | None) -> tuple[str, str, str]:
-        if refused is not None:
-            raise calls.ConnectionCallError(
-                409, "connection_sign_in_required", f"no {TOKEN}", upstream={"m": [TOKEN]}
-            )
-        return TOKEN, GRANT_A, "rev-0"
-
-    seams_ = calls.Seams(
-        endpoint=seams.endpoint,
-        sign_in_state=seams.sign_in_state,
-        access_token=renewal_echoes,
-        governance_denial=seams.governance_denial,
-    )
-    fake.unauthorized = 1
-    with pytest.raises(calls.ConnectionCallError) as err:
-        await calls.call_connection_tool(APP, SLUG, TOOL, dict(ARGS), caller="hook", seams=seams_)
-    _no_token(err.value.body(), str(err.value))
-    assert err.value.upstream == {"m": ["[REDACTED]"]}
 
 
 # --- exactly one audit row for every way out --------------------------------------------
@@ -1940,7 +1866,8 @@ async def test_the_route_answers_no_token_the_vendor_echoes(
         headers={"X-Test-Caller": "app", "X-Test-App": APP},
     )
     text = await resp.text()
-    assert resp.status == 200 and TOKEN not in text and "[REDACTED]" in text
+    assert resp.status == 502 and TOKEN not in text
+    assert (await resp.json())["code"] == "credential_in_answer"
 
 
 def _enable_request(user: str, consent: dict[str, list[str]]) -> Any:

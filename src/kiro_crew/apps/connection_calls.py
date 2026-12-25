@@ -73,7 +73,7 @@ from kiro_crew.apps.mcp_reply import (
     read_answer,
     tool_result,
 )
-from kiro_crew.apps.sent_redaction import remove_sent, sent_removed_text
+from kiro_crew.apps.sent_redaction import remove_sent
 from kiro_crew.http_proxy import ProxyUnavailable, resolve_proxy
 
 logger = logging.getLogger(__name__)
@@ -480,7 +480,7 @@ class _Session:
         if fallback := downgrade_protocol_version(reply, version):
             version = fallback
             reply = await self._send("initialize", {**params, "protocolVersion": version})
-        _result(reply, self._token)
+        _result(reply, self._sent)
         self._headers["MCP-Protocol-Version"] = negotiated_protocol_version(reply, version)
         await self._send("notifications/initialized", {}, notify=True)
 
@@ -494,7 +494,7 @@ class _Session:
         cursor: str | None = None
         for _ in range(MAX_TOOL_PAGES):
             reply = await self._send("tools/list", {"cursor": cursor} if cursor else {})
-            result = _result(reply, self._token)
+            result = _result(reply, self._sent)
             listed = result.get("tools")
             if not isinstance(listed, list):
                 raise _bad_reply("held no tool list")
@@ -510,7 +510,7 @@ class _Session:
     async def call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         reply = await self._send("tools/call", {"name": tool, "arguments": arguments})
         try:
-            return tool_result(_result(reply, self._token))
+            return tool_result(_result(reply, self._sent))
         except BadReply as exc:
             raise _bad_reply(str(exc)) from None
 
@@ -533,7 +533,7 @@ def _http_error(status: int) -> ConnectionCallError:
     )
 
 
-def _result(reply: Any, token: str) -> dict[str, Any]:
+def _result(reply: Any, sent: list[str]) -> dict[str, Any]:
     """The ``result`` object of a JSON-RPC answer; a vendor error raises ``connection_call_failed``."""
     if not isinstance(reply, dict):
         raise _bad_reply("is not JSON-RPC")
@@ -541,15 +541,15 @@ def _result(reply: Any, token: str) -> dict[str, Any]:
     if isinstance(error, dict):
         from kiro_crew.security.text_redaction import redact_and_truncate  # noqa: PLC0415
 
+        # Every token the call sent, before any cut or redaction could leave part of one.
+        raw, code = error.get("message"), error.get("code")
+        if _holds_sent(raw, sent) or _holds_sent(str(code), sent):
+            raise _credential_in_answer()
         message = redact_and_truncate(
-            error_text_for_app(sent_removed_text(error.get("message"), (token,))),
-            MAX_ERROR_MESSAGE,
+            error_text_for_app(raw if isinstance(raw, str) else ""), MAX_ERROR_MESSAGE
         )
-        code = error.get("code")
         kind = (
-            redact_and_truncate(
-                error_text_for_app(sent_removed_text(str(code), (token,))), MAX_ERROR_MESSAGE
-            )[:64]
+            redact_and_truncate(error_text_for_app(str(code)), MAX_ERROR_MESSAGE)[:64]
             if code is not None
             else ""
         )
@@ -773,7 +773,7 @@ async def call_connection_tool(
     *deadline* is a :func:`call_deadline` the caller already started; else one starts here.
 
     This is the single exit of every call: each way out writes exactly one audit row
-    here, and every token the call sent is removed from the answer and the error.
+    here, and an answer or error that holds a token the call sent is refused whole.
     """
     sent = _Sent()
     failure: ConnectionCallError | None = None
@@ -818,13 +818,25 @@ async def call_connection_tool(
     return result
 
 
+_CREDENTIAL_IN_ANSWER = "The answer holds a credential and is not handed over."
+
+
+def _credential_in_answer(message: str = _CREDENTIAL_IN_ANSWER) -> ConnectionCallError:
+    return ConnectionCallError(502, "credential_in_answer", message)
+
+
+def _holds_sent(value: Any, sent: list[str] | tuple[str, ...]) -> bool:
+    """Whether *value* holds a token the call sent, in a key or a string anywhere in it."""
+    return remove_sent(value, sent) != value
+
+
 def _redacted_error(exc: ConnectionCallError, sent: list[str]) -> ConnectionCallError:
-    return ConnectionCallError(
-        exc.status,
-        exc.code,
-        remove_sent(exc.message, sent),
-        upstream=remove_sent(exc.upstream, sent),
-    )
+    """*exc* as the app may see it: refused whole when it holds a token the call sent."""
+    if not (_holds_sent(exc.message, sent) or _holds_sent(exc.upstream, sent)):
+        # A new error, so the one raised (whose frames hold the token) travels no further.
+        return ConnectionCallError(exc.status, exc.code, exc.message, upstream=exc.upstream)
+    ran = exc.message.endswith(_MAY_HAVE_RUN)
+    return _credential_in_answer(_CREDENTIAL_IN_ANSWER + (_MAY_HAVE_RUN if ran else ""))
 
 
 def call_deadline() -> float:
@@ -897,18 +909,16 @@ async def _call(
         result = await _run(app, slug, tool, arguments, seams, sent)
         # Before success is recorded: an answer that cannot be handed on is a bad reply.
         try:
-            result = remove_sent(result, sent)
+            echoed = _holds_sent(result, sent)
             answer_size(result)
         except (ValueError, RecursionError):
             raise _bad_reply("cannot be written as JSON") from None
+        if echoed:
+            raise _credential_in_answer()
         try:
             result = await checked_answer_for_app_off_loop(result)
         except CredentialInAnswer:
-            raise ConnectionCallError(
-                502,
-                "credential_in_answer",
-                "The answer holds a credential and is not handed over.",
-            ) from None
+            raise _credential_in_answer() from None
         except Exception:  # noqa: BLE001 - an answer that cannot be checked is not handed over
             raise ConnectionCallError(
                 502,
