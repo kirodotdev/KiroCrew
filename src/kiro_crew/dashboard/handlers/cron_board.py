@@ -297,6 +297,8 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # persistent session on a job the user set to ephemeral.
                 "persistent_session": j.persistent_session,
                 "new_chat_per_run": j.new_chat_per_run,
+                # A reminder starts no session, so the form offers it no session switch.
+                "notify_only": j.notify_only is True,
                 # Same reason: the edit form's switch would read "resume" and a
                 # save would turn a "fresh" job back.
                 "on_tab_close": j.on_tab_close,
