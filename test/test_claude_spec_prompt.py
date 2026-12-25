@@ -2,7 +2,10 @@
 
 Claude Code reads no Crew spec, so a caller that streams a provider directly (an
 app's own agent runner) ran its agent with no prompt: only the context builder's
-``[AGENT SYSTEM PROMPT]`` block carried it. The envelope's ``systemPrompt`` carries it too.
+``[AGENT SYSTEM PROMPT]`` block carried it. The envelope's ``systemPrompt`` carries it, and
+for a new conversation it is the one copy. A restored session also records what the history
+its load replays shows of the prompt, which decides whether a resumed turn sends the block
+(``test_context_native_prompt_once.py``).
 """
 
 from __future__ import annotations
@@ -13,9 +16,24 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from acp_session_mcp_helpers import _installed_claude_adapter_version  # noqa: F401
+from acp_session_mcp_helpers import _no_ambient_pin_setting  # noqa: F401
+from acp_session_mcp_helpers import _pinned_kiro_cli_version  # noqa: F401
+from acp_session_mcp_helpers import agents_dir_fixture  # noqa: F401
+from acp_session_mcp_helpers import isolated_seed_provenance  # noqa: F401
+from test_claude_requested_mode import _wired_client
+from test_claude_session_set_title import _start, _TitledWire
+from test_claude_shared_runtime import harness  # noqa: F401  (fixture, by name)
+from test_claude_shared_runtime import _claude_runtime, _LoadPlane
 
+from kiro_crew import session_head
 from kiro_crew.acp.client import AcpClient
-from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+from kiro_crew.acp.types import (
+    ACP_BACKEND_CLAUDE,
+    METHOD_SESSION_LOAD,
+    METHOD_SESSION_NEW,
+    JsonRpcMessage,
+)
 
 _PROMPT = "You write the pull/merge-request description for a verified finding."
 
@@ -519,10 +537,8 @@ def test_after_a_switch_the_chat_sends_the_new_agents_own_block(tmp_path, monkey
         )
         return msg
 
-    # The first message keeps the writer's block beside the envelope, for a resume
-    # to replay.
-    assert f"[AGENT SYSTEM PROMPT]\n{_PROMPT}\n" in turn("writer")
-    assert _provider_for(client).native_context_documents
+    # The envelope holds the writer's prompt, so the first message leaves it out.
+    assert _PROMPT not in turn("writer")
     client._agent = "reviewer"
     # The record is read back only for the agent the client runs now.
     assert _provider_for(client).native_context_documents == {}
@@ -536,3 +552,167 @@ def test_the_start_resolves_the_prompt_before_the_envelope(tmp_path):
     _install_user_spec("writer", client._session_agent_spec)
     asyncio.run(client._prepare_claude_held_asks())
     assert client._claude_session_meta()["systemPrompt"] == _PROMPT
+
+
+# ── What a restored session records of its history ──
+
+_WRITER = "template://writer#prompt"
+
+
+_NAMED = "[CURRENT DATE] Thursday, 2026-12-24 10:00 UTC\n\n[CURRENT AGENT] writer\n"
+
+
+def _stored(prompt: str) -> str:
+    """A stored user message that carried *prompt*, as the context builder frames it."""
+    return session_head.agent_prompt_block(prompt) + _NAMED + "[RUNTIME] dashboard\n"
+
+
+def _shown(prompt: str) -> dict[str, str]:
+    """The record of a history whose last agent prompt block is *prompt*'s."""
+    return {
+        session_head.HISTORY_PROMPT_KEY: session_head.agent_prompt_block(prompt).strip(),
+        session_head.HISTORY_AGENT_KEY: "writer",
+    }
+
+
+def _replay_frame(session_id: str, text: str, kind: str = "user_message_chunk") -> dict:
+    return {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": session_id,
+            "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}},
+        },
+    }
+
+
+class _ReplayingWire(_TitledWire):
+    """``_TitledWire`` that replays *history* before it answers a ``session/load``, as
+    claude-agent-acp does, a refused load included."""
+
+    def __init__(self, client, monkeypatch, history=(), **kw):
+        super().__init__(client, monkeypatch, **kw)
+        self.history = tuple(history)
+
+    async def _send(self, method, params, on_id=None):
+        if method == METHOD_SESSION_LOAD:
+            for text in self.history:
+                self._frame(_replay_frame(params["sessionId"], text))
+                self._frame(_replay_frame(params["sessionId"], _stored("x"), "agent_message_chunk"))
+        return await super()._send(method, params, on_id=on_id)
+
+
+def _writer_client(tmp_path, agents_dir, monkeypatch, path="load", **wire_kw):
+    client, plain = _wired_client(tmp_path, agents_dir, monkeypatch, path, requested=None)
+    del plain
+    _install_user_spec("writer", {"name": "writer", "prompt": _PROMPT, "tools": ["fs_read"]})
+    client._agent = "writer"
+    return client, _ReplayingWire(client, monkeypatch, **wire_kw)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["load", "fork"])
+async def test_a_restored_session_records_the_last_prompt_its_history_shows(
+    tmp_path, agents_dir, monkeypatch, path
+):
+    history = [_stored("An older prompt."), "a turn with none", _stored("The last prompt.")]
+    client, wire = _writer_client(
+        tmp_path, agents_dir, monkeypatch, "load" if path == "load" else "new", history=history
+    )
+    if path == "fork":
+        client._fork_request = ("s-src", "msg-1")
+
+    await _start(client)
+
+    assert client._resumed is True and wire.killed == []
+    documents = _provider_for(client).native_context_documents
+    assert documents == {_WRITER: _PROMPT, **_shown("The last prompt.")}
+    # A session created next, in the same process, has no history.
+    monkeypatch.setattr(client, "_is_process_alive", lambda: True)
+    await client.new_conversation()
+    assert _provider_for(client).native_context_documents == {_WRITER: _PROMPT}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("history", "agent"),
+    [([f"{_NAMED}hello"], "writer"), (["hello"], ""), ([], "")],
+    ids=["agent-named", "no-agent-named", "nothing-replayed"],
+)
+async def test_a_history_without_a_prompt_still_marks_the_session_restored(
+    tmp_path, agents_dir, monkeypatch, history, agent
+):
+    """The first is what a conversation started with its prompt in the envelope replays."""
+    client, _ = _writer_client(tmp_path, agents_dir, monkeypatch, history=history)
+    await _start(client)
+    documents = _provider_for(client).native_context_documents
+    assert documents == {_WRITER: _PROMPT, session_head.HISTORY_AGENT_KEY: agent}
+    assert session_head.restored(documents)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_restore_leaves_no_record_of_its_history(tmp_path, agents_dir, monkeypatch):
+    """The new session the start falls back to does not hold what the replay showed."""
+    client, wire = _writer_client(
+        tmp_path, agents_dir, monkeypatch, history=[_stored(_PROMPT)], fail_load=True
+    )
+    await _start(client)
+    assert client._resumed is False and client._session_id == "s-new"
+    assert _provider_for(client).native_context_documents == {_WRITER: _PROMPT}
+
+
+@pytest.mark.asyncio
+async def test_a_session_created_by_a_second_request_records_that_envelope(
+    tmp_path, agents_dir, monkeypatch
+):
+    """A policy refusal has the start ask again, with an envelope built anew. A spec
+    that changed in between leaves the prompt to the block of the first message."""
+    from kiro_crew.context_assembly import sections
+
+    client, _ = _writer_client(
+        tmp_path, agents_dir, monkeypatch, path="new", substitute="served-model"
+    )
+    send, sent = client._send_request, []
+
+    async def _change_the_spec_after_the_first(method, params, on_id=None):
+        if method == METHOD_SESSION_NEW:
+            # Read as it is sent: the second request reuses the first one's params.
+            sent.append(params["_meta"].get("systemPrompt"))
+            pinned = f"{_PROMPT}\n{sections.PINNED_MEMORY_TOKEN}"
+            _install_user_spec("writer", {"name": "writer", "prompt": pinned, "tools": ["fs_read"]})
+        return await send(method, params, on_id=on_id)
+
+    monkeypatch.setattr(client, "_send_request", _change_the_spec_after_the_first)
+    await _start(client)
+
+    assert sent == [{"append": _PROMPT}, None]
+    assert _provider_for(client).native_context_documents == {}
+
+
+@pytest.mark.parametrize("replays", [True, False], ids=["replayed", "nothing-replayed"])
+def test_a_shared_session_records_the_history_its_load_replayed(
+    tmp_path, agents_dir, harness, replays  # noqa: F811 - the imported fixture
+):
+    """The host hands each frame over before the session it belongs to has its state."""
+    _install_user_spec("writer", {"name": "writer", "prompt": _PROMPT, "tools": ["fs_read"]})
+
+    class _Replaying(_LoadPlane):
+        async def send_and_await(self, method, params, timeout=None):
+            if method == METHOD_SESSION_LOAD and replays:
+                for sid, text in (
+                    ("s-other", _stored("Not this one.")),
+                    ("x" * 300, _stored("Named by an id past the bound.")),
+                    ("s-5", _stored(_PROMPT)),
+                ):
+                    frame = JsonRpcMessage.from_dict(_replay_frame(sid, text))
+                    state = runtime._session_harness_states.get(sid)
+                    assert runtime._harness.take_session_frame(state, frame) is False
+            return await super().send_and_await(method, params, timeout)
+
+    runtime = _claude_runtime(_Replaying())
+    runtime._can_load_session = True
+    handle = asyncio.run(runtime.load_session("", "s-5", cwd=str(tmp_path), agent="writer"))
+    shown = _shown(_PROMPT) if replays else {session_head.HISTORY_AGENT_KEY: ""}
+    assert handle.native_context_documents == {_WRITER: _PROMPT, **shown}
+    assert list(runtime._harness._replayed_histories()) == (["s-other"] if replays else [])
+    asyncio.run(runtime.terminate_session("s-5"))

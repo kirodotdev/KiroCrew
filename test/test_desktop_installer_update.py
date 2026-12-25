@@ -726,6 +726,16 @@ class TestBootHandOff:
         assert boot["handoffs"] == []
         assert not update_next_start.handed_off(4242)
 
+    def test_the_new_version_running_drops_its_staged_installer(self, boot, monkeypatch):
+        update_next_start.arm("0.13.1")
+        desktop.staging_dir().mkdir(parents=True)
+        for name in ("0.13.1-KiroCrew-Setup.exe", "0.13.10-KiroCrew-Setup.exe", "notes.txt"):
+            (desktop.staging_dir() / name).write_bytes(b"MZ")
+        monkeypatch.setattr("kiro_crew.__version__", "0.13.1")
+        asyncio.run(update_boot_apply.apply_armed_update_at_boot())
+        kept = sorted(p.name for p in desktop.staging_dir().iterdir())
+        assert kept == ["0.13.10-KiroCrew-Setup.exe", "notes.txt"]
+
     def test_a_memory_copy_that_did_not_land_installs_nothing(self, boot, monkeypatch):
         from kiro_crew.platform import wheel_apply
 

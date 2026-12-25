@@ -702,6 +702,7 @@ class ResourceWakeDispatcher:
                 "Resource subscription paused",
                 f"{server_label(event.server)}: {security.redact(event.reason)}",
                 meta={"server": server_label(event.server)},
+                waits_on_person=True,  # it stays paused, over a restart too, until they act
             )
         except Exception as exc:  # noqa: BLE001 - the holder already logged the pause
             logger.warning(

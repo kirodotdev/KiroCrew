@@ -46,6 +46,7 @@ from urllib.parse import quote, urlencode
 
 from kiro_crew.agent_files import member_label
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.dashboard.slot_row_memo import is_option_note_row
 from kiro_crew.dashboard.system_notices import is_speech_row
 from kiro_crew.members import member_identity_for_session
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
@@ -56,7 +57,7 @@ MEMBER_CHANNEL = "system.member"
 
 # Strong references to in-flight publishes: the event loop keeps only weak ones,
 # so an unreferenced task can be collected before it runs.
-_pending: set[asyncio.Task[None]] = set()
+_pending: set[asyncio.Task[Any]] = set()
 
 
 def is_member_message(msg: dict[str, Any]) -> bool:
@@ -94,9 +95,32 @@ def _resolve(slot_key: str) -> tuple[dict[str, str], str] | None:
     return member, member_label(name, KiroCrewConfig.load().agents.get(name))
 
 
-def _publish(state: Any, slot_key: str, text: str, member: dict[str, str], title: str) -> None:
+def _publish(
+    state: Any,
+    slot_key: str,
+    text: str,
+    member: dict[str, str],
+    title: str,
+    reply_ts: str = "",
+) -> None:
     from kiro_crew.dashboard.member_waiting import chip_bar_options
+    from kiro_crew.dashboard.slot_row_memo import _strip_inline_thinking
+    from kiro_crew.notifications import inbox
 
+    smart = inbox.enabled()
+    # A reply the thread already moved past (the person answered it, or a newer reply
+    # landed while this note's lookups ran) waits on no one: with Smart notification
+    # on it is published held. Off, delivery is as it always was.
+    # The choices the thread offers: a marker inside hidden thinking offers none.
+    shown = _strip_inline_thinking(text) if smart else text
+    offers = bool(chip_bar_options(shown)) and not (
+        smart and _thread_moved_past(state, slot_key, reply_ts)
+    )
+    # Whatever the setting is now: a wait stamped while it was on is still over.
+    try:
+        _settle_earlier_replies(state, slot_key, reply_ts)
+    except Exception:  # noqa: BLE001 -- settling must never cost the new note
+        logger.debug("could not settle earlier Bot reply notes", exc_info=True)
     try:
         payload = payload_from_legacy(
             "agent",
@@ -109,7 +133,13 @@ def _publish(state: Any, slot_key: str, text: str, member: dict[str, str], title
             publisher_session=slot_key,
             # A reply ending in [OPTIONS:] waits on the user to choose (the same
             # reading "Waiting on you" makes), so Do Not Disturb does not hold it.
-            dnd_exempt=bool(chip_bar_options(text)),
+            dnd_exempt=offers,
+            # The reply this note mirrors, so the inbox lists its wait once
+            # (``inbox.same_wait``), and whether it offers choices, read from the
+            # whole reply now (the stored body may be cut or redacted). The reply is
+            # named only while Smart notification is on: off, nothing reads this note
+            # when the reply is answered, as it always was.
+            **inbox.wait_fields(reply_ts=reply_ts[:64] if smart else "", offers_choices=offers),
         )
         payload.group_key = slot_key
         state.notification_bus.push(payload)
@@ -117,12 +147,75 @@ def _publish(state: Any, slot_key: str, text: str, member: dict[str, str], title
         logger.warning("could not publish a Bot message note for slug=%r", member.get("slug"))
 
 
-async def _resolve_and_publish(state: Any, slot_key: str, text: str) -> None:
+def _thread_moved_past(state: Any, slot_key: str, reply_ts: str) -> bool:
+    """Whether *slot_key* holds a person's row or a newer reply after the reply *reply_ts*.
+
+    Stamps of one slot come from one writer in one format and only move forward
+    (``history_schema.monotonic_transcript_ts``), so they compare as strings.
+    """
+    if not reply_ts:
+        return False
+    slot = getattr(state, "_slots", {}).get(slot_key)
+    # The rows already in memory: a window not loaded yet is never read here, on the
+    # event loop, and a thread whose rows are not loaded has not moved on in them.
+    loaded = getattr(slot, "loaded_messages", None)
+    for row in reversed(loaded() if callable(loaded) else []):
+        ts = str(row.get("ts") or "")
+        if ts <= reply_ts:
+            return False
+        # A follow-up note chip's row is the person's pick, as ``settle_answered`` reads it.
+        if row.get("role") == "user" or is_option_note_row(row) or is_member_message(row):
+            return True
+    return False
+
+
+def _settle_earlier_replies(state: Any, slot_key: str, reply_ts: str = "") -> None:
+    """Read every unread note an earlier reply of *slot_key* left waiting.
+
+    A newer reply in the thread means the earlier one's wait is over: the person
+    answered it, in the inbox or in the chat, or the Bot moved on. Only notes that
+    name their reply (``reply_ts``) are read, so a note this thread got any other
+    way is left alone, and only a reply older than *reply_ts*, so a note published
+    late never reads the note of a reply newer than its own. One the person marked
+    unread is theirs to keep (``inbox_settle.asks``).
+    """
+    from kiro_crew.dashboard.inbox_settle import asks
+
+    def _earlier(note: dict[str, Any]) -> bool:
+        # Only a reply that offered choices, as its publisher recorded from the whole
+        # reply (``offers_choices``; the stored body may be cut): a newer reply ends
+        # that wait. Any other waiting reply (a channel raised to critical) stays unread.
+        return (
+            note.get("channel") == MEMBER_CHANNEL
+            and note.get("slot") == slot_key
+            and bool(note.get("reply_ts"))
+            and (not reply_ts or str(note.get("reply_ts")) < reply_ts)
+            and note.get("offers_choices") is True
+            and asks(state, note)
+        )
+
+    # Named by stamp now, before the new note lands, so the read never takes it.
+    earlier = {n.get("ts") for n in state._notification_log if _earlier(n)}
+    if not earlier:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    # Saved first, then read in memory and announced; a Mark unread that arrives meanwhile wins.
+    task = loop.create_task(
+        state.acknowledge_visible_notifications(lambda note: note.get("ts") not in earlier)
+    )
+    _pending.add(task)
+    task.add_done_callback(_pending.discard)
+
+
+async def _resolve_and_publish(state: Any, slot_key: str, text: str, reply_ts: str = "") -> None:
     try:
         # Blocking file IO (the slot's dm.json binding, the crew config): off the event loop.
         resolved = await asyncio.to_thread(_resolve, slot_key)
         if resolved is not None:
-            _publish(state, slot_key, text, *resolved)
+            _publish(state, slot_key, text, *resolved, reply_ts=reply_ts)
     except Exception:  # noqa: BLE001 -- a note must never surface into the turn
         logger.debug("Bot message note failed", exc_info=True)
 
@@ -164,13 +257,14 @@ def post_member_message(state: Any, slot_key: str, msg: dict[str, Any]) -> None:
     if not is_member_message(msg):
         return
     text = msg["content"]
+    reply_ts = str(msg.get("ts") or "")
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         resolved = _resolve(slot_key)
         if resolved is not None:
-            _publish(state, slot_key, text, *resolved)
+            _publish(state, slot_key, text, *resolved, reply_ts=reply_ts)
         return
-    task = loop.create_task(_resolve_and_publish(state, slot_key, text))
+    task = loop.create_task(_resolve_and_publish(state, slot_key, text, reply_ts))
     _pending.add(task)
     task.add_done_callback(_pending.discard)

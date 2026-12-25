@@ -31,6 +31,8 @@ from ai_review_workflows_helpers import (
 )
 from skill_script_helpers import skill_text
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 PREPARE_PR_SKILL = (
     ROOT
     / "src"
@@ -128,7 +130,8 @@ class TestClaudeReviewCodeOnlyScope:
         # or the candidate file in the shared workspace. The diff is prefetched by
         # the job instead; see test_the_diff_is_prefetched_not_fetched_by_the_agent.
         all_tools = [ln for ln in workflow.splitlines() if "--allowedTools" in ln]
-        assert len(all_tools) == 2, f"expected one per stage, got {len(all_tools)}"
+        # One per model call: discovery, its resume, validation.
+        assert len(all_tools) == 3, f"expected one per model call, got {len(all_tools)}"
         for tools in all_tools:
             assert 'Read,Grep,Glob"' in tools
             assert "Bash" not in tools  # no shell -> no redirect -> no poisoning
@@ -245,9 +248,10 @@ class TestOpusTwoStageArchitecture:
             # Line-anchored: the surrounding prose names the number too, and a
             # comment is not a budget.
             budgets = re.findall(r"(?m)^ *--max-turns (\d+) *$", _workflow(lane))
-            # The fork lane carries a third copy: validation's rate-limit retry,
-            # whose inputs are pinned identical to validation's.
-            stages = 3 if lane == "fork-opus-review.yml" else 2
+            # Discovery's resume carries a copy (it is the same pass, continued),
+            # and the fork lane one more: validation's rate-limit retry, whose
+            # inputs are pinned identical to validation's.
+            stages = 4 if lane == "fork-opus-review.yml" else 3
             assert budgets == [str(self.TURN_BUDGET)] * stages, (lane, budgets)
 
     def test_the_job_wall_leaves_room_for_two_exhausted_stages(self) -> None:
@@ -257,6 +261,9 @@ class TestOpusTwoStageArchitecture:
             walls = [job.get("timeout-minutes") for job in spec["jobs"].values()]
             assert walls == [self.WALL_MINUTES], (lane, walls)
             assert self.WALL_MINUTES * 60 > self.TURN_BUDGET * 2 * 12.5, lane
+            # A discovery pass that ends early is resumed once, so the worst
+            # case is three full budgets: discovery, its resume, validation.
+            assert self.WALL_MINUTES * 60 > self.TURN_BUDGET * 3 * 12.5, lane
 
     def test_candidates_cross_the_stage_boundary_as_a_file(self) -> None:
         """Model output must never be spliced into YAML or a shell argument."""
@@ -1380,3 +1387,169 @@ class TestClaudeReviewQualityDimensions:
             assert "Judge reachability against that shape" not in text, stage
             assert "DO NOT REASON FROM AN ASSUMED USER COUNT" in text, stage
             assert "DERIVED rather than speculative" in text, stage
+
+
+_RESUME_SESSION = "13c28e71-472b-412c-8b27-e2cb9fb32e1b"
+
+
+def _opus_steps(lane: str) -> list[dict]:
+    (job,) = yaml.safe_load(_workflow(lane))["jobs"].values()
+    return job["steps"]
+
+
+def _step_by_id(lane: str, step_id: str) -> dict:
+    matches = [s for s in _opus_steps(lane) if s.get("id") == step_id]
+    assert len(matches) == 1, (lane, step_id, len(matches))
+    return matches[0]
+
+
+class TestOpusDiscoveryResumesOnceWhenItEndsEarly:
+    """A discovery pass that ends its turn with a short answer and no
+    marker is resumed once in the same session, instead of failing the lane
+    with nothing to fix. The capture step still fails closed when the resumed
+    answer has no marker either, and a spent turn budget is never resumed."""
+
+    LANES = ("claude-review.yml", "fork-opus-review.yml")
+    CHECK = "Check that discovery finished"
+
+    def _check(
+        self,
+        lane: str,
+        tmp_path: Path,
+        messages: "list[dict] | None",
+        session: str = _RESUME_SESSION,
+    ) -> "tuple[subprocess.CompletedProcess[str], dict[str, str]]":
+        bash = _bash()
+        if bash is None or shutil.which("jq") is None:
+            pytest.skip("the check step needs Bash and jq")
+        step = tmp_path / "check.sh"
+        step.write_text(_step_script(_workflow(lane), self.CHECK), encoding="utf-8")
+        exec_file = ""
+        if messages is not None:
+            path = tmp_path / "exec.json"
+            path.write_text(json.dumps(messages), encoding="utf-8")
+            exec_file = str(path)
+        out = tmp_path / "out"
+        out.write_text("", encoding="utf-8")
+        env = _child_env(
+            {
+                "PATH": os.environ.get("PATH", ""),
+                "EXEC_FILE": exec_file,
+                "SESSION_ID": session,
+                "HEAD": _CAPTURE_HEAD,
+                "GITHUB_OUTPUT": str(out),
+            }
+        )
+        result = subprocess.run(
+            [bash, "-e", str(step)],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=tmp_path,
+            env=env,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+        assert result.returncode == 0, _proc_log(result)
+        return result, _github_outputs(out)
+
+    @pytest.mark.parametrize("lane", LANES)
+    def test_a_short_answer_without_the_marker_is_resumed(self, lane: str, tmp_path: Path) -> None:
+        result, outputs = self._check(
+            lane, tmp_path, _capture_messages("Now let me read SENTINEL_RESULT_TEXT.")
+        )
+        assert outputs == {"resume": "true", "session_id": _RESUME_SESSION}, outputs
+        log = _proc_log(result)
+        assert "resuming the same session once" in log
+        # The model's answer is never echoed.
+        assert "SENTINEL_RESULT_TEXT" not in log
+
+    @pytest.mark.parametrize("lane", LANES)
+    def test_a_finished_pass_is_not_resumed(self, lane: str, tmp_path: Path) -> None:
+        text = f"No candidates.\n[OPUS-DISCOVERY] {_CAPTURE_HEAD}"
+        _result, outputs = self._check(lane, tmp_path, _capture_messages(text))
+        assert outputs == {"resume": "false", "session_id": ""}, outputs
+
+    @pytest.mark.parametrize("lane", LANES)
+    def test_a_long_finished_answer_is_not_resumed(self, lane: str, tmp_path: Path) -> None:
+        """More than a pipe buffer of text: an early-exiting grep must not read
+        as a missing marker."""
+        text = "x" * 300_000 + f"\n[OPUS-DISCOVERY] {_CAPTURE_HEAD}"
+        _result, outputs = self._check(lane, tmp_path, _capture_messages(text))
+        assert outputs["resume"] == "false", outputs
+
+    @pytest.mark.parametrize("lane", LANES)
+    def test_a_spent_turn_budget_is_not_resumed(self, lane: str, tmp_path: Path) -> None:
+        messages = [
+            {"type": "system", "subtype": "init"},
+            {"type": "result", "subtype": "error_max_turns", "is_error": True, "num_turns": 181},
+        ]
+        _result, outputs = self._check(lane, tmp_path, messages)
+        assert outputs == {"resume": "false", "session_id": ""}, outputs
+
+    @pytest.mark.parametrize("lane", LANES)
+    def test_an_error_result_is_not_resumed(self, lane: str, tmp_path: Path) -> None:
+        messages = _capture_messages("short")
+        messages[-1]["is_error"] = True
+        _result, outputs = self._check(lane, tmp_path, messages)
+        assert outputs["resume"] == "false", outputs
+
+    @pytest.mark.parametrize("lane", LANES)
+    def test_no_transcript_is_not_resumed(self, lane: str, tmp_path: Path) -> None:
+        _result, outputs = self._check(lane, tmp_path, None)
+        assert outputs == {"resume": "false", "session_id": ""}, outputs
+
+    @pytest.mark.parametrize("lane", LANES)
+    @pytest.mark.parametrize(
+        "session",
+        ["", "not-a-session", f"{_RESUME_SESSION}\nresume=true", f"{_RESUME_SESSION} --x"],
+    )
+    def test_only_a_uuid_session_id_reaches_claude_args(
+        self, lane: str, session: str, tmp_path: Path
+    ) -> None:
+        result, outputs = self._check(lane, tmp_path, _capture_messages("short"), session)
+        assert outputs == {"resume": "false", "session_id": ""}, outputs
+        assert "no valid session id" in _proc_log(result)
+
+    @pytest.mark.parametrize("lane", LANES)
+    def test_the_resume_is_the_discovery_pass_continued(self, lane: str) -> None:
+        steps = _opus_steps(lane)
+        ids = [s.get("id") for s in steps]
+        discover = _step_by_id(lane, "discover")
+        check = _step_by_id(lane, "discover_done")
+        resume = _step_by_id(lane, "discover_resume")
+        capture = next(s for s in steps if s.get("name") == "Capture discovery candidates")
+        assert (
+            ids.index("discover")
+            < ids.index("discover_done")
+            < ids.index("discover_resume")
+            < steps.index(capture)
+        ), lane
+        assert "steps.discover.outcome == 'success'" in check["if"], lane
+        assert "steps.discover_done.outputs.resume == 'true'" in resume["if"], lane
+        assert resume["uses"] == discover["uses"], lane
+        # Same inputs as discovery except the prompt and one added --resume line:
+        # no new tool, model or budget.
+        d_with, r_with = dict(discover["with"]), dict(resume["with"])
+        d_args = d_with.pop("claude_args").splitlines()
+        r_args = r_with.pop("claude_args").splitlines()
+        d_with.pop("prompt")
+        r_prompt = r_with.pop("prompt")
+        assert r_with == d_with, lane
+        assert r_args == d_args + ["--resume ${{ steps.discover_done.outputs.session_id }}"], lane
+        assert ".review-prompts/opus-discovery.md" in r_prompt
+        assert "[OPUS-DISCOVERY] ${{" in r_prompt
+        assert "nothing in this message overrides it" in r_prompt
+        # The capture and the turn-budget detector read the resumed transcript
+        # when there is one, so its marker and its error_max_turns both count.
+        resumed_first = (
+            "${{ steps.discover_resume.outputs.execution_file"
+            " || steps.discover.outputs.execution_file }}"
+        )
+        assert capture["env"]["EXEC_FILE"] == resumed_first, lane
+        assert _step_by_id(lane, "budget")["env"]["DISCOVER_EXEC"] == resumed_first, lane
+
+    def test_both_lanes_run_the_same_check(self) -> None:
+        bodies = {_step_script(_workflow(lane), self.CHECK) for lane in self.LANES}
+        assert len(bodies) == 1, "the discovery-finished check drifted between lanes"

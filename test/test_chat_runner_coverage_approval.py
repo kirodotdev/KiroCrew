@@ -32,7 +32,7 @@ from chat_runner_coverage_helpers import (
 )
 
 from kiro_crew import hooks, name_grant, person_ask
-from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard import chat_runner, deferred_approvals
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.trust_patterns import (
     GrantDeadline,
@@ -620,6 +620,8 @@ class TestRunChatAutoApproveRungs:
                 chat_runner, "_name_grant_refusal_off_loop", new=AsyncMock(return_value=refusal)
             ) as pattern_check,
             patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
+            # A card the turn goes on from is born open, budget or none.
+            patch.object(deferred_approvals, "deferral_key", return_value=""),
         ):
             await _drive(state, slot)
 

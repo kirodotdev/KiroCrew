@@ -80,7 +80,7 @@ from kiro_crew.acp.types import (
     model_registry_namespace,
 )
 from kiro_crew.agent import DerivedSpecSnapshot
-from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.agent_sdk.capabilities import SubagentRun, capabilities_for
 from kiro_crew.config.paths import KEYLESS_WORK_DIR_NAME, config_dir
 from kiro_crew.mcp_gateway.claim import mint_stub_session_token
 
@@ -223,6 +223,7 @@ class AcpClient:
         shared_scratch: Path | None = None,
         side_read_only: bool = False,
         include_memory: bool = True,
+        subagent_run: SubagentRun = "",
     ):
         if work_dir:
             self._work_dir = Path(work_dir)
@@ -245,12 +246,13 @@ class AcpClient:
         self._sandbox_mode = sandbox_mode
         self.memory_mode = "persistent"
         self._acp_backend = acp_backend
-        # The permission mode the caller asked for, the Side Chat read-only flag and
-        # the memory flag: carried for the backend client classes that read them
-        # (``client_claude``). None = nothing asked for a mode.
+        # The permission mode the caller asked for, the Side Chat read-only flag, the
+        # memory flag and the kind of sub-agent run: carried for the backend client
+        # classes that read them (``client_claude``). None = nothing asked for a mode.
         self._permission_mode = permission_mode
         self._side_read_only = side_read_only
         self._include_memory = include_memory
+        self._subagent_run = subagent_run
         # The session tree's work directory when this client is a DEDICATED
         # subagent process spawned on a parent's behalf: re-validated at spawn
         # (``agent_scratch.shared_scratch_window``) and mounted as a second
@@ -776,6 +778,8 @@ class AcpClient:
         self._steer_turn: _ConcurrentSteerTurn | None = None
         self._orphan_steers: set[int] = set()
         self._orphan_steers_process: Any = None
+        # From the write of a prompt until its answer is read; an error is no answer.
+        self.prompt_unanswered = False
         self._turn_permission_denied = False
         # Serializes whole read turns on this client's single stdout StreamReader.
         # An asyncio StreamReader permits exactly ONE waiting reader; the shared

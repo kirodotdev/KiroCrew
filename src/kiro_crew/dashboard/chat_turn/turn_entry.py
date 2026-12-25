@@ -382,15 +382,21 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         slot._turn_channel_narrowed = False
         slot._turn_run_from_channel = False
         slot._turn_foreign_steered = False
+        slot._turn_steered = False
         # One of a Bot's own check-ins, from this turn's own dispatch
         # (``mate_welcome.dispatch_hidden_turn``), never from the slot.
         slot._turn_goal_checkin = turn._goal_checkin is True
         bind_turn_slot(slot)
         slot._turn_channel_origin = bool(_directive_channel_origin)
         slot._turn_user_sent = bool(_directive_user_origin) and not _directive_channel_origin
-        # A retry or continuation the runner queued carries user origin but is
-        # not a new message; a cron's turn is never counted, whatever it carries.
-        if slot._turn_user_sent and not _synthetic_recovery_turn and _turn_actor != "cron":
+        # A retry or continuation the runner queued, or a late approval passed on,
+        # carries user origin but is not a new message; a cron's turn is never
+        # counted, whatever it carries.
+        if (
+            slot._turn_user_sent
+            and not (_synthetic_recovery_turn or turn._approval_opener)
+            and _turn_actor != "cron"
+        ):
             Stats().inc_message_admitted()
         # The owner mark comes from THIS turn's own call (`_directive_owner_origin`,
         # passed by a dashboard handler or the queue drain), never from the slot: a
@@ -409,12 +415,14 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         elif not (_kas_wake_turn or _synthetic_recovery_turn):
             # A recovery goes on with the work of the turn before it, an outside one's too.
             end_outside_mark(state, slot, turn.message)
+        _vouched = creator_vouches(state, slot, turn._live_sender_key)
+        turn._vouched_sender = turn._live_sender_key if _vouched else ""
         note_turn_opener(
             slot,
             _crew_log_actor,
             slot._turn_owner_sent,
             background=_kas_wake_turn,
-            creator_sent=creator_vouches(state, slot, turn._live_sender_key),
+            creator_sent=_vouched,
             outside_text=opener_is_outside(turn),
         )
         if _kas_wake_turn and wake_withholds_grants(slot):
@@ -437,6 +445,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         from kiro_crew.autonudge import release_approval_hold_for
 
         release_approval_hold_for(slot.key, why="a new turn started in the session", arm=False)
+    else:
+        # The outermost frame asked whether the sender is the creator, and handed it on.
+        turn._vouched_sender = turn._live_sender_key
     # Dispatch appends the triggering row before entering this runner. Freeze
     # that row now, before await points, prompt expansion or new deliveries.
     _current_replay_message = _current_message
@@ -987,6 +998,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # ``_pending_steers``, so they do not lift it.
     _person_steered_turn = False
     turn._person_steered_turn = _person_steered_turn
+    turn._steer_break_owed = None
     # Post-terminal text chunks that arrived while a steer was pending: streamed by
     # _release_held_text (stream_chunks) at the steer's echo or before the next tool
     # call, dropped if the turn ends and requeues the steer.

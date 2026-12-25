@@ -269,6 +269,14 @@ def _plan_entries(zf: zipfile.ZipFile) -> list[tuple[zipfile.ZipInfo, list[str],
     for info in infos:
         if info.volume:
             raise _refuse("spanned archives are not allowed")
+        # ``zipfile`` rewrites ``filename``: it cuts the name at a NUL and, on
+        # Windows, turns a backslash into ``/``. Test the name as the zip
+        # stores it. The path still comes from ``filename``, which is the
+        # entry's Unicode Path name when the zip carries one.
+        if "\x00" in info.orig_filename:
+            raise _refuse("entry name has a control character")
+        if "\\" in info.orig_filename:
+            raise _refuse("entry name contains a backslash")
         segments = _entry_segments(info.filename)
         kind = _entry_kind(info)
         key = unicodedata.normalize("NFC", ZIP_SEP.join(segments)).casefold()

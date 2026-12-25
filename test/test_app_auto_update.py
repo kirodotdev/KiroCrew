@@ -691,8 +691,11 @@ class _State:
         self.crons = None
         self.notes: list[tuple[str, str, dict]] = []
 
-    def notify(self, kind, title, body, *, meta=None, url=None, actions=None, channel=None):
+    def notify(
+        self, kind, title, body, *, meta=None, url=None, actions=None, channel=None, waits_on_person
+    ):
         extra = {"body": body, "meta": meta, "url": url, "actions": actions}
+        extra["waits"] = waits_on_person
         self.notes.append((title, channel, extra))
 
 
@@ -742,6 +745,7 @@ class TestUpdateOne:
         assert calls[0]["caller"] == "app_auto_update"
         assert [(t, c) for t, c, _ in state.notes] == [("my-app updated to 1.1.0", "system.apps")]
         assert state.notes[0][2]["url"] == "/apps/detail/my-app"
+        assert state.notes[0][2]["waits"] is False
         assert auto_update.read_ledger()["my-app"] == {"version": "1.1.0", "outcome": "updated"}
 
     @pytest.mark.asyncio
@@ -783,7 +787,7 @@ class TestUpdateOne:
         assert extra["actions"] == [
             {"id": "review", "label": "Review update", "url": "/apps/detail/my-app"}
         ]
-        assert extra["meta"]["needsConsent"] is True
+        assert extra["meta"]["needsConsent"] is True and extra["waits"] is True
         assert auto_update.already_settled(auto_update.read_ledger(), _CAND)
 
     def test_a_consent_note_leads_with_the_permissions_it_adds(self):

@@ -432,6 +432,10 @@ async def _stop_services_and_sessions(
     from kiro_crew.channel_host.auto_boot import stop_auto_events
 
     await stop_auto_events(self)
+    if getattr(self, "_inbox_tasks", None):
+        from kiro_crew.channel_host.inbox_worker import stop_inboxes
+
+        await stop_inboxes(self)
 
     # Stop the pooled MCP gateway broker + its backends. gatewayd is
     # spawned with start_new_session (and no PR_SET_PDEATHSIG), so it and its
@@ -1075,6 +1079,10 @@ async def _shutdown_and_exit(
     marking = getattr(self, "_ctrl_c_marking", None)
     if marking is not None:
         await asyncio.to_thread(marking.join, _CTRL_C_MARK_WAIT_SECS)
+    if self.dashboard_state:
+        from kiro_crew.dashboard import kept_wake_marks  # loaded with the dashboard
+
+        await kept_wake_marks.save_at_exit(self.dashboard_state)
     await self._park_if_force_exit_claimed()
     os._exit(exit_code)
 

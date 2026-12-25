@@ -480,6 +480,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # the system notification, the top-bar pill). Settings → About writes it; a
     # required update is shown either way.
     "dashboard.update_reminders": {"type": "bool"},
+    "dashboard.smart_notification": {"type": "bool"},
     # Default shell for the built-in terminal panel (Settings → Display →
     # Terminal). "" = unset, use $SHELL / the platform default. The executable
     # check lives as an off-loop special case in the PATCH handler (a PATH
@@ -669,6 +670,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # Memory → Repeated failures: the opt-in weekly bell note
     # (dashboard/repeated_failures_notice.py). Default OFF in MemoryConfig.
     "memory.repeated_failures_notice": {"type": "bool"},
+    # Settings -> Memory: the chat line naming a contradiction-sweep removal
+    # (handlers/cron_lesson_supersede.py). Default OFF in MemoryConfig.
+    "memory.show_lesson_sweep_notice": {"type": "bool"},
     # Pinned memory (``pinned_memory.py``): curated so a setting.change card can
     # turn it on or off, as the Settings -> Memory switch already can (the
     # Advanced row links to that switch). ``resettable`` keeps the reset it had as

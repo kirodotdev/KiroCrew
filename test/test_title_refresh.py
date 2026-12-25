@@ -537,7 +537,7 @@ class TestOriginRecording:
     @pytest.mark.asyncio
     async def test_definitive_fallback_records_auto_origin(self, monkeypatch):
         async def _fake_generate(_state, _messages, *, session_key: str = ""):
-            return ""  # SKIP
+            return chat_title._NO_TOPIC
 
         async def _noop(*_a, **_kw):
             return None

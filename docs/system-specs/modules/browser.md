@@ -357,7 +357,7 @@ as `HelperError` with Harness's own one-line message; `HarnessNotInstalled` and
 **The supervisor.** `HarnessSupervisor` (one per gateway, `get_supervisor(home)`)
 brings browser, relay, daemon and worker up in `ensure()` (serialised: a second
 caller waits for the first), reports `status()` (`installed`, `version`,
-`wanted_version`, `browser {kind, headless}`, `connection`
+`wanted_version`, `browser {kind, headless, reason?}`, `connection`
 `connected|waiting_allow|disconnected|error`, `detail`, `agent_tabs`, `chromium`
 `{version, platform, build, present, executable}`),
 and stops all of it in `stop()`. `waiting_allow` has no deadline because the
@@ -430,6 +430,34 @@ child only, never its descendants, and carries no command line or path.
 
 A snap-packaged Chromium is skipped: snap confinement breaks the debugging port.
 
+On Linux the user-data directory follows the binary found: Chromium reads `chromium`,
+every other reads `google-chrome`. A link goes by the name nearest the program that
+tells the product: the program's own, its folder's (`/usr/lib/chromium/chrome`), then
+each link's on the way back. Neither reads the other's, so "Your Chrome" never
+attaches to the other product. It is looked for
+under `$CHROME_CONFIG_HOME`, then `$XDG_CONFIG_HOME` (each only when absolute), then
+`~/.config`. Each that exists is checked in that order, and the first with a live
+debugging port that may be attached is used. `~/.config` stays in the list when a
+variable is set because the variables are the gateway's own, and a browser started
+from the desktop may not carry them.
+
+**A Linux gateway started outside the login** (`browser_harness/desktop_session.py`).
+The installed system service names no `DISPLAY` or `WAYLAND_DISPLAY`. Discovery then
+asks the user's systemd manager for the live desktop session
+(`platform_compat._user_manager_desktop_session`, the lookup "Show in file manager"
+uses), and a live one counts as a display. A windowed Kiro's Chromium is started with
+that session's variables where the gateway's own environment lacks them. The service
+starts before anyone signs in, so its warm headless Chromium predates the desktop:
+`ensure()` replaces it once discovery would pick a windowed browser, only while no chat
+window has a worker, tab or browser context in it or is making one. One in use is kept;
+a request still asking for the browser does not count as use. The lookup keeps
+its answer for 30 s; before a start or such a replacement, `ensure()` asks again when
+that answer is "no session", so a chat right after the login finds it. The startup warm
+itself ignores a login that lands while it runs (`login_ignored`), so it never opens a
+window or Chrome's Allow sheet; the next `browser` call or Test finds the desktop. The
+startup install and the repair ignore the login too, so such a host always gets Kiro's
+Chromium: Automatic falls back to it when Chrome's remote debugging is off.
+
 **Old libcups: the headless shell.** The full Chrome for Testing build links
 `libcups.so.2` and binds every symbol at load, so on a Linux host whose libcups
 lacks `ippValidateAttributes`, `cupsFindDestDefault`, `cupsFindDestSupported` or
@@ -493,6 +521,14 @@ each launch the supervisor removes the profile's session files
 pages from closed chats are not reopened; cookies and logins are kept. The
 user's own Chrome or Edge is never touched. `browser.choice` (`auto|user_chrome|kiro_chromium|headless`)
 overrides the order by hand.
+
+**A gateway inside WSL.** WSL is a Linux host to the order: it looks for a Linux
+Chrome only and never probes or drives the Windows Chrome or Edge under `/mnt/c`.
+When `auto` or `user_chrome` then falls back to Kiro's Chromium with no Linux Chrome
+found (with or without a display, or under a Linux Chrome policy that turns
+debugging off), the choice carries `reason` (`discover.WSL_REASON`, detected with
+`sandbox_probe.is_wsl`), and Settings -> Browser shows it verbatim under the main
+card. Which browser is chosen does not change.
 
 **Private-network addresses (`browser.local_network_access`, on by default).**
 Chromium's Local Network Access check asks a page in the public address space for
@@ -1584,6 +1620,14 @@ The note never carries page content, is never logged on the input path, and is
 recorded on the turn replay as the person's event (`actor: user`, label
 `You handed back: <choice> - <note>`), cleaned like every label.
 
+**A hand-back ends a waiting quick ask.** When the person folds an ask's sheet,
+takes over with the card's own Take over and hands back, the release route settles
+the ask `passed` before it opens the lock (`browser_ask.handed_back`), so the sheet
+does not return and the agent looks at the page. Past the ask's deadline it settles
+`timed_out` instead. A `confirm` ask stays open: only
+the person's Confirm presses its button. A takeover started from the ask itself is
+settled by the ask's poll (`browser_ask._tick`).
+
 ### The live card
 
 One card per turn, attached to the turn's first `browser` call (anchor =
@@ -1947,6 +1991,12 @@ never the gateway's port; applied to `navigate`, to `http_get`'s URL and to the
 URL a new tab opens with). It then posts `{session_key, op, args}` to `POST /api/browser/op` (strict,
 internal-secret only) and renders the gateway's answer. It holds no state.
 
+An op's arguments are read only from `args`, here and by the approval card and the
+site grants. A call that puts them beside `op` runs without them, and its result names
+the ones nothing read and shows the call's shape (`_beside_op_note`; keys only, never
+values). A `navigate` or `http_get` whose URL stood there gets that note instead of the
+URL gate's refusal, because no page was refused.
+
 #### One door: `run_browser_op`
 
 The route's body is `dashboard/handlers/browser_ops.run_browser_op(session_key, op,
@@ -2216,7 +2266,19 @@ web-component login form). The
 `{{BROWSER_BEGIN}}..{{BROWSER_END}}` section of `config/prompt.md` and every
 builtin skill that drove a browser (`web-browse`, `web-verify`, `web-preview`,
 `browser-auth`, and the rest) speak only of this tool; `browser-auth` is "take
-over to sign in".
+over to sign in". That section keeps the decision, gate, takeover and ref rules
+and an op index naming every op in `ops.OPS` (`test_prompt_compact_contract.py`);
+each op's mechanics are the tool's own description, which reaches the model whole
+once the tool is loaded (Claude Code 2.1.356 through `ToolSearch`, checked against
+a local mock). Claude Code with Tool Search off (`ENABLE_TOOL_SEARCH=false`, which
+Kiro Crew never sets) cuts an MCP description at 4,096 characters: the `read`,
+`fill`, `upload` and `wait_for` details sit before that cut, and the index keeps
+the args of each op whose signature sits past it (`tabs`, `set_appearance`,
+`resize`, `js`, `cdp`, `iframe_target`, `http_get`). Three are left out, as the
+prompt always left them: `dialog`, whose `dialog_open` refusal names its args
+when a dialog holds the page, and `reflex` and `ask`, whose arg tables only the
+description holds. The test computes the past-the-cut set from the description,
+so an op the description moves past the cut has to join the index.
 
 **What the outline walks.** A `display: contents` wrapper, and a 0 x 0 box that
 hides nothing (not `display: none` or `visibility: hidden`, no clipping overflow,
@@ -2639,9 +2701,11 @@ Chromium (`config_watch`); the person's own Chrome or Edge gets no mapping. The 
 loopback entries. The list is read fresh
 per call and fails closed to empty. The agent cannot extend it: `config.json` is
 read-only inside the sandbox and `PUT /api/dashboard/config` does not accept the
-key. Link and history landings are checked again before a page read, input or
-live-card follow with the same gate, so an unlisted private destination is blanked
-and refused rather than being operated through a link.
+key. Nothing shows a chat what the list holds, so the prompt's Browser section and
+the `web-browse` skill have the agent try `navigate` instead of guessing, and the
+refusal names the setting. Link and history landings are checked again before a
+page read, input or live-card follow with the same gate, so an unlisted private
+destination is blanked and refused rather than being operated through a link.
 
 The dashboard is refused under every name the gateway trusts as itself, not only
 its loopback port: a public URL whose origin (scheme, host, port, compared after

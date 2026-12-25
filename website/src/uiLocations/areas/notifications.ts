@@ -101,4 +101,18 @@ export const LOCATIONS = {
       },
     ],
   },
+  // The bell's inbox (NotificationInbox), drawn in the feed's place only while
+  // Smart notification is on: the list of what waits on the person.
+  'notifications.inbox.list': {
+    kind: 'list',
+    label: { from: 'attr', attr: 'aria-label', key: 'components.notifications.notificationInbox.title' },
+    terms: {
+      en: ['what is waiting on me', 'pending approvals', 'questions waiting for me', 'answer from the bell'],
+      'zh-CN': ['等我处理的事', '待审批', '等我回答的问题'],
+    },
+    placements: [{
+      surface: 'shell', parent: 'shell.notifications', entry: 'content',
+      requires: [{ kind: 'condition', id: 'smart_notification_on' }],
+    }],
+  },
 } as const satisfies UiLocationArea

@@ -2,22 +2,6 @@
 # From 15 run(s). Each listed file runs on the shard named; every
 # other file keeps its path-hash shard (scripts/ci_file_shards.py).
 # shards: 8
-2 src/kiro_crew/apps/builtins/auto_improvement/tests/test_agent_discovery_focus.py
-1 src/kiro_crew/apps/builtins/auto_improvement/tests/test_ai_agent_runner_coverage.py
-1 src/kiro_crew/apps/builtins/auto_improvement/tests/test_ai_spine_driver_coverage.py
-5 src/kiro_crew/apps/builtins/auto_improvement/tests/test_ai_spine_gate_fence.py
-3 src/kiro_crew/apps/builtins/auto_improvement/tests/test_auto_improvement_members.py
-4 src/kiro_crew/apps/builtins/auto_improvement/tests/test_candidate_admission.py
-1 src/kiro_crew/apps/builtins/auto_improvement/tests/test_clone_setup_idempotent.py
-4 src/kiro_crew/apps/builtins/auto_improvement/tests/test_clone_setup_ssh_https_fallback.py
-3 src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings.py
-3 src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_clone.py
-1 src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_commit.py
-6 src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_publish.py
-8 src/kiro_crew/apps/builtins/auto_improvement/tests/test_perf_track_propose.py
-1 src/kiro_crew/apps/builtins/auto_improvement/tests/test_pr_recipe.py
-4 src/kiro_crew/apps/builtins/auto_improvement/tests/test_pr_watchers.py
-8 src/kiro_crew/apps/builtins/auto_improvement/tests/test_runner.py
 4 test/channel_bot_messaging/test_channel_bot_messaging_e2e.py
 2 test/crew_packaging/test_pipeline_composition.py
 5 test/metrics/test_metrics_schema.py

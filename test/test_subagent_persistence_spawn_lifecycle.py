@@ -15,6 +15,7 @@ fixture lives in ``subagent_persistence_helpers.py``.
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 from subagent_persistence_helpers import (  # noqa: F401 -- the fixture is requested by name
@@ -319,7 +320,11 @@ class TestPerTurnStateUpdates:
 
         manager = SubagentManager(sessions=sessions, ctx_builder=ctx)
 
-        with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+        with (
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            patch("kiro_crew.platform_compat.process_incarnation_id", "{}:boot".format),
+        ):
             info = manager.spawn("pid test", parent_session_key="dashboard:default")
             # flake-ok: the spawned run task ends on its own once the stubbed stream completes; the test never has to unblock it; moved verbatim
             await manager._tasks[info.id]
@@ -331,6 +336,8 @@ class TestPerTurnStateUpdates:
         assert info._session_provider == state["provider"]
         assert "pid_recorded_at" in state
         assert isinstance(state["pid_recorded_at"], float)
+        # Only Linux records an identity: the restart sweep signals nowhere else.
+        assert state["pid_incarnation"] == ("42:boot" if sys.platform == "linux" else None)
 
     @pytest.mark.asyncio
     async def test_turns_and_last_tool_updated(self, agent_root):

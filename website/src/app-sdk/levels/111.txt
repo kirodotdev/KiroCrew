@@ -1,0 +1,2 @@
+#57040
+ctx.hosts.launch takes sign_in ("skip", "device_code" or "api_key": the host signs in with this computer's saved Kiro API key, never shown to the app); providers() rows carry api_key_sign_in, limits() has_saved_key and has_saved_pod_key, and status() the sign-in keys.

@@ -6,10 +6,11 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Executor
 from typing import Any
 
+from kiro_crew.notifications import inbox
 from kiro_crew.notifications.bridge import BELL_ONLY_CHANNELS
 from kiro_crew.notifications.bus import PRIORITIES
 from kiro_crew.notifications.dnd import DoNotDisturb
@@ -24,6 +25,10 @@ NATIVE_TAG_MAX_BYTES = 128
 # so its tag has to name the key even when the note also carries an approval,
 # job or task id. A note with no key falls through to those ids unchanged.
 NATIVE_TAG_ID_KEYS = ("key", "approval_id", "job_id", "task_id", "ts")
+
+
+#: The tag of a finished turn's own desktop alert (``turnCompletion.ts``), before its slot.
+CHAT_DONE_TAG = "kirocrew-chat-done"
 
 
 def _tag_id(note: dict[str, Any], field: str) -> Any:
@@ -69,7 +74,16 @@ def native_notification_tag(note: dict[str, Any]) -> str:
     An id that is over budget, or not valid UTF-8 (a lone surrogate an API
     caller escaped into its metadata), is hashed, so the tag always fits and
     always encodes: optional metadata can never abort local delivery.
+
+    A note that mirrors a chat's live ``[OPTIONS:]`` reply (``reply_ts``, named only while
+    Smart notification is on) is the same event as that turn's own desktop alert, so it
+    takes that alert's tag (``kirocrew-chat-done:<slot>``, ``turnCompletion.ts``) and the
+    two show as one.
     """
+    if note.get("offers_choices") is True and note.get("reply_ts") and note.get("slot"):
+        tag = f"{CHAT_DONE_TAG}:{note['slot']}"
+        if _utf8_encodable(tag) and _serialized_bytes(tag) <= NATIVE_TAG_MAX_BYTES:
+            return tag
     for key in NATIVE_TAG_ID_KEYS:
         value = _tag_id(note, key)
         if isinstance(value, (str, int, float)) and not isinstance(value, bool) and str(value):
@@ -138,7 +152,7 @@ def dnd_suppresses(state: Any) -> bool:
     return isinstance(dnd, DoNotDisturb) and dnd.suppresses()
 
 
-def unread_count(notes: Iterable[dict[str, Any]]) -> int:
+def unread_count(notes: Iterable[dict[str, Any]], *, on: bool = False) -> int:
     """How many of *notes* still need the user: not read, and not passive.
 
     Counted from the notes themselves on every read, so acknowledging a note,
@@ -146,12 +160,17 @@ def unread_count(notes: Iterable[dict[str, Any]]) -> int:
     rule is the bell badge's (``shell/topbar/shellHeader.tsx``): a passive note
     and a silenced one (a muted channel or session, which delivery also forces
     to passive) are history, not attention.
+
+    With Smart notification *on* (``inbox.counts_unread``), only an unread note that
+    waits counts, the dashboard's own count then.
     """
-    return sum(
-        1
-        for note in notes
-        if not note.get("acked") and note.get("priority") != "passive" and not note.get("silenced")
-    )
+    return sum(1 for note in notes if inbox.counts_unread(note, on=on))
+
+
+def unsaved(state: Any, ts: Any, done: bool) -> bool:
+    """Whether a change to the note stamped *ts* that answered *done* could not be saved:
+    the note is still there. With no such note there was nothing to change."""
+    return not done and any(note.get("ts") == ts for note in state._notification_log)
 
 
 def _priority_rank(note: dict[str, Any]) -> int:
@@ -221,8 +240,18 @@ class NotificationCoordinator:
         self._full_rewrite_lock: asyncio.Lock | None = None
         self._full_rewrite_loop: asyncio.AbstractEventLoop | None = None
         self._keyed_write_in_flight = False
-        # The snapshot rewrite still waiting for the lock, which a later caller joins.
-        self._queued_rewrite: asyncio.Task[bool] | None = None
+        # The rewrite still waiting for the lock and the changes it will make, which a
+        # later caller joins (:meth:`rewrite`).
+        self._queued_rewrite: tuple[asyncio.Task[bool], dict[Any, bool | None]] | None = None
+        # The notes the person marked unread since the gateway started: the inbox's check
+        # that a wait is over (``inbox_settle.settle_ended_waits``) leaves them listed.
+        self.kept_unread: set[Any] = set()
+        # The waiting notes whose wait ended while Smart notification was off, when nothing
+        # but the person reads a note: read once the setting is on.
+        self.ended_while_off: set[Any] = set()
+        # The Task Runner runs a note has led to, which the page keeps listing once the
+        # note is cleared (``task_run_notices.runs_the_bell_leads_to``).
+        self.led_runs: set[str] = set()
 
     def _rewrite_lock(self) -> asyncio.Lock:
         """Return this state's lock, bound lazily to the running loop."""
@@ -247,8 +276,10 @@ class NotificationCoordinator:
         publisher_session: str | None = None,
         i18n: dict[str, Any] | None = None,
         dnd_exempt: bool = False,
-    ) -> None:
-        """Validate a legacy notification and deliver it through the bus."""
+        waits_on_person: bool = False,
+        kas_ask: str = "",
+    ) -> dict[str, Any] | None:
+        """Validate a legacy notification, deliver it through the bus and return the note."""
         try:
             payload = self._payload_from_legacy(
                 kind,
@@ -262,14 +293,17 @@ class NotificationCoordinator:
                 publisher_session=publisher_session,
                 i18n=i18n,
                 dnd_exempt=dnd_exempt,
+                waits_on_person=waits_on_person,
+                **inbox.wait_fields(kas_ask=kas_ask),
             )
-            state.notification_bus.push(payload)
+            return state.notification_bus.push(payload)
         except self._validation_error:
             # Existing producers rely on invalid legacy payloads being dropped,
             # not raised back through unrelated work.
             self._logger_provider().warning(
                 "Dropped invalid notification (kind=%s)", kind, exc_info=True
             )
+            return None
 
     def deliver(self, state: Any, note: dict[str, Any]) -> None:
         """Apply settings, fan out, and queue durable notification storage."""
@@ -284,9 +318,11 @@ class NotificationCoordinator:
         # Delivery-only metadata: read here, so it is never redacted, stored or sent.
         publisher = note.pop("publisher_session", None)
         dnd_exempt = note.pop("dnd_exempt", None) is True
+        waits_on_person = note.pop("waits_on_person", None) is True
         # Urgency is what the producer asked for, read before the user's channel
         # settings reshape it: a blanket channel override must not exempt a mute.
-        urgent = note.get("priority") == "critical" or note.get("channel") in PROTECTED_CHANNELS
+        produced_priority = note.get("priority")
+        urgent = produced_priority == "critical" or note.get("channel") in PROTECTED_CHANNELS
         for key, value in note.items():
             if key != "ts":
                 note[key] = self._redact_value(value)
@@ -303,6 +339,28 @@ class NotificationCoordinator:
         ):
             note["silenced"] = True
             note["priority"] = "passive"
+        # After both rules, so a note they silenced keeps their mark alone, and before
+        # anything stores, broadcasts, pushes or bridges the note, so every surface
+        # reads the held priority.
+        channel = note.get("channel")
+        override = state.notification_channel_settings.priority_override(channel)
+        inbox.stamp(
+            note,
+            on=inbox.enabled(),
+            urgent=urgent,
+            dnd_exempt=dnd_exempt,
+            waits_on_person=waits_on_person,
+            # The person raised the channel to critical: a session or channel mute
+            # silences the note but does not take it off the list.
+            channel_critical=override == "critical",
+            # Passive only by the channel's own default: the producer's priority
+            # is that default and the person set no priority for the channel.
+            passive_by_default=(
+                produced_priority == "passive"
+                and override is None
+                and state.notification_bus.default_priority(channel) == "passive"
+            ),
+        )
         self._sweep_expired(state._notification_log)
         # A keyed note always takes the locked write-then-commit path below, even
         # when nothing holds its key yet: its publisher may replace or dismiss it
@@ -323,9 +381,9 @@ class NotificationCoordinator:
             return
 
         if loop is None:
-            rows, held_snapshot = self._replacement_rows(state, note)
+            rows, held_snapshot, evicted = self._replacement_rows(state, note)
             if self._rewrite_all(rows):
-                self._commit_replacement(state, note, held_snapshot)
+                self._commit_replacement(state, note, held_snapshot, evicted)
                 state._broadcast(note)
                 self._send_to_web_push(note)
             state.last_notification_persist = None
@@ -335,12 +393,12 @@ class NotificationCoordinator:
             async with self._rewrite_lock():
                 self._keyed_write_in_flight = True
                 try:
-                    rows, held_snapshot = self._replacement_rows(state, note)
+                    rows, held_snapshot, evicted = self._replacement_rows(state, note)
                     if not await loop.run_in_executor(
                         self._executor_provider(), self._rewrite_all, rows
                     ):
                         return False
-                    self._commit_replacement(state, note, held_snapshot)
+                    self._commit_replacement(state, note, held_snapshot, evicted)
                     state._broadcast(note)
                     self._send_to_web_push(note)
                     return True
@@ -410,12 +468,23 @@ class NotificationCoordinator:
         if not replaced:
             return
         note["replaced"] = True
-        if _priority_rank(note) >= min(_priority_rank(old) for old in replaced):
+        # With Smart notification off a held note is served with the priority it had
+        # before it was held (``inbox.as_served``), so a replacement is compared with
+        # that one: a same-priority update stays quiet after the setting is turned off.
+        on = inbox.enabled()
+        ranks = [
+            _priority_rank(old if on else {"priority": inbox.expiry_priority(old)})
+            for old in replaced
+        ]
+        if _priority_rank(note) >= min(ranks):
             note["quiet"] = True
 
     def _replacement_rows(
         self, state: Any, note: dict[str, Any]
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        """The rows to write, the live notes they were read from, and the notes the ring
+        evicts: decided once, so the setting changing during the write cannot make memory
+        evict another note than the file did."""
         source = note.get("source")
         key = note.get("key")
         replaced = _notes_held_under(state, source, key)
@@ -425,14 +494,18 @@ class NotificationCoordinator:
             for held in state._notification_log
             if not (held.get("key") == key and held.get("source") == source)
         ]
-        rows = [dict(held) for held in held_snapshot]
-        rows.append(dict(note))
-        if len(rows) > self._max_persisted:
-            del rows[: len(rows) - self._max_persisted]
-        return rows, held_snapshot
+        live = [*held_snapshot, note]
+        kept = set(inbox.kept_now(live, self._max_persisted))
+        rows = [dict(held) for index, held in enumerate(live) if index in kept]
+        evicted = [held for index, held in enumerate(live) if index not in kept]
+        return rows, held_snapshot, evicted
 
     def _commit_replacement(
-        self, state: Any, note: dict[str, Any], held_snapshot: list[dict[str, Any]]
+        self,
+        state: Any,
+        note: dict[str, Any],
+        held_snapshot: list[dict[str, Any]],
+        evicted: list[dict[str, Any]],
     ) -> None:
         _remove_keyed_notes(state, note.get("source"), note.get("key"))
 
@@ -443,19 +516,26 @@ class NotificationCoordinator:
             if id(held) in snapshot_ids:
                 insert_at = index + 1
         state._notification_log.insert(insert_at, note)
+        gone = {id(held) for held in evicted}
+        state._notification_log[:] = [
+            held for held in state._notification_log if id(held) not in gone
+        ]
 
         self._trim_held_notes(state)
 
     def _trim_held_notes(self, state: Any) -> None:
-        overflow = len(state._notification_log) - self._max_persisted
-        if overflow <= 0:
+        log = state._notification_log
+        if len(log) <= self._max_persisted:
             return
-        del state._notification_log[:overflow]
+        # The store's one ring rule (``inbox.kept_now``), so memory evicts what
+        # the file trim, the rewrite and the load evict.
+        kept = inbox.kept_now(log, self._max_persisted)
+        log[:] = [log[index] for index in kept]
 
     def _hold(self, state: Any, note: dict[str, Any]) -> None:
         state._notification_log.append(note)
-        if not self._keyed_write_in_flight and len(state._notification_log) > self._max_persisted:
-            del state._notification_log[: len(state._notification_log) - self._max_persisted]
+        if not self._keyed_write_in_flight:
+            self._trim_held_notes(state)
 
     @staticmethod
     def register_sse(state: Any) -> asyncio.Queue[dict[str, Any]]:
@@ -470,36 +550,85 @@ class NotificationCoordinator:
         except ValueError:
             pass
 
-    async def rewrite(self, state: Any) -> bool:
-        """Durably rewrite a snapshot after all earlier FIFO append jobs.
+    async def rewrite(self, state: Any, changes: Mapping[Any, bool | None] | None = None) -> bool:
+        """Durably rewrite the log after all earlier FIFO append jobs, with *changes* made.
+
+        *changes* names notes by their stamp: ``True`` marks one read, ``False`` unread,
+        and ``None`` removes it. The rows are written first; memory changes, and each
+        change is announced, only once that lands. So a failed write changes nothing, and
+        the ring evicts by the read state the file holds.
 
         A caller that arrives while another rewrite still waits for the lock joins
-        that one: its snapshot is taken once the lock is held, after this caller's
-        change, so one write carries both. A burst of single-note changes (a day's
-        clear, the acks of a chat's unread notes) then costs a few rewrites, not one
-        per note.
+        that one: its snapshot is taken once the lock is held, so one write carries
+        both, a note's later change over its earlier one. A burst of single-note changes
+        (a day's clear, the acks of a chat's unread notes) then costs a few rewrites,
+        not one per note.
         """
         loop = asyncio.get_running_loop()
         queued = self._queued_rewrite
-        if queued is None or queued.done() or queued.get_loop() is not loop:
-            queued = asyncio.create_task(self._rewrite_once_locked(state))
-            self._queued_rewrite = queued
+        if queued is None or queued[0].done() or queued[0].get_loop() is not loop:
+            merged: dict[Any, bool | None] = {}
+            task = asyncio.create_task(self._rewrite_once_locked(state, merged))
+            queued = self._queued_rewrite = (task, merged)
             # As for dismissal: the set keeps the shared write alive when the caller
             # that started it is cancelled, so the callers that joined it still land.
-            state._background_tasks.add(queued)
-            queued.add_done_callback(state._background_tasks.discard)
-        return await asyncio.shield(queued)
+            state._background_tasks.add(task)
+            task.add_done_callback(state._background_tasks.discard)
+        task, merged = queued
+        for ts, change in (changes or {}).items():
+            # A removed note stays removed, whatever is asked of it after that.
+            if merged.get(ts, True) is not None:
+                merged[ts] = change
+        return await asyncio.shield(task)
 
-    async def _rewrite_once_locked(self, state: Any) -> bool:
+    async def _rewrite_once_locked(self, state: Any, changes: dict[Any, bool | None]) -> bool:
         async with self._rewrite_lock():
             # A change made from here on may miss this snapshot, so its caller
             # starts the next rewrite rather than joining this one.
-            if self._queued_rewrite is asyncio.current_task():
+            if self._queued_rewrite is not None and self._queued_rewrite[1] is changes:
                 self._queued_rewrite = None
-            snapshot = [dict(note) for note in state._notification_log]
-            return await asyncio.get_running_loop().run_in_executor(
-                self._executor_provider(), self._rewrite_all, snapshot
-            )
+            chosen = {
+                id(note): changes[ts]
+                for note in state._notification_log
+                if (ts := note.get("ts")) in changes
+            }
+            targets = [note for note in state._notification_log if id(note) in chosen]
+            rows = [
+                {**note, "acked": chosen[id(note)]} if id(note) in chosen else dict(note)
+                for note in state._notification_log
+                if chosen.get(id(note), True) is not None
+            ]
+            # A note delivered meanwhile is not trimmed against the state this write is
+            # replacing: the ring is held once memory agrees with the file.
+            self._keyed_write_in_flight = True
+            try:
+                if not await asyncio.get_running_loop().run_in_executor(
+                    self._executor_provider(), self._rewrite_all, rows
+                ):
+                    return False
+                if any(change is None for change in chosen.values()):
+                    state._notification_log = [
+                        note
+                        for note in state._notification_log
+                        if chosen.get(id(note), True) is not None
+                    ]
+                for note in targets:
+                    change = chosen[id(note)]
+                    if change is None:
+                        event = "notification_dismiss"
+                    else:
+                        note["acked"] = change
+                        event = "notification_ack" if change else "notification_unack"
+                        (self.kept_unread.discard if change else self.kept_unread.add)(note["ts"])
+                    state.broadcast_ws(event, {"ts": note["ts"]})
+                # Only what the store still holds: a removed note's mark goes with it.
+                self.kept_unread &= {n.get("ts") for n in state._notification_log}
+                return True
+            finally:
+                try:
+                    self._trim_held_notes(state)
+                finally:
+                    self._keyed_write_in_flight = False
 
     async def dismiss(self, state: Any, *, source: str, key: str) -> tuple[bool, bool]:
         """Persist, then remove the note *source* published under *key*.
@@ -581,90 +710,101 @@ class NotificationCoordinator:
         return await asyncio.shield(operation)
 
     async def acknowledge_visible(
-        self, state: Any, hidden: Callable[[dict[str, Any]], bool]
-    ) -> bool:
-        """Persist, then mark read every unread note *hidden* does not withhold.
+        self, state: Any, hidden: Callable[[dict[str, Any]], bool] | None
+    ) -> list[Any] | None:
+        """Persist, then mark read every unread note *hidden* does not withhold; ``None``
+        withholds nothing.
 
-        Returns whether it was written. The acknowledged rows are written first and
-        memory changes only once that lands, so a failed write leaves every note as it
-        was, a single acknowledgment made meanwhile included.
+        Returns the stamps it marked read, or ``None`` when they could not be written. As
+        :meth:`rewrite`: the rows are written first and memory changes only once that lands.
+        The notes are chosen once every change asked for earlier is written, so a Mark unread
+        still being saved is read by this one; a change asked for after this one is written
+        after it, so a Mark unread that arrives meanwhile is the later choice and stands.
         """
+        # No later change joins a rewrite that was queued ahead of this one.
+        self._queued_rewrite = None
 
-        async def _ack_once_written() -> bool:
+        async def _ack_once_written() -> list[Any] | None:
             async with self._rewrite_lock():
                 targets = [
                     note
                     for note in state._notification_log
-                    if not note.get("acked") and not hidden(note)
+                    if not note.get("acked") and not (hidden is not None and hidden(note))
                 ]
+                if not targets:
+                    if hidden is None:
+                        state.broadcast_ws("notification_ack", {"ts": "*"})
+                    return []
                 chosen = {id(note) for note in targets}
-                rows = [
-                    {**note, "acked": True} if id(note) in chosen else dict(note)
-                    for note in state._notification_log
-                ]
-                if not await asyncio.get_running_loop().run_in_executor(
-                    self._executor_provider(), self._rewrite_all, rows
-                ):
-                    return False
-                for note in targets:
-                    note["acked"] = True
-                    state.broadcast_ws("notification_ack", {"ts": note.get("ts")})
-                return True
+                # A note delivered meanwhile is not trimmed against the read state this
+                # write is replacing: the ring is held once memory agrees with the file.
+                self._keyed_write_in_flight = True
+                try:
+                    rows = [
+                        {**note, "acked": True} if id(note) in chosen else dict(note)
+                        for note in state._notification_log
+                    ]
+                    if not await asyncio.get_running_loop().run_in_executor(
+                        self._executor_provider(), self._rewrite_all, rows
+                    ):
+                        return None
+                    marked = [note.get("ts") for note in targets]
+                    for note in targets:
+                        note["acked"] = True
+                    # The whole feed is one frame, unless a note arrived while it was
+                    # written: that one is unread, and "*" would read it in every view.
+                    whole = hidden is None and all(n.get("acked") for n in state._notification_log)
+                    for ts in ["*"] if whole else marked:
+                        state.broadcast_ws("notification_ack", {"ts": ts})
+                    return marked
+                finally:
+                    try:
+                        self._trim_held_notes(state)
+                    finally:
+                        self._keyed_write_in_flight = False
 
         operation = asyncio.create_task(_ack_once_written())
         state._background_tasks.add(operation)
         operation.add_done_callback(state._background_tasks.discard)
         return await asyncio.shield(operation)
 
-    @staticmethod
-    async def delete(state: Any, ts: str) -> bool:
-        before = len(state._notification_log)
-        state._notification_log = [note for note in state._notification_log if note.get("ts") != ts]
-        removed = len(state._notification_log) < before
-        if removed:
-            await state._rewrite_notifications_async()
-            # Every other open view drops it too, as a publisher's dismissal does.
-            state.broadcast_ws("notification_dismiss", {"ts": ts})
-        return removed
+    async def delete(self, state: Any, ts: str) -> bool:
+        """Persist, then remove the note stamped *ts* (:meth:`_change_one`)."""
+        return await self._change_one(state, ts, None)
 
-    @staticmethod
-    async def set_acknowledged(state: Any, ts: str, *, acknowledged: bool) -> bool:
-        for note in state._notification_log:
-            if note.get("ts") != ts:
-                continue
-            note["acked"] = acknowledged
-            await state._rewrite_notifications_async()
-            event = "notification_ack" if acknowledged else "notification_unack"
-            state.broadcast_ws(event, {"ts": ts})
-            return True
-        return False
+    async def set_acknowledged(self, state: Any, ts: str, *, acknowledged: bool) -> bool:
+        """Persist, then mark the note stamped *ts* read or unread (:meth:`_change_one`)."""
+        return await self._change_one(state, ts, acknowledged)
 
-    @staticmethod
-    async def acknowledge_where(state: Any, matches: Callable[[dict[str, Any]], bool]) -> int:
-        """Acknowledge every unread note *matches* accepts; persist once, then broadcast.
+    async def _change_one(self, state: Any, ts: Any, change: bool | None) -> bool:
+        """``False`` when no note has that stamp, and when the file could not be written
+        (:func:`unsaved` tells which). *ts* is the caller's own value, so it may be anything."""
+        if not isinstance(ts, str) or all(n.get("ts") != ts for n in state._notification_log):
+            return False
+        return await self.rewrite(state, {ts: change})
+
+    async def acknowledge_where(self, state: Any, matches: Callable[[dict[str, Any]], bool]) -> int:
+        """Persist once, then acknowledge every unread note *matches* accepts.
 
         For a producer retiring the notes whose subject it has seen resolved.
-        Acks, never deletes: the note stays in the feed, read.
+        Acks, never deletes: the note stays in the feed, read. Returns how many were
+        read: 0 when the file could not be written, and they stay unread.
         """
-        acknowledged: list[str] = []
-        for note in state._notification_log:
-            ts = note.get("ts")
-            if not note.get("acked") and isinstance(ts, str) and ts and matches(note):
-                note["acked"] = True
-                acknowledged.append(ts)
-        if not acknowledged:
-            return 0
-        await state._rewrite_notifications_async()
-        for ts in acknowledged:
-            state.broadcast_ws("notification_ack", {"ts": ts})
-        return len(acknowledged)
+        changes: dict[str, bool | None] = {
+            ts: True
+            for note in state._notification_log
+            if not note.get("acked")
+            and isinstance(ts := note.get("ts"), str)
+            and ts
+            and matches(note)
+        }
+        return len(changes) if changes and await self.rewrite(state, changes) else 0
 
-    @classmethod
-    async def resolve_skill_reviews(cls, state: Any, slug: str, consumed_at: str) -> int:
+    async def resolve_skill_reviews(self, state: Any, slug: str, consumed_at: str) -> int:
         """Acknowledge only the consumed generation of one skill review."""
         if not slug or not consumed_at:
             return 0
-        return await cls.acknowledge_where(
+        return await self.acknowledge_where(
             state,
             lambda note: note.get("channel") == "system.skills"
             and note.get("slug") == slug
