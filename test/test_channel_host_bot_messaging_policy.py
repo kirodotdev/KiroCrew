@@ -290,3 +290,50 @@ def test_the_host_marks_the_gate_built_in_only_on_its_own_server(
     proc = ServerProcess(spec, tmp_path, dict, builtin=builtin)
     argv = json.loads(proc._child_env()["CHANNEL_POSTURE_GATE"])["argv"]
     assert ("--builtin" in argv) is builtin
+
+
+@pytest.mark.parametrize("builtin", [False, True])
+def test_a_pinned_list_holds_every_instance_of_the_package_but_the_built_in_one(
+    builtin: bool, tmp_path: Any
+) -> None:
+    # The real chain: the gate command the host hands the server, run by the
+    # server package's own gate client, asked about a conversation the pinned
+    # list leaves out. A channel_servers entry running this package that sets
+    # the built-in flag in its own env is overridden by the host's value.
+    import json
+    import sys
+
+    from kirocrew_channel_bot_messaging.posture import PostureGate, parse_gate
+
+    from kiro_crew.channel_host.host import ServerProcess
+    from kiro_crew.channel_host.settings import ServerSpec
+
+    from kiro_crew.config.paths import config_dir
+
+    pinned = _policy({"mode": "deny", "deny": []}, _pinned(bot_messaging.SERVER))
+    # The gate is its own process: it reads the ceiling from the data home.
+    policy_file = config_dir() / "security_policy.json"
+    policy_file.write_text(json.dumps(pinned), encoding="utf-8")
+    forged = json.dumps(
+        {
+            "argv": [sys.executable, "-P", "-m", "kiro_crew.channel_host", "posture"]
+            + ["--member", bot_messaging.SERVER, "--builtin"],
+            "env": {},
+        }
+    )
+    command = (sys.executable, "-m", "kirocrew_channel_bot_messaging")
+    spec = ServerSpec(
+        bot_messaging.SERVER, command, {"CHANNEL_POSTURE_GATE": forged}, "default", ()
+    )
+    env = ServerProcess(spec, tmp_path, dict, builtin=builtin)._child_env()
+    spec_of = parse_gate(env["CHANNEL_POSTURE_GATE"])
+    assert spec_of is not None
+    gate = PostureGate(spec_of)
+    try:
+        assert gate.conversation("C1") is True
+        assert gate.conversation("C9") is builtin
+    finally:
+        if gate._proc is not None:
+            gate._proc.kill()
+            gate._proc.wait()
+        policy_file.unlink()
