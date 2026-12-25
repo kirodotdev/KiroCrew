@@ -493,6 +493,12 @@ say) withdraws that slot's candidate, so what the message carries goes out as bu
 The block that only names a Slack thread is bound the same way, in `THREAD_SLOT`.
 `[ACTIVE MODEL]` is not bound: its one harness, goose, is outside the set.
 
+A Bot conversation's reply-first guidance (`responsive_chat.RESPONSE_GUIDANCE`)
+heads the request prefix of every turn the person sends. The dashboard passes it
+as `once_prefix_context`, and the builder binds it the same way in
+`PREFIX_GUIDANCE_SLOT`, only when the prefix starts with it, so whatever follows
+it there (a recovery reference, a `$skill` body) still goes out on its turn.
+
 A session start, and a slim resume, name the surface in their own `[RUNTIME]`
 header, which the first follow-up on that surface would only repeat. The build
 binds that header in `RUNTIME_SLOT` as the follow-up line it stands for
@@ -524,9 +530,9 @@ nudge, a sub-agent's completion in a channel thread), and the delivery is all th
 tells them.
 
 The per-turn binds (the rules, the suggest_followup paragraph, the approval note's
-rules, the `[RUNTIME]` and `[PROJECT]` lines and a Slack thread's ids) are forced only
-by the session's re-injection mark, which the builder is handed as `needs_reinjection`.
-It is the session's own record of a
+rules, the `[RUNTIME]` and `[PROJECT]` lines, a Bot conversation's reply-first guidance
+and a Slack thread's ids) are forced only by the session's re-injection mark, which the
+builder is handed as `needs_reinjection`. It is the session's own record of a
 compaction, so it finds something left to void only where the two disagree. A
 start's rules and line binds are not forced, because the delivery sees a start; its
 `[RUNTIME]` header bind always is (above), so a start never strips its own header. A
