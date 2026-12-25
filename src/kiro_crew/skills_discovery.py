@@ -7,8 +7,9 @@ trusted project's ``.kiro/skills``, and the bounds on how long a walk's answer i
 Each function here whose first parameter is ``self`` is a ``SkillsLoader`` method: the class
 binds it by name.
 
-Instance fields written: ``_configured_extra_paths``, ``_edition_extra_paths``,
-``_extra_paths``, ``_shipped_root_memo``.
+Instance fields written: ``_agent_owned_keys_memo``, ``_agent_owned_roots``,
+``_configured_extra_paths``, ``_edition_extra_paths``, ``_extra_paths``,
+``_shipped_root_memo``.
 
 Instance fields read: ``_roots_lock``.
 """
@@ -1024,10 +1025,78 @@ def _refresh_edition_paths(self) -> bool:
     found = _read_edition_paths(self._configured_extra_paths)
     with self._roots_lock:
         if found is None or found == self._edition_extra_paths:
+            self._agent_owned_roots = _read_agent_owned_roots(self._edition_extra_paths)
             return False
         self._edition_extra_paths = found
         self._shipped_root_memo.clear()
+        self._agent_owned_roots = _read_agent_owned_roots(found)
         # The same list object: the gateway's boot adoption checks its identity
         # (``service_boot._adopt_unless_reloaded``) to tell a reload landed.
         self._adopt_extra_paths(self._configured_extra_paths)
     return True
+
+
+def _read_agent_owned_roots(edition_roots: list[Path]) -> list[Path]:
+    """The *edition_roots* inside a folder ``agent_owned_skill_roots()`` names.
+
+    Those roots hold skills that came with an installed agent, which a session that
+    maps no skills leaves out (:func:`_agent_owned_keys`). *edition_roots* are the
+    screened, resolved ``extra_skills()`` roots, so a configured root, the data home
+    and ``~/.kiro/skills`` never count unless the edition also advertised them. A
+    failed lookup counts none.
+    """
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    def screened() -> list[Path]:
+        named = [
+            Path(raw).expanduser().resolve()
+            for raw in current_context().mcp_tooling.agent_owned_skill_roots()
+        ]
+        return [root for root in edition_roots if any(root.is_relative_to(n) for n in named)]
+
+    return safe_context_call(
+        screened, fallback=[], log_message="agent_owned_skill_roots lookup failed"
+    )
+
+
+def _known_owned_roots(known: list[Path] | None, edition_roots: list[Path]) -> list[Path]:
+    """*known*, or a first read of the agent-owned roots when there is none yet."""
+    return known if known is not None else _read_agent_owned_roots(edition_roots)
+
+
+def _agent_owned_path(self, path: str | Path) -> bool:
+    """Whether the skill file at *path* sits in a root an installed agent owns."""
+    roots = _known_owned_roots(self._agent_owned_roots, self._edition_extra_paths)
+    self._agent_owned_roots = roots
+    return any(Path(path).is_relative_to(root) for root in roots)
+
+
+def _agent_owned_keys(self, project_dir: str | Path | None = None) -> set[str]:
+    """The catalog keys a session that maps no skills leaves out.
+
+    A key counts when every copy of it sits in a root an installed agent owns
+    (:func:`_read_agent_owned_roots`). A key with a copy anywhere else (the
+    skills directory, ``~/.kiro/skills``, a project, an install for every agent) is
+    the person's too and stays. The agent that maps such a skill by ``skill://``
+    still gets it, and the Skills page still lists it.
+    """
+    from kiro_crew.skill_runtime import catalog as _catalog
+
+    roots = _known_owned_roots(self._agent_owned_roots, self._edition_extra_paths)
+    self._agent_owned_roots = roots
+    if not roots:
+        return set()
+    rows = _catalog._iter_rows(self, project_dir)
+    # The catalog hands back the same list until it is rebuilt, and context
+    # assembly asks several times a turn, so the answer is kept against it.
+    memo = self._agent_owned_keys_memo
+    if memo is not None and memo[0] is rows and memo[1] == roots:
+        return memo[2]
+    owned: set[str] = set()
+    shared: set[str] = set()
+    for name, skill_file, _within in rows:
+        held = any(Path(skill_file).is_relative_to(root) for root in roots)
+        (owned if held else shared).add(name)
+    keys = owned - shared
+    self._agent_owned_keys_memo = (rows, list(roots), keys)
+    return keys

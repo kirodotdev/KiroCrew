@@ -389,6 +389,9 @@ class DefaultMcpToolingProvider:
     def extra_skills(self) -> List[Path]:
         return []
 
+    def agent_owned_skill_roots(self) -> List[Path]:
+        return []
+
     def extra_mcp_scopes(self) -> List["McpScope"]:
         return []
 

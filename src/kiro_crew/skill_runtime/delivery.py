@@ -617,7 +617,11 @@ def _legacy_context(
     block must not be the one that leaks a repo-scoped skill.
     """
     always = loader.get_always_skills(project_dir)
-    if restricted:
+    if not restricted:
+        # A session that maps nothing does not take another agent's own skills.
+        owned = loader._agent_owned_keys(project_dir)
+        always = [a for a in always if a not in owned]
+    else:
         allowed = {s["key"] for s in all_skills} | {s["name"] for s in all_skills}
         # Always-loading reads the winning copy by key, so a key whose mapped
         # copy is another root's (it carries its own mapping_root) is left out.
