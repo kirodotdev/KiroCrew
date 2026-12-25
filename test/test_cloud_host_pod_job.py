@@ -1589,50 +1589,88 @@ def test_a_down_that_cannot_get_the_clone_lock_in_time_fails_and_keeps_the_name(
     assert caught.value.code == "down_failed" and tree.is_dir()
 
 
-def test_a_down_waiting_on_the_clone_lock_keeps_a_new_ups_checkout_and_state(
-    host, monkeypatch
-) -> None:
-    """The order of the review: ``down`` stops the pod and waits on the clone's lock, which
-    another fetch holds; a new ``up`` of the pod then takes the lock first, makes its
-    checkout and starts; the old ``down`` gets the lock last and removes nothing of it."""
-    tree = Path(job_mod.ROOT) / "wt" / POD
-    tree.mkdir(parents=True)
-    job_mod.write_state(POD, phase="up", commit="a" * 40, started_at=1.0)
+def test_a_start_is_refused_while_a_down_of_the_pod_runs(host, monkeypatch) -> None:
+    """The ``down`` waits for the clone's lock when a new ``up`` comes: that one starts
+    nothing, so the ``down`` removes nothing of it."""
+    (Path(job_mod.ROOT) / "wt" / POD).mkdir(parents=True)
+    job_mod.write_state(POD, phase="up", commit="a" * 40)
     host.on((job_mod.kirocrew(), "pod", "down"), (0, json.dumps({"outcome": "stopped"}), ""))
-    waiting, go = threading.Event(), threading.Event()
+    stopped, out = threading.Event(), {}
+    real_lock = job_mod.repo_lock
+    monkeypatch.setattr(job_mod, "repo_lock", lambda *a: stopped.set() or real_lock(*a))
+    with real_lock(time.monotonic() + 60):  # another pod's fetch
+        thread = threading.Thread(target=lambda: out.update(job_mod.down(POD)), daemon=True)
+        thread.start()
+        assert stopped.wait(FALLBACK_TIMEOUT_SECS)
+        with pytest.raises(job_mod.JobError) as busy:
+            job_mod.start([POD, "b" * 40, "github", "0", "0", "-", PUBLIC_URL, "-", "main", "-"])
+        assert busy.value.code == "pod_busy" and job_mod.read_state(POD)["commit"] == "a" * 40
+    thread.join(FALLBACK_TIMEOUT_SECS)
+    assert out["outcome"] == "stopped"
+
+
+def test_a_down_waits_for_a_start_that_has_launched_nothing_yet(host, monkeypatch) -> None:
+    """The gateway lost the ``start``'s answer and sends a ``down`` while the ``start`` still
+    looks for its driver. The ``down`` must not find nothing: it stops what is launched."""
+    probing, waiting, go = threading.Event(), threading.Event(), threading.Event()
+    order: list[str] = []
+    monkeypatch.setattr(job_mod, "prepare", lambda: None)
+    monkeypatch.setattr(job_mod, "kept", lambda _c: [])
+    monkeypatch.setattr(job_mod, "bootstrap_python", lambda: "/usr/bin/python3")
+    monkeypatch.setattr(job_mod, "launch", lambda *_a: order.append("launched"))
+    monkeypatch.setattr(job_mod, "stop_job", lambda *_a, **_k: order.append("stopped"))
+
+    def installed() -> str:
+        probing.set()
+        assert go.wait(FALLBACK_TIMEOUT_SECS)
+        return ""
+
+    monkeypatch.setattr(job_mod, "installed_kirocrew", installed)
+    real_until = job_mod._until
+    monkeypatch.setattr(job_mod, "_until", lambda *a: waiting.set() or real_until(*a))
+    args = [POD, "a" * 40, "github", "0", "0", "-", PUBLIC_URL, "-", "main", "-"]
+    out: dict = {}
+    start = threading.Thread(target=job_mod.start, args=(args,), daemon=True)
+    down = threading.Thread(target=lambda: out.update(job_mod.down(POD)), daemon=True)
+    start.start()
+    assert probing.wait(FALLBACK_TIMEOUT_SECS)
+    down.start()
+    assert waiting.wait(FALLBACK_TIMEOUT_SECS) and order == []
+    go.set()
+    for each in (start, down):
+        each.join(FALLBACK_TIMEOUT_SECS)
+    assert order[0] == "launched" and "stopped" in order and out["outcome"] == "stopped"
+
+
+def test_a_down_leaves_no_lock_file_and_a_waiting_verb_locks_the_new_one(host) -> None:
+    """A verb that waited holds a file that the ``down`` removed. It takes the name's new
+    file, so a third verb does not hold the name beside it."""
+    lock = Path(job_mod.ROOT) / (job_mod.LOCK_LEAF % POD)
+    waiting, taken, go = threading.Event(), threading.Event(), threading.Event()
     real_until = job_mod._until
 
-    def _until(deadline: float, verb: str) -> float:
-        if host.ran(job_mod.kirocrew(), "pod", "down"):  # the down is at the clone's lock
-            waiting.set()
+    def second() -> None:
+        with job_mod.name_lock(POD, time.monotonic() + FALLBACK_TIMEOUT_SECS):
+            taken.set()
             go.wait(FALLBACK_TIMEOUT_SECS)
-        return real_until(deadline, verb)
 
-    monkeypatch.setattr(job_mod, "_until", _until)
-    out: dict = {}
-
-    def _down() -> None:
-        try:
-            out["answer"] = job_mod.down(POD)
-        except job_mod.JobError as exc:
-            out["code"] = exc.code
-
-    with job_mod.repo_lock(time.monotonic() + 60):  # another pod's fetch
-        thread = threading.Thread(target=_down, daemon=True)
-        thread.start()
-        assert waiting.wait(FALLBACK_TIMEOUT_SECS)
-    # The new up: `start` writes its state, and its job takes the lock and checks out.
-    job_mod.write_state(POD, phase="starting", commit="b" * 40, started_at=2.0)
-    with job_mod.repo_lock(time.monotonic() + 60):
-        tree.mkdir(parents=True, exist_ok=True)
-        (tree / "new.txt").write_text("new\n", encoding="utf-8")
-        job_mod.write_state(POD, phase="provisioning")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(job_mod, "_until", lambda *a: waiting.set() or real_until(*a))
+        with job_mod.name_lock(POD):
+            thread = threading.Thread(target=second, daemon=True)
+            thread.start()
+            assert waiting.wait(FALLBACK_TIMEOUT_SECS)
+            lock.unlink()
+        assert taken.wait(FALLBACK_TIMEOUT_SECS)
+    with pytest.raises(job_mod.JobError) as busy:
+        with job_mod.name_lock(POD):
+            pass
     go.set()
     thread.join(FALLBACK_TIMEOUT_SECS)
-    assert out == {"code": "down_failed"}
-    assert (tree / "new.txt").is_file()
-    assert job_mod.read_state(POD)["started_at"] == 2.0
-    assert not [c for c in host.calls if c[3:5] == ["worktree", "remove"]]
+    assert busy.value.code == "pod_busy"
+    host.on((job_mod.kirocrew(), "pod", "down"), (0, json.dumps({"outcome": "stopped"}), ""))
+    job_mod.down(POD)
+    assert not lock.exists()
 
 
 def test_the_gateway_waits_past_the_hosts_own_bound_on_down() -> None:

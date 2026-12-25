@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 import time
+from types import SimpleNamespace
 from typing import Any, Optional
 
 from kiro_crew.cloud import attach_engine as ae
@@ -239,7 +240,18 @@ def recover_down() -> str:
     return f"KCHP_CONFINE=1 KCHP_SUDO=no python3 {job} down"
 
 
-def _left_behind(cleaned: bool, left: list[str], made: bool = True) -> str:
+#: The host job's ``down`` outcome for a pod it found nothing of (``host_pod_job.NOTHING_FOUND``).
+NOTHING_FOUND = "nothing_found"
+
+
+def _left_behind(
+    cleaned: bool, left: list[str], made: bool = True, missing: tuple[str, ...] = ()
+) -> str:
+    if missing:
+        return (
+            f"Nothing of the pods {', '.join(missing)} was found on the host, so none was "
+            f"stopped. {_left_behind(cleaned, left, made)}"
+        )
     if not made and not left:
         return NOTHING_MADE
     if left:
@@ -253,12 +265,40 @@ def _left_behind(cleaned: bool, left: list[str], made: bool = True) -> str:
     return f"{PODS_FOLDER} stays on the host: the job, its shared clone and the pods' history."
 
 
+def detaching(state: Any) -> dict[str, Any]:
+    """The detach that runs now, by host id: its ``task``, and whether to ``clean``."""
+    running = getattr(state, "app_hosts_detaching", None)
+    if running is None:
+        running = state.app_hosts_detaching = {}
+    return running
+
+
 async def detach(state: Any, job: Any, *, clean: bool = False) -> tuple[Any, dict]:
     """Detach attached host *job*: ``(updated record, {detached, pods_stopped, ...})``.
 
     Never deletes, stops or changes the machine itself. A host that cannot be reached is
-    still forgotten; the answer says what may still run there.
+    still forgotten; the answer says what may still run there. One detach runs per host, to
+    its end: a caller that comes while it runs gets its answer, and its wish to clean counts
+    until the clean's turn comes; after that it is refused. Raises ``AppHostRefused``
+    (``pod_busy``) when an up of the host does not end in time; the host then stays
+    attached, takes no new up, and the sweep detaches it once that up has ended.
     """
+    from kiro_crew.apps.host_pods_sdk import HOST_NOT_READY
+    from kiro_crew.apps.hosts_sdk import AppHostRefused
+
+    running = detaching(state)
+    now = running.get(job.id)
+    if now is None:
+        now = running[job.id] = SimpleNamespace(clean=clean, decided=False)
+        now.task = asyncio.ensure_future(_detach(state, job, now))
+        now.task.add_done_callback(lambda _done: running.pop(job.id, None))
+    if clean and now.decided and not now.clean:
+        raise AppHostRefused(HOST_NOT_READY, TOO_LATE_TO_CLEAN_TEXT)
+    now.clean = now.clean or clean
+    return await asyncio.shield(now.task)
+
+
+async def _detach(state: Any, job: Any, wish: Any) -> tuple[Any, dict]:
     from kiro_crew.apps.host_pods_sdk import close_job_forwards
     from kiro_crew.apps.hosts_sdk import _mark_removed, _mark_requested
     from kiro_crew.cloud import host_pod_scripts as hps
@@ -276,28 +316,31 @@ async def detach(state: Any, job: Any, *, clean: bool = False) -> tuple[Any, dic
     # Marked under the launch lock before the pods are read, so no new up starts a pod
     # this detach does not see; an up already let through ends before the read.
     job = await _mark_requested(state, job) or job
-    job = await _after_running_ups(state, job)
+    job = await _after_running_ups(state, job, wish)
     made = folder_made(job)
     transport = ae.engine_for_job(job).pod_transport(
         instance_id="", tag="", profile=job.profile, region=""
     )
     stopped: list[str] = []
     left: list[str] = []
+    missing: list[str] = []
     reachable = True
     for name in builtins.list(job.app_pods):
         if not reachable:
             left.append(name)
             continue
         try:
-            await asyncio.to_thread(tr.run_verb, transport, "down", name, total_wait=DOWN_WAIT_SECS)
-            stopped.append(name)
+            answer = await asyncio.to_thread(
+                tr.run_verb, transport, "down", name, total_wait=DOWN_WAIT_SECS
+            )
+            (missing if answer.get("outcome") == NOTHING_FOUND else stopped).append(name)
         except tr.HostPodError:
             left.append(name)
         except Exception:  # noqa: BLE001 - an unreachable host is still forgotten
             left.append(name)
             reachable = False
-    cleaned = False
-    if clean and made and not left and reachable:
+    cleaned, wish.decided = False, True
+    if wish.clean and made and not left and reachable:
         try:
             result = await asyncio.to_thread(
                 tr.bounded,
@@ -315,24 +358,37 @@ async def detach(state: Any, job: Any, *, clean: bool = False) -> tuple[Any, dic
         "pods_stopped": stopped,
         "pods_left": left,
         "cleaned": cleaned,
-        "left_behind": _left_behind(cleaned, left, made),
+        "left_behind": _left_behind(cleaned, left, made, tuple(missing)),
     }
 
 
-async def _after_running_ups(state: Any, job: Any) -> Any:
-    """*job* read again once no up of it runs, or after :data:`UP_SETTLE_SECS`."""
-    from kiro_crew.apps.host_pods_sdk import _pending_names
-    from kiro_crew.apps.hosts_sdk import _hc
+async def _after_running_ups(state: Any, job: Any, wish: Any) -> Any:
+    """*job* read again once no up of it runs; refused after :data:`UP_SETTLE_SECS`."""
+    from kiro_crew.apps.host_pods_sdk import POD_BUSY, pod_work_runs
+    from kiro_crew.apps.hosts_sdk import AppHostRefused, _hc
 
     deadline = time.monotonic() + UP_SETTLE_SECS
-    while any(jid == job.id for jid, _ in _pending_names(state)):
+    while pod_work_runs(state, job.id):
         if time.monotonic() >= deadline:
-            break
+            raise AppHostRefused(
+                POD_BUSY, STILL_BUSY_TEXT + (NOT_CLEANED_TEXT if wish.clean else "")
+            )
         await asyncio.sleep(UP_SETTLE_POLL_SECS)
     store = await _hc()._astore(state)
     return await asyncio.to_thread(store.get, job.id) or job
 
 
+#: What a detach says when an up of the host outlasts its wait.
+STILL_BUSY_TEXT = (
+    "A pod is still being started or stopped on this machine, so it stays attached for now. "
+    "It is detached by itself once that ends; you can also detach it again then."
+)
+#: Added when the owner asked to clean: the sweep's detach never does.
+NOT_CLEANED_TEXT = f" When it is detached by itself, {PODS_FOLDER} stays on it."
+#: For a clean that is asked while a detach without one is about to end.
+TOO_LATE_TO_CLEAN_TEXT = (
+    f"This machine is already being detached without cleaning, so {PODS_FOLDER} stays on it."
+)
 #: The longest a detach waits for an up of the host that was let through before its mark.
 UP_SETTLE_SECS = DOWN_WAIT_SECS
 UP_SETTLE_POLL_SECS = 0.2

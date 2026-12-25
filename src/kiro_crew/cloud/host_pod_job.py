@@ -114,6 +114,8 @@ IN_REF = "refs/kchp/in/"
 REPO_LOCK = "repo.lock"
 #: Seconds ``start`` waits for a base another job on this host is still fetching.
 PENDING_WAIT_SECS = 60
+#: The lock of one pod's name (:func:`name_lock`). A ``down`` that ends removes it.
+LOCK_LEAF = "pod-%s.lock"
 TOKEN_RE = re.compile(r"[A-Za-z0-9._~+/=-]{16,4096}\Z")
 #: Where a host booted with systemd says so (``sd_booted``).
 SYSTEMD_MARK = "/run/systemd/system"
@@ -352,6 +354,24 @@ def stopping_bin(name: str) -> str:
     if read_state(name).get("pod_up_ran") is False:
         return ""
     return pod_bin(name)
+
+
+def pin_file(name: str) -> str:
+    """Where the pod CLI keeps the env file that pins pod *name*: ``PodConfig.load`` reads no
+    ``KIROCREW_HOME`` for it."""
+    folder = pod_env().get("KIROCREW_POD_ENV_DIR") or os.path.join("~", ".kiro", "crew", "pods")
+    return os.path.join(os.path.abspath(os.path.expanduser(folder)), name + ".env")
+
+
+def absent(path: str) -> bool:
+    """Whether nothing is at *path*; a place that cannot be looked at is not absent."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
 
 
 def probe(repo_url: str) -> dict:
@@ -1037,8 +1057,13 @@ def tree_head(tree: str) -> str:
 
 
 def start(args: list) -> dict:
+    """Start the job of an ``up``, alone with the pod's name (:func:`name_lock`)."""
+    with name_lock(check(NAME_RE, args[0], "name")):
+        return _start(args)
+
+
+def _start(args: list) -> dict:
     name, commit, mode, port, size, digest, repo, claimed, branch, ask = args
-    check(NAME_RE, name, "name")
     check(COMMIT_RE, commit, "commit")
     check(REPO_RE, repo, "repo")
     check(BRANCH_RE, branch, "branch")
@@ -1227,7 +1252,6 @@ def fetch_reason(text: str) -> str:
     return ""
 
 
-@contextlib.contextmanager
 def repo_lock(deadline: float, phase: str = "fetching"):
     """Hold the clone's lock (:data:`REPO_LOCK`), waiting for it until *deadline*.
 
@@ -1235,25 +1259,53 @@ def repo_lock(deadline: float, phase: str = "fetching"):
     lock, so two jobs never change the clone at once; one that cannot get it before its
     phase's deadline fails ``phase_timed_out``.
     """
+    if phase == "down":
+        return file_lock(REPO_LOCK, lambda: _until(deadline, "down"))
+    return file_lock(REPO_LOCK, lambda: left(deadline, phase))
+
+
+def name_lock(name: str, deadline: float = 0.0):
+    """Hold pod *name* on this host: a ``down`` waits for it until *deadline*, and a
+    ``start`` (no *deadline*) is refused ``pod_busy`` while another verb has it.
+
+    The gateway can lose a ``start``'s answer while the ``start`` goes on here. A ``down``
+    that did not wait for it would find nothing, and the pod would then run with its name
+    given back. No job a ``start`` launches inherits the lock.
+    """
+
+    def wait() -> None:
+        if not deadline:
+            raise JobError("pod_busy", "an up or down of this pod is still running")
+        _until(deadline, "down")
+
+    return file_lock(LOCK_LEAF % name, wait)
+
+
+@contextlib.contextmanager
+def file_lock(leaf: str, wait):
+    """Hold the lock file *leaf* of :data:`ROOT`; while another holds it, *wait* is asked,
+    and raises to end the caller's wait."""
     # Imported here: the host is POSIX, and a Windows import of this module (a test walking
     # the package) must not fail on a module only the host's run needs.
     import fcntl
 
     os.makedirs(ROOT, exist_ok=True)
-    handle = open(  # owner-only-ok: a lock on the host, stdlib only; it holds no data
-        os.path.join(ROOT, REPO_LOCK), "a+"
-    )
+    path = os.path.join(ROOT, leaf)
+    handle = open(path, "a+")  # owner-only-ok: a lock on the host, stdlib only; it holds no data
     try:
         while True:
             try:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
             except BlockingIOError:
-                if phase == "down":
-                    _until(deadline, "down")
-                else:
-                    left(deadline, phase)
+                wait()
                 time.sleep(0.2)
+                continue
+            with contextlib.suppress(FileNotFoundError):
+                if os.path.samestat(os.fstat(handle.fileno()), os.stat(path)):
+                    break
+            # A down removed this file while it was waited for: the name's lock is a new one.
+            handle.close()
+            handle = open(path, "a+")  # owner-only-ok: as above
         yield
     finally:
         handle.close()
@@ -1606,6 +1658,10 @@ def stop_own(bin_: str, name: str, timeout: float = 300) -> dict:
 DOWN_SECS = 540
 
 
+#: The outcome of a ``down`` that found nothing of the pod and no driver to ask.
+NOTHING_FOUND = "nothing_found"
+
+
 def _until(deadline: float, verb: str) -> float:
     """Seconds *verb* has before *deadline*, or ``<verb>_failed`` once it has none."""
     remaining = deadline - time.monotonic()
@@ -1617,12 +1673,15 @@ def _until(deadline: float, verb: str) -> float:
 def down(name: str) -> dict:
     """Stop pod *name* and its jobs, and remove its worktree and folder.
 
-    All of it ends within :data:`DOWN_SECS`, or ``down_failed`` with the name kept. An
-    ``up`` of the same name that started meanwhile (its ``started_at`` differs once this
-    ``down`` holds the clone's lock) keeps its checkout and state: ``down_failed`` too.
+    All of it ends within :data:`DOWN_SECS`, or ``down_failed`` with the name kept. It holds
+    the name (:func:`name_lock`), so no ``start`` of the pod runs beside it.
     """
     deadline = time.monotonic() + DOWN_SECS
-    begun = read_state(name).get("started_at")
+    with name_lock(name, deadline):
+        return _down(name, deadline)
+
+
+def _down(name: str, deadline: float) -> dict:
     for each in (unit(name), token_unit(name)):
         stop_job(each, name, if_active=True)
         reset_job(each, name)
@@ -1630,21 +1689,37 @@ def down(name: str) -> dict:
     # compares the pin with the path, so a pod still pinned to this job's (removed)
     # checkout is stopped, not left running while its name is released. A job whose
     # record says no ``pod up`` ran has no pod to stop (:func:`stopping_bin`).
-    bin_ = stopping_bin(name)
+    result = {"outcome": "stopped"}
+    try:
+        bin_ = stopping_bin(name)
+    except JobError:
+        # No driver, and nothing of the name: its ``start`` never came (the connection failed
+        # first), or its folder was deleted by hand. The name goes, but no stop is claimed.
+        # The record stands for the folder, since a read of the pod makes one, and a
+        # ``start`` writes it before it launches. The pod's own pin (its env file) counts too.
+        places = (
+            os.path.join(pod_dir(name), "state.json"),
+            os.path.join(ROOT, "wt", name),
+            pin_file(name),
+        )
+        if not all(absent(place) for place in places):
+            raise
+        bin_, result = "", {"outcome": NOTHING_FOUND}
     stopping = min(300.0, _until(deadline, "down"))
-    result = stop_own(bin_, name, stopping) if bin_ else {"outcome": "stopped"}
+    if bin_:
+        result = stop_own(bin_, name, stopping)
     git = job_env.which("git", ROOT) or "git"
     tree = os.path.join(ROOT, "wt", name)
     repo = os.path.join(ROOT, "repo")
     with repo_lock(deadline, "down"):
-        if read_state(name).get("started_at") != begun:
-            raise JobError("down_failed", "an up of this pod started during the down")
         if os.path.isdir(tree):
             run([git, "-C", repo, "worktree", "remove", "--force", tree])
             shutil.rmtree(tree, ignore_errors=True)
         if os.path.isdir(os.path.join(repo, ".git")):
             run([git, "-C", repo, "update-ref", "-d", IN_REF + name], timeout=60)
         shutil.rmtree(pod_dir(name), ignore_errors=True)
+    with contextlib.suppress(OSError):  # still held: `file_lock` minds one that waits for it
+        os.remove(os.path.join(ROOT, LOCK_LEAF % name))
     return {"outcome": result.get("outcome", ""), "error": result.get("error", "") or ""}
 
 
