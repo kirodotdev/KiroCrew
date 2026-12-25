@@ -515,6 +515,33 @@ describe("createWindowOpenHandler", () => {
       assert.deepEqual(opened, links);
     });
 
+    it("hands the prompt the link's target, so it can say when the file is on a share", async () => {
+      const seen = [];
+      const { handler } = harness({
+        confirmOpen: async (url, target) => {
+          seen.push(target);
+          return { open: false };
+        },
+      });
+      for (const url of [
+        LINK,
+        "vscode://file/C:/Users/me/a.ts",
+        "kiro://vscode-remote/ssh-remote+Dev-Box/a.ts",
+        "vscode://file//files.example.test/share/a.ts:4",
+        "vscode://file/%2Ffiles.example.test/share/a.ts",
+      ]) {
+        handler({ url });
+        await settle();
+      }
+      assert.deepEqual(seen, [
+        { scheme: "vscode", host: null, share: null },
+        { scheme: "vscode", host: null, share: null },
+        { scheme: "kiro", host: "dev-box", share: null },
+        { scheme: "vscode", host: null, share: "//files.example.test/share/a.ts" },
+        { scheme: "vscode", host: null, share: "//files.example.test/share/a.ts" },
+      ]);
+    });
+
     it("does not remember a Cancel, even with the box checked", async () => {
       const remembered = new Set();
       const { handler, opened } = harness({
@@ -761,5 +788,99 @@ describe("createNavigationGuard with allowOwnBlob", () => {
   it("still refuses another origin and still allows the app's own", () => {
     assert.equal(navigate("http://localhost:5477/"), true);
     assert.equal(navigate("http://localhost:5476/chat?x=1"), false);
+  });
+});
+
+// The dialog itself lives in runtime/window/contents.js, so these drive a wired
+// dashboard window and read what it hands dialog.showMessageBox.
+describe("the editor-link dialog of a dashboard window", () => {
+  const { wireDashboardWindow } = require("./_window-harness");
+  const LOCAL_MESSAGE = "Open this link in your editor?";
+  const LOCAL_LABEL = "Don't ask again for this machine until Kiro Crew quits";
+  const SHARE_LABEL = "Don't ask again for this path until Kiro Crew quits";
+  const UNNAMED_SHARE =
+    "Open a file on a network share in your editor? On Windows, opening it signs in to the share's host.";
+  const namedShare = (host, share) =>
+    `Open a file on the network share \\\\${host}\\${share} in your editor? On Windows, opening it signs in to that host.`;
+
+  // One dialog per link, in order; every answer is Cancel, so nothing is remembered.
+  async function dialogsFor(t, urls) {
+    const { viewContents, prompts, openedExternally } = await wireDashboardWindow(t, { platform: "darwin" });
+    for (const url of urls) {
+      viewContents.windowOpenHandler({ url });
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.deepEqual(openedExternally, []);
+    assert.deepEqual(prompts.map((p) => p.options.detail), urls, "one dialog per link, with the full link");
+    return prompts.map((p) => p.options);
+  }
+  const expected = (url, message, checkboxLabel) => ({
+    type: "question",
+    buttons: ["Open", "Cancel"],
+    defaultId: 0,
+    cancelId: 1,
+    message,
+    detail: url,
+    checkboxLabel,
+  });
+
+  it("keeps the plain wording for a local, drive-letter or SSH link", async (t) => {
+    const urls = [
+      "vscode://file/Users/me/a.ts:3",
+      "vscode://file/C:/Users/me/a.ts",
+      "vscode://file/C://files.example.test/share/a.ts",
+      "kiro://vscode-remote/ssh-remote+dev-box/a.ts",
+    ];
+    assert.deepEqual(await dialogsFor(t, urls), urls.map((url) => expected(url, LOCAL_MESSAGE, LOCAL_LABEL)));
+  });
+
+  it("names the host and the share of a share link, and what the box remembers", async (t) => {
+    const cases = [
+      ["vscode://file//files.example.test/share/a.ts:4", "files.example.test", "share"],
+      ["kiro://file//192.0.2.10/c%24/src?windowId=_blank", "192.0.2.10", "c$"],
+      // Decoded before it is shown, so an encoded name reads as the name it is.
+      ["vscode://file/%2F%66iles.example.test/Team_Docs-2", "files.example.test", "Team_Docs-2"],
+    ];
+    assert.deepEqual(
+      await dialogsFor(t, cases.map(([url]) => url)),
+      cases.map(([url, host, share]) => expected(url, namedShare(host, share), SHARE_LABEL)),
+    );
+  });
+
+  it("warns without a name when a share's host or name is not a plain one", async (t) => {
+    const urls = [
+      // A device prefix: the host Windows reaches is the third segment.
+      "vscode://file//./UNC/files.example.test/share/a.ts",
+      "vscode://file//%3F/UNC/files.example.test/share/a.ts",
+      // An empty segment before the host or the share.
+      "vscode://file///files.example.test/share/a.ts",
+      "vscode://file//files.example.test//share/a.ts",
+      // No share name.
+      "vscode://file//",
+      "vscode://file//files.example.test",
+      "vscode://file//files.example.test/",
+      // A space would put free words into the question.
+      "vscode://file//files.example.test%20on%20this%20computer/share/a.ts",
+      "vscode://file//files.example.test/share%20on%20this%20computer/a.ts",
+      // Right-to-left override, a line separator, a next-line character, a look-alike letter.
+      "vscode://file//files.example.test%E2%80%AEtset.elpmaxe/share/a.ts",
+      "vscode://file//files.example.test%E2%80%A8other/share/a.ts",
+      "vscode://file//files.example.test%C2%85other/share/a.ts",
+      "vscode://file//fil%D0%B5s.example.test/share/a.ts",
+      // A port or other suffix on the host, and other punctuation.
+      "vscode://file//files.example.test@SSL@443/DavWWWRoot/a.ts",
+      "vscode://file//files.example.test/sh%26are/a.ts",
+      "vscode://file//files.example.test%25/share/a.ts",
+      // Too long to read as one name.
+      `vscode://file//${"a".repeat(81)}/share/a.ts`,
+      `vscode://file//files.example.test/${"s".repeat(81)}/a.ts`,
+    ];
+    assert.deepEqual(await dialogsFor(t, urls), urls.map((url) => expected(url, UNNAMED_SHARE, SHARE_LABEL)));
+  });
+
+  it("names a host and a share of exactly 80 characters", async (t) => {
+    const [host, share] = ["a".repeat(80), "s".repeat(80)];
+    const url = `vscode://file//${host}/${share}/a.ts`;
+    assert.deepEqual(await dialogsFor(t, [url]), [expected(url, namedShare(host, share), SHARE_LABEL)]);
   });
 });

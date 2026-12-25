@@ -1,5 +1,21 @@
 "use strict";
 
+// `//<host>/<share>/…` with a plain host and share name of at most 80 characters.
+const PLAIN_SHARE_RE = /^\/\/([A-Za-z0-9][A-Za-z0-9._-]{0,79})\/([A-Za-z0-9][A-Za-z0-9._$-]{0,79})(?:\/|$)/;
+
+// What the editor-link dialog asks for a share link (`sharePath` is the decoded
+// path the handler keys the choice by). It names the host and the share only
+// when both are plain names. Any other spelling (an empty or device segment
+// such as `//./UNC/…`, a space, a non-ASCII character, a longer name) gets the
+// same warning without a name, so the question never shows a name that hides
+// the host the link reaches or reads as another one.
+function shareLinkMessage(sharePath) {
+  const named = PLAIN_SHARE_RE.exec(sharePath);
+  return named
+    ? `Open a file on the network share \\\\${named[1]}\\${named[2]} in your editor? On Windows, opening it signs in to that host.`
+    : "Open a file on a network share in your editor? On Windows, opening it signs in to the share's host.";
+}
+
 function setupWindowContents(deps, win, windowBackendUrl) {
     const windowPort = (0, deps.defaultedPort)(windowBackendUrl);
     let customName = null;
@@ -317,15 +333,19 @@ function setupWindowContents(deps, win, windowBackendUrl) {
     const windowOpenHandler = (0, deps.createWindowOpenHandler)({
       openExternal: (url) => deps.shell.openExternal(url),
       getAppOrigin: () => windowBackendUrl,
-      confirmOpen: async (url) => {
+      confirmOpen: async (url, target) => {
+        const share = target ? target.share : null;
         const { response, checkboxChecked } = await deps.dialog.showMessageBox(win, {
           type: "question",
           buttons: ["Open", "Cancel"],
           defaultId: 0,
           cancelId: 1,
-          message: "Open this link in your editor?",
+          message: share ? shareLinkMessage(share) : "Open this link in your editor?",
           detail: url,
-          checkboxLabel: "Don't ask again for this machine until Kiro Crew quits",
+          // A share choice is remembered for that one path, not for the machine.
+          checkboxLabel: share
+            ? "Don't ask again for this path until Kiro Crew quits"
+            : "Don't ask again for this machine until Kiro Crew quits",
         });
         return { open: response === 0, remember: checkboxChecked === true };
       },
