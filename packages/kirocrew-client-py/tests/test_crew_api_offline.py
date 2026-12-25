@@ -85,7 +85,7 @@ def test_every_operation_name_is_a_listed_verb_then_a_noun() -> None:
     assert len(NAMES) == len(set(NAMES.values()))
     assert {op.spec_id: op.id for op in api.OPERATIONS.values()} == NAMES
     for new in NAMES.values():
-        assert re.match(r"^(list|get|create|update|delete|decide|revoke|cancel|resume|run|search|rotate)[A-Z][A-Za-z]+$", new), new
+        assert re.match(r"^(list|get|create|update|delete|decide|revoke|cancel|resume|run|search|rotate|close|reopen)[A-Z][A-Za-z]+$", new), new
 
 
 @pytest.mark.parametrize(("where", "name", "example"), _examples(), ids=lambda v: v if isinstance(v, str) else "")
@@ -466,6 +466,26 @@ def test_a_nullable_enum_and_a_new_field_in_a_response_are_kept_not_refused() ->
     page = {"object": "list", "data": [chat], "has_more": False, "instances": []}
     crew = _crew(lambda request: httpx.Response(200, json=page))
     assert api.list_chats(crew).data[0].last_speaker == "tool"
+
+
+def test_a_chat_closes_and_reopens() -> None:
+    chat, worker = "chat_" + "1" * 32, "chat_" + "2" * 32
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(f"{request.method} {request.url.raw_path.decode()}")
+        if request.url.path.endswith("/close"):
+            body: dict[str, Any] = {"object": "chat.closed", "id": chat, "already_closed": False, "closed_workers": [worker]}
+            return httpx.Response(200, json=body | {"failed_workers": []})
+        return httpx.Response(200, json={"object": "chat.reopened", "id": chat, "already_open": False})
+
+    crew = _crew(answer)
+    assert api.close_chat(crew, chat).closed_workers == [worker]
+    assert api.reopen_chat(crew, chat).already_open is False
+    assert sent == [
+        f"POST /v1/crew/chats/{chat}/close",
+        f"POST /v1/crew/chats/{chat}/reopen",
+    ]
 
 
 def test_an_event_stream_that_ends_in_an_error_frame_raises_resync_required() -> None:
