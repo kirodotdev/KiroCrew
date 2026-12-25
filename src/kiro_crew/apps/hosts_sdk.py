@@ -1433,7 +1433,10 @@ async def remove_host_facts(state: Any, job: Any, row: _Row) -> tuple[Any, dict[
     if not job.removed_at and is_attached(job):
         from kiro_crew.apps.hosts_attach import detach
 
-        return await detach(state, job, clean=False)
+        try:
+            return await detach(state, job, clean=False)
+        except AppHostRefused as exc:
+            raise _refuse(row, exc.code, exc.detail) from None
     return await remove_host(state, job, row), {}
 
 
@@ -1455,9 +1458,7 @@ async def remove_host(state: Any, job: Any, row: _Row) -> Any:
         return job
     if is_attached(job):
         # Removing an attached host detaches it: the machine is never deleted or changed.
-        from kiro_crew.apps.hosts_attach import detach
-
-        updated, _info = await detach(state, job, clean=False)
+        updated, _info = await remove_host_facts(state, job, row)
         return updated
     if not job.terminal:
         # A launch still running: cancel it. Its rollback deletes the stack by its id, and
@@ -1706,6 +1707,10 @@ async def expire_hosts(state: Any, *, now: Optional[float] = None) -> list[str]:
     nothing here reads the grant. A failed removal is retried on a later pass after its
     backoff. Each attempt writes one ``hosts.expire`` row.
     """
+    from kiro_crew.apps.host_pods_sdk import pod_work_runs
+    from kiro_crew.apps.hosts_attach import detaching
+    from kiro_crew.cloud.attach_engine import is_attached
+
     hc = _hc()
     store = await hc._astore(state)
     jobs = await asyncio.to_thread(store.list)
@@ -1727,6 +1732,12 @@ async def expire_hosts(state: Any, *, now: Optional[float] = None) -> list[str]:
                     logger.warning("Could not retire app host record %s: %s", job.id, exc)
             continue
         if awaiting_confirmation(job) or not _sweep_due(job, moment):
+            continue
+        if job.id in detaching(state):
+            # The owner's own detach of this host runs now.
+            continue
+        if is_attached(job) and pod_work_runs(state, job.id):
+            # Its detach would wait for that, and the hosts after it with it.
             continue
         row = _Row(_OP_EXPIRE, f"job={job.id} provider={job.provider_id}")
         try:

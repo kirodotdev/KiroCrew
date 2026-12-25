@@ -322,6 +322,7 @@ async def api_hosts_attached_check(request: web.Request) -> web.Response:
 async def api_hosts_attached_detach(request: web.Request) -> web.Response:
     """POST /api/hosts/attached/{job_id}/detach — ``{app, clean?}``."""
     from kiro_crew.apps import hosts_attach as ha
+    from kiro_crew.apps.hosts_sdk import AppHostRefused
 
     refused = await _owner_refusal(request, DETACH_OPERATION)
     if refused is not None:
@@ -334,7 +335,10 @@ async def api_hosts_attached_detach(request: web.Request) -> web.Response:
         return _refuse(
             request, DETACH_OPERATION, f"job={job.id}", "invalid_argument", "clean is a bool", 400
         )
-    _updated, info = await ha.detach(request.app["state"], job, clean=clean)
+    try:
+        _updated, info = await ha.detach(request.app["state"], job, clean=clean)
+    except AppHostRefused as exc:
+        return _refuse(request, DETACH_OPERATION, f"job={job.id}", exc.code, exc.detail, 409)
     _audit(
         request,
         DETACH_OPERATION,

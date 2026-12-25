@@ -576,6 +576,19 @@ class LaunchJobStore:
             self.save(job)
             return job
 
+    def save_signin(self, job: LaunchJob) -> None:
+        """Save a sign-in worker's copy of *job*, with the pods the file names now.
+
+        A pod's ``down`` can end while the sign-in runs, after the worker took its copy.
+        """
+        with self._lock:
+            now, unreadable = self._read(self._path(job.id))
+            if unreadable:
+                raise OSError(f"launch job {job.id} cannot be read")
+            if now is not None:
+                job.app_pods, job.app_pod_tips = now.app_pods, now.app_pod_tips
+            self.save(job)
+
     def keep_request(
         self, job_id: str, flag: Literal["cancel_requested", "skip_requested"]
     ) -> None:
@@ -1633,7 +1646,7 @@ def run_signin_retry(
             f"{UNREADABLE_TARGET_ERROR}: refusing to sign in with the default identity. "
             "Use a release that can read it, or delete this crew and launch again."
         )
-        store.save(job)
+        store.save_signin(job)
         return job
     s.detail = ""
     job.error = ""
@@ -1648,7 +1661,7 @@ def run_signin_retry(
     # Asking to sign in now replaces an earlier choice to skip it.
     job.signin_skipped = False
     job.status = RUNNING
-    store.save(job)
+    store.save_signin(job)
     # Held separately from ``handle`` so the cancel path below can reach it
     # without making every use inside the try optional.
     started: Optional[SigninHandle] = None
@@ -1685,7 +1698,7 @@ def run_signin_retry(
                     shown_at=time.time(),
                 )
                 job.status = AWAITING_SIGNIN
-                store.save(job)  # UI now shows the new URL + code
+                store.save_signin(job)  # UI now shows the new URL + code
                 signed = handle.wait(cancel)
                 if cancel.is_set() and not signed:
                     raise LaunchCancelled()
@@ -1754,5 +1767,5 @@ def run_signin_retry(
         job.error = clip_words(str(exc), 400)
         logger.info("sign-in retry for launch job %s failed: %s", job.id, exc)
     job.status = DONE
-    store.save(job)
+    store.save_signin(job)
     return job
