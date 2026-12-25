@@ -576,3 +576,16 @@ def test_an_identity_answer_reads_one_published_map(monkeypatch):
     monkeypatch.setattr(fu, "app_record_read", record_read)
     monkeypatch.setattr(fu, "_record_read_in", record_read, raising=False)
     assert fu.app_identity_known(APP) is True
+
+
+def test_an_identity_answer_takes_unread_and_failure_from_the_scan_it_reads(monkeypatch):
+    """The scan's unread apps and its personal-scan outcome travel with its map, so a
+    newer scan published meanwhile cannot lend its sets to an answer about the older one."""
+    from kiro_crew.apps.store_origin import PublicAppIds
+
+    older = PublicAppIds({}, {})
+    older.scan_unread, older.personal_failed = frozenset({APP}), True
+    monkeypatch.setattr(fu, "_unread_app_ids", frozenset())  # the newer scan's sets
+    monkeypatch.setattr(fu, "_personal_scan_failed", False)
+    assert fu._record_read_in(APP, older) is False
+    assert fu._record_read_in("other-app", older) is False  # no public id, personal failed

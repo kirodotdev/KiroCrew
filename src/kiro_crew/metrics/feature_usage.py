@@ -404,10 +404,12 @@ def app_record_read(app: str) -> bool:
 def _record_read_in(app: str, ids: "dict[str, str]") -> bool:
     """:func:`app_record_read` against *ids*, one published map: the store-catalog gate
     sets travel with its scan."""
+    unread = getattr(ids, "scan_unread", None)
+    failed = getattr(ids, "personal_failed", None)
     return (
-        app not in _unread_app_ids
+        app not in (_unread_app_ids if unread is None else unread)
         and app not in getattr(ids, "event_unknown", ())
-        and not (_personal_scan_failed and app not in ids)
+        and not ((_personal_scan_failed if failed is None else failed) and app not in ids)
     )
 
 
@@ -477,7 +479,7 @@ def refresh_public_app_ids() -> dict[str, str] | None:
     # app moved cannot publish after one that saw the move, and count a move back.
     with _personal_app_ids_refresh_lock:
         try:
-            from kiro_crew.apps.store_origin import public_app_ids
+            from kiro_crew.apps.store_origin import PublicAppIds, public_app_ids
 
             ids = public_app_ids()
         except Exception:
@@ -485,6 +487,9 @@ def refresh_public_app_ids() -> dict[str, str] | None:
             return None
         unread = frozenset(getattr(ids, "unread", frozenset()))
         personal, personal_unread, failed = _read_personal_app_ids(ids)
+        if isinstance(ids, PublicAppIds):  # the scan's own sets travel with its map
+            ids.scan_unread = unread | personal_unread
+            ids.personal_failed = failed and _personal_ids_wanted
         # Published under the app-event epoch lock, so a drain's hold sees one name per app
         # (each app's lines are bound to its name: app_events._app_epoch).
         with app_consent.publishing() as named:
