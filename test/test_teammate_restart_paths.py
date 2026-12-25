@@ -724,3 +724,37 @@ def test_a_workflow_end_adds_no_false_person_where_the_chat_already_asks(
         _wrote(chat, TEAMMATE)
     kas_workflows._note_observed(chat, "the run ended")
     assert participants.dropped(chat) == (1 if unnamed else 0)
+
+
+@pytest.mark.asyncio
+async def test_an_unnamed_person_in_an_empty_list_outlasts_the_owners_next_row(records) -> None:
+    """Empty, then a teammate's words it cannot name, then the owner writes: the chat
+    still asks after a restart."""
+    chat = _chat(creator=owner_principal())
+    turn_sender.note_unnamed(chat)
+    _wrote(chat, owner_principal())
+    _restarted(chat)
+    records("r0", parent_session=KEY, conversation_key="")
+    assert await _continued(_state(chat)) is False
+
+
+@pytest.mark.asyncio
+async def test_with_the_preview_off_the_owners_tailscale_login_is_the_owner(
+    records, _floor_monkeypatch
+) -> None:
+    """With the preview off the owner's own login is not known, and every login Tailscale
+    lets in is the owner, as on main: a chat the owner wrote in from their phone keeps its
+    mode after a restart. An SSM guest still asks."""
+    from kiro_crew.shared_crew.contracts import Provenance
+    from kiro_crew.shared_crew.identity import tailnet_principal
+
+    _floor_monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: True)
+    phone = tailnet_principal("Owner@Example.com", "phone", Provenance.TAILSCALE_SERVE)
+    records("r0", parent_session=KEY, conversation_key="")
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, phone)
+    _restarted(chat)
+    assert await _continued(_state(chat)) is True
+    _wrote(chat, TEAMMATE)
+    _restarted(chat)
+    assert await _continued(_state(chat)) is False

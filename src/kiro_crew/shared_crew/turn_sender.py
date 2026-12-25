@@ -487,12 +487,17 @@ def note_people_of(slot: Any, source: Any) -> None:
 def note_unnamed(slot: Any) -> None:
     """Count one person the chat *slot*'s list cannot name among the people its cap
     dropped (``participants.dropped``), so :func:`may_hold_teammates` answers True for it
-    from now on, a restart included. Nothing where it answers True already: the byline
-    then shows only who wrote. Never raises."""
-    if slot is None or may_hold_teammates(slot):
+    from now on, a restart included. Nothing where the list already names someone besides
+    the owner, or counts one dropped: the byline then shows only who wrote. An empty list
+    is still counted, since the owner's next row would make it read as theirs alone.
+    Never raises."""
+    if slot is None:
         return
     try:
         from kiro_crew.shared_crew.participants import _dropped, _entries, _store
+
+        if _names_someone_else(slot, ""):
+            return
 
         ids, more = _dropped(slot)
         if not more:
@@ -546,20 +551,47 @@ def may_hold_teammates(slot: Any, owner_id: str = "", *, preview_off: bool = Fal
     if slot is None:
         return True
     try:
-        from kiro_crew.shared_crew.owner import owner_principal_ids
-        from kiro_crew.shared_crew.participants import _dropped, ordered
+        from kiro_crew.shared_crew.participants import ordered
 
-        people = ordered(slot)
-        ids, more = _dropped(slot)
-        if ids or more:
+        if _names_someone_else(slot, owner_id, preview_off=preview_off):
             return True
-        if not people:
+        if not ordered(slot):
             return not preview_off and _made_by_a_person(slot) is not False
-        owner = owner_principal_ids(owner_id)
-        return any(person.get("id") not in owner for person in people)
+        return False
     except Exception:  # noqa: BLE001 -- unreadable may be a teammate's
         logger.warning("could not read who wrote in %s", getattr(slot, "key", ""), exc_info=True)
         return True
+
+
+def _names_someone_else(slot: Any, owner_id: str, *, preview_off: bool = False) -> bool:
+    """Whether the chat *slot*'s list counts a dropped person or names someone who is not
+    the owner. With the preview off a Tailscale login counts as the owner: there every
+    login ``allowed_logins`` lets in is the owner, as on main, and the owner's own login
+    is not known. Raises on a list it cannot read."""
+    from kiro_crew.shared_crew.owner import owner_principal_ids
+    from kiro_crew.shared_crew.participants import _dropped, ordered
+
+    ids, more = _dropped(slot)
+    if ids or more:
+        return True
+    owner = owner_principal_ids(owner_id)
+    return any(
+        person.get("id") not in owner and not (preview_off and _is_tailnet_login(person))
+        for person in ordered(slot)
+    )
+
+
+def _is_tailnet_login(person: Any) -> bool:
+    """Whether the public principal *person* is a Tailscale login's: its id is the one
+    ``identity.tailnet_principal`` keys that login by."""
+    from kiro_crew.shared_crew.contracts import principal_id_for
+    from kiro_crew.shared_crew.identity import PROVIDER_TAILSCALE, TAILNET_ISSUER
+
+    display = person.get("display") if isinstance(person, dict) else None
+    login = str((display or {}).get("login") or "").strip().lower()
+    return bool(login) and person.get("id") == principal_id_for(
+        PROVIDER_TAILSCALE, TAILNET_ISSUER, login
+    )
 
 
 def of_conversation(agents: Any, conversation_key: str, kept: Any = None) -> Senders:
