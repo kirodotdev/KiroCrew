@@ -151,11 +151,13 @@ async def test_a_reopened_chat_takes_no_link_where_either_side_has_a_floor(
     on_loop = _looks_on_the_loop(monkeypatch)
     log = state.conversation_log
     await asyncio.to_thread(log.append, own, "user", "saved")
-    await asyncio.to_thread(log.update_metadata, own, {"linked_session_key": target})
+    line = {"linked_session_key": target, "folder_id": "fldr00000001"}
+    await asyncio.to_thread(log.update_metadata, own, line)
+    state._folders.append({"id": "fldr00000001", "name": "Hidden", "order": 0, "hidden": True})
     async with TestClient(TestServer(_make_app(state))) as http:
         resp = await http.post("/api/chat/slots/floor-reopened/resume", json={"key": own})
         if record == "cannot-tell":  # it stays closed, and an ordinary chat keeps its link
-            assert resp.status == 500 and not state._slots
+            assert resp.status == 500 and not state._slots and state._folders[0]["hidden"]
             assert log.get_metadata(own)["linked_session_key"] == target
             return
         assert resp.status == 200

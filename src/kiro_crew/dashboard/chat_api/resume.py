@@ -1083,10 +1083,18 @@ async def _resume_slot_from_history_noted(
             )
 
     from kiro_crew.dashboard import restored_rows
+    from kiro_crew.dashboard.slot_persistence import restore_inputs as inputs
 
     # Read the transcript BEFORE publishing the slot: this await would otherwise
     # expose an empty slot by name, and a concurrent append would land ahead of it.
     all_messages = await asyncio.to_thread(restored_rows.read, state.conversation_log, history_key)
+
+    # Before the folder step below, so a link that cannot be judged refuses with nothing
+    # changed. None for an app's own resume, which restores no link.
+    link_log = None if request_app and containment is None else state.conversation_log
+    named_link, fresh_link = await asyncio.to_thread(
+        inputs.reopened_link, link_log, name, history_key
+    )
 
     # Every remaining await in this handler runs BEFORE the slot is published: one
     # after it would expose an empty slot, and a concurrent append there is ordered
@@ -1139,18 +1147,14 @@ async def _resume_slot_from_history_noted(
     # loop, before the synchronous construction below.
     _prefetched_effort = meta.get("reasoning_effort")
     from kiro_crew.apps.hidden_sessions import resume_keeps_mode
-    from kiro_crew.dashboard.slot_persistence import restore_inputs as inputs
     from kiro_crew.dashboard.slot_persistence import write_guards
     from kiro_crew.dashboard.slot_persistence.metadata_values import first_row_time
 
-    # None for an app's own resume, which restores no link (see the channel link below).
-    link_log = None if request_app and containment is None else state.conversation_log
-    restore_cfg, effort_marker, keeps_mode, (named_link, fresh_link) = await asyncio.to_thread(
+    restore_cfg, effort_marker, keeps_mode = await asyncio.to_thread(
         lambda: (
             _load_restore_cfg(),
             _has_validated_effort_marker(_prefetched_effort),
             resume_keeps_mode(meta.get("mode")),
-            inputs.reopened_link(link_log, name, history_key),
         )
     )
     # A line with no creation time takes its first row's, read off the loop too.
@@ -1373,10 +1377,10 @@ async def _resume_slot_from_history_noted(
                 "this thread changed while resuming; open it again", "member_resume_conflict", 409
             )
         )
-    # On the loop the read's retries cannot pause, so a brief Windows hold on the
-    # file can fail them all; an empty line read that way would build the slot
-    # without its app, links and effort. A damaged line no retry will read
-    # resumes as empty, so the next save can rewrite it. A link other than the judged one refuses.
+    # On the loop the read's retries cannot pause, so a brief Windows hold can fail them
+    # all; an empty line read that way would build the slot without its app, links and
+    # effort. A damaged line no retry will read resumes as empty, so the next save can
+    # rewrite it. A link other than the judged one refuses.
     line_link = str(post_read_meta.get("linked_session_key") or "")
     if (link_log is not None and line_link != named_link) or (
         not post_read_readable
@@ -1588,24 +1592,13 @@ async def _resume_slot_from_history_noted(
             # the way the restart path restores it, and the hook's app check is a
             # real read rather than a constant. From the fresh re-read, as below.
             slot._app = str(post_read_meta["app"])
-        # The channel link: construction binds only a cron or task-runner
-        # transcript's own ``linked_session_key`` (``slot_args``), so the resume
-        # core hydrates the rest itself (the codec table leaves it to RESUME's
-        # core because the restriction class must be recorded beside the
-        # assignment, which a bare table read cannot do).
-        # Without it a channel conversation resumed from the History tab comes back
-        # unbound, and its next full save clears the persisted key. Restored
-        # as judged off the loop after the transcript read (``reopened_link``), and
-        # equal to the FRESH re-read (``post_read_meta``), so a link written to the
-        # line inside the read window is what a containment hook sees; a
-        # channel-born key marks the origin the way the surfacing path does.
-        #
-        # Only a dashboard user (no app token) or a containment-hooked revive
-        # restores the link. An APP resume does NOT: its token is scoped to the
-        # transcript it owns, and binding its slot to the channel session the line
-        # names would hand it a conversation whose own authorization this path
-        # never checked. An app's slot keeps the link its OWN surfacing path sets,
-        # not one read back from an operator-editable line.
+        # The channel link: construction binds only a cron or task-runner transcript's own
+        # ``linked_session_key`` (``slot_args``). Any other is set here, beside the record of
+        # its restriction class, which the codec table cannot do. Without it a channel
+        # conversation resumed from the History tab comes back unbound, and its next full
+        # save clears the persisted key. It is the link ``reopened_link`` judged, equal to
+        # the FRESH re-read's; a channel-born key marks the origin. An APP resume restores
+        # none: the line could name a conversation its token was never checked for.
         relinked = False
         if fresh_link and not getattr(slot, "linked_session_key", ""):
             slot.linked_session_key = fresh_link
