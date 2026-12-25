@@ -1,0 +1,215 @@
+"""A ``browser`` op whose answer is lost says the outcome is unknown, not that Kiro Crew is down.
+
+The shim's HTTP wait is longer than the gateway's own worst case
+(``browser_harness.budgets``), so it runs out only when the gateway overran its
+bounds. The gateway's handler is not cancelled when the shim stops waiting, so it
+can still run the op, or put an ``ask`` or an Allow card in the chat that nothing
+waits on. Telling the agent "is Kiro Crew running?" there makes it repeat the op,
+and the person can see a second card. A gateway that is not listening at all still
+reads as down.
+
+A read timeout is injected where the tool opens its request (``http.client``
+raises ``TimeoutError`` there), so no test waits on a clock; a refusal goes to a
+real loopback port that is bound but not listening.
+"""
+
+from __future__ import annotations
+
+import http.client
+import socket
+import urllib.error
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+from kiro_crew import mcp_core
+from kiro_crew.agent_ipc_client import ListenerNotGateway
+from kiro_crew.dashboard.handlers import browser_card_ask
+from kiro_crew.loopback_http import loopback_urlopen
+from kiro_crew.mcp_tools import browser as mod
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+_DOWN = "is Kiro Crew running?"
+_UNKNOWN = "so the outcome is unknown: this is not a refusal"
+
+#: One call per op class: each card op, the ask op, and an ordinary page op.
+_CALLS: dict[str, dict[str, Any]] = {
+    "js": {"expression": "document.title"},
+    "cdp": {"method": "Page.reload"},
+    "http_get": {"url": "https://example.com/"},
+    "upload": {"ref": "e4", "path": "/nonexistent/report.pdf"},
+    "ask": {"kind": "credentials", "reason": "sign in to the site"},
+    "click": {"ref": "e3"},
+}
+#: The ops the gateway puts on an Allow card.
+_CARD_OPS = sorted(browser_card_ask.OPS)
+
+
+@pytest.fixture(autouse=True)
+def _shim(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    patch = _floor_monkeypatch
+    patch.setattr(mcp_core, "_resolve_session_key", lambda: "dashboard:chat-1-2")
+    patch.setattr(mcp_core, "_vet_browse_governance", lambda _k: None)
+    patch.setattr(mcp_core, "_session_key_header_error", lambda _k: None)
+    patch.setattr(mcp_core, "_internal_secret", lambda: "test-secret")
+    patch.setattr(mcp_core, "_session_token_header", lambda: {})
+    # Plain TCP to the test's own socket: no agent capability socket, no gateway socket file.
+    patch.setattr(mcp_core, "_api_urlopen", lambda req, timeout: loopback_urlopen(req, timeout))
+
+
+def _aim_at(monkeypatch: pytest.MonkeyPatch, port: int) -> None:
+    monkeypatch.setattr(mcp_core, "_api_base", lambda: f"http://127.0.0.1:{port}")
+
+
+@pytest.fixture
+def timed_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gateway took the request and the read timed out (http.client raises TimeoutError)."""
+
+    def _urlopen(_req: Any, timeout: float) -> Any:
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(mcp_core, "_api_urlopen", _urlopen)
+    _aim_at(monkeypatch, 9)
+
+
+@pytest.fixture
+def no_gateway(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A port bound but not listening: every connect is refused.
+
+    The tool's own budget stays: a refusal answers at once (Windows retries a refused
+    loopback connect for about two seconds first, well inside it).
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        held.bind(("127.0.0.1", 0))
+        _aim_at(monkeypatch, held.getsockname()[1])
+        yield
+
+
+@pytest.mark.parametrize("op", sorted(_CALLS))
+def test_an_op_whose_answer_times_out_is_an_unknown_outcome(op: str, timed_out: None) -> None:
+    out = mod.browser("browser", {"op": op, "args": _CALLS[op]})
+    assert isinstance(out, str)
+    assert _UNKNOWN in out
+    assert _DOWN not in out
+    # A connect timeout fails the same way and may have sent nothing: no text claims delivery.
+    assert "may have received" in out
+    assert "the gateway took" not in out
+
+
+@pytest.mark.parametrize("op", sorted(_CALLS))
+def test_an_op_no_gateway_listens_for_still_reads_as_down(op: str, no_gateway: None) -> None:
+    out = mod.browser("browser", {"op": op, "args": _CALLS[op]})
+    assert isinstance(out, str)
+    assert _DOWN in out
+    assert _UNKNOWN not in out
+
+
+@pytest.mark.parametrize("op", _CARD_OPS)
+def test_a_card_op_is_told_to_wait_for_its_unwatched_card_to_close(
+    op: str, timed_out: None
+) -> None:
+    out = mod.browser("browser", {"op": op, "args": _CALLS.get(op, {})})
+    assert isinstance(out, str)
+    assert f"wait about {mod._CARD_CLOSE_WAIT_MINUTES} minutes before you call it again" in out
+    # A card op may run with no card (Trust or YOLO): the agent checks before repeating it.
+    assert "Check whether it took effect before you repeat it" in out
+    assert out.index("Check whether it took effect") < out.index("wait about")
+    assert "an older card for this step, if they still see one, does nothing" in out
+
+
+def test_an_ask_is_told_a_second_ask_is_refused_not_shown(timed_out: None) -> None:
+    out = mod.browser("browser", {"op": "ask", "args": _CALLS["ask"]})
+    assert isinstance(out, str)
+    assert "refused (busy)" in out
+    # The snapshot comes first: only its ``ask_pending`` refusal (``_run_fenced_op``)
+    # says the question is still open. ``busy`` stays after the user answered,
+    # because only the lost poll would have cleared the ask.
+    assert out.index("Take a snapshot first") < out.index("ask_pending")
+    assert "second card cannot appear" not in out
+
+
+def test_a_card_op_whose_allowed_run_times_out_is_not_sent_to_a_closed_card(
+    monkeypatch: pytest.MonkeyPatch, timed_out: None
+) -> None:
+    posted = []
+
+    def _post(path: str, body: dict, **_kw: Any) -> dict:
+        posted.append(path)
+        return {"status": "answered"} if path.endswith("/wait") else {}
+
+    monkeypatch.setattr(mcp_core, "_post", _post)
+    parked = mod._CardWait(
+        op="cdp",
+        op_args=_CALLS["cdp"],
+        ask_id="a" * 32,
+        body_key="dashboard:chat-1-2",
+        session_header="dashboard:chat-1-2",
+        timeout_s=FALLBACK_TIMEOUT_SECS,
+    )
+    out = parked.step()
+    assert isinstance(out, str)
+    assert _UNKNOWN in out
+    assert "Allow card" not in out
+    assert "Look before you repeat it" in out
+    assert f"/api/agent-ask/{'a' * 32}/wait" in posted
+
+
+@pytest.mark.parametrize(
+    ("exc", "lost"),
+    [
+        (urllib.error.URLError(ConnectionRefusedError(111, "refused")), False),
+        (urllib.error.URLError(FileNotFoundError(2, "no socket")), False),
+        (urllib.error.URLError(socket.gaierror(-2, "unknown name")), False),
+        (urllib.error.URLError(ListenerNotGateway("not the gateway")), False),
+        (TimeoutError("timed out"), True),
+        (urllib.error.URLError(TimeoutError("timed out")), True),
+        (http.client.RemoteDisconnected("closed mid-reply"), True),
+        (ConnectionResetError(104, "reset"), True),
+    ],
+)
+def test_only_a_failure_at_connect_means_nothing_reached_the_gateway(
+    monkeypatch: pytest.MonkeyPatch, exc: BaseException, lost: bool
+) -> None:
+    def _raise(_req: Any, timeout: float) -> Any:
+        raise exc
+
+    monkeypatch.setattr(mcp_core, "_api_urlopen", _raise)
+    monkeypatch.setattr(mcp_core, "_api_base", lambda: "http://127.0.0.1:9")
+    status, payload = mod._post_command("k", "click", {}, "", FALLBACK_TIMEOUT_SECS)
+    assert status is None
+    assert mod._lost_reply(status, payload) is lost
+
+
+def test_the_card_ops_are_the_gateways_card_ops() -> None:
+    assert _CARD_OPS, "the gateway names no card op"
+    assert mod._CARD_OPS == frozenset(_CARD_OPS)
+
+
+def test_the_told_wait_outlasts_an_unwatched_cards_life() -> None:
+    from kiro_crew.dashboard.state_parts.dashboard_state import DashboardState
+
+    # ``_watch_agent_ask`` closes an unpolled card after the stale bound, checked once
+    # per tick of at most 15 s.
+    closes_by = DashboardState._AGENT_ASK_STALE_SECS + 15
+    assert mod._CARD_CLOSE_WAIT_MINUTES * 60 > closes_by
+
+
+def test_an_agent_socket_listener_that_is_not_the_gateway_reads_as_nothing_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew import agent_ipc_client
+
+    def _open(*_a: Any) -> Any:
+        raise ListenerNotGateway("the listener is not the gateway")
+
+    monkeypatch.setattr(agent_ipc_client, "_open", _open)
+    with pytest.raises(urllib.error.URLError) as caught:
+        agent_ipc_client.open_with_capability(
+            "http://127.0.0.1/api/browser/op",
+            FALLBACK_TIMEOUT_SECS,
+            capability="c" * 64,
+            socket_path="/nonexistent",
+        )
+    assert isinstance(caught.value.reason, ListenerNotGateway)
+    assert mod._nothing_sent(caught.value)
