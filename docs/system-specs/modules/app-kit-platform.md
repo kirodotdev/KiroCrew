@@ -19825,7 +19825,7 @@ present.
 `consent.json` (`metrics/app_consent.py`). An epoch is a random token issued for one consent
 snapshot: recording on, where export goes (`EXPORT_NONE`, `EXPORT_BUILTIN` for the
 built-in Kiro destination alone, `EXPORT_OPTED_IN`, with a fingerprint of the destinations
-and what each may see, `recorder_build.export_key`), personal apps named. A config write the watcher
+that got a reader and what each may see, `recorder_build.export_key`), personal apps named. A config write the watcher
 applies that can move the snapshot (`note_config_write`, before it detaches; a write to
 only where and how often metrics are kept, or the harness, cannot), a withdrawal or opt-in the consent worker
 applies (moved endpoints included), and an install whose snapshot differs (`note_built`)

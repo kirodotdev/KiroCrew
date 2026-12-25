@@ -168,9 +168,15 @@ def _registry_namespaces() -> dict[str, _NamedRegistry]:
     served = {
         reg_mod._registry_identity_key(r.name or r.repo) for r in reg_mod._effective_registries()
     }
+    materialised = reg_mod._pinned_registries()
+    if not materialised and any(
+        isinstance(r, dict) and r.get(APP_NAMESPACE_KEY) and r.get("repo") for r in rows
+    ):
+        # Its own reread answers [] on a failure, which is not "none": the rows just read.
+        raise LookupError("edition default_registries() reread unavailable")
     pinned = {
         key: reg
-        for reg in reg_mod._pinned_registries()
+        for reg in materialised
         if (key := reg_mod._registry_identity_key(reg.name or reg.repo)) in served
     }
     # Each row's namespace binds to the pinned row it materialised into: same identity

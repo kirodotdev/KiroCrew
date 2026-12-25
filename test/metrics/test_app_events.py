@@ -1704,6 +1704,10 @@ def test_drain_once_reads_only_enabled_apps_and_forgets_apps_that_left(tmp_path,
         "kiro_crew.apps.manager._read_installed",
         lambda name, **_: SimpleNamespace(name=name, version="1.0.0", enabled=name != "off-app"),
     )
+    monkeypatch.setattr(  # each folder's own app.json says what its listing says
+        "kiro_crew.apps.manager.get_app_manifest",
+        lambda name: SimpleNamespace(extra=next(a["manifest"] for a in apps if a["name"] == name)),
+    )
     monkeypatch.setattr(fu, "_public_app_ids", {a["name"]: "1.0.0" for a in apps})
     refreshed = []
     monkeypatch.setattr(fu, "refresh_public_app_ids", lambda: refreshed.append(1) or {})

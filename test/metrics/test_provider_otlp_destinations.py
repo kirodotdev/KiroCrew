@@ -519,3 +519,32 @@ class TestReaping:
             describe=lambda: f"expected readers 1 and 2 reaped, got {sorted(shut)}",
         )
         assert len(built) == 3, "the third reader raised inside its constructor"
+
+
+class TestExportKey:
+    def test_a_destination_that_got_no_reader_is_not_in_the_export_key(self, tmp_path, monkeypatch):
+        """The app-event epoch binds to where points go, so a destination whose reader was
+        not built counts for nothing: once it does attach, the key moves."""
+        import kiro_crew.metrics.provider as provider_mod
+        from kiro_crew.metrics import app_consent
+
+        _patch_config(monkeypatch, enabled=True, local_dir=str(tmp_path))
+        _fake_readers(monkeypatch)
+        keys: list = []
+        monkeypatch.setattr(
+            app_consent, "note_built", lambda *a, exports="", **k: keys.append(exports)
+        )
+        first = OtlpDestination("first", ENDPOINT, frozenset({"metrics"}))
+        second = OtlpDestination("second", ENDPOINT + "/2", frozenset({"metrics"}))
+        monkeypatch.setattr(
+            provider_mod,
+            "_build_otlp_reader",
+            lambda dest, cfg, **_: (
+                None if dest is second else provider_mod.PeriodicExportingMetricReader()
+            ),
+        )
+        for supplied in ((first, second), (first,)):
+            _install(_StubProvider(supplied))
+            assert get_recorder().enabled is True
+            reset_for_testing()
+        assert keys[0] == keys[1] != ""

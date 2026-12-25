@@ -1119,7 +1119,8 @@ def stop_app(data_dir: Path, app_root: Path | None = None, *, off: bool | None =
     """Say ``recording: false`` to an app that is not drained (disabled, or its block
     refused), so its writers stop; never raises, and makes no folder. While recording is
     off its inbox is deleted unread too, as a drained app's is; while it is on or not
-    known, the files wait for the app to be drained again. *off* is :func:`_recording_off`
+    known, the files wait for the app to be drained again, under the queue cap (``inbox_full``).
+    *off* is :func:`_recording_off`
     as the caller read it once for its pass: ``False`` skips the read here, anything else
     reads it again just before the wipe."""
     try:
@@ -1129,8 +1130,10 @@ def stop_app(data_dir: Path, app_root: Path | None = None, *, off: bool | None =
                 _write_consent_quietly(folders[0], None)
                 # A pass's cached ``off`` is read again before the wipe, which cannot be
                 # undone: recording may have come back on while other apps were drained.
-                if off is not False and folders[1] is not None and _recording_off():
+                if folders[1] is not None and off is not False and _recording_off():
                     _wipe(folders[1])  # after the write, as in :func:`_drain_pinned`
+                elif folders[1] is not None:
+                    _cap(folders[1], Path(data_dir).parent.name)  # the files wait, capped
     except Exception:
         logger.debug("app telemetry consent not written", exc_info=True)
 
@@ -1313,11 +1316,16 @@ def _hold(data: Path, root: Path) -> None:
     try:
         with _opened(data, root, create=False) as folders:
             if folders is not None and folders[1] is not None:
-                run = _Pass()
-                _published(folders[1], run)
-                run.report(data.parent.name)
+                _cap(folders[1], data.parent.name)
     except Exception:
         logger.debug("app telemetry inbox not held", exc_info=True)
+
+
+def _cap(inbox: _Folder, name: str) -> None:
+    """Hold the opened *inbox* under the queue cap (:func:`_published`), reporting for *name*."""
+    run = _Pass()
+    _published(inbox, run)
+    run.report(name)
 
 
 def _gateway_told(data: Path, root: Path) -> "known_read.Read[bool | None]":
@@ -1364,15 +1372,16 @@ def drain_once() -> int:
         if feature_usage.refresh_public_app_ids() is None:
             return 0
         scanned = True
-    listings: dict[str, list[dict[str, Any]]] = {}
-    for row in apps:
-        if isinstance(row.get("name"), str) and isinstance(row.get("manifest"), dict):
-            listings.setdefault(row["name"], []).append(row)
+    listings = dict.fromkeys(
+        row["name"]
+        for row in apps
+        if isinstance(row.get("name"), str) and isinstance(row.get("manifest"), dict)
+    )
     recorded = 0
     drained: set[str] = set()
     listed: set[str] = set()
     off: bool | None = None
-    for name, rows in listings.items():
+    for name in listings:
         # Each name once, read from its own folder: a record elsewhere that names this app
         # adds a listing, never its declaration, its enabled flag or a skip.
         try:
@@ -1386,12 +1395,14 @@ def drain_once() -> int:
         except Exception:  # an unread record leaves its inbox alone
             logger.debug("app telemetry: %s skipped, its record did not read", name, exc_info=True)
             continue
-        if manifest is not None:
-            block = manifest.extra.get("telemetry")
-        elif len(rows) == 1:
-            block = rows[0]["manifest"].get("telemetry")
-        else:
-            continue  # which listing is its own cannot be told without its manifest: wait
+        if manifest is None:
+            # Its own manifest did not read: a listing's copy may be older, and admission
+            # needs the read the declaration comes from, so the files wait, capped.
+            listed.add(inbox_key(root / "data"))
+            drained.add(inbox_key(root / "data"))
+            _hold(root / "data", root)
+            continue
+        block = manifest.extra.get("telemetry")
         if block is None:
             # Declares nothing, ``null`` included. shortcut: a block an update removed leaves
             # its queued files on disk, never counted; the app's own folder holds them.

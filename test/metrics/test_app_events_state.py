@@ -495,6 +495,10 @@ def test_a_pass_with_recording_off_wipes_each_disabled_apps_inbox(tmp_path, monk
     )
     monkeypatch.setattr(fu, "refresh_public_app_ids", lambda: {})
     reads = []
+    monkeypatch.setattr(  # each folder's own app.json says what its listing says
+        "kiro_crew.apps.manager.get_app_manifest",
+        lambda name: SimpleNamespace(extra=next(a["manifest"] for a in apps if a["name"] == name)),
+    )
     monkeypatch.setattr(ae, "_recording_state", lambda: reads.append(1) or (False, "", 0, 1))
     for app in apps:
         inbox = tmp_path / app["name"] / "data" / ae.TELEMETRY_DIR / ae.INBOX

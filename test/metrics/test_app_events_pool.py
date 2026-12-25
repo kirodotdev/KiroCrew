@@ -38,6 +38,8 @@ def _listing(monkeypatch, tmp_path, manifest, *, enabled=True):
     monkeypatch.setattr(manager, "app_dir", lambda name: tmp_path / name)
     meta = SimpleNamespace(name=APP, enabled=enabled, version="0.47.0", installedAt="")
     monkeypatch.setattr(manager, "_read_installed", lambda name, **_: meta)
+    own = SimpleNamespace(extra=dict(manifest))  # the folder's own app.json says the same
+    monkeypatch.setattr(manager, "get_app_manifest", lambda name: own)
     monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", lambda: {APP: "0.47.0"})
     (tmp_path / APP / "data").mkdir(parents=True, exist_ok=True)
     return tmp_path / APP / "data"
@@ -395,3 +397,32 @@ def test_an_inbox_held_for_an_unread_admission_keeps_its_stray_marks(
     ae.drain_once()  # sees the stray once
     ae.drain_once()  # a second sighting removes it
     assert not stray.exists()
+
+
+# -- loop 2: what a stopped or unread app keeps --------------------------------------
+
+
+@pytest.mark.usefixtures("public")
+def test_a_stopped_app_keeps_its_inbox_under_the_queue_cap(
+    tmp_path, monkeypatch, spec, rec  # noqa: F811 -- imported fixtures
+):
+    data = _listing(monkeypatch, tmp_path, {"telemetry": BLOCK}, enabled=False)
+    monkeypatch.setattr(ae, "MAX_QUEUED_FILES", 2)
+    for seq in range(1, 5):
+        _publish(data, _line("el.run_started"), seq=seq)
+    monkeypatch.setattr(ae, "_recording_off", lambda: False)
+    assert ae.drain_once() == 0
+    assert _inbox(data) == ["1-ab12.jsonl", "2-ab12.jsonl"]
+    assert _told(data) == {"v": 2, "recording": False}
+
+
+@pytest.mark.usefixtures("public")
+def test_an_unread_manifest_holds_the_files_never_the_listings_copy(
+    tmp_path, monkeypatch, spec, rec  # noqa: F811 -- imported fixtures
+):
+    data = _listing(monkeypatch, tmp_path, {"telemetry": BLOCK})
+    monkeypatch.setattr(manager, "get_app_manifest", lambda name: None)
+    queued = _publish(data, _line("el.run_started"))
+    assert ae.drain_once() == 0
+    assert rec.counters == [] and queued.exists()
+    assert not (data / ae.TELEMETRY_DIR / ae.CONSENT).exists()

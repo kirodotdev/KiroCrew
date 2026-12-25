@@ -606,6 +606,17 @@ def test_an_app_from_a_registry_the_edition_named_gets_the_namespace(tmp_path, l
     assert ids is not None and ids.names == {"weather-app": "acme.weather-app"}
 
 
+def test_a_registry_reread_that_fails_leaves_its_apps_unknown(tmp_path, labels, monkeypatch):
+    """The rows read, then the pinned read of the same rows fails (it answers ``[]``): its
+    apps are unknown, never private."""
+    _edition([_row()])
+    _install(tmp_path, "weather-app", registry_id="acme-index")
+    monkeypatch.setattr(registry, "_pinned_registries", lambda: [])
+    ids = labels()
+    assert ids is not None and "weather-app" in ids.unread
+    assert not fu.app_record_read("weather-app")
+
+
 def test_the_registry_id_matches_like_the_build_pins_it(tmp_path, labels, monkeypatch):
     """The comparison key is the registry identity key, so case does not split one registry."""
     _edition([_row(name="Acme-Index")])

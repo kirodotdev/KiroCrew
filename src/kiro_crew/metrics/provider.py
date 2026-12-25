@@ -901,7 +901,7 @@ def _build_recorder() -> _Build:
             "to recording (telemetry.enabled: true in config.json, or KIROCREW_TELEMETRY=1)"
         )
     destinations = kiro_export.exported(destinations, outbound)
-    exports = export_key(destinations)  # where points go, for the app-event epoch
+    exports = export_key(destinations)  # where a good build's points go (the epoch)
     from kiro_crew.metrics import feature_usage, personal_app_ids
 
     personal_ids = personal_app_ids.wanted_by(cfg, destinations)
@@ -924,19 +924,19 @@ def _build_recorder() -> _Build:
                 export_interval_millis=float(cfg.export_interval_seconds) * 1000.0,
             )
         )
-        # Opt-in OTLP egress: one reader per destination the active telemetry
-        # provider supplied, appended AFTER the local sink so the local reader is
-        # always present and can never be replaced. No destinations => local-only,
-        # no network egress (the default). Each reader joins started_readers as it
-        # is constructed, so a later failure reaps every earlier one.
-        otlp_names: list = []
+        # Opt-in OTLP egress: one reader per supplied destination, AFTER the local sink so
+        # that one is always present. No destinations => local-only (the default). Each
+        # reader joins started_readers as built, so a later failure reaps every earlier
+        # one; only a destination that got a reader is in the export key.
+        attached: list = []
         for dest in destinations:
             reader = _build_otlp_reader(
                 dest, cfg, personal_ids=personal_ids or feature_usage.personal_ids_ever_wanted()
             )
             if reader is not None:
                 started_readers.append(reader)
-                otlp_names.append(dest.name)
+                attached.append(dest)
+        otlp_names, exports = [d.name for d in attached], export_key(attached)
         otlp_active = bool(otlp_names)
         # Read from the SAME load as the telemetry section, so a rebuild after a
         # config change labels the new resource with the new harness. Also
