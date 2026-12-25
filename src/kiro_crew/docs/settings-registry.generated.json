@@ -2208,14 +2208,6 @@
       "guidable": true
     },
     {
-      "id": "developer.webhooks",
-      "label": "Webhooks",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.webhooks",
-      "hint": "Inbound webhook tokens, registered contexts, and run history. The API works; the page is not finished.",
-      "guidable": true
-    },
-    {
       "id": "developer.which-judge-answers",
       "label": "Who decides whether to wake",
       "tab": "developer",
@@ -3382,6 +3374,14 @@
       "tab": "voice",
       "route": "/settings/voice?highlight=voice.voice-2",
       "hint": "Amazon Polly voice for TTS",
+      "guidable": true
+    },
+    {
+      "id": "webhooks.accept-webhooks",
+      "label": "Accept webhooks",
+      "tab": "webhooks",
+      "route": "/settings/webhooks?highlight=webhooks.accept-webhooks",
+      "hint": "When off, every webhook is refused. Connections and tokens are kept.",
       "guidable": true
     }
   ]

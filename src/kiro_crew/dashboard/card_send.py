@@ -142,6 +142,8 @@ _DELEGATION_ROUTES: frozenset[tuple[str | None, ...]] = frozenset(
         ("monitors", None),
         ("monitors", None, "restart"),
         ("resource-subscriptions",),
+        ("webhook-connections",),
+        ("webhook-connections", "rotate"),
     }
 )
 _DELEGATION_METHODS = frozenset({"POST", "PUT", "PATCH"})

@@ -303,6 +303,7 @@ def test_the_deny_credential_set_names_the_minting_routes() -> None:
         ("GET", "/api/secrets"),
         ("POST", "/api/secrets"),
         ("POST", "/api/webhooks/tokens"),
+        ("POST", "/api/webhooks/tokens/{token_id}/rotate"),
         ("POST", "/api/shared-crew/ssm/invites"),
         ("POST", "/api/shared-crew/tailscale/credential"),
         ("POST", "/api/shared-crew/tailscale/invites"),

@@ -231,6 +231,7 @@ def _interactive_approval(
         # the parent session (a sub-agent of the Bot's worker). Of the shortcuts below
         # only YOLO approves it; else the person's prompt at the end can.
         from kiro_crew import mate_held_rules, person_ask
+        from kiro_crew.agent_sdk.tool_input import stated_reason
         from kiro_crew.dashboard import answering_mode, session_approvals
         from kiro_crew.dashboard.approval_posture import take_mode_answer
         from kiro_crew.dashboard.deny_override import RUN_FOLLOWS
@@ -828,7 +829,7 @@ def _interactive_approval(
                             source,
                             event.title,
                             tool_input=event.tool_input,
-                            tool_purpose=event.tool_purpose,
+                            tool_purpose=stated_reason(event),
                             slot=prompt_slot,
                             is_background=is_background,
                             requester=requester,
@@ -927,7 +928,7 @@ def _interactive_approval(
                     source,
                     event.title,
                     tool_input=event.tool_input,
-                    tool_purpose=event.tool_purpose,
+                    tool_purpose=stated_reason(event),
                     slot=prompt_slot,
                     is_background=is_background,
                     requester=requester,

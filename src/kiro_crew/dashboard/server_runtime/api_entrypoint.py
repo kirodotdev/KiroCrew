@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         _kick_pinned_order_load,
         _kick_session_search_index,
         _kick_workflow_initialization,
+        _load_notifications,
         _make_csrf_middleware,
         _make_deny_audit_middleware,
         _make_host_validation_middleware,
@@ -138,6 +139,8 @@ async def start_api_server(
         # position and every click on it was honoured, however stale.
         conversation_log=conversation_log,
         context_builder=context_builder,
+        # Off-loop: a file no trim has reached can be far past its cap.
+        notifications=await asyncio.to_thread(_load_notifications),
     )
     # Before the runner serves a request: a workflow start the model asks for reads it.
     state.gateway_approval_mode = gateway_approval_mode

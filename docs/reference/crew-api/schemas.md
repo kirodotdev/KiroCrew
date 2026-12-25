@@ -664,7 +664,7 @@ One of the user's chats, metadata only: never a message, a preview, an option, a
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events and the machine owner's routes under /v1/crew/chats/{chat_id} accept it. |
+| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it. |
 | `object` | `chat` | yes |  |
 | `instance` | string | yes | The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances. |
 | `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet. |
@@ -846,6 +846,15 @@ Create a Bot from one of the App's own agents. The request cannot carry prompt t
 |---|---|---|---|
 | `file` | string (binary) | yes | One file, at most 20 MB. |
 | `purpose` | `user_data` | yes |  |
+
+## CreateInboundWebhookRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `label` | string | yes |  |
+| `target` | object | yes |  |
+| `instruction` | string | no | What the agent is told about these messages, before each one. |
+| `require_signature` | boolean (default `false`) | no | Whether a message must also be signed. The answer then holds a signing secret. |
 
 ## CreateNotificationRequest
 
@@ -1188,6 +1197,57 @@ The app's view of its own grant: which scopes it has, which Bots it may use, its
 Only these four values are used. Revoked grants are no longer listed.
 
 Type: `active`, `throttled`, `paused`, `revoked`.
+
+## InboundWebhook
+
+A token that sends text to one place, without the token itself (amendment, 2026-12-25, proposed).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `object` | `inbound_webhook` | yes |  |
+| `label` | string | yes | The name the owner gave it. A message in the chat shows it. |
+| `url` | string | yes | Where a program sends to, at the address this request reached Kiro Crew at. |
+| `target` | [InboundWebhookTarget](schemas.md#inboundwebhooktarget) | yes |  |
+| `instruction` | string | yes | What the agent is told about these messages, before each one. Empty when there is none. |
+| `enabled` | boolean | yes | False while the owner has it off; a message is then refused. |
+| `require_signature` | boolean | yes | Whether a message must also be signed with the signing secret. |
+| `created_by` | `owner`, `chat`, `app` | yes | owner: the owner made it. chat: an agent made it for its own chat, for a limited time. app: an installed app made it for a chat or a Bot of its own; an approval in the turns it starts waits for the owner, whatever the chat's Trust or YOLO says. |
+| `created_at` | integer | yes | Unix seconds. |
+| `last_used_at` | integer or null | yes | When the token was last accepted. |
+| `expires_at` | integer or null | yes | When the token stops working. Null when it does not expire. |
+| `rotated_at` | integer or null | yes |  |
+| `previous_token_expires_at` | integer or null | yes | Until when the token before the last rotate also works. |
+
+## InboundWebhookList
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [InboundWebhook](schemas.md#inboundwebhook) | yes |  |
+| `first_id` | string or null | yes |  |
+| `last_id` | string or null | yes |  |
+| `has_more` | `false` | yes |  |
+
+## InboundWebhookSecrets
+
+The answer of a create and of a rotate. Nothing returns the two secrets again.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `webhook` | [InboundWebhook](schemas.md#inboundwebhook) | yes |  |
+| `token` | string | yes | Sent as Authorization Bearer to the webhook's url. Keep it as a password is kept. |
+| `signing_secret` | string or null | yes | Null unless require_signature is true. |
+
+## InboundWebhookTarget
+
+The one place an inbound webhook sends to.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `chat`, `bot`, `new` | yes | chat: one dashboard chat. bot: the Bot's own chat. new: a new chat for each message. |
+| `id` | string or null | yes | chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists. Null when the chat is not listed now or no Bot has the name any more, so a message is refused until it is back, and for a new chat that uses the default agent. |
+| `label` | string or null | yes | The name of the chat, Bot or agent, redacted as the chat list redacts a title. |
 
 ## IncompleteReason
 
@@ -1848,6 +1908,12 @@ SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?str
 | `message` | string | no |  |
 | `level` | `info`, `warning` | no | Only on crew.notice. |
 | `summary_index` | integer | no | Only on response.reasoning_summary_*. |
+
+## RotateInboundWebhookRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `overlap_seconds` | integer (0 to 3600, default `0`) | no | How long the previous token also works. |
 
 ## Schedule
 

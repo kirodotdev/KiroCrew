@@ -5907,9 +5907,6 @@
         "read_failed": "Could not read your DeepSeek Harness settings. Reload the page to try again."
       },
       "featurePreviewsTab": {
-        "inbound_webhook_tokens_registered_contexts_and_r": "Inbound webhook tokens, registered contexts, and run history. The API works; the page is not finished.",
-        "open_webhooks": "Open Webhooks",
-        "webhooks": "Webhooks",
         "artifact_deploy": "Artifact Deploy",
         "artifact_deploy_desc": "Publish an artifact to a public HTTPS URL in your own AWS account. Off by default: every deploy spends money in your account and serves the content on the open internet.",
         "artifact_deploy_desc_summary": "Each deploy costs money in your AWS account and is public.",
@@ -7078,7 +7075,33 @@
       "profile_harness_source_legacy": "Set by agent.member_acp_backend in config.json.",
       "profile_harness_source_fallback": "Settings → Agent Harness is {{settings}}, which bots can't run on, so this is {{harness}}.",
       "profile_harness_source_worker_spec": "This bot's workers use settings {{settings}} can't carry, so this is {{harness}}. Your notifications list what to change.",
-      "checkins_reports_on_goals": "Reports appear on the Goals tab"
+      "checkins_reports_on_goals": "Reports appear on the Goals tab",
+      "dashboardRefresh": {
+        "button": "Refresh data",
+        "updated": "{{source}} · updated {{ago}}",
+        "never": "{{source}} · no data yet",
+        "too_soon": "Can refresh again in {{seconds}}s",
+        "ask_fix": "Fix my Dashboard refresh script named below and apply the page again. Its error is below.",
+        "read_failed": "Couldn't read the refresh state. It will try again.",
+        "press_failed": "Couldn't run the refresh scripts. Try again.",
+        "not_started": "No refresh could start: each one is off or already running. Turn one on in Schedule, or try again when it finishes.",
+        "off": "{{source}} refresh is off",
+        "turn_on": "Review and turn on in Schedule",
+        "off_teammate": "{{source}} refresh is off · the Crew's owner turns it on",
+        "off_updated": "{{source}} refresh is off · updated {{ago}}",
+        "off_teammate_updated": "{{source}} refresh is off · updated {{ago}} · the Crew's owner turns it on",
+        "changed": "Its script file was changed on disk after the page was applied.",
+        "missing": "It has no job in Schedule.",
+        "ask_restore": "Apply my Dashboard page again to restore the refresh script named below. Its file was changed on disk, and it won't run until then.",
+        "ask_recreate": "Apply my Dashboard page again to bring back the job of the refresh script named below. It has no job in Schedule, and it won't run until then.",
+        "all_off": "No refresh is on.",
+        "script_failed_title": "{{source}} refresh failed. Ask the agent to fix the script.",
+        "changed_title": "{{source}} refresh is stopped. Ask the agent to apply the page again.",
+        "off_failed": "{{source}} refresh was switched off after it failed",
+        "off_failed_updated": "{{source}} refresh was switched off after it failed · updated {{ago}}",
+        "not_recording": "Refreshes are paused: Crew isn't recording page data right now.",
+        "bot_paused": "Refreshes are paused while this Bot is paused."
+      }
     },
     "migrationPage": {
       "app_migration": "App Migration",
@@ -8720,6 +8743,8 @@
       },
       "notificationsPanel": {
         "smart_notification": "Smart notification",
+        "smart_sound": "Knock (Smart notification)",
+        "category_all_smart_note": "Smart notification is on, so only Interrupted dictation plays this sound. Silent here also silences Knock.",
         "smart_notification_hint": "The bell lists only what waits on you from every chat, such as approvals, questions and choices. You can answer most of them there. What a scheduled job itself sends to a chat app still arrives.",
         "smart_notification_hides": "Hides and silences everything that needs nothing from you, including failed scheduled jobs and failed tasks. Failures still show on the Schedule and Task Runner pages, and turning this off shows the hidden notifications again.",
         "smart_notification_save_failed": "Couldn't change Smart notification. Try again.",
@@ -9565,11 +9590,6 @@
       },
       "webhooksPanel": {
         "inbound_webhooks": "Inbound webhooks",
-        "endpoint_status": "Endpoint",
-        "lets_an_outside_system_start_one_agent_turn": "Lets an outside system, such as a CI job or deploy script, start an agent turn by POSTing a message with a token.",
-        "manage_webhooks": "Manage webhooks",
-        "tokens_count_one": "{{count}} access token",
-        "tokens_count_other": "{{count}} access tokens",
         "could_not_read_webhook_status": "Could not read webhook status — check that the gateway is running"
       }
     },
@@ -9970,7 +9990,6 @@
       "turn_on": "Turn on",
       "unauthorized": "401 unauthorized",
       "unauthorized_blurb": "The call did not authenticate: either the bearer token matched no active token, or its signature was missing, outside the timestamp window, replayed, or wrong. No turn was started and the caller is unknown.",
-      "unknown_caller": "unknown caller",
       "unknown_the_call_never_authenticated": "unknown — the call never authenticated",
       "webhook_settings_are_unavailable": "Webhook settings are unavailable",
       "webhooks": "Webhooks",

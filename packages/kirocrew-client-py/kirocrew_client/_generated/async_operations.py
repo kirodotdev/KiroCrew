@@ -1554,6 +1554,141 @@ async def get_grant(
     return result
 
 
+async def list_inbound_webhooks(
+    t: AsyncTransport, *, crew_api_version: str | None = None, x_request_id: str | None = None
+) -> m.InboundWebhookList:
+    """List the owner's inbound webhooks
+
+    Amendment, 2026-12-25, proposed: Lists the inbound webhooks of this Kiro Crew: each is a token that a program sends text with, and the one place the text goes to. For the machine owner only; no scope reaches it. The list holds the ones the owner made here or in the dashboard, the ones a chat made for itself and the ones an app made for its own chats and Bots (created_by). One whose expires_at has passed can still be in the list: its token is refused. It never holds a token or a signing secret. A webhook token that starts a run of its own instead of a message to one place is not listed. There are at most 100, so the answer is one page and has_more is false.
+    """
+    result: m.InboundWebhookList = await t.call(
+        "GET",
+        "/v1/crew/inbound-webhooks",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.InboundWebhookList},
+        errors={401: m.Error, 403: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+async def create_inbound_webhook(
+    t: AsyncTransport,
+    body: m.CreateInboundWebhookRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.InboundWebhookSecrets:
+    """Create an inbound webhook
+
+    Amendment, 2026-12-25, proposed: Makes a token that sends text to one place: a chat, a Bot's own chat, or a new chat for each message. For the machine owner only; no scope reaches it. (1) The answer is the only one that holds the token and, with require_signature, the signing secret. Nothing returns them again; a lost token is replaced with the rotate. (2) A program sends with POST to the answer's url, the header Authorization: Bearer and the token, and a body that is the text itself or {"message": "..."}. That address is outside /v1 and takes no Crew API credential. Its caller can choose no agent, chat or model. (3) A message is one turn of the target chat, under the approval mode that chat has. While the chat runs a turn, the message waits for it to end; a message still waiting when the webhook is deleted, paused or expired is dropped. (4) The url is the address this request reached Kiro Crew at. A program on another computer can use it only when that address already reaches this Kiro Crew: this operation opens no port. (5) With an Idempotency-Key, a retry within 24 hours never makes a second webhook, but it does not return the secrets: it is 404 idempotency_result_gone. Find the webhook in the list and rotate it. When the gateway stops before the first request ends, a webhook can exist whose token nobody has, and a retry makes another; delete the first one.
+    """
+    result: m.InboundWebhookSecrets = await t.call(
+        "POST",
+        "/v1/crew/inbound-webhooks",
+        path_params={},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={201: m.InboundWebhookSecrets},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            415: m.Error,
+            422: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def delete_inbound_webhook(
+    t: AsyncTransport,
+    webhook_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.Deleted:
+    """Delete an inbound webhook
+
+    Amendment, 2026-12-25, proposed: Ends an inbound webhook: its token is refused from now on. The chats it sent to, and what it sent, stay. A second delete is 404 not_found. For the machine owner only; no scope reaches it.
+    """
+    result: m.Deleted = await t.call(
+        "DELETE",
+        "/v1/crew/inbound-webhooks/{webhook_id}",
+        path_params={"webhook_id": webhook_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.Deleted},
+        errors={401: m.Error, 403: m.Error, 404: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+async def rotate_inbound_webhook(
+    t: AsyncTransport,
+    webhook_id: str,
+    body: m.RotateInboundWebhookRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.InboundWebhookSecrets:
+    """Give an inbound webhook a new token
+
+    Amendment, 2026-12-25, proposed: Replaces the token and, when the webhook has one, the signing secret. The id, the target and the settings stay. With overlap_seconds the previous token works beside the new one for that long, so a program can be moved without a refused message; without it the previous token is refused at once. One that has expired cannot be given a new token: that is 409 inbound_webhook_expired. The answer is the only one that holds the new secrets. With an Idempotency-Key, a retry within 24 hours changes nothing and is 404 idempotency_result_gone; rotate again with a new key when the answer was lost. For the machine owner only; no scope reaches it.
+    """
+    result: m.InboundWebhookSecrets = await t.call(
+        "POST",
+        "/v1/crew/inbound-webhooks/{webhook_id}/rotate",
+        path_params={"webhook_id": webhook_id},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.InboundWebhookSecrets},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            415: m.Error,
+            422: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 async def get_info(
     t: AsyncTransport, *, crew_api_version: str | None = None, x_request_id: str | None = None
 ) -> m.InstanceInfo:

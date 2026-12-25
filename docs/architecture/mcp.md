@@ -4590,6 +4590,18 @@ answers `tools/list` from):
 - **Workflows and hooks:** `workflow_author`, `workflow_run`,
   `workflow_library_list`, `workflow_status`, `workflow_result`, `workflow_list`,
   `workflow_cancel`, `workflow_rerun_subtree`, `register_hook`
+- **Webhook connections:** `webhook_connection` (`action` create, list, rotate or
+  remove; `mcp_tools/control_parts/webhook.py`). Create returns a url, a token and a
+  ready `curl` line; text a program on the same computer POSTs there arrives as a
+  message in the calling session's own chat, where `register_hook`'s callback starts a
+  separate session. No argument names a chat. Strict session identity only, and the
+  gateway requires the transport to attest the declared key; create and rotate are
+  also refused as `not_the_owners_turn` on a turn that does not follow the chat's own
+  approval mode, and a rotate of an expired connection as `expired`. The token is in the
+  create or rotate answer and nowhere else. A send that fails after it left the tool says
+  the change may have happened, because the answer that held the token is lost. Refused to a channel agent
+  (`channel_dispatch_verbs.py`) and not mounted on an app's turn
+  (`mate_worker_app_turns.py`), as `register_hook` is
 - **App-declared tools:** whatever a first-party app declares in its manifest
   `agentTools` block, and the tools of a third-party app's block that the owner
   approved, such as Design Tweak's `design_tweak_update_thread`, Issue
@@ -4996,6 +5008,7 @@ of its responsibility:
 | `control_parts/directive.py` | `_emit_directive`, and the tools whose effect is one directive: `nothing_to_do`, `set_project`, `reset_conversation`, `chat_tag`, `chat_rename`, `section_marker`, `suggest_followup` |
 | `control_parts/monitor.py` | `monitor_start`, `monitor_watch`, `monitor_inspect`, `monitor_update`, `monitor_stop`, `autonudge_stop`, and their context and preflight refusals |
 | `control_parts/mcp_wait.py` | `mcp_server_wait` with its deferred step, and the text the model is given for each state a server can be in |
+| `control_parts/webhook.py` | `webhook_connection`, and the wording of its answers |
 | `spawn.py` | `spawn_run` with its deferred step and receipt, `spawn_continue`, `spawn_steer`, `spawn_release`, `resource_status`, `HANDLERS` |
 | `spawn_parts/schemas.py` | every spawn descriptor, the agent roster hint and the parent allowlist filter |
 | `spawn_parts/listing.py` | `spawn_list`, `spawn_status` and the queued-wait wording |

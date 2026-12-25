@@ -190,7 +190,8 @@ def test_the_control_socket_leaves_room_for_the_temporary_name(monkeypatch) -> N
     """ssh binds the shared connection at the path plus 17 characters; macOS allows 104 bytes."""
     import shutil
 
-    base = Path("/tmp") / f"kcsb{os.getpid()}"  # flake-ok: a socket path must stay short
+    # control_path() returns the real path, and /tmp is a link to /private/tmp on macOS.
+    base = Path("/tmp").resolve() / f"kcsb{os.getpid()}"  # flake-ok: a socket path must stay short
     tail = len("/ssh-attach/") + 40
     try:
         for expanded, usable in ((st.MAX_CONTROL_PATH - 1, True), (st.MAX_CONTROL_PATH, False)):
@@ -447,7 +448,8 @@ def test_the_control_socket_lives_where_no_agent_sandbox_reaches(tmp_path, monke
     from kiro_crew.sandbox_leaves import _CREW_HIDDEN_LEAVES, _CREW_SANDBOX_VISIBLE_LEAVES
     from kiro_crew.sandbox_precreate import _CREW_PRECREATE_HIDDEN_DIR_LEAVES
 
-    home = Path("/tmp") / f"kcsh{os.getpid()}"  # flake-ok: a socket path must stay short
+    # control_path() returns the real path, and /tmp is a link to /private/tmp on macOS.
+    home = Path("/tmp").resolve() / f"kcsh{os.getpid()}"  # flake-ok: a socket path must stay short
     monkeypatch.setenv("KIROCREW_HOME", str(home))
     try:
         path = st.control_path()

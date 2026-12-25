@@ -785,6 +785,11 @@ async def test_import_handler_outcome_reflects_a_refused_merge(
             "import_source_unsound",
             id="a-torn-archive-needs-a-different-archive",
         ),
+        pytest.param(
+            snapshot.LeftOutFilesHere("goes without 1 path(s) that this home still has: a.png"),
+            "import_source_unsound",
+            id="a-replace-that-would-lose-a-file-says-which",
+        ),
     ],
 )
 async def test_a_refused_import_names_a_machine_readable_code(tmp_path, error, expected_code):

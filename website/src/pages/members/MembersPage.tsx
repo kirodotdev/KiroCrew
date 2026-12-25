@@ -1,10 +1,6 @@
 /**
  * Crew Members — one durable, pinned DM thread per crew member.
  *
- * CAPTURED: Settings > Developer > Feature Previews shows a screenshot of this
- * page in its "See what it looks like" dialog. A visible change here makes that
- * picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
- *
  * While no thread is open the page shows the full roster. Once a thread opens,
  * the roster folds into `CrewmateSwitcher` in the header and the conversation
  * receives that width. The centred identity pill opens `CrewProfilePanel`: an

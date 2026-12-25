@@ -142,6 +142,7 @@ _DECLARES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
     "pods": ({"pods": True}, {}),
     "pullRequests": ({"pullRequests": True}, {}),
     "hosts": ({"hosts": True}, {}),
+    "webhookConnections": ({"webhookConnections": True}, {}),
 }
 
 

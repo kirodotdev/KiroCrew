@@ -818,6 +818,40 @@ carries untrusted text, and a `card` row's state belongs to the card store. They
 costs no model call: a history pass marks it consolidated, while a
 skill-detection pass leaves the offset alone.
 
+#### Outside messages leave nothing in memory
+
+A webhook connection's message is written by a program outside the chat, so nothing it
+says, and nothing its turn writes, becomes something Crew remembers
+([decision](../../decisions/2026-12-25-webhook-messages-follow-the-chats-trust-and-yolo-stay-out-of-memory-and-have-their-own-settings-item.md)).
+
+- **The row mark.** `external_message_contract.py`: `meta.outOfMemory` on the message row
+  and on every row its turn writes. It is saved with the row, so a pass that runs days
+  later or after a restart still skips it. No caller can set or clear it (a reserved row
+  meta key).
+- **What the mark covers.** The turn itself, its retries and recovery replays, a Resume or
+  agent-started turn that goes on with it, the turn a late answer to its approval card
+  starts (`external_turns.turn_saves_nothing`), the synthesis turn after its sub-agents,
+  and their reports. A sub-agent, workflow or project the turn starts runs `incognito`
+  (`spawned_memory_mode`; `ContextBuilder.child_memory_mode_for_session` for the last two).
+  The mode is fixed when it starts, so a report, or a late approval answer, that lands after
+  the person wrote again is still marked, with the turn that reads it. The agent's own turn
+  after a background job or a Kiro Agent workflow ends cannot tell which turn started that
+  work, so it saves nothing in a chat whose loaded rows hold a marked one.
+- **Later passes.** Consolidation (V1 and V2) and skill detection drop marked rows with the
+  display-only ones (`history_consolidation_span._never_prompted`). They stay in the snapshot
+  and the offset passes them.
+- **Writes during the turn.** The routes that write lessons, memories, memory ratings, pinned
+  memory, a Bot's own notes and Library documents answer 403 `external_message_turn` while the
+  slot's `_turn_out_of_memory` is set (`external_turns.external_turn_active`). Memory reads
+  work as usual.
+- **Not covered.** `kirocrew learn add` run in the agent's own shell, a direct file edit, and
+  the text quoted in a later message of the person's own, and a background job's end that
+  the agent reads inside a turn of the person's. A message the turn sends to
+  another chat and a scheduled job it creates follow that session's own rules.
+
+A one-shot `/api/hooks/agent` run carries no mark: its agent may save a memory under its own
+session's rules.
+
 The following file-oriented flow and independent writes describe V1.
 
 How a user message becomes durable memory:
@@ -8996,6 +9030,19 @@ are read at startup. Explicit reads and trigger delivery retain the descriptor-p
 reader and project byte cap. This prevents a checkout from replacing an enumerated
 file with an escaping link and persuading the agent to reopen that path directly.
 
+A reader that has already chosen a catalog row reads that row's own file, not the
+key: `load_skill` looks the key up again, global copy first, so a project row whose
+key also names a global link the walk refused would get that link's body. Project
+bodies appended to the context, the `/api/skills` search route's project bodies, the
+exact read of a scoped entry (`_read_exact_key`) and the search body fallback call
+`load_selected_skill` with the row; trigger delivery, the always-on bodies of the
+legacy renderer and the `skills.select` size estimate call `load_visible_skill`,
+which takes the key's row from `_iter_visible`, the list those readers select from. `load_selected_skill` reads
+a project row only while its project is still trusted, through the confined reader;
+a mapped row under its mapping root; and any other row under the admitted root that
+holds its target, fenced on the opened descriptor, so a link re-pointed out of every
+admitted root after selection is refused.
+
 The mutable trust-store reader likewise refuses a non-object grant row instead of
 filtering it: grant and revoke must never rewrite a partially unknown store and silently
 destroy rows a future or hand-edited schema may understand. Read-only enforcement may
@@ -11519,7 +11566,9 @@ register persistent hooks: the tool refuses before writing the summary, lock or
 session record. A persistent delivery captures the registration before queueing,
 then passes that immutable context to its worker and prompt. Closing the parent
 or editing the member's template does not reinterpret an existing registration.
-Malformed identity refuses instead of falling back to Global. Existing ordinary
+Malformed identity refuses instead of falling back to Global. A webhook connection
+(`webhook_connection`) needs no registration: it sends into the chat that made it,
+which still has its whole conversation. Existing ordinary
 Global hooks retain their behavior, and webhook token, signature, owner/app and
 governance checks remain independent of memory routing.
 

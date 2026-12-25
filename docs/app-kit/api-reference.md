@@ -3205,7 +3205,7 @@ async def add_host(ctx, profile):
 | `await list()` | `list[dict]` | Your hosts that are not removed, newest first, each as `status` shows it. A launch that failed and left nothing stays here with `status` `"failed"`, `live` false and its one-line `error`, until you remove it or a day after it ended; it counts against no limit. A failed launch that may have left a machine stays `live` and counts until you remove it |
 | `await launch(provider_id, profile="", region="", size_key="", *, label="", ttl_hours=None, skip_signin=True, sign_in=None)` | `dict` | Starts a host and returns it. *profile* is a profile in the owner's profile registry (`""` is its default) and *region* overrides the profile's region; *size_key* is one of the owner's `app_hosts.sizes`, *label* is one printable line of at most 80 characters, *ttl_hours* is at most `app_hosts.lifetime_hours` (the default). The launch runs in the background: poll `status`. With *skip_signin* `False` the host waits for the owner to sign it in to Kiro on its Remote Crew card; you see `awaiting_signin`, never the code. *sign_in* (level 111), when given, decides instead of *skip_signin*: `"skip"`, `"device_code"` (as `skip_signin=False`) or `"api_key"`, which signs the host in with the Kiro API key the owner saved on this computer, with no person in the loop. You never see the key. When the key does not land, the host still runs, its `signin` step reads `failed` and `error` says why |
 | `await status(job_id)` | `dict` | `{"job_id", "provider_id", "profile", "region", "size_key", "label", "status", "steps", "tag", "instance_id", "signin_skipped", "sign_in", "signed_in", "awaiting_owner_signin", "signin_waiting_since", "pod_key_sent", "created_at", "expires_at", "removed_at", "removing", "removal_requested_at", "removal_failures", "created_nothing", "counts_against_limit", "error_detail", "error_source", "forget_allowed_at", "live", "error", "pods", "pods_offered", "removal", "attach"}`. `profile` is always `""`: the names in the owner's registry are the owner's, even the default a launch with `""` used. `counts_against_limit` is false while the launch is still in preflight (nothing can exist yet) and once nothing is left; a host counts from its provision step on, and `limits()["live"]` counts those. `created_nothing` is true when the launch provably made nothing in the cloud (it failed before its create call, or that call was refused); such a host is not live, counts against nothing and `remove` drops it at once. A host whose launch failed after the cloud accepted it keeps counting until `remove` succeeds or the owner forgets it; `forget_allowed_at` is the time from which the owner may (`0` while not). `status` is `pending`, `running`, `awaiting_signin`, `done`, `failed` or `cancelled`; `steps` is `[{"key", "label", "state"}]`; `live` is false once nothing is left running; `error` is one line and `error_detail` the whole text AWS gave, both redacted, with the account id, who signed in (an assumed role's session name, an IAM user's or a federated user's name) and a secret key's shape masked (`""` when there is none). `error_source` says which failure they carry: `"removal"` while a removal of the host has failed and the host is not yet confirmed gone (the reason to show under a failed removal), else `"launch"` for the launch's own error, or `""`. From level 111 it also carries `sign_in` (`"skip"`, `"device_code"` or `"api_key"`: how the launch signs the host in), `signed_in` (whether the host is signed in to Kiro, whichever way), `awaiting_owner_signin` (the launch waits for the owner to approve a device code) with `signin_waiting_since` (when that code was shown, `0` when none waits), and `pod_key_sent` (the host saved the pods' key that went along with the `api_key` sign-in and set its `pods.sign_in` to `api_key`; it does not say a pod is signed in, since a pod built from older code than the host's can still boot signed out); never a credential. `pods` names your pods there and `pods_offered` is its lane's `pods` (level 109). `removal` is `"detach"` for an attached host and `"delete"` for a launch; `attach` is `false` for a launch, else `{"port", "remote_user", "hostname", "host_key_checked", "via_proxy", "attached_at", "preflight"}` with the preflight's `driver` and `driver_reason` (level 110); an attached host has no `steps` |
-| `await remove(job_id)` | `dict` | Removes one of your hosts: a launch still running is cancelled (its rollback deletes what it made), and a host that runs is deleted. `removed_at` is set only once the lane confirms the host gone; until then `removing` is true, `removal_requested_at` says when it was asked, `live` stays true and the host counts against your limit. The Gateway checks again about 30, 60 and 120 seconds after the request and then every 5 minutes, and `status`, `list` and `overview` run a due check before they answer, so polling one of them shows the host gone soon after the cloud confirms it. If the lane's teardown fails, the call raises `ctx.hosts.Failed`, the host stays live and counts against your limit, `removal_failures` goes up, and the Gateway retries it after a backoff of 5 minutes doubling up to an hour. Removing a removed host answers it again. On an attached host (`removal` `"detach"`) remove detaches it and leaves the machine as it is (level 110); its answer also carries the detach's `left_behind` (one sentence on what stays on the host, such as "Nothing was made on the host: this product never reached it."), `pods_stopped`, `pods_left` (pods it could not stop, which may still run there) and `cleaned` |
+| `await remove(job_id)` | `dict` | Removes one of your hosts: a launch still running is cancelled (its rollback deletes what it made), and a host that runs is deleted. `removed_at` is set only once the lane confirms the host gone; until then `removing` is true, `removal_requested_at` says when it was asked, `live` stays true and the host counts against your limit. The Gateway checks again about 30, 60 and 120 seconds after the request and then every 5 minutes, and `status`, `list` and `overview` run a due check before they answer, so polling one of them shows the host gone soon after the cloud confirms it. If the lane's teardown fails, the call raises `ctx.hosts.Failed`, the host stays live and counts against your limit, `removal_failures` goes up, and the Gateway retries it after a backoff of 5 minutes doubling up to an hour. Removing a removed host answers it again. On an attached host (`removal` `"detach"`) remove detaches it and leaves the machine as it is (level 110); its answer also carries the detach's `left_behind` (one sentence on what stays on the host, such as "Nothing was made on the host: this product never reached it."), `pods_stopped`, `pods_left` (pods it could not stop, which may still run there) and `cleaned`. It is refused `"pod_busy"` when an `up` or `down` there does not end in time; the host is then `removing` and is detached once that ends |
 
 A refused call raises `ctx.hosts.Refused` (a `PermissionError`) with nothing started, its
 `code` one of `"not_declared"`, `"not_approved"`, `"not_enabled"`, `"invalid_argument"`,
@@ -3261,7 +3261,7 @@ async def verify(ctx, job_id: str, checkout: str, commit: str) -> dict:
 | `await pod_open(job_id, name, *, request)` | `dict` | For the machine owner's own dashboard *request* only, from a browser on the gateway machine (a loopback request, or one on the dashboard's own unix socket, with no forwarding header; otherwise `"pod_open_not_local"`, before any token exists, since the link leads to the gateway's own loopback): `{"url", "local_port", "expires_at"}`, a `http://kc-pod-<port>-<job_id>.localhost:<port>/?token=…` link for that one response, on the pod's own browser origin and never the dashboard's host, so the browser sends the pod no dashboard cookie, and named for the host, so the same pod name on another host has a cookie jar of its own; *port* is the pod's own, and a port taken on this computer refuses the open. The forward closes after 2 hours |
 | `await pod_close(job_id, name)` | `dict` | Closes that forward: `{"closed": bool}` |
 
-`name` is 1 to 40 of `a-z`, `0-9` and `-`. A `down` the host does not report stopped keeps the pod and its name. At most 3 pods per host and 4 forwards per app,
+`name` is 1 to 40 of `a-z`, `0-9` and `-`. A `down` the host does not report stopped keeps the pod and its name. So does an `up` that fails after the host may have started the pod (its answer was lost, say): call `down`, or `up` again. A `down` that finds nothing of the pod on the host answers the outcome `"nothing_found"` and frees the name. At most 3 pods per host and 4 forwards per app,
 including opens in progress. The added refusal codes are `"unknown_verb"`, `"unknown_pod"` (no pod of yours on that host has
 that name), `"host_not_ready"` (the host is not up yet, or is `removing`), `"pods_unsupported"` (the host's lane carries no pods; from
 level 109 any lane whose `providers()` row has `pods` may), `"pod_send_unsupported"` (the
@@ -3509,7 +3509,7 @@ async def scout_once(ctx, scout_id: str) -> str:
 |---|---|---|
 | `await list()` | `tuple[AppMember, ...]` | Your app's own Bots still in the crew, in roster order: `member_id` (the Bot's immutable identity), `name` (its key, which the person may rename), `display_name`, `description`. A Bot the person deleted is left out |
 | `await create(name, *, description="", agent="")` | `AppMember` | Creates a Bot of your own, as the dashboard's create makes one: its own agent file, a private memory store and workspace. *name* follows the rules of that create: no credential-shaped text, no line breaks, tabs or edge whitespace; a name that is not a plain id becomes the label of an id derived from it. A name another Bot already has or shows is refused, and that Bot is never changed. `description` follows the rule every Bot description follows: at most 4,000 characters, never credential-shaped, control characters dropped. `agent` (level 63) names one of your own agents whose abilities the new Bot is given |
-| `await run(member_id, text, *, timeout_secs=None, cancel_ack_secs=5.0)` | `MemberTurnReply` (a `str`) | Runs one turn of your own Bot *member_id* on *text* and returns its reply. From level 104 the reply is a `str` that also carries `response_id` (the turn's id, carried in the `allowed` Security Event Log row written as the turn opens) and `usage` (the Crew API `Usage` object, holding only what the engine reported: `input_tokens` with the prompt tokens read from or written to the engine's cache, `output_tokens` and `total_tokens` when it counted tokens, `credits` when it bills in credits, and `cost_usd`, not part of the Crew API object, when it reported a dollar cost; `None` when it reported none of them). Read `ctx.sdk_level` first: an older host returns a plain `str`. Past *timeout_secs* the turn is cancelled and `asyncio.TimeoutError` raised. The turn also raises what a `ctx.turns` turn raises for its own refusals: `AgentTurnRefused` (the person's spawn settings refuse it) and `TurnRefused` (Crew is too busy) |
+| `await run(member_id, text, *, timeout_secs=None, cancel_ack_secs=5.0)` | `MemberTurnReply` (a `str`) | Runs one turn of your own Bot *member_id* on *text* and returns its reply, on the Bot's worker model and reasoning effort (else its own). From level 104 the reply is a `str` that also carries `response_id` (the turn's id, carried in the `allowed` Security Event Log row written as the turn opens) and `usage` (the Crew API `Usage` object, holding only what the engine reported: `input_tokens` with the prompt tokens read from or written to the engine's cache, `output_tokens` and `total_tokens` when it counted tokens, `credits` when it bills in credits, and `cost_usd`, not part of the Crew API object, when it reported a dollar cost; `None` when it reported none of them). Read `ctx.sdk_level` first: an older host returns a plain `str`. Past *timeout_secs* the turn is cancelled and `asyncio.TimeoutError` raised. The turn also raises what a `ctx.turns` turn raises for its own refusals: `AgentTurnRefused` (the person's spawn settings refuse it) and `TurnRefused` (Crew is too busy) |
 | `await retire(member_id)` | `bool` | Deletes your own Bot *member_id* as the dashboard's delete does: its thread sessions and a turn of yours in flight end, and its memory store is kept. `True` once deleted, `False` when the person already deleted it. A Bot renamed by the person is still found by its id |
 
 Every refusal raises `AppMemberRefused` (a `PermissionError`) with a `code`, and writes a
@@ -3587,14 +3587,14 @@ call it through `asyncio.to_thread`.
 
 | Member | Description |
 |---|---|
-| `snapshot()` | A redacted data-home snapshot (`kirocrew snapshot` without any app's data folder, then the snapshot format's own egress redaction, always). Answers `{"name", "path", "size", "sha256", "redactions"}`. Needs `export.snapshot` |
+| `snapshot()` | A redacted data-home snapshot (`kirocrew snapshot` without any app's data folder, then the snapshot format's own egress redaction, always). Answers `{"name", "path", "size", "sha256", "redactions", "leftOut", "leftOutNames"}`. A file that cannot be read, or cannot be shown free of credentials, such as a picture, is left out. `leftOut` counts their paths, and `leftOutNames` holds the first 200. A folder that cannot be read is one path and stands for everything in it, so `leftOut` is not a number of files. When it is not 0 the backup is not complete: say so, with the paths (a host before 0.19.0 refuses the whole export instead). A Replace from such a copy stops while the home still has a file at one of those paths in a folder that it clears, because it would remove it. Needs `export.snapshot` |
 | `sessions(cli=False, conversations=False, attachments=False)` | A redacted sessions archive: `crew/` (the Gateway's chat transcripts), `cli/` with *cli* (kiro-cli's session files) and `conversations/` with *conversations* (kiro-cli's conversation tables, which needs `export.conversations`). Every file is redacted; a link, a hard link, a file that is not UTF-8 text (text in another encoding such as UTF-16 included, even without a byte order mark) or past 64 MiB (when looked at or when read), and a folder that cannot be opened or listed are left out and counted in `leftOut`. A chat's pictures folder (`crew/<session>.attachments/`) is never read as text: without *attachments* every file in it is left out and counted. With *attachments* (level 67, which needs `export.sessions.attachments`) a picture that opens as a PNG, JPEG, GIF, WebP or BMP image is carried byte for byte and its image data is **not redacted** (one whose bytes also read as UTF-8 text goes only when redaction would change nothing in it, and is left out otherwise, so no picture arrives cut short), a file among them that reads as UTF-8 text (such as an SVG) is redacted like a transcript, and anything else (text in another encoding such as UTF-16, or bytes of no image format) is left out and counted; all of this only for a session whose transcript this archive carries and whose chat is not incognito or temporary, only the folder's own picture files (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.svg`), and each at most 25 MiB with 4 GiB in all; a link, a hard link, a subfolder, another file type and a picture past either bound are left out and counted. Answers `{"name", "path", "size", "sha256", "files", "leftOut", "attachments", "conversationRows", "conversationsSkipped"}`, where `attachments` counts the pictures carried. Needs `export.sessions` |
 
 A refusal raises `HostDataRefused` having written nothing: `not_declared`, `not_approved`,
 `not_enabled`, `snapshot_failed` (the snapshot build failed; on Windows it always does, since
-it will not stage without descriptor-relative opens), `redaction_failed` (a file in the
-snapshot cannot be shown free of credentials; its message names the files and nothing
-else), `unsupported_platform` (the sessions walk needs descriptor-relative opens, which
+it will not stage without descriptor-relative opens), `redaction_failed` (a database
+the snapshot exists to carry cannot be shown free of credentials, or a file or folder name holds
+one; its message names them, with the credential masked, and nothing else), `unsupported_platform` (the sessions walk needs descriptor-relative opens, which
 Windows does not have), `build_failed` (the sessions archive could not be built),
 `nothing_to_export` or `write_failed`. `conversationsSkipped` is not a refusal: it names why the conversation tables
 were not carried (`store_absent`, `store_relocated_outside_fence`, `store_rejected_link`,
@@ -4275,6 +4275,73 @@ re-read on every call, so a manifest that drops the key refuses the next deliver
 app named like a core source (`agent`) is always refused. The seam grants nothing else:
 the route, its gateway-token authentication, your signature check and your audit rows
 stay yours. The owner sees the declaration, with the source id, at the trust prompt.
+
+### Webhook connections (`ctx.webhook_connections`)
+
+Level 112. A webhook connection is one token bound to one place: a program that holds it
+sends plain text to `POST /api/hooks/send`, and the text arrives there as a message. Your
+app can make one for a chat slot of its own ([`ctx.chat_slots`](#chat-slots-ctxchat_slots))
+or a Bot of its own (`ctx.members`), so a script, a build job or a browser user script on
+the same computer can reach it. This is not
+[`ctx.webhook_source`](#webhook-source-ctxwebhook_source), which is for a route your app
+serves itself.
+
+Declare [`permissions.webhookConnections`](manifest-reference.md) as `true`; the trust
+prompt and the CLI's install summary show it, an update that adds it waits for the owner's
+approval on your app's page, and `ctx.webhook_connections` is `None` without it. A Bot
+also needs `permissions.members`. Every call checks the declaration, the owner's approval
+and the owner's enable again. It is the Gateway's only: your backend SDK has no such name.
+Await it on the Gateway's event loop.
+
+```python
+async def connect_build_job(ctx, bot_id):
+    connections = getattr(ctx, "webhook_connections", None)
+    if connections is None:
+        return None  # an older host, or not declared
+    try:
+        made = await connections.create(
+            "Nightly build", bot=bot_id, instruction="Find out why the build failed."
+        )
+    except connections.Refused as exc:
+        return {"refused": exc.code}  # e.g. "limit_reached"
+    # Show both to the person once: the token is never readable again.
+    return {"url": made["url"], "token": made["token"]}
+```
+
+The program then sends a message:
+
+```bash
+curl -X POST "$URL" -H "Authorization: Bearer $TOKEN" -d "The nightly build failed."
+```
+
+| Method | Returns | Description |
+|---|---|---|
+| `await create(label, *, chat=None, bot=None, instruction="", expires_in_hours=None, require_signature=False)` | `dict` | A new connection: `{"url", "token", "connection"}`, and `"signing_secret"` when *require_signature* is true. Name exactly one of *chat* (a slot key of yours) and *bot* (the `member_id` of a Bot of yours). *instruction* is sent with every message, at most 2,000 characters. *expires_in_hours* is 1 to 720; with `None` the connection lasts until you or the owner removes it. `url` is `""` when the Gateway listens on one specific network interface only |
+| `await list()` | `list[dict]` | The connections your app made: `{"id", "label", "target", "instruction", "enabled", "require_signature", "created_at", "expires_at", "last_used_at", "rotated_at", "previous_until"}`, where `target` is `{"kind": "chat" or "bot", "id", "label"}`. Never a token |
+| `await rotate(connection_id, *, overlap_seconds=0)` | `dict` | A new token in `create`'s shape. The old one stops at once, or keeps working for *overlap_seconds*, at most 3600 |
+| `await remove(connection_id)` | `None` | Ends the connection. Its token stops at once |
+
+A refused call raises `ctx.webhook_connections.Refused` (a `PermissionError`) with nothing
+changed, its `code` one of `"not_declared"`, `"not_approved"`, `"not_enabled"`,
+`"invalid_argument"` (the message says which), `"not_owned"` (not a chat or Bot of yours,
+or no such one), `"target_unavailable"` (your chat is closed), `"unknown_connection"` (no
+connection of yours has that id), `"expired"` (on `rotate`: its end has passed, so remove it
+and create another), `"limit_reached"` (your app holds 5, or the Gateway is
+full), `"locked_by_policy"` (the security policy turned webhooks off) or `"unavailable"`
+(the store or the Bot list cannot be read, or the Gateway has no dashboard).
+
+The owner sees your connections in Settings > Webhooks and can pause, rotate or remove
+them there. Uninstalling your app removes them all. While your app is off or its
+permission is not approved, the tokens stay and every message is refused with
+`403 app_not_allowed`. Messages that still wait in a chat are dropped when their connection is
+removed, paused or expired, or when your app loses the permission.
+
+A message runs a turn in that chat that does not take the chat's Trust or YOLO: your app chose
+to send there, not the owner, so a tool that needs approval waits for the owner's click, as in a
+turn your app starts itself. The agent is told that your app wrote the *instruction*. Nothing of
+the turn is saved to memory. Every call
+writes one Security Event Log row under your app, naming the connection and never its
+token. There is no MCP tool for it.
 
 ### Browser (`ctx.browser`)
 

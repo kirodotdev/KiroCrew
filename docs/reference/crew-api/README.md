@@ -69,6 +69,10 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/webhooks`](public-webhooks.md#get-v1crewwebhooks) | List this grant's webhook subscriptions | Planned | stable |
 | [`POST /v1/crew/webhooks`](public-webhooks.md#post-v1crewwebhooks) | Subscribe to webhook events | Planned | stable |
 | [`DELETE /v1/crew/webhooks/{webhook_id}`](public-webhooks.md#delete-v1crewwebhookswebhook_id) | Delete a webhook subscription | Planned | stable |
+| [`GET /v1/crew/inbound-webhooks`](public-inbound-webhooks.md#get-v1crewinbound-webhooks) | List the owner's inbound webhooks | Available now: owner only | preview |
+| [`POST /v1/crew/inbound-webhooks`](public-inbound-webhooks.md#post-v1crewinbound-webhooks) | Create an inbound webhook | Available now: owner only | preview |
+| [`DELETE /v1/crew/inbound-webhooks/{webhook_id}`](public-inbound-webhooks.md#delete-v1crewinbound-webhookswebhook_id) | Delete an inbound webhook | Available now: owner only | preview |
+| [`POST /v1/crew/inbound-webhooks/{webhook_id}/rotate`](public-inbound-webhooks.md#post-v1crewinbound-webhookswebhook_idrotate) | Give an inbound webhook a new token | Available now: owner only | preview |
 | [`DELETE /v1/files/{file_id}`](public-files.md#delete-v1filesfile_id) | Delete a file this grant uploaded | Available now: owner and apps | preview |
 | [`GET /v1/crew/grant`](public-crew.md#get-v1crewgrant) | Read the app's own grant | Available now: owner and apps | preview |
 | [`GET /v1/crew/bot-messaging/users`](public-bot-messaging.md#get-v1crewbot-messagingusers) | List the Kiro bot messaging people and Bots | Available now: owner only | experimental |

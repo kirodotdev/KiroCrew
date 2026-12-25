@@ -288,12 +288,19 @@ def _verify_hook_signature(request: web.Request, token_id: str, raw_body: bytes)
         return webhooks.SIG_ERR_NO_SECRET
     if not entry.get("require_signature"):
         return None
-    return webhooks.verify_signature(
-        secret=str(entry.get("signing_secret") or ""),
-        timestamp=request.headers.get(webhooks.TIMESTAMP_HEADER),
-        signature=request.headers.get(webhooks.SIGNATURE_HEADER),
-        body=raw_body,
-    )
+    refusal: str | None = webhooks.SIG_ERR_NO_SECRET
+    # The second one is the secret a rotation replaced, while its overlap lasts. Only
+    # an accepted signature enters the replay set, so trying both spends nothing.
+    for secret in webhooks.signing_secrets(entry):
+        refusal = webhooks.verify_signature(
+            secret=secret,
+            timestamp=request.headers.get(webhooks.TIMESTAMP_HEADER),
+            signature=request.headers.get(webhooks.SIGNATURE_HEADER),
+            body=raw_body,
+        )
+        if refusal != webhooks.SIG_ERR_MISMATCH:
+            break
+    return refusal
 
 
 def _legacy_hook_token() -> str:
