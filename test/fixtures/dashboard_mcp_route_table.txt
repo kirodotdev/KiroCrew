@@ -8,6 +8,7 @@ POST /api/spawn/lost api_spawn_lost
 POST /api/spawn/mark-collected api_spawn_mark_collected
 POST /api/mcp-apps/call api_mcp_apps_call
 POST /api/mcp-apps/message api_mcp_apps_message
+POST /api/mcp-apps/rebuild api_mcp_apps_rebuild
 HEAD /api/spawn api_spawn_list
 GET /api/spawn api_spawn_list
 POST /api/spawn/stop-all api_spawn_stop_all

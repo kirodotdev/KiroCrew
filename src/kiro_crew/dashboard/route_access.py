@@ -60,6 +60,9 @@ class RouteAccess:
 # records it.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/automations"): RouteAccess("automations.read", UNSTABLE),
+    # Owner dashboard only (handlers/mcp_apps.py): the render payload of a tool row
+    # whose MCP App was claimed, after the claim names that row.
+    ("POST", "/api/mcp-apps/rebuild"): RouteAccess("mcp_apps.rebuild", UNSTABLE),
     # Owner dashboard only (handlers/strands_provider_check.py): one tool-call
     # request to a saved Strands provider entry's base URL, with the owner's key.
     ("POST", "/api/strands-providers/test"): RouteAccess("strands_providers.test", UNSTABLE),
