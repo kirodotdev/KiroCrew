@@ -765,10 +765,11 @@ def _restage_databases(
         # Spelled `relative_to(bundle_root).as_posix()` to match the restore side's own
         # key for the same set, so the two ends of the invariant read the same.
         rel = dst.relative_to(bundle_root).as_posix()
-        # An empty placeholder with no journal holds nothing to merge, and the backup API
-        # would turn it into a one-page database. Keep the zero-byte copy.
+        # An empty uppercase placeholder with no journal keeps its zero-byte copy. Lowercase
+        # names still go through the backup: restore refuses a zero-byte `.db`.
         if (
-            src_st.st_size == 0
+            src.suffix not in _DB_SUFFIXES
+            and src_st.st_size == 0
             and not is_product_tree_database(rel)
             and not any(os.path.lexists(f"{src}{tail}") for tail in ("-wal", "-journal"))
         ):

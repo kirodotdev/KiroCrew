@@ -86,15 +86,16 @@ class TestAFailedDatabaseCopyIsNotSilentlyDowngraded:
         with closing(sqlite3.connect(str(dst / name))) as staged:
             assert staged.execute("SELECT v FROM t").fetchone()[0] == "wal-only"
 
-    @pytest.mark.parametrize("name", ["EMPTY.DB", "empty.db"])
-    def test_an_empty_placeholder_stays_empty(self, tmp_path, name):
+    @pytest.mark.parametrize("name, stays_empty", [("EMPTY.DB", True), ("empty.db", False)])
+    def test_an_empty_placeholder_stays_restorable(self, tmp_path, name, stays_empty):
         src, dst = tmp_path / "s", tmp_path / "d"
         src.mkdir()
         dst.mkdir()
         (src / name).write_bytes(b"")
         (dst / name).write_bytes(b"")
         snap._restage_databases(src, dst, bundle_root=dst)
-        assert (dst / name).read_bytes() == b""
+        # Restore refuses a zero-byte lowercase `.db`, so that one must be backed up.
+        assert ((dst / name).stat().st_size == 0) is stays_empty
 
     def test_a_real_database_is_copied_consistently(self, tmp_path):
         src, dst = self._staged_pair(tmp_path)
