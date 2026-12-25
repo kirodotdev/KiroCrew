@@ -63,9 +63,11 @@ def _harness_of(slot: Any) -> str | None:
 @contextlib.asynccontextmanager
 async def start_place(
     priority: StartPriority, focus_resume: bool, slot: Any = None, sessions: Any = None
-) -> AsyncIterator[bool]:
-    """Wait for the place of *slot*'s pre-warm in its own folder and on its own
-    harness; yields True when it joins a shared process, and gives back the permit it took otherwise.
+) -> AsyncIterator[Any]:
+    """Wait for the place of *slot*'s pre-warm in its own folder and on its own harness.
+
+    Yields :func:`join` when it joins a shared process, else None, and gives back the
+    permit it took then.
     """
     from kiro_crew import cpu_lane
     from kiro_crew.dashboard.chat_utils import effective_session_key
@@ -85,7 +87,7 @@ async def start_place(
     }
     joins_shared = await _start_place(place, **known)
     try:
-        yield joins_shared
+        yield join if joins_shared else None
     finally:
         if not joins_shared:
             place_sem().release(place)

@@ -92,7 +92,7 @@ import uuid
 from collections import Counter
 from collections.abc import Iterable, Iterator, MutableSet
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import _facade_mirror
 from kiro_crew.edition_locks import runtime_fabric_on
@@ -918,6 +918,19 @@ def rides_with_others(provider: object) -> bool:
         getattr(p, "_runtime", None) for p in (provider, getattr(provider, "_client", None))
     )
     return any(r is not None and table().leases_on_runtime(r) > 1 for r in runtimes)
+
+
+def prewarm_place(cap: Any, priority: Any, focus_resume: bool, slot: Any, sessions: Any) -> Any:
+    """What a pre-warm starts under, for ``async with``: *cap*, main's semaphore.
+
+    On, a wait of its own instead (``chat_eager_spawn_fabric.start_place``): the start
+    joins a shared process, or waits its turn to found one. Nothing takes *cap* then, so
+    main's own check that it is full never holds."""
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import chat_eager_spawn_fabric  # noqa: PLC0415 -- on only
+
+        return chat_eager_spawn_fabric.start_place(priority, focus_resume, slot, sessions)
+    return cap
 
 
 async def acquire_session_lease(provider: object) -> None:

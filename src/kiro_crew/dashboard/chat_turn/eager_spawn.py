@@ -18,10 +18,11 @@ from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
 from kiro_crew.messaging.dispatch import guest_allocation_kwargs
 from kiro_crew.requested_start_agent import requested_start_agent
-from kiro_crew.runtime_ownership import rides_with_others, runtime_fabric_on
+from kiro_crew.runtime_ownership import prewarm_place, rides_with_others
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
 from kiro_crew.session_capabilities import CapabilityStartupError
@@ -1076,17 +1077,13 @@ async def _eager_spawn(
             return
         if state.get_slot(slot.key) is not slot or slot.running:
             return
-        _permit: Any = _eager_spawn_sem
-        if runtime_fabric_on():  # joins a shared place, or waits its turn to found one
-            from kiro_crew.dashboard import chat_eager_spawn_fabric as fab  # noqa: PLC0415
-
-            _permit = fab.start_place(start_priority, focus_resume, slot, sessions)
-        elif _eager_spawn_sem.locked() and not (
+        _permit = prewarm_place(_eager_spawn_sem, start_priority, focus_resume, slot, sessions)
+        if _eager_spawn_sem.locked() and not (
             focus_resume or start_priority is StartPriority.FOREGROUND
         ):
             logger.info("Eager spawn: concurrency cap reached, skipping slot %s", slot.key)
             return
-        async with _permit as joins_shared:
+        async with _permit as join:
             if (
                 state.get_slot(slot.key) is not slot
                 or slot.running
@@ -1154,7 +1151,7 @@ async def _eager_spawn(
                     slot.key,
                 )
                 return
-            admitted = await (fab.join if joins_shared else _admit_prefetch)(
+            admitted = await (join or _admit_prefetch)(
                 sessions, session_key, allowance, signal_generation=signal_generation
             )
             while (
