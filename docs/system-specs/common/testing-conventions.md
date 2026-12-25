@@ -447,9 +447,9 @@ the record writer's rename (`test_crew_api_schedules.py`). So a test that awaits
 nothing is a plain `def`; with no running loop the backfill runs inline and every
 sharing-window retry applies. A coroutine restores with
 `await rehydrate_slot_from_history_async(state, name)`, which waits for the backfill
-to finish before it returns, and hands the save to a worker,
-`await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)`, as the
-gateway's `save_slot_off_loop` does. K20 counts a direct `_save_slot_to_history`
+to finish before it returns, and saves through
+`await save_slot_off_loop(state, slot, closed=False, best_effort=False)`, as the
+dashboard does (#59170). K20 counts a direct `_save_slot_to_history`
 call in a coroutine too.
 
 A test that drives code to `RecursionError` on purpose must hold the cyclic
