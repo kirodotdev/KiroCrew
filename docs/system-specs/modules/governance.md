@@ -1593,7 +1593,21 @@ refresh, the hook repair) still run, so a moved ceiling still re-filters the for
 conductor specs, and a fork refresh that cannot finish still records the failure the fork gate
 refuses on. Only a missing file (`FileNotFoundError`) or a read that returns invalid UTF-8 or
 JSON (`ValueError`) rebuilds from defaults, and a clean rebuild is the explicit reset that
-writes over an unreadable file. The skip returns `wrote=False`, reports a hold and sets
+writes over an unreadable file. A file that was read but is not used as it stands is copied
+to `kirocrew.json.damaged` (owner-only, `_set_aside_damaged_main_spec`) before anything is
+written over it: one that does not parse or is not a JSON object, and one whose refresh
+raises (a wrongly typed `model` or `mcpServers`). When no copy can be made (a spec that is
+not a plain file in the agents directory, one the hardened reader refuses, or a copy that
+cannot be written) the read raises
+`_AgentSpecUnreadable` and the cycle ends as for an unreadable file; `kirocrew setup --clean`
+is the reset then. For a refresh that
+raises, each top-level field the file has whose type differs from the one
+`build_agent_config` gives it (for `tools` and `allowedTools`, a list whatever the default holds, with items that are not names dropped; for `tools` also the scalar `"*"`, kept as `["*"]`) takes the default, every other field is kept and a field the
+file leaves out stays out; only when that still cannot be refreshed (a malformed always-on
+Kiro Crew server entry, which `managed_mcp` leaves to this fallback on purpose) is the spec
+rebuilt from defaults. When the file changes between that copy and the write (a save
+or a fix that finished meanwhile), `_carry_concurrent_spec_edits` raises
+`_AgentSpecUnreadable` and the rebuild holds rather than writing over it. The skip returns `wrote=False`, reports a hold and sets
 `_conductor_spec_held`, so the memo stays pending, the boot baseline stays unseeded, the hourly
 maintenance wake retries, the default-model applier reports the change as not landed, and
 `kirocrew setup` says the config was left unchanged. It warns once per path and errno, since
