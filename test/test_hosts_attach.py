@@ -90,7 +90,7 @@ def _attach(world: Any, app: str = APP, dest: str = DEST, port: int = 0) -> Any:
             destination=dest,
             port=port,
             label="lab",
-            facts={"user": "fakeuser", "hostname": dest},
+            facts={"user": "fakeuser", "hostname": dest.rpartition("@")[2]},
         )
     )
 
@@ -204,6 +204,26 @@ def test_a_pod_verb_on_an_attached_host_goes_over_ssh(world) -> None:
     ran = [argv for argv in calls(world.log) if "-G" not in argv]
     # The read's script and the forward its answer comes back on both go to the host.
     assert ran and all(argv[argv.index("--") + 1] == DEST for argv in ran)
+
+
+def test_an_attached_hosts_calls_name_the_account_its_attachment_checked(world) -> None:
+    """Every ssh call names the hostname, user and port the attachment recorded, so an
+    alias the owner's configuration points elsewhere later cannot move the host's pods."""
+    job = _attach(world)
+    fresh = world.state.cloud_launch_store.get(job.id)
+    fresh.attach = {**fresh.attach, "resolved_port": 2200}
+    fresh.app_pods = ["p1"]
+    world.state.cloud_launch_store.save(fresh)
+    seen = fresh.attach
+    assert seen["hostname"] and seen["user"]
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": world.state})
+    _run(sdk.pod(job.id, "status", "p1"))
+    ran = [argv for argv in calls(world.log) if "-G" not in argv]
+    assert ran
+    for argv in ran:
+        head = argv[: argv.index("--")]
+        assert f"HostName={seen['hostname']}" in head and f"User={seen['user']}" in head
+        assert head[head.index("-p") + 1] == "2200"
 
 
 def _claim(world: Any, job: Any) -> Any:

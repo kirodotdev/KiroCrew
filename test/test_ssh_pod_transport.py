@@ -87,6 +87,30 @@ def test_a_port_that_is_not_one_is_refused(value) -> None:
     assert caught.value.code == "invalid_port"
 
 
+@pytest.mark.parametrize(
+    "host, user",
+    [("", "u"), ("h", ""), ("h -oProxyCommand=x", "u"), ("h", "u x"), ("h\nHost *", "u")],
+)
+def test_a_recorded_account_that_cannot_be_named_is_refused(host, user) -> None:
+    with pytest.raises(st.DestinationRefused):
+        st.SshPodTransport("box", 22, pinned=(host, user))
+
+
+def test_a_pinned_account_goes_before_the_dashes_in_every_argv() -> None:
+    pinned = st.pin("10.0.0.5", "dev")
+    for argv in (
+        st.run_argv("box", 2222, None, pinned),
+        st.forward_argv("box", 2222, 7001, 7002, pinned),
+        st.exit_argv("box", 2222, "/c/%C", pinned),
+    ):
+        head = argv[: argv.index("--")]
+        assert (
+            "HostName=10.0.0.5" in head
+            and "User=dev" in head
+            and argv[-1] in ("box", st.REMOTE_COMMAND)
+        )
+
+
 def test_the_destination_is_one_element_after_dashes_in_every_argv() -> None:
     for argv in (
         st.run_argv(DEST, 2222, None),

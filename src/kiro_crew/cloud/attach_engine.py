@@ -16,7 +16,7 @@ be launched (``ctx.hosts.launch`` refuses ``attach_only``), and removing a host 
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 from kiro_crew.platform.interfaces import RemoteProvisioner
 
@@ -59,14 +59,25 @@ class AttachEngine:
 
     def __init__(self, job: Any) -> None:
         self.destination = str(job.profile)
-        self.port = attach_port(job)
+        seen = getattr(job, "attach", None) or {}
+        # The account the attachment checked: every call names it, so the alias cannot
+        # move this host's pods to another account without a new attachment.
+        self.pinned: Optional[tuple[str, str]] = (
+            (str(seen["hostname"]), str(seen.get("user") or "")) if seen.get("hostname") else None
+        )
+        recorded = seen.get("resolved_port")
+        self.port = (
+            recorded
+            if self.pinned and isinstance(recorded, int) and not isinstance(recorded, bool)
+            else attach_port(job)
+        )
 
     def pod_transport(self, *, instance_id: str, tag: str, profile: str, region: str) -> Any:
         """The ``SshPodTransport`` to this host (``cloud/ssh_pod_transport.py``)."""
         from kiro_crew.cloud.ssh_pod_transport import SshPodTransport
 
         del instance_id, tag, profile, region
-        return SshPodTransport(self.destination, self.port)
+        return SshPodTransport(self.destination, self.port, pinned=self.pinned)
 
     def provision(self, **_kwargs: Any) -> str:
         raise RuntimeError("an attached host is not launched: the owner attaches it")

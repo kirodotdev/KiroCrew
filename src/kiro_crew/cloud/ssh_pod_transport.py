@@ -140,6 +140,28 @@ def _port_args(number: int) -> list[str]:
     return ["-p", str(number)] if number else []
 
 
+_PIN_HOST = re.compile(r"[A-Za-z0-9._:-]{1,253}")
+_PIN_USER = re.compile(r"[A-Za-z0-9._@\\$-]{1,128}")
+
+
+def pin(hostname: Any, user: Any) -> tuple[str, str]:
+    """The account an attachment recorded, as ``(hostname, user)``, or ``invalid_destination``.
+
+    Every call then names that account itself (:func:`_pin_args`), so an alias the owner's
+    configuration later points elsewhere still reaches the attached account only.
+    """
+    host, name = str(hostname or ""), str(user or "")
+    if not (_PIN_HOST.fullmatch(host) and _PIN_USER.fullmatch(name)):
+        raise DestinationRefused("invalid_destination", "the recorded account cannot be named")
+    return host, name
+
+
+def _pin_args(pinned: Optional[tuple[str, str]]) -> list[str]:
+    if not pinned:
+        return []
+    return ["-o", f"HostName={pinned[0]}", "-o", f"User={pinned[1]}"]
+
+
 def _plain_options() -> list[str]:
     """The options every call carries: no prompt, no terminal, nothing forwarded to the host."""
     return [
@@ -183,7 +205,9 @@ def control_path() -> Optional[str]:
     return str(folder / "%C")
 
 
-def run_argv(dest: str, number: int, control: Optional[str]) -> list[str]:
+def run_argv(
+    dest: str, number: int, control: Optional[str], pinned: Optional[tuple[str, str]] = None
+) -> list[str]:
     """``ssh`` running :data:`REMOTE_COMMAND` on *dest*, sharing *control* when given."""
     sharing = (
         [
@@ -206,6 +230,7 @@ def run_argv(dest: str, number: int, control: Optional[str]) -> list[str]:
         "-o",
         "LogLevel=ERROR",
         *sharing,
+        *_pin_args(pinned),
         *_port_args(number),
         "--",
         dest,
@@ -213,7 +238,13 @@ def run_argv(dest: str, number: int, control: Optional[str]) -> list[str]:
     ]
 
 
-def forward_argv(dest: str, number: int, local_port: int, remote_port: int) -> list[str]:
+def forward_argv(
+    dest: str,
+    number: int,
+    local_port: int,
+    remote_port: int,
+    pinned: Optional[tuple[str, str]] = None,
+) -> list[str]:
     """The tunnel manager's loopback ``ssh -N -L``, with this lane's options, to *dest*."""
     from kiro_crew.instances.ssh_tunnel_manager_child_text import _build_ssh_tunnel_argv
 
@@ -223,12 +254,24 @@ def forward_argv(dest: str, number: int, local_port: int, remote_port: int) -> l
     # The listener is named 127.0.0.1 already; the connection to the host takes any
     # address family, as the preflight's does, so an IPv6-only host gets its forward too.
     kept = [w for i, w in enumerate(base[:-1]) if "AddressFamily=inet" not in base[i : i + 2]]
-    return [*kept, *_plain_options(), *_port_args(number), "--", dest]
+    return [*kept, *_plain_options(), *_pin_args(pinned), *_port_args(number), "--", dest]
 
 
-def exit_argv(dest: str, number: int, control: str) -> list[str]:
+def exit_argv(
+    dest: str, number: int, control: str, pinned: Optional[tuple[str, str]] = None
+) -> list[str]:
     """``ssh -O exit``: end the shared connection to *dest*, if one is up."""
-    return ["ssh", "-o", f"ControlPath={control}", "-O", "exit", *_port_args(number), "--", dest]
+    return [
+        "ssh",
+        "-o",
+        f"ControlPath={control}",
+        "-O",
+        "exit",
+        *_pin_args(pinned),
+        *_port_args(number),
+        "--",
+        dest,
+    ]
 
 
 def config_argv(dest: str, number: int) -> list[str]:
@@ -400,10 +443,18 @@ class SshPodTransport:
     #: write nothing outside the host pods folder (``host_pod_job_env.confined``).
     SCRIPT_PREFIX = "KCHP_SUDO=no; KCHP_CONFINE=1; export KCHP_SUDO KCHP_CONFINE\n"
 
-    def __init__(self, dest: str, number: int = 0, *, share: bool = True) -> None:
+    def __init__(
+        self,
+        dest: str,
+        number: int = 0,
+        *,
+        share: bool = True,
+        pinned: Optional[tuple[str, str]] = None,
+    ) -> None:
         self.destination = destination(dest)
         self.port = port(number)
         self.share = share
+        self.pinned = pin(*pinned) if pinned else None
 
     def _control(self) -> Optional[str]:
         return control_path() if self.share else None
@@ -421,7 +472,9 @@ class SshPodTransport:
 
     def _run_once(self, script: str, timeout_secs: float, control: Optional[str]) -> Any:
         proc = _spawn(
-            run_argv(self.destination, self.port, control), keep_stdin=True, shared=bool(control)
+            run_argv(self.destination, self.port, control, self.pinned),
+            keep_stdin=True,
+            shared=bool(control),
         )
         data = (self.SCRIPT_PREFIX + script).encode("utf-8")
         try:
@@ -442,7 +495,8 @@ class SshPodTransport:
     def forward(self, remote_port: int, *, local_port: int, ready_secs: float) -> SshPodForward:
         log = tempfile.TemporaryFile()
         proc = _spawn(
-            forward_argv(self.destination, self.port, local_port, remote_port), stderr=log
+            forward_argv(self.destination, self.port, local_port, remote_port, self.pinned),
+            stderr=log,
         )
         forward = SshPodForward(proc, local_port)
         deadline = time.monotonic() + ready_secs
@@ -468,7 +522,7 @@ class SshPodTransport:
         if not control:
             return
         try:
-            _local_call(exit_argv(self.destination, self.port, control))
+            _local_call(exit_argv(self.destination, self.port, control, self.pinned))
         except PodTransportError:
             pass
 

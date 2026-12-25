@@ -53,7 +53,8 @@ command = rest[1:]
 if "-G" in flags:
     default = (
         "user fakeuser\nhostname %s\nport 22\nstricthostkeychecking ask\n"
-        "userknownhostsfile ~/.ssh/known_hosts\nproxycommand none\nrequesttty yes\n" % dest
+        "userknownhostsfile ~/.ssh/known_hosts\nproxycommand none\nrequesttty yes\n"
+        % dest.rpartition("@")[2]
     )
     sys.stdout.write(os.environ.get("FAKE_SSH_G", default))
     sys.exit(0)
