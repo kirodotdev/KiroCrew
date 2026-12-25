@@ -2664,7 +2664,11 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
   the current one. When the person changes anything about usage data (turns it off,
   lets it leave the machine, lets personal apps be named), the epoch changes, and lines
   written under the old one are deleted unread. The epoch also changes when an app the
-  gateway already named loses or changes its public name (dev mode, an uninstall). While
+  gateway already named loses or changes its public name (dev mode, an uninstall), and
+  when your app is updated or reinstalled: lines queued before that are deleted unread,
+  never counted under the new version: re-read `consent.json` before every publish. A
+  store app may read `recording: false` until the gateway has read its update (its inbox is
+  kept meanwhile); stop writing until you read a new epoch. While
   usage data is off, or while your app has no id it may be counted under, the file reads
   `recording: false` and the gateway deletes the inbox unread. Dev mode removes your
   app's registry name only: while the person lets personal apps be named, a dev install

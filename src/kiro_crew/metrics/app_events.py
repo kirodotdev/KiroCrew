@@ -37,7 +37,9 @@ epoch bound to the app's exported name and to how often that name moved
 gateway ran is seen too; a token is told, and lines counted under it, only once that file
 holds the move, ``app_consent.written_moves``). A move (dev mode and back, an uninstall,
 another registry, a new personal id) voids that app's queued lines alone, so nothing queued under one name is
-counted under another and every other app keeps its own. An app whose install record did
+counted under another and every other app keeps its own. The token is bound to the app's
+version and install time too (:func:`_install_of`): lines queued before an update or a
+reinstall are dropped as ``old_epoch``, never counted under the new version. An app whose install record did
 not read this scan keeps its last name and is left alone until a scan reads it. While personal ids are on and no read of the install records has
 succeeded since (a failed one too), a pass leaves an app with no name alone: it may be a
 personal one, so its files wait.
@@ -195,13 +197,83 @@ def _spec_of(block: Any) -> Any:
     return _SPECS[key]
 
 
-def _app_epoch(epoch: str, label: str, moves: int) -> str:
+def _app_epoch(epoch: str, label: str, moves: int, install: tuple[str, str, str]) -> str:
     """The epoch an app is told and its lines must carry: the consent epoch bound to the
-    name its points go out under and to how often that name moved (``app_consent``). A move
-    (dev mode and back, an uninstall, another registry, a new personal id) changes this
-    app's token alone, so only its queued lines stop counting and every other app's still
-    do."""
-    return hashlib.sha256(f"{epoch}\0{label}\0{moves}".encode()).hexdigest()[:16]
+    name its points go out under, to how often that name moved (``app_consent``) and to the
+    install that is told it (*install*, :func:`_install_of`). A move (dev mode and back, an
+    uninstall, another registry, a new personal id), an update or a reinstall changes this
+    app's token alone, so only its queued lines stop counting (``old_epoch``, never under
+    the new version) and every other app's still do."""
+    exported, version, installed_at = install
+    text = f"{epoch}\0{label}\0{moves}\0{exported}\0{version}\0{installed_at}"
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+#: What :func:`_install_of` returns for an app updated on disk whose new version no scan has
+#: published yet (compared by identity): it is told ``recording: false`` meanwhile, so the
+#: new install queues nothing under a token the next scan voids.
+_UPDATING: tuple[str, str, str] = ("", "", "")
+
+
+def _install_of(app: str) -> tuple[str, str, str] | None:
+    """Which install a token is told to: *app*'s exported version (the label its rows are
+    counted under), its installed version as recorded (a personal or pre-release app's
+    update moves it too) and its ``installedAt``. Reads the record from disk, without the
+    consent check. ``None`` while a record is there and does not read: which install it is
+    cannot be told, so the caller leaves the files and the last token alone. With no
+    record at all both recorded parts are empty."""
+    from kiro_crew.apps.manager import _read_installed
+
+    # Read at the start of each pass and again once the pass's first file is taken
+    # (:func:`_drain_file`): the check holds per pass, so an update or reinstall since the
+    # token was told voids that pass's rows, and one landing later in the pass is voided by
+    # the next pass's token (its rows meanwhile keep the old label: attribution only).
+    try:  # any failure is "not known now": the caller keeps the files, never strands one
+        meta = _read_installed(app, check_consent=False)
+        if meta is None and _record_present(app):
+            return None
+        version, installed_at = getattr(meta, "version", ""), getattr(meta, "installedAt", "")
+        version = version if isinstance(version, str) else ""
+        exported = feature_usage.app_public_version(app)
+        if (
+            _version_from_record(app, meta)
+            and exported not in (feature_usage.APP_PRIVATE, OTHER)
+            and exported != version
+        ):
+            # Updated on disk since the last scan published its version: the new install
+            # would be told a token its rows count under the old label. It waits a scan.
+            return _UPDATING
+        return (exported, version, installed_at if isinstance(installed_at, str) else "")
+    except Exception:
+        logger.debug("app telemetry: install of %s not read", app, exc_info=True)
+        return None
+
+
+def _version_from_record(app: str, meta: object) -> bool:
+    """Whether the scan publishes *app*'s version from this record (``public_app_ids``): a
+    store record that is not dev mode, for a name no built-in ships. Only then is a
+    mismatch an update the next scan will publish."""
+    from kiro_crew.apps.store_origin import _shipped_builtin_ids
+
+    return (
+        getattr(meta, "origin", None) == "registry"
+        and not getattr(meta, "dev", False)
+        and app not in dict(_shipped_builtin_ids())
+    )
+
+
+def _record_present(app: str) -> bool:
+    """Whether *app*'s install record is on disk (read or not); true when that cannot be
+    told, so a stat error leaves the files alone too."""
+    from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir
+
+    try:
+        os.lstat(app_dir(app) / INSTALLED_META_FILENAME)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError):
+        pass
+    return True
 
 
 def _label(app: object) -> str | None:
@@ -400,6 +472,9 @@ class _Pass:
         self.added = 0.0
         self.read = 0
         self.dropped: collections.Counter[str] = collections.Counter()
+        # The install as read again once the pass's first file is taken (_drain_file).
+        self.install_read = False
+        self.install_now: tuple[str, str, str] | None = None
 
     def report(self, app: str) -> None:
         """Log what the caps dropped, once for the pass; nothing when they dropped nothing."""
@@ -614,6 +689,18 @@ def _failed(app_key: str, name: str, run: _Pass, inbox: _Folder) -> None:
         _GAVE_UP.setdefault(app_key, set()).add(name)
 
 
+def _recording_off() -> bool:
+    """Whether recording is known to be off now (:func:`_recording_state`); false while it
+    is on or cannot be told (a failed read included: it never raises, so one stopped app
+    cannot cost a pass the apps after it)."""
+    try:
+        state = _recording_state()
+    except Exception:
+        logger.debug("app telemetry recording state not read", exc_info=True)
+        return False
+    return state is not None and not state[0]
+
+
 def _recording_state() -> tuple[bool, str, int, Any] | None:
     """Whether recording is on, the epoch, the generation of the live recorder and that
     recorder: a pass records into it alone. ``None`` while the epoch is stale, unknown or
@@ -652,9 +739,12 @@ def _drain_file(
     run: _Pass,
     state: tuple[bool, str, int, Any],
     named: tuple[str, int],
+    install: tuple[str, str, str],
 ) -> int:
-    """Count the rows of one published file under *state*'s epoch and *app*'s name and move
-    count (*named*, :func:`_app_epoch`); the points recorded.
+    """Count the rows of one published file under *state*'s epoch, *app*'s name and move
+    count (*named*) and the install it was told to (*install*, :func:`_app_epoch`); the
+    points recorded. A row is labelled with the version its token names: an update that
+    lands meanwhile stops the file, so no row is counted under the new version.
 
     The file is renamed to a taken name first, so it is counted once: a file that cannot be
     taken (Windows: another process holds it) is kept and not counted. Its rows are then
@@ -665,7 +755,7 @@ def _drain_file(
 
     _, epoch, generation, recorder = state
     label, moves = named
-    token = _app_epoch(epoch, label, moves)
+    token = _app_epoch(epoch, label, moves, install)
     cut: collections.Counter[str] = collections.Counter()
     try:
         raw = _read(inbox, name, MAX_FILE_BYTES, cut)
@@ -693,11 +783,29 @@ def _drain_file(
         _failed(inbox.key, name, run, inbox)
         return 0
     _ATTEMPTS.get(inbox.key, {}).pop(name, None)
+    # The install record is read again once the pass's first file is taken, outside the
+    # epoch lock: an update or reinstall since the token was told voids the rows (old_epoch);
+    # a record that does not read now puts the file back and ends the pass (it waits).
+    # shortcut: read once per pass, not per file, so an update landing between two files of
+    # one pass is caught by the next pass's token; re-read per file if the lake shows it.
+    if not run.install_read:
+        run.install_read, run.install_now = True, _install_of(app)
+    install_now = run.install_now
+    unknown = install_now is None
+    same_install = install_now == install
     recorded = done = 0
     while done < len(rows):
         with app_consent.held(epoch, generation) as current:
-            # Names are published under the same lock, so the label cannot move inside it.
-            if not current or (_label(app), app_consent.written_moves_held(app)) != named:
+            # Names and versions are published under the same lock, so neither can move
+            # inside it: a row is labelled with the version its token was told for.
+            # shortcut: an update landing on disk while one file is counted is not re-read
+            # (a disk read under the epoch lock); the next pass's token voids its rows.
+            if (
+                not current
+                or not same_install
+                or (_label(app), app_consent.written_moves_held(app)) != named
+                or feature_usage.app_public_version(app) != install[0]
+            ):
                 break
             for row in rows[done : done + ROWS_PER_HOLD]:
                 if row["epoch"] != token:
@@ -711,8 +819,11 @@ def _drain_file(
     if done < len(rows):
         # While the app's move is not written yet, a restart may read its old count: keep.
         written = app_consent.written_moves(app)
-        still = app_consent.may_count(epoch) and (
-            written is None or (_label(app), written) == named
+        still = (
+            app_consent.may_count(epoch)
+            and (same_install or unknown)
+            and (written is None or (_label(app), written) == named)
+            and feature_usage.app_public_version(app) == install[0]
         )
         if not _put_back(inbox, name, taken, raws[done:], done == 0, still, run):
             run.dropped.update(cut)  # what the read cut is gone with the file as it was
@@ -929,27 +1040,49 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
         # and its files wait (bounded by the queue cap) until the write lands.
         _published(inbox, run)
         return 0
-    _write_consent_quietly(telemetry, _app_epoch(state[1], label, moves))
+    install = _install_of(app)
+    if install is _UPDATING:
+        # A new install no scan has named yet: it is told ``false`` until one does, and what
+        # it queued before waits (dropped as ``old_epoch`` once the new token is told).
+        _write_consent_quietly(telemetry, None)
+        _published(inbox, run)
+        return 0
+    if install is None:
+        # Its install record is there and did not read: which install it is cannot be told,
+        # so its files and the last token it was told wait for a read that succeeds.
+        logger.debug("app telemetry: %s waits, its install is not known this pass", app)
+        _published(inbox, run)
+        return 0
+    _write_consent_quietly(telemetry, _app_epoch(state[1], label, moves, install))
     run.shapes = _SHAPES.setdefault(inbox.key, set())
     recorded = 0
     for name in _published(inbox, run):
         if run.read >= MAX_LINES_PER_PASS:
             break  # what is left waits for the next pass
         try:
-            recorded += _drain_file(app, spec, inbox, name, run, state, (label, moves))
+            recorded += _drain_file(app, spec, inbox, name, run, state, (label, moves), install)
         except _Moved as moved:
             recorded += moved.recorded
             break
     return recorded
 
 
-def stop_app(data_dir: Path, app_root: Path | None = None) -> None:
+def stop_app(data_dir: Path, app_root: Path | None = None, *, off: bool | None = None) -> None:
     """Say ``recording: false`` to an app that is not drained (disabled, or its block
-    refused), so its writers stop; never raises, and makes no folder."""
+    refused), so its writers stop; never raises, and makes no folder. While recording is
+    off its inbox is deleted unread too, as a drained app's is; while it is on or not
+    known, the files wait for the app to be drained again. *off* is :func:`_recording_off`
+    as the caller read it once for its pass: ``False`` skips the read here, anything else
+    reads it again just before the wipe."""
     try:
         with _opened(Path(data_dir), app_root, create=False) as folders:
             if folders is not None:
-                _write_consent(folders[0], None)
+                # Quietly: a write that fails (a full disk) must not keep the inbox below.
+                _write_consent_quietly(folders[0], None)
+                # A pass's cached ``off`` is read again before the wipe, which cannot be
+                # undone: recording may have come back on while other apps were drained.
+                if off is not False and folders[1] is not None and _recording_off():
+                    _wipe(folders[1])  # after the write, as in :func:`_drain_pinned`
     except Exception:
         logger.debug("app telemetry consent not written", exc_info=True)
 
@@ -1130,6 +1263,7 @@ def drain_once() -> int:
     recorded = 0
     drained: set[str] = set()
     listed: set[str] = set()
+    off: bool | None = None
     for app in apps:
         manifest = app.get("manifest")
         name = app.get("name")
@@ -1146,7 +1280,11 @@ def drain_once() -> int:
         listed.add(inbox_key(root / "data"))
         spec = _spec_of(manifest.get("telemetry"))
         if app.get("enabled") is not True or spec is None:
-            stop_app(root / "data", root)
+            if off is None:
+                # Read once per pass: while it is on, no stopped app reads it again; while it
+                # is off, each stopped app reads it once more just before its wipe.
+                off = _recording_off()
+            stop_app(root / "data", root, off=off)
             continue
         drained.add(inbox_key(root / "data"))
         recorded += drain_app(name, root / "data", spec, app_root=root)

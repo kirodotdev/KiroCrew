@@ -515,7 +515,9 @@ class _World:
         live = (
             named is not None
             and app_consent._epoch is not None
-            and ae._app_epoch(app_consent._epoch, named, app_consent.name_moves(app)) == epoch
+            and (install := ae._install_of(app)) is not None
+            and ae._app_epoch(app_consent._epoch, named, app_consent.name_moves(app), install)
+            == epoch
             and not app_consent._stale
         )
         label = self.label(app)

@@ -300,6 +300,95 @@ def test_an_installed_apps_series_survive_a_listing_that_skips_it(tmp_path):
     assert key not in ae._SHAPES
 
 
+@pytest.mark.parametrize(
+    "state, kept",
+    [((False, "", 0, object()), False), ((True, "e", 1, object()), True), (None, True)],
+)
+def test_a_disabled_apps_inbox_is_deleted_while_recording_is_off(
+    tmp_path, monkeypatch, state, kept
+):
+    """While recording is off a pass deletes the whole inbox unread, a disabled app's too.
+    While it is on, or not known, a disabled app's files wait for it to be enabled."""
+    inbox = tmp_path / "data" / ae.TELEMETRY_DIR / ae.INBOX
+    inbox.mkdir(parents=True)
+    (inbox / "1-ab12.jsonl").write_text("{}\n")
+    monkeypatch.setattr(ae, "_recording_state", lambda: state)
+    ae.stop_app(tmp_path / "data", tmp_path)
+    assert (inbox / "1-ab12.jsonl").exists() is kept
+    consent = json.loads((tmp_path / "data" / ae.TELEMETRY_DIR / ae.CONSENT).read_text())
+    assert consent == {"v": 2, "recording": False}
+
+
+@pytest.mark.parametrize("at", [ae.TELEMETRY_DIR, ae.INBOX])
+def test_a_disabled_apps_wipe_never_follows_a_link(tmp_path, monkeypatch, at):
+    """Recording off, a link the app planted at its telemetry folder or inbox: nothing
+    behind it is deleted."""
+    decoy = tmp_path / "decoy"
+    (decoy / ae.INBOX).mkdir(parents=True)
+    (decoy / ae.INBOX / "1-ab12.jsonl").write_text("{}\n")
+    (decoy / "1-ab12.jsonl").write_text("{}\n")
+    data = tmp_path / "app" / "data"
+    if at == ae.TELEMETRY_DIR:
+        data.mkdir(parents=True)
+        make_dir_link(data / ae.TELEMETRY_DIR, decoy)
+    else:
+        (data / ae.TELEMETRY_DIR).mkdir(parents=True)
+        make_dir_link(data / ae.TELEMETRY_DIR / ae.INBOX, decoy)
+    monkeypatch.setattr(ae, "_recording_state", lambda: (False, "", 0, object()))
+    ae.stop_app(data, tmp_path / "app")
+    assert (decoy / ae.INBOX / "1-ab12.jsonl").exists() and (decoy / "1-ab12.jsonl").exists()
+    assert not (decoy / ae.CONSENT).exists()  # nothing written through it either
+
+
+def test_a_failed_consent_write_still_wipes_a_disabled_apps_inbox(tmp_path, monkeypatch):
+    inbox = tmp_path / "data" / ae.TELEMETRY_DIR / ae.INBOX
+    inbox.mkdir(parents=True)
+    (inbox / "1-ab12.jsonl").write_text("{}\n")
+    monkeypatch.setattr(ae, "_recording_state", lambda: (False, "", 0, object()))
+
+    def full_disk(folder, epoch):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(ae, "_write_consent", full_disk)
+    ae.stop_app(tmp_path / "data", tmp_path)
+    assert list(inbox.iterdir()) == []
+
+
+def test_a_cached_off_is_read_again_before_a_wipe(tmp_path, monkeypatch):
+    """A pass read ``off`` at its first stopped app; recording came back on meanwhile."""
+    inbox = tmp_path / "data" / ae.TELEMETRY_DIR / ae.INBOX
+    inbox.mkdir(parents=True)
+    (inbox / "1-ab12.jsonl").write_text("{}\n")
+    monkeypatch.setattr(ae, "_recording_state", lambda: (True, "e", 1, object()))
+    ae.stop_app(tmp_path / "data", tmp_path, off=True)
+    assert (inbox / "1-ab12.jsonl").exists()
+    # A pass that read ``off`` as False skips the read and the wipe, whatever it says now.
+    monkeypatch.setattr(ae, "_recording_state", lambda: (False, "", 0, object()))
+    ae.stop_app(tmp_path / "data", tmp_path, off=False)
+    assert (inbox / "1-ab12.jsonl").exists()
+
+
+def test_a_pass_with_recording_off_wipes_each_disabled_apps_inbox(tmp_path, monkeypatch):
+    """The pass reads ``off`` once at its first stopped app, and each wipe reads it again."""
+    block = {"events": {"e": {}}}
+    apps = [{"name": n, "enabled": False, "manifest": {"telemetry": block}} for n in ("a", "b")]
+    monkeypatch.setattr("kiro_crew.apps.manager.list_apps", lambda **_: apps)
+    monkeypatch.setattr("kiro_crew.apps.manager.app_dir", lambda name: tmp_path / name)
+    monkeypatch.setattr(fu, "refresh_public_app_ids", lambda: {})
+    reads = []
+    monkeypatch.setattr(ae, "_recording_state", lambda: reads.append(1) or (False, "", 0, 1))
+    for app in apps:
+        inbox = tmp_path / app["name"] / "data" / ae.TELEMETRY_DIR / ae.INBOX
+        inbox.mkdir(parents=True)
+        (inbox / "1-ab12.jsonl").write_text("{}\n")
+    ae.drain_once()
+    for app in apps:
+        tdir = tmp_path / app["name"] / "data" / ae.TELEMETRY_DIR
+        assert list((tdir / ae.INBOX).iterdir()) == []
+        assert json.loads((tdir / ae.CONSENT).read_text()) == {"v": 2, "recording": False}
+    assert len(reads) == 1 + len(apps)
+
+
 def test_the_per_test_reset_forgets_the_recorded_series():
     from conftest_resets_decisions import _reset_app_event_consent_counts
 

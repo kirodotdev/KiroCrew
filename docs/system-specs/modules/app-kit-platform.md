@@ -19493,14 +19493,20 @@ window shrinks each pass and keeps its oldest files
 (`shortcut:` an app publishing thousands of files a pass still grows it, as it can any file
 in its data folder). A private app (no public name and no personal id: dev mode or any
 other personal app while personal ids are off) is told `recording: false` and its inbox is
-deleted unread. Dev mode removes only the registry name: while personal ids are on
+deleted unread, as is a disabled app's (`app_events.stop_app`) while recording is off.
+Dev mode removes only the registry name: while personal ids are on
 (`feature_usage.personal_ids_wanted`) a dev install is a personal app like any other, gets
 `personal.<16 hex>` and records; while
 personal ids were turned on and no read of the install records has succeeded since
 (`feature_usage.personal_app_ids_known`; a failed read keeps it so) such an app is left
 alone, its files kept for a read that succeeds, since it may be a personal one. Each app
 is told its own token (`app_events._app_epoch`): the consent epoch bound to its exported
-name and to how often that name moved. `feature_usage.refresh_public_app_ids` publishes new
+name, to how often that name moved, and to its version and install time
+(`app_events._install_of`), so lines queued before an update or a reinstall are dropped as
+`old_epoch`, never counted under the new version; a row is counted only while the version
+its token names is the published one. The record is read again once per pass, at its first
+taken file (`shortcut:` an update landing later in that pass is voided by the next pass's
+token; its rows meanwhile keep the old label). `feature_usage.refresh_public_app_ids` publishes new
 names under the epoch lock (`app_consent.publishing`), which counts a move for each app
 whose known name changed (to or from private too; an uninstall keeps the app's data,
 inbox and all, by default) and keeps the last names, as digests, and the move counts in
