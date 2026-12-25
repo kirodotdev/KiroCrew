@@ -342,7 +342,8 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
             _death_attempts,
         )
     if _stopped:
-        pass
+        if runtime_fabric_on() and not _own_fault:  # no hard Stop killed it: a death
+            turn.died_notice = "chat_stopped_error"
     elif (
         _prompt_depth == 0
         # A turn the agent started has no prompt to replay: it gives up below.
@@ -501,7 +502,8 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
         turn._status = _status
         _retry_notice = gn.GATEWAY_NOTICE_SESSION_BUSY_RETRYING
     if _stopped:
-        pass
+        if runtime_fabric_on() and not _own_fault:  # no hard Stop killed it: a death
+            turn.died_notice = "chat_stopped_error"
     elif _exhausted:
         logger.info("Retry budget exhausted for slot %s (own_fault=%s)", slot.key, _own_fault)
         # Same two verdicts as the sibling arms: telling a user whose
@@ -1432,6 +1434,9 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
         retry_delay=_retry_delay,
         throttled=_throttled,
     )
+    if runtime_fabric_on() and _stop_pressed(turn) and not slot._posttoken_retry_used:
+        # On, the item of a bound worker hears that a Stop ended the retry; else silent.
+        turn.died_notice = "chat_stopped_error"
     if _fb_candidate and not slot._posttoken_retry_used:
         # The candidate's continue was dropped (Stop, a follow-up or a steer during the
         # backoff), so this cycle ends here: refresh the walk state as the other

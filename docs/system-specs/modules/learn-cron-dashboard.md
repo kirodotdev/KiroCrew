@@ -612,6 +612,10 @@ ended (`_stop_pressed` at the choke point, for every note in `_NOTE_REASON`) tak
 same path as reason `stopped` (`WHY`: "a Stop ended the turn"), so worker recovery does
 not resume it; a report that misses is tried again by a `_resume` with that reason, which
 sends nothing.
+A Stop that drops the turn's own retry is one of these: during the wait after output
+(`_on_acp_posttoken_transient`), or on a turn a shared engine's death ended
+(`_on_process_died`, `_on_acp_retryable`). An engine only this session used is left out:
+a hard Stop may be what ended it.
 That is worker recovery's rule only. A Stop that ends a live turn with no death files
 nothing (`test_a_plain_stop_on_an_idle_worker_that_did_not_die_tells_nothing`), so, as on
 main, the item goes stale once `DEFAULT_STALE_WINDOW_SECS` (900 s) pass with no report

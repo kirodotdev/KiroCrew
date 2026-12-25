@@ -555,3 +555,40 @@ async def test_an_unbound_chats_wait_after_a_crash_start_from_disk(case, tmp_pat
         await _restart(suite, state, monkeypatch, crash=True)
         await _fire(suite, state)
     assert len(calls) - before == (0 if case == "idle_stop" else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["error", "unbound"])
+@pytest.mark.parametrize("death", ["retry-wait", "engine-died"])
+async def test_a_stop_that_ends_a_retry_after_output_tells_the_item(
+    kind, death, tmp_path, monkeypatch
+) -> None:
+    """The reply had begun, then the model or a shared engine failed, and a Stop dropped the
+    retry: the item reads blocked at once. A chat with no item stays silent, as on main."""
+    from kiro_crew import runtime_death
+    from kiro_crew.acp.client import AcpProcessDied
+    from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
+
+    _item, bells, reports = _world(monkeypatch, kind)
+    suite, state, slot, calls, _mode = await _chat(tmp_path, monkeypatch, kind, False)
+
+    async def _wait(_delay: float) -> None:
+        slot._stop_generation += 1
+
+    if death == "engine-died":
+        monkeypatch.setattr(runtime_death, "caused_by_this_session", lambda _client: False)
+
+        async def _stream(_msg):
+            calls.append(1)
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="work")
+            slot._stop_generation += 1
+            raise AcpProcessDied("engine gone")
+
+        suite._wire_sessions(state, suite._client(_stream))
+    with patch("kiro_crew.dashboard.chat_runner._recovery_delay", _wait):
+        await _run_chat(state, slot, "hello")
+        await suite._drain_bg(state)
+        await _fire(suite, state)
+    told = ([_ERR], [_BLOCKED]) if kind == "error" else ([], [])
+    assert (len(calls), bells, [_report_kind(r) for r in reports]) == (1, *told)
