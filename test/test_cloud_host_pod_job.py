@@ -1182,6 +1182,29 @@ def test_unconfirmed_down_preserves_the_worktree_and_state(host, rc, document) -
     assert tree.is_dir() and job_mod.read_state(POD)["phase"] == "up"
 
 
+@pytest.mark.parametrize(
+    ("is_active", "stop"),
+    [
+        # `is-active` gave no answer (no user bus): the job may still run.
+        ((1, "", "Failed to connect to bus"), (0, "", "")),
+        # `stop` failed and the unit still reads as running.
+        ((0, "active\n", ""), (1, "", "Job for kchp-fix-login.service canceled.")),
+    ],
+)
+def test_a_down_whose_job_may_still_run_keeps_the_name(host, is_active, stop) -> None:
+    """A failed read of the job's stop is no stop: the worktree, the state and the name stay."""
+    job_mod.write_state(POD, phase="fetching")
+    tree = Path(job_mod.ROOT) / "wt" / POD
+    tree.mkdir(parents=True)
+    host.on(("systemctl", "--user", "is-active", job_mod.unit(POD)), is_active)
+    host.on(("systemctl", "--user", "stop", job_mod.unit(POD)), stop)
+    host.on((job_mod.kirocrew(), "pod", "down"), (0, json.dumps({"outcome": "stopped"}), ""))
+    with pytest.raises(job_mod.JobError) as caught:
+        job_mod.down(POD)
+    assert caught.value.code == "down_failed"
+    assert tree.is_dir() and job_mod.read_state(POD)["phase"] == "fetching"
+
+
 def test_a_rebuild_keeps_the_running_pods_checkout_when_its_stop_fails(host, monkeypatch) -> None:
     tree = Path(job_mod.ROOT) / "wt" / POD
     tree.mkdir(parents=True)

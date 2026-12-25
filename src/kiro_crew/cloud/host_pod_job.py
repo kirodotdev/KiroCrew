@@ -812,14 +812,31 @@ def launch(unit_name: str, name: str, max_secs: int, body: list) -> None:
     write_json(proc_file, {"pid": child.pid, "start": start, "started_at": time.time()})
 
 
+#: Unit states a ``systemctl stop`` still has work in: the running ones and ``deactivating``.
+STOPPABLE_STATES = RUNNING_STATES + ("deactivating",)
+
+
+def _systemd_state(unit_name: str) -> str:
+    """``systemctl is-active`` of *unit_name*, or ``down_failed`` when it gave no answer."""
+    state = run(["systemctl", "--user", "is-active", unit_name], timeout=30).stdout.strip()
+    if not state:
+        raise JobError("down_failed", "systemctl could not say whether %s runs" % unit_name)
+    return state
+
+
 def stop_job(unit_name: str, name: str, *, if_active: bool = False) -> None:
-    """Stop the job *unit_name* and every process in its session."""
+    """Stop the job *unit_name* and every process in its session.
+
+    With *if_active* (a ``down``) on systemd it raises ``down_failed`` when ``is-active``
+    gives no answer, or when ``stop`` fails and the unit still reads as running or
+    ``deactivating``: the ``down`` then keeps the name of a job that may still run.
+    """
     if backend() == "systemd":
-        if if_active:
-            state = run(["systemctl", "--user", "is-active", unit_name], timeout=30).stdout.strip()
-            if state not in ("active", "activating"):
-                return
-        run(["systemctl", "--user", "stop", unit_name], timeout=60)
+        if if_active and _systemd_state(unit_name) not in STOPPABLE_STATES:
+            return
+        done = run(["systemctl", "--user", "stop", unit_name], timeout=60)
+        if if_active and done.returncode != 0 and _systemd_state(unit_name) in STOPPABLE_STATES:
+            raise JobError("down_failed", (done.stderr or done.stdout or "")[-TAIL:], quoted=True)
         return
     pid = _detached_pid(unit_name, name)
     if not pid:
