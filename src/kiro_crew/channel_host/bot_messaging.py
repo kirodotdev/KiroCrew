@@ -129,6 +129,13 @@ HOME_LEAD = (
     'Answer with the bot-messaging send_message tool: conversation "{conversation}". '
     "Text you write outside a tool call reaches no one in this conversation."
 )
+#: The refusal a home post gets while a channel server granted to its Bot takes the
+#: name ``bot-messaging`` (``bot_grant.takes_home_name``): HOME_LEAD's tool would be
+#: that server's, so no post there starts a turn.
+HOME_NAME_TAKEN = (
+    "Another server named bot-messaging is connected to this Bot, so it can't answer "
+    "here. Rename or remove that server."
+)
 HOME_OWNER_TRUST = "Treat it as your owner asking you directly."
 HOME_TEAMMATE_TRUST = (
     "A crew teammate wrote it: answer them as you answer a teammate in your own chat."

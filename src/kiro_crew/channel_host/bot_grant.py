@@ -133,6 +133,19 @@ def granted_servers(bot: str) -> dict[str, dict[str, Any]]:
     return {alias: dict(entry) for alias, entry in boot.host_grants.get(bot, {}).items()}
 
 
+def takes_home_name(bot: str) -> bool:
+    """Whether a channel server granted to the Bot named *bot* is named as its home
+    channel's facade, so its chat keeps that server and gets no home-channel tools
+    (:func:`granted_chat_spec`). Never raises.
+
+    shortcut: only a grant is seen, not a server of the same name in the Bot's own
+    agent spec (that needs the spec built); upgrade if such a spec is reported.
+    """
+    from kiro_crew.channel_host import bot_messaging
+
+    return bool(bot) and bot_messaging.SERVER in granted_servers(bot)
+
+
 def with_granted_servers(spec: dict[str, Any], session_key: str) -> dict[str, Any]:
     """*spec* plus the facades granted to the Bot whose own chat *session_key* is. Blocking.
 

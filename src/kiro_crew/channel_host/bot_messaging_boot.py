@@ -275,6 +275,10 @@ async def _run_bot_messaging(orch: Any, chat: Any) -> None:
             hold_under_grants=workflows_on(orch),
         )
 
+    #: The Bots whose home posts were dropped for a granted server under the name,
+    #: so the log says it once for each.
+    name_taken: set[str] = set()
+
     async def _home_tools_ready(session_key: str, slug: str) -> bool:
         """Whether a home post goes to Bot *slug*'s chat now.
 
@@ -338,11 +342,26 @@ async def _run_bot_messaging(orch: Any, chat: Any) -> None:
         cannot prove it made (it waited across a restart, or its proof expired) is
         told as the host's note with its ids only, the host's skipped-messages note
         is told in the host's own words again, and a reaction or a Bot's row is
-        taken with no turn (the channel keeps it).
+        taken with no turn (the channel keeps it). Nothing starts a turn while a
+        channel server granted to the Bot takes the name ``bot-messaging``: the
+        turn's reply tool would be that server's (the post route refuses such posts).
         """
+        from kiro_crew.channel_host.bot_grant import takes_home_name
+
         data = event.get("data") or {}
+        slug = bot_messaging.home_bot(str(data.get("conversation_id") or ""))
+        if takes_home_name(dict(chat.bots).get(slug, "")):
+            if slug not in name_taken:
+                name_taken.add(slug)
+                logger.warning(
+                    "bot messaging: a channel server granted to %s is named %r, so its "
+                    "home channel posts start no turn",
+                    slug,
+                    bot_messaging.SERVER,
+                )
+            return True
         if data.get("kind") in ("message", "notice") and not await _home_tools_ready(
-            session_key, bot_messaging.home_bot(str(data.get("conversation_id") or ""))
+            session_key, slug
         ):
             return False
         proven = None

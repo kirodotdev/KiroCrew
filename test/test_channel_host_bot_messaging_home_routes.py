@@ -150,3 +150,23 @@ async def test_a_bot_with_an_undeclared_memory_store_gets_no_home(
     r = await client.put("/v1/crew/bot-messaging/bots/momo/home")
     assert (r.status, (await r.json())["error"]["code"]) == (503, "instance_unavailable")
     assert "open_home" not in [t for t, _a in client.chat.calls]
+
+
+@pytest.mark.asyncio
+async def test_a_home_post_is_refused_while_a_granted_server_takes_the_name(
+    client: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    # The Bot's chat keeps an outside server granted as ``bot-messaging``, so the
+    # home channel's own tools are not there: a reply would go to that server.
+    from kiro_crew.channel_host import boot, bot_messaging
+
+    monkeypatch.setattr(boot, "host_grants", {"Momo": {"bot-messaging": {"command": "x"}}})
+    client.chat.home = True
+    home = "/v1/crew/bot-messaging/conversations/home-momo/messages"
+    r = await client.post(home, json={"text": "hey"})
+    body = await r.json()
+    assert (r.status, body["error"]["message"]) == (400, bot_messaging.HOME_NAME_TAKEN)
+    assert "post_as_person" not in [t for t, _a in client.chat.calls]
+    # Another Bot's grant under the name changes nothing here.
+    monkeypatch.setattr(boot, "host_grants", {"Rusty": {"bot-messaging": {"command": "x"}}})
+    assert (await client.post(home, json={"text": "hey"})).status == 201

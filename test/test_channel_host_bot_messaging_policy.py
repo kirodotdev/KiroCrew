@@ -215,9 +215,8 @@ def test_the_bots_tool_server_skips_the_channels_gate_only_when_built_in(
 async def test_the_bots_page_loads_under_a_policy_that_does_not_name_it(
     client: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    # The /members page reads these routes. A channels allowlist that leaves
-    # bot-messaging out used to refuse the start, so every one answered 503
-    # "turned off by the channels policy"; now the start runs and they load.
+    # The /members page reads these routes. Under a channels allowlist that leaves
+    # bot-messaging out, the start runs and each one loads, with no 503.
     _install(ALLOW_SLACK)
     bot_messaging.set_running(None)
     monkeypatch.setattr(bot_messaging, "BotMessaging", lambda *a: client.chat)

@@ -323,6 +323,12 @@ longer its parent.
   server granted to a Bot under the name `bot-messaging` keeps that name and its
   tools in the Bot's own chat, which then mounts no home-channel tools, and the
   chat's spec build logs a warning saying so (`bot_grant.granted_chat_spec`).
+  While such a grant stands (`bot_grant.takes_home_name`), a home post's reply
+  tool would be that server's, so the post route refuses a post in that Bot's
+  home channel with `bot_messaging.HOME_NAME_TAKEN` (the page shows it as the
+  send's refusal) and a home event that still arrives starts no turn, logged
+  once a Bot. shortcut: a server of that name in the Bot's own agent spec is not
+  seen here, since it needs the spec built.
 - **Routing seam.** `ChannelHost(routed={server: Routes})` replaces the fixed
   `bot.session` with `Routes.route(bot, event) -> session`: one session per
   channel per Bot, opened with `session_create` and the Bot's own chat as the

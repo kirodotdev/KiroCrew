@@ -184,6 +184,27 @@ async def test_a_post_waits_for_a_chat_started_without_the_home_tools(
 
 
 @pytest.mark.asyncio
+async def test_no_home_post_starts_a_turn_while_a_granted_server_takes_the_name(
+    monkeypatch: pytest.MonkeyPatch, chat: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The turn's text tells the Bot to answer with bot-messaging's send_message,
+    # which would be the outside server's: no turn, and the log says why once.
+    monkeypatch.setattr(boot, "host_grants", {"Momo": {"bot-messaging": {"command": "x"}}})
+    deliver, sent = await _deliver(monkeypatch, chat)
+    chat.bots = {"momo": "Momo"}
+    owner = {"id": "local:owner", "label": "Zezhen"}
+    caplog.set_level("WARNING", logger="kiro_crew.channel_host.bot_messaging_boot")
+    for mid in ("1", "2"):
+        chat.expect_owner_post("home-momo", mid, author=owner, budget="local:owner")
+        event = _message("owner", mid)
+        event["data"]["message_id"] = mid
+        assert await deliver("bot-messaging", "momo", OWN, event) is True
+    assert sent == []
+    taken = [r for r in caplog.records if "named 'bot-messaging'" in r.getMessage()]
+    assert len(taken) == 1
+
+
+@pytest.mark.asyncio
 async def test_each_home_message_names_its_sender_and_is_trusted_only_when_proven(
     monkeypatch: pytest.MonkeyPatch, chat: Any
 ) -> None:
