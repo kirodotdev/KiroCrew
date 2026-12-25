@@ -1,5 +1,7 @@
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import SketchDialog from './SketchDialog'
+import { renderWithProviders } from '../test/helpers'
+import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
 
 /** Captured from the mock's props so the persistence test can assert what a
  *  fresh mount was seeded with. */
@@ -69,6 +71,8 @@ vi.mock('@excalidraw/excalidraw', async () => {
   }
 })
 vi.mock('@excalidraw/excalidraw/index.css', () => ({}))
+// An embedded pane reads offline; a render with no dashboard store reads online.
+vi.mock('../lib/embedded', () => ({ isEmbeddedPane: vi.fn(() => true) }))
 
 describe('SketchDialog', () => {
   beforeEach(() => {
@@ -83,6 +87,23 @@ describe('SketchDialog', () => {
     render(<SketchDialog open onOpenChange={() => {}} onInsert={() => {}} />)
     await screen.findByTestId('fake-excalidraw')
     const insert = screen.getByRole('button', { name: 'Attach to message' })
+    await waitFor(() => expect(insert).not.toBeDisabled())
+  })
+
+  it('holds Attach while the pane is offline, so the sketch stays open and unattached', async () => {
+    const onInsert = vi.fn()
+    const onOpenChange = vi.fn()
+    const { store } = renderWithProviders(<SketchDialog open onOpenChange={onOpenChange} onInsert={onInsert} />)
+    act(() => { store.dispatch(sseConnected()) })
+    await screen.findByTestId('fake-excalidraw')
+    const insert = screen.getByRole('button', { name: 'Attach to message' })
+    await waitFor(() => expect(insert).not.toBeDisabled())
+    act(() => { store.dispatch(sseDisconnected()) })
+    expect(insert).toBeDisabled()
+    fireEvent.click(insert)
+    expect(onInsert).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    act(() => { store.dispatch(sseConnected()) })
     await waitFor(() => expect(insert).not.toBeDisabled())
   })
 

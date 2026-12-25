@@ -192,7 +192,7 @@ export function KeptPaneCard({ name, connecting, error, report, onReconnect, onH
           type="button"
           onClick={() => setFolded(false)}
           title={i18nT('components.offlineReading.show_card')}
-          className="h-8 max-w-[14rem] gap-1.5 rounded-full border-none px-2.5 py-0 text-xs font-medium"
+          className="h-8 max-w-[14rem] gap-1.5 rounded-full border-none px-2.5 py-0 text-[12px] font-medium"
         >
           <AlertTriangle size={14} className="shrink-0 text-warn" aria-hidden="true" />
           <span className="truncate">{title}</span>
@@ -208,14 +208,14 @@ export function KeptPaneCard({ name, connecting, error, report, onReconnect, onH
       transition={move}
       role="status"
       data-testid="instances-viewport-kept-pane-tunnel"
-      className="absolute right-3 bottom-[min(15rem,max(0.75rem,calc(100%_-_9rem)))] sm:bottom-auto sm:top-[3.75rem] z-10 flex max-h-[calc(100%_-_1.5rem)] w-[min(22rem,calc(100%-1.5rem))] flex-col gap-2 overflow-auto rounded-lg border border-border bg-bg-elevated p-3 text-xs shadow-lg"
+      className="absolute right-3 bottom-[min(15rem,max(0.75rem,calc(100%_-_9rem)))] sm:bottom-auto sm:top-[3.75rem] z-10 flex max-h-[calc(100%_-_1.5rem)] w-[min(22rem,calc(100%-1.5rem))] flex-col gap-2 overflow-auto rounded-lg border border-border bg-bg-elevated p-3 text-[12px] shadow-lg"
     >
       <div className="flex items-center gap-2">
         <AlertTriangle size={14} className="shrink-0 text-warn" aria-hidden="true" />
         <span className="min-w-0 flex-1 font-medium text-text">{title}</span>
         {/* Reconnects the tunnel only: the panel's Retry also reloads the pane,
             which would drop the page this card keeps readable. */}
-        <Btn primary type="button" disabled={connecting} onClick={onReconnect} className="shrink-0 px-2.5 py-1 text-xs">
+        <Btn primary type="button" disabled={connecting} onClick={onReconnect} className="shrink-0 px-2.5 py-1 text-[12px]">
           <RefreshCw size={12} className={connecting ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" /> {i18nT('components.offlineReading.reconnect')}
         </Btn>
         <IconButton
@@ -233,7 +233,7 @@ export function KeptPaneCard({ name, connecting, error, report, onReconnect, onH
         // pane without unmounting it, so its page and draft stay.
         <ErrorNotice
           variant="inline"
-          className="max-h-24 overflow-auto text-left text-xs"
+          className="max-h-24 overflow-auto text-left text-[12px]"
           message={error}
           report={report ?? undefined}
           askAgent={!!report}

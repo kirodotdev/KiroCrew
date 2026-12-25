@@ -4,7 +4,7 @@ import { Check, CloudOff } from 'lucide-react'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 import { getTransportOutage, subscribeTransportOutage } from '../api/transportHealth'
 import { refetchQueriesThatNeverLoaded } from '../api/queryClient'
-import { noteConnection, readsOffline, useOfflineNow } from '../lib/offlineReading'
+import { noteConnection, readsOffline, useOfflineNow, useSocketConnected } from '../lib/offlineReading'
 import { i18nT } from '../i18n/t'
 
 const SPRING = { type: 'spring', damping: 30, stiffness: 340, mass: 0.6 } as const
@@ -78,12 +78,18 @@ export function OfflineWatcher() {
     for (const k of kinds) document.addEventListener(k, refuse, true)
     return () => { for (const k of kinds) document.removeEventListener(k, refuse, true) }
   }, [])
+  // The host reads this to drop its "connection lost" card the moment the
+  // pane is back, ahead of its own tunnel poll. It is the socket's own state:
+  // a first connect still opening is no connection, so the host's Reconnect
+  // stays until one is made.
+  const socketUp = useSocketConnected()
   useEffect(() => {
     if (!readsOffline()) return
-    // The host reads this to drop its "connection lost" card the moment the
-    // pane is back, ahead of its own tunnel poll.
     // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
-    try { window.parent?.postMessage({ type: 'mc-pane-online', v: 1, online: !offline }, '*') } catch { /* no parent */ }
+    try { window.parent?.postMessage({ type: 'mc-pane-online', v: 1, online: socketUp }, '*') } catch { /* no parent */ }
+  }, [socketUp])
+  useEffect(() => {
+    if (!readsOffline()) return
     noteConnection(offline)
     if (offline) { wasOffline.current = true; return }
     if (wasOffline.current) {

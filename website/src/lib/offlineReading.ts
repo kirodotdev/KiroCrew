@@ -41,6 +41,14 @@ export function useOfflineNow(): boolean {
 }
 const noStore = () => () => {}
 
+/** Whether the pane's socket is open right now. A first connect still opening
+ *  reads false here, unlike `useOfflineNow`: the hub needs the socket's own
+ *  state to keep its Reconnect showing until a connection is made. */
+export function useSocketConnected(): boolean {
+  const store = useContext(ReactReduxContext)?.store as AppStore | undefined
+  return useSyncExternalStore(store ? store.subscribe : noStore, () => !!store?.getState().dashboard?.connected)
+}
+
 /** The same test outside React, for a handler that reads the store when it
  *  runs (a keyboard shortcut). False in a page that does not read offline. */
 export function readsOfflineNow(d: { connected: boolean; firstSocketPending: boolean }): boolean {

@@ -8,6 +8,8 @@ import { Dialog, DialogContent, DialogTitle } from './ui/dialog'
 import ErrorBoundary from './ErrorBoundary'
 import ErrorNotice from './ErrorNotice'
 import { i18nT } from '../i18n/t'
+import { usePaneOnline } from '../lib/offlineReading'
+import { offlineProps } from '../utils/offline'
 import { useLanguage } from '../i18n/LanguageProvider'
 import { withBase } from '@/lib/basePath'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
@@ -192,6 +194,9 @@ function SketchLoadFailed({ onShown, onHandoff }: { onShown: () => void; onHando
 }
 
 export default function SketchDialog({ open, onOpenChange, onInsert, returnFocusRef }: SketchDialogProps) {
+  const paneOnline = usePaneOnline()
+  const paneOnlineRef = useRef(paneOnline)
+  paneOnlineRef.current = paneOnline
   const { resolved: uiLanguage } = useLanguage()
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null)
   /** Last scene — elements, appState AND the file map (embedded images live
@@ -378,7 +383,7 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
 
   const handleInsert = useCallback(async () => {
     const api = apiRef.current
-    if (!api || exporting) return
+    if (!api || exporting || !paneOnlineRef.current) return
     const elements = api.getSceneElements()
     if (!elements.length) return
     setExporting(true)
@@ -492,7 +497,10 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
             // margin lets an edge-click on the primary CTA hit Close instead.
             className="text-[13px] px-3.5 py-1.5 rounded-lg font-semibold bg-accent text-accent-fg border-none cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed hover:bg-accent-hover transition-colors mr-10 shrink-0"
             onClick={handleInsert}
-            disabled={!hasElements || exporting}
+            // Offline the attach is refused upstream; holding the button keeps
+            // the sketch open and unmarked instead of closing on a refusal.
+            disabled={!hasElements || exporting || !paneOnline}
+            {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.add_files')))}
             title={hasElements || loadFailed ? undefined : i18nT('components.sketchDialog.draw_something_first')}
             aria-label={i18nT('components.sketchDialog.attach_to_message')}
           >

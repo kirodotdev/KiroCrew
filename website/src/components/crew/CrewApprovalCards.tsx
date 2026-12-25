@@ -20,6 +20,8 @@ import DenyOverrideDropdown, { DenyOverrideWarning, type DenyOverrideAction, typ
 import { SessionRiskLine } from '../HighRiskLine'
 import { mateRootOf } from '../../lib/crewMode'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
+import { usePaneOnline } from '../../lib/offlineReading'
+import { OfflineInert } from '../OfflineInert'
 
 /** One request's identity: its worker, origin, request id and delivery
  *  (`request_mid` for a native request, `request_instance` for a coordinator
@@ -124,7 +126,9 @@ export default function CrewApprovalCards({ root, compact = false, tree = 'crew'
           tool input, so the person can decide. Nothing to lose on hand-off: the
           requests are on the server and the draft is saved per chat. */}
       {failed && <ErrorNotice variant="inline" message={i18nT('commandCenter.workers_error')} askAgent testId="crew-approval-workers-error" />}
-      {requests.map(r => <CrewApprovalCard key={requestKey(r.worker, r.approval)} root={root} request={r} compact={compact} tree={tree} />)}
+      {/* Held offline like the chat's approval cards: Approve, Reject and
+          Trust write to the gateway, so they are refused until it is back. */}
+      {requests.map(r => <OfflineInert key={requestKey(r.worker, r.approval)}><CrewApprovalCard root={root} request={r} compact={compact} tree={tree} /></OfflineInert>)}
     </section>
   )
 }
@@ -151,8 +155,12 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
   const input = approval.tool_input || ''
   const headingId = `crew-approval-${worker}-${approval.request_id}`
   const trustHintId = `${headingId}-trust-hint`
+  const paneOnline = usePaneOnline()
   const mutation = useMutation({
     retry: false,
+    // Sent now or failed now: a decision made offline must never pause and
+    // replay on reconnect.
+    networkMode: 'always',
     mutationFn: (action: CardAction) =>
       api.crewWorkerApprove(root, worker, action, approval.request_id, approval.request_mid || '', approval.request_instance || '',
         ...(action === 'approve' && sessionAllowLabel(approval.session_allow) ? ['session'] as const : [])),
@@ -166,7 +174,7 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
   // nothing this card can send will land, so its buttons go.
   const gone = isTerminalApprovalRefusal(mutation.error)
   const decide = (action: CardAction) => {
-    if (locked.current || done || gone) return
+    if (locked.current || done || gone || !paneOnline) return
     locked.current = true
     mutation.mutate(action)
   }
