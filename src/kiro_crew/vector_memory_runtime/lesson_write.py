@@ -150,7 +150,7 @@ def write_lesson(
     something" keeps using ``if store.write_lesson(...)`` unchanged.
 
     Deduplicates against existing lessons:
-    - Substring match: if existing contains new (or vice versa), longer wins
+    - Substring match, as whole words: if existing contains new (or vice versa), longer wins
     - Topic overlap: if the shared significant words are >=50% of the LARGER of
       the two keyword sets, newer replaces older
     - Semantic similarity: if >85% cosine similarity, newer replaces older --
@@ -484,9 +484,15 @@ def write_lesson(
             # outranking row too unless the write is standing and the row is an
             # `on_topic` finding. The predicates mirror the scan's own, on the
             # same normalized text: a row that would decline the write and sits only
-            # inside a word of it is not contained, here as in the scan.
+            # inside a word of it is not contained, here as in the scan, and a row that
+            # holds the write only inside a word does not cover it. A standing write that
+            # an `on_topic` row contains is left to the scan either way, which does not
+            # decline it against that row.
             pre_lower = pre_text.lower()
-            if rule_lower in pre_lower:
+            if rule_lower in pre_lower and (
+                _lessons.tier_permissions(existing, applies)[1]
+                or _stands_as_whole_words(rule_lower, pre_lower)
+            ):
                 continue
             if pre_lower in rule_lower and not (
                 source != "migration"
@@ -580,8 +586,13 @@ def write_lesson(
             and _row_has_clause(existing)
         )
 
-        # Substring dedup
-        if rule_lower in existing_lower and not covering_row_arrives_less_often:
+        # Substring dedup. Either way a rule is contained only as whole words: "use uv"
+        # inside "reuse uvicorn" is another rule, left to the tests below.
+        if (
+            rule_lower in existing_lower
+            and not covering_row_arrives_less_often
+            and _stands_as_whole_words(rule_lower, existing_lower)
+        ):
             logger.info(
                 "Lesson dedup: %s already covered by %s [%s]", key, existing["key"], category
             )
@@ -592,11 +603,7 @@ def write_lesson(
                 winner=existing_report,
                 winner_repo_scope=_lessons._lesson_scope(json.loads(existing["value_json"])),
             )
-        # A row this write would be declined against is contained only as whole words:
-        # "use uv" inside "reuse uvicorn" is another rule, left to the tests below.
-        if existing_lower in rule_lower and not (
-            declines_on_match and not _stands_as_whole_words(existing_lower, rule_lower)
-        ):
+        if existing_lower in rule_lower and _stands_as_whole_words(existing_lower, rule_lower):
             if declines_on_match:
                 return _declined_by_outranking_row(existing, existing_report, source)
             # A longer rule that adds a significant word is a narrower rule and still
