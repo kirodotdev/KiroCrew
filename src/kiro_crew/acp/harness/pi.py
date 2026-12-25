@@ -30,6 +30,7 @@ import shutil
 import stat
 import subprocess as subprocess_mod
 import tempfile
+import threading
 import uuid
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager, suppress
@@ -196,6 +197,9 @@ _ENV_PI_MCP_GRANT_ONLY = "KIROCREW_PI_MCP_GRANT_ONLY"
 
 # The handoff file's marker, beside the session nonce it is bound to.
 _PI_MCP_HANDOFF_MARKER = "kiro-crew-mcp"
+
+_HELD_MCP_HANDOFFS: dict[str, None] = {}
+_HELD_MCP_HANDOFFS_LOCK = threading.Lock()
 
 # pi's own rule for a server name; a name outside it makes ``registerMcpServer``
 # throw, so such an element is left out here and logged instead.
@@ -930,6 +934,7 @@ def publish_pi_mcp_handoff(nonce: str, payload: bytes) -> str:
     starts a pi process on either and the extension removes the file after reading
     it where it can. Blocking; callers run it off the loop.
     """
+    _retry_held_pi_mcp_handoffs()
     return _publish_gate_artifact(
         _pi_gate_artifact_dir(),
         _pi_mcp_handoff_name(nonce),
@@ -939,10 +944,47 @@ def publish_pi_mcp_handoff(nonce: str, payload: bytes) -> str:
 
 
 def discard_pi_mcp_handoff(path: str) -> None:
-    """Remove the handoff file; absent already is the same outcome. Blocking."""
-    if path:
+    """Remove the handoff file; absent already is the same outcome. Blocking.
+
+    A Windows sharing violation is retried for about three seconds, then raised.
+    """
+    if not path:
+        return
+    try:
         with suppress(FileNotFoundError):
+            platform_compat.remove_with_retry(path, retry_hint="", file_only=True, log_path=False)
+    except OSError as exc:
+        error = OSError(exc.errno, "could not remove the pi MCP handoff file")
+    else:
+        return
+    raise error
+
+
+def reset_pi_mcp_handoff(path: str) -> None:
+    _retry_held_pi_mcp_handoffs()
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("could not remove the pi MCP handoff file (errno %s)", exc.errno)
+        with _HELD_MCP_HANDOFFS_LOCK:
+            _HELD_MCP_HANDOFFS[path] = None
+
+
+def _retry_held_pi_mcp_handoffs() -> None:
+    with _HELD_MCP_HANDOFFS_LOCK:
+        held = tuple(_HELD_MCP_HANDOFFS)
+    for path in held:
+        try:
             os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logger.warning("could not remove the pi MCP handoff file (errno %s)", exc.errno)
+            continue
+        with _HELD_MCP_HANDOFFS_LOCK:
+            _HELD_MCP_HANDOFFS.pop(path, None)
 
 
 def _pi_readback_remedy() -> str:
