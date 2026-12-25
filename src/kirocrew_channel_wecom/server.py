@@ -29,7 +29,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
 import re
 import sys
 import time
@@ -148,11 +147,13 @@ def _write_status(state_dir: Path | None, state: str, refused: list[str] | None 
     if not state and not refused:
         path.unlink(missing_ok=True)
         return
+    from kiro_crew.atomic_write import replace_with_retry
+
     # Whole or not at all: the Bots page reads it at any moment.
     part = path.with_suffix(".part")
     body = {"state": state, "at": time.time(), "refused_senders": list(refused or [])}
     part.write_text(json.dumps(body), encoding="utf-8")
-    os.replace(part, path)
+    replace_with_retry(part, path)
 
 
 def chat_of(conversation: str) -> str:
@@ -324,7 +325,10 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             if m.userid not in unheard and len(unheard) < _UNHEARD_LOG_MAX:
                 unheard.add(m.userid)
                 log("dropped_sender", user=m.userid)
-            show_refused(m.userid)
+            # Named on the Bots page only for a chat the policy allows: a chat the
+            # administrator excluded is never offered for Add.
+            if posting.conversation_ok is None or await posting.conversation_ok(conversation):
+                show_refused(m.userid)
             return
         if posting.conversation_ok is not None and not await posting.conversation_ok(conversation):
             # The administrator's posture refuses this chat: nothing from it is kept.
@@ -405,8 +409,11 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
 
     def show_refused(user: str) -> None:
         """Name *user* on the Bots page: the one way an owner learns their own id."""
-        if not _USER_ID.fullmatch(user) or user in refused:
+        if not _USER_ID.fullmatch(user) or refused[-1:] == [user]:
             return
+        # The newest last: a repeat moves up, so the person who just wrote stays.
+        if user in refused:
+            refused.remove(user)
         refused.append(user)
         del refused[:-REFUSED_SHOWN]
         _write_status(state_dir, shown["state"], refused)

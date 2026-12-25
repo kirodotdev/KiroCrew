@@ -17,6 +17,8 @@ from typing import Any
 
 from aiohttp import WSMsgType, web
 
+from kiro_crew.testing.wait import await_until
+
 BOT_ID = "aib-test"
 SECRET = "wecom-test-secret"
 
@@ -158,7 +160,7 @@ class FakeWeCom:
         return ws
 
     async def callback(self, body: dict[str, Any]) -> str:
-        await asyncio.wait_for(self.subscribed.wait(), 10)
+        await await_until(self.subscribed, what="the client subscribed")
         assert self.ws is not None
         rid = uuid.uuid4().hex[:16]
         await self.ws.send_json(
@@ -168,7 +170,7 @@ class FakeWeCom:
 
     async def kick(self) -> None:
         """WeCom's word that another connection took this bot over."""
-        await asyncio.wait_for(self.subscribed.wait(), 10)
+        await await_until(self.subscribed, what="the client subscribed")
         assert self.ws is not None
         await self.ws.send_json(
             {
@@ -180,7 +182,7 @@ class FakeWeCom:
 
     async def drop(self) -> None:
         """Close the connection as a network break would."""
-        await asyncio.wait_for(self.subscribed.wait(), 10)
+        await await_until(self.subscribed, what="the client subscribed")
         assert self.ws is not None
         await self.ws.close()
 

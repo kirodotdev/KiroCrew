@@ -121,6 +121,24 @@ describe('BotChannelsSection', () => {
       await waitFor(() => expect(screen.getAllByTestId('bot-channel-wecom-refused')).toHaveLength(1))
     })
 
+    it('adds to the list as it is now, never putting back a sender removed elsewhere', async () => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      const refused = { ...WECOM, refused_senders: ['lisi'] }
+      vi.mocked(api.botChannels)
+        .mockResolvedValueOnce({ preview: true, channel_types: ['wecom'], live: true, connections: [refused] })
+        // Another tab removed zhangsan since this one read the list.
+        .mockResolvedValue({ preview: true, channel_types: ['wecom'], live: true, connections: [{ ...refused, allow_senders: [] }] })
+      vi.mocked(api.saveBotChannel).mockRejectedValue(new ApiError(409, 'saved, not applied', JSON.stringify({ error: 'saved, not applied', code: 'not_applied' })))
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      fireEvent.click(await screen.findByTestId('bot-channel-wecom-add-lisi'))
+      await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalledWith('momo', 'wecom', {
+        member: 'momo', create: false, tokens: {}, allow_senders: ['lisi'],
+      }))
+      // Saved but not applied: the restart words, as the dialog says them.
+      const error = await screen.findByTestId('bot-channel-wecom-add-error')
+      expect(error.textContent).toContain(i18nT('pages.membersPage.bot_channels_restart_caption'))
+    })
+
     it('leads a row held for its preview to Feature Previews', async () => {
       setPreviewFlag(PREVIEW_SLACK_V2, true)
       vi.mocked(api.botChannels).mockResolvedValue({

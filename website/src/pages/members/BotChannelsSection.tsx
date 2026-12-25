@@ -58,7 +58,7 @@ type ChannelForm = {
   sendersOptional?: boolean
 }
 
-const CHANNEL_FORMS: Record<string, ChannelForm> = {
+export const CHANNEL_FORMS: Record<string, ChannelForm> = {
   slack: {
     label: (t) => t('pages.membersPage.bot_channels_slack'),
     createAppUrl: slackChannelCreateAppUrl,
@@ -107,7 +107,7 @@ const relayListens = (ids: Iterable<string>) => [...ids].some((id) => !id.starts
 export const botChannelsQueryKey = (slug: string, member: string) => ['bot-channels', slug, member] as const
 
 /** A refusal's code, read as the field it names, in plain words. *name* is the Bot's. */
-function saveErrorText(e: unknown, t: TFn, name: string, form?: ChannelForm): string {
+export function saveErrorText(e: unknown, t: TFn, name: string, form?: ChannelForm): string {
   const code = apiErrorCode(e)
   if (form?.idError && /(allow_senders|allow_conversations|owner_id)$/.test(code) && code !== 'everyone_needs_channel') {
     return form.idError(t)
@@ -306,7 +306,7 @@ export default function BotChannelsSection({ slug, member, name, onChooseHarness
                   onClick={() => setEditing({ kind: c.channel_type, connection: c })}
                   testId={`bot-channel-${c.channel_type}`}
                 />
-                {c.channel_type === 'wecom' && <BotChannelWecomNotes slug={slug} member={member} connection={c} />}
+                {c.channel_type === 'wecom' && <BotChannelWecomNotes slug={slug} member={member} name={name} connection={c} />}
               </Fragment>
             ) : (
               <div key={c.server} className="flex items-center gap-3 w-full px-3.5 py-3 border-t border-border first:border-t-0" data-testid={`bot-channel-${c.server}`}>

@@ -402,18 +402,26 @@ _GATE = (
 
 
 async def refused_shown(run: Run) -> None:
-    # The last five refused ids, newest last, each once; a malformed one never.
+    # The last five refused ids, newest last, each once; a repeat moves up; a
+    # malformed one never.
     for n, user in enumerate(["mallory", "bad id", "p1", "p2", "p3", "mallory", "p4", "p5"]):
         await run.fake.callback(text_body(f"r{n}", "secret words", user=user))
         if user != "bad id":
-            await async_wait_until(lambda u=user: u in run.refused(), off_loop=True)
-    assert run.refused() == ["p1", "p2", "p3", "p4", "p5"]
+            await async_wait_until(lambda u=user: run.refused()[-1:] == [u], off_loop=True)
+    assert run.refused() == ["p2", "p3", "mallory", "p4", "p5"]
     # Ids only: no message text reaches the file, and the state is still "connected".
     raw = (run.state / wecom_server.STATUS_FILE).read_text(encoding="utf-8")
     assert "secret words" not in raw and run.status() == ""
     await run.fake.callback(text_body("m1", "mine"))
     [(_, _, text)] = await run.delivered()
     assert text == "mine"
+
+
+async def refused_by_policy_not_shown(run: Run) -> None:
+    # A chat the policy excludes is never offered for Add.
+    await run.fake.callback(text_body("b1", "hi", user="bob"))
+    await run.fake.callback(text_body("c1", "hi", user="carol"))
+    await async_wait_until(lambda: run.refused() == ["carol"], off_loop=True)
 
 
 async def hears_nobody(run: Run) -> None:
@@ -452,6 +460,12 @@ ROWS: list[tuple[str, list[str], dict[str, str], Scenario]] = [
     ("revoked_mid_upload", ["alice"], {}, revoked_mid_upload),
     ("refused_shown", ["alice"], {}, refused_shown),
     ("hears_nobody", [], {}, hears_nobody),
+    (
+        "refused_by_policy_not_shown",
+        ["alice"],
+        {"CHANNEL_POSTURE_GATE": json.dumps({"argv": [sys.executable, "-c", _GATE], "env": {}})},
+        refused_by_policy_not_shown,
+    ),
 ]
 
 

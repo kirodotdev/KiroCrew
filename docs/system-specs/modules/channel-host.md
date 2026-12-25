@@ -48,7 +48,10 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   coded one, so the server logs each sender it drops once (`dropped_sender`, with
   the id), capped at 200, and keeps the last `REFUSED_SHOWN` (5) distinct ones of
   WeCom's id shape in `status.json` (`refused_senders`, ids only, never a
-  message's text). The Bots page row reads them for the entry the host applied
+  message's text; a repeat moves to the newest; a chat the conversation policy
+  excludes is never kept). `upload_file` asks `Posting.may_write` again before the
+  upload and before the file is posted; shortcut: the built-in client sends the
+  chunks of an upload already started, upgrade when it takes a per-chunk check. The Bots page row reads them for the entry the host applied
   while its server runs, checks each id's shape again, leaves out any now listed,
   and offers **Add**, the page's own save with the id appended. A WeCom Bot may be
   saved with an empty list (`ChannelType.senders_optional`): it hears nobody and
