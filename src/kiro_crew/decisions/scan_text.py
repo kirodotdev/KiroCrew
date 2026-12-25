@@ -264,4 +264,9 @@ def wide_readings(text: str) -> Iterator[str]:
     if "\x00" in text:
         raw = text.encode("utf-8", "surrogatepass")
         if _WIDE_SHAPE.search(raw):
-            yield from wide(raw)
+            for decoded in wide(raw):
+                yield decoded
+                # Escapes written inside the wide text (a JSON log's ``\n``) are read
+                # like any other: each level, with the same depth refusal.
+                if "\\" in decoded:
+                    yield from readings(decoded)

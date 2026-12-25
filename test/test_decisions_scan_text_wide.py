@@ -57,6 +57,33 @@ def test_a_wide_key_inside_escaped_json_is_refused() -> None:
     assert scrub_reason(f"tool args: {escaped}", []) == "scrubbed:credential"
 
 
+# A Google API key shape, built at run time so no scanner reads one in this file.
+_GOOGLE_KEY = "AI" + "za" + "SyD4k9QmZx7Lr2VbN8tWc3HjPf6Ye1UoGsA"
+
+
+def _wide_json_log(value: str) -> str:
+    """A UTF-16LE JSON log line holding *value*, as a decoded-as-UTF-8 agent state holds it."""
+    import json
+
+    return json.dumps({"msg": value}).encode("utf-16-le").decode("latin-1")
+
+
+def test_a_wide_json_key_after_an_escaped_newline_is_refused() -> None:
+    # The JSON escape ``\n`` sits inside the wide text: only its wide reading, unescaped,
+    # puts the newline before the key that the key pattern's boundary needs.
+    import json
+
+    value = f"build done\n{_GOOGLE_KEY}"
+    # The same log as UTF-8 is refused, so the key shape is one the scrub knows.
+    assert scrub_reason(f"state: {json.dumps({'msg': value})}", []) == "scrubbed:credential"
+    assert scrub_reason(f"state: {_wide_json_log(value)}", []) == "scrubbed:credential"
+
+
+def test_wide_prose_with_escapes_is_still_sent() -> None:
+    log = _wide_json_log('step one\n\tsaid "go on"\nstep two')
+    assert scrub_reason(f"state: {log}", []) is None
+
+
 def test_a_plain_request_reads_no_wide_text(monkeypatch) -> None:
     from kiro_crew.dashboard.file_diff import wide_text
 
