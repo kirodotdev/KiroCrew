@@ -815,8 +815,11 @@ class TestAskGate:
 class TestCommandLine:
     def test_when_idle_dispatches_to_the_idle_restart(self, monkeypatch):
         from kiro_crew import cli, cli_server
+        from kiro_crew.service import gateway_identity
 
         seen = {}
+        # No service runs, so the shell's KIROCREW_HOME leaves the port unset.
+        monkeypatch.setattr(gateway_identity, "service_main_pids", lambda: [])
         monkeypatch.setattr(
             idle_cli,
             "_restart_when_idle",

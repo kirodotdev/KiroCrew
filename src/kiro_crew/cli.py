@@ -1347,6 +1347,11 @@ def main() -> None:
             keeps = bool(getattr(args, "keeps_grants", False))
             _stop(args.port, expect_pid=args.expect_pid, keeps_grants=keeps)
         else:
+            from kiro_crew.cli_shell_target import shell_targeted_port
+
+            # A shell whose KIROCREW_PORT / KIROCREW_HOME name a gateway that is not
+            # the service's stops that gateway, as --port would.
+            args.port = shell_targeted_port(args.port, "gateway_stop")
             # The mark always lands in this data home: a spurious one ends only this
             # home's kept grants, the safe direction. A --port gateway this home
             # cannot prove is its own may use another home, so the user is told.
@@ -1368,6 +1373,10 @@ def main() -> None:
         if args.max_wait is not None and not args.when_idle:
             print("❌ --max-wait applies only with --when-idle.", file=sys.stderr)
             sys.exit(2)
+        from kiro_crew.cli_shell_target import shell_targeted_port
+
+        # As for stop: the gateway this shell names, when it is not the service's.
+        args.port = shell_targeted_port(args.port, "gateway_restart")
         if args.when_idle:
             from kiro_crew.cli_restart_idle import _restart_when_idle
 

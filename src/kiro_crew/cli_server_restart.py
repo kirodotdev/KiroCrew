@@ -397,6 +397,14 @@ def _spawn_detached_gateway(
     if headless:
         argv.append("--headless")
 
+    # The child starts with cwd=$HOME, so a relative KIROCREW_HOME (the Dev Mode
+    # guide's ``.kirocrew-dev``) would name another directory there: pass the
+    # absolute home this process resolved. A ``~`` value resolves the same anywhere.
+    child_env = env_without_workspace_fallback(os.environ)
+    raw_home = child_env.get("KIROCREW_HOME", "")
+    if raw_home and not raw_home.startswith("~") and not os.path.isabs(raw_home):
+        child_env = {**child_env, "KIROCREW_HOME": str(config_dir())}
+
     # Detach so closing the calling terminal doesn't take the gateway with it.
     # Pass both flags explicitly (NOT **dict unpack — that breaks mypy's Popen
     # overload resolution on the build fleet). POSIX: start_new_session=True (own
@@ -414,7 +422,7 @@ def _spawn_detached_gateway(
         stderr=subprocess.STDOUT,
         close_fds=True,
         cwd=str(Path.home()),
-        env=env_without_workspace_fallback(os.environ),
+        env=child_env,
         start_new_session=platform_compat.IS_POSIX,
         creationflags=(
             platform_compat._SUBPROCESS_NO_WINDOW | platform_compat.CREATE_NEW_PROCESS_GROUP
