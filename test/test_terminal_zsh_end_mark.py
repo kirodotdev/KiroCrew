@@ -132,8 +132,8 @@ TABLE = [
     ),
     ("2>&1 is no copy", "make 2>&1 | cat", "m{off}\n{C}a\n{2}" + NEXT, (True, 2, "a")),
     (
-        ">x 2>&1, twice",
-        "for i in 1; do a >x 2>&1; b >x 2>&1; done",
+        "each output sent once",
+        "for i in 1; do a >x 2>&1; b 3>y; done",
         "m{off}\n{C}{2}" + NEXT,
         (True, 2, ""),
     ),

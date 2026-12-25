@@ -7033,11 +7033,11 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | State | For |
   |---|---|
   | The text may leave work behind: a lone `&`, `>(`, `<(` | the run |
-  | The text sends one output to two places, in one command or in two (`>log >/dev/tty`: zsh copies it with a helper it does not wait for) | the run |
+  | The text redirects one output twice, in one command or in two (for `>log >/dev/tty` zsh copies it with a helper it does not wait for) | the run |
   | The command changed `$!` (a function that starts a job) | the rest of the tab |
-  | The shell's own output or errors go elsewhere (`exec >file`) | while they do |
-  | Paste marks are off (`unset zle_bracketed_paste`, `unsetopt zle`): nothing tells the typed line from the output, and as before no turn starts | the run |
-  | `PROMPT_EOL_MARK` is set, also to nothing, or `prompt_sp` or `prompt_cr` is off: the output's end cannot be told | while so |
+  | The shell's own output or errors go elsewhere (`exec >file`) | the rest of the tab |
+  | Paste marks are off (`unset zle_bracketed_paste`, `unsetopt zle`): nothing tells the typed line from the output, and as before no turn starts | the rest of the tab |
+  | `PROMPT_EOL_MARK` is set, also to nothing, or `prompt_sp` or `prompt_cr` is off: the output's end cannot be told | the rest of the tab |
   | A hook is lost: `precmd_functions=(...)`, `preexec_functions=()`, `exec zsh`, `disable printf` | the rest of the tab |
   | `/etc/zshenv` or `/etc/zsh/zshenv` names `ZDOTDIR` or `rcs`, reads another file, uses `eval` or is compiled; or our start file is missing: it is not used at all | the tab |
   | No `zsh/system` or no `/dev/urandom` | the tab |

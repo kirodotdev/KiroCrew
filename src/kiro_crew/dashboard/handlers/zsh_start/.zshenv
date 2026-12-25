@@ -22,6 +22,7 @@ _kirocrew_start() {
     _kirocrew_job=$!
     if [[ -t 1 && -t 3 && -n $_kirocrew_id ]]; then
       builtin printf '\e]133;C;aid=%s\a' $_kirocrew_id >/dev/tty
+      _kirocrew_open=1
     fi
     builtin return 0
   } 3>&2 2>/dev/null
@@ -31,8 +32,9 @@ _kirocrew_start() {
 _kirocrew_end() {
   {
     builtin local s=$? sp=
-    # Only zsh's own way to show an output with no newline at its end can be told from it.
-    [[ ! -o prompt_sp || ! -o prompt_cr || -n ${PROMPT_EOL_MARK+set} ]] || sp=1
+    # Only zsh's own way to show an output with no newline at its end can be told from it,
+    # and a typed line only by the line editor's paste marks.
+    [[ ! -o zle || ! -o prompt_sp || ! -o prompt_cr || -n ${PROMPT_EOL_MARK+set} ]] || sp=1
     builtin emulate -L zsh
     (( $#funcstack == 1 )) || builtin return 0
     # The command changed $!, so it may have left work behind: no mark from here on. What a
@@ -41,14 +43,18 @@ _kirocrew_end() {
     # Without the other hook a job would not be seen. Nor is there a mark before the first
     # prompt, or while the shell's own output or errors go elsewhere.
     if (( _kirocrew_ran && ${preexec_functions[(Ie)_kirocrew_start]} )) &&
-      [[ -t 1 && -t 3 && -n $_kirocrew_id && -n $sp ]]; then
+      [[ -t 1 && -t 3 && -n $_kirocrew_id && -n $sp ]] &&
+      [[ ${zle_bracketed_paste[2]-} == $'\e[?2004l' ]]; then
       builtin printf '\e]133;D;%s;aid=%s\a' $s $_kirocrew_id >/dev/tty
+    elif (( _kirocrew_open )); then
+      # A start with no end: what comes next would be taken for more of it.
+      _kirocrew_id=
     fi
     # Last again, so that what the user's own preexec hooks print is not the command's. One
     # that puts itself last after this (powerlevel10k's prints nothing) still comes behind.
     (( ! ${preexec_functions[(Ie)_kirocrew_start]} )) ||
       preexec_functions=(${preexec_functions:#_kirocrew_start} _kirocrew_start)
-    _kirocrew_job= _kirocrew_ran=1
+    _kirocrew_job= _kirocrew_ran=1 _kirocrew_open=0
     builtin return 0
   } 3>&2 2>/dev/null
 }
@@ -59,7 +65,7 @@ _kirocrew_end() {
   builtin emulate -L zsh
   builtin local raw i c
   builtin typeset -g _kirocrew_id= _kirocrew_job=
-  builtin typeset -gi _kirocrew_ran=0
+  builtin typeset -gi _kirocrew_ran=0 _kirocrew_open=0
   [[ -o interactive && -n $_kirocrew_token ]] || builtin return 0
   builtin zmodload zsh/system && sysread -s 16 raw </dev/urandom || builtin return 0
   builtin setopt no_multibyte

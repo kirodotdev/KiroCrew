@@ -110,12 +110,40 @@ async def test_the_users_setup_keeps_working_and_so_do_the_marks(real_tab, rc):
         assert "_kirocrew_" not in out.text
 
 
-async def test_an_output_sent_to_two_places_ends_at_no_mark(real_tab):
+@pytest.mark.parametrize(
+    "to",
+    [
+        ">/dev/null >/dev/tty",
+        ">/dev/null>/dev/tty",
+        ">/dev/tty >/dev/tty",
+        ">/dev/null \\\n >/dev/tty",
+        "&>/dev/null 2>&1 >/dev/tty",
+    ],
+)
+async def test_an_output_sent_to_two_places_ends_at_no_mark(real_tab, to):
     """zsh's own copying helper writes the last of it after the prompt."""
     async with real_tab() as tab:
         await _ready(tab)
-        await tab.ws.send_bytes(b"seq 30000 >/dev/null >/dev/tty\n")
+        await tab.ws.send_bytes(f"seq 30000 {to}\n".encode())
         await async_wait_until(lambda: b"30000\r\n" in tab.seen)
+        assert (tab.sess.run_marks, tab.sess.run_end) == (0, None)
+
+
+@pytest.mark.parametrize(
+    "rc,command",
+    [
+        ("PROMPT_EOL_MARK=", "echo first\nunset PROMPT_EOL_MARK; echo second; false"),
+        ("", "unset zle_bracketed_paste\necho hi; false"),
+        ("unset zle_bracketed_paste", "printf '\\e[?2004l'; echo hi; false"),
+        ("", "exec 4>&1 >/dev/null\nexec >&4\necho hi; false"),
+    ],
+    ids=["eol mark", "paste marks", "a child's paste marks", "output elsewhere"],
+)
+async def test_a_command_whose_end_cannot_be_told_ends_the_marks(real_tab, rc, command):
+    async with real_tab(rc) as tab:
+        await _ready(tab)
+        await tab.ws.send_bytes(command.encode() + b"\necho OV''ER\n")
+        await async_wait_until(lambda: b"OVER" in tab.seen)
         assert (tab.sess.run_marks, tab.sess.run_end) == (0, None)
 
 

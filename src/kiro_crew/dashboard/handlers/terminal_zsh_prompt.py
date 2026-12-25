@@ -76,15 +76,15 @@ def _zsh_start_env(token: str, env: Mapping[str, str]) -> dict[str, str]:
 
 
 def _zsh_copies(data: bytes) -> bool:
-    """Whether *data* sends one output to two different places. In one command (``>log >&1``)
-    zsh copies it with a helper that it does not wait for, so the last of it can come after
-    the prompt. Two commands that do so are not told apart from that."""
-    places: dict[bytes, set[bytes]] = {}
-    # The number before ``>``, if it is a word of its own, says which output is sent.
-    redirect = rb"(?<![>=-])(?:(?<![^\s;|&(){}])(\d))?>([>|!&]*(?:\s|\\\n)*[^\s;|&(){}]*)"
-    for number, place in re.findall(redirect, data):
-        places.setdefault(number or b"1", set()).add(place)
-    return any(len(found) > 1 for found in places.values())
+    """Whether *data* redirects one output twice, in one command or in two. In one command
+    (``>log >/dev/tty``) zsh copies it with a helper that it does not wait for, so the last
+    of it can come after the prompt."""
+    # A number that is a word of its own says which output; ``&>`` and ``>&file`` are both.
+    redirect = rb"(?:(?<![^\s;|&(){}])(\d)|(&))?>>?(&(?!\s*[\d-]))?"
+    sent: list[bytes] = []
+    for number, both, both_too in re.findall(redirect, data):
+        sent += [b"1", b"2"] if both or both_too else [number or b"1"]
+    return len(sent) != len(set(sent))
 
 
 def _zsh_output(sess: _TerminalSession, at: int, said: bytes) -> bytes | None:
