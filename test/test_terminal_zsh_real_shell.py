@@ -128,6 +128,16 @@ async def test_what_the_users_hooks_print_is_no_output(real_tab):
         assert (out.done, out.exit_code, out.text) == (True, 3, "one\n2")
 
 
+async def test_a_hook_that_puts_itself_last_at_every_prompt_costs_no_mark(real_tab):
+    """As powerlevel10k's does. Neither list of hooks grows with it."""
+    rc = "a() { : }; b() { preexec_functions=(${preexec_functions:#a} a) }; precmd_functions+=(b)"
+    async with real_tab(rc) as tab:
+        lists = "echo $precmd_functions, $preexec_functions"
+        out = await tab.run(f"{lists}\n" + ":\n" * 20 + f"{lists}; (exit 3)")
+        assert (out.done, out.exit_code, tab.sess.run_marks) == (True, 3, 22)
+        assert out.text.splitlines() == ["_kirocrew_end b, _kirocrew_start a"] * 2
+
+
 async def test_a_compiled_zshenv_alone_is_read(real_tab, tmp_path):
     (tmp_path / ".zshenv").write_text("COMPILED=yes\n", encoding="utf-8")
     subprocess.run([shutil.which("zsh"), "-fc", f"zcompile '{tmp_path}/.zshenv'"], check=True)
@@ -144,7 +154,6 @@ async def test_a_compiled_zshenv_alone_is_read(real_tab, tmp_path):
         "preexec_functions=()",
         "[[ -n $AGAIN ]] || { export AGAIN=1; exec zsh -l }",
         "disable printf",
-        "a() { b() { : }; preexec_functions+=(b) }; precmd_functions+=(a)",
         "PROMPT_EOL_MARK=",
         "PROMPT_EOL_MARK='\u21b5 '",
         "unsetopt prompt_sp",
@@ -154,7 +163,6 @@ async def test_a_compiled_zshenv_alone_is_read(real_tab, tmp_path):
         "preexec replaced",
         "exec zsh",
         "printf off",
-        "a hook behind ours",
         "no end-of-line mark",
         "own end-of-line mark",
         "no fill",

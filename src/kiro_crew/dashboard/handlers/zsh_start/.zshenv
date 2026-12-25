@@ -20,8 +20,6 @@ _kirocrew_start() {
     builtin emulate -L zsh
     (( $#funcstack == 1 )) || builtin return 0
     _kirocrew_job=$!
-    # A user's hook behind this one may print: then this command gets no mark.
-    [[ $preexec_functions[-1] == _kirocrew_start ]] || { _kirocrew_ran=0; builtin return 0 }
     if [[ -t 1 && -t 3 && -n $_kirocrew_id ]]; then
       builtin printf '\e]133;C;aid=%s\a' $_kirocrew_id >/dev/tty
     fi
@@ -46,7 +44,8 @@ _kirocrew_end() {
       [[ -t 1 && -t 3 && -n $_kirocrew_id && -n $sp ]]; then
       builtin printf '\e]133;D;%s;aid=%s\a' $s $_kirocrew_id >/dev/tty
     fi
-    # Last again, so that what the user's own preexec hooks print is not the command's.
+    # Last again, so that what the user's own preexec hooks print is not the command's. One
+    # that puts itself last after this (powerlevel10k's prints nothing) still comes behind.
     (( ! ${preexec_functions[(Ie)_kirocrew_start]} )) ||
       preexec_functions=(${preexec_functions:#_kirocrew_start} _kirocrew_start)
     _kirocrew_job= _kirocrew_ran=1

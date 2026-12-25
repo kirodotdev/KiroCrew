@@ -7038,14 +7038,15 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | The shell's own output or errors go elsewhere (`exec >file`) | while they do |
   | Paste marks are off (`unset zle_bracketed_paste`, `unsetopt zle`): nothing tells the typed line from the output, and as before no turn starts | the run |
   | `PROMPT_EOL_MARK` is set, also to nothing, or `prompt_sp` or `prompt_cr` is off: the output's end cannot be told | while so |
-  | A `preexec` hook was added behind ours since the last prompt | that command |
   | A hook is lost: `precmd_functions=(...)`, `preexec_functions=()`, `exec zsh`, `disable printf` | the rest of the tab |
   | `/etc/zshenv` or `/etc/zsh/zshenv` names `ZDOTDIR` or `rcs`, reads another file, uses `eval` or is compiled; or our start file is missing: it is not used at all | the tab |
   | No `zsh/system` or no `/dev/urandom` | the tab |
 
   Known limits: an output sent to two places where the text does not show it (in a function,
   by a file pattern) can lose its last part. A job a prompt hook starts does not count as
-  the command's. Their `DEBUG` trap fires for our hooks. `set` shows the id.
+  the command's. A `preexec` hook that puts itself last at every prompt and prints text adds
+  that text to the output; the end and the exit code stay right (powerlevel10k's is such a
+  hook and prints none). Their `DEBUG` trap fires for our hooks. `set` shows the id.
 - **One turn starts for it** (decided in `docs/decisions/2026-12-24-the-agent-continues-by-itself-when-a-terminal-command-the-user-ran-ends.md`;
   `dashboard/terminal_run_wake.py`, the same
   `enqueue_or_run_prompt` path as a workflow's follow-up: an `inject` row,
