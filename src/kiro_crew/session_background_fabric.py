@@ -28,7 +28,7 @@ def empty_long_enough(background: Any, runtime: Any) -> str | None:
     if getattr(runtime, "acp_backend", None) != ACP_BACKEND_KAS:  # harness-ok: KAS only
         return None
     now = time.monotonic()
-    since = background._bg_empty_since
+    since = getattr(background, "_bg_empty_since", None)
     if since is None or background._bg_empty_runtime is not runtime:
         background._bg_empty_since = now
         background._bg_empty_runtime = runtime

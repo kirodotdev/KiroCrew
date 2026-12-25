@@ -28,7 +28,6 @@ from kiro_crew.agent_scratch import SharedScratchJoinError
 from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
 from kiro_crew.background_backend import background_backend_for
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.kiro_prerequisite import (
     identity_park_grace_remaining,
     mark_identity_parked,
@@ -43,6 +42,7 @@ from kiro_crew.metrics.sessions import (
     record_session_started,
 )
 from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
+from kiro_crew.session_background_idle import empty_reason, note_in_use
 from kiro_crew.session_cleanup import SessionCleanup
 from kiro_crew.session_rss_rebound import (
     RSS_SETTLE_SECS,
@@ -74,7 +74,6 @@ BG_PARK_MAX_SECS = 900.0
 #: beyond it, busy or not, so displacement outpacing the drain stays bounded.
 #: Three quick displacements therefore end the oldest runtime's turns.
 BG_PARKED_MAX = 2
-
 #: ``_is_stale`` reasons that kill a busy runtime instead of parking it: past the
 #: handle ceiling the process itself is the danger. ``"rss"`` is not one: an RSS
 #: kill would end the live background turns of a runtime that has merely grown.
@@ -427,9 +426,6 @@ class BackgroundSessionRuntime:
     def __init__(self, owner: _BackgroundOwner, deps: BackgroundRuntimeDeps) -> None:
         self._owner = owner
         self._deps = deps
-        # When the KAS background runtime was first found empty (``session_background_fabric``).
-        self._bg_empty_since: float | None = None
-        self._bg_empty_runtime: Any = None
         self.state = BackgroundRuntimeState()
 
     # Compatibility-shaped properties keep the migrated method bodies close to
@@ -894,8 +890,7 @@ class BackgroundSessionRuntime:
                 return False
             try:
                 if runtime.has_active_or_initializing_sessions():
-                    if runtime_fabric_on():
-                        self._bg_empty_since = None
+                    note_in_use(self)
                     return False
             except Exception:
                 # Fail toward preserving work: a probe that cannot answer must
@@ -903,11 +898,7 @@ class BackgroundSessionRuntime:
                 logger.debug("idle-stale sweep: session probe failed", exc_info=True)
                 return False
             try:
-                stale_reason = await runtime._is_stale()
-                if runtime_fabric_on():
-                    from kiro_crew.session_background_fabric import empty_long_enough
-
-                    stale_reason = stale_reason or empty_long_enough(self, runtime)
+                stale_reason = await runtime._is_stale() or empty_reason(self, runtime)
             except Exception:
                 logger.debug("idle-stale sweep: staleness probe failed", exc_info=True)
                 return False
@@ -1257,8 +1248,7 @@ class BackgroundSessionRuntime:
                 # Pinned under the lock: use the selected object even if a later
                 # displacement changes the shared slot.
                 selected = self._bg_runtime if runtime_capable else None
-                if runtime_fabric_on():
-                    self._bg_empty_since = None  # in use: its empty time starts over
+                note_in_use(self)
             if selected is None:
                 await self._owner._retire_stale_backend_bg_runtime()
                 return await self._owner._provider_backed_bg_session(start_priority)
