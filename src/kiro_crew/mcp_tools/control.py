@@ -263,7 +263,7 @@ class _WaitStep(DeferredTool):
             return self._finish(
                 ended_early=True,
                 ended_by=str(reply.get("end_wait_by") or "")[:128],
-                queued=reply.get("end_wait_reason") == "queued",
+                end_reason=str(reply.get("end_wait_reason") or ""),
             )
         self.next_ping = now + self.ping_secs
         return None
@@ -310,7 +310,7 @@ class _WaitStep(DeferredTool):
         ended_early: bool,
         ended_by: str,
         process_exited: bool = False,
-        queued: bool = False,
+        end_reason: str = "",
     ) -> str:
         # Measured on the same monotonic clock as the deadline, so the reply
         # states the time that really passed, even when a step ran late.
@@ -326,11 +326,17 @@ class _WaitStep(DeferredTool):
                 f"Wait ended early by session `{ended_by}` (session_end_wait) after "
                 f"{elapsed}. Resuming: {self.reason_safe}"
             )
-        if ended_early and queued:
+        if ended_early and end_reason == "queued":
             return (
                 f"Wait ended early after {elapsed}: a message is queued for this session. "
                 "It reaches you only after this turn ends, so end the turn instead of "
                 f"waiting again. Was waiting for: {self.reason_safe}"
+            )
+        if ended_early and end_reason == "job_end":
+            return (
+                f"Wait ended early after {elapsed}: a background job of this session "
+                "ended, and you read its result next. Wait again only for something "
+                f"other than that job. Was waiting for: {self.reason_safe}"
             )
         if ended_early:
             return f"Wait ended early by the user after {elapsed}. Resuming: {self.reason_safe}"

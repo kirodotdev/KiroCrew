@@ -207,10 +207,10 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "system such as CI, a review or a deployment; check it yourself afterwards. "
                 "Not for a background job of your own or a sub-agent: each one's result "
                 "reaches you by itself, so go on working or end your turn. It can end early "
-                "(the user's End-wait button, a mid-turn steer or a message queued for this "
-                "session): read the returned end reason, and do not re-issue a wait that "
-                "was ended deliberately. until_pid ends it within 5s of that process "
-                "exiting; read its log."
+                "(the user's End-wait button, a steer, a queued message or one of your jobs "
+                "ending): read the returned end reason, and do not re-issue a wait that was "
+                "ended deliberately. until_pid ends it within 5s of that process exiting; "
+                "read its log."
             ),
             "inputSchema": {
                 "type": "object",
