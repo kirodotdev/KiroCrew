@@ -394,16 +394,23 @@ async def _ask_one(
     message_limit: int = MAX_MESSAGE_CHARS,
 ) -> tuple[list[str] | None, float | None]:
     """The pick: ``([key] | [], p)``, or ``(None, None)`` for keep-the-baseline."""
-    if deadline is not None and time.monotonic() >= deadline:
-        logger.debug("skills.select: the call would start past the deadline")
-        return None, None
     keys = [row["key"] for row in batch]
     state = build_state_rows(
         message_at(text, message_limit, MAX_MESSAGE_CHARS), batch, history_rows
     )
     questions = build_questions(batch)
+    left = None if deadline is None else deadline - time.monotonic()
+    if left is not None and left <= 0:
+        logger.debug("skills.select: the call would start past the deadline")
+        return None, None
     answers = await core.decide(
-        POINT, state, questions, session_key=session_key, extra=extra, unclipped=text
+        POINT,
+        state,
+        questions,
+        session_key=session_key,
+        extra=extra,
+        max_wait_s=left,
+        unclipped=text,
     )
     picked = read_answer(answers, keys)
     return picked, (_probability_of(answers) if picked is not None else None)

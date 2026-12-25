@@ -1,6 +1,7 @@
 """Each decision point trims its request to the prompt a measured local model fits."""
 
 import asyncio
+import itertools
 import types
 from unittest.mock import AsyncMock
 
@@ -300,13 +301,34 @@ class TestSkillsSelect:
         monkeypatch.setattr(
             prompt_budget, "prompt_room", lambda **kwargs: waits.append(kwargs["max_wait_s"])
         )
-        _spy(monkeypatch, core)
+        spy = _spy(monkeypatch, core)
         monkeypatch.setattr(sel, "time", types.SimpleNamespace(monotonic=lambda: 100.0))
         picked = sel.select_skills(
             "fix the scheduler", _skills(2), session_key="s", deadline=103.0
         )  # flake-ok: the clock is faked at 100.0, no wait rides on it
         asyncio.run(picked)
         assert waits == [3.0]
+        assert _sent(spy)[2].get("max_wait_s") == 3.0
+
+    def test_the_call_waits_only_what_is_left_when_it_starts(self, monkeypatch):
+        spy = _spy(monkeypatch, core)
+        clock = itertools.count(100.0, 2.0)
+        monkeypatch.setattr(sel, "time", types.SimpleNamespace(monotonic=lambda: next(clock)))
+        picked = sel.select_skills(
+            "fix the scheduler", _skills(2), session_key="s", deadline=103.0
+        )  # flake-ok: the clock is faked and steps 2.0 per read, no wait rides on it
+        asyncio.run(picked)
+        assert _sent(spy)[2].get("max_wait_s") == 1.0
+
+    def test_a_pick_whose_deadline_passed_while_it_was_built_is_not_sent(self, monkeypatch):
+        spy = _spy(monkeypatch, core)
+        clock = itertools.count(100.0, 2.0)
+        monkeypatch.setattr(sel, "time", types.SimpleNamespace(monotonic=lambda: next(clock)))
+        picked = sel.select_skills(
+            "fix the scheduler", _skills(2), session_key="s", deadline=101.0
+        )  # flake-ok: the clock is faked and steps 2.0 per read, no wait rides on it
+        assert asyncio.run(picked) is None
+        spy.assert_not_awaited()
 
 
 class TestModelRoute:
@@ -385,13 +407,24 @@ class TestMemoryRecall:
         monkeypatch.setattr(
             prompt_budget, "prompt_room", lambda **kwargs: waits.append(kwargs["max_wait_s"])
         )
-        _spy(monkeypatch, mrecall.core)
+        spy = _spy(monkeypatch, mrecall.core)
         monkeypatch.setattr(mrecall, "time", types.SimpleNamespace(monotonic=lambda: 100.0))
         kept = mrecall.keep_decision(
             "what port", self._rows(1), deadline=103.0
         )  # flake-ok: the clock is faked at 100.0, no wait rides on it
         asyncio.run(kept)
         assert waits == [3.0]
+        assert _sent(spy)[2].get("max_wait_s") == 3.0
+
+    def test_a_recall_whose_deadline_passed_while_it_was_cut_is_not_sent(self, monkeypatch):
+        spy = _spy(monkeypatch, mrecall.core)
+        clock = itertools.count(100.0, 2.0)
+        monkeypatch.setattr(mrecall, "time", types.SimpleNamespace(monotonic=lambda: next(clock)))
+        kept = mrecall.keep_decision(
+            "what port", self._rows(1), deadline=103.0
+        )  # flake-ok: the clock is faked and steps 2.0 per read, no wait rides on it
+        assert asyncio.run(kept) is None
+        spy.assert_not_awaited()
 
     def test_a_short_recall_is_untouched(self, room, monkeypatch):
         room(100000)

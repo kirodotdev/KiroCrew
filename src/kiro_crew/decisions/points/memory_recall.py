@@ -440,8 +440,18 @@ async def keep_decision(
     if still_watched is not None and not still_watched():
         logger.debug("memory.recall: the surface went away before the call")
         return None
+    left = None if deadline is None else deadline - time.monotonic()
+    if left is not None and left <= 0:
+        logger.debug("memory.recall: the call would start past the deadline")
+        return None
     answers = await core.decide(
-        POINT, state, questions, session_key=session_key, extra=extra, unclipped=text
+        POINT,
+        state,
+        questions,
+        session_key=session_key,
+        extra=extra,
+        max_wait_s=left,
+        unclipped=text,
     )
     keys = read_answer(answers, rows)
     if keys is None:
