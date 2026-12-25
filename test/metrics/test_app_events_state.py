@@ -17,6 +17,7 @@ from kiro_crew.metrics import app_consent
 from kiro_crew.metrics import app_events as ae
 from kiro_crew.metrics import feature_usage as fu
 from kiro_crew.metrics.personal_app_ids import PersonalInstalls
+from kiro_crew.testing.links import make_dir_link
 
 
 @pytest.fixture(autouse=True)
@@ -130,7 +131,7 @@ def test_an_installed_or_named_app_keeps_its_name(tmp_path, monkeypatch):
     assert app_consent.name_moves("app-a") == 1 and "app-b" in app_consent._named
 
 
-def test_two_refreshes_publish_in_the_order_they_read(monkeypatch):
+def test_the_install_records_are_read_under_the_publish_lock(monkeypatch):
     """The install records are read under the lock the names are published under, so a scan
     read before an app moved never lands after the scan that saw it move (and counts a move
     back): a second refresh waits for the first to publish before it reads."""
@@ -184,9 +185,24 @@ def test_a_kept_inbox_with_more_names_than_a_pass_scans_counts_as_queued(tmp_pat
     monkeypatch.setattr(ae, "MAX_NAMES_SCANNED", 2)
     for name in ("a", "b", "c"):
         (inbox / name).write_text("")
-    assert ae._queued(tmp_path / "data")
+    assert ae._holds_rows(tmp_path)
     (inbox / "c").unlink()
-    assert not ae._queued(tmp_path / "data")
+    assert not ae._holds_rows(tmp_path)
+
+
+def test_a_link_at_a_kept_inbox_is_not_followed(tmp_path):
+    """The inbox is listed through the held folders: a link the app planted at its name is
+    never followed, so a published file in the folder it points at is not read. The drain
+    never counts a row behind a link either, so the kept name can go."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "1-ab12.jsonl").write_text("{}\n")
+    tdir = tmp_path / "app" / "data" / ae.TELEMETRY_DIR
+    tdir.mkdir(parents=True)
+    make_dir_link(tdir / ae.INBOX, elsewhere)
+    assert not ae._holds_rows(tmp_path / "app")
+    assert ae._forgettable(tmp_path / "app")
+    assert (elsewhere / "1-ab12.jsonl").exists()
 
 
 def test_the_per_test_reset_forgets_the_recorded_series():

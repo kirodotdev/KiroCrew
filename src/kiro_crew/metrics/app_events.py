@@ -102,7 +102,7 @@ import os
 import re
 import stat
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Mapping
+from typing import Any, Callable, Generator, Iterable, Iterator, Mapping
 
 from kiro_crew.apps.telemetry_block import UNITS
 from kiro_crew.metrics import feature_usage
@@ -339,7 +339,7 @@ class _Folder:
             return os.stat(name, dir_fd=self.pin.fileno(), follow_symlinks=False)
         return os.lstat(self._at(name))
 
-    def iter_names(self) -> Iterator[tuple[str, bool]]:
+    def iter_names(self) -> Generator[tuple[str, bool], None, None]:
         """Each name in the folder, as listed, unsorted, and whether it is a folder (the
         listing's own type, no extra call per name)."""
         where: Any = self.pin.fileno() if self._posix() else self.pin.path
@@ -960,15 +960,26 @@ def _prune(drained: set[str], listed: set[str]) -> None:
         del _SHAPES[key]
 
 
-def _queued(data_dir: Path) -> bool:
-    """Whether *data_dir*'s inbox may still hold a published file; true when it cannot be
-    listed, or holds more names than a pass scans (:data:`MAX_NAMES_SCANNED`). Names only
-    are read, at most that many, so a link at the inbox's name costs no more than an inbox."""
-    try:
-        with os.scandir(data_dir / TELEMETRY_DIR / INBOX) as listing:
-            names = [entry.name for entry in itertools.islice(listing, MAX_NAMES_SCANNED + 1)]
-    except FileNotFoundError:
+def _holds_rows(root: Path) -> bool:
+    """Whether the app folder *root*'s inbox may still hold a published file. It is listed
+    through the held folders (:func:`_opened`), at most :data:`MAX_NAMES_SCANNED` names:
+    true when a link or a file sits at the data or telemetry folder's name, the inbox
+    cannot be listed, or it holds more names than that. A link at the inbox's name is no
+    inbox: the drain never reads through one, so nothing behind it can count."""
+    data = root / "data"
+    if not os.path.lexists(data / TELEMETRY_DIR / INBOX):
         return False
+    try:
+        with _opened(data, root, create=False) as folders:
+            if folders is None:
+                return True
+            if folders[1] is None:
+                return False
+            listing = folders[1].iter_names()
+            try:
+                names = [name for name, _ in itertools.islice(listing, MAX_NAMES_SCANNED + 1)]
+            finally:
+                listing.close()  # the scan's handle, before the folders are let go
     except OSError:
         return True
     return len(names) > MAX_NAMES_SCANNED or any(_INBOX_RE.fullmatch(name) for name in names)
@@ -986,7 +997,7 @@ def _forgettable(root: Path) -> bool:
     if os.path.lexists(root / APP_MANIFEST_FILENAME):
         return False  # installed again (or still): read from disk now, not from a listing
     data = root / "data"
-    if _queued(data):
+    if _holds_rows(root):
         return False
     if not os.path.lexists(data / TELEMETRY_DIR):
         return True  # no consent file was ever told here
@@ -1001,8 +1012,9 @@ def _forgettable(root: Path) -> bool:
 
 
 def _maybe_removed(named: Iterable[str], app_root: Callable[[str], Path]) -> bool:
-    """Whether one of *named* has no public name now and no install in its folder (one stat
-    each): only then can a scan let a kept name go. A private app still installed is not."""
+    """Whether one of *named* has no public name now, no install in its folder and no row
+    left in its inbox: only then can a scan let a kept name go. A private app still
+    installed is not, nor a removed one whose kept data still holds rows."""
     from kiro_crew.apps.manager_records import APP_MANIFEST_FILENAME
 
     for app in named:
@@ -1012,7 +1024,7 @@ def _maybe_removed(named: Iterable[str], app_root: Callable[[str], Path]) -> boo
             root = app_root(app)
         except ValueError:
             return True
-        if not os.path.lexists(root / APP_MANIFEST_FILENAME):
+        if not os.path.lexists(root / APP_MANIFEST_FILENAME) and not _holds_rows(root):
             return True
     return False
 

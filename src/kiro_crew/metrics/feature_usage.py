@@ -447,13 +447,14 @@ def refresh_public_app_ids() -> dict[str, str] | None:
     app ``private``; fill it there too once a CLI path records an app metric.
     """
     global _public_app_ids, _personal_app_ids, _personal_app_ids_filled, _unread_app_ids
-    from kiro_crew.apps.store_origin import public_app_ids
     from kiro_crew.metrics import app_consent
 
     # The scan is read under the lock it is published under: a refresh that read before an
     # app moved cannot publish after one that saw the move, and count a move back.
     with _personal_app_ids_refresh_lock:
         try:
+            from kiro_crew.apps.store_origin import public_app_ids
+
             ids = public_app_ids()
         except Exception:
             logger.debug("public app ids refresh failed", exc_info=True)
