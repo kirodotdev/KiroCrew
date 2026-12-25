@@ -713,46 +713,64 @@ def test_a_call_with_a_short_body_is_not_done(store: SqliteStore) -> None:
     assert [box["key"] for box in alice.backlog()["inboxes"]] == ["k"]
 
 
-def test_a_caller_that_sends_slowly_is_ended(store: SqliteStore, monkeypatch: Any) -> None:
+def timed_by(clock: Clock, monkeypatch: Any) -> set[int]:
+    """Put the service on *clock*. The answer holds each thread that has read it: a call
+    in it is being timed."""
+    readers: set[int] = set()
+
+    def monotonic() -> float:
+        now = clock()
+        readers.add(threading.get_ident())
+        return now
+
+    monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=monotonic))
+    return readers
+
+
+def full(server: Any) -> bool:
+    """Whether every place of the service is taken."""
+    if server._free.acquire(blocking=False):
+        server._free.release()
+        return False
+    return True
+
+
+def test_a_caller_that_sends_slowly_is_ended(
+    store: SqliteStore, clock: Clock, monkeypatch: Any
+) -> None:
+    """It never stops for long, so only a limit on the whole call ends it."""
     monkeypatch.setattr(service, "_CONNECTIONS_MAX", 1)
-    monkeypatch.setattr(service, "_CONNECTION_SECS", 0)
-    with running(store) as url:
-        at = ("127.0.0.1", int(url.rsplit(":", 1)[1]))
+    readers = timed_by(clock, monkeypatch)
+    with serving(store) as server:
+        at = ("127.0.0.1", server.server_port)
         with socket.create_connection(at, timeout=default_timeout()) as slow:
             slow.sendall(b"POST /v1/ensure HTTP/1.0\r\nX-Slow: ")
-            slow.setblocking(False)
+            wait_until(lambda: len(readers) == 1)
 
-            def ended() -> bool:
-                try:
+            def freed() -> bool:
+                with contextlib.suppress(OSError):
                     slow.sendall(b"x")
-                    return slow.recv(1) == b""
-                except BlockingIOError:
-                    return False
-                except OSError:
-                    return True
+                clock.now += 1
+                return not full(server)
 
-            wait_until(ended)
-        # Its place is free again.
-        monkeypatch.setattr(service, "_CONNECTION_SECS", default_timeout())
-        assert Remote(url, "a" * 40, timeout=default_timeout()).ensure(key="k")["address"]
+            start = clock.now
+            wait_until(freed)
+            assert clock.now - start >= service._CALL_SECS
 
 
 @contextlib.contextmanager
 def all_places_stuck(store: SqliteStore, monkeypatch: Any, clock: Clock) -> Iterator[Any]:
     """The service with each place taken by half a call, on the test's own clock."""
-    clocked = SimpleNamespace(monotonic=clock)
-    monkeypatch.setattr(service, "time", clocked)
+    readers = timed_by(clock, monkeypatch)
     body = json.dumps({"address": "a" * 48, "event": EVENT}).encode()
     head = f"POST /v1/send HTTP/1.0\r\nAuthorization: Bearer {'a' * 40}\r\n".encode()
     head += b"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body)
     with serving(store) as server, contextlib.ExitStack() as opened:
-        # Without the shorter limit on a silent caller: a slow one never meets it.
-        monkeypatch.setattr(server.RequestHandlerClass, "timeout", None)
         at = ("127.0.0.1", server.server_port)
         for _ in range(service._CONNECTIONS_MAX):
             conn = opened.enter_context(socket.create_connection(at, timeout=default_timeout()))
             conn.sendall(head + body[: len(body) // 2])
-        wait_until(lambda: len(server._since) == service._CONNECTIONS_MAX)
+        wait_until(lambda: len(readers) == service._CONNECTIONS_MAX)
         yield server
 
 
@@ -772,11 +790,9 @@ def test_stuck_callers_hold_a_worker_no_longer_than_their_limit(
         def work() -> None:
             remote.ack(**held(remote.claim(address=address)))
 
-        stuck = dict(server._since)
         worked = pool.submit(work)
-        clock.now += service._CONNECTION_SECS
-        server.service_actions()
-        assert server._since == stuck and not worked.done()
+        clock.now += service._CALL_SECS
+        assert full(server) and not worked.done()
         clock.now += 0.001
         worked.result(timeout=default_timeout())
         box = alice.backlog()["inboxes"][0]
@@ -789,7 +805,8 @@ def test_a_caller_that_is_cut_off_loses_nothing(
     store: SqliteStore, clock: Clock, monkeypatch: Any, call: str
 ) -> None:
     """Its call is cut half sent. It makes the same call again."""
-    monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(service, "_CONNECTIONS_MAX", 1)
+    readers = timed_by(clock, monkeypatch)
     alice = store.for_account("alice")
     address = alice.ensure(key="k")["address"]
     args: dict[str, Any] = {"address": address, "event": EVENT}
@@ -798,18 +815,17 @@ def test_a_caller_that_is_cut_off_loses_nothing(
         args = held(alice.claim(address=address))
     body = json.dumps(args).encode()
     with serving(store) as server:
-        monkeypatch.setattr(server.RequestHandlerClass, "timeout", None)
         with socket.create_connection(("127.0.0.1", server.server_port)) as conn:
             conn.settimeout(default_timeout())
             head = f"POST /v1/{call} HTTP/1.0\r\nAuthorization: Bearer {'a' * 40}\r\n"
             head += f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
             conn.sendall(head.encode() + body[:-5])
-            wait_until(lambda: len(server._since) == 1)
-            clock.now += service._CONNECTION_SECS + 1
+            wait_until(lambda: len(readers) == 1)
+            clock.now += service._CALL_SECS + 1
             with contextlib.suppress(ConnectionResetError):
                 while conn.recv(4096):
                     pass
-        wait_until(lambda: not server._since)
+        wait_until(lambda: not full(server))
         assert alice.backlog()["inboxes"][0]["waiting"] == (1 if call == "ack" else 0)
         remote = Remote(
             f"http://127.0.0.1:{server.server_port}", "a" * 40, timeout=default_timeout()
@@ -832,12 +848,12 @@ def test_a_claim_whose_caller_left_holds_the_row_for_one_lease(
             head = f"POST /v1/claim HTTP/1.0\r\nAuthorization: Bearer {'a' * 40}\r\n"
             head += f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
             conn.sendall(head.encode() + body)
-        clock.now += service._CONNECTION_SECS + 1
+        clock.now += service._CALL_SECS + 1
         url = f"http://127.0.0.1:{server.server_port}"
         remote = Remote(url, "a" * 40, timeout=default_timeout())
         # Behind the one that left, so that one was looked at first.
         assert remote.backlog()["inboxes"][0]["waiting"] == 1
-        wait_until(lambda: not server._since)
+        wait_until(lambda: not full(server))
         assert remote.claim(address=address) is None
         clock.now += 61
         assert remote.claim(address=address)["event"] == EVENT
@@ -863,7 +879,7 @@ def test_the_service_works_on_a_few_calls_at_once(store: SqliteStore, monkeypatc
         calls = [pool.submit(port.backlog) for _ in range(8)]
         try:
             wait_until(lambda: now == 2)
-            assert len(server._since) == 2 and not server._free.acquire(blocking=False)
+            assert full(server)
         finally:
             end.set()
         assert [call.result(timeout=default_timeout()) for call in calls] == [{"next": None}] * 8

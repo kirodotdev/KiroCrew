@@ -1210,7 +1210,9 @@ is new, and its message runs.
 other accounts. Past that, `send` and `create` answer `full` and store nothing: the
 sender keeps the message and sends it again later. Repeats of stored messages, reading
 and `requeue` go on. The limits are constants of `portable_events/store.py`. The service
-takes 64 connections at once, for at most 30 s each; more wait their turn. So 64 stuck
+takes 64 connections at once and more wait their turn. A caller has 20 s to send its
+whole call, however it splits it, and 5 s to take each of the two parts of the answer:
+30 s in all. So 64 stuck
 callers hold up a worker for 30 s and the pause before its next try. If the worker gave
 up on a `claim` while it waited, the service still does it: the row then waits for that
 lease to end, 60 s more at most. A call that is cut off is not done, and the caller makes

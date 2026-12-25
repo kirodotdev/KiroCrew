@@ -12,6 +12,7 @@ import argparse
 import contextlib
 import http.client
 import inspect
+import io
 import json
 import logging
 import re
@@ -32,8 +33,10 @@ _MAX_IN = 1 << 18
 _MAX_OUT = 8 << 20
 #: Connections served at once, a thread each. The next ones wait in the listen queue.
 _CONNECTIONS_MAX = 64
-#: How long one connection may last, so slow callers cannot hold all of them.
-_CONNECTION_SECS = 30.0
+#: How long a caller may take to send its call, and to take each of the two parts of the
+#: answer: 30 s in all, so slow ones cannot hold the connections for longer.
+_CALL_SECS = 20.0
+_ANSWER_SECS = 5.0
 _TOKEN = re.compile(r"[!-~]{32,4096}")
 _CODE = re.compile(r"[a-z_]{1,32}")
 _METHODS = {
@@ -77,41 +80,46 @@ def _place(cursor: str | None) -> tuple[str, int]:
     return found[1], int(found[2])
 
 
+class _Timed(io.RawIOBase):
+    """What a caller sends, until one time for all of it. A limit on each read alone
+    would let a caller that sends a byte now and then stay for ever."""
+
+    def __init__(self, connection: socket.socket, until: float) -> None:
+        self._connection = connection
+        self._until = until
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        self._connection.settimeout(0.5)
+        while time.monotonic() <= self._until:
+            with contextlib.suppress(TimeoutError):
+                return self._connection.recv_into(buffer)
+        raise TimeoutError
+
+
 class _Server(ThreadingHTTPServer):
     # The default of 5 resets connections when many clients call at once.
     request_queue_size = 128
 
     def __init__(self, *args: Any) -> None:
         self._free = threading.BoundedSemaphore(_CONNECTIONS_MAX)
-        self._since: dict[socket.socket, float] = {}
         super().__init__(*args)
 
     def process_request(self, request: Any, client_address: Any) -> None:
-        while not self._free.acquire(timeout=0.5):
-            self.service_actions()
-        self._since[request] = time.monotonic()
+        self._free.acquire()
         try:
             super().process_request(request, client_address)
         except BaseException:
-            self._ended(request)
+            self._free.release()
             raise
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self._ended(request)
-
-    def _ended(self, request: socket.socket) -> None:
-        del self._since[request]
-        self._free.release()
-
-    def service_actions(self) -> None:
-        """Runs twice a second: end the connections that have lasted too long."""
-        for request, since in list(self._since.items()):
-            if time.monotonic() - since > _CONNECTION_SECS:
-                with contextlib.suppress(OSError):
-                    request.shutdown(socket.SHUT_RDWR)
+            self._free.release()
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         # A caller that hung up. The default prints a traceback for each.
@@ -123,12 +131,17 @@ def serve(port: int, store: SqliteStore, tokens: dict[str, str]) -> ThreadingHTT
     accounts = {"Bearer " + token: store.for_account(name) for token, name in tokens.items()}
 
     class Handler(BaseHTTPRequestHandler):
-        timeout = 10
+        def setup(self) -> None:
+            super().setup()
+            self.rfile.close()
+            until = time.monotonic() + _CALL_SECS
+            self.rfile = io.BufferedReader(_Timed(self.connection, until))
 
         def log_message(self, format: str, *args: object) -> None:
             pass  # A path or a header may hold a secret.
 
         def _reply(self, status: int, data: dict) -> None:
+            self.connection.settimeout(_ANSWER_SECS)
             body = _encode(data)
             if len(body) >= _MAX_OUT:
                 status, body = 413, _encode({"error": "too_large"})
