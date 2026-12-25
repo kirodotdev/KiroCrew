@@ -123,6 +123,27 @@ class _Recorder:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the lint opens its DevTools pipe on POSIX only")
+def test_the_browser_never_asks_the_macos_keychain(
+    lint: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Regression: without these switches a fresh profile's Chrome asks the macOS
+    keychain for its Safe Storage key, and a "Keychain Not Found" dialog stays up
+    until the draw is killed."""
+    launched: list[list[str]] = []
+
+    def _popen(argv: list[str], **_: Any) -> object:
+        launched.append(argv)
+        return object()
+
+    monkeypatch.setattr(lint.subprocess, "Popen", _popen)
+    browser = lint.Browser("/opt/chrome", tmp_path, False)
+    os.close(browser.to_browser)
+    os.close(browser.from_browser)
+    assert "--use-mock-keychain" in launched[0]
+    assert "--password-store=basic" in launched[0]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the lint opens its DevTools pipe on POSIX only")
 @pytest.mark.parametrize(("level", "expected"), [("", False), ("standard", True)])
 def test_the_browsers_sandbox_is_off_only_inside_the_agent_sandbox(
     lint: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, level: str, expected: bool
