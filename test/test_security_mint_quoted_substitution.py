@@ -1274,6 +1274,72 @@ def test_a_twin_does_not_turn_an_argument_into_the_subcommand(template: str) -> 
     assert security.is_denied(_quirk(template)) is None
 
 
+@pytest.mark.parametrize("quote", [_QUIRK, _TWIN])
+@pytest.mark.parametrize(
+    "template",
+    [
+        f"X={_V}; {_N} logs $X; T=$(@Q@echo {_V}); {_N} $T",
+        f"X={_V}; {_N} chat $X; T=$(@Q@echo {_V}); {_N} $T",
+    ],
+)
+def test_an_argument_carve_out_does_not_skip_a_second_mint(
+    template: str, quote: str
+) -> None:
+    """The raw-path carve-out must still judge the rest of the command."""
+    script = template.replace("@Q@", quote)
+    assert security.is_denied(script) is not None
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        f"source ./read-example.sh <<< '{_N} {_V}'",
+        f". ./read-example.sh <<< '{_N} {_V}'",
+    ],
+)
+def test_a_script_files_redirected_input_is_data_not_code(script: str) -> None:
+    assert security.is_denied(script) is None
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        f"source /dev/stdin <<< '{_N} {_V}'",
+        f". /dev/stdin <<< '{_N} {_V}'",
+        f"bash -s <<'EOF'\n{_N} {_V}\nEOF",
+    ],
+)
+def test_redirected_input_that_supplies_the_script_is_code(script: str) -> None:
+    assert security.is_denied(script) is not None
+
+
+@pytest.mark.parametrize(
+    ("script", "refused"),
+    [
+        (f"read kind cmd <<< '{_V} doctor'; eval '{_N} \"$cmd\"'", False),
+        (f"read kind cmd <<< 'doctor {_V}'; eval '{_N} \"$cmd\"'", True),
+        (f"read a cmd <<< 'x {_V}'; eval '{_N} \"$cmd\"'", True),
+    ],
+)
+def test_a_multi_name_read_binds_fields_as_bash_does(script: str, refused: bool) -> None:
+    assert (security.is_denied(script) is not None) is refused
+
+
+@pytest.mark.parametrize(
+    ("script", "refused"),
+    [
+        (f"cmd=doctor; eval '{_N} \"$cmd\"'; cmd={_V}", False),
+        (f"cmd={_V}; eval '{_N} \"$cmd\"'; cmd=doctor", True),
+        (f"cmd=doctor; cmd={_V}; eval '{_N} \"$cmd\"'", True),
+        (f"cmd={_V}; cmd=doctor; eval '{_N} \"$cmd\"'", False),
+    ],
+)
+def test_a_frame_sees_only_bindings_from_before_it_runs(
+    script: str, refused: bool
+) -> None:
+    assert (security.is_denied(script) is not None) is refused
+
+
 @pytest.mark.parametrize(
     "template",
     [
