@@ -84,3 +84,16 @@ def test_an_unrepairable_path_is_spawned_unchanged(tmp_path, monkeypatch, window
         spawned = cli_server._spawn_detached_gateway()
     assert spawned is proc
     assert popen.call_args.args[0] == [raw, "gateway"]
+
+
+def test_absolute_argv0_without_its_extension_resolves_to_the_script(
+    tmp_path, monkeypatch, windows_casing
+):
+    actual, raw = _shim(tmp_path)
+    argv0 = str(Path(actual).with_suffix(""))
+    monkeypatch.setattr(sys, "argv", [argv0, "restart"])
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    with patch(
+        "kiro_crew.cli_server.shutil.which", side_effect=lambda cmd: raw if cmd == argv0 else None
+    ):
+        assert cli_server._own_console_script() == actual
