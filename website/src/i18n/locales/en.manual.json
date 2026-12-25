@@ -10464,7 +10464,7 @@
         "feature_observe_mode": "Observe Mode Isolation",
         "feature_observe_mode_description": "In shared channels, records only messages from you and allowed people.",
         "feature_os_sandbox": "OS-Level Sandbox",
-        "feature_os_sandbox_description": "On Linux and macOS, hides your credential folders from the programs agents run.",
+        "feature_os_sandbox_description": "On Linux and macOS, hides your Docker, GPG, gcloud and Azure logins from the programs agents run; the standard level does not hide your AWS, SSH, kube or GitHub CLI logins, and the strict level does.",
         "feature_sel_audit": "SEL Audit Logging",
         "feature_sel_audit_description": "Keeps a tamper-evident log of security events and masks credentials before it forwards events.",
         "feature_sensitive_paths": "Sensitive Path Blocking",

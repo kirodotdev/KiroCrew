@@ -18084,7 +18084,7 @@
         "feature_observe_mode": "观察模式隔离",
         "feature_observe_mode_description": "在共享频道中，只记录你和获准人员的消息。",
         "feature_os_sandbox": "操作系统级沙箱",
-        "feature_os_sandbox_description": "在 Linux 和 macOS 上，对代理运行的程序隐藏你的凭据文件夹。",
+        "feature_os_sandbox_description": "在 Linux 和 macOS 上，对代理运行的程序隐藏你的 Docker、GPG、gcloud 和 Azure 登录信息；标准级别不会隐藏你的 AWS、SSH、kube 或 GitHub CLI 登录信息，严格级别会隐藏。",
         "feature_sel_audit": "SEL 审计日志",
         "feature_sel_audit_description": "保存防篡改的安全事件日志，并在转发事件前隐藏凭据。",
         "feature_sensitive_paths": "敏感路径拦截",

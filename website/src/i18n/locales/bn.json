@@ -18551,7 +18551,7 @@
         "feature_observe_mode": "অবজার্ভ মোড আইসোলেশন",
         "feature_observe_mode_description": "শেয়ার করা চ্যানেলে শুধু তোমার ও অনুমোদিত লোকদের বার্তা রেকর্ড করে।",
         "feature_os_sandbox": "OS-স্তরের স্যান্ডবক্স",
-        "feature_os_sandbox_description": "Linux ও macOS-এ, এজেন্টরা যেসব প্রোগ্রাম চালায় সেগুলো থেকে তোমার ক্রেডেনশিয়াল ফোল্ডার লুকায়।",
+        "feature_os_sandbox_description": "Linux ও macOS-এ, এজেন্টরা যেসব প্রোগ্রাম চালায় সেগুলো থেকে তোমার Docker, GPG, gcloud ও Azure লগইন লুকায়; স্ট্যান্ডার্ড স্তর তোমার AWS, SSH, kube বা GitHub CLI লগইন লুকায় না, আর কঠোর স্তর লুকায়।",
         "feature_sel_audit": "SEL অডিট লগিং",
         "feature_sel_audit_description": "নিরাপত্তা ইভেন্টের কারচুপি-ধরা যায় এমন লগ রাখে এবং ইভেন্ট পাঠানোর আগে ক্রেডেনশিয়াল লুকায়।",
         "feature_sensitive_paths": "সংবেদনশীল পাথ ব্লকিং",

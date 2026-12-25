@@ -19485,7 +19485,7 @@
         "feature_observe_mode": "Изоляция режима наблюдения",
         "feature_observe_mode_description": "В общих каналах записывает только сообщения от тебя и разрешённых людей.",
         "feature_os_sandbox": "Песочница на уровне ОС",
-        "feature_os_sandbox_description": "В Linux и macOS скрывает твои папки с учётными данными от программ, которые запускают агенты.",
+        "feature_os_sandbox_description": "В Linux и macOS скрывает твои входы Docker, GPG, gcloud и Azure от программ, которые запускают агенты; стандартный уровень не скрывает твои входы AWS, SSH, kube и GitHub CLI, а строгий скрывает.",
         "feature_sel_audit": "Журнал аудита SEL",
         "feature_sel_audit_description": "Ведёт защищённый от подделки журнал событий безопасности и скрывает учётные данные перед пересылкой событий.",
         "feature_sensitive_paths": "Блокировка конфиденциальных путей",

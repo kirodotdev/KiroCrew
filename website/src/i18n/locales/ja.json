@@ -18084,7 +18084,7 @@
         "feature_observe_mode": "監視モード分離",
         "feature_observe_mode_description": "共有チャンネルでは、あなたと許可された人のメッセージだけを記録します。",
         "feature_os_sandbox": "OSレベルサンドボックス",
-        "feature_os_sandbox_description": "Linux と macOS で、エージェントが実行するプログラムから認証情報のフォルダーを隠します。",
+        "feature_os_sandbox_description": "Linux と macOS で、エージェントが実行するプログラムから Docker、GPG、gcloud、Azure のログインを隠します。標準レベルでは AWS、SSH、kube、GitHub CLI のログインは隠しませんが、厳格レベルでは隠します。",
         "feature_sel_audit": "SEL監査ログ",
         "feature_sel_audit_description": "改ざんを検知できるセキュリティイベントのログを残し、イベントを転送する前に認証情報を隠します。",
         "feature_sensitive_paths": "機密パスブロッキング",
