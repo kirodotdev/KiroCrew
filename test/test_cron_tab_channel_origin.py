@@ -101,8 +101,8 @@ async def _reopened(state: Any, tmp_path: Any, **meta: Any) -> _ChatSlot:
 
 async def _job_tab(how: str, state: Any, tmp_path: Any, **meta: Any) -> _ChatSlot:
     if how == "restart":
-        # The async restore, as a gateway start drives it: it commits the tab_id
-        # backfill before it returns, so no worker still holds the transcript.
+        # The async restore, as a gateway start drives it: it waits for the tab_id
+        # backfill to finish before it returns, so no worker still holds the transcript.
         _write_line(tmp_path, KEY, linked_session_key=KEY, origin="cron", **meta)
         slot = await rehydrate_slot_from_history_async(state, TAB)
         assert slot is not None and slot.linked_session_key == KEY
