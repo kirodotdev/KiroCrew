@@ -77,7 +77,17 @@ def office_desk(tmp_path: Path, request: pytest.FixtureRequest) -> Desk:
 
 
 def add_window(desk: Desk, window: int, pid: int, title: str) -> None:
-    desk.display.add_window(window, net_wm_name=title, x=0, y=0, width=300, height=200)
+    # With no window manager the listing keeps only a root child with a WM_CLASS. A launch
+    # is never matched by WM_CLASS, so every window here carries the same one.
+    desk.display.add_window(
+        window,
+        net_wm_name=title,
+        wm_class=("libreoffice", "libreoffice-writer"),
+        x=0,
+        y=0,
+        width=300,
+        height=200,
+    )
     desk.display.set_client_pids(window, pid)
 
 
