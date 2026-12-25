@@ -19,8 +19,9 @@ its own chat, with its memory, its workers and the approval mode the owner chose
   else when its turn ends, or on Resume. One turn takes all that wait. How many may wait
   and how often are an app's numbers (``app_bot_wake``), counted apart from every app's.
 - **Checked again** on every pass of the flush and when the Bots' settings change: the same
-  Bot (by member id), a chosen approval mode, the same open chat. A ref whose Bot or chat
-  is gone ends ``cancelled``; while the roster cannot be read it stays. A turn that has
+  Bot (by member id), a chosen approval mode, the same open chat, still the one
+  the Bot's memory store gives it. A ref for which one is gone ends ``cancelled``; while
+  they cannot be read it stays. A turn that has
   started runs to its end, whatever the approval mode is by then.
 - **The end.** One ``bot.turn.completed`` per ref on the owner's instance stream. A turn's
   end is not the work's end: workers it started may still run. A failed turn is not run
@@ -201,34 +202,49 @@ def _readable(cfg: Any) -> Any:
     return cfg
 
 
-def _roster() -> dict[str, tuple[str, bool]]:
-    """Each Bot's member id and whether it has a chosen approval mode. Cheap while the
-    settings files stay as they are. Raises when :func:`_readable` does."""
+def _chat_key(cfg: Any, bot: str) -> str:
+    """The slot key :func:`open_member_thread` opens *bot*'s chat under, or ``""`` when its
+    memory store does not tell it. Another store is another chat."""
+    from kiro_crew.dashboard.handlers.members import _member_thread_slot
+
+    try:
+        return _member_thread_slot(cfg, bot, members_mod.member_slug(bot, cfg))[0]
+    except Exception:  # noqa: BLE001 - as in _still_wakeable
+        logger.warning("owner wake: the chat of %s cannot be told", bot, exc_info=True)
+        return ""
+
+
+def _roster() -> Any:
+    """The config that names the Bots. Cheap while the settings files stay as they are.
+    Raises when :func:`_readable` does."""
     from kiro_crew.config import load_memo
     from kiro_crew.config.loader import KiroCrewConfig
 
-    def rows(cfg: Any) -> dict[str, tuple[str, bool]]:
-        return {
-            name: (str(getattr(agent, "member_id", "") or ""), bool(agent.approval_mode))
-            for name, agent in _readable(cfg).agents.items()
-        }
-
-    return load_memo.memoized("crew_api_owner_bot_wake.roster", KiroCrewConfig.load, rows)
+    return load_memo.memoized("crew_api_owner_bot_wake.roster", KiroCrewConfig.load, _readable)
 
 
-def _still_wakeable(bot: str, member_id: str) -> bool | None:
-    """Whether *bot* is still the Bot *member_id* names and has a chosen approval mode;
-    ``None`` when the roster cannot be read now."""
+def _still_wakeable(bot: str, member_id: str, key: str = "") -> bool | None:
+    """Whether *bot* is still the Bot *member_id* names, has a chosen approval mode and has
+    its chat under *key*, when one is given; ``None`` when that cannot be read now."""
     try:
-        return _roster().get(bot) == (member_id, True)
+        cfg = _roster()
     except Exception:  # noqa: BLE001 - a roster that cannot be read wakes nobody
         logger.warning("owner wake: the Bot roster was not read", exc_info=True)
         return None
+    agent = cfg.agents.get(bot)
+    if agent is None or (agent.member_id or "") != member_id or not agent.approval_mode:
+        return False
+    if not key:
+        return True
+    # Not remembered: the store's directory is looked at too.
+    chat = _chat_key(cfg, bot)
+    return chat == key if chat else None
 
 
 async def settle(state: Any, key: str) -> set[str]:
-    """End *key*'s owner refs whose Bot, approval mode or chat is gone, and return the
-    names whose refs may run now. While the roster cannot be read, refs stay and do not run.
+    """End *key*'s owner refs whose Bot, approval mode or chat is gone, or whose Bot has
+    another chat now, and return the names whose refs may run now. While that cannot be
+    read, refs stay and do not run.
 
     The flush asks on every pass (``mate_thread_wakes._flush``), a held chat's too.
     """
@@ -243,7 +259,7 @@ async def settle(state: Any, key: str) -> set[str]:
         for entry in new:
             seen.add(entry)
             bot, member_id = _named(entry)
-            wakeable = await asyncio.to_thread(_still_wakeable, bot, member_id)
+            wakeable = await asyncio.to_thread(_still_wakeable, bot, member_id, key)
             if entry not in _waiting(state, key):
                 continue  # the chat closed during the read, which ended them
             slot = state.get_slot(key)
@@ -662,17 +678,18 @@ def _bound_bot(cfg: Any, slug: str) -> str:
 async def _open_chat(request: web.Request, cfg: Any, slug: str, bot: str) -> str | web.Response:
     """The slot key of *bot*'s own chat, opened when it is not open, or the refusal."""
     from kiro_crew.dashboard.goal_reminder import _load_thread
-    from kiro_crew.dashboard.handlers.members import _thread_key, open_member_thread
+    from kiro_crew.dashboard.handlers.members import open_member_thread
     from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, SlotOrigin
 
     state = request.app["state"]
     other = _error(request, 409, "member_pin_mismatch", "this slug's chat belongs to another Bot")
     if await asyncio.to_thread(_bound_bot, cfg, slug) != bot:
         return other  # asked before the open, which would open the other Bot's chat
-    key = await asyncio.to_thread(_thread_key, slug, bot)
+    key = await asyncio.to_thread(_chat_key, cfg, bot)
 
     def full() -> bool:
-        return state.get_slot(key) is None and state.live_slot_count() >= MAX_LIVE_SLOTS
+        # With no key the open below refuses with the store's own reason.
+        return bool(key) and not state.get_slot(key) and state.live_slot_count() >= MAX_LIVE_SLOTS
 
     if key and not full():
         # A chat the restore deferred, or a closed one, comes back with what was parked in
@@ -690,13 +707,13 @@ async def _open_chat(request: web.Request, cfg: Any, slug: str, bot: str) -> str
     return str(opened["slot_key"]) if opened.get("member") == bot else other
 
 
-def _admit(bot: str, member_id: str) -> bool | None:
+def _admit(bot: str, member_id: str, key: str) -> bool | None:
     """:func:`_still_wakeable`, with the owner's stream marked open so that a crash after
     the 202 reads as lost. Blocks. Raises :class:`bot_wake._Unmarked`."""
     from kiro_crew.dashboard import crew_api_instance_events as instance_events
     from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
 
-    if not (wakeable := _still_wakeable(bot, member_id)):
+    if not (wakeable := _still_wakeable(bot, member_id, key)):
         return wakeable
     stream = instance_events.OWNER_STREAM
     with RETENTION_LOCK:
@@ -758,7 +775,7 @@ async def _accept(request: web.Request, ref: str) -> web.StreamResponse:
     try:
         # On disk before a ref can wait: a key never runs its wake twice, a restart included.
         await idempotency.keep_first(request)
-        admitted = await asyncio.to_thread(_admit, bot, member_id)
+        admitted = await asyncio.to_thread(_admit, bot, member_id, key)
     except Exception as exc:
         # Nothing waits yet, so the 500 frees the key to run again.
         logger.warning("owner wake not recorded: %s", type(exc).__name__)

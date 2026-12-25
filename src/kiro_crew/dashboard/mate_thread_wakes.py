@@ -479,13 +479,6 @@ def _take_app_refs(state: Any, key: str, taken: dict[str, list[str]]) -> None:
         app_wakes(state).pop(key, None)
 
 
-def _put_back_app_refs(state: Any, key: str, refs_by_app: dict[str, list[str]]) -> None:
-    """Hold *refs_by_app* on *key* again, ahead of any ref that arrived since."""
-    held = app_wakes(state).setdefault(key, {})
-    for app, refs in refs_by_app.items():
-        held[app] = refs + [r for r in held.get(app, []) if r not in refs]
-
-
 def _notices(state: Any) -> set[str]:
     """Threads whose claimed upgrade notice is still to be delivered."""
     notices = getattr(state, "_mate_notices", None)
@@ -702,20 +695,29 @@ def stop_held(state: Any, key: str) -> bool:
 
 
 def wake_held(state: Any, key: str, slot: Any) -> bool:
-    """Whether no wake may start in thread *key*: a person's Stop or a Bot's Pause holds it.
+    """Whether no wake may start in thread *key*: a person's Stop or a Bot's Pause holds it,
+    or a Resume still runs, which continues the stopped turn first.
 
-    What is pending stays: the thread's next turn end, or Resume, schedules it again.
+    What is pending stays: the thread's next turn end, or the end of Resume, schedules it
+    again.
     """
     from kiro_crew import crew_pause
 
-    return stop_held(state, key) or (slot is not None and crew_pause.holds_slot(slot))
+    return stop_held(state, key) or (
+        slot is not None and (crew_pause.holds_slot(slot) or crew_pause.resume_running(key))
+    )
 
 
 def has_pending(state: Any, key: str) -> bool:
     """Whether anything waits for the flush of thread *key*."""
+    return bool(app_wakes(state).get(key)) or goes_before_wakes(state, key)
+
+
+def goes_before_wakes(state: Any, key: str) -> bool:
+    """Whether a report, an answer or a notice waits, which :func:`_flush` sends before
+    any app's or program's wake."""
     return bool(
         _pending(state).get(key)
-        or app_wakes(state).get(key)
         or _user_actions(state).get(key)
         or key in _notices(state)
         or key in _kept_notices(state)
@@ -900,15 +902,15 @@ async def _flush(state: Any, key: str) -> bool:
                 # The same fence as the report turn below: the thread was closed,
                 # replaced or stopped during the read, so nothing starts and the refs stay.
                 return _fenced(state, key, slot)
-            _take_app_refs(state, key, snapshot)
-            dropped = sorted(set(snapshot) - set(granted))
+            dropped = {app: refs for app, refs in snapshot.items() if app not in granted}
             if dropped:
-                logger.info("app wake on %s dropped for %s: no longer granted", key, dropped)
-            if not granted:
-                continue
-            if not _idle(slot):
-                _put_back_app_refs(state, key, granted)
-                continue
+                _take_app_refs(state, key, dropped)
+                logger.info(
+                    "app wake on %s dropped for %s: no longer granted", key, sorted(dropped)
+                )
+            if not granted or not _idle(slot):
+                continue  # a turn started during the read: the refs keep their place
+            _take_app_refs(state, key, granted)
             apps = granted
             # The app's Bot wake is its own automation: quiet, though app turns chime.
             dispatch_hidden_turn(
