@@ -900,14 +900,23 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
             **({"widgets": widgets} if widgets else {}),
             **({"refresh": refresh} if refresh else {}),
         }
-        try:
-            return _dashboard.canonical_package_content(json.dumps(merged, ensure_ascii=False))
-        except ArtifactValidationError as exc:
-            if not widgets:
+        if refresh:
+            from kiro_crew.artifact_store.dashboard_refresh import validate_refresh
+
+            # Checked on their own first, so a refusal names the part that failed: a
+            # stored script today's policy refuses is not a widget problem.
+            try:
+                validate_refresh(refresh)
+            except ArtifactValidationError as exc:
                 raise ArtifactValidationError(
                     f"your stored refresh scripts no longer pass ({exc}). Send `refresh` "
                     "with the entry changed, or [] to remove them; nothing was written"
                 ) from None
+        try:
+            return _dashboard.canonical_package_content(json.dumps(merged, ensure_ascii=False))
+        except ArtifactValidationError as exc:
+            if not widgets:
+                raise
             raise ArtifactValidationError(
                 f"this save would break the widgets your stored package holds ({exc}). "
                 "Keep the fields they bind in model.types, or change the widgets with "

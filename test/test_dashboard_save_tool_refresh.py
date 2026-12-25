@@ -103,19 +103,27 @@ async def test_a_stored_type_masked_since_its_save_is_removed_by_an_empty_list(m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("with_widgets", [False, True], ids=["refresh-only", "with-widgets"])
 async def test_a_save_that_leaves_out_a_masked_stored_type_says_how_to_repair_it(
-    monkeypatch, store
+    monkeypatch, store, with_widgets
 ):
+    """The refusal names the part that failed, whatever else the save carries forward."""
+    import json
+
     async with _client(monkeypatch) as client:
         assert (await _save(client, {**_package_body(), "refresh": [_MASKED_ENTRY]})).status == 200
         [slug] = store.records
+        if with_widgets:
+            stored = json.loads(store.records[slug].content)
+            stored["widgets"] = [{"id": "build-health"}]
+            store.records[slug].content = json.dumps(stored)
         before = store.records[slug].content
         _mask_type(monkeypatch)
         refused = await _save(client, _package_body())
         body = await refused.json()
     assert refused.status == 400
     assert "stored refresh scripts no longer pass" in body["error"]
-    assert "not bound" not in body["error"]
+    assert "not bound" not in body["error"] and "widgets" not in body["error"]
     assert store.records[slug].content == before  # nothing written
 
 
