@@ -10558,6 +10558,7 @@
       "add_a_file_from_your_computer_to_the_library": "Bilgisayarınızdan kitaplığa dosya ekleyin",
       "add_artifact_error_empty": "Bu dosya boş, eklenecek bir şey yok.",
       "add_artifact_error_not_text": "Bu dosya UTF-8 metni değil, bu yüzden kitaplık onu görüntüleyemiyor.",
+      "add_artifact_error_unconfirmed": "Dosya kimlik bilgileri içeriyor ve kaldırıldığı doğrulanamadı. Kitaplıkta “{{name}}” öğesini arayın ve hâlâ oradaysa silin.",
       "add_artifact_error_redacted": "Bu dosya kimlik bilgileri içerdiği için eklenmedi — kitaplık bunları gizler ve metin bozulurdu. Gizli bilgiyi kaldırıp yeniden deneyin.",
       "add_artifact_error_too_large": "Bu dosya eklenemeyecek kadar büyük — sınır {{limit}} MB.",
       "add_artifact_error_unfiled": "Eklendi ancak bu klasöre yerleştirilemedi — kitaplığın kök dizininde bulabilirsiniz.",
@@ -23280,6 +23281,7 @@
     }
   },
   "sharedCrew": {
+    "owner_only": "Bunu yalnızca bu Crew'un sahibi değiştirebilir.",
     "access_console": "Bu ekibe erişim, kuruluşunuzun Kiro oturumu açmak için kullandığı konsoldan yönetilir.",
     "activity_running": "{{n}} çalışıyor",
     "activity_typing": "yazıyor",

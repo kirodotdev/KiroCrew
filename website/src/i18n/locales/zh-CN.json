@@ -9621,6 +9621,7 @@
       "add_a_file_from_your_computer_to_the_library": "将你计算机上的文件添加到库中",
       "add_artifact_error_empty": "该文件为空，没有可添加的内容。",
       "add_artifact_error_not_text": "该文件不是 UTF-8 文本，库无法渲染它。",
+      "add_artifact_error_unconfirmed": "该文件包含凭证，且无法确认是否已移除。请在库中查找“{{name}}”，如果还在就删除它。",
       "add_artifact_error_redacted": "该文件包含凭据，因此未添加——库会将其隐去，文本会被破坏。请移除密钥后重试。",
       "add_artifact_error_too_large": "该文件过大，无法添加——上限为 {{limit}} MB。",
       "add_artifact_error_unfiled": "已添加，但无法归入此文件夹——你可以在库的根目录中找到它。",
@@ -22773,6 +22774,7 @@
     "current_state_label": "此 Bot 当前的行为"
   },
   "sharedCrew": {
+    "owner_only": "只有此 Crew 的所有者可以更改。",
     "approved_by_person": "{{name}} 已批准",
     "refused_crew_queue_counts": "Crew 队列已满（{{limit}} 个中有 {{n}} 个在等待）。草稿已保留。",
     "invite_revoke_confirm": "确定移除",

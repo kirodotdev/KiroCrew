@@ -8,6 +8,7 @@
  * that is an implementation detail and the report carries no per-store
  * breakdown, so this screen cannot accidentally surface it.
  */
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, ChevronLeft, ChevronRight, Info, Loader2, Search } from 'lucide-react'
@@ -1172,6 +1173,7 @@ function TrashBatchRow({
   onConfirmEmpty: (id: string) => void
 }) {
   const isArmed = arming === batch.batch_id
+  const emptyHeld = useOwnerOnlyAction('session_trash.empty')
   // Arming and Cancel each unmount the focused button, which would drop focus
   // to the page. Move it to the control that takes its place: Cancel on arm
   // (the safe choice, in the slot the arm button vacated) and "Delete forever"
@@ -1208,7 +1210,7 @@ function TrashBatchRow({
       >
         {i18nT('pages.sessionStorage.restore')}
       </button>
-      {isArmed ? (
+      {emptyHeld ? null : isArmed ? (
         /* Cancel FIRST, so it — not the destructive confirm — occupies the slot
            the arm button just vacated. A fast double-click on "Delete forever"
            would otherwise land its second click on a confirm that appeared

@@ -35,10 +35,7 @@ from kiro_crew.dashboard.handlers import computer_use_desktop_agent as mod
 from kiro_crew.dashboard.handlers import computer_use_settings_window as settings_window
 from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
 from kiro_crew.dashboard.state_parts.slot_directory import SlotOrigin, request_slot_origin
-from kiro_crew.shared_crew.teammate_access import (
-    COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES,
-    is_owner_only_for_teammates,
-)
+from kiro_crew.shared_crew.teammate_access import is_owner_only_for_teammates
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 from kiro_crew.testing.wait import await_until
 
@@ -286,7 +283,6 @@ async def test_a_teammate_is_refused(held, facts, monkeypatch, method: str, path
 
 @pytest.mark.asyncio
 async def test_the_teammate_row_covers_every_route() -> None:
-    assert COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES == (BASE,)
     for method, path in ROUTES:
         assert is_owner_only_for_teammates(make_mocked_request(method, path))
 

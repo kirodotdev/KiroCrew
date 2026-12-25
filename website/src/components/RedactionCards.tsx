@@ -13,6 +13,7 @@
  * at rest, so each is re-validated here before any field is rendered, and
  * every retained string renders as TEXT, never HTML.
  */
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { OverlayPortal, useCloseWhenCrewHidden } from './overlayRoot'
@@ -1336,6 +1337,7 @@ type Feedback = null | { kind: 'opened' } | { kind: 'allowed'; workspace: string
 
 function BlockedLinkEntry({ record, cardId, entry, allowed }: { record: BlockedLink; cardId: string; entry: number; allowed: boolean }) {
   const { slotKey, messageTs, blockedLinks, holds, setHold } = useRedactionUi()
+  const allowHeld = useOwnerOnlyAction('security_policy.write', queryClient)
   const hold = holds.get(record.domain)
   const [confirming, setConfirming] = useState<Confirming>(null)
   // A card that re-renders after the reply reloads, or reopens, picks its
@@ -1452,7 +1454,7 @@ function BlockedLinkEntry({ record, cardId, entry, allowed }: { record: BlockedL
             <button type="button" className={btnCls} data-testid="blocked-link-open-once" onClick={() => setConfirming('open')}>
               {i18nT('components.redaction.link_open_once')}
             </button>
-            {allowable && !allowed && (
+            {allowable && !allowed && !allowHeld && (
               <button type="button" className={btnWarnCls} data-testid="blocked-link-allow" onClick={() => setConfirming('allow')}>
                 {i18nT('components.redaction.link_allow')}
               </button>

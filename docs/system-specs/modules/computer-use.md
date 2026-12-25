@@ -968,7 +968,7 @@ the point.
 | Route | Auth | Caller |
 |---|---|---|
 | `GET /api/computer-use/config` | cookie (browser) | Settings panel |
-| `PUT /api/computer-use/config` | cookie (browser), owner only | Settings panel |
+| `PUT /api/computer-use/config` | cookie (browser), owner only; a teammate 403 `owner_only` (`computer_use.write`) | Settings panel |
 | `GET /api/computer-use/setup` | cookie (browser), owner only | Settings setup card and dialog |
 | `POST /api/computer-use/setup` | cookie (browser), owner only, CSRF | Settings setup dialog |
 | `POST /api/computer-use/invoke` | loopback + `X-Internal-Secret` | the stdio shim ONLY |
@@ -4669,7 +4669,7 @@ and
 too. Each checks, in order: the
 internal secret, 403 `internal_secret_required`; `require_owner_dashboard_request`, 403
 `owner_only` for an app token, an anonymous caller or a non-owner session; a teammate,
-403 `owner_only` by the path row `teammate_access.COMPUTER_USE_LIVE_PATH_PREFIXES`
+403 `owner_only` by the `desktop.watch` row of `teammate_rules.OWNER_RULES`
 ([shared-crew spec](shared-crew.md#what-a-teammate-may-do)); a 4 KiB body cap; a slot
 this dashboard owns, else 404 `unknown_session`; well-formed fields, else 400
 `invalid_visible`, `invalid_client`, `invalid_run`, `invalid_seq` or `invalid_stream`; a
@@ -10321,7 +10321,7 @@ provider"), each `unstable`. Every refusal body is `{"error": code, "code": code
 lower_snake `code`. The order: 403
 `internal_secret_required` for the internal secret, 403 `dashboard_user_required`
 for an app token, then `require_owner_for_dashboard_caller` (a Shared Crew teammate
-is refused by path, `COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`), then 404 off macOS,
+is refused by the `desktop.watch` row of `teammate_rules.OWNER_RULES`), then 404 off macOS,
 then, for summon, ask and addressed, 409 `desktop_agent_off` while the feature preview
 is off.
 Summon reads, off the loop, the frontmost app in window order that is not Kiro Crew,

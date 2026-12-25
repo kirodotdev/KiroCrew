@@ -50,6 +50,7 @@ in the **same commit** when you change what it documents.
 | sessions, slots, session keys, PIDs | [session](docs/system-specs/modules/session.md) + [history](docs/system-specs/modules/history.md) |
 | the crew log: `crew_log/`, a fold, a carry, a savepoint, any code that reads a unit's entries | [crew-log-projection](docs/system-specs/modules/crew-log-projection.md) (the [delta-only rule](docs/system-specs/modules/crew-log-projection.md#41-read-budget)) + [Crew log reads](#crew-log-reads-continue-from-the-watermark) |
 | `shared_crew/`, attributing work to a person, per-person fair admission, presence, shared approvals | [shared-crew](docs/system-specs/modules/shared-crew.md) |
+| a feature that needs a permission, or what a teammate may do and the owner may not | [shared-crew § Adding a feature that needs a permission](docs/system-specs/modules/shared-crew.md#adding-a-feature-that-needs-a-permission) |
 | killing a runtime, leases and tenancies, sweeps and reapers, `runtime_ownership.py`, `runtime_reconcile.py`, the kill paths of `session_pid.py` and its `session_pid_*.py` owners | [runtime-ownership](docs/system-specs/modules/runtime-ownership.md) |
 | session summaries, the chat summary panel, intent extraction | [session-summary](docs/system-specs/modules/session-summary.md) |
 | memory, embeddings, vectors, lessons, skills, hooks | [memory-skills-hooks](docs/system-specs/modules/memory-skills-hooks.md) |
@@ -244,6 +245,18 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   live, an MCP event wake, every Slack turn under the `--approval yolo` launch
   grant), is still a defect.
   Rule: `yolo-and-trust-stay-unbound` in `AUTOSDE.yaml`.
+- **A teammate has the owner's rights, and one table holds the exceptions.** On a
+  Shared Crew a new feature is open to a teammate. It is the owner's alone only when
+  it is a security setting (who reaches the Crew, what an agent may do, credentials,
+  the code or account the host runs with; exporting or importing the whole Crew and
+  inviting people are such settings) or when it destroys something of the owner's
+  that nothing here can restore. Then it is one row in
+  `shared_crew/teammate_rules.py::OWNER_RULES` with that reason, and the dashboard
+  reads it through `useOwnerOnlyAction` / `<OwnerOnly>`. Never write a teammate check
+  or a list of owner-only paths in a handler or a page. What a teammate's turn may do
+  is the rule above, not this table. Steps:
+  [shared-crew](docs/system-specs/modules/shared-crew.md#adding-a-feature-that-needs-a-permission).
+  Rule: `teammate-security-rules-live-in-one-table` in `AUTOSDE.yaml`.
 - **Built-in deny rules stay opt-in.** Built-in and edition denied-command rules
   ship off; the owner turns each on (`enabled_ids`). Only the floors with no
   toggle, governance pins and the owner's own rules apply with nothing turned on.

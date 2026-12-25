@@ -2110,7 +2110,7 @@ with systemd whose user manager stops with the last session.
 | `POST /api/hosts/attached/{id}/detach` | `{app, clean?, page_app?}` | `hosts_attach.detach`'s answer |
 
 Every route is the owner's own dashboard session only: an app token is refused
-`app_token`, a teammate `not_owner` (`teammate_access.HOSTS_ATTACHED_PATH_PREFIXES`). The
+`app_token`, a teammate `owner_only` (the `hosts.attach` row of `teammate_rules.OWNER_RULES`). The
 generic launch routes keep the record from a teammate too: the attach lane is in
 `handlers_cloud._TEAMMATE_HIDDEN_LANES`, so `GET /api/cloud/launch/{id}` and every other
 per-job route answer a teammate 403 `owner_only`. A page
