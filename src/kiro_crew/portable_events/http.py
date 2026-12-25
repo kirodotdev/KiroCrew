@@ -9,24 +9,33 @@ account. For another machine, forward a port over SSH or put an HTTPS proxy in f
 from __future__ import annotations
 
 import argparse
+import contextlib
 import http.client
 import inspect
 import json
 import logging
 import re
+import socket
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from .api import Fault, Port
-from .store import SqliteStore
+from .store import _CURSOR, SqliteStore, _event_json, _text
 
 logger = logging.getLogger(__name__)
 
 _MAX_IN = 1 << 18
 _MAX_OUT = 8 << 20
+#: Connections served at once, a thread each. The next ones wait in the listen queue.
+_CONNECTIONS_MAX = 64
+#: How long one connection may last, so slow callers cannot hold all of them.
+_CONNECTION_SECS = 30.0
 _TOKEN = re.compile(r"[!-~]{32,4096}")
+_CODE = re.compile(r"[a-z_]{1,32}")
 _METHODS = {
     name: inspect.signature(method)
     for name, method in vars(Port).items()
@@ -58,9 +67,55 @@ def read_tokens(path: Path) -> dict[str, str]:
     return tokens
 
 
+def _place(cursor: str | None) -> tuple[str, int]:
+    """Where a backlog cursor points, in the order of the pages."""
+    if cursor is None:
+        return "", 0
+    found = _CURSOR.fullmatch(cursor)
+    if not found:
+        raise Fault("unavailable")
+    return found[1], int(found[2])
+
+
 class _Server(ThreadingHTTPServer):
     # The default of 5 resets connections when many clients call at once.
     request_queue_size = 128
+
+    def __init__(self, *args: Any) -> None:
+        self._free = threading.BoundedSemaphore(_CONNECTIONS_MAX)
+        self._since: dict[socket.socket, float] = {}
+        super().__init__(*args)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        while not self._free.acquire(timeout=0.5):
+            self.service_actions()
+        self._since[request] = time.monotonic()
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._ended(request)
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._ended(request)
+
+    def _ended(self, request: socket.socket) -> None:
+        del self._since[request]
+        self._free.release()
+
+    def service_actions(self) -> None:
+        """Runs twice a second: end the connections that have lasted too long."""
+        for request, since in list(self._since.items()):
+            if time.monotonic() - since > _CONNECTION_SECS:
+                with contextlib.suppress(OSError):
+                    request.shutdown(socket.SHUT_RDWR)
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # A caller that hung up. The default prints a traceback for each.
+        logger.debug("inbox service: a connection failed", exc_info=True)
 
 
 def serve(port: int, store: SqliteStore, tokens: dict[str, str]) -> ThreadingHTTPServer:
@@ -84,6 +139,21 @@ def serve(port: int, store: SqliteStore, tokens: dict[str, str]) -> ThreadingHTT
             self.end_headers()
             self.wfile.write(body)
 
+        def _caller_left(self) -> bool:
+            """Whether the caller of a claim gave up while it waited for a place.
+
+            The claim would lease a row to nobody and hold it from the caller's next try.
+            Not asked for other calls: a sender may close its side and still read."""
+            self.connection.setblocking(False)
+            try:
+                return not self.connection.recv(1, socket.MSG_PEEK)
+            except BlockingIOError:
+                return False
+            except OSError:
+                return True
+            finally:
+                self.connection.settimeout(self.timeout)
+
         def do_POST(self) -> None:
             given = self.headers.get_all("Authorization", [])
             account = accounts.get(given[0]) if len(given) == 1 else None
@@ -103,12 +173,15 @@ def serve(port: int, store: SqliteStore, tokens: dict[str, str]) -> ThreadingHTT
             if int(lengths[0]) > _MAX_IN:
                 return self._reply(413, {"error": "too_large"})
             try:
-                args = json.loads(
-                    self.rfile.read(int(lengths[0])).decode("utf-8"), object_pairs_hook=unique_keys
-                )
+                body = self.rfile.read(int(lengths[0]))
+                if len(body) != int(lengths[0]):
+                    raise ValueError("cut off")
+                args = json.loads(body.decode("utf-8"), object_pairs_hook=unique_keys)
                 _METHODS[name].bind(None, **args)
             except (TypeError, ValueError, RecursionError):
                 return self._reply(400, {"error": "invalid"})
+            if name == "claim" and self._caller_left():
+                return self._reply(503, {"error": "unavailable"})
             try:
                 result = getattr(account, name)(**args)
             except Fault as exc:
@@ -170,8 +243,10 @@ class Remote:
         if isinstance(data, dict):
             if response.status == 200 and "result" in data:
                 return data["result"]
-            if response.status != 200 and isinstance(data.get("error"), str):
-                raise Fault(data["error"])
+            error = data.get("error")
+            # The caller logs it, so only what can be a code of the contract.
+            if response.status != 200 and isinstance(error, str) and _CODE.fullmatch(error):
+                raise Fault(error)
         # A proxy's own page: whether the call was done is not known.
         raise Fault("unavailable")
 
@@ -185,7 +260,19 @@ class Remote:
         return result
 
     def claim(self, *, address: str, lease_seconds: int = 60) -> dict | None:
-        return self._call("claim", address=address, lease_seconds=lease_seconds)
+        row = self._call("claim", address=address, lease_seconds=lease_seconds)
+        if row is None:
+            return None
+        try:
+            # The receiver keeps these, so they get the limits a local store has.
+            for name in ("delivery_id", "lease", "sender"):
+                _text(row[name])
+            _event_json(row["event"])
+            if type(row["attempt"]) is not int:
+                raise Fault("invalid")
+        except (Fault, KeyError, TypeError) as exc:
+            raise Fault("unavailable") from exc
+        return row
 
     def ack(self, *, delivery_id: str, lease: str) -> None:
         self._call("ack", delivery_id=delivery_id, lease=lease)
@@ -199,8 +286,16 @@ class Remote:
     def requeue(self, *, delivery_id: str) -> None:
         self._call("requeue", delivery_id=delivery_id)
 
-    def backlog(self) -> dict:
-        return self._call("backlog")
+    def backlog(self, *, address: str | None = None, after: str | None = None) -> dict:
+        page = self._call("backlog", address=address, after=after)
+        try:
+            cursor = page["next"]
+            # Each page must go further, or a caller that follows them never ends.
+            if cursor is not None and _place(cursor) <= _place(after):
+                raise Fault("unavailable")
+        except (KeyError, TypeError) as exc:
+            raise Fault("unavailable") from exc
+        return page
 
 
 def main() -> None:

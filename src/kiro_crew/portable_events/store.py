@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -24,11 +26,23 @@ _APPLICATION_ID = 0x4B43494E  # "KCIN"
 #: add tables and nullable columns, so an older build still works on its file.
 _VERSION = 100
 _LEASE_MAX_SECS = 3600
-#: How long a finished row is kept, so a sender's late repeat finds it.
+#: What one account may keep, so that it cannot fill the disk for the others.
+INBOXES_MAX = 1000
+UNREAD_MAX_BYTES = 64 << 20
+#: Counted for each unread row beside its event: its ids, its sender and its reason.
+_ROW_BYTES = 1024
+#: How long a finished row is kept, and how many, so a sender's late repeat finds it.
 _KEEP_DONE_SECS = 14 * 86400
+FINISHED_MAX = 50_000
 _REASON_MAX = 200
-_PARKED_SHOWN = 100
+#: Inboxes and parked rows in one page of a backlog, two at least. The longest page is 1 MB.
+_PAGE_ROWS = 100
+_CURSOR = re.compile(r"([0-9a-f]{48}):([0-9]{1,18})")
 _SCHEMA = (
+    # What the account keeps: bytes of unread rows, and the number of finished ones.
+    """CREATE TABLE account (
+         name TEXT PRIMARY KEY, unread INTEGER NOT NULL DEFAULT 0,
+         finished INTEGER NOT NULL DEFAULT 0)""",
     """CREATE TABLE inbox (
          address TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL,
          UNIQUE(owner, name))""",
@@ -41,7 +55,9 @@ _SCHEMA = (
          reason TEXT, parked REAL, done REAL,
          UNIQUE(address, sender, dedupe))""",
     "CREATE INDEX waiting ON delivery(address, seq) WHERE done IS NULL AND parked IS NULL",
-    "CREATE INDEX finished ON delivery(done) WHERE done IS NOT NULL",
+    "CREATE INDEX parked ON delivery(address, seq) WHERE parked IS NOT NULL",
+    # Only an inbox's own account sends to it, so the sender is the account.
+    "CREATE INDEX finished ON delivery(sender, done) WHERE done IS NOT NULL",
 )
 
 
@@ -96,6 +112,10 @@ def _event_json(event: object) -> str:
     if size > EVENT_MAX_BYTES:
         raise Fault("too_large")
     return raw
+
+
+def _shown(row: sqlite3.Row) -> dict:
+    return {key: row[key] for key in ("id", "sender", "created", "attempt", "reason")}
 
 
 class SqliteStore:
@@ -165,18 +185,26 @@ class Account:
 
     def ensure(self, *, key: str) -> dict:
         with self._store.transaction() as db:
-            db.execute(
-                "INSERT OR IGNORE INTO inbox(address, owner, name) VALUES(?,?,?)",
-                (secrets.token_hex(24), self._account, _text(key)),
-            )
             row = db.execute(
-                "SELECT address FROM inbox WHERE owner=? AND name=?", (self._account, key)
+                "SELECT address FROM inbox WHERE owner=? AND name=?", (self._account, _text(key))
             ).fetchone()
-            return {"address": row["address"], "key": key}
+            if row:
+                return {"address": row["address"], "key": key}
+            held = db.execute("SELECT count(*) FROM inbox WHERE owner=?", (self._account,))
+            if held.fetchone()[0] >= INBOXES_MAX:
+                raise Fault("full")
+            address = secrets.token_hex(24)
+            db.execute("INSERT OR IGNORE INTO account(name) VALUES(?)", (self._account,))
+            db.execute(
+                "INSERT INTO inbox(address, owner, name) VALUES(?,?,?)",
+                (address, self._account, key),
+            )
+            return {"address": address, "key": key}
 
     def send(self, *, address: str, event: dict) -> dict:
         raw = _event_json(event)
         digest = hashlib.sha256(raw.encode()).hexdigest()
+        size = len(raw.encode()) + _ROW_BYTES
         now = self._store.clock()
         with self._store.transaction() as db:
             self._own(db, address)
@@ -188,11 +216,12 @@ class Account:
                 if old["digest"] != digest:
                     raise Fault("conflict")
                 return {"delivery_id": old["id"]}
-            db.execute(
-                """DELETE FROM delivery WHERE seq IN
-                     (SELECT seq FROM delivery WHERE done < ? ORDER BY done LIMIT 100)""",
-                (now - _KEEP_DONE_SECS,),
-            )
+            if not db.execute(
+                "UPDATE account SET unread=unread+? WHERE name=? AND unread+?<=?",
+                (size, self._account, size, UNREAD_MAX_BYTES),
+            ).rowcount:
+                raise Fault("full")
+            self._forget(db, now)
             delivery_id = secrets.token_hex(24)
             db.execute(
                 """INSERT INTO delivery(id, address, sender, dedupe, digest, payload, created)
@@ -200,6 +229,26 @@ class Account:
                 (delivery_id, address, self._account, event["id"], digest, raw, now),
             )
             return {"delivery_id": delivery_id}
+
+    def _forget(self, db: sqlite3.Connection, now: float) -> None:
+        """Drop this account's oldest finished rows: those past their time or number."""
+        over = db.execute(
+            "SELECT finished-? FROM account WHERE name=?", (FINISHED_MAX, self._account)
+        ).fetchone()[0]
+        oldest = db.execute(
+            """SELECT seq, done FROM delivery WHERE sender=? AND done IS NOT NULL
+               ORDER BY done LIMIT 100""",
+            (self._account,),
+        ).fetchall()
+        gone = [
+            (row["seq"],)
+            for n, row in enumerate(oldest)
+            if n < over or row["done"] < now - _KEEP_DONE_SECS
+        ]
+        db.executemany("DELETE FROM delivery WHERE seq=?", gone)
+        db.execute(
+            "UPDATE account SET finished=finished-? WHERE name=?", (len(gone), self._account)
+        )
 
     def claim(self, *, address: str, lease_seconds: int = 60) -> dict | None:
         if type(lease_seconds) is not int or not 1 <= lease_seconds <= _LEASE_MAX_SECS:
@@ -241,6 +290,21 @@ class Account:
         """End *lease* on its row, which must be this account's, with one outcome."""
         now = self._store.clock()
         with self._store.transaction() as db:
+            if done:
+                # Later than each finished before it, also when the clock was set back:
+                # the oldest is the first to be forgotten.
+                last = db.execute(
+                    "SELECT max(done) FROM delivery WHERE sender=? AND done IS NOT NULL",
+                    (self._account,),
+                ).fetchone()[0]
+                now = max(now, math.nextafter(last or 0.0, math.inf))
+                # Before the event goes. A stale lease takes this back with the rest.
+                db.execute(
+                    """UPDATE account SET finished=finished+1, unread=unread-?-coalesce(
+                         (SELECT length(CAST(payload AS BLOB)) FROM delivery WHERE id=?), 0)
+                       WHERE name=?""",
+                    (_ROW_BYTES, _text(delivery_id), self._account),
+                )
             if not db.execute(
                 """UPDATE delivery SET lease=NULL, until=0, reason=?, attempt=attempt+?,
                      parked=?, done=?, payload=CASE WHEN ? THEN NULL ELSE payload END
@@ -258,6 +322,8 @@ class Account:
                 ),
             ).rowcount:
                 raise Fault("stale_lease")
+            if done:
+                self._forget(db, now)
 
     def ack(self, *, delivery_id: str, lease: str) -> None:
         self._settle(delivery_id, lease, done=True)
@@ -278,34 +344,62 @@ class Account:
             ).rowcount:
                 raise Fault("not_parked")
 
-    def backlog(self) -> dict:
-        inboxes = []
+    def backlog(self, *, address: str | None = None, after: str | None = None) -> dict:
+        at, seq = "", 0
+        if after is not None:
+            found = _CURSOR.fullmatch(after) if isinstance(after, str) else None
+            if not found:
+                raise Fault("invalid")
+            at, seq = found[1], int(found[2])
+        columns = "seq, id, sender, created, attempt, reason"
+        inboxes: list[dict] = []
+        left, cursor = _PAGE_ROWS, None
         with self._store.transaction(write=False) as db:
+            if address is not None:
+                self._own(db, address)
             for box in db.execute(
-                """SELECT i.address, i.name, count(d.id) AS pending, count(d.parked) AS parked
-                   FROM inbox i LEFT JOIN delivery d ON d.address=i.address AND d.done IS NULL
-                   WHERE i.owner=? GROUP BY i.address ORDER BY i.name""",
-                (self._account,),
+                """SELECT address, name FROM inbox
+                   WHERE owner=? AND address>=? AND address=coalesce(?, address)
+                   ORDER BY address LIMIT ?""",
+                (self._account, at, address, _PAGE_ROWS + 1),
             ).fetchall():
+                here = box["address"]
+                since = seq if here == at else 0
+                if left <= 0:
+                    cursor = f"{here}:0"
+                    break
+                left -= 1
+                waiting = "FROM delivery WHERE address=? AND done IS NULL AND parked IS NULL"
+                parked = "FROM delivery WHERE address=? AND parked IS NOT NULL"
                 first = db.execute(
-                    """SELECT id, sender, created, attempt, reason FROM delivery
-                       WHERE address=? AND done IS NULL AND parked IS NULL
-                       ORDER BY seq LIMIT 1""",
-                    (box["address"],),
+                    f"SELECT {columns} {waiting} ORDER BY seq LIMIT 1", (here,)
                 ).fetchone()
-                parked = db.execute(
-                    """SELECT id, sender, created, attempt, reason FROM delivery
-                       WHERE address=? AND parked IS NOT NULL ORDER BY seq LIMIT ?""",
-                    (box["address"], _PARKED_SHOWN),
+                rows = db.execute(
+                    f"SELECT {columns} {parked} AND seq>? ORDER BY seq LIMIT ?",
+                    (here, since, left + 1),
                 ).fetchall()
+                shown = rows[:left]
+                left -= len(shown)
                 inboxes.append(
                     {
-                        "address": box["address"],
+                        "address": here,
                         "key": box["name"],
-                        "waiting": box["pending"] - box["parked"],
-                        "first": dict(first) if first else None,
-                        "parked": box["parked"],
-                        "parked_rows": [dict(row) for row in parked],
+                        "waiting": db.execute(f"SELECT count(*) {waiting}", (here,)).fetchone()[0],
+                        "first": _shown(first) if first else None,
+                        "parked": db.execute(f"SELECT count(*) {parked}", (here,)).fetchone()[0],
+                        "parked_rows": [_shown(row) for row in shown],
                     }
                 )
-        return {"account": self._account, "inboxes": inboxes}
+                if len(rows) > len(shown):
+                    cursor = f"{here}:{shown[-1]['seq'] if shown else since}"
+                    break
+            used = db.execute(
+                "SELECT unread FROM account WHERE name=?", (self._account,)
+            ).fetchone()
+        return {
+            "account": self._account,
+            "used_bytes": used["unread"] if used else 0,
+            "limit_bytes": UNREAD_MAX_BYTES,
+            "inboxes": inboxes,
+            "next": cursor,
+        }

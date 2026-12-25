@@ -1,7 +1,7 @@
 """Send to an inbox, and look after one, from a shell.
 
 Name a provider with ``--db FILE --account NAME`` or ``--url URL --token-file FILE``, then
-``create KEY``, ``send ADDRESS`` (the event as JSON on stdin), ``backlog`` or
+``create KEY``, ``send ADDRESS`` (the event as JSON on stdin), ``backlog [ADDRESS]`` or
 ``requeue DELIVERY_ID``.
 """
 
@@ -14,8 +14,22 @@ import sys
 from pathlib import Path
 
 from .api import Fault, Port
-from .http import Remote, unique_keys
+from .http import _MAX_IN, Remote, unique_keys
 from .store import SqliteStore
+
+
+def _whole_backlog(port: Port, address: str | None) -> dict:
+    """Every page of a backlog as one, by inbox key."""
+    page = port.backlog(address=address)
+    boxes = {box["address"]: box for box in page["inboxes"]}
+    while page["next"] is not None:
+        page = port.backlog(address=address, after=page["next"])
+        for box in page["inboxes"]:
+            if box["address"] in boxes:
+                box["parked_rows"] = boxes[box["address"]]["parked_rows"] + box["parked_rows"]
+            boxes[box["address"]] = box
+    del page["next"]
+    return {**page, "inboxes": sorted(boxes.values(), key=lambda box: box["key"])}
 
 
 def main() -> None:
@@ -27,7 +41,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("create").add_argument("key")
     commands.add_parser("send").add_argument("address")
-    commands.add_parser("backlog")
+    commands.add_parser("backlog").add_argument("address", nargs="?")
     commands.add_parser("requeue").add_argument("delivery_id")
     args = parser.parse_args()
     try:
@@ -42,13 +56,17 @@ def main() -> None:
         if args.action == "create":
             result = port.ensure(key=args.key)
         elif args.action == "send":
-            event = json.load(sys.stdin, object_pairs_hook=unique_keys)
+            # JSON is UTF-8, whatever the console's code page is.
+            raw = sys.stdin.buffer.read(_MAX_IN + 1)
+            if len(raw) > _MAX_IN:
+                raise Fault("too_large")
+            event = json.loads(raw, object_pairs_hook=unique_keys)
             result = port.send(address=args.address, event=event)
         elif args.action == "backlog":
-            result = port.backlog()
+            result = _whole_backlog(port, args.address)
         else:
             port.requeue(delivery_id=args.delivery_id)
-        print(json.dumps(result, ensure_ascii=False))
+        print(json.dumps(result))
     except Fault as exc:
         parser.exit(1, f"{exc.code}\n")
     except (ValueError, OSError, sqlite3.Error, RecursionError) as exc:

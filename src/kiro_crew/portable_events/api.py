@@ -23,10 +23,15 @@ class Fault(Exception):
 
 class Port(Protocol):
     def ensure(self, *, key: str) -> dict:
-        """Create or reopen this account's inbox *key*: ``{address, key}``."""
+        """Create or reopen this account's inbox *key*: ``{address, key}``.
+
+        ``full`` when the account has all the inboxes it may."""
 
     def send(self, *, address: str, event: dict) -> dict:
-        """``{delivery_id}`` once the event is stored; a repeat answers the same id."""
+        """``{delivery_id}`` once the event is stored; a repeat answers the same id.
+
+        ``full`` while the account's unread events take all the room it has: nothing of
+        this one is stored, so send it again later. A repeat of a stored one still works."""
 
     def claim(self, *, address: str, lease_seconds: int = 60) -> dict | None:
         """Lease the first waiting row. None while it is leased: order is kept.
@@ -45,5 +50,8 @@ class Port(Protocol):
     def requeue(self, *, delivery_id: str) -> None:
         """Put a parked row back in its old place."""
 
-    def backlog(self) -> dict:
-        """What waits in this account's inboxes, and why."""
+    def backlog(self, *, address: str | None = None, after: str | None = None) -> dict:
+        """What waits in this account's inboxes (or in *address*), why, and the room used.
+
+        One page. Pass its ``next`` as *after* for the following one, until it is None. An
+        inbox with many parked rows is in several pages, each with other ``parked_rows``."""

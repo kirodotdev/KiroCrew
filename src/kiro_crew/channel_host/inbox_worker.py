@@ -141,6 +141,7 @@ async def _receive(
             return None
     except (OSError, sqlite3.Error) as exc:
         # The disk's fault, not the row's: parking would set aside every row in turn.
+        # A chat that can be read but is damaged raises another error, which counts.
         logger.warning("inbox %s: %s", name, exc)
         return NotNow(f"{type(exc).__name__} on this host")
     if not _turns_admitted(state):

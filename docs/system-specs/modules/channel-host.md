@@ -1201,8 +1201,19 @@ address split its messages, and each knows only what its own chats hold.
 
 **Send.** `... send ADDRESS` takes `{"id", "type", "data"}` as JSON on stdin, at most
 32 KB. The same id with the same content is one delivery and answers the same
-`delivery_id`, also after it was read (for 14 days). The same id with other content is
-refused (`conflict`).
+`delivery_id`, also after it was read (for 14 days, and for the account's last 50,000
+messages). The same id with other content is refused (`conflict`).
+
+**Limits.** An account keeps at most 64 MiB of unread messages (parked ones included, and
+1 KB more for each) and 1,000 inboxes, so one stuck session cannot fill the disk for
+other accounts. Past that, `send` and `create` answer `full` and store nothing: the
+sender keeps the message and sends it again later. Repeats of stored messages, reading
+and `requeue` go on. The limits are constants of `portable_events/store.py`. The service
+takes 64 connections at once, for at most 30 s each; more wait their turn. So 64 stuck
+callers hold up a worker for 30 s and the pause before its next try. A call that is cut
+off is not done, nor is a `claim` whose caller left while it waited: the caller makes it
+again.
+An inbox cannot be deleted, so an account with 1,000 of them can make no more: reuse a key.
 
 **Service.** `python -m kiro_crew.portable_events.http --db FILE --tokens FILE --port N`
 serves the same calls. It binds loopback only: reach it from another machine through an
@@ -1218,12 +1229,13 @@ reach of agents. A token change needs a restart of the service.
 |---|---|---|
 | None | the chat holds the message on disk: a turn started, now or on an earlier try | done, body removed |
 | `NotNow(reason)` | session closed, busy, paused, not permitted, gateway stopping or its memory not prepared, disk error | stays first, for as long as it takes; never counts towards parking |
-| an exception | something is wrong with this row | tried 5 times, then parked with its body; a try lost in a crash does not count |
+| an exception | something is wrong with this row, or the saved chat it is looked for in is damaged | tried 5 times, then parked with its body; a try lost in a crash does not count |
 
 - Rows go in order. A leased row holds the ones behind it, for at most 60 s after a
   crash.
-- `backlog` shows for each inbox how many wait, the first one with the reason it waits,
-  and the parked ones. `requeue DELIVERY_ID` puts a parked row back in its old place.
+- `backlog [ADDRESS]` shows the room used and, for each inbox, how many wait, the first
+  one with the reason it waits, and the parked ones. The call answers in pages (`next`,
+  passed back as `after`); the shell command reads them all. `requeue DELIVERY_ID` puts a parked row back in its old place.
 - The turn is untrusted, as a chat message from an unlisted sender is
   ([Inbound](#inbound)). The text names the sender's account and the delivery id.
 - The session key is all the setting names. The `mcp` ceiling is asked about
@@ -1242,16 +1254,17 @@ that the worker asks what the chat's own queue asks
 
 **A repeat.** The user row of the turn carries the delivery id
 (`session_deliver.DELIVERY_ID_META_KEY`, reserved, so no client can write it). A
-delivery whose id the chat already holds, in its window or in its saved transcript, is
+delivery whose id the chat already holds, in its window or in its current rows on disk, is
 acknowledged with no second turn.
 That covers a failed or lost ack, a slow save and a gateway that died after the save. A
 message can still run twice when:
 
 - the gateway dies between the start of the turn and the save of its row;
-- the row left the chat before the ack: cleared, rewound or deleted;
+- the row left the chat before the ack: cleared, rewound or deleted, or moved to the
+  archive because the chat grew long in between;
 - the inbox was pointed at another session between the two tries;
 - the chat closed and could not be saved within 120 s;
-- its sender sends the same id again more than 14 days after it was read.
+- its sender sends the same id again more than 14 days, or 50,000 messages, after it was read.
 
 **The file.** `user_version` is `major * 100 + minor` beside an application id. A build
 opens every minor of its own major, so a later minor may only add tables and nullable

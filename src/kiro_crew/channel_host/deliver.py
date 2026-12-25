@@ -429,9 +429,9 @@ async def deliver_to_session(
     launch flag, and never for anyone else's words.
     *delivery_id* (with *admit*) names a message its source may hand over again: the
     row it starts a turn with carries the id, and a chat that holds that row answers
-    True once the row is on disk, with no second turn. Before a turn starts the whole
-    saved transcript is read too: another tab of the session, or a long chat, holds a
-    window without the row.
+    True once the row is on disk, with no second turn. Before a turn starts the saved
+    chat is read too, without its archive: another tab of the session, or a long chat,
+    holds a window without the row.
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
@@ -468,6 +468,8 @@ async def deliver_to_session(
         slot._dirty = True
         return await _saved(state, slot, session_key)
     if delivery_id:
+        if slot.running or crew_pause.holds_slot(slot):
+            return False  # It cannot start now, so the search can wait too.
         key = slot_history_key(slot)
         if await asyncio.to_thread(_row_on_disk, state.conversation_log, key, delivery_id):
             return True
@@ -557,20 +559,16 @@ def _holds_delivery(rows: Iterable[dict[str, Any]], delivery_id: str) -> bool:
 
 
 def _row_on_disk(log: Any, key: str, delivery_id: str) -> bool:
-    """Whether the saved transcript *key* holds the row of *delivery_id*. Blocking.
+    """Whether the saved chat *key* holds the row of *delivery_id*. Blocking.
 
-    The live file first, then what rotation moved out of it, so a rotation in between
-    hides nothing. ``OSError`` for one that cannot be read: that is no answer.
+    Its current rows only. One that rotation has moved to the archive is not found, and
+    its message runs again: that needs a lost ack and a long chat in between.
     """
     if log is None:
         return False
-    try:
-        live = log.read_newest_first(
-            key, lambda rows: _holds_delivery(rows, delivery_id), chained=True
-        )
-        return live or _holds_delivery(log.read_rotated_messages_chained(key), delivery_id)
-    except ValueError as exc:
-        raise OSError("the saved transcript cannot be read") from exc
+    return bool(
+        log.read_newest_first(key, lambda rows: _holds_delivery(rows, delivery_id), chained=True)
+    )
 
 
 async def _steer_settled(slot: Any) -> None:

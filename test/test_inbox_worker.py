@@ -400,36 +400,65 @@ async def _saved_but_not_acked(crew: Crew) -> None:
     crew.now += 61
 
 
-def _refuse(**kwargs: Any) -> None:
+def _refuse(*args: Any, **kwargs: Any) -> None:
     raise sqlite3.OperationalError("database is locked")
 
 
 @pytest.mark.asyncio
-async def test_a_row_rotated_into_the_archive_is_found(crew: Crew) -> None:
+async def test_a_row_rotated_into_the_archive_runs_again(crew: Crew) -> None:
+    """The known limit of the search, which reads the chat's current rows only."""
     await _saved_but_not_acked(crew)
     log = crew.state.conversation_log
-    rows = log.read_messages(KEY)
-    crew.patch.setattr(log, "read_newest_first", lambda key, consume, chained: consume(iter(())))
-    crew.patch.setattr(log, "read_rotated_messages_chained", lambda key: rows)
-    assert await crew.step() is True and len(crew.turns) == 1
+    crew.patch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 1000)
+    for n in range(20):
+        log.append(KEY, "user", f"{n} " + "later " * 20)
+    crew.patch.setattr(log._read_projection, "read_rotated_messages", _refuse)
+    assert await crew.step() is True and len(crew.turns) == 2
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault", [OSError("disk"), UnicodeDecodeError("utf-8", b"x", 0, 1, "bad")])
-async def test_an_unreadable_transcript_holds_the_message_and_parks_nothing(
-    crew: Crew, fault: Exception
+async def test_a_disk_that_cannot_be_read_holds_the_message_and_parks_nothing(
+    crew: Crew,
 ) -> None:
     await _saved_but_not_acked(crew)
-
-    def broken(*args: Any, **kwargs: Any) -> Any:
-        raise fault
-
     with crew.patch.context() as patch:
-        patch.setattr(crew.state.conversation_log, "read_newest_first", broken)
+        patch.setattr(crew.state.conversation_log, "read_newest_first", _broken(OSError("disk")))
         for _ in range(worker.MAX_TRIES * 2):
             assert await crew.step() is False
     assert crew.first()["attempt"] == 0 and len(crew.turns) == 1
     assert await crew.step() is True and len(crew.turns) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_damaged_chat_parks_the_message_as_any_error_does(crew: Crew) -> None:
+    await _saved_but_not_acked(crew)
+    bad = UnicodeDecodeError("utf-8", b"x", 0, 1, "bad")
+    with crew.patch.context() as patch:
+        patch.setattr(crew.state.conversation_log, "read_newest_first", _broken(bad))
+        for _ in range(worker.MAX_TRIES - 1):
+            assert await crew.step() is False
+        assert await crew.step() is True
+    box = crew.port.backlog()["inboxes"][0]
+    assert (box["waiting"], box["parked"], len(crew.turns)) == (0, 1, 1)
+    crew.port.requeue(delivery_id=box["parked_rows"][0]["id"])
+    assert await crew.step() is True and len(crew.turns) == 1
+
+
+def _broken(fault: Exception) -> Any:
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise fault
+
+    return broken
+
+
+@pytest.mark.asyncio
+async def test_a_busy_chat_is_not_searched(crew: Crew) -> None:
+    slot = crew.open()
+    crew.send("one")
+    crew.patch.setattr(crew.state.conversation_log, "read_newest_first", _refuse)
+    crew.patch.setattr(type(slot), "running", True)
+    assert await crew.step() is False
+    assert crew.first()["reason"] == "the session runs a turn"
 
 
 @pytest.mark.asyncio

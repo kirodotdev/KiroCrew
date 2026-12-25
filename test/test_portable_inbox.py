@@ -7,13 +7,16 @@ import http.client
 import json
 import logging
 import os
+import socket
 import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,7 +27,7 @@ from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.portable_events.http import Remote, read_tokens, serve
 from kiro_crew.portable_events.store import SqliteStore
 from kiro_crew.portable_events.worker import MAX_TRIES, Message, NotNow, dispatch_one
-from kiro_crew.testing.wait import default_timeout
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 EVENT = {"id": "one", "type": "deploy.done", "data": {"text": "hello 雪"}}
 TOKENS = {"a" * 40: "alice", "b" * 40: "bob"}
@@ -39,16 +42,22 @@ class Clock:
 
 
 @contextlib.contextmanager
-def running(store: SqliteStore) -> Iterator[str]:
+def serving(store: SqliteStore) -> Iterator[Any]:
     server = serve(0, store, TOKENS)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}"
+        yield server
     finally:
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+@contextlib.contextmanager
+def running(store: SqliteStore) -> Iterator[str]:
+    with serving(store) as server:
+        yield f"http://127.0.0.1:{server.server_port}"
 
 
 @pytest.fixture
@@ -437,6 +446,412 @@ def test_the_shell_command_sends_and_inspects(tmp_path: Path) -> None:
     assert box["waiting"] == 1 and box["first"]["id"] == sent["delivery_id"]
     refused = run(*local, "send", "elsewhere", stdin=json.dumps(EVENT))
     assert (refused.returncode, refused.stderr) == (1, "forbidden\n")
+
+
+def test_the_shell_command_works_on_any_code_page(tmp_path: Path) -> None:
+    def run(*args: str, stdin: bytes = b"") -> Any:
+        done = subprocess.run(
+            [sys.executable, "-m", "kiro_crew.portable_events", *local, *args],
+            input=stdin,
+            capture_output=True,
+            env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"},
+            timeout=default_timeout(),
+            cwd=tmp_path,
+        )
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout)
+
+    local = ("--db", str(tmp_path / "inbox.db"), "--account", "alice")
+    alice = SqliteStore(tmp_path / "inbox.db").for_account("alice")
+    made = run("create", "雪")
+    assert made == alice.ensure(key="雪")
+    run("send", made["address"], stdin=json.dumps(EVENT, ensure_ascii=False).encode())
+    row = alice.claim(address=made["address"])
+    assert row is not None and row["event"] == EVENT
+
+
+def unread(store: SqliteStore, name: str) -> tuple[int, int, int]:
+    """The account's counter, what its rows come to, and how many finished rows it has."""
+    with store.transaction() as db:
+        kept = db.execute("SELECT unread, finished FROM account WHERE name=?", (name,)).fetchone()
+        rows = db.execute("SELECT payload, done FROM delivery WHERE sender=?", (name,)).fetchall()
+    bodies = [row["payload"] for row in rows if row["done"] is None]
+    size = sum(len(body.encode()) + store_mod._ROW_BYTES for body in bodies)
+    assert kept["finished"] == len(rows) - len(bodies)
+    return kept["unread"], size, kept["finished"]
+
+
+def test_a_full_account_refuses_only_new_messages(
+    account: Any, store: SqliteStore, monkeypatch: Any
+) -> None:
+    alice, bob = account("alice"), account("bob")
+    stuck, other = (alice.ensure(key=key)["address"] for key in ("stuck", "other"))
+
+    def event(name: str) -> dict:
+        return {**EVENT, "id": name}
+
+    first = alice.send(address=stuck, event=event("1"))
+    room = unread(store, "alice")[0]
+    monkeypatch.setattr(store_mod, "UNREAD_MAX_BYTES", 2 * room)
+    alice.send(address=stuck, event=event("2"))
+    for address in (stuck, other):
+        assert fault(alice.send, address=address, event=event("3")) == "full"
+    assert alice.send(address=stuck, event=event("1")) == first
+    bob.send(address=bob.ensure(key="k")["address"], event=event("3"))
+    page = alice.backlog()
+    assert (page["used_bytes"], page["limit_bytes"]) == (2 * room, 2 * room)
+    # A parked row keeps its body, so it still counts. A finished one does not.
+    alice.park(**held(alice.claim(address=stuck)), reason="bad")
+    assert fault(alice.send, address=other, event=event("3")) == "full"
+    alice.requeue(delivery_id=first["delivery_id"])
+    row = alice.claim(address=stuck)
+    alice.ack(**held(row))
+    assert fault(alice.ack, **held(row)) == "stale_lease"
+    alice.send(address=other, event=event("3"))
+    assert fault(alice.send, address=other, event=event("4")) == "full"
+    assert unread(store, "alice") == (2 * room, 2 * room, 1)
+
+
+def test_an_account_has_a_limit_of_inboxes(account: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(store_mod, "INBOXES_MAX", 1)
+    alice = account("alice")
+    made = alice.ensure(key="one")
+    assert fault(alice.ensure, key="two") == "full"
+    assert alice.ensure(key="one") == made
+    account("bob").ensure(key="two")
+
+
+def test_only_the_last_finished_rows_are_kept(
+    store: SqliteStore, clock: Clock, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(store_mod, "FINISHED_MAX", 2)
+    alice, bob = store.for_account("alice"), store.for_account("bob")
+    for port in (alice, bob):
+        address = port.ensure(key="k")["address"]
+        for n in range(4 if port is alice else 1):
+            clock.now += 1
+            port.send(address=address, event={**EVENT, "id": str(n)})
+            port.ack(**held(port.claim(address=address)))
+    with store.transaction() as db:
+        left = db.execute("SELECT sender, dedupe FROM delivery ORDER BY seq").fetchall()
+    assert [tuple(row) for row in left] == [("alice", "2"), ("alice", "3"), ("bob", "0")]
+    assert unread(store, "alice") == (0, 0, 2)
+
+
+def test_a_clock_set_back_does_not_forget_the_newest_row(
+    store: SqliteStore, clock: Clock, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(store_mod, "FINISHED_MAX", 2)
+    alice = store.for_account("alice")
+    address = alice.ensure(key="k")["address"]
+    for n, step in enumerate((0, 1, -5000, 0)):
+        clock.now += step
+        event = {**EVENT, "id": str(n)}
+        sent = alice.send(address=address, event=event)
+        alice.ack(**held(alice.claim(address=address)))
+        assert alice.send(address=address, event=event) == sent
+    assert unread(store, "alice") == (0, 0, 2)
+
+
+def everything(port: Port, **args: Any) -> tuple[list[dict], dict[str, list[str]]]:
+    """All pages of a backlog, and the parked ids of each inbox in the order shown."""
+    pages, parked, after = [], {}, None
+    while True:
+        page = port.backlog(**args, after=after)
+        pages.append(page)
+        for box in page["inboxes"]:
+            parked.setdefault(box["key"], []).extend(row["id"] for row in box["parked_rows"])
+        after = page["next"]
+        if after is None:
+            return pages, parked
+
+
+@pytest.mark.parametrize("size", [2, 3, 4, 5, 100])
+def test_every_page_size_shows_each_inbox_and_parked_row_once(
+    store: SqliteStore, monkeypatch: Any, size: int
+) -> None:
+    monkeypatch.setattr(store_mod, "_PAGE_ROWS", size)
+    alice = store.for_account("alice")
+    want: dict[str, list[str]] = {}
+    for key, count in {"a": 0, "b": 5, "c": 1, "d": 0, "e": 3}.items():
+        address = alice.ensure(key=key)["address"]
+        want[key] = []
+        for n in range(count):
+            alice.send(address=address, event={**EVENT, "id": f"{key}{n}"})
+            row = alice.claim(address=address)
+            alice.park(**held(row), reason="bad")
+            want[key].append(row["delivery_id"])
+    pages, parked = everything(alice)
+    assert parked == want
+    assert all(len(page["inboxes"]) <= size for page in pages)
+    only_b = alice.ensure(key="b")["address"]
+    assert everything(alice, address=only_b)[1] == {"b": want["b"]}
+
+
+def test_a_backlog_takes_only_its_own_address_and_a_real_cursor(account: Any) -> None:
+    alice, bob = account("alice"), account("bob")
+    theirs = bob.ensure(key="k")["address"]
+    assert fault(alice.backlog, address=theirs) == "forbidden"
+    for bad in ("", "x", theirs, f"{theirs}:-1", f"{theirs}:" + "9" * 30, 5):
+        assert fault(alice.backlog, after=bad) == "invalid"
+    # Another account's cursor shows nothing of that account.
+    assert alice.backlog(after=f"{theirs}:0")["inboxes"] == []
+
+
+def test_the_largest_backlog_is_read_in_small_answers(tmp_path: Path) -> None:
+    # A control character is the longest in JSON: six bytes for one.
+    name = "x" + "\x01" * 511
+    store = SqliteStore(tmp_path / "inbox.db")
+    alice = store.for_account(name)
+    alice.ensure(key="first")
+    boxes, rows = 1000, 2000
+    with store.transaction() as db:
+        for n in range(1, boxes):
+            db.execute(
+                "INSERT INTO inbox VALUES(?,?,?)", (f"{n:048x}", name, f"{n:04}" + "\x01" * 508)
+            )
+        db.executemany(
+            """INSERT INTO delivery(id, address, sender, dedupe, digest, created, reason, parked)
+               VALUES(?,?,?,?,'',1e9/3,?,1)""",
+            [(f"{n:048x}", f"{7:048x}", name, str(n), "\x01" * 200) for n in range(rows)],
+        )
+    pages, parked = everything(alice)
+    assert len(parked) == boxes
+    assert sorted(len(ids) for ids in parked.values())[-2:] == [0, rows]
+    largest = max(len(service._encode({"result": page})) for page in pages)
+    assert largest < service._MAX_OUT // 4
+
+
+def test_the_shell_command_reads_every_page(tmp_path: Path, monkeypatch: Any, capsys: Any) -> None:
+    from kiro_crew.portable_events import __main__ as shell
+
+    monkeypatch.setattr(store_mod, "_PAGE_ROWS", 2)
+    alice = SqliteStore(tmp_path / "inbox.db").for_account("alice")
+    ids = []
+    for key in ("b", "a"):
+        address = alice.ensure(key=key)["address"]
+        for n in range(5):
+            alice.send(address=address, event={**EVENT, "id": str(n)})
+            row = alice.claim(address=address)
+            alice.park(**held(row), reason="bad")
+            ids.append(row["delivery_id"])
+
+    def shown(*args: str) -> dict:
+        local = ["--db", str(tmp_path / "inbox.db"), "--account", "alice"]
+        monkeypatch.setattr(sys, "argv", ["x", *local, "backlog", *args])
+        shell.main()
+        return json.loads(capsys.readouterr().out)
+
+    boxes = shown()["inboxes"]
+    assert [box["key"] for box in boxes] == ["a", "b"]
+    assert [[row["id"] for row in box["parked_rows"]] for box in boxes] == [ids[5:], ids[:5]]
+    assert [box["key"] for box in shown(address)["inboxes"]] == ["a"]
+
+
+def test_a_row_from_a_service_has_the_limits_of_a_local_one(monkeypatch: Any) -> None:
+    good = {"delivery_id": "d", "lease": "l", "sender": "s", "event": EVENT, "attempt": 1}
+    port = Remote("http://127.0.0.1:1", "a" * 40)
+    answer: Any = good
+    monkeypatch.setattr(port, "_call", lambda name, **args: answer)
+    assert port.claim(address="x") == good
+    for change in (
+        {"delivery_id": "d" * 600},
+        {"sender": "s" * 600},
+        {"lease": None},
+        {"attempt": "1"},
+        {"event": {**EVENT, "type": "t" * 600}},
+        {"event": {**EVENT, "data": {"text": "x" * 40_000}}},
+    ):
+        answer = {**good, **change}
+        assert fault(port.claim, address="x") == "unavailable"
+    answer = []
+    assert fault(port.claim, address="x") == "unavailable"
+
+
+@pytest.mark.parametrize("cursor", ["b" * 48 + ":5", "b" * 48 + ":4", "a" * 48 + ":9", "x", 5])
+def test_a_service_whose_pages_go_nowhere_is_refused(monkeypatch: Any, cursor: Any) -> None:
+    port = Remote("http://127.0.0.1:1", "a" * 40)
+    monkeypatch.setattr(port, "_call", lambda name, **args: {"inboxes": [], "next": cursor})
+    assert fault(port.backlog, after="b" * 48 + ":5") == "unavailable"
+
+
+@pytest.mark.parametrize("error", ["x" * 5000, "two\nlines", "Bearer secret", ""])
+def test_only_a_short_code_is_taken_from_a_service(
+    store: SqliteStore, monkeypatch: Any, error: str
+) -> None:
+    def refuse(self: Any, **args: Any) -> None:
+        raise Fault(error)
+
+    monkeypatch.setattr(store_mod.Account, "ensure", refuse)
+    with running(store) as url:
+        assert fault(Remote(url, "a" * 40, timeout=default_timeout()).ensure, key="k") == (
+            "unavailable"
+        )
+
+
+def test_a_call_with_a_short_body_is_not_done(store: SqliteStore) -> None:
+    """What came is whole JSON, but less than was promised."""
+    alice = store.for_account("alice")
+    alice.ensure(key="k")
+    with serving(store) as server:
+        at = ("127.0.0.1", server.server_port)
+        with socket.create_connection(at, timeout=default_timeout()) as conn:
+            body = b'{"key": "other"}'
+            head = f"POST /v1/ensure HTTP/1.0\r\nAuthorization: Bearer {'a' * 40}\r\n"
+            head += f"Content-Type: application/json\r\nContent-Length: {len(body) + 1}\r\n\r\n"
+            conn.sendall(head.encode() + body)
+            conn.shutdown(socket.SHUT_WR)
+            assert conn.recv(4096).startswith(b"HTTP/1.0 400")
+    assert [box["key"] for box in alice.backlog()["inboxes"]] == ["k"]
+
+
+def test_a_caller_that_sends_slowly_is_ended(store: SqliteStore, monkeypatch: Any) -> None:
+    monkeypatch.setattr(service, "_CONNECTIONS_MAX", 1)
+    monkeypatch.setattr(service, "_CONNECTION_SECS", 0)
+    with running(store) as url:
+        at = ("127.0.0.1", int(url.rsplit(":", 1)[1]))
+        with socket.create_connection(at, timeout=default_timeout()) as slow:
+            slow.sendall(b"POST /v1/ensure HTTP/1.0\r\nX-Slow: ")
+            slow.setblocking(False)
+
+            def ended() -> bool:
+                try:
+                    slow.sendall(b"x")
+                    return slow.recv(1) == b""
+                except BlockingIOError:
+                    return False
+                except OSError:
+                    return True
+
+            wait_until(ended)
+        # Its place is free again.
+        monkeypatch.setattr(service, "_CONNECTION_SECS", default_timeout())
+        assert Remote(url, "a" * 40, timeout=default_timeout()).ensure(key="k")["address"]
+
+
+@contextlib.contextmanager
+def all_places_stuck(store: SqliteStore, monkeypatch: Any, clock: Clock) -> Iterator[Any]:
+    """The service with each place taken by half a call, on the test's own clock."""
+    clocked = SimpleNamespace(monotonic=clock)
+    monkeypatch.setattr(service, "time", clocked)
+    body = json.dumps({"address": "a" * 48, "event": EVENT}).encode()
+    head = f"POST /v1/send HTTP/1.0\r\nAuthorization: Bearer {'a' * 40}\r\n".encode()
+    head += b"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body)
+    with serving(store) as server, contextlib.ExitStack() as opened:
+        # Without the shorter limit on a silent caller: a slow one never meets it.
+        monkeypatch.setattr(server.RequestHandlerClass, "timeout", None)
+        at = ("127.0.0.1", server.server_port)
+        for _ in range(service._CONNECTIONS_MAX):
+            conn = opened.enter_context(socket.create_connection(at, timeout=default_timeout()))
+            conn.sendall(head + body[: len(body) // 2])
+        wait_until(lambda: len(server._since) == service._CONNECTIONS_MAX)
+        yield server
+
+
+def test_stuck_callers_hold_a_worker_no_longer_than_their_limit(
+    store: SqliteStore, clock: Clock, monkeypatch: Any
+) -> None:
+    alice = store.for_account("alice")
+    address = alice.ensure(key="k")["address"]
+    alice.send(address=address, event=EVENT)
+    with (
+        all_places_stuck(store, monkeypatch, clock) as server,
+        ThreadPoolExecutor(1) as pool,
+    ):
+        url = f"http://127.0.0.1:{server.server_port}"
+        remote = Remote(url, "a" * 40, timeout=default_timeout())
+
+        def work() -> None:
+            remote.ack(**held(remote.claim(address=address)))
+
+        stuck = dict(server._since)
+        worked = pool.submit(work)
+        clock.now += service._CONNECTION_SECS
+        server.service_actions()
+        assert server._since == stuck and not worked.done()
+        clock.now += 0.001
+        worked.result(timeout=default_timeout())
+        box = alice.backlog()["inboxes"][0]
+        # The half calls stored nothing, and the inbox is empty: its one row was acked.
+        assert (box["waiting"], alice.backlog()["used_bytes"]) == (0, 0)
+
+
+@pytest.mark.parametrize("call", ["send", "ack"])
+def test_a_caller_that_is_cut_off_loses_nothing(
+    store: SqliteStore, clock: Clock, monkeypatch: Any, call: str
+) -> None:
+    """Its call is cut half sent. It makes the same call again."""
+    monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=clock))
+    alice = store.for_account("alice")
+    address = alice.ensure(key="k")["address"]
+    args: dict[str, Any] = {"address": address, "event": EVENT}
+    if call == "ack":
+        alice.send(**args)
+        args = held(alice.claim(address=address))
+    body = json.dumps(args).encode()
+    with serving(store) as server:
+        monkeypatch.setattr(server.RequestHandlerClass, "timeout", None)
+        with socket.create_connection(("127.0.0.1", server.server_port)) as conn:
+            conn.settimeout(default_timeout())
+            head = f"POST /v1/{call} HTTP/1.0\r\nAuthorization: Bearer {'a' * 40}\r\n"
+            head += f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
+            conn.sendall(head.encode() + body[:-5])
+            wait_until(lambda: len(server._since) == 1)
+            clock.now += service._CONNECTION_SECS + 1
+            with contextlib.suppress(ConnectionResetError):
+                while conn.recv(4096):
+                    pass
+        wait_until(lambda: not server._since)
+        assert alice.backlog()["inboxes"][0]["waiting"] == (1 if call == "ack" else 0)
+        remote = Remote(
+            f"http://127.0.0.1:{server.server_port}", "a" * 40, timeout=default_timeout()
+        )
+        getattr(remote, call)(**args)
+    row = alice.claim(address=address)
+    assert (row is None) if call == "ack" else (row["event"] == EVENT)
+
+
+def test_a_call_whose_caller_left_is_not_done(
+    store: SqliteStore, clock: Clock, monkeypatch: Any
+) -> None:
+    """A worker gives up while it waits for a place. Its claim must not lease the row."""
+    alice = store.for_account("alice")
+    address = alice.ensure(key="k")["address"]
+    alice.send(address=address, event=EVENT)
+    body = json.dumps({"address": address}).encode()
+    with all_places_stuck(store, monkeypatch, clock) as server:
+        with socket.create_connection(("127.0.0.1", server.server_port)) as conn:
+            head = f"POST /v1/claim HTTP/1.0\r\nAuthorization: Bearer {'a' * 40}\r\n"
+            head += f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
+            conn.sendall(head.encode() + body)
+        clock.now += service._CONNECTION_SECS + 1
+        url = f"http://127.0.0.1:{server.server_port}"
+        remote = Remote(url, "a" * 40, timeout=default_timeout())
+        # Behind the one that left, so that one was looked at first.
+        assert remote.backlog()["inboxes"][0]["waiting"] == 1
+        wait_until(lambda: not server._since)
+        assert remote.claim(address=address) is not None
+
+
+def test_the_service_works_on_a_few_calls_at_once(store: SqliteStore, monkeypatch: Any) -> None:
+    monkeypatch.setattr(service, "_CONNECTIONS_MAX", 2)
+    lock, now, most = threading.Lock(), 0, 0
+
+    def slow_backlog(self: Any, **args: Any) -> dict:
+        nonlocal now, most
+        with lock:
+            now += 1
+            most = max(most, now)
+        time.sleep(0.05)  # The work of one call.
+        with lock:
+            now -= 1
+        return {"next": None}
+
+    monkeypatch.setattr(store_mod.Account, "backlog", slow_backlog)
+    with running(store) as url, ThreadPoolExecutor(8) as pool:
+        port = Remote(url, "a" * 40, timeout=default_timeout())
+        assert list(pool.map(lambda _: port.backlog(), range(8))) == [{"next": None}] * 8
+    assert 1 <= most <= 2
 
 
 def test_the_service_starts_without_the_gateway(tmp_path: Path) -> None:
