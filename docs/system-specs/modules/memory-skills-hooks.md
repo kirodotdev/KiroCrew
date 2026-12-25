@@ -10447,7 +10447,20 @@ exclude). To keep it off the per-message filesystem/config hot path:
   asks `extra_skills()` again, screened as at construction
   (`_refresh_edition_paths`). A changed answer replaces the edition roots and
   retires the lists the same way, and that walk stops, since the one it queues walks
-  the new roots; an unchanged answer or a failed lookup changes nothing. The
+  the new roots; an unchanged answer or a failed lookup changes nothing.
+  The same refresh re-reads `agent_owned_skill_roots()`: the edition roots whose
+  skills came with an installed agent, not with an install the person made for
+  every agent (`skills_discovery._agent_owned_keys`). A session that maps no skills
+  leaves those skills out of its skill directory, `skill_search`, `$skill` reads,
+  triggered and always-loaded skills (the `only=None` branch of
+  `catalog._scoped_entries`, the unmapped branch in
+  `context_assembly/turn_message_skills.py`, the unrestricted branch of
+  `delivery._legacy_context`), and an exact `$skill` read while the first catalog
+  build runs refuses a file under such a root (`skills_discovery._agent_owned_path`
+  in `search._exact_read_while_building`). An agent that maps such a skill by `skill://`
+  still gets it, the Skills page still lists it, and a key whose winning copy
+  sits in another root (`~/.kiro/skills`, the data home) stays. Only a root the
+  loader took from `extra_skills()` counts; a failed lookup leaves nothing out. The
   configured list keeps its identity, which the gateway's boot adoption checks;
 - exactly **one** SEL audit event is emitted for the matched set (skipped
   entirely when nothing matched, the common case), not one per skill scanned.
