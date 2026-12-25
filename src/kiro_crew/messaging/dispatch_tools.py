@@ -50,6 +50,29 @@ TOOLLESS_TURN_AGENT = "kirocrew-guest"
 TOOLLESS_TURN_REFUSAL_NOTE = "This account cannot answer you on its current setup. Ask its owner."
 
 
+async def toolless_prompt_agent(agent: str) -> str:
+    """The agent whose own prompt a ``deny_all_tools`` turn's message carries.
+
+    An agent the owner wrote keeps its text, because it can hold what the sender asks
+    about (opening hours, prices): a named agent, and the default agent once the owner has
+    a ``prompt.md`` of their own. The shipped default prompt teaches tools, files and jobs
+    that a session on :data:`TOOLLESS_TURN_AGENT` does not have, so its place goes to the
+    tool-less agent's own prompt. So does that of a ``prompt.md`` that cannot be read,
+    which the message builder would replace with the shipped one.
+    """
+    from kiro_crew.agent import _user_prompt_path
+    from kiro_crew.agent_files import is_kirocrew_default_agent
+    from kiro_crew.hooks import safe_read_file
+
+    if agent and not is_kirocrew_default_agent(agent):
+        return agent
+    try:
+        own_prompt = await asyncio.to_thread(safe_read_file, str(_user_prompt_path()))
+    except (OSError, UnicodeDecodeError):
+        own_prompt = ""
+    return (agent or "kirocrew") if own_prompt else TOOLLESS_TURN_AGENT
+
+
 def toolless_turns_supported(backend: str) -> bool:
     """Whether a ``deny_all_tools`` turn can be driven on *backend* at all.
 
