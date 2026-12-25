@@ -879,6 +879,7 @@ MCP_MATE_SCHEMAS: dict[str, ToolSchema] = {
             FieldSpec("answers", list, required=True, item_type=dict, max_items=4),
             FieldSpec("later_send", str, max_len=600),
             FieldSpec("body_html", str, max_len=128 * 1024),
+            FieldSpec("chart", dict),
             FieldSpec("look", str, allowed=frozenset({"paper", "ledger", "letter"})),
         ],
     ),

@@ -129,3 +129,62 @@ describe('a card that opens while the row slides it into view', () => {
     for (const steps of [growth('k12'), growth('k12', 11, 'k13')]) expect(Math.max(...steps)).toBeLessThan(own * 1.15 + 2)
   })
 })
+
+describe('a window whose row is narrower than an open card', () => {
+  const was = { ...AREA }
+  beforeEach(() => { Object.assign(AREA, { l: 0, r: 600 }) })
+  afterEach(() => { Object.assign(AREA, was) })
+
+  it('grows to its full width and back with no jump on the last or the first frame', () => {
+    const { host, parts } = page(['a', 'b', 'c', 'd', 'e'])
+    const card = (parts.get('a') as CardParts).card, width = () => card.getBoundingClientRect().width
+    const d = new RowMotion()
+    const record = () => {
+      const ws = [width()]
+      for (let i = 0; i < 60 && d.busy; i++) { vi.advanceTimersByTime(16); ws.push(width()) }
+      return ws.slice(1).map((v, i) => Math.abs(v - ws[i]))
+    }
+    d.go(host, { id: 'a', W: 420, H: 214 })
+    const open = record()
+    expect(width()).toBeCloseTo(420, 0)
+    expect(open.at(-1)).toBeLessThan(3)
+    d.go(host, null)
+    const first = Math.abs(width() - 420)
+    expect(first).toBeLessThan(12)
+    record()
+    expect(width()).toBeCloseTo(164, 0)
+  })
+
+  it('never draws a card beside the tray: one the row slides in or out shows only as far as its edge is in the row', () => {
+    // A side panel leaves the row much less than an open card.
+    AREA.r = 460
+    const { host, parts, trayL } = page(['a', 'b', 'c', 'd', 'e'])
+    const d = new RowMotion()
+    let most = 0
+    const go = (id: string) => {
+      d.go(host, { id, W: 420, H: 214 })
+      for (let i = 0; i < 60 && d.busy; i++) {
+        vi.advanceTimersByTime(16)
+        const end = trayL() + COUNT + host.strip.clientWidth - BLEED
+        for (const p of parts.values()) {
+          if (p.card.style.position !== 'absolute') continue
+          const r = p.card.getBoundingClientRect(), cut = /inset\(\S+ ([\d.]+)px/.exec(p.card.style.clipPath)
+          // What shows of a card whose left edge is past the row's end.
+          if (r.left > end) most = Math.max(most, Math.min(r.width, parseFloat(p.card.style.width) - (cut ? +cut[1] : 0)))
+        }
+      }
+    }
+    for (const id of ['a', 'b', 'c', 'b', 'a']) go(id)
+    expect(most).toBeLessThan(1)
+    expect((parts.get('a') as CardParts).card.getBoundingClientRect().width).toBeCloseTo(420, 0)
+  })
+
+  it('closes a card reached by several switches to the scroll the first one opened at', () => {
+    const { host } = page(['a', 'b', 'c', 'd', 'e'])
+    const d = new RowMotion()
+    const run = (id: string | null) => { d.go(host, id ? { id, W: 420, H: 214 } : null); vi.advanceTimersByTime(1000) }
+    for (const id of ['a', 'b', 'c', 'a']) run(id)
+    run(null)
+    expect(host.strip.scrollLeft).toBe(0)
+  })
+})

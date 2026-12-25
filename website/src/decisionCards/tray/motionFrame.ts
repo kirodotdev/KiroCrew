@@ -96,6 +96,8 @@ export interface RowItem {
   nb?: boolean
   lim?: number
   limL?: number
+  /** The row's right end for this card, by its left edge, where it is not the row's own: an open card past a short row (`rowMotion.past`). */
+  end?: (x: number) => number
 }
 
 /**
@@ -108,9 +110,8 @@ export function rowPack(it: readonly RowItem[], a: number, gap: number, A: { l: 
   x[a] = it[a].l ?? 0
   for (let i = a + 1; i < n; i++) {
     x[i] = x[i - 1] + w[i - 1] + gap
-    const q = it[i], wT = q.wT ?? 0
-    if (q.trim && w[i] > wT && x[i] + w[i] > A.r) w[i] = Math.max(wT, A.r - x[i])
-    else if (q.nb && q.lim != null && w[i] > wT && x[i] + w[i] > q.lim) w[i] = Math.max(wT, q.lim - x[i])
+    const q = it[i], wT = q.wT ?? 0, r = q.end?.(x[i]), lim = q.trim ? r ?? A.r : q.nb ? r ?? q.lim : null
+    if (lim != null && w[i] > wT && x[i] + w[i] > lim) w[i] = Math.max(wT, lim - x[i])
   }
   for (let i = a - 1; i >= 0; i--) {
     const q = it[i], wT = q.wT ?? 0, xr = x[i + 1] - gap

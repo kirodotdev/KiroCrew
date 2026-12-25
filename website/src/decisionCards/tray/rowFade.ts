@@ -13,7 +13,7 @@ import { FADE_TRANSITION, endCut, fadeImage } from './trayPaint'
  * A mask hides everything outside its element's box, and a card lifted over the row (open,
  * opening, closing, holding its done face) stands above it, so the box reaches past the row on
  * every side as far as such a card and its shadow can (`MASK_ABOVE` over the open card's room,
- * `MASK_SIDE` beside it, the whole page's width on a phone, whose open card is centred on the
+ * `MASK_SIDE` beside it and what it reaches past a short row (`openFit`), the whole page's width on a phone, whose open card is centred on the
  * page, and `MASK_BELOW`). The reach beside an end shows what that end does: all of it while
  * the end is not cut, none while it is. A lifted card is drawn whole through the ends, as it
  * stands above their fades (`liftHoles`), trimmed only where it trims itself, and the cards it
@@ -22,7 +22,7 @@ import { FADE_TRANSITION, endCut, fadeImage } from './trayPaint'
  * whole the same way.
  */
 export const MASK_ABOVE = 64
-export const MASK_SIDE = 48
+export const MASK_SIDE = 64
 export const MASK_BELOW = 56
 
 /** The box around the row that carries its mask: laid out as the row is, reaching past it. */

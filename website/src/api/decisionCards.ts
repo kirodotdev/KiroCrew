@@ -18,8 +18,8 @@ export const LATER_ANSWER_ID = 'later'
 export const DECISION_CARDS_WS_EVENT = 'decision_cards_changed'
 
 export const DECISION_CARDS_QUERY_KEY = ['decision-cards'] as const
-/** One open of a card: the Bot can withdraw a card and open another under its id. */
-export const decisionCardPageKey = (cardId: string, openId = '') => ['decision-card-page', cardId, openId] as const
+/** One question of a card (`sameQuestion`): the Bot can withdraw a card and open another under its id. */
+export const decisionCardPageKey = (cardId: string, question = '') => ['decision-card-page', cardId, question] as const
 
 export interface DecisionAnswer {
   id: string
@@ -27,6 +27,21 @@ export interface DecisionAnswer {
   send: string
   recommended?: boolean
 }
+
+export interface TimelineRow {
+  name: string
+  /** 24-hour `HH:MM`; a `to` earlier than its `from` is the next day. */
+  from: string
+  to: string
+  /** Where the row starts instead, if the person says yes. */
+  move_to?: string
+}
+
+/** The facts a card draws as a picture, checked by the gateway (`decision_card_chart`). */
+export type CardChartData =
+  | { type: 'checks'; rows: { name: string; state: 'ok' | 'bad'; note?: string }[] }
+  | { type: 'scale'; unit?: string; limit: number; to?: number; values: number[] }
+  | { type: 'timeline'; rows: TimelineRow[] }
 
 export interface DecisionCard {
   card_id: string
@@ -43,8 +58,14 @@ export interface DecisionCard {
   later_send?: string
   has_later?: boolean
   has_body?: boolean
+  chart?: CardChartData
   created_at?: string
   expires_at?: string
+}
+
+/** Whether this tab knows how to draw *v*. */
+export function isCardChart(v: CardChartData): boolean {
+  return v.type === 'checks' || v.type === 'scale' || v.type === 'timeline'
 }
 
 function isAnswer(v: unknown): v is DecisionAnswer {
@@ -151,6 +172,17 @@ export const decisionCardsApi = {
       meta: { sendId: mintSendId() },
     }).then(j)
   },
+}
+
+/** One read of *card*'s page, kept for as long as the card is listed (`useDecisionCards`). A card
+ *  back after an answer that did not go out has the same page, so it is not read again. */
+export function decisionCardPageQuery(card: Pick<DecisionCard, 'card_id' | 'open_id' | 'created_at'>) {
+  return {
+    queryKey: decisionCardPageKey(card.card_id, card.created_at ?? card.open_id),
+    queryFn: () => decisionCardsApi.page(card.card_id, card.open_id),
+    retry: false,
+    staleTime: Infinity,
+  }
 }
 
 /** Apply *update* to the cached list through `applyDecisionCards`. */

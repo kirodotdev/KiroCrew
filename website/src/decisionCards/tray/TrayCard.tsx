@@ -4,11 +4,13 @@
  * At rest it is a small card in the row (its Bot riding the top-left edge, the question,
  * the Bot's subtitle). Opened, the same element grows on its slot into the open card
  * (`DecisionCardBody`), whose face is laid out at the open width and only scales while it
- * grows. Answered, its content fades and the done face (`DoneFace`) takes its place.
+ * grows. That face is drawn ahead, unseen, while the tray rests (`warmFaces`). Answered, its
+ * content fades and the done face (`DoneFace`) takes its place.
  * The motions themselves are the tray's (`trayMotion`, `flightLayer`); this draws the
  * faces and hands the tray the parts it moves.
  */
-import { useId, useLayoutEffect, useRef } from 'react'
+import { useEffect, useId, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { animate } from 'framer-motion'
 import Clickable from '../../components/Clickable'
@@ -19,6 +21,7 @@ import { DoneFace } from './DoneFace'
 import { RIDER, SMALL_H, TICK_DELAY_MS, TICK_DRAW_MS } from './constants'
 import { doneFrame } from './doneFrame'
 import { LEAVE_TEXT_VAR } from './trayMotion'
+import { holdWarm, warmLater } from './warmFaces'
 
 
 export type CardStage = 'rest' | 'open' | 'done'
@@ -45,9 +48,10 @@ export interface TrayCardProps {
   showLarge: boolean
   /** It stands at its open size now (open, closing or answered), not only with its open face mounted. */
   raised: boolean
-  /** The open card's width and the most height it may take. */
+  /** The open card's width, the most height it may take, and the most when it shows all its evidence. */
   openW: number
   room: number
+  roomAll: number
   titleId: string
   done: { label: string } | null
   /** The answer on its way (kept while the card then leaves), and whether the gateway took it. */
@@ -62,6 +66,8 @@ export interface TrayCardProps {
   reduced: boolean
   parts: (p: TrayCardParts) => void
   onOpen: () => void
+  /** Its evidence is laid out unfolded or folded now, from *scroll*: the card goes to its new height. */
+  onStretch?: (scroll: number) => void
   /** A pointer came over it: it may be opened next, so its open face can be mounted ahead. */
   onNear?: () => void
   onAnswer: (card: DecisionCard, answerId: string, label: string) => void
@@ -69,7 +75,7 @@ export interface TrayCardProps {
 }
 
 export function TrayCard(props: TrayCardProps) {
-  const { card, botName, avatar, smallW, stage, showLarge, raised, openW, room, titleId, done, sending, sent, pressed, refused, gone, reduced, parts, onOpen, onNear, onAnswer, onAsk } = props
+  const { card, botName, avatar, smallW, stage, showLarge, raised, openW, room, roomAll, titleId, done, sending, sent, pressed, refused, gone, reduced, parts, onOpen, onStretch, onNear, onAnswer, onAsk } = props
   const { t } = useTranslation()
   const noteId = useId()
   const slot = useRef<HTMLDivElement>(null)
@@ -80,15 +86,38 @@ export function TrayCard(props: TrayCardProps) {
   const title = useRef<HTMLDivElement>(null)
   const cover = useRef<HTMLDivElement>(null)
   const layer = useRef<HTMLDivElement>(null)
+  // The open face drawn ahead of the press, unseen and inert (`warmFaces`; not `visibility`, which
+  // would style every part of it again at the press). A pointer that comes over the card first
+  // (`onNear`) mounts the same face, which then stays. One that stood open is dropped as it closes
+  // and drawn anew, so the next open starts with nothing picked and its evidence folded.
+  const warm = useRef(false)
+  const stood = useRef(false)
+  const [, redraw] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => {
+    if (raised) { warm.current = false; stood.current = true; return holdWarm() }
+    // On a phone a card keeps its face while another one is open. If it stood open itself, that
+    // face goes with the row's close too.
+    if (showLarge) { warm.current = !stood.current; return }
+    stood.current = false
+    if (!warm.current && !gone) return warmLater(() => { warm.current = true; redraw() })
+  }, [raised, showLarge, gone])
+  const mounted = showLarge || warm.current
   useLayoutEffect(() => {
-    parts({ slot: slot.current, card: el.current, small: small.current, large: large.current, rider: rider.current, title: title.current, cover: cover.current, layer: layer.current })
+    // The tray knows a face only while it is shown: a card at rest has none to move.
+    parts({ slot: slot.current, card: el.current, small: small.current, large: showLarge ? large.current : null, rider: rider.current, title: title.current, cover: cover.current, layer: layer.current })
   })
+  // "Show all" belongs to the question it was pressed on and to the face it was pressed in.
+  const [allOf, setAllOf] = useState<string | null>(null)
+  // One question, also back under a new open after an answer that did not go out (`sameQuestion`).
+  const question = card.created_at ?? card.open_id ?? ''
+  const all = allOf === question
+  useEffect(() => { if (!mounted) setAllOf(null) }, [mounted])
   // An open face mounted for a card not standing open (a phone's card near the open one) is not
   // seen until the row's motion draws it: its words never show over its own small face.
   useLayoutEffect(() => {
     const face = large.current
     if (face && !raised && face.style.opacity === '') face.style.opacity = '0'
-  }, [showLarge, raised])
+  }, [mounted, raised])
   // Answered: the open face fades out under the done face's entrance.
   useLayoutEffect(() => {
     const face = large.current
@@ -122,8 +151,15 @@ export function TrayCard(props: TrayCardProps) {
       },
     })
     return () => a.stop()
-  }, [stage, reduced, showLarge])
+  }, [stage, reduced, mounted])
   const open = stage !== 'rest'
+  // A replacement question under the same card id (a new `created_at`) starts with nothing picked,
+  // so Send never carries a pick made for the question before it.
+  const body = <DecisionCardBody key={question} card={card} botName={botName} titleId={`${titleId}-${card.card_id}`} evidenceNow={raised || reduced || !showLarge} box={`${openW}:${all ? roomAll : room}`} all={all} onAll={(v, scroll) => { flushSync(() => setAllOf(v ? question : null)); onStretch?.(scroll) }} onAnswer={onAnswer} sending={sending} pressed={pressed} refused={refused} onAsk={onAsk} />
+  // Unseen, it renders again only for a new card, so a press elsewhere does not pay for it.
+  // Its title's id carries the card's own: *titleId* names a place in the row, which another card may take.
+  const kept = useRef<{ card: DecisionCard; body: ReactNode } | null>(null)
+  if (mounted && (showLarge || kept.current?.card !== card)) kept.current = { card, body }
   return (
     <div ref={slot} data-testid="decision-card-slot" data-card-id={card.card_id} data-w={smallW} data-gone={gone || undefined} {...(gone ? { inert: '', 'aria-hidden': true } as React.HTMLAttributes<HTMLDivElement> : {})} className="flex-none snap-start" style={{ width: smallW, height: SMALL_H }}>
       <article
@@ -176,19 +212,18 @@ export function TrayCard(props: TrayCardProps) {
               ? <span id={noteId} data-testid="decision-card-note" className="text-[10.5px] leading-[1.3] text-text line-clamp-3 break-words">{sent ? t('decisionCards.sent_to', { name: botName }) : t('decisionCards.sending')}</span>
               : card.subtitle && <span className="text-[10.5px] leading-[1.3] text-muted line-clamp-3 break-words">{card.subtitle}</span>}
           </Clickable>
-          {showLarge && (
+          {mounted && (
             <div
               ref={large}
-              data-testid="decision-card-open"
+              data-open-face=""
+              data-all={all ? '' : undefined}
+              data-testid={showLarge ? 'decision-card-open' : undefined}
               className="absolute left-0 bottom-0 flex flex-col origin-bottom-left"
               // Opacity and scale belong to the motion (`trayMotion`), never to a render; it starts
               // unseen when mounted for a card not standing open (the layout effect above).
-              style={{ width: openW, maxHeight: room }}
+              style={{ width: openW, maxHeight: all ? roomAll : room }}
             >
-              {/* A replacement question under the same card id (a new `created_at`) starts with
-                  nothing picked, so Send never carries a pick made for the question before it.
-                  A card back because its answer did not go out (`sameQuestion`) keeps the pick. */}
-              <DecisionCardBody key={card.created_at ?? card.open_id ?? ''} card={card} botName={botName} titleId={titleId} onAnswer={onAnswer} sending={sending} pressed={pressed} refused={refused} onAsk={onAsk} />
+              {kept.current?.body}
             </div>
           )}
           {/* The card's one title, in every state: it moves between the small title's

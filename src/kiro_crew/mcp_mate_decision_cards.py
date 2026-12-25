@@ -32,6 +32,7 @@ MAX_ANSWERS = 4
 BODY_MAX_BYTES = 128 * 1024
 KINDS = ("choose", "go", "value", "confirm")
 LOOKS = ("paper", "ledger", "letter")
+CHART_TYPES = ("checks", "scale", "timeline")
 
 OPEN = "decision_card"
 WITHDRAW = "decision_card_withdraw"
@@ -77,10 +78,16 @@ def definitions() -> list[dict[str, Any]]:
                 "field is refused, "
                 "and a report, a log or background goes in this chat, not the card. Mark at "
                 "most one answer `recommended` with the flag, never by writing it into the "
-                "label. `body_html` is an optional evidence page in "
-                "plain HTML: p, br, b/strong, i/em, ul/ol/li, h1-h6 (shown as a bold line), "
+                "label. Show the evidence, do not describe it: the person sees it as the "
+                "card opens. `chart` is facts the dashboard draws: `checks` (rows of "
+                '{name, state: "ok" or "bad", note}), `scale` ({unit, limit, to, values}: '
+                "values against an upper limit) or `timeline` (rows of {name, from, to, "
+                "move_to} as HH:MM in the person's local time; a `to` earlier than `from` is "
+                "the next day). `body_html` is an optional evidence page in "
+                "plain HTML: p, br, b/strong, i/em, ul/ol/li, h1-h6 (a bold line; a short "
+                "h4 with a digit is drawn as one big number), "
                 "code and pre, and a link, which shows its text and address; any other "
-                "element, a comment or an `<mcwidget>` block is refused. Never use it for a tool "
+                "element, a comment or an `<mcwidget>` block is refused. Never use a card for a tool "
                 "approval or a credential. " + _SKILL
             ),
             "inputSchema": {
@@ -97,6 +104,19 @@ def definitions() -> list[dict[str, Any]]:
                     },
                     "later_send": {"type": "string", "maxLength": SEND_MAX_CHARS},
                     "body_html": {"type": "string", "maxLength": BODY_MAX_BYTES},
+                    "chart": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string", "enum": list(CHART_TYPES)},
+                            "rows": {"type": "array", "items": {"type": "object"}},
+                            "unit": {"type": "string"},
+                            "limit": {"type": "number"},
+                            "to": {"type": "number"},
+                            "values": {"type": "array", "items": {"type": "number"}},
+                        },
+                        "required": ["type"],
+                        "additionalProperties": False,
+                    },
                     "look": {"type": "string", "enum": list(LOOKS)},
                 },
                 "required": ["title", "kind", "answers"],

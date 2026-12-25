@@ -20,6 +20,8 @@ export const OPEN_MS = 260
 export const CLOSE_MS = 210
 /** One card closing while another opens (`T3.sw`). */
 export const SWITCH_MS = 300
+/** The open card growing to show all its evidence, and back. */
+export const STRETCH_MS = 200
 /** The cards beside a phone's open card fade in once it is open, and out as it closes. */
 export const PEEK_IN_MS = 200
 export const PEEK_OUT_MS = 68

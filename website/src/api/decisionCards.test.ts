@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { applyDecisionCards, sameQuestion, type DecisionCard, type DecisionCardList } from './decisionCards'
+import { applyDecisionCards, decisionCardPageQuery, sameQuestion, type DecisionCard, type DecisionCardList } from './decisionCards'
 
 // Every update of the held list, in every order of every pair: the gateway's newest list
 // wins, and an answered card leaves only the version it was taken from.
@@ -73,6 +73,16 @@ describe('sameQuestion', () => {
     ['another open with no time to tell by', { ...at, open_id: 'o2', created_at: undefined }, false],
   ])('%s: %#', (_name, other, same) => {
     expect(sameQuestion(at, other)).toBe(same)
+  })
+})
+
+describe('a card\'s page', () => {
+  it('is read once for a question, and again for one the Bot opened anew', () => {
+    const at = { ...A, open_id: 'o1', created_at: '2030-01-01T00:00:00Z' }
+    const key = (over: Partial<DecisionCard>) => decisionCardPageQuery({ ...at, ...over }).queryKey
+    expect(key({ open_id: 'o2' })).toEqual(key({}))
+    expect(key({ open_id: 'o2', created_at: '2030-01-01T00:05:00Z' })).not.toEqual(key({}))
+    expect(key({ open_id: 'o2', created_at: undefined })).not.toEqual(key({ created_at: undefined }))
   })
 })
 

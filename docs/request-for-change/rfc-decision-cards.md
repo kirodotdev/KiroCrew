@@ -91,6 +91,9 @@ one of them, and refuses a field that is too long with `400 invalid_card`. It ne
 - `later_send`: optional text the person's "Later" button sends. It uses the reserved answer id `later`
   (`LATER_ANSWER_ID`).
 - `body_html`: optional evidence page, at most 128 KiB as UTF-8 (`BODY_MAX_BYTES`).
+- `chart`: optional facts the dashboard draws (`src/kiro_crew/dashboard/decision_card_chart.py`): `checks` (rows
+  that each say `ok` or `bad`), `scale` (values against an upper limit) or `timeline` (rows of local times). A fault
+  refuses the open and names the field and what to send instead; the chart is never dropped.
 
 Text limits count code points after redaction, so a Chinese line gets the same room as an English one. The label is
 the one field measured in display units, because it must fit a button. The tool description in
@@ -158,7 +161,8 @@ is from, the question, the answers as one choice, "Ask in chat" (the card's own 
 is in `website/src/decisionCards/tray/constants.ts`.
 
 `GET /api/decision-cards/{card_id}/frame` returns a card's evidence page as stored. The dashboard draws it with
-`CardPageText` (section 7).
+`CardPageText` (section 7). The evidence, the page and the `chart`, is on the card as it opens. A long one is folded
+at the end of a part behind "Show all", and the answers and Send stay in view.
 
 ### 5. What an answer does
 
@@ -212,6 +216,9 @@ once that row is in the chat's transcript on disk (`settle_sending`).
   parses the page with `DOMParser`, whose document has no browsing context, so nothing in it loads or runs. It draws
   only the allowed elements. Any other node shows as its source text. A link shows its text and address as text,
   and is not clickable. No button inside the page can send.
+- **A chart is data, not markup.** The gateway checks every field and redacts every word in it, and the dashboard
+  draws it with its own components. Only a `checks` row that says so is drawn as passed or failed; no style in the
+  page can look like one.
 - **The store is hidden from sandboxed agent code.** The `decision-cards` directory is in
   `_CREW_HIDDEN_LEAVES` (`src/kiro_crew/sandbox_leaves.py`), in every sandbox mode. A Bot reaches its cards only
   through its tools. The records are still signed, so a record the gateway did not write is dropped on load.

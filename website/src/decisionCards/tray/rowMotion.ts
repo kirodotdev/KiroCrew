@@ -22,13 +22,14 @@
  *   (`motionFrame.path`): nothing jumps, stops, turns round or passes its end.
  */
 import { cubicBezier } from 'framer-motion'
-import { CLOSE_MS, EASE_GROW, OPEN_MS, WITHDRAW_LAST_SINK_PX, PEEK_IN_MS, PEEK_OUT_MS, PEEK_SCALE, ROW_BLEED_PX, ROW_FADE_MS, SMALL_H, SWITCH_MS, TRAY_SIDE } from './constants'
+import { CLOSE_MS, EASE_GROW, OPEN_MS, WITHDRAW_LAST_SINK_PX, PEEK_IN_MS, PEEK_OUT_MS, PEEK_SCALE, ROW_BLEED_PX, ROW_FADE_MS, SMALL_H, STRETCH_MS, SWITCH_MS, TRAY_SIDE } from './constants'
 import {
   at, boxHeight, coverScale, look as lookAt, opennessOf, path, phonePack, progress, revealScroll, rowPack, sm, speed, type Path, type RowItem,
 } from './motionFrame'
 import { phoneRow } from './openFit'
 import { LAST_WITHDRAW } from './dockReserve'
 import { drawCard, liftCard, readCard, settleCard, type CardDraw, type CardFrame } from './cardFrame'
+import { besideEvidence, clearStretch, drawStretch } from './stretchFace'
 import { drawTray, holdTray, readTray, releaseTray, rowRoom, trayLeftAt, trayWidth, type TrayHold } from './trayHold'
 import { faces, holdOpen, laterLines, rest, titleEnds, titleOnHeading, withdrawFrame, withdrawLastFrame, type CardParts, type Motion, type TitleBox } from './trayMotion'
 
@@ -127,6 +128,9 @@ interface Leaver extends Leave {
   hold: { id: string; p: CardParts; x0: number; W: number; H: number } | null
 }
 
+/** The open card on its way to another height (its evidence unfolds or folds): its bottom edge stands, its top edge moves. */
+interface Stretch { id: string; p: CardParts; face: HTMLElement; h: Path; beside: number; scroll: number; resolve: () => void }
+
 /** A card withdrawn while open, whose close has not begun, waits this long at most before it leaves from where it stands. */
 const LEAVE_WAIT_MS = CLOSE_MS + 400
 
@@ -168,6 +172,13 @@ export class RowMotion {
   /** Wide page: the left edge the tray keeps while a card is open, and its path to where it rests (`plan`). */
   private trayLeft: number | null = null
   private trayPath: Path | null = null
+  /**
+   * Wide page: how far past the row's right end a card reaches where the row's view is narrower than an open card, each on
+   * its own path *p*. *l* is its left edge where it reaches the most (*most*): where an opening card comes to rest, where a
+   * closing one starts. It reaches past the end only as far as that edge is in the row, so a card the row slides in or
+   * out is never drawn beside the tray. *now* is what the last frame gave it.
+   */
+  private past = new Map<string, { p: Path; l: number; most: number; now: number }>()
   /** Phone: the open card's width, and the resting row's fade. */
   private phoneW = 0
   private rowFades: Animation[] = []
@@ -184,6 +195,7 @@ export class RowMotion {
   private held: TrayHold | null = null
   private endTotal = 0
   private lastRow: { x: Map<string, number>; left: number; w: number; Sl: number } | null = null
+  private stretching: Stretch | null = null
   /** The window's width, read when the row is given. */
   private vw = 0
 
@@ -198,6 +210,7 @@ export class RowMotion {
     // The motions a crossing ends report their end with this one's: it takes them over.
     this.useHost(host, false)
     const T = now()
+    this.leaveStretch()
     // A motion taken over is laid out as it is drawn now, so the page is read where its cards stand.
     this.commit(host)
     const prev = this.open
@@ -231,7 +244,7 @@ export class RowMotion {
         this.retarget(host, p, target.id, true, target.W, target.H, T, ms)
         // The card opened in a switch closes back to the scroll the first one opened at.
         const mp = prev ? this.movers.get(prev) : null, mt = this.movers.get(target.id)
-        if (mp && mt) mt.scroll = mp.scroll
+        if (mp && mt) { mt.scroll = mp.scroll; p.slot.dataset.scroll = String(mp.scroll) }
       }
     }
     this.plan(host, target, prev, T, ms)
@@ -341,6 +354,15 @@ export class RowMotion {
     const SL = strip.getBoundingClientRect().left + (end ? end.left - end.left0 : -pinNow)
     this.rest.clear()
     for (const id of this.movers.keys()) { const i = idx(id); if (i >= 0) this.rest.set(id, { l: SL + cx(i) - this.scrollEnd, r: SL + cx(i) - this.scrollEnd + endW[i] }) }
+    // As far past the row's end as the card rests: narrowed at the end, it would jump to its width on the last frame.
+    const right = target && end ? (this.rest.get(target.id)?.r ?? 0) - (SL + end.view - ROW_BLEED_PX) : 0
+    const was = this.past
+    this.past = new Map()
+    for (const id of this.movers.keys()) {
+      const v = was.get(id)?.now ?? 0, to = id === target?.id ? Math.max(0, right) : 0
+      const l = to > 0 ? this.rest.get(id)?.l : this.movers.get(id)?.drawn?.l ?? order[idx(id)]?.parts.card.getBoundingClientRect().left
+      if ((v > 0 || to > 0) && l != null) this.past.set(id, { p: path(T, ms, v, to, 0, target || ms === SWITCH_MS ? undefined : easeGrow), l, most: Math.max(v, to), now: v })
+    }
     // The anchor is the open card; in a switch to the card beside the old one, or to a small card the
     // row cuts on its right, the old card, so the new one grows from it one gap away.
     let an = target?.id ?? prev
@@ -417,6 +439,14 @@ export class RowMotion {
     // The strip as the tray draws it this frame: everything of the tray moves with its left edge.
     const dT = left - hd.L0, Sl = hd.S0 + dT
     const A = { l: Sl + ROW_BLEED_PX, r: Sl + view1 - ROW_BLEED_PX }
+    // The row's right end for one card, its left edge at *x*.
+    const endOf = (id: string, x: number) => {
+      const q = this.past.get(id)
+      if (!q) return A.r
+      q.now = Math.min(at(q.p, T), q.most * clamp((A.r - x) / Math.max(1, A.r - q.l - drift), 0, 1))
+      return A.r + q.now
+    }
+    order.forEach((o, i) => { if (this.past.has(o.id)) items[i].end = v => endOf(o.id, v) })
     let x: number[], w: number[]
     if (ai >= 0 && this.anchor) {
       // An opening card is narrowed at the row's end it reaches, never below a small card, so the
@@ -433,7 +463,7 @@ export class RowMotion {
       let ax = at(this.anchor.x, T) + drift
       const qa = items[ai]
       if (qa.w > w0 && (qa.trim || this.movers.get(order[ai].id)?.opening)) {
-        const room = qa.w - w0, cl = clamp(A.l - ax, 0, room), cr = clamp(ax + qa.w - A.r, 0, room - cl)
+        const room = qa.w - w0, cl = clamp(A.l - ax, 0, room), cr = clamp(ax + qa.w - endOf(order[ai].id, ax), 0, room - cl)
         ax += cl
         qa.w -= cl + cr
       }
@@ -453,10 +483,11 @@ export class RowMotion {
       // An opening card the row's end still holds at a small card's width has not begun to grow: its
       // open starts from there once it comes into view, so it grows on its own curve, never at the
       // speed the row slides it in (the width it held back would otherwise follow the slide). The
-      // slide that brings it into view ends with the request's time, and so does the wait.
-      const held = w[i] <= w0 + 0.01 && at(m.w, T) > w0 + 0.5
+      // slide that brings it into view ends with the request's time, and so does the wait. One that
+      // reaches past a short row (`past`) grows with the slide: its end moves out as it comes in.
+      const held = w[i] <= w0 + 0.01 && at(m.w, T) > w0 + 0.5 && !this.past.get(o.id)?.p.to
       if (m.opening && m.w.ms > 0 && held && T < m.t0 + m.ms) m.w = path(T, m.w.ms, w0, m.w.to, 0, m.w.ease)
-      this.draw(m, T, x[i], w[i], A, w0, (m.f?.pl ?? 0) + dT)
+      this.draw(m, T, x[i], w[i], { l: A.l, r: endOf(o.id, x[i]) }, w0, (m.f?.pl ?? 0) + dT)
     })
     // The tray as wide as the row is drawn.
     const W2 = trayWidth(hd, viewOf(w))
@@ -698,6 +729,7 @@ export class RowMotion {
     this.raf = 0
     this.epoch++
     this.settling = false
+    this.leaveStretch()
     this.commit(old)
     for (const a of this.rowFades) a.cancel()
     this.rowFades = []
@@ -805,6 +837,49 @@ export class RowMotion {
     })
   }
 
+  /**
+   * The open card *id* to *H* tall, from the height and speed it is drawn at, its evidence from
+   * *scroll* back to its top. One still opening lands first. Its face is laid out at *H* already.
+   */
+  stretch(host: RowHost, id: string, H: number, scroll: number): Motion {
+    this.useHost(host, false)
+    const T = now(), p = host.fresh(id), face = p?.large, was = this.stretching?.h
+    if (!p || !face) return { stop: () => {}, finished: Promise.resolve() }
+    const from = this.movers.get(id)?.H ?? parseFloat(p.card.style.height)
+    this.leaveStretch()
+    clearStretch(face)
+    let resolve = () => {}
+    const finished = new Promise<void>(done => { resolve = done })
+    const own: Stretch = { id, p, face, h: path(T, host.reduced ? 0 : STRETCH_MS, from, H, was ? speed(was, T) : 0), beside: besideEvidence(face), scroll, resolve }
+    this.stretching = own
+    this.drawStretch(T)
+    this.start()
+    this.laidOut()
+    return { stop: () => { if (this.stretching === own) this.leaveStretch() }, finished }
+  }
+
+  private drawStretch(T: number): void {
+    const q = this.stretching
+    if (!q) return
+    const wait = this.movers.has(q.id)
+    if (wait) q.h.t0 = T
+    const h = at(q.h, T), s = q.p.card.style
+    drawStretch(q.face, h, q.beside, q.scroll * (1 - progress(q.h, T)))
+    if (wait) return
+    s.top = `${(parseFloat(s.top) + parseFloat(s.height) - h).toFixed(2)}px`
+    s.height = `${h.toFixed(2)}px`
+    for (const L of this.leavers.values()) if (L.hold?.id === q.id) L.hold.H = h
+    if (!ended(q.h, T)) return
+    clearStretch(q.face)
+    this.leaveStretch()
+  }
+
+  /** It ends here, or another motion takes the card: its face stays as drawn until that one ends (`finish`). */
+  private leaveStretch(): void {
+    this.stretching?.resolve()
+    this.stretching = null
+  }
+
   // ── The clock ──
 
   /**
@@ -855,8 +930,9 @@ export class RowMotion {
     const moving = [...this.movers.values()].some(m => !ended(m.w, T) || !ended(m.x, T)) || !ended(this.pin, T)
       || (this.anchor != null && !ended(this.anchor.x, T)) || [...this.peeks.values()].some(k => !k.gone && (!ended(k.s, T) || !ended(k.o, T)))
     if (!moving && this.settling) { this.settling = false; this.finish(host, T) }
+    this.drawStretch(T)
     this.endLeaves(host, T)
-    return moving || this.settling || this.leavers.size > 0 || [...this.peeks.values()].some(k => !!k.gone)
+    return moving || !!this.stretching || this.settling || this.leavers.size > 0 || [...this.peeks.values()].some(k => !!k.gone)
   }
 
   /** Every withdrawn card at *T*: one a close still moves waits for it to land, then leaves from its slot. */
@@ -966,6 +1042,7 @@ export class RowMotion {
   private finish(host: RowHost, T: number): void {
     this.commit(host)
     for (const m of [...this.movers.values()]) {
+      if (m.p.large) clearStretch(m.p.large)
       if (!m.opening) {
         rest(m.p)
         faces(m.p, host.w0, m.W, 1, 0, 0)
@@ -1013,6 +1090,7 @@ export class RowMotion {
     this.raf = 0
     this.epoch++
     this.settling = false
+    this.leaveStretch()
     // Every card stays where it is drawn, laid out there.
     if (this.host) this.commit(this.host)
     this.endAllLeaves(this.host)
@@ -1040,6 +1118,7 @@ export class RowMotion {
 
   /** Forget one card (it leaves the row another way); it stays where it is drawn. */
   drop(id: string): void {
+    if (this.stretching?.id === id) this.leaveStretch()
     // A card a motion moves stays where it is drawn, laid out there, its slot as wide as it is drawn.
     const m = this.movers.get(id)
     if (m) {
@@ -1066,7 +1145,7 @@ export class RowMotion {
 
   private place(host: RowHost, id: string, W: number, H: number): void {
     this.useHost(host)
-    if (this.busy && (this.settling || this.movers.size > 0)) return
+    if (this.busy && (this.settling || this.movers.size > 0 || this.stretching)) return
     const o = host.order.find(x => x.id === id)
     if (!o) return
     this.open = id

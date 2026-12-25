@@ -6,6 +6,8 @@
  * gateway's list and its `decision_cards_changed` frames share one cache
  * (`api/decisionCards.ts`), in the gateway's order.
  *
+ * Each listed card's evidence page is read once, ahead of its opening.
+ *
  * An answer goes to the card's own chat, open on screen or not: the gateway answers
  * only into a thread it holds, so a send it refuses with `card_target_invalid` opens
  * the Bot's thread (the same get-or-create the Bot's chat page runs) and sends once more.
@@ -28,10 +30,10 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { apiErrorCode } from '../api/apiError'
 import { api } from '../api/client'
-import { DECISION_CARDS_QUERY_KEY, applyDecisionCards, decisionCardsApi, sameQuestion, writeDecisionCards, type DecisionCard, type DecisionCardList } from '../api/decisionCards'
+import { DECISION_CARDS_QUERY_KEY, applyDecisionCards, decisionCardPageQuery, decisionCardsApi, sameQuestion, writeDecisionCards, type DecisionCard, type DecisionCardList } from '../api/decisionCards'
 import { slotBusySteer } from '../components/chat-input/busySend'
 import { usePreviewFlag } from '../hooks/usePreviewFlag'
 import { whenPreviewFlagSaved } from '../hooks/usePreviewFlagServerSync'
@@ -118,6 +120,8 @@ async function answerAnywhere({ card, answerId, steer }: AnswerVars): Promise<vo
     await decisionCardsApi.answer(card, answerId, steer)
   }
 }
+
+const noResult = () => null
 
 /** An answer the gateway took. */
 export type SentAnswer = Pick<AnswerVars, 'card' | 'answerId' | 'label'>
@@ -206,6 +210,9 @@ export function useDecisionCards(onSent?: (sent: SentAnswer) => void) {
   ), [cards, out])
   /** The answer last pressed on *card*, on its way or refused. */
   const pressed = (card: DecisionCard): string | undefined => [...out, ...failed].find(s => sameQuestion(s.card, card))?.answerId
+  // Each card's page is read as the card arrives, so a card opens at its full height with
+  // its evidence on it. Nothing here draws them, so an arriving page renders nothing.
+  useQueries({ queries: cards.filter(c => c.has_body).map(decisionCardPageQuery), combine: noResult })
   // Only a read that never produced a list: a failed re-read keeps the list it had.
   const listFailed = on && list.isError && list.data === undefined
   // A re-read failed while a list is held: the cards stay, and the tray says they may

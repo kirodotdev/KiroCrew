@@ -16,7 +16,7 @@
  * pill with the count.
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { drawRowMask, rowMaskBox as rowMaskStyle } from './rowFade'
+import { MASK_SIDE, drawRowMask, rowMaskBox as rowMaskStyle } from './rowFade'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
@@ -143,8 +143,10 @@ export default function DecisionTray() {
   // Cards still closing (a run of switches can leave several): each keeps its open face until its close ends.
   const [closing, setClosing] = useState<ReadonlySet<string>>(() => new Set())
   const [, redraw] = useReducer((n: number) => n + 1, 0)
-  const [size, setSize] = useState({ W: OPEN_W, room: OPEN_MAX_H })
+  const [size, setSize] = useState({ W: OPEN_W, room: OPEN_MAX_H, roomAll: OPEN_MAX_H, past: 0 })
   const [minimized, setMinimized] = useState(readMinimized)
+  // The tray folds with a card at its open size: its copy (`foldGhosts`) stands over the page until it has gone.
+  const [foldsCard, setFoldsCard] = useState(false)
   const [said, setSaid] = useState('')
   const [fade, setFade] = useState({ l: false, r: false })
   // The tray's width at rest: the lines over it are as wide, so their edges stand on the tray's.
@@ -457,6 +459,13 @@ export default function DecisionTray() {
     return () => ro.disconnect()
   }, [openId, narrow, partsOf, hostOf])
 
+  const stretch = (id: string, scroll: number) => {
+    const lf = lifted.current, tr = tray.current, face = parts.current.get(id)?.large, host = hostOf()
+    if (lf?.id !== id || !tr || !face || !host) return
+    lf.H = openGeometry(readPage(tr, narrow, face), lf).H
+    track(driver.current.stretch(host, id, lf.H, scroll), id)
+  }
+
   // Open, close and switch, by what `openId` says now: one motion of the whole row, which takes
   // over any motion still running from where it is drawn.
   useLayoutEffect(() => {
@@ -556,7 +565,7 @@ export default function DecisionTray() {
       // and its height, its slot, its visible title and the tray's pin.
       if (p && tr && p.large) {
         const g = openGeometry(readPage(tr, narrow), lf)
-        p.large.style.maxHeight = `${g.room.toFixed(2)}px`
+        p.large.style.maxHeight = `${(p.large.dataset.all === '' ? g.roomAll : g.room).toFixed(2)}px`
         p.large.style.width = `${g.W.toFixed(2)}px`
         // Its height follows the content at that width.
         const H = openGeometry(readPage(tr, narrow, p.large), lf).H
@@ -565,7 +574,7 @@ export default function DecisionTray() {
         settleTitle(p, smallW)
         // The tray stays pinned where it stood, inside the area as it is now.
         if (!narrow) pinTray(tr, tr.getBoundingClientRect().left)
-        setSize(z => (Math.abs(z.W - g.W) > 0.5 || Math.abs(z.room - g.room) > 0.5 ? { W: g.W, room: g.room } : z))
+        setSize(z => (Math.abs(z.W - g.W) > 0.5 || Math.abs(z.room - g.room) > 0.5 || Math.abs(z.roomAll - g.roomAll) > 0.5 || z.past !== g.past ? { W: g.W, room: g.room, roomAll: g.roomAll, past: g.past } : z))
       }
       // Every measure, not only when the width changed: a render that changes the resting width
       // (the narrow breakpoint) writes the slot's width back, and the card stands on it again
@@ -633,6 +642,7 @@ export default function DecisionTray() {
       if (f.mode !== 'fold' || !box || !plate) {
         fold.current = null
         ghosts.current.clear()
+        setFoldsCard(false)
         clearFold(plate, face)
         if (box) box.style.pointerEvents = ''
         return
@@ -688,7 +698,7 @@ export default function DecisionTray() {
     // Known and accepted: an answered card still holding its done face flies at once.
     for (const l of leave.leaving) if (l.stage === 'done') leave.fly(l.card.card_id)
     const g = openGeometry(readPage(tr, narrow), null)
-    setSize({ W: g.W, room: g.room })
+    setSize({ W: g.W, room: g.room, roomAll: g.roomAll, past: g.past })
     setOpenId(c.card_id)
     setNear(null)
   }
@@ -746,8 +756,9 @@ export default function DecisionTray() {
     if (fold.current && box && face && ghostHost.current) {
       ghosts.current.take(ghostHost.current, face, { w: box.offsetWidth, h: box.offsetHeight }, v)
       // A fold the room never draws (no change of its height to follow) leaves no copy behind.
-      window.setTimeout(() => { if (!reserve.current?.moving) ghosts.current.clear() }, MIN_MS * 2)
-    } else ghosts.current.clear()
+      window.setTimeout(() => { if (!reserve.current?.moving) { ghosts.current.clear(); setFoldsCard(false) } }, MIN_MS * 2)
+      if (v && face.querySelector('[data-card-large]')) setFoldsCard(true)
+    } else { ghosts.current.clear(); setFoldsCard(false) }
     setMinimized(v)
     try { localStorage.setItem(MIN_KEY, v ? '1' : '0') } catch { /* private mode: the choice lasts this page */ }
   }
@@ -761,6 +772,14 @@ export default function DecisionTray() {
     if (trayShown) reserve.current?.stay()
     else leaveRoom()
   }, [trayShown])
+  const anyLifted = on && (openId !== null || closing.size > 0 || leave.leaving.length > 0 || gone.length > 0 || pending.length > 0 || foldsCard)
+  // While a card is lifted, from its open to the end of its close or of the fold it goes with, the page is marked: the sessions
+  // sidebar (`OverlayDrawer`, z 60) then stands at 42, over the scrim (41) and under the room (43).
+  useLayoutEffect(() => {
+    if (!anyLifted) return
+    document.documentElement.setAttribute('data-decision-card-open', '')
+    return () => document.documentElement.removeAttribute('data-decision-card-open')
+  }, [anyLifted])
   // Last of the layout effects, so the mask and the lifted cards' shadows follow what every effect
   // before it laid out in this commit.
   useLayoutEffect(drawMask)
@@ -780,7 +799,6 @@ export default function DecisionTray() {
   }
   // Said in the refused card while it stands open, since it covers the line over the tray.
   const refusedHere = refusal !== null && openCardData !== null && sameQuestion(refusal.card, openCardData)
-  const anyLifted = openId !== null || closing.size > 0 || leave.leaving.length > 0 || gone.length > 0 || pending.length > 0
   // The answered card holding its done face is still the card in front: the label and
   // the dimmed page stay until it takes off.
   const holding = leave.leaving.find(l => l.stage === 'done')?.card ?? null
@@ -801,7 +819,7 @@ export default function DecisionTray() {
       data-testid="decision-tray-area"
       // Its content stands on its bottom edge, so the room's motion (`dockReserve`) moves
       // only the page above and, as the dock comes and goes, the dock with it.
-      className="relative z-[41] flex-none flex flex-col justify-end pointer-events-none"
+      className={`relative flex-none flex flex-col justify-end pointer-events-none ${anyLifted ? '' : 'z-[41]'}`}
       style={fx}
     >
       <p className="sr-only" role="status" aria-live="polite" data-testid="decision-tray-said">{said}</p>
@@ -817,7 +835,7 @@ export default function DecisionTray() {
             initial={reduced ? false : { opacity: 0 }}
             animate={{ opacity: 1, transition: { duration: OPEN_MS / 1000, ease: 'easeInOut' } }}
             exit={reduced ? undefined : { opacity: 0, transition: { duration: SCRIM_OUT_MS / 1000, ease: 'easeOut' } }}
-            className="fixed inset-0 z-[-1] pointer-events-auto bg-[color-mix(in_srgb,var(--bg)_62%,var(--decision-scrim-tint))] [[data-mode=dark]_&]:bg-black/50"
+            className="fixed inset-0 z-[41] pointer-events-auto bg-[color-mix(in_srgb,var(--bg)_62%,var(--decision-scrim-tint))] [[data-mode=dark]_&]:bg-black/50"
             onClick={() => setOpenId(null)}
           />
         )}
@@ -825,7 +843,7 @@ export default function DecisionTray() {
       <div
         ref={inner}
         data-testid="decision-tray-room"
-        className="relative flex-none flex flex-col items-center gap-2 w-full"
+        className="relative z-[43] flex-none flex flex-col items-center gap-2 w-full"
         style={{ paddingLeft: TRAY_SIDE, paddingRight: TRAY_SIDE, paddingBottom: shown ? TRAY_BOTTOM : 0 }}
       >
       {(listFailed || (listStale && !refusal) || (refusal && !refusedHere)) && (
@@ -885,7 +903,7 @@ export default function DecisionTray() {
                       translucency, and a card lifted over the row is drawn whole. */}
                   {/* Laid out as the mask box is; a lifted card's ring and shadow are drawn in it, over the box (`liftShadows`). */}
                   <div data-row-wrap="" className="relative min-w-0 flex">
-                  <div ref={rowMaskBox} data-row-mask="" className="min-w-0 flex" style={rowMaskStyle(fade, size.room, narrow ? Math.ceil(viewW) : undefined)}>
+                  <div ref={rowMaskBox} data-row-mask="" className="min-w-0 flex" style={rowMaskStyle(fade, size.roomAll, narrow ? Math.ceil(viewW) : MASK_SIDE + size.past)}>
                   <div ref={rowBox} className="relative min-w-0 flex pointer-events-auto" style={{ marginLeft: -ROW_BLEED_PX, marginRight: -ROW_BLEED_PX }}>
                   <div
                     ref={strip}
@@ -924,6 +942,7 @@ export default function DecisionTray() {
                             gone={!!g}
                             openW={size.W}
                             room={size.room}
+                            roomAll={size.roomAll}
                             titleId={`${baseId}-t${i}`}
                             done={l ? { label: l.label } : null}
                             sending={sending.get(c.card_id) ?? l?.answerId ?? g?.answerId}
@@ -933,6 +952,7 @@ export default function DecisionTray() {
                             reduced={reduced}
                             parts={p => { parts.current.set(c.card_id, p) }}
                             onOpen={() => open(c)}
+                            onStretch={scroll => stretch(c.card_id, scroll)}
                             onNear={() => { if (near !== c.card_id && c.card_id !== openId) setNear(c.card_id) }}
                             onAnswer={onAnswer}
                             onAsk={() => ask(c)}

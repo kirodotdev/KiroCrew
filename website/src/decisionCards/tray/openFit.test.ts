@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { OPEN_W, PEEK_SCALE, TRAY_PAD, TRAY_SIDE } from './constants'
+import { OPEN_TOP_ROOM, OPEN_W, PEEK_SCALE, RIDER, TRAY_PAD, TRAY_SIDE } from './constants'
 import { openGeometry, openness, phoneRow, pinOffset, restScroll, type PageRead } from './openFit'
 
 // Every size the open card derives from the tray's area, one row per page change. The page
@@ -27,6 +27,28 @@ describe('the open card\'s geometry, derived from the tray\'s area', () => {
     const short = openGeometry(page({ viewH: 400, trayBottom: 390 }), null), tall = openGeometry(page(), null)
     expect(short.room).toBeLessThan(tall.room)
     expect(short.H).toBe(short.room)
+  })
+
+  it.each([
+    ['a tall window: up to the title bar, past the most a card that opens may take', page({ mainTop: 42, faceH: 640 }), 640],
+    ['longer than the page: it stops under the title bar', page({ mainTop: 42, faceH: 2000 }), null],
+    ['the keyboard is up: the room shrinks with the window', page({ mainTop: 42, viewH: 420, trayBottom: 410, faceH: 2000 }), null],
+  ])('all its evidence shown, %s', (_name, p, H) => {
+    const g = openGeometry({ ...p, all: true }, { W: OPEN_W, narrow: false }), folded = openGeometry(p, { W: OPEN_W, narrow: false })
+    expect(g.H).toBe(H ?? g.roomAll)
+    expect(p.trayBottom - TRAY_PAD.bottom - g.roomAll).toBe(42 + OPEN_TOP_ROOM - RIDER.openTop)
+    // A chat's title row and pinned prompt over the page's top: it stops under them instead.
+    expect(openGeometry({ ...p, all: true, titleBottom: 90 }, null).roomAll).toBe(Math.max(folded.room, g.roomAll - 48))
+    expect(folded.H).toBe(folded.room)
+    expect(g.room).toBe(folded.room)
+  })
+
+  it('stays under a pinned prompt opened out over the page, folded or not', () => {
+    const p = page({ mainTop: 42, viewH: 600, trayBottom: 580, faceH: 2000, titleBottom: 320 })
+    for (const all of [false, true]) {
+      const { H } = openGeometry({ ...p, all }, null)
+      expect(p.trayBottom - TRAY_PAD.bottom - H).toBeGreaterThanOrEqual(320)
+    }
   })
 
   it('withdraw a neighbour while a card is open: the tray may stay pinned anywhere inside the area', () => {
