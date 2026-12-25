@@ -172,10 +172,11 @@ class LocalController:
             row = grant.public()
             if not grant.active:
                 row["state"] = "revoked"
+            elif self._elsewhere:
+                # Before an owed Off: that process read no Off, so its connector runs.
+                row["state"] = ELSEWHERE_STATE
             elif self._off_owed:
                 row["state"] = "turned off (not yet saved)"
-            elif self._elsewhere:
-                row["state"] = ELSEWHERE_STATE
             elif grant.grant_id in self._unsaved:
                 row["state"] = f"{self._unsaved[grant.grant_id]} (not yet saved)"
             else:
@@ -258,6 +259,9 @@ class LocalController:
                     # Revoked or replaced: a new consent is a new grant id.
                     del cache[grant_id]
         await self._save_ended()
+        if self._off_owed:
+            # An Off failed while this reconcile awaited a read or a write.
+            return
         for grant_id, grant in active.items():
             if grant.ended:
                 # Ended for good in this or an earlier process.
@@ -357,8 +361,8 @@ class LocalController:
 
     # -- one grant ----------------------------------------------------------------
     def _still_active(self, grant_id: str) -> bool:
-        """The switch and the grant, read from their stores: blocking, so off the loop."""
-        if not self._enabled():
+        """No owed Off, then the switch and the grant from their stores: blocking."""
+        if self._off_owed or not self._enabled():
             return False
         grant = self.store.get(grant_id)
         return grant is not None and grant.active

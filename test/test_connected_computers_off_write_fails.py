@@ -9,16 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
-import stat
-from pathlib import Path
+import threading
 
 import pytest
 
 from kiro_crew.connected_computers import broker as broker_mod
 from kiro_crew.connected_computers import controller as controller_mod
 from kiro_crew.connected_computers import disable
-from kiro_crew.connected_computers.controller import LocalController
+from kiro_crew.connected_computers.controller import ELSEWHERE_STATE, LocalController
 from kiro_crew.connected_computers.local_store import Grant, LocalGrantStore, new_grant_id
 from kiro_crew.connected_computers.vault_doc import VaultDocError
 from kiro_crew.secrets.vault import SecretVault
@@ -26,12 +24,14 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 pytestmark = pytest.mark.asyncio
 
+OWED_STATE = "turned off (not yet saved)"
+
 
 class _MemoryProtector:
     backend = "test"
 
     def __init__(self) -> None:
-        self.key = None
+        self.key: bytes | None = None
 
     def load(self):
         return self.key
@@ -60,22 +60,39 @@ class _Switch:
             self.turned_off.set()
 
 
-def _set_writable(root: Path, writable: bool) -> None:
-    """The vault folder (and what is in it) read-only, as the issue's step 2."""
-    mode = 0o755 if writable else 0o555
-    for path in [root, *root.rglob("*")]:
-        if path.is_dir():
-            os.chmod(path, mode)
-        else:
-            os.chmod(path, stat.S_IRUSR | (stat.S_IWUSR if writable else 0))
+class _Vault(SecretVault):
+    """A real vault whose writes fail while ``writable`` is False (the issue's step 2).
+
+    The write itself raises, which holds on any runner, root included; reads
+    and every write outside the failure stay real.
+    """
+
+    writable = True
+
+    def set_if_revision_sync(self, name: str, value: str, revision: str | None) -> str | None:
+        if not self.writable:
+            raise PermissionError(13, "Permission denied", name)
+        return super().set_if_revision_sync(name, value, revision)
+
+
+class _HeldElsewhere:
+    """This computer's controller lock while the desktop host holds it."""
+
+    def acquire(self) -> bool:
+        return False
+
+    def release(self) -> None:
+        return None
 
 
 @pytest.fixture
 def vault_dir(tmp_path):
-    root = tmp_path / "local-vault"
-    yield root
-    if root.exists():
-        _set_writable(root, True)
+    return tmp_path / "local-vault"
+
+
+@pytest.fixture
+def vault(vault_dir):
+    return _Vault(vault_dir)
 
 
 @pytest.fixture
@@ -101,8 +118,8 @@ def _grant() -> Grant:
     )
 
 
-def _controller(vault_dir: Path, switch: _Switch, starts: list) -> LocalController:
-    store = LocalGrantStore(SecretVault(vault_dir), protector=_MemoryProtector())
+def _controller(vault: _Vault, switch: _Switch, starts: list, lock=None) -> LocalController:
+    store = LocalGrantStore(vault, protector=_MemoryProtector())
 
     async def switch_state():
         return switch.on
@@ -112,6 +129,7 @@ def _controller(vault_dir: Path, switch: _Switch, starts: list) -> LocalControll
         instance_lookup=lambda _id: None,
         enabled=lambda: switch.on,
         switch_state=switch_state,
+        lock=lock,
     )
 
     def run_grant(grant: Grant):
@@ -125,13 +143,17 @@ def _controller(vault_dir: Path, switch: _Switch, starts: list) -> LocalControll
     return controller
 
 
+def _states(controller: LocalController) -> list[str]:
+    return [row["state"] for row in controller.status()]
+
+
 async def _connectors_ended(controller: LocalController) -> None:
     await async_wait_until(lambda: all(t.done() for t in controller._tasks.values()))
 
 
-async def _failed_off(controller: LocalController, vault_dir: Path, switch: _Switch) -> None:
+async def _failed_off(controller: LocalController, vault: _Vault, switch: _Switch) -> None:
     """Steps 2-3: the vault cannot be written; the switch goes off."""
-    _set_writable(vault_dir, False)
+    vault.writable = False
     switch.set(False)
     with contextlib.suppress(VaultDocError):
         await asyncio.wait_for(disable.turn_off(), FALLBACK_TIMEOUT_SECS)
@@ -139,18 +161,18 @@ async def _failed_off(controller: LocalController, vault_dir: Path, switch: _Swi
 
 
 async def test_a_failed_off_does_not_come_back_when_switched_on_in_the_same_gateway(
-    monkeypatch, vault_dir, switch
+    monkeypatch, vault, switch
 ):
     starts: list[str] = []
-    controller = _controller(vault_dir, switch, starts)
+    controller = _controller(vault, switch, starts)
     grant = controller.store.add(_grant())
     monkeypatch.setattr(controller_mod, "get_controller", lambda: controller)
     await controller.reconcile()
     assert starts == [grant.grant_id]
 
-    await _failed_off(controller, vault_dir, switch)
+    await _failed_off(controller, vault, switch)
     assert [g.grant_id for g in controller.store.active()] == [grant.grant_id]
-    assert [row["state"] for row in controller.status()] == ["turned off (not yet saved)"]
+    assert _states(controller) == [OWED_STATE]
 
     # Steps 4-5: the switch goes back on, the vault still unwritable. The
     # re-enable's own revoke fails, so it starts nothing; the running
@@ -165,7 +187,7 @@ async def test_a_failed_off_does_not_come_back_when_switched_on_in_the_same_gate
             grant.grant_id
         ], f"the grant the Off ended started again with no new consent: {starts}"
         # Once the vault can be written, the owed Off is saved; still no start.
-        _set_writable(vault_dir, True)
+        vault.writable = True
         await controller.reconcile()
         assert controller.store.active() == []
         assert starts == [grant.grant_id]
@@ -173,24 +195,102 @@ async def test_a_failed_off_does_not_come_back_when_switched_on_in_the_same_gate
         await controller.shutdown()
 
 
-@pytest.mark.xfail(strict=True, reason="GH #50910: needs a durable Off record outside the vault")
-async def test_a_failed_off_does_not_come_back_after_a_gateway_restart(
-    monkeypatch, vault_dir, switch
+async def test_an_off_that_fails_while_a_reconcile_reads_the_grants_starts_nothing(
+    monkeypatch, vault, switch
 ):
     starts: list[str] = []
-    first = _controller(vault_dir, switch, starts)
+    controller = _controller(vault, switch, starts)
+    grant = controller.store.add(_grant())
+    read = threading.Event()
+    resume = threading.Event()
+    real_active = controller.store.active
+
+    def active() -> list[Grant]:
+        # The reconcile has read the grant; the owner's Off lands before it resumes.
+        rows = real_active()
+        read.set()
+        resume.wait(FALLBACK_TIMEOUT_SECS)
+        return rows
+
+    monkeypatch.setattr(controller.store, "active", active)
+    reconcile = asyncio.ensure_future(controller.reconcile())
+    try:
+        assert await asyncio.to_thread(read.wait, FALLBACK_TIMEOUT_SECS)
+        vault.writable = False
+        # The preview's own Off route (``api_local_off``), the switch still on.
+        with pytest.raises(VaultDocError):
+            await controller.off()
+        resume.set()
+        await asyncio.wait_for(reconcile, FALLBACK_TIMEOUT_SECS)
+        assert starts == [], f"a connector started after the Off failed: {starts}"
+        # A connector already dialling asks this before each dial and each session.
+        assert await asyncio.to_thread(controller._still_active, grant.grant_id) is False
+
+        vault.writable = True
+        await controller.reconcile()
+        assert controller.store.active() == []
+        assert starts == []
+    finally:
+        resume.set()
+        await controller.shutdown()
+
+
+async def test_a_failed_off_shows_the_connector_another_process_still_runs(vault, switch):
+    starts: list[str] = []
+    controller = _controller(vault, switch, starts, lock=_HeldElsewhere())
+    controller.store.add(_grant())
+    try:
+        await controller.reconcile()
+        assert controller.elsewhere and starts == []
+        vault.writable = False
+        with pytest.raises(VaultDocError):
+            await controller.off()
+        # The desktop host read no Off from the vault, so its connector still runs.
+        assert _states(controller) == [ELSEWHERE_STATE]
+        with pytest.raises(VaultDocError):
+            await controller.reconcile()
+        assert _states(controller) == [ELSEWHERE_STATE]
+    finally:
+        await controller.shutdown()
+
+
+async def test_a_share_saved_while_an_off_is_owed_ends_revoked_and_never_starts(vault, switch):
+    starts: list[str] = []
+    controller = _controller(vault, switch, starts)
+    first = controller.store.add(_grant())
+    try:
+        await controller.reconcile()
+        vault.writable = False
+        with pytest.raises(VaultDocError):
+            await controller.off()
+        vault.writable = True
+        # A consent whose grant is saved before the next tick: the retried Off ends it too.
+        controller.store.add(_grant())
+        await controller.reconcile()
+        assert controller.store.active() == []
+        assert starts == [first.grant_id]
+        assert set(_states(controller)) == {"revoked"}
+    finally:
+        await controller.shutdown()
+
+
+@pytest.mark.xfail(strict=True, reason="GH #50910: needs a durable Off record outside the vault")
+async def test_a_failed_off_does_not_come_back_after_a_gateway_restart(
+    monkeypatch, vault_dir, vault, switch
+):
+    starts: list[str] = []
+    first = _controller(vault, switch, starts)
     first.store.add(_grant())
     monkeypatch.setattr(controller_mod, "get_controller", lambda: first)
     await first.reconcile()
 
-    await _failed_off(first, vault_dir, switch)
+    await _failed_off(first, vault, switch)
     await first.shutdown()  # the gateway stops; grants are kept
 
     # The vault is writable again; the gateway starts with the switch on.
-    _set_writable(vault_dir, True)
     switch.set(True)
     restarted: list[str] = []
-    second = _controller(vault_dir, switch, restarted)
+    second = _controller(_Vault(vault_dir), switch, restarted)
     monkeypatch.setattr(controller_mod, "get_controller", lambda: second)
     try:
         assert await disable._settle_startup() is True
