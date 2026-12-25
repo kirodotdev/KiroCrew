@@ -838,7 +838,9 @@ helper. The other measurements and the real turns ran on its earlier revision
   with `ImportError: DLL load failed while importing _ctypes: A dynamic link library
   (DLL) initialization routine failed.` There, as SYSTEM, adding the ACE
   `(A;;GA;;;AC)` to the window station `Service-0x0-3e7$` and to its `Default` desktop
-  let the import work, and restoring their original DACLs broke it again. The
+  let the import work, and restoring their original DACLs broke it again. The real
+  AppContainer cases each create a profile in the caller's account, so outside a GitHub
+  Actions runner they skip unless `KIROCREW_APPCONTAINER_TESTS=1` is set. The
   AppContainer cases skip on any `_ctypes` DLL load failure in the child. On the
   `windows-latest` runner, with Python under `C:\hostedtoolcache`, the AppContainer
   child exited `0xC0000135` (`STATUS_DLL_NOT_FOUND`) with no output. The cases also
