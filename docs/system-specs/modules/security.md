@@ -4158,8 +4158,8 @@ stdlib-only and does four things:
    one any tool can leave on a credential. A harness's own sign-in file that sits
    outside its state folders (`tool_gate.WINDOWS_MASK_HIDDEN_OWN_LEAVES`: goose's
    `%APPDATA%\Block\goose\config\secrets.yaml`) stays on its plan's hide list,
-   in every spelling the floor anchors, and no plan exposes it; a goose session
-   whose config folder holds `secrets.yaml` is refused before its home is built.
+   in every spelling the floor anchors, and no plan exposes it; the goose home a
+   session is built on leaves `secrets.yaml` out, so goose reads no key from it.
    A sign-in file inside a state folder gets the Low label back from the state
    folder's walk, unless it has a second name. The gateway's run-folder sweep removes
    a file an hour old whoever uses it, so a live launcher stamps its own plan

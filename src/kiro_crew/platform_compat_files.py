@@ -580,7 +580,7 @@ def _clear_readonly_and_retry(
     On Windows the chmod goes on the entry, and only on an entry that is not a
     link and has no other name: a file's read-only attribute belongs to every name
     it has, so clearing it through a hard link in the tree (a goose session home
-    links the user's ``secrets.yaml``) would change the file at its other name too.
+    links the files in the user's goose config) would change the file at its other name too.
     Such an entry is deleted through a handle that ignores the attribute, so the
     file keeps it at its other names. On POSIX the entry's own mode never decides whether it can be
     removed, and ``os.chmod`` follows a symlink: a tree an agent wrote could aim

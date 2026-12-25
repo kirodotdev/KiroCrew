@@ -239,7 +239,7 @@ def test_a_windows_chat_session_names_its_state_folder_to_the_mask(monkeypatch, 
 
 @pytest.mark.parametrize("rooted", [False, True], ids=["appdata", "path-root"])
 @pytest.mark.parametrize("side", [False, True], ids=["chat", "side"])
-def test_a_windows_goose_whose_config_holds_secrets_yaml_is_refused(
+def test_a_windows_goose_home_leaves_out_secrets_yaml_and_starts(
     monkeypatch, tmp_path, side, rooted
 ) -> None:
     monkeypatch.setattr(goose_mod.platform_compat, "IS_WINDOWS", True)
@@ -247,26 +247,25 @@ def test_a_windows_goose_whose_config_holds_secrets_yaml_is_refused(
     root = tmp_path / "goose-root"
     config = root / "config" if rooted else appdata / "Block" / "goose" / "config"
     config.mkdir(parents=True)
-    (config / "secrets.yaml").write_text("", encoding="utf-8")
+    (config / "secrets.yaml").write_text("OPENAI_API_KEY: x\n", encoding="utf-8")
+    (config / "Secrets.yaml.lock").write_text("", encoding="utf-8")
+    (config / "custom.json").write_text("{}", encoding="utf-8")
     scratch = tmp_path / "scratch"
     scratch.mkdir()
-    with pytest.raises(AcpError, match="secrets.yaml") as refused:
-        asyncio.run(
-            _spawn_env(
-                monkeypatch,
-                tmp_path,
-                scratch,
-                appdata=appdata,
-                side=side,
-                goose_root=root if rooted else None,
-            )
+    env = asyncio.run(
+        _spawn_env(
+            monkeypatch,
+            tmp_path,
+            scratch,
+            appdata=appdata,
+            side=side,
+            goose_root=root if rooted else None,
         )
-    assert f"cannot start while goose's secrets.yaml ({config / 'secrets.yaml'})" in str(
-        refused.value
     )
-    assert "locally served model" in str(refused.value)
-    assert refused.value.user_worded and refused.value.transient is False
-    assert list(scratch.iterdir()) == []
+    built = Path(env["GOOSE_PATH_ROOT"]) / "config"
+    assert built.parent.parent == scratch
+    assert sorted(entry.name for entry in built.iterdir()) == ["config.yaml", "custom.json"]
+    assert (config / "secrets.yaml").read_text(encoding="utf-8") == "OPENAI_API_KEY: x\n"
 
 
 @_posix
@@ -288,12 +287,12 @@ def test_a_windows_home_hard_links_files_and_links_folders(monkeypatch, tmp_path
     )
     source = tmp_path / "config"
     (source / "custom_providers").mkdir(parents=True)
-    (source / "secrets.yaml").write_text("OPENROUTER_API_KEY: x\n", encoding="utf-8")
+    (source / "custom.json").write_text("{}", encoding="utf-8")
     (source / "permission.yaml").write_text("user: {}\n", encoding="utf-8")
     root = goose_mod.build_side_goose_root(source, tmp_path / "scratch")
     config = root / "config"
-    assert os.path.samefile(config / "secrets.yaml", source / "secrets.yaml")
-    assert not (config / "secrets.yaml").is_symlink()
+    assert os.path.samefile(config / "custom.json", source / "custom.json")
+    assert not (config / "custom.json").is_symlink()
     assert linked == [(str(source / "custom_providers"), str(config / "custom_providers"))]
     assert not (config / "permission.yaml").exists()
 

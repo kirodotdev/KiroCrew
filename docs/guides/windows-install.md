@@ -552,12 +552,12 @@ What to know before you rely on it:
   chat. OpenCode's own sign-in file stays readable to it. While a Codex session is
   running, `.aws\config` is readable to OpenCode too, because these sessions share
   one set of labels.
-- A goose chat on Windows is refused while goose's
-  `%APPDATA%\Block\goose\config\secrets.yaml` exists. Move the file out of that
-  folder. Then use a locally served model, or
-  run `goose configure` with `GOOSE_DISABLE_KEYRING` unset so goose keeps the key in
-  Windows Credential Manager. Kiro Crew has not checked whether a masked goose
-  session can read a key from there.
+- A goose chat on Windows does not read goose's
+  `%APPDATA%\Block\goose\config\secrets.yaml`: Kiro Crew leaves that file out of
+  the goose home it builds for each session. A locally served model needs no key. For
+  a hosted provider, run `goose configure` with `GOOSE_DISABLE_KEYRING` unset so goose
+  keeps the key in Windows Credential Manager. Kiro Crew has not checked whether a
+  masked goose session can read a key from there.
   Each goose session reads the other files in goose's config folder through hard
   links in its scratch folder, so that folder and `%APPDATA%` must be on one
   drive, or the session is refused. A link a killed session left behind is removed
