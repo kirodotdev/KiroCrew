@@ -289,9 +289,12 @@ class CronJob:
     # had. Reset at the start of every run.
     run_never_started: bool = False
     # Runtime-only (never serialized): set by the gateway, with
-    # ``run_never_started``, when THIS run was refused for a reason in the job's
-    # own configuration that a retry cannot clear (an empty ``agent_sequence``
-    # step). A plain one-shot refused this way is parked as a one-shot that ran
+    # ``run_never_started``, when THIS run was refused for a reason it should not
+    # retry on every floor: one in the job's own configuration that a retry cannot
+    # clear (an empty ``agent_sequence`` step), or a Crew API schedule's refusal
+    # before dispatch that counted no failure and was not a busy 409 or 429
+    # (``crew_api_schedule_runs.fire``; the schedule's owner is told unless it is
+    # silent). A plain one-shot refused this way is parked as a one-shot that ran
     # is, instead of retrying on every floor for as long as the gateway runs; a
     # ``delete_after_run`` one-shot is still retained by ``run_never_started``.
     # Reset at the start of every run.

@@ -1231,7 +1231,21 @@ class TestTheServiceFloors:
         svc, backend = _streaming_service(DriverResult(ok=True, snapshot=_streamed()))
         with patch("kiro_crew.computer_use.enable_state.locked_by_policy", return_value=True):
             frame = _tick(svc)
-        assert frame.reason == ls.REASON_DISABLED
+        assert frame.reason == ls.REASON_NOT_ALLOWED
+        assert backend.live_calls == 0
+
+    def test_what_keeps_every_frame_back_is_read_without_the_backend(self) -> None:
+        svc, backend = _streaming_service(DriverResult(ok=True, snapshot=_streamed()))
+        assert svc.live_block(session_key="chat-1") == ""
+        with patch(
+            "kiro_crew.computer_use.gate.permitted_observation_channels",
+            return_value=frozenset(),
+        ):
+            assert svc.live_block(session_key="chat-1") == ls.REASON_OBSERVATION_WITHHELD
+        svc, backend = _streaming_service(
+            DriverResult(ok=True, snapshot=_streamed()), refusal="no session"
+        )
+        assert svc.live_block(session_key="chat-1") == ls.REASON_NO_DESKTOP_SESSION
         assert backend.live_calls == 0
 
     def test_no_desktop_session_holds_the_frame_before_any_capture(self) -> None:

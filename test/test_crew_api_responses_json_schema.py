@@ -60,7 +60,7 @@ def _in_process_pattern_search(request, _floor_monkeypatch) -> None:
     if "_real_pattern_child" in request.fixturenames:
         return
 
-    def search(pattern: str, value: str, *, max_value_len: int = _PATTERN_VALUE_MAX_LEN):
+    def search(pattern: str, value: str, *, max_value_len: int = _PATTERN_VALUE_MAX_LEN, **_: Any):
         if len(pattern) > _PATTERN_MAX_LEN or len(value) > max_value_len:
             return None
         try:

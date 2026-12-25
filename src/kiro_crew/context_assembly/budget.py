@@ -225,6 +225,30 @@ def _effective_window(window_tokens: int | None) -> int:
     return window_tokens
 
 
+_STARTUP_CONTEXT_CAP_FIELDS = (
+    "base",
+    "lessons_startup",
+    "prefs_startup",
+    "skills",
+    "project_skill_bodies",
+    "steering",
+)
+
+
+def startup_context_chars(window_tokens: int | None) -> int:
+    """Capped Crew context, in characters, admitted to a fresh session.
+
+    The projection counts ``base``, ``lessons_startup``, ``prefs_startup``,
+    ``skills``, ``project_skill_bodies`` and ``steering`` from the builder's cap
+    resolver. Fixed framing with no separate cap spends ``base``. The successor's
+    first confirmed reading covers uncapped per-turn blocks and provider overhead.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    caps = ctx._resolve_caps(window_tokens)
+    return sum(getattr(caps, field) for field in _STARTUP_CONTEXT_CAP_FIELDS)
+
+
 @functools.lru_cache(maxsize=16)
 def _resolve_caps_cached(window: int) -> _ResolvedCaps:
     # Window metadata never enlarges discretionary Crew context. Keep a single
@@ -508,6 +532,8 @@ def admit_background(
     steering, the activity index, pinned skill bodies) still shares the pool with
     the optional blocks.
     """
+    from kiro_crew.messaging import split as _fences  # owners import nothing at module scope
+
     admitted: list[str] = []
     pooled_protected = max(0, protected_chars - blocks.authored_chars())
     remaining = max(0, max_context_chars - pooled_protected)
@@ -521,12 +547,14 @@ def admit_background(
             # The LLM-compressed variant is sized to the larger
             # ``compressed_history`` cap and opens with a verbatim thread
             # start; bounding it at the fallback cap would clip that head.
+            # The tail starts at a whole line, with a code block it starts
+            # inside reopened, so no later block or notice is read as code.
             thread_cap = caps.compressed_history if compressed_history else caps.history_fallback
             if len(part) > thread_cap:
                 header, body = part.split("]\n", 1)
                 marker = "[Older thread history omitted]\n"
                 room = max(0, thread_cap - len(header) - 2 - len(marker))
-                part = header + "]\n" + marker + body[-room:] if room else header + "]\n" + marker
+                part = header + "]\n" + marker + _fences.cut_tail_fence_safe(body, room)
                 omitted.add("older thread history")
             admitted.append(part)
         elif len(part) <= remaining:

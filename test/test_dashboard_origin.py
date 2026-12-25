@@ -95,6 +95,27 @@ class TestBuildAllowedOrigins:
         assert "http://localhost:5476" in origins
         assert "http://kirocrew.localhost:5476" in origins
 
+    def test_the_pod_link_origin_is_floor_no_policy_refuses(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A pod serves the link the gateway hands out for it (``pod_link_origin``),
+        on its own port only, whatever a ``dashboard_origins`` policy says. A gateway
+        that is not a pod does not."""
+        from kiro_crew.dashboard import urls
+
+        monkeypatch.setattr(urls, "origin_permitted", lambda *_a, **_k: False)
+        monkeypatch.delenv("KIROCREW_POD", raising=False)
+        assert urls.pod_link_origin(18423) not in build_allowed_origins(18423, local_only=True)
+        assert urls.pod_link_origin(18423) not in urls.origin_floor(18423, "")
+        monkeypatch.setenv("KIROCREW_POD", "1")
+        origins = build_allowed_origins(18423, local_only=True)
+        assert urls.pod_link_origin(18423) == "http://kc-pod-18423.localhost:18423"
+        assert urls.pod_link_origin(18423) in origins
+        assert urls.pod_link_origin(18423) in urls.origin_floor(18423, "")
+        hosts = urls.build_allowed_hosts(origins)
+        assert "kc-pod-18423.localhost" in hosts
+        assert "kc-pod-18424.localhost" not in hosts
+
     def test_configured_host_adds_http_with_port(self) -> None:
         origins = build_allowed_origins(5476, local_only=True, configured_host="myhost")
         assert "http://myhost:5476" in origins

@@ -83,16 +83,17 @@ class TestRestartSlashCommand:
         assert restart_audit() == [("denied", "user=U_OTHER")]
 
     @pytest.mark.asyncio
-    async def test_no_supervisor_denied(self, restart_audit, monkeypatch):
+    async def test_restart_before_the_dashboard_is_up_is_denied(self, restart_audit, monkeypatch):
         from kiro_crew.slack.events import _handle_restart
 
         set_owner_id("U_OWNER")
         orch = MagicMock()
+        orch.dashboard_state = None
         respond = AsyncMock()
-        monkeypatch.delenv("INVOCATION_ID", raising=False)
+        monkeypatch.delenv("KIROCREW_SERVICE_MANAGED", raising=False)
         await _handle_restart(orch, "U_OWNER", "", respond)
-        assert "supervisor" in respond.call_args[0][0]
-        assert restart_audit() == [("denied", "user=U_OWNER,reason=no_supervisor")]
+        assert "still starting" in respond.call_args[0][0]
+        assert restart_audit() == [("denied", "user=U_OWNER,reason=not_ready")]
 
     @pytest.mark.asyncio
     async def test_owner_with_supervisor_exits(self, _mock_sel, restart_audit, monkeypatch):
@@ -105,7 +106,7 @@ class TestRestartSlashCommand:
         orch.dashboard_state = None
         orch.subagent_mgr = None
         respond = AsyncMock()
-        monkeypatch.setenv("INVOCATION_ID", "abc")
+        monkeypatch.setenv("KIROCREW_SERVICE_MANAGED", "1")
         with (
             patch("os._exit") as mock_exit,
             patch(
@@ -137,7 +138,7 @@ class TestRestartSlashCommand:
         orch.sessions.close_all = AsyncMock()
         orch.dashboard_state = None
         orch.subagent_mgr = None
-        monkeypatch.setenv("INVOCATION_ID", "abc")
+        monkeypatch.setenv("KIROCREW_SERVICE_MANAGED", "1")
         order: list[str] = []
         monkeypatch.setattr(
             crash_dump_store, "record_clean_exit", lambda *_: order.append("marked")
@@ -170,7 +171,7 @@ class TestRestartSlashCommand:
         respond = AsyncMock()
 
         with (
-            patch.dict("os.environ", {"INVOCATION_ID": "abc"}),
+            patch.dict("os.environ", {"KIROCREW_SERVICE_MANAGED": "1"}),
             patch("os._exit") as mock_exit,
             patch("kiro_crew.slack.events._RESTART_SESSION_CLOSE_SECS", 0.05),
             patch(
@@ -198,7 +199,7 @@ class TestRestartSlashCommand:
         feed = open_feed(orch.dashboard_state)
         respond = AsyncMock()
         with (
-            patch.dict("os.environ", {"INVOCATION_ID": "abc"}),
+            patch.dict("os.environ", {"KIROCREW_SERVICE_MANAGED": "1"}),
             patch("os._exit") as mock_exit,
             patch("kiro_crew.dashboard.chat.save_all_slots_to_history") as mock_save,
         ):
@@ -223,7 +224,7 @@ class TestRestartSlashCommand:
         orch.subagent_mgr = None
         respond = AsyncMock()
         with (
-            patch.dict("os.environ", {"INVOCATION_ID": "abc"}),
+            patch.dict("os.environ", {"KIROCREW_SERVICE_MANAGED": "1"}),
             patch("os._exit") as mock_exit,
             patch(
                 "kiro_crew.dashboard.chat.save_all_slots_to_history",

@@ -564,6 +564,8 @@ Resources:
       #   parameter -- hence the KIROCREW_PORT Environment line. LimitCORE=0:
       #   AL2023 pipes cores to systemd-coredump, so a crash would otherwise
       #   hold the gateway's exit, and its restart, for up to 5 minutes.
+      #   SyslogLevelPrefix=no: the gateway's output goes to the journal, where
+      #   a logged line that starts with <N> would set its own priority.
       # Editing hazard: the whole UserData is ONE CloudFormation !Sub, so any
       #   dollar-brace token in the script -- even inside a bash comment -- is
       #   parsed as a Sub variable and breaks change-set creation. Use plain
@@ -789,6 +791,7 @@ Resources:
           Restart=on-failure
           RestartSec=10
           LimitCORE=0
+          SyslogLevelPrefix=no
           WorkingDirectory=$RUN_HOME
           Environment=HOME=$RUN_HOME
           Environment=PATH=$RUN_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin

@@ -11,10 +11,11 @@ from types import SimpleNamespace
 import pytest
 from test_member_essential_context import env as _essential_env
 
-from kiro_crew import prompt_trace
+from kiro_crew import essential_delivery, prompt_trace
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
     ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_CODEX,
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
     EVENT_CLEAR_STATUS,
@@ -26,6 +27,14 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.essential_delivery import (
+    FOLLOWUP_SLOT,
+    PROJECT_SLOT,
+    RULES_SLOT,
+    RUNTIME_SLOT,
+    SEND_ONCE_SLOTS,
+    EssentialDelivery,
+)
 from kiro_crew.member_essential_context import (
     ESSENTIAL_MAX_CHARS,
     MemberEssentialContextError,
@@ -452,8 +461,10 @@ async def test_a_kept_cancel_after_output_holds_what_it_carried(env):
         # kiro-cli logs a prompt only once it is answered; KAS rewinds an unanswered one.
         (ACP_BACKEND_KIRO, 0),
         (ACP_BACKEND_KAS, 0),
+        # Claude keeps the failed prompt and every earlier turn: a resend piles up.
+        (ACP_BACKEND_CLAUDE, 0),
         # Nothing shows this harness keeps the conversation: the failure voids them.
-        (ACP_BACKEND_CLAUDE, 1),
+        (ACP_BACKEND_CODEX, 1),
     ],
 )
 async def test_a_turn_that_fails_before_any_output_keeps_earlier_receipts(
@@ -1319,3 +1330,117 @@ async def test_the_member_projection_follows_the_session_not_the_process(
         assert ("Declared guide: examples must be reproducible." in projected) is joiner
     finally:
         rt._session_queues.clear()
+
+
+async def _deliver(delivery: EssentialDelivery, message: str) -> str:
+    """Send *message* through *delivery* to an engine that answers; the text it was handed."""
+    handed: list[str] = []
+
+    async def _send(text):
+        handed.append(str(text))
+        yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done")
+        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
+
+    async for _event in delivery.stream(message, _send, lambda: "conversation"):
+        pass
+    return handed[-1]
+
+
+def _bind_lines(delivery: EssentialDelivery, lines: dict[str, str]) -> None:
+    for slot, line in lines.items():
+        delivery.bind(line, scope=(slot, "dashboard:chat"), incarnation="conversation", slot=slot)
+
+
+def test_send_once_slots_are_every_slot_but_the_essentials_and_the_left_out_list():
+    slots = {value for name, value in vars(essential_delivery).items() if name.endswith("_SLOT")}
+    own = {essential_delivery.ESSENTIALS_SLOT, essential_delivery.LEFT_OUT_SLOT}
+    assert SEND_ONCE_SLOTS == slots - own
+
+
+@pytest.mark.asyncio
+async def test_forget_drops_only_the_named_slots_and_their_retained_digests():
+    delivery = EssentialDelivery()
+    delivery.name_conversation("dashboard:chat", "native-conversation")
+    lines = {RULES_SLOT: "[RULES]\n", FOLLOWUP_SLOT: "(follow-up)\n"}
+    message = "".join(lines.values()) + "request"
+    _bind_lines(delivery, lines)
+    assert await _deliver(delivery, message) == message
+    assert await _deliver(delivery, message) == "request"
+
+    delivery.forget(FOLLOWUP_SLOT)
+
+    kept = essential_delivery._RETAINED[("dashboard:chat", "native-conversation")]
+    assert set(kept) == {RULES_SLOT}
+    assert set(delivery._pending) == {RULES_SLOT, FOLLOWUP_SLOT}, "candidates stay"
+    assert await _deliver(delivery, message) == "(follow-up)\nrequest"
+    assert await _deliver(delivery, message) == "request"
+
+
+@pytest.mark.asyncio
+async def test_a_followup_receipt_goes_with_every_other_one():
+    delivery = EssentialDelivery()
+    lines = {
+        RULES_SLOT: "[RULES]\n",
+        FOLLOWUP_SLOT: "(follow-up)\n",
+        RUNTIME_SLOT: "[RUNTIME] here\n",
+        PROJECT_SLOT: "[PROJECT] there\n",
+    }
+    message = "".join(lines.values()) + "request"
+    _bind_lines(delivery, lines)
+    await _deliver(delivery, message)
+    assert await _deliver(delivery, message) == "request"
+
+    delivery.invalidate()
+
+    assert await _deliver(delivery, message) == message
+
+
+@pytest.mark.asyncio
+async def test_a_noted_event_voids_as_one_in_a_prompts_turn_does():
+    """The reader of a turn no prompt opened has only this call to tell the delivery."""
+    delivery = EssentialDelivery()
+    delivery.name_conversation("dashboard:chat", "native-conversation")
+    lines = {RULES_SLOT: "[RULES]\n", PROJECT_SLOT: "[PROJECT] there\n"}
+    message = "".join(lines.values()) + "request"
+    _bind_lines(delivery, lines)
+    await _deliver(delivery, message)
+
+    for kind in (EVENT_TEXT_CHUNK, EVENT_COMPLETE):
+        delivery.note_event(AcpEvent(kind=kind, text="a build finished"))
+    assert await _deliver(delivery, message) == "request"
+
+    for kind in sorted(essential_delivery.RECEIPT_INVALIDATING_EVENTS):
+        delivery.note_event(AcpEvent(kind=kind, text="completed"))
+        assert essential_delivery._RETAINED == {}, "a later provider adopts none of it"
+        assert await _deliver(delivery, message) == message
+        assert await _deliver(delivery, message) == "request"
+
+
+@pytest.mark.asyncio
+async def test_stands_for_records_the_named_texts_digest():
+    delivery = EssentialDelivery()
+    scope = (RUNTIME_SLOT, "dashboard:chat")
+    head = "[RUNTIME] here\n"
+    line = "[RUNTIME] here\nThis is the interface carrying the message.\n\n"
+    start = head + "the rest of the start"
+
+    def _start_bind() -> None:
+        delivery.bind(
+            head,
+            scope=scope,
+            incarnation="conversation",
+            force=True,
+            slot=RUNTIME_SLOT,
+            volatile="here",
+            stands_for=line,
+        )
+
+    _start_bind()
+    assert delivery._pending[RUNTIME_SLOT].volatile == "", "not combined with a volatile span"
+    assert await _deliver(delivery, start) == start, "a start keeps its header"
+
+    delivery.bind(line, scope=scope, incarnation="conversation", slot=RUNTIME_SLOT)
+    assert await _deliver(delivery, line + "request") == "request"
+
+    _start_bind()
+    assert await _deliver(delivery, start) == start, "forced, so never taken out"

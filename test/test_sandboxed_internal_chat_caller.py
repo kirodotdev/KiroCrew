@@ -134,6 +134,49 @@ async def test_sandboxed_caller_naming_no_session_is_refused(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_completions_itself_refuses_a_session_less_caller_it_cannot_read(
+    tmp_path, monkeypatch, stream
+):
+    """The endpoint's own check, with no token auth in front of it to refuse first.
+
+    A process that cleared its dumpable flag, as the container front does, has no
+    readable peer pid.
+    """
+    from kiro_crew import member_memory_auth
+    from kiro_crew.dashboard.openai_compat import api_completions
+
+    monkeypatch.setattr(member_memory_auth, "_request_peer_pid", lambda _request: None)
+    state = _make_state(tmp_path)
+
+    @web.middleware
+    async def _secret_admitted(request: web.Request, handler):
+        request["internal_auth"] = True
+        return await handler(request)
+
+    app = web.Application(middlewares=[_secret_admitted])
+    app["state"] = state
+    app.router.add_post("/v1/chat/completions", api_completions)
+    async with TestClient(TestServer(app)) as client:
+        resp = await asyncio.wait_for(
+            client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "auto",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": stream,
+                },
+                headers={"X-Internal-Secret": _SECRET},
+            ),
+            timeout=_READ_BOUND_SECS,
+        )
+        body = await resp.json()
+    assert resp.status == 403
+    assert "session_required" in (body.get("code"), body["error"].get("code"))
+    assert not state._slots
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("header", ["X-Session-Key", "x-session-key"])
 async def test_sandboxed_caller_with_an_attested_session_sends_as_an_agent(tmp_path, header):
     state = _make_state(tmp_path)

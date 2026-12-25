@@ -1,6 +1,7 @@
 """Start a fresh ``ClaudeAcpClient`` conversation on the live adapter: ``new_conversation``.
 
-The cheap reset a reused workflow-pool worker and a history consolidation pass ask for.
+The cheap reset a reused workflow-pool worker and a history consolidation pass ask for,
+and the shared background session every few prompts.
 Only a member of ``ACP_BACKENDS_CLIENT_NEW_CONVERSATION`` has it; every other backend on
 its own client raises ``NotImplementedError`` and is reset by kill and respawn.
 

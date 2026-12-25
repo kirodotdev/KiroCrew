@@ -186,6 +186,26 @@ class TestTheRunningTurnIsSpentOutOfTheConsentedCeiling:
         assert state["running_turn"]["activity"] == "editing parser.py\nfs_write parser.py"
         assert "an older" not in str(state), "the walk stops at the running turn's own request"
 
+    @pytest.mark.asyncio
+    async def test_a_tool_rows_output_never_reaches_the_question(self, answer, monkeypatch):
+        """The history field's promise: a tool call's title goes, its output never does.
+
+        The running turn reads each row's ``content`` (the title line); the earlier
+        messages ``build_history`` admits are user and assistant rows only.
+        """
+        from kiro_crew.decisions.points import build_history
+
+        monkeypatch.setattr("kiro_crew.decisions.history_budget_chars", lambda: 2000)
+        asked = answer(ms.CHOICE_QUEUE)
+        tool = {"role": "tool", "content": "fs_write parser.py", "meta": {"output": "TOOL-OUTPUT"}}
+        rows = [*_rows(("user", "write the parser")), tool, *_rows(("assistant", "done"))]
+        await ms.steer_or_queue("and bump the version", rows=rows)
+        assert asked[0]["state"]["running_turn"]["activity"] == "fs_write parser.py\ndone"
+        assert "TOOL-OUTPUT" not in repr(asked[0])
+        earlier = build_history(rows, "now", history_budget_chars=2000)
+        assert [row["role"] for row in earlier] == ["assistant", "user"]
+        assert "TOOL-OUTPUT" not in repr(earlier) and "fs_write" not in repr(earlier)
+
     def test_the_walk_stops_at_the_running_turns_request(self):
         request, activity = ms.running_turn_excerpts(
             _rows(
@@ -248,7 +268,7 @@ class TestTheRunningTurnIsSpentOutOfTheConsentedCeiling:
 
     def test_the_message_excerpt_is_capped(self, answer):
         asked = answer(ms.CHOICE_STEER)
-        asyncio.run(ms.steer_or_queue("x" * (ms.MAX_MESSAGE_CHARS + 500)))
+        asyncio.run(ms.steer_or_queue("x " * (ms.MAX_MESSAGE_CHARS // 2 + 250)))
         assert len(asked[0]["state"]["message"]) == ms.MAX_MESSAGE_CHARS
 
 

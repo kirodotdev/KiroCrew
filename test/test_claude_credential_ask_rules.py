@@ -58,7 +58,9 @@ _CREDENTIAL_BUDGET_WARNING = "the credential-path ask rules would make"
 @pytest.fixture(autouse=True)
 def _fake_targets(_floor_monkeypatch):
     """A fixed credential target set and a cold model cache, so the payload is exact."""
-    _floor_monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: _FAKE_TARGETS)
+    _floor_monkeypatch.setattr(
+        client_mod, "credential_rule_targets", lambda: _FAKE_TARGETS, raising=False
+    )
     # The write-protected asks have their own tests (test_claude_write_protected_ask_rules).
     _floor_monkeypatch.setattr(client_claude_file_asks, "_claude_write_ask_rules", lambda: ())
     _floor_monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
@@ -399,7 +401,7 @@ class TestCredentialAskRules:
         """The same at the real limits: settings between the budget and Linux's
         131,071-byte argument limit keep every credential ask."""
         targets = tuple(f"/fake-home/{'d' * 56}{i:04}" for i in range(375))
-        monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: targets)
+        monkeypatch.setattr(client_mod, "credential_rule_targets", lambda: targets)
         _resave_seed(tmp_path)
         client = _client(tmp_path)
         client._claude_adapter_disk_version = "0.84.0"
@@ -429,7 +431,7 @@ class TestCredentialAskRules:
         """Windows' limit counts UTF-16 code units: settings whose non-ASCII paths fit it
         in code units but not in UTF-8 bytes keep the copy of the asks there only."""
         targets = ("/fake-home/\u043a\u043b\u044e\u0447\u0438", "/fake-home/\u79d8\u5bc6")
-        monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: targets)
+        monkeypatch.setattr(client_mod, "credential_rule_targets", lambda: targets)
         _resave_seed(tmp_path)
         monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
         measured = []
@@ -500,7 +502,7 @@ class TestCredentialAskRules:
         def _unresolvable():
             raise OSError("the home root cannot be resolved")
 
-        monkeypatch.setattr(client_mod, "sandbox_credential_targets", _unresolvable)
+        monkeypatch.setattr(client_mod, "credential_rule_targets", _unresolvable)
         client = _declined(tmp_path)
         with caplog.at_level(logging.WARNING):
             _seeded(client)

@@ -31,9 +31,9 @@ things turn the silence that follows a wedge into an actionable artifact:
    schedules it on the absolute mach timebase, which does not advance during
    sleep.  So a laptop resume does not fire a deadline armed before the
    sleep; the heartbeat, on the same monotonic clock, missed no beat either.
-   Desktop launches use a 25s exit budget inside Electron's independent
-   liveness window (about a minute); managed services have no Electron
-   probe, use a wider budget, and receive the soft dump first.
+   Desktop launches use a 25s exit budget inside Electron's liveness window
+   (about a minute, longer while the loop still works); managed services have
+   no Electron probe, use a wider budget, and receive the soft dump first.
 
    faulthandler's own ``dump_traceback_later`` timer cannot be that decider
    on every platform: it waits on an interpreter lock whose deadline clock is
@@ -131,8 +131,8 @@ daemon thread makes the budget's exit itself, net of the time it could not run,
 as on a managed budget.  A loop that wedges while the daemon thread runs still
 exits on the budget; one that holds the GIL in a C call meanwhile exits at the
 backstop.  Off for a gateway the desktop app hosts (``KIROCREW_DESKTOP_GATEWAY``):
-its liveness probe ends a silent gateway about a minute in regardless, so a later
-alarm there only loses the stack dump.
+its liveness probe waits for about five minutes at most, and for about one where it
+cannot read the deadline, so a later alarm there can lose the stack dump.
 
 **Through a memory stall the watchdog exits only once the guard has nothing left
 to stop.**  The memory guard runs on the loop, so it cannot act while the loop is

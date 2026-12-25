@@ -91,10 +91,14 @@ jobs:
     # PR is ready. Non-PR events have no pull_request, so they always run.
     if: github.event.pull_request.draft != true
     # Keep matrix.os stable: the job name uses it, so the rendered check names
-    # do not change. In THIS repository the Linux and Windows legs take the
-    # `kirocrew-linux-4-core` / `kirocrew-windows-4-core` larger-runner groups
-    # instead of the shared standard pool, whose concurrency is shared
-    # enterprise-wide. Targeted by LABEL, not `group:`: a group belongs to the
+    # do not change. The Linux and Windows legs of an admitted actor's
+    # `opened`/`synchronize` run take the CodeBuild fleet, on ci.yml's actor,
+    # event and fork policy; each leg formats the label from its own attempt, so
+    # re-running one leg asks for a label CodeBuild serves. Every other run in
+    # THIS repository keeps the `kirocrew-linux-4-core` /
+    # `kirocrew-windows-4-core` larger-runner groups instead of the shared
+    # standard pool, whose concurrency is shared enterprise-wide. Targeted by
+    # LABEL, not `group:`: a group belongs to the
     # kirodotdev organization, so a fork running this workflow in its own
     # repository cannot reach one, and a job dispatched to a group that does not
     # admit the repository queues until the 24-hour auto-cancel. The conditional
@@ -102,8 +106,10 @@ jobs:
     # stays hosted: see "Larger runners for the review lanes and CodeQL" in
     # docs/ci/ci-and-reviews.md for why its definition is not a like-for-like
     # swap.
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest') || matrix.os == 'windows-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-windows-4-core' || 'windows-latest') || matrix.os }}
-    timeout-minutes: 15
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && (matrix.os == 'ubuntu-latest' && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || matrix.os == 'windows-latest' && format('codebuild-kirocrew-gha-windows-{0}-{1} instance-size:large', github.run_id, github.run_attempt)) || matrix.os == 'ubuntu-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest') || matrix.os == 'windows-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-windows-4-core' || 'windows-latest') || matrix.os }}
+    # 20, not 15: a full-history checkout on the fleet can take most of fifteen
+    # minutes even with the blobless filter below.
+    timeout-minutes: 20
     strategy:
       max-parallel: 4
       # Every leg reports. One platform's regression is not evidence about
@@ -118,8 +124,16 @@ jobs:
           # Full history: BOTH commits must be archivable locally, and a shallow
           # clone of the merge ref has neither parent's tree.
           fetch-depth: 0
+          # Blobless: every commit still arrives, and git fetches an older blob on
+          # demand. A full clone on the CodeBuild fleet can outlast this job's budget.
+          filter: blob:none
           persist-credentials: false
 
+      # On the fleet's Windows image: native Git Bash on PATH for the bash step.
+      - uses: ./.github/actions/setup-windows-tests
+        if: runner.os == 'Windows'
+
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"

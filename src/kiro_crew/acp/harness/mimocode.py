@@ -33,6 +33,7 @@ import os
 import re
 import subprocess as subprocess_mod
 import sys
+import time
 from collections import Counter
 from pathlib import Path, PurePosixPath
 from typing import Any, Collection, NamedTuple
@@ -41,6 +42,7 @@ import kiro_crew.agent_sdk.project_config_gate as project_config_gate
 from kiro_crew import acp_tool_gate, platform_compat
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp.harness.base import ProcessAdapter, ProcessSession, SpawnContext, SpawnPlan
+from kiro_crew.acp.harness.version_check import version_check_outcome
 from kiro_crew.acp.harness_tool_names import (
     MAX_HARNESS_CONFIG_MCP_SERVERS,
     MAX_HARNESS_TOOL_NAME_LEN,
@@ -273,7 +275,7 @@ def _mimocode_reported_version(session: ProcessSession, argv: list[str]) -> tupl
         timeout=_MIMOCODE_VERSION_TIMEOUT_S,
     )
     if completed.returncode != 0:
-        raise subprocess_mod.CalledProcessError(completed.returncode, argv)
+        raise subprocess_mod.CalledProcessError(completed.returncode, argv, stderr=completed.stderr)
     return _parse_mimocode_version(completed.stdout)
 
 
@@ -303,12 +305,14 @@ async def _mimocode_version_refusal(
         _prepare=wrap_argv,
     )
     line = _mimocode_tested_label()
+    started = time.monotonic()
     try:
         reported = await asyncio.to_thread(_mimocode_reported_version, session, version_argv)
-    except (OSError, subprocess_mod.SubprocessError):
+    except (OSError, subprocess_mod.SubprocessError) as exc:
+        outcome = version_check_outcome("MiMo Code", exc, time.monotonic() - started)
         return (
-            "Kiro Crew could not finish checking MiMo Code's version, so it cannot "
-            f"confirm it is the tested {line} release",
+            f"Kiro Crew could not finish checking MiMo Code's version ({outcome}), so it "
+            f"cannot confirm it is the tested {line} release",
             _mimocode_version_check_remedy(),
         )
     finally:

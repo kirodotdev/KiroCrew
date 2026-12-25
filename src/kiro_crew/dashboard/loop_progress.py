@@ -11,7 +11,10 @@ loop still has:
 * the same callback spends the budget. It spends the CPU time it used when it
   used at least :data:`CPU_FLOOR` of a core since the last look, and the time on
   the clock when it did not. A callback blocked in a syscall or on a lock uses
-  no CPU, so it ends on the budget as before;
+  no CPU, so it ends on the budget as before. The budget counts from the last
+  beat when the first look of a silence sees the callback, else from the look
+  that first sees it: from the second look, a 25 s budget ends up to about 35 s
+  after the last beat;
 * no silence outlasts the budget by more than :data:`PROGRESS_GRACE_MAX_SECS`,
   because an endless loop on a starved host looks like one long callback.
 """

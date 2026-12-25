@@ -76,8 +76,8 @@ from kiro_crew.cron_script_procs import (
 from kiro_crew.cron_script_redaction import (
     _MAX_BAD_OUTPUT_HEAD,
     _MAX_SCRIPT_STDERR_TAIL,
-    _REDACT_STRADDLE_MARGIN,
     _output_tail,
+    _redacted_head,
     _safe_tail_redaction_window,
     _script_exit_error,
 )
@@ -745,7 +745,9 @@ def run_script_sandboxed(
             # input is a TAIL window reaching ``_REDACT_STRADDLE_MARGIN`` back
             # past the kept region (see ``_REDACT_STRADDLE_MARGIN``).
             scrubbed = _scrub_grant_values(stderr.rstrip(), resolved_secret_env)
-            tail = redact(_safe_tail_redaction_window(scrubbed, _MAX_SCRIPT_STDERR_TAIL))
+            tail = redact(
+                _safe_tail_redaction_window(scrubbed, _MAX_SCRIPT_STDERR_TAIL), escaped_quotes=True
+            )
             failure = {
                 "status": "error",
                 "error": _script_exit_error(proc.returncode, tail),
@@ -788,10 +790,7 @@ def run_script_sandboxed(
             scrubbed_out = _scrub_grant_values(stdout, resolved_secret_env)
             return {
                 "status": "error",
-                "error": (
-                    "Bad output: "
-                    f"{redact(scrubbed_out[: _MAX_BAD_OUTPUT_HEAD + _REDACT_STRADDLE_MARGIN])[:_MAX_BAD_OUTPUT_HEAD]}"
-                ),
+                "error": f"Bad output: {_redacted_head(scrubbed_out, _MAX_BAD_OUTPUT_HEAD)}",
                 **output,
             }
     except subprocess.TimeoutExpired:
@@ -1361,10 +1360,14 @@ def run_command_sandboxed(
                 "exit_code": proc.returncode,
             }
         if len(output) > _MAX_COMMAND_OUTPUT:
-            output = output[:_MAX_COMMAND_OUTPUT] + "\n\n[truncated — output exceeded 64KB]"
+            # Redacted over a window past the cut first, so a value the cut severs is masked whole.
+            output = (
+                _redacted_head(output, _MAX_COMMAND_OUTPUT)
+                + "\n\n[truncated — output exceeded 64KB]"
+            )
         if proc.returncode != 0:
             # Redacted before the cut below, for the reason given for stderr.
-            stdout_text = _trim_blank_edges(redact(output))
+            stdout_text = _trim_blank_edges(redact(output, escaped_quotes=True))
             if len(stdout_text) > _MAX_FAILED_COMMAND_STDOUT:
                 head = stdout_text[:_MAX_FAILED_COMMAND_STDOUT]
                 if head.rfind("\n") >= len(head) - _LINE_CUT_SLACK:
@@ -1378,7 +1381,11 @@ def run_command_sandboxed(
             # truncating: slicing first could cut off a credential's
             # detectable prefix (e.g. the scheme of a token-bearing URL),
             # letting the raw secret tail through redaction.
-            stderr_text = _command_stderr_tail(redact(stderr_out.rstrip())) if stderr_out else ""
+            stderr_text = (
+                _command_stderr_tail(redact(stderr_out.rstrip(), escaped_quotes=True))
+                if stderr_out
+                else ""
+            )
             # An empty stream is left out, so a stderr-only failure does not
             # read as a run of empty lines.
             sections = [f"Warning: Exit code {proc.returncode}", stdout_text]
@@ -1487,6 +1494,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _scan_reason,
         _scanned_tool_args,
         logger,
+        require_bool_muted,
     )
     from kiro_crew.cron_script_grants import (  # noqa: F401
         _GRANT_EPOCHS_LOCK,
@@ -1572,6 +1580,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _PEM_SCAN_CARRY,
         _PEM_SCAN_CHUNK,
         _PEM_SEVERED_LABEL_RE,
+        _REDACT_STRADDLE_MARGIN,
         _SCRIPT_EXIT_NEXT_STEP,
         _mask_from_open_block,
         _may_end_inside_begin_marker,
@@ -1610,5 +1619,6 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _CDK_WORDS,
         redact_credentials_with_records,
     )
+    from kiro_crew.security.redaction_structured.compat import _TAG_HEAD  # noqa: F401
     from kiro_crew.sel import sel  # noqa: F401
     from kiro_crew.subprocess_utf8 import UTF8_TEXT  # noqa: F401

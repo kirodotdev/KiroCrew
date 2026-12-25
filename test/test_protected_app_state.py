@@ -22,7 +22,7 @@ import os
 import pytest
 
 from kiro_crew import member_records, sandbox_leaves
-from kiro_crew.apps import bot_grant_store, flag_grant
+from kiro_crew.apps import bot_grant_store, flag_grant, hosts_grant
 from kiro_crew.apps import manager as manager_mod
 from kiro_crew.apps import protected_app_state, unattended_grant
 from kiro_crew.apps.manager import (
@@ -163,9 +163,10 @@ def test_the_import_carries_an_existing_set_over_once(tmp_path, app_home):
     assert _granted() == [OLD_API]
 
 
-def test_the_import_never_carries_an_unattended_grant(tmp_path, app_home):
-    """No build wrote that family into an app's tree, so an entry found there was planted."""
-    family, entry = unattended_grant.GRANT_FAMILY, unattended_grant.GRANT_ENTRY
+@pytest.mark.parametrize("grant", [unattended_grant, hosts_grant], ids=["unattended", "hosts"])
+def test_the_import_never_carries_an_owner_only_flag_grant(tmp_path, app_home, grant):
+    """No build wrote these families into an app's tree, so an entry found there was planted."""
+    family, entry = grant.GRANT_FAMILY, grant.GRANT_ENTRY
     legacy = {"api": [OLD_API], "events": ["notification"], family: [entry]}
     _legacy_home(tmp_path, stored=True, legacy=legacy)
     # The app's own code can declare the flag in its installed manifest.
@@ -179,7 +180,8 @@ def test_the_import_never_carries_an_unattended_grant(tmp_path, app_home):
     stored = json.loads(protected_app_state.grants_path(APP).read_text(encoding="utf-8"))
     assert (stored["api"], stored["events"]) == ([OLD_API], ["notification"])
     assert stored[family] == []
-    assert unattended_grant.UNATTENDED.refusal(APP) == flag_grant.NOT_APPROVED
+    flag = unattended_grant.UNATTENDED if grant is unattended_grant else hosts_grant.HOSTS
+    assert flag.refusal(APP) == flag_grant.NOT_APPROVED
 
 
 def test_the_import_keeps_a_legacy_record_approving_what_it_declares(tmp_path, app_home):

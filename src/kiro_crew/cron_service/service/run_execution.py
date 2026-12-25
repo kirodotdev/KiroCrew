@@ -212,6 +212,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                     job.name,
                     started_at,
                     run=claim.marker_run,
+                    trigger=trigger,
                     phase=cron_inflight.JITTER_PHASE,
                 )
             )
@@ -246,6 +247,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 job.name,
                 exec_started_at,
                 run=claim.marker_run,
+                trigger=trigger,
             )
         )
         marker_phase = "running"
@@ -341,6 +343,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                         job.name,
                         exec_started_at,
                         run=claim.marker_run,
+                        trigger=trigger,
                         phase=marker_phase,
                         notice=cron_inflight.CutRunNotice(
                             dispatched=claim.outcome_reset,

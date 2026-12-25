@@ -14,6 +14,7 @@ from denied_commands_security_helpers import _own_address_probe_stays_local  # n
 
 import kiro_crew.sel as sel_mod
 from kiro_crew import security
+from kiro_crew.security import deny_gate
 
 # Built by concatenation so this file never carries a denied command line itself.
 # The self host sits inside a config value, so the catalog regex cannot match it
@@ -32,7 +33,7 @@ def deny_events(monkeypatch: pytest.MonkeyPatch) -> list[sel_mod.SecurityEvent]:
             if event.event_type == "deny_event":
                 rows.append(event)
 
-    monkeypatch.setattr(security, "SecurityEventLog", _RecordingLog)
+    monkeypatch.setattr(deny_gate, "sel", lambda: _RecordingLog())
     return rows
 
 

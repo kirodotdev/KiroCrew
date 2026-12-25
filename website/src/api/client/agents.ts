@@ -68,6 +68,8 @@ export interface MemberHeldLimit {
  *  field is not a frontend break. */
 /** One of a Bot's channel connections (`GET /api/members/{slug}/channels`). */
 export interface BotChannelConnection {
+  /** The entry's own configured name, unchanged when its server joins or splits a group. */
+  entry: string
   server: string
   channel_type: string
   /** Written by the Bots page; a hand-written entry is shown read-only. */
@@ -83,6 +85,17 @@ export interface BotChannelConnection {
   denied?: boolean
   /** The host does not run this entry as it is now. */
   restart_needed: boolean
+  /** The other Bots on this chat app's one connection; absent when the Bot has its own. */
+  shared_with?: string[]
+  /** On a shared connection: the Bot that takes direct messages, '' when none does. */
+  direct_messages?: string
+  /** Why a shared connection was not started: two Bots would take one channel. */
+  refused?: '' | 'shared_conversation' | 'shared_no_list'
+  /** The other Bot of that pair, and the channel both list ('' when neither lists any). */
+  refused_bot?: string
+  /** Both participants are named when this entry holds neither of them. */
+  refused_second?: string
+  refused_conversation?: string
   has_bot_token?: boolean
   has_app_token?: boolean
   /** A Bots-page entry the host does not start on Socket Mode: no tokens and no credentials file. */
@@ -112,6 +125,10 @@ export interface BotChannelsRead {
   slack_transport?: 'relay' | 'socket'
   /** The built-in Slack's saved owner id, for a new connection's owner field; empty when none. */
   saved_owner_id?: string
+  /** The harness this Bot chats on when it cannot mount a connection's tools; empty when it can. */
+  no_tools_harness?: string
+  /** The harnesses it could switch to that can, when `no_tools_harness` is set. */
+  reply_harnesses?: string[]
 }
 
 /** `PUT /api/members/{slug}/channels/{kind}`. A token left out keeps the stored one. */
@@ -338,7 +355,7 @@ export interface MemberGoal {
 }
 
 /** The check-in switches and their shared timing. weekday: 0 = Sunday.
- *  The heartbeat runs every `interval` minutes (30, 60, 120 or 240; 60 by default), not at `time`,
+ *  The heartbeat runs every `interval` minutes (10, 30, 60, 120 or 240; 60 by default), not at `time`,
  *  and only in its active hours: whole hours from `active_from` (0-23) up to, not including,
  *  `active_to` (1-24); 0 and 24, the default, are the whole day. */
 export interface GoalSchedules {

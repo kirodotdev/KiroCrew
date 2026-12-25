@@ -54,6 +54,90 @@ def test_decisions_model_route_example_names_only_kiro_served_ids() -> None:
     assert set(route.values()) <= served, set(route.values()) - served
 
 
+#: Bold text on the Decisions page that is emphasis or a term, not a label of the UI.
+#: Everything else in bold is a label and has to be one the English catalog holds.
+_DECISIONS_NOT_LABELS = {
+    "Which skill to load.",
+    "Which model answers a chat message.",
+    "What a mid-turn message does.",
+    "Whether a watching loop should wake its session.",
+    "Whether speech was meant for the desktop agent.",
+    "Its default is `2000`, about the last two or three turns.",
+    "ceiling",
+    'Every level starts empty, which means "leave it alone".',
+    "nothing a decision point collects leaves the machine",
+    "Use",  # The first word of "Use {{name}}"; the page gives a whole one beside it.
+    "Your Jev API key is not sent",
+    "This can cost more.",
+    "Nothing is kept.",
+    "Tool output is never sent.",
+    "act",
+    "reply",
+    "none",
+}
+_BOLD = re.compile(r"\*\*(.+?)\*\*", re.S)
+
+
+def _catalog_labels() -> tuple[set[str], list[re.Pattern[str]]]:
+    """Every English UI string, and a pattern for each of the page's own that takes a value.
+
+    Only the Decisions card's and the desktop agent's: a short one from another page
+    (``Remove {{name}}``) would match a label that is wrong.
+    """
+    plain: set[str] = set()
+    filled: list[re.Pattern[str]] = []
+
+    def walk(node: object, key: str = "") -> None:
+        if isinstance(node, dict):
+            for name, item in node.items():
+                walk(item, name)
+            return
+        text = str(node).replace("{{productName}}", "Kiro Crew").removesuffix(".")
+        parts = re.split(r"\{\{.+?\}\}", text)
+        if len(parts) == 1:
+            plain.add(text)
+        elif key.startswith(("decisions_", "take_heard_")) and re.search(
+            "[A-Za-z]", "".join(parts)
+        ):
+            filled.append(re.compile(".+".join(map(re.escape, parts))))
+
+    for name in ("en.manual.json", "en.json"):
+        path = ROOT / "website" / "src" / "i18n" / "locales" / name
+        walk(json.loads(path.read_text(encoding="utf-8")))
+    return plain, filled
+
+
+def test_decisions_doc_names_every_label_as_the_page_draws_it() -> None:
+    """A label that is renamed in the catalog fails here until the guide follows."""
+    plain, filled = _catalog_labels()
+    bold = {" ".join(found.split()) for found in _BOLD.findall(_doc("decisions.md"))}
+    unknown = {
+        text
+        for text in bold - _DECISIONS_NOT_LABELS
+        if text.removesuffix(".") not in plain
+        and not any(form.fullmatch(text.removesuffix(".")) for form in filled)
+    }
+    assert unknown == set()
+    # An entry goes with the text it excuses.
+    assert _DECISIONS_NOT_LABELS <= bold
+
+
+def test_every_doc_gives_a_decisions_switch_its_whole_title() -> None:
+    plain, _filled = _catalog_labels()
+    paths = [
+        *sorted(DOCS.rglob("*.md")),
+        ROOT / "docs" / "system-specs" / "modules" / "decisions.md",
+        ROOT / "docs" / "feature-map" / "README.md",
+    ]
+    titles = {
+        (path.name, " ".join(found.split()))
+        for path in paths
+        for found in re.findall(r"\*(Also send [^*]+)\*", path.read_text(encoding="utf-8"))
+    }
+    assert {name for name, _title in titles} >= {"decisions.md", "computer-use.md", "README.md"}
+    assert {(name, title) for name, title in titles if title not in plain} == set()
+
+
 def test_feishu_doc_names_only_registered_security_subcommands() -> None:
     package = ROOT / "src" / "kiro_crew"
     # The parser is cli.py plus the cli_parser_* registrars it calls.

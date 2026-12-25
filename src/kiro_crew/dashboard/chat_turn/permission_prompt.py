@@ -107,6 +107,7 @@ if TYPE_CHECKING:
         _override_waivers,
         _session_card_lead,
     )
+    from kiro_crew.dashboard.chat_turn.pre_tool_gate import _steer_pre_tool_hook_notes
     from kiro_crew.dashboard.chat_turn.recipient import slack_approval_withheld
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _audit_approve_refused,
@@ -262,6 +263,10 @@ async def _on_permission_prompt(
     _host_cancelled = False
     # Holds a value once the owner's yes on another card answered this one.
     _by_session: list[bool] = []
+    # Imported here: this body runs on the chat runner module's globals.
+    from kiro_crew.dashboard import chat_tool_data, crew_tool_data
+
+    _shown_ask = await chat_tool_data.ask(turn, event)
     perm_meta = {
         "request_id": str(event.request_id),
         "tool_call_id": event.tool_call_id or "",
@@ -555,6 +560,7 @@ async def _on_permission_prompt(
     )
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[str] = loop.create_future()
+    crew_tool_data.hold_ask(fut, _shown_ask)
     if _override_offer is not None:
         # The card shows its rule key redacted; a YOLO sweep reads the stop of the
         # rule that drew it by the exact key, kept with the future in memory only.
@@ -903,6 +909,9 @@ async def _on_permission_prompt(
                         [person_ask.soft_card_text(_soft_mark), event.tool_input or event.title],
                     )
                 ),
+                # The host's high-risk line once more, as a field of its own: a sink
+                # that hides the input still shows it, and tool input cannot spell it.
+                approval_risk=person_ask.soft_card_text(_soft_mark),
                 # The proven MCP server and tool, as the linked Slack card names them.
                 mcp_identity=trusted_mcp_identity(event),
                 # An override card is answered on the dashboard alone, and an
@@ -1414,6 +1423,9 @@ async def _on_permission_prompt(
                     }
                 ),
             )
+            # After the audit row and the transcript row: a turn cancelled while
+            # the note is steered must not lose the approval's record.
+            await _steer_pre_tool_hook_notes(turn)
     else:
         # Explain WHY when the command tripped the read-only safety
         # gate, so the pill reads "Cancelled due to unsafe shell

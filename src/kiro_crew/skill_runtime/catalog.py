@@ -32,9 +32,10 @@ from contextvars import copy_context
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from kiro_crew.skill_runtime import shared_walk
+from kiro_crew.skill_runtime import scoped_memo, shared_walk
 
 if TYPE_CHECKING:
+    from kiro_crew.skill_search_index import SkillSearchIndex
     from kiro_crew.skills import SkillsLoader, _ScopedSkillEntry
 
 logger = logging.getLogger("kiro_crew.skills")
@@ -137,9 +138,10 @@ def _builtin_dir_app_name(pkg_dir: str) -> str | None:
 
 
 _GLOB_CHARS = "*?["
-#: Catalog lists (one per scope) whose disabled-app filtering ``_iter_visible`` keeps.
+#: Catalog lists (one per scope) whose disabled-app filtering ``_iter_visible`` keeps,
+#: and the most ``_scoped_entries`` keeps its per-list memo for.
 _VISIBLE_MEMO_MAX = 16
-#: Catalog rows those kept lists may hold in total; a single larger catalog is
+#: Catalog rows each of those memos may hold in total; a single larger catalog is
 #: filtered per read, uncached, and never truncated.
 _VISIBLE_MEMO_MAX_ROWS = 32_768
 
@@ -836,21 +838,58 @@ def _catalog_worker_loop(loader: SkillsLoader) -> None:
     multiply that one corpus's filesystem work by the session count.
     """
     while True:
+        prune: tuple[tuple[str, ...], int] | None = None
         with loader._catalog_lock:
             if loader._closed:
                 return
             if loader._catalog_pending:
                 project_key, generation = loader._catalog_pending.popitem()
+            elif loader._prune_job is not None:
+                # Idle: one batch of the metadata prune, then the queue again.
+                prune, loader._prune_job = loader._prune_job, None
+                loader._metadata_pruning = True
+                index = loader._search_index
+                project_key, generation = "", -1
             else:
                 # Cleared under the same lock the producer sets it under, and
                 # only after observing an empty queue, so a scope queued in
                 # between cannot lose its wakeup.
                 loader._catalog_wakeup.clear()
                 project_key, generation = "", -1
+        if prune is not None:
+            _run_prune_batch(loader, index, *prune)
+            continue
         if generation < 0:
             loader._catalog_wakeup.wait()
             continue
         loader._run_catalog_build(project_key, generation)
+
+
+def _run_prune_batch(
+    loader: SkillsLoader, index: SkillSearchIndex | None, roots: tuple[str, ...], after: int
+) -> None:
+    """Run one metadata-prune batch past rowid *after* and queue the next one.
+
+    ``_metadata_pruning`` holds the index handle for the batch, so a ``close()``
+    that lands meanwhile leaves shutting it down to here, as it does for a build.
+    """
+    following: int | None = None
+    try:
+        if index is not None:
+            _, following = index.prune_metadata_batch(
+                functools.partial(_prune_probe_path, roots), after
+            )
+    except Exception:  # noqa: BLE001 — a failed prune must not kill the worker
+        logger.warning("skill catalog: metadata prune failed", exc_info=True)
+    finally:
+        with loader._catalog_lock:
+            loader._metadata_pruning = False
+            # A newer build's job replaces this one's remainder.
+            if following is not None and not loader._closed and loader._prune_job is None:
+                loader._prune_job = (roots, following)
+            index_to_close = loader._search_index if loader._closed else None
+        if index_to_close is not None:
+            index_to_close.close()
 
 
 def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) -> None:
@@ -1006,6 +1045,23 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
                 str(path) for _name, path, within in rows if within is None
             )
             loader._read_vetted.clear()
+            if index is not None and (shared is not None or outcome == "stored"):
+                # After this loader's own store, or after reusing a walk another
+                # loader stored: that loader may close before its own prune runs,
+                # and the prune keys on a file being absent, not on this walk.
+                # The prune waits in `_prune_job` until the worker has no build
+                # queued, so neither a waiter nor another scope waits on its stats.
+                # Only a SKILL.md under this loader's own or an app provider's roots
+                # is checked: other loaders' rows share this file and are not ours to
+                # drop. A walked row keeps the root's own spelling, which the
+                # resolved admitted roots miss when the skills dir is reached
+                # through a link.
+                roots = (
+                    *loader._snapshot_admitted_roots(),
+                    str(loader._dir),
+                    *(str(path) for path in loader._extra_paths),
+                )
+                loader._prune_job = (roots, 0)
         # Another process's drop moves the index epoch but not the process
         # generation, so a reuser re-reads the epoch AFTER publishing, as
         # `_adopt_snapshot` does: a drop committed any time before that read is
@@ -1039,6 +1095,29 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
             walk.done.set()
         if index_to_close is not None:
             index_to_close.close()
+
+
+def _prune_probe_path(roots: tuple[str, ...], path: str) -> str | None:
+    """The path the metadata prune may stat for a stored row, or ``None`` to keep it.
+
+    The row must name a ``SKILL.md`` under *roots* with no ``..`` part (lexical, no
+    syscall), since ``_within_any`` compares text and ``root/../x`` would pass it.
+    It then goes through ``validate_file_path``, the screen discovery uses, which
+    refuses a Windows UNC share or a link whose target leads to one before
+    anything resolves it. The canonical path it returns is the one probed, and it
+    must itself sit under *roots*, so a link cannot carry the probe outside them.
+    A refused path keeps its row.
+    """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    if os.path.basename(path) != "SKILL.md" or ".." in Path(path).parts:
+        return None
+    if not sk._within_any(path, roots):
+        return None
+    resolved = sk.validate_file_path(path)
+    if resolved is None or not sk._within_any(resolved, roots):
+        return None
+    return resolved
 
 
 def _land_invalidation_drop(loader: SkillsLoader, generation: int) -> None:
@@ -1359,21 +1438,24 @@ def _scoped_entries(
     for key, path, _within in rows:
         winners.setdefault(key, path)
     admitted_copy_roots = loader._snapshot_admitted_roots()
-    if disabled or released:
-        _prime_gate_frontmatter(loader, rows)
-    entries = [
-        sk._ScopedSkillEntry(*row)
-        for row in rows
-        if not _hidden_by_app(loader, row, disabled, released)
-    ]
-    project_key = loader._trusted_project_key(project_dir) if project_dir else ""
-    heads = {
-        pattern: _canonical_prefix(pattern, project_dir)
-        or _project_prefix(pattern, project_dir, project_key)
-        for pattern in only
-    }
-    canonicals = {pattern: _glob_with_prefix(pattern, heads[pattern]) for pattern in only}
-    globs = list(dict.fromkeys([*only, *canonicals.values()]))
+    memo = scoped_memo.scoped_list_memo(
+        loader, rows, max_lists=_VISIBLE_MEMO_MAX, max_rows=_VISIBLE_MEMO_MAX_ROWS
+    )
+    gates = (disabled, released)
+    kept_gate = memo.gated if memo is not None else None
+    if kept_gate is not None and kept_gate[0] == gates:
+        gated = kept_gate[1]
+        selection_gates: scoped_memo.AppGates | None = gates
+    else:
+        selection_gates = None
+        if disabled or released:
+            _prime_gate_frontmatter(loader, rows)
+        gated = [row for row in rows if not _hidden_by_app(loader, row, disabled, released)]
+        if memo is not None:
+            memo.gated = (gates, gated)
+    entries = [sk._ScopedSkillEntry(*row) for row in gated]
+    match_inputs = scoped_memo.mapping_match_inputs(loader, only, project_dir)
+    heads, canonicals, globs = match_inputs
     loader_roots = [loader._dir, *loader._extra_paths]
     # Compared both as spelled and resolved: ``skills.extra_paths`` roots
     # are stored resolved while a ``~`` mapping may name them through a
@@ -1381,13 +1463,16 @@ def _scoped_entries(
     # UNC-gated fence as the glob prefix; the project root stays lexical
     # because a project path is never canonicalized before consent.
     real_roots = [real for root in loader_roots if (real := sk.validate_file_path(str(root)))]
-    matched = [entry for entry in entries if _matches_any(str(entry.path), globs)]
+    resolved = memo.resolved if memo is not None else None
+    matched = [entry for entry in entries if _matches_any(str(entry.path), globs, resolved)]
     aliased = _alias_selected(entries, matched, only, heads, canonicals, loader_roots, real_roots)
     chosen = {id(entry) for entry in (*matched, *aliased)}
     selected: list[_ScopedSkillEntry] = []
     selected_keys: set[str] = set()
-    for entry in entries:
-        if entry.key in selected_keys or id(entry) not in chosen:
+    for entry in scoped_memo.live_mapped_candidates(
+        loader, entries, chosen, only, project_dir, selection_gates, match_inputs
+    ):
+        if entry.key in selected_keys:
             continue
         if entry.project_root is None and entry.path != winners[entry.key]:
             # A key read resolves to the winning copy, so a selected losing
@@ -1606,6 +1691,7 @@ def _invalidate_iter_cache(loader: SkillsLoader) -> None:
     loader._disabled_apps_cache = None
     loader._released_apps_cache = None
     loader._visible_memo.clear()
+    loader._scoped_memo.clear()
     loader._shipped_root_memo.clear()
     loader._budget_realpath_memo.clear()
     with loader._catalog_lock:
@@ -1656,6 +1742,7 @@ def _retire_root_set(loader: SkillsLoader) -> None:
     emptied scope replaces it.
     """
     loader._visible_memo.clear()
+    loader._scoped_memo.clear()
     with loader._catalog_lock:
         trusted = _snapshot_trusted_locked(loader)
         loader._catalog_generation += 1

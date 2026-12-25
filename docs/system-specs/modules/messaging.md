@@ -3660,6 +3660,13 @@ adapter, `_blocks_memory_reads`). The predicate there is **`is_temporary`, never
 write, so the combined predicate would take memory away from a mode meant to keep
 it, and it would do so silently.
 
+A turn no person sent runs in the same thread and passes the same kwarg. The turn
+that delivers a sub-agent's result into a channel parent with no open tab
+(`_inject_subagent_into_channel_parent`) restores the thread's durable record
+with `privacy_mode.hydrate_inbound`, then passes `blocks_reads=is_thread_temporary(parent_key)`:
+after a restart the trackers start empty, and a completion can land before any
+message restores them.
+
 The dashboard's `_is_restricted_session` / `_blocks_reads_session`
 (`dashboard/handlers/_shared_session_memory.py`) reach this through `is_channel_session_key(sk)`,
 not `sk.startswith("slack:")`. The narrow test made that branch structurally
@@ -3717,6 +3724,19 @@ default install no Slack session was ever LLM-titled.
   to the same session key — produce exactly one naming turn. A message arriving
   inside that window is intentionally skipped rather than double-titling.
   `TITLE_LRU_MAX` (10,000) bounds the tracker.
+- **A chat that states no topic stays cheap and stays nameable.** An exchange gets no
+  naming turn, and is not counted, when `label_guard.is_small_talk` reads the person's
+  text as only a greeting, thanks, a "you there?" or a goodbye, in any shipped UI
+  language. "ok", "yes" and "continue" do get one, because the reply to them may be the
+  work the chat is about. The first `TITLE_EAGER_TRIES` (5) exchanges that end without a
+  name each get a turn; after them only the 8th, 16th, 32nd ... does (`_try_is_due`), for
+  as long as the chat has no name. A chat that never states a topic then costs nine turns
+  in 64 exchanges. The count is in-process, in an LRU as bounded as the tracker, and
+  belongs to the pin's identity, so a replacement record under the key starts again at
+  one, and it is dropped when a title comes back or the record is gone. An empty reply
+  or a failure is not counted. Until a name lands, History and the dashboard tab show the
+  first message: Telegram stores no fallback title while a generated one may still come,
+  because the write guard would take it for a person's name.
 - **Whether the claim is released turns on WHOSE record the key still names, not
   on whether the turn succeeded.** The claim lives in a process-wide LRU, so one
   held on a key whose record is gone silences auto-titling for whatever takes
@@ -3724,10 +3744,12 @@ default install no Slack session was ever LLM-titled.
   somebody has already named bills a second naming turn on it. `release_claim`
   therefore runs when the pin is ABSENT — decided before the model turn, since a
   record that was not there to pin cannot be written whatever the turn produces —
-  when the title comes back empty (a SKIP verdict), on a timeout or any other
-  exception, and when the durable write is refused AND
+  when the exchange gets no turn (small talk, or one between two tries), when the
+  title comes back empty (a SKIP verdict), on a timeout or any other exception,
+  and when the durable write is refused AND
   `_key_no_longer_names_our_record` reads the key as gone or replaced. The claim
-  is KEPT when a title landed, when a manual rename won while the turn streamed,
+  is KEPT when a title landed, when a manual rename won while the turn
+  streamed,
   when the pin found a title on the record — decided before the model turn too,
   since the write guard would refuse it — when the refusal was the record
   already carrying a name, and whenever the state
@@ -3758,8 +3780,9 @@ default install no Slack session was ever LLM-titled.
   session and rebinds per event loop. The prompt is self-contained, so the turn
   passes `fresh_conversation=True`: where the provider swaps conversations in
   place it neither resends `_bg`'s earlier turns nor leaves its own for the next
-  caller; elsewhere `_bg` recycles as before (history.md, the dedupe and merge
-  judges).
+  caller; elsewhere it is a turn of the conversation `_bg`'s callers share, which
+  starts anew every few turns on a backend that can (session.md, *Context Overflow
+  Protection*).
 - **Each side of the exchange is wrapped as data.** `build_title_prompt` puts the
   user and assistant text in `<conv-{token}-user>` / `<conv-{token}-assistant>`
   tags, with a fresh `secrets.token_hex(8)` per call, and the instruction says the

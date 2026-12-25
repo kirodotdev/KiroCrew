@@ -39,6 +39,7 @@ from kiro_crew.project_scope import (
     scope_selector_is_inadmissible,
 )
 from kiro_crew.validation import normalize_lesson_category
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import lesson_candidates as _lesson_candidates
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 from kiro_crew.vector_memory_runtime.write_outcomes import LessonWriteOutcome, LessonWriteResult
@@ -875,18 +876,23 @@ def update_lesson_applies(
         return "refused"
     new_json = json.dumps(value, ensure_ascii=False)
     crew = self._lineage == memory_schema.LINEAGE_CREW
-    with self._db_lock, self.db:
-        # The body read above is the compare: a row that changed since is not written.
-        cursor = self.db.execute(
-            f"UPDATE {self._sem_rel} SET value_json=?, updated_at=?{', text=?' if crew else ''} "
-            f"WHERE key=? AND value_json=? AND is_deleted=0{self._sem_guard}",
-            (new_json, vm._now_iso(), *((new_json,) if crew else ()), key, old_json),
-        )
-        if not cursor.rowcount:
-            return "conflict"
-        self._record_mutation("directive", key, row, "user_explicit")
-        self._invalidate_semantic_scoring(key)
-    self._log_event("update", "semantic", key, old_json, new_json, "user_explicit")
+    with self._db_lock:
+        changes_before = self.db.total_changes
+        with self.db:
+            # The body read above is the compare: a row that changed since is not written.
+            cursor = self.db.execute(
+                f"UPDATE {self._sem_rel} SET value_json=?, updated_at=?{', text=?' if crew else ''} "
+                f"WHERE key=? AND value_json=? AND is_deleted=0{self._sem_guard}",
+                (new_json, vm._now_iso(), *((new_json,) if crew else ()), key, old_json),
+            )
+            if not cursor.rowcount:
+                return "conflict"
+            self._record_mutation("directive", key, row, "user_explicit")
+            self._invalidate_semantic_scoring(key)
+        self._log_event("update", "semantic", key, old_json, new_json, "user_explicit")
+        # One lesson row and its bookkeeping changed, no fact row, so the fact rows
+        # V2 recall keeps stay current.
+        _count_cache.note_fact_neutral_write(self, changes_before)
     return "updated"
 
 

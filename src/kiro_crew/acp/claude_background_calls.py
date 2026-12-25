@@ -232,7 +232,7 @@ def _scan_transcript(path: str, wanted: dict[bytes, str], found: set[str], budge
                     parsed = json.loads(row)
                 except (ValueError, RecursionError):
                     continue
-                found.update(hits.intersection(_tool_use_ids(parsed)))
+                found.update(hits.intersection(tool_use_ids(parsed)))
                 if len(found) == len(wanted):
                     break
         except OSError:
@@ -244,7 +244,7 @@ def _scan_transcript(path: str, wanted: dict[bytes, str], found: set[str], budge
             return budget
 
 
-def _tool_use_ids(row: Any) -> Iterable[str]:
+def tool_use_ids(row: Any) -> Iterable[str]:
     """The ``tool_use`` ids of one transcript row's message content."""
     message = row.get("message") if isinstance(row, dict) else None
     content = message.get("content") if isinstance(message, dict) else None

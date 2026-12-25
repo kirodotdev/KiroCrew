@@ -511,7 +511,7 @@ describe('useSessionTabs', () => {
   })
 
   describe('a create while createdOpensTab is on', () => {
-    type Created = { slot: string; requestId: string } | null
+    type Created = { slot: string; requestId: string; fromSlot?: string | null } | null
     type P = { active: string; created: Created; on?: boolean }
     const LIVE4 = [...LIVE, { key: 'chat-4' }]
     const mount = (initialProps: P) => renderHook(
@@ -548,6 +548,31 @@ describe('useSessionTabs', () => {
       const { result, rerender } = mount({ active: 'chat-1', created: stale })
       rerender({ active: 'chat-3', created: stale })
       expect(result.current.tabs).toEqual(['chat-3', 'chat-2'])
+    })
+
+    it('mounted on a create no chat page took in, opens it beside the session it opened over', () => {
+      localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+      const { result } = mount({ active: 'chat-3', created: { slot: 'chat-3', requestId: 'r1', fromSlot: 'chat-1' } })
+      expect(result.current.tabs).toEqual(['chat-1', 'chat-3', 'chat-2'])
+    })
+
+    it('mounted on such a create over a set of one tab, keeps that tab', () => {
+      const { result } = mount({ active: 'chat-3', created: { slot: 'chat-3', requestId: 'r1', fromSlot: 'chat-1' } })
+      expect(result.current.tabs).toEqual(['chat-1', 'chat-3'])
+    })
+
+    it('mounted again on a create an earlier mount took in, restores the set as stored', () => {
+      const created = { slot: 'chat-3', requestId: 'r1', fromSlot: 'chat-1' }
+      const first = mount({ active: 'chat-3', created })
+      act(() => { first.result.current.closeTab('chat-1') })
+      first.unmount()
+      const { result } = mount({ active: 'chat-3', created })
+      expect(result.current.tabs).toEqual(['chat-3'])
+    })
+
+    it('off, mounted on such a create, restores the set as stored', () => {
+      const { result } = mount({ active: 'chat-3', created: { slot: 'chat-3', requestId: 'r1', fromSlot: 'chat-1' }, on: false })
+      expect(result.current.tabs).toEqual(['chat-3'])
     })
 
     it('off, replaces the active tab', () => {

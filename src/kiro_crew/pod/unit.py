@@ -85,6 +85,10 @@ LimitCORE=0
 # journalctl --user -u {unit_prefix}@<name>
 StandardOutput=journal
 StandardError=journal
+# A line that starts with `<N>` would set its own journal priority (sd-daemon(3)).
+# The pod writes no such prefix itself, so one can only come from a logged value
+# that holds a line break: every line is passed on as written.
+SyslogLevelPrefix=no
 
 [Install]
 WantedBy=default.target
@@ -350,13 +354,15 @@ _REMOVED_DIRECTIVES: tuple[str, ...] = ("ExecStopPost=",)
 #
 # ``LimitCORE`` is the same case: without it a crashed pod waits on its core.
 # ``TimeoutStopSec`` too: without it systemd's default stop timeout outlasts the
-# wait ``pod down`` gives ``systemctl stop``.
+# wait ``pod down`` gives ``systemctl stop``. ``SyslogLevelPrefix`` too: without
+# it a logged line that starts with ``<N>`` sets its own journal priority.
 #
 # Prefix-matched like the removed set, so a value change does not need a new entry.
 _REQUIRED_DIRECTIVES: tuple[str, ...] = (
     "RestartPreventExitStatus=",
     "LimitCORE=",
     "TimeoutStopSec=",
+    "SyslogLevelPrefix=",
 )
 
 

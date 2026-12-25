@@ -9,11 +9,12 @@ timer tick and prompt assembly call these on the event loop.
 
 The service owns the state these read (the job list, which jobs are running);
 nothing here holds any, bar bounded warn-once memos for bad cron expressions
-and unresolvable timezones.
+and unresolvable timezones, and a bounded memo of cron expression descriptions.
 """
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import random
@@ -42,6 +43,7 @@ logger = logging.getLogger("kiro_crew.cron")
 
 _TIMER_POLL_SECS = 30  # check for due cron-expr jobs
 _DAY_SECS = 24 * 3600
+_MAX_MEMOIZED_CRON_EXPRESSION_LENGTH = 256
 
 # Bound skip_date advancement by a WALL-CLOCK horizon rather than an iteration
 # count. An iteration cap couples the bound to schedule granularity: sized for a
@@ -238,6 +240,34 @@ def runs_more_than_once_a_day(schedule: CronSchedule) -> bool:
     return (second - first).total_seconds() < _DAY_SECS
 
 
+def _describe_cron(expr: str, locale_code: str | None) -> str | None:
+    opts = Options()
+    opts.locale_code = locale_code
+    opts.use_24hour_time_format = False
+    try:
+        return str(get_description(expr, opts))
+    except Exception:
+        return None
+
+
+@functools.lru_cache(maxsize=1024)
+def _memoized_cron_description(expr: str, locale_code: str | None) -> str | None:
+    return _describe_cron(expr, locale_code)
+
+
+def _cron_description(expr: str, locale_code: str | None) -> str | None:
+    """cron_descriptor's 12-hour text for *expr* in *locale_code*, or None when it cannot parse it.
+
+    cron_descriptor opens and parses its locale file for every description, and
+    the cron board describes every listed job on each poll. The text depends only
+    on the expression and the locale, so bounded expressions are computed once
+    per pair.
+    """
+    if len(expr) > _MAX_MEMOIZED_CRON_EXPRESSION_LENGTH:
+        return _describe_cron(expr, locale_code)
+    return _memoized_cron_description(expr, locale_code)
+
+
 def _humanize_cron(expr: str, tz_name: str = "", *, name_zone: bool = False) -> str:
     """Convert a 5-field cron expression to human-readable string with timezone.
 
@@ -248,11 +278,8 @@ def _humanize_cron(expr: str, tz_name: str = "", *, name_zone: bool = False) -> 
 
     if get_description is None:
         return expr
-    opts = Options()
-    opts.use_24hour_time_format = False
-    try:
-        desc = get_description(expr, opts)
-    except Exception:
+    desc = _cron_description(expr, Options().locale_code)
+    if desc is None:
         return expr
 
     # Timezone-aware display: evaluate the cron expression in the job's

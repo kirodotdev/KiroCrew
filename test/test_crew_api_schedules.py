@@ -119,7 +119,7 @@ class _Grants:
     def grant(self, grant_id: str) -> dict[str, Any] | None:
         return self.rows.get(grant_id)
 
-    def verify(self, token: str) -> LocalCredential | None:
+    def verify(self, token: str, **_expired_ok: bool) -> LocalCredential | None:
         grant_id = token.split(".")[1]
         row = self.grant(grant_id)
         if row is None:
@@ -135,6 +135,9 @@ class _Grants:
     def refused_as(self, token: str) -> tuple[str, str]:
         grant_id = token.split(".")[1]
         return (la.REVOKED, grant_id) if grant_id not in self.rows else ("", "")
+
+    def holds_scope(self, _grant_id: str, _scope: str) -> bool:
+        return True
 
     def bots_a_turn_may_run(self, grant_id: str, now_is: Any) -> list[str]:
         return self.bots_unless_paused(grant_id, now_is) or []

@@ -948,7 +948,7 @@ class TestAProjectAlwaysSkillCannotFailTheSession:
                 continue
             assert f"'big-{n}'" in warned
             assert (
-                f"skill_search('big-{n}')" in context
+                f"-> skill_search(action='read', key='big-{n}')" in context
             ), "a skipped project skill left the directory"
             # Visible in the prompt itself, inside the required block.
             assert f"skill_search(action='read', key='big-{n}')" in "".join(required)
@@ -973,7 +973,7 @@ class TestAProjectAlwaysSkillCannotFailTheSession:
         delivered = "".join(required)
         assert "b" * 1_000 in delivered
         assert "a" * 30_000 not in delivered
-        assert "skill_search('large')" in context
+        assert "-> skill_search(action='read', key='large')" in context
 
     def test_the_warning_names_the_skill_and_the_revocable_trust_grant(
         self, tmp_path, monkeypatch, opened, caplog
@@ -1011,7 +1011,7 @@ class TestAProjectAlwaysSkillCannotFailTheSession:
             context = loader.get_context(
                 budget=4000, project_dir=project, project_body_budget=PROJECT_SKILL_BODY_CAP
             )
-        assert "skill_search('gone')" in context
+        assert "-> skill_search(action='read', key='gone')" in context
         assert any("'gone'" in record.getMessage() for record in caplog.records)
 
     def test_a_fitting_body_has_its_own_budget_beside_a_full_operator_cap(

@@ -434,9 +434,10 @@ started with `_directive_user_origin=False`, `_synthetic_payload=True` and
 linked channel as the person's words.
 
 **Coalescing.** The holder keeps one in-memory coalescer per
-(session, server, URI). The first update opens a 60 s window (§4.6). Later
-updates inside the window fold into it. When the window closes, one wake is
-delivered. While a wake for that key is still queued, a new update folds into
+(session, server, URI). An update with no wake for its key in the last 60 s
+window (§4.6) is delivered at once and opens a new window. Later updates inside
+that window fold into it. When the window closes, one wake is delivered for
+them, and the next window starts at that wake. While a wake for that key is still queued, a new update folds into
 the queued entry rather than adding a second one. A full queue leaves the wake
 owed. An owed wake opens a fresh window on its own, with no new update needed,
 and is tried again when that window closes. It stays owed until it is delivered,

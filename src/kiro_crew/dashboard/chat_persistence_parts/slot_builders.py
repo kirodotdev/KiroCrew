@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         _DEFER_MEMBER_RESTORE,
         _FLOCK_ACQUIRE_TIMEOUT_S,
         _SKIP_MEMBER_RESTORE,
+        ClearedName,
         ConversationLog,
         DashboardState,
         HistoryLockTimeout,
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
         effective_session_key,
         first_row_time,
         logger,
+        recent_session_wanted,
         redact_display_content,
         remember_unknown_row_fields,
         session_key_for,
@@ -535,7 +537,7 @@ def _rehydrate_slot_from_history(
     # a stale raw display-style key (e.g. a cron's caller_session recorded
     # before slot-key normalization) resolve to the same slot the restore
     # paths create — get_or_create_slot() below applies the same fold.
-    slot_name = _normalize_slot_key(slot_name)
+    slot_name = ClearedName(_normalize_slot_key(slot_name))
     if slot_name in state._slots:
         return state._slots[slot_name]
     history_key = _history_key or slot_transcript_key(slot_name)
@@ -1053,15 +1055,8 @@ def _prefetch_recent_session(
         # metadata for exactly this reason ("don't create a phantom slot"); this
         # makes the recent-sessions path agree with it.
         return None, None, None, None, False, None
-    has_folder = bool(meta.get("folder_id"))
-    has_pin = bool(meta.get("pinned"))
-    if folders_only and not has_folder and not has_pin:
+    if not recent_session_wanted(meta, session, folders_only=folders_only, cutoff=cutoff):
         return None, None, None, None, False, None
-    if meta.get("closed"):
-        return None, None, None, None, False, None
-    if not has_folder and not has_pin:
-        if cutoff is not None and session.get("modified", 0) < cutoff:
-            return None, None, None, None, False, None
     _seed_session_tree(meta)
     slot_name = _recent_session_slot_name(key) or ""
     member_identity = _member_restore_identity(slot_name)
@@ -1158,6 +1153,7 @@ def _apply_recent_session(
     # the rollback below drops only a restricted marker this call added.
     restricted_key = f"dashboard:{slot_name}"
     preexisting_restricted = restricted_key in state._restricted_keys
+    slot_name = ClearedName(slot_name)
     # No channel origin here: the caller skips every non-dashboard key, so a
     # channel-born session never reaches this — ``channel_slot_reconciler`` owns
     # surfacing those.

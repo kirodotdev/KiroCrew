@@ -264,6 +264,7 @@ class _ChatSlot:
         "_tool_stall_exhausted_emitted",
         "_transient_5xx_retries",
         "_transient_ladder_started",
+        "_retry_wait_until",
         "_turn_retries",
         "_infra_retries",
         "_fallback_candidate_idx",
@@ -295,6 +296,7 @@ class _ChatSlot:
         "_session_not_found_retry_used",
         "_empty_response_retries",
         "_empty_episode_productive",
+        "_empty_episode_refused",
         "_carried_ttft_clock",
         "_prev_turn_ctx_used",
         "_prev_turn_ctx_session",
@@ -777,6 +779,7 @@ class _ChatSlot:
     _tool_stall_exhausted_emitted: bool
     _transient_5xx_retries: int
     _transient_ladder_started: float
+    _retry_wait_until: float
     _turn_retries: dict[str, int]
     _infra_retries: int
     _fallback_candidate_idx: int
@@ -808,6 +811,7 @@ class _ChatSlot:
     _session_not_found_retry_used: bool
     _empty_response_retries: int
     _empty_episode_productive: bool
+    _empty_episode_refused: bool
     _carried_ttft_clock: Any
     _prev_turn_ctx_used: int
     _prev_turn_ctx_session: str

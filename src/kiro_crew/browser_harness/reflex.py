@@ -55,6 +55,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.browser_harness import decide as _decide
+from kiro_crew.browser_harness import frame_check
 from kiro_crew.browser_harness import judge as _judge
 from kiro_crew.browser_harness import ops as _ops
 from kiro_crew.browser_harness import reflex_space as _space
@@ -769,6 +770,8 @@ class Loop:
         ref = move.args["ref"]
         kind = "click" if move.kind == "hover" else move.kind
         seen = guard if guard is not None else move.guard
+        if refused := await frame_check.refuse_refs(self.ctx, ref):
+            return refused
         found = await _ops._page(
             self.ctx, "check", ref, kind, seen or None, move.args.get("index", -1)
         )
@@ -778,7 +781,10 @@ class Loop:
                 return _ops._password_refusal(ref)
             return _ops.refusal(str(code or "gone"), f"{ref} changed before the answer was used")
         if move.kind in ("click", "hover"):
-            x, y = float(found["x"]), float(found["y"])
+            aimed = await frame_check.aim(self.ctx, (float(found["x"]), float(found["y"])))
+            if isinstance(aimed, dict):
+                return aimed
+            ((x, y),) = aimed
             await _ops._step(inner, move.said)
             if move.kind == "click":
                 await self.ctx.helper("click", x=x, y=y, button="left", clicks=1)

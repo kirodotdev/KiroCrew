@@ -2,8 +2,9 @@
 
 // The desktop agent's panel (runtime/desktop-agent/panel-window.js) and what a
 // shortcut press or a tray item does with it: a non-activating, content
-// protected, transparent panel at the top center of the display under the
-// pointer, the size its page reports (desktop-agent-island.test.js), signed
+// protected, transparent panel with its orb at the top center of the display
+// under the pointer (panel-placement.test.js), the size its page reports
+// (desktop-agent-island.test.js), signed
 // in to the dashboard's /desktop-agent route, shown without activating the app
 // and made the key window so the person's typing reaches it, with the app kept
 // in the macOS Dock. Also what the
@@ -18,7 +19,7 @@ const assert = require("node:assert/strict");
 
 const { BACKEND_URL, BOUNDED, fakeBrowserWindowClass, harness } = require("./desktop-agent-test-helpers");
 const {
-  createPanelWindow, panelBounds, PANEL_MAX_WIDTH, PANEL_MIN_HEIGHT, PANEL_PATH, PANEL_TITLE,
+  createPanelWindow, panelBounds, PANEL_ORB_SIZE, PANEL_PATH, PANEL_TITLE,
 } = require("../runtime/desktop-agent/panel-window");
 const { SUGGESTED_HOTKEY } = require("../runtime/desktop-agent/hotkey");
 const { EXTERNAL_URLS } = require("../external-scheme");
@@ -38,7 +39,8 @@ async function turnedOn(options) {
   return { h, press };
 }
 
-const sentChannels = (wc) => wc.sent.map(([channel]) => channel);
+/** What the panel's document heard, that it shows left out (its own test below). */
+const sentChannels = (wc) => wc.sent.map(([channel]) => channel).filter((channel) => channel !== "desktop-agent:panel-shown");
 
 /** The panel's state report, as the preload makes it: an invoke the shell answers true once it applied it. */
 async function report(h, wc, state) {
@@ -66,8 +68,9 @@ test("the panel is a hidden, frameless, non-activating macOS panel on top of eve
   assert.equal(win.options.backgroundColor, "#00000000");
   assert.equal(win.options.hasShadow, true);
   assert.equal("vibrancy" in win.options, false, "a token surface: a material would not follow the theme");
-  assert.equal(win.options.width, 480);
-  assert.equal(win.options.height, PANEL_MIN_HEIGHT);
+  // The orb, until the page reports what it shows.
+  assert.equal(win.options.width, PANEL_ORB_SIZE);
+  assert.equal(win.options.height, PANEL_ORB_SIZE);
   assert.equal(win.options.resizable, false);
   assert.deepEqual(win.options.webPreferences, {
     preload: "/virtual/electron/preload.js",
@@ -158,18 +161,18 @@ test("show without focus leaves the key window where it is", () => {
   panel.dispose();
 });
 
-test("the panel sits at the top center of the display under the pointer", BOUNDED, async () => {
+test("the panel's orb sits at the top center of the display under the pointer", BOUNDED, async () => {
   const { h, press } = await turnedOn();
   press();
   const win = h.panel();
-  // The harness's pointer is on a display whose work area starts at x 1440.
-  // The first size is the input pill, just under the menu bar.
-  const expected = { x: 1440 + (1920 - PANEL_MAX_WIDTH) / 2, y: 25 + 8, width: PANEL_MAX_WIDTH, height: PANEL_MIN_HEIGHT };
+  // The harness's pointer is on a display 1920 wide from x 1440, its menu bar
+  // 25 tall. The first size is the orb, centered on it, just under the menu bar.
+  const expected = { x: 1440 + 1920 / 2 - PANEL_ORB_SIZE / 2, y: 25 + 8, width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE };
   assert.deepEqual(win.bounds, expected);
   assert.deepEqual({ x: win.options.x, y: win.options.y, width: win.options.width, height: win.options.height }, expected);
-  assert.deepEqual(panelBounds({ x: 0, y: 0, width: 400, height: 300 }), { x: 0, y: 8, width: 400, height: PANEL_MIN_HEIGHT });
-  assert.deepEqual(panelBounds({ x: -1920, y: 0, width: 1920, height: 1080 }), {
-    x: -1920 + (1920 - PANEL_MAX_WIDTH) / 2, y: 8, width: PANEL_MAX_WIDTH, height: PANEL_MIN_HEIGHT,
+  assert.deepEqual(panelBounds({ x: 0, y: 0, width: 400, height: 300 }, { x: 182, y: 33 }), { x: 182, y: 33, width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE });
+  assert.deepEqual(panelBounds({ x: -1920, y: 25, width: 1920, height: 1055 }, { x: -978, y: 33 }), {
+    x: -978, y: 33, width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE,
   });
 });
 

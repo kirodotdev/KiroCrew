@@ -750,6 +750,28 @@ def test_a_display_that_fails_the_probe_stops_the_desktop(world, owner, monkeypa
     assert owner.status().state == pd.STATE_FAILED and world.names() == _HELPERS
 
 
+@pytest.mark.parametrize(
+    "refusal, missing", [(host.REFUSED_MISSING, True), (host.REFUSED_UNCONFINED_SESSION, False)]
+)
+def test_only_a_missing_program_waits_for_the_person(
+    world, owner, monkeypatch, refusal: str, missing: bool
+) -> None:
+    from kiro_crew.computer_use.linux_driver import LinuxBackend
+
+    monkeypatch.setattr(enable_state, "load_state", lambda: {"virtual_desktop": True})
+    monkeypatch.setattr(pd, "peek_shared", lambda: owner)
+    monkeypatch.setattr(backend_mod, "platform_id_for_current_os", lambda: PLATFORM_LINUX)
+    works = world.available
+    world.available = host.Availability(False, refusal, "why")
+    assert _start(owner).state == pd.STATE_FAILED
+    assert owner.status().missing is missing
+    assert pd.no_desktop_here(LinuxBackend()) is missing
+    # Installed since: the next call starts it.
+    world.available = works
+    assert _start(owner).state == pd.STATE_RUNNING
+    assert pd.no_desktop_here(LinuxBackend()) is False
+
+
 # The offer.
 
 
@@ -1218,13 +1240,16 @@ def test_the_live_view_neither_starts_the_desktop_nor_takes_the_stop_notice(
         gate, "permitted_observation_channels", lambda **_k: frozenset({OBS_SCREENSHOT})
     )
     monkeypatch.setattr(pd, "get_shared", lambda: owner)
+    monkeypatch.setattr(pd, "peek_shared", lambda: owner)
+    monkeypatch.setattr(backend_mod, "platform_id_for_current_os", lambda: PLATFORM_LINUX)
     assert _start(owner).state == pd.STATE_RUNNING
     _stop(world, owner)
     svc = service.ComputerUseService(backend=LinuxBackend())
     app, budget = AppRef(name="gedit", pid=UNALLOCATABLE_PID), SnapshotRequest(max_nodes=50)
     for _poll in range(3):
         frame = svc.live_frame(app, budget, session_key="dashboard:main")
-        assert frame.reason == live_source.REASON_NO_DESKTOP_SESSION
+        # Paused, not stopped: the desktop starts again with the agent's next call.
+        assert frame.reason == live_source.REASON_WINDOW_UNAVAILABLE
     assert world.names() == _HELPERS
     assert _start(owner).reason == pd.TEXT_STOPPED
 

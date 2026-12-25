@@ -898,7 +898,8 @@ async def _make_live_inner(
             "code": "unsafe_path",
             "error": (
                 "refusing make-live: the worktree path is not safely representable "
-                "in a service definition (contains control characters): "
+                "in a service definition (a control character, a leading or "
+                "trailing space, or a trailing backslash): "
                 f"{redact(str(exc))}"
             ),
         }

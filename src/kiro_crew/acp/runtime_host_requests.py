@@ -562,7 +562,12 @@ def set_mcp_consent_hook(
     self._mcp_consent_hooks[session_id] = hook
 
 
-def begin_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str) -> bool:
+def begin_mcp_reattempt(
+    self: AcpRuntime,
+    session_id: str,
+    server_name: str,
+    on_answered: Callable[[], None] | None = None,
+) -> bool:
     """Ask the engine to connect a failed MCP server of one session again.
 
     For a server that failed to start for want of a credential that may
@@ -580,6 +585,8 @@ def begin_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str) -> 
     Re-attempts of different servers may run together: none of them opens
     a consent URL, and one that arrives with no sign-in in flight is
     refused.
+
+    *on_answered* runs once the re-attempt has ended, when a sign-in may start again.
     """
     if not self.reattempts_mcp_servers:
         return False
@@ -590,6 +597,9 @@ def begin_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str) -> 
         return False
     self._mcp_reattempts.add(entry)
     task = asyncio.ensure_future(self._run_mcp_reattempt(session_id, server_name))
+    if on_answered is not None:
+        answered = on_answered
+        task.add_done_callback(lambda _done: answered())
     self._answer_tasks.add(task)
     task.add_done_callback(self._answer_tasks.discard)
     return True

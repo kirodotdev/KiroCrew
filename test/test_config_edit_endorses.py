@@ -9,7 +9,8 @@ changed while the editor was open.
 
 Both editor launch seams are replaced in every test: ``_run_editor``, and ``os.execvp``
 emulated as an exec (edit, then exit), so no real editor ever runs. The Ctrl-C test keeps
-the real ``_run_editor`` and replaces the ``subprocess.Popen`` beneath it instead.
+the real ``_run_editor`` and replaces the ``subprocess.Popen`` beneath it instead; the
+start-failure test keeps both and names an editor that resolves nowhere.
 
 The conftest pins ``KIROCREW_HOME`` per test, so ``config_dir()`` is a fresh temp dir.
 """
@@ -289,6 +290,27 @@ def test_ctrl_c_while_the_editor_runs_does_not_stop_config_edit(
 
     assert not lp.leaf_pending(lp.LEAF_CONFIG)
     assert KiroCrewConfig.load().agent.bot_name == "Beta"
+
+
+def test_an_editor_that_cannot_start_exits_1_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    def execvp(_file: str, _argv: list[str]) -> None:
+        raise AssertionError("config edit must not exec the editor in place")
+
+    monkeypatch.setattr(os, "execvp", execvp)
+    # An empty PATH, so the name resolves nowhere whatever this host has installed.
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+    monkeypatch.setenv("EDITOR", "qrnoexist --wait")
+    before = config_path().read_bytes()
+
+    with pytest.raises(SystemExit) as exc:
+        _run_edit()
+
+    assert exc.value.code == 1
+    assert "Could not start the editor 'qrnoexist --wait'" in capsys.readouterr().err
+    assert config_path().read_bytes() == before
+    assert not list((config_dir() / lp.RECORD_DIR_LEAF).glob("edit-*"))
 
 
 def _hold_config_json(

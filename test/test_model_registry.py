@@ -1115,3 +1115,59 @@ class TestClaude55Rows:
     def test_every_spelling_of_a_row_with_no_acp_id_lacks_one(self, monkeypatch, pin):
         add_claude_only_row(monkeypatch)
         assert mr.lacks_acp_id(pin) is True
+
+
+_CLAUDE_56_ROWS = [
+    # (key, its other spellings, claude_code id, kiro-cli id)
+    (
+        "opus-5.6-1m",
+        ("claude-opus-5.6", "claude-opus-5-6", "claude-opus-5-6[1m]"),
+        "global.anthropic.claude-opus-5-6[1m]",
+        "claude-opus-5.6",
+    ),
+    (
+        "sonnet-5.6-1m",
+        ("claude-sonnet-5.6", "claude-sonnet-5-6", "claude-sonnet-5-6[1m]"),
+        "global.anthropic.claude-sonnet-5-6[1m]",
+        "claude-sonnet-5.6",
+    ),
+]
+_CLAUDE_56_IDS = [row[0] for row in _CLAUDE_56_ROWS]
+
+
+class TestClaude56Rows:
+    @pytest.mark.parametrize("key, aliases, pid, acp_id", _CLAUDE_56_ROWS, ids=_CLAUDE_56_IDS)
+    def test_every_spelling_resolves_to_its_own_1m_row(self, key, aliases, pid, acp_id):
+        for pin in (key, *aliases, pid):
+            assert mr.to_provider_id(pin, "claude_code") == pid, pin
+            assert mr.registered_model_key(pin) == key, pin
+            assert mr.supports_effort(pin) is True, pin
+            assert mr.model_window(pin) == 1_000_000, pin
+
+    @pytest.mark.parametrize("key, aliases, pid, acp_id", _CLAUDE_56_ROWS, ids=_CLAUDE_56_IDS)
+    def test_the_prefixed_and_bare_claude_code_ids_fold_onto_the_row(
+        self, key, aliases, pid, acp_id
+    ):
+        bare = pid.removeprefix("global.anthropic.")
+        assert mr.from_provider_id(pid, "claude_code") == key
+        assert mr.from_provider_id(bare, "claude_code") == key
+
+    @pytest.mark.parametrize("key, aliases, pid, acp_id", _CLAUDE_56_ROWS, ids=_CLAUDE_56_IDS)
+    def test_every_spelling_names_the_rows_kiro_id(self, key, aliases, pid, acp_id):
+        assert mr.to_acp_id(key) == acp_id
+        assert mr.from_provider_id(acp_id, "acp") == key
+        for pin in (key, *aliases, pid):
+            assert mr.lacks_acp_id(pin) is False, pin
+            assert mr.acp_id_correction(pin) == (None if pin == acp_id else acp_id), pin
+
+    @pytest.mark.parametrize("key, aliases, pid, acp_id", _CLAUDE_56_ROWS, ids=_CLAUDE_56_IDS)
+    def test_the_row_takes_no_bare_family_alias(self, key, aliases, pid, acp_id):
+        # Which older row owns a bare "opus" or "sonnet" is decided elsewhere; a
+        # new row must not take it over.
+        family = key.split("-", 1)[0]
+        entry = mr._REGISTRY[key]
+        assert family not in entry.get("aliases", [])
+        assert family not in entry.get("claude_code_aliases", [])
+        assert mr.registered_model_key(family) not in (None, key)
+        for provider in ("claude_code", "acp"):
+            assert mr.from_provider_id(family, provider) != key, provider

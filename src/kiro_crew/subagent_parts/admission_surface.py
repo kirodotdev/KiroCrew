@@ -327,6 +327,7 @@ def spawn(
     require: "tuple[str, ...] | list[str]" = (),
     task_kind: str = "",
     _execution_context: dict | None = None,
+    _execution_is_parent: bool = False,
     _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
     _parent_project_dirs: "list[str] | None" = None,
     _parent_held_spawn: "tuple[str, ...] | None" = None,
@@ -337,6 +338,7 @@ def spawn(
     _memory_reading: "tuple[float, str] | None" = None,
     _depth: int | None = None,
     _root_session_key: str | None = None,
+    _live_place: "list[str] | None" = None,
     _card_turn: bool = False,
     _first_run_key: str | None = None,
     _guard_consent: "tuple | None" = None,
@@ -384,6 +386,7 @@ def spawn(
         require=require,
         task_kind=task_kind,
         _execution_context=_execution_context,
+        _execution_is_parent=_execution_is_parent,
         _parent_spawn_policy=_parent_spawn_policy,
         _parent_project_dirs=_parent_project_dirs,
         _parent_held_spawn=_parent_held_spawn,
@@ -394,6 +397,7 @@ def spawn(
         _memory_reading=_memory_reading,
         _depth=_depth,
         _root_session_key=_root_session_key,
+        _live_place=_live_place,
         _card_turn=_card_turn,
         _first_run_key=_first_run_key,
         _guard_consent=_guard_consent,
@@ -491,8 +495,10 @@ async def _check_agent_off_loop(
     def _check() -> "AgentCheck | None":
         effective = pool_cwd
         if cwd:
+            from kiro_crew.subagent_backend_guards import allowed_cwd_roots
+
             try:
-                roots = KiroCrewConfig.load().agent.subagent_cwd_allowed_roots
+                roots = allowed_cwd_roots(KiroCrewConfig.load())
             except Exception:
                 roots = []  # the gate fails closed the same way
             resolved, err = validate_cwd(cwd, roots)
@@ -614,7 +620,7 @@ async def _spawn_async_start(
                     if template
                     else (template, (), ())
                 )
-            execution = self._admission.resolve_spawn_execution(
+            kwargs["agent"], execution = self._admission.resolve_spawn_agent(
                 parent_session_key=parent,
                 conversation_key=conversation,
                 agent=kwargs.get("agent", ""),

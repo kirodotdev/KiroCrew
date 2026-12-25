@@ -10,8 +10,10 @@ the plan the gate's scan (``decisions.gate.scrub_reason``) reads. The gate also 
 vendor spellings that plan leaves (a bare ``sk-`` key), so no cut falls inside a run of
 printable ASCII without a space, which every such key is.
 
-Where the owner turned the credential pass off (``redaction_switch``), the plan is empty
-for the gate and for these cuts alike.
+The owner can turn the credential pass off for what they read (``redaction_switch``). The
+gate reads in full all the same, since the decision model is not the owner, and so do these
+cuts (``always_scan``): placed by an empty plan, one could leave a key's value without the
+name the gate knows it by.
 """
 
 from __future__ import annotations
@@ -324,8 +326,10 @@ def _settled(text: str, end: int, folded: bool = False) -> bool:
 def _spans(text: str) -> list[tuple[int, int]]:
     """``(start, end)`` of each credential value the detector finds, in text order."""
     from kiro_crew.security.redaction import _credential_redaction_plan
+    from kiro_crew.security.redaction_switch import always_scan
 
-    return [(start, end) for start, end, _tag in _credential_redaction_plan(text)[0]]
+    with always_scan():
+        return [(start, end) for start, end, _tag in _credential_redaction_plan(text)[0]]
 
 
 def _vendor_keys(text: str) -> list[tuple[int, int]]:

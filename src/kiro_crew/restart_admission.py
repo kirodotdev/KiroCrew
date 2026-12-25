@@ -11,7 +11,9 @@ waiting).
 1. take the update pause (new turns are refused and spooled, not started);
 2. drain callbacks and refusal writes, bounded (and, unless forced, the running
    turn tasks: a forced restart cuts those, so it never waits on them);
-3. unless forced, read the quiescence census and REFUSE if work is in flight,
+3. unless forced, read the quiescence census and REFUSE if work is in flight
+   (a claimed cron run the census does not count, one waiting out its jitter
+   included, counts as background work: :func:`with_cron_claims`),
    reopening admission so the gateway keeps serving;
 4. fence the pause so the final drain cannot be raced.
 
@@ -24,11 +26,12 @@ a restart that may never come.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from dataclasses import dataclass
 from typing import Any
 
-from kiro_crew import quiescence, shutdown_event
+from kiro_crew import quiescence, shutdown_event, work_holders
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +96,7 @@ async def admit_restart(orchestrator: Any, *, force: bool = False) -> RestartAdm
     # The explicit restart is itself a person's act, so only the structural half
     # of quiescence applies: the typing window is for the unattended paths.
     if sessions is None:
-        census = quiescence.assess(orchestrator, quiet_window_secs=0.0)
+        census = _judge(orchestrator)
         if census.busy > 0 and not force:
             return RestartAdmission(False, REASON_BUSY, census)
         return RestartAdmission(True)
@@ -125,7 +128,7 @@ async def admit_restart(orchestrator: Any, *, force: bool = False) -> RestartAdm
     )
     if not drained:
         return await refuse(REASON_DRAIN)
-    judged = quiescence.assess(orchestrator, quiet_window_secs=0.0)
+    judged = _judge(orchestrator)
     if judged.busy > 0 and not force:
         logger.info("Restart refused: %s", RestartAdmission(False, REASON_BUSY, judged).detail())
         return await refuse(REASON_BUSY, judged)
@@ -150,6 +153,7 @@ def wire(state: Any, orchestrator: Any) -> None:
         orchestrator, quiet_window_secs=quiet_window_secs
     )
     state._cron_claims = lambda: cron_claims(orchestrator)
+    state._restart_cron_claims = lambda: gate_cron_claims(orchestrator)
     state._hold_cron_claims = lambda held: hold_cron_claims(orchestrator, held)
 
 
@@ -180,3 +184,53 @@ def cron_claims(orchestrator: Any) -> int:
     if callable(claimed):
         count += max(0, int(claimed()))
     return count
+
+
+def gate_cron_claims(orchestrator: Any) -> tuple[quiescence.Holder, ...]:
+    """Claimed cron runs the census does not count, one holder each, for a restart gate.
+
+    Every claimed run counts once, from its claim to its end (its jitter wait
+    and a reminder's delivery included): a restart's cron stop cancels it and
+    nothing reruns it. A run the census already holds as a running script
+    (``_running_script_ids``) is left out, so it is not counted twice. Each is
+    named as the census names a script run (``work_holders.script_holder``). A
+    count that cannot be read is one unreadable holder: a gate that cannot
+    tell must not read idle.
+    """
+    svc = getattr(orchestrator, "cron_svc", None)
+    claimed = getattr(svc, "claimed_job_ids", None)
+    if not callable(claimed):
+        return ()
+    try:
+        scripts = set(getattr(orchestrator, "_running_script_ids", ()))
+        return tuple(
+            work_holders.script_holder(svc, job_id) for job_id in sorted(set(claimed()) - scripts)
+        )
+    except Exception:
+        logger.warning("Restart gate: the cron run count could not be read", exc_info=True)
+        return (quiescence.Holder(work_holders.UNREADABLE, "cron"),)
+
+
+def with_cron_claims(
+    census: quiescence.Quiescence, claims: tuple[quiescence.Holder, ...]
+) -> quiescence.Quiescence:
+    """*census* with *claims* (:func:`gate_cron_claims`) counted and named as background work.
+
+    The census leaves out a claimed cron run that is not a running script, and
+    a restart's cron stop cancels it with nothing to rerun it, so every gate
+    that decides whether a restart may run now reads it as work.
+    """
+    if not claims:
+        return census
+    return dataclasses.replace(
+        census,
+        background=census.background + len(claims),
+        holders=work_holders.summarize([*census.holders, *claims]),
+    )
+
+
+def _judge(orchestrator: Any) -> quiescence.Quiescence:
+    """The census a non-forced restart is judged on, the claimed cron runs included."""
+    return with_cron_claims(
+        quiescence.assess(orchestrator, quiet_window_secs=0.0), gate_cron_claims(orchestrator)
+    )

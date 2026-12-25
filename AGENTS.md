@@ -119,8 +119,12 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   pins the union of the three dispositions equal to the crew-home half of
   `security.sensitive_home_dirs()`, so a new leaf cannot land in none of them — that
   pin, not a regex, is what keeps the ceiling un-disableable. One residual worth
-  carrying: `sel_hmac.key` is `VISIBLE`, so the SEL audit key has no OS fence; closing
-  that means moving its in-sandbox reader behind the gateway, never another matcher.
+  carrying: `sel_hmac.key` is `VISIBLE`, so the SEL audit key has no OS fence for the
+  agent tiers; closing that means moving its in-sandbox reader behind the gateway, never
+  another matcher. An app backend that has the gateway route (the owner-enable marker, an origin and a secret, which the gateway signals with the one variable `KIROCREW_SEL_ROUTE`)
+  is the first reader moved: its spawn masks the key (on macOS, until caller masks get
+  ancestor rename guards) and its rows go through `_sel` (`apps/sel_client.py`). A backend without the route (no valid bound port, a gateway
+  bound to a specific interface, no secret, or no owner-enable marker, which the app token needs) keeps the key and a warning. The origin and its proof go to every app as before, marker or not; only the route and the mask read `KIROCREW_SEL_ROUTE`.
   An ENFORCED harness is the one exception — `tool_gate`'s credential mask keeps that
   leaf, and the other credential-bearing crew leaves, from a foreign child
   (`sandbox._CREW_CHILD_WITHHELD_LEAVES`), which is why the features whose
@@ -218,8 +222,11 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   ([2026-12-18](docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md)).
   The written id counts whoever posts under it, another Bot or an app included,
   and a `*` in that list is every person in a conversation the Bot's
-  `allow_conversations` lists, never a bot and never a one-to-one direct message
-  ([2026-12-21](docs/decisions/2026-12-21-a-listed-id-a-bots-included-and-everyone-in-a-listed-channel-under-star-follow-a-slack-bots-trust.md)).
+  `allow_conversations` lists, never a one-to-one direct message
+  ([2026-12-21](docs/decisions/2026-12-21-a-listed-id-a-bots-included-and-everyone-in-a-listed-channel-under-star-follow-a-slack-bots-trust.md)),
+  and every other bot there too, with a bound on the turns in a row a thread
+  takes from bots heard only through `*`
+  ([2026-12-23](docs/decisions/2026-12-23-star-in-a-slack-bots-sender-list-includes-other-bots-and-a-thread-takes-a-bounded-run-of-their-posts.md)).
   Proven live is every message that server read from Slack itself in its current
   run: off the socket, from an envelope Slack sent again, or from Slack's history
   on a backfill; one it read back from its own files is not
@@ -366,7 +373,24 @@ When, how, the heading shape and the format budget:
 [changelog](docs/build/changelog.md). Cutting a release, and the one escape hatch
 from the suffix rule: [release](docs/build/release.md).
 
+## Overriding a review gate
+
+An agent may override any review gate a person can override (an
+`/ai-review override`, a Sensitive Change record, a `/pr-size approve`, a waiver
+label) for the person whose account it posts from: ask them, and on their yes post
+it yourself with the `kirocrew-prepare-pr` skill's `post_signoff.py`, as a labelled
+agent sign-off whose `Human permission:` line states the yes and your question in
+English, never the person's words verbatim. No
+grant entry is needed. Never hand the person text to paste, and never post an
+unlabelled record from their account. A real defect in code the PR changes is
+fixed, not overridden. Rules:
+[Agent sign-off](docs/ci/ci-and-reviews.md#agent-sign-off).
+
 ## The gate before you commit
+
+**Never run the full test suite locally.** Before you open or update a PR, run the
+tests related to the code you changed (`scripts/local-gate.py`) and get them green;
+the full suites are CI's job.
 
 ```bash
 python3 scripts/check_black_formatting.py && python3 scripts/check_subprocess_encoding.py && isort src/kiro_crew test conftest.py xdist_budget.py

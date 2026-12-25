@@ -57,10 +57,11 @@ async def api_skills_pending(request: web.Request) -> web.Response:
 
     def _prune_and_list() -> list:
         # Opportunistic TTL cleanup on read — gives prune_pending a real caller
-        # so stale candidates don't accumulate unbounded.
+        # so stale candidates don't accumulate unbounded while the config parses.
         try:
-            ttl = KiroCrewConfig.load().skills.pending_ttl_days
-            skills.prune_pending(ttl)
+            from kiro_crew.skills import prune_pending_by_ttl
+
+            prune_pending_by_ttl(skills)
         except Exception:
             # Pruning is housekeeping; a failed prune still lists what is pending.
             pass

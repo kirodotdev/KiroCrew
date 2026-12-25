@@ -256,37 +256,6 @@ fn is_loopback_host(host: &str) -> bool {
             })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::is_loopback_host;
-
-    #[test]
-    fn loopback_hosts_are_classified_without_dns() {
-        for host in [
-            "localhost",
-            "LOCALHOST",
-            "localhost.",
-            "crew.localhost",
-            "crew.localhost.",
-            "127.0.0.1",
-            "127.1.2.3",
-            "[::1]",
-            "[::ffff:127.0.0.1]",
-        ] {
-            assert!(is_loopback_host(host), "expected loopback: {host:?}");
-        }
-        for host in [
-            "example.com",
-            "localhost.example.com",
-            "10.0.0.1",
-            "[::ffff:10.0.0.1]",
-            "",
-        ] {
-            assert!(!is_loopback_host(host), "expected non-loopback: {host:?}");
-        }
-    }
-}
-
 /// Every error this crate returns.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -416,5 +385,36 @@ impl fmt::Display for StreamClosedError {
 impl std::error::Error for StreamClosedError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.source.as_deref().map(|error| error as _)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback_host;
+
+    #[test]
+    fn loopback_hosts_are_classified_without_dns() {
+        for host in [
+            "localhost",
+            "LOCALHOST",
+            "localhost.",
+            "crew.localhost",
+            "crew.localhost.",
+            "127.0.0.1",
+            "127.1.2.3",
+            "[::1]",
+            "[::ffff:127.0.0.1]",
+        ] {
+            assert!(is_loopback_host(host), "expected loopback: {host:?}");
+        }
+        for host in [
+            "example.com",
+            "localhost.example.com",
+            "10.0.0.1",
+            "[::ffff:10.0.0.1]",
+            "",
+        ] {
+            assert!(!is_loopback_host(host), "expected non-loopback: {host:?}");
+        }
     }
 }

@@ -318,6 +318,8 @@ async def api_skills(request: web.Request) -> web.Response:
         model_read = request.method == "POST"
 
         def search():
+            from kiro_crew.dashboard.handlers.worker_capabilities import loads_through_a_worker
+
             slot = _named_slot(state, session_key)
             agent = str(getattr(slot, "agent", "") or "kirocrew")
             sessions = getattr(state, "sessions", None)
@@ -335,15 +337,16 @@ async def api_skills(request: web.Request) -> web.Response:
             )
             if action == "read":
                 from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
-                from kiro_crew.skills_body_reads import kas_read_capacity
+                from kiro_crew.skills_body_reads import kas_read_capacity, key_of_row_file
 
+                skill_key = key_of_row_file(skills, key, only=only, project_dir=project_dir)
                 read_capacity = (
                     kas_read_capacity(key, capacity)
                     if is_kas_provider_label(served_provider_label(served))
                     else capacity
                 )
                 outcome = skills.read_scoped_skill_page(
-                    key,
+                    skill_key,
                     only=only,
                     project_dir=project_dir,
                     offset=offset if paging else None,
@@ -351,7 +354,12 @@ async def api_skills(request: web.Request) -> web.Response:
                     capacity=read_capacity,
                 )
                 if isinstance(outcome, SkillReadRefusal):
-                    return {"matches": [], "next_offset": None, "refusal": outcome._asdict()}
+                    return {
+                        "matches": [],
+                        "next_offset": None,
+                        "refusal": outcome._asdict(),
+                        "worker_scope": loads_through_a_worker(session_key, agent, served),
+                    }
                 if model_read and offset == 0:
                     # An exact read hands the model the body it asked for, the
                     # same delivery a `$name` token credits. A paged read is one
@@ -359,10 +367,10 @@ async def api_skills(request: web.Request) -> web.Response:
                     # line credits it. Search and list rows are candidates, not
                     # a chosen load, so they credit nothing, even a confined
                     # project row that carries its body.
-                    skills.credit_skill_reads([key])
+                    skills.credit_skill_reads([skill_key])
                 match: dict[str, Any] = {
-                    "key": key,
-                    "name": key,
+                    "key": skill_key,
+                    "name": skill_key,
                     "description": outcome.description,
                     "content": outcome.content,
                 }
@@ -406,6 +414,9 @@ async def api_skills(request: web.Request) -> web.Response:
                 # otherwise read as "not installed" when it means "not in scope".
                 # A bit, not a count: `only` holds fnmatch globs, not skills.
                 "scoped": only is not None,
+                # Its worker loads other skills than it does, so a miss here is
+                # not the last word: the tool names where to ask.
+                "worker_scope": loads_through_a_worker(session_key, agent, served),
             }
 
         try:

@@ -25,10 +25,12 @@ What makes it un-flippable by the agent:
 Five scopes sit on the keystone beside the switch, and each is a SEPARATE yes:
 ``tool_args`` (one tool-call argument: the task of a sub-agent start the decision
 model routes), ``compaction`` (a whole slot transcript, conversation text and every
-tool input in it), ``memory_text`` (the text of recalled memories),
+tool input in it), ``memory_text`` (the question a memory recall asks, the start of
+each recalled memory, and the browser's site notes),
 ``nudge_evidence`` (a watched session's transcript tail, and a watched pull
-request's typed facts plus a fixed-width fingerprint of its comment bodies, never
-their text) and ``desktop_text`` (what is said near the desktop agent, and the
+request's typed facts plus up to six of its newest comment and review bodies, each
+clipped; the loop's monitor record keeps only a fingerprint of each)
+and ``desktop_text`` (what is said near the desktop agent, and the
 front app's name). A ceiling sits beside them --
 ``history_budget_chars``, on prior turns. Absent reads as not consented in every
 case, so a record written before a scope existed authorizes exactly the text its
@@ -37,6 +39,30 @@ owner reviewed and never a category added later. The two browser scopes
 under a standing consent, off only on a recorded no. ``browser_images`` has one
 exception of its own: under a consent bound to a ``sagemaker://`` endpoint it is
 off until the owner records a yes.
+
+Two scopes are STORED under a key that is not their name, because the switch
+text main shipped named less than main's code already sent: ``nudge_evidence``
+(:data:`STATE_KEY_NUDGE_EVIDENCE`) and ``memory_text``
+(:data:`STATE_KEY_MEMORY_TEXT`). A yes given under the narrower text does not cover
+the wider one, so a scope counts only from its new key, and only while NEITHER
+retired key (:data:`RETIRED_STATE_KEYS`) is in the record. No write here leaves a
+retired key, and an older build's :func:`save_enabled` always writes both and keeps
+the new keys it does not know. So a retired key present, with any value, means an
+older build wrote last: whatever a new key still holds was given before that write,
+and both scopes read as not consented until the owner grants them here again. An
+older build reads an absent key as off, so once this build has written the record a
+rollback finds both off. A record this build has only read still holds what the owner
+chose on the older build, and that build reads it so. The consent route takes a yes to
+either scope only in the field :data:`GRANT_FIELDS` names, so a page that still shows the
+earlier text cannot give one.
+
+Which of the two an owner had on before is kept by name under
+:data:`STATE_KEY_LAPSED` until they answer it, so the card can say why it is off.
+Nothing reads a grant there.
+
+``browser`` keeps its key although its earlier switch text named less than its code sent
+too. It is on by default, so a new key would still read as on: it would ask nobody, and
+it would drop a recorded no.
 
 The ``decisions`` section of ``config.json`` keeps the knobs that grant nothing on
 their own -- the sampling share and the provider -- so there is exactly one place
@@ -98,19 +124,86 @@ STATE_KEY_COMPACTION = "compaction"
 #: build shipped, while a recalled memory is text the AGENT wrote down turns or days
 #: ago about whatever it was working on then. Consent recorded against the first two
 #: cannot stand for the third, so absent reads as NOT consented.
-STATE_KEY_MEMORY_TEXT = "memory_text"
+#:
+#: STORED under a key that is not the scope's name, for the reason
+#: :data:`STATE_KEY_NUDGE_EVIDENCE` is. The switch's earlier description named each
+#: recalled entry's id and the first 200 characters of its text, while the code already
+#: sent the question the recall asked as well, and, under this same scope, the short notes the
+#: browser keeps about a site with its later requests there (``browser_harness.judge``
+#: through ``gate.REQUEST_SCOPES``). A record holding the old ``"memory_text"`` key
+#: reads as NOT consented, and the owner sees the switch off until they turn it
+#: on again under the description that names both. The consent GET, the card,
+#: ``needs_scope`` and the browser's request scope still call the scope
+#: :data:`SCOPE_MEMORY_TEXT`; the field that grants it is :data:`GRANT_FIELDS`'s.
+STATE_KEY_MEMORY_TEXT = "memory_text_with_site_notes"
+
+#: The NAME of the scope above on the consent API, the card, ``needs_scope`` and
+#: ``gate.REQUEST_SCOPES``, which the re-key leaves as it was. It is also the key the
+#: earlier grants are stored under, which is why nothing reads it from the file.
+SCOPE_MEMORY_TEXT = "memory_text"
 
 #: Whether the owner consented to sending EVIDENCE GATHERED FROM OTHER SESSIONS
 #: AND THIRD PARTIES -- a watched worker's transcript tail, a watched pull
-#: request's typed facts plus a fixed-width FINGERPRINT of its comment bodies and
-#: never their text, a work-ledger event -- the category ``nudge.wake`` needs and no other
+#: request's typed facts plus up to six of its newest comment and review BODIES,
+#: each clipped (the loop's monitor record keeps only a
+#: fingerprint of each), a work-ledger event -- the category ``nudge.wake`` needs and no other
 #: point does. A fourth leaf for exactly the reason there is a third, and the
 #: category is again genuinely new: ``compaction`` was reviewed as the OWNING
 #: session's own transcript, text the owner was present for, while this is text
 #: from conversations the owner was not in and from a forge they do not control.
 #: Absent reads as NOT consented, so an install that granted any of the other
 #: three is inert here.
-STATE_KEY_NUDGE_EVIDENCE = "nudge_evidence"
+#:
+#: STORED under a key that is not the scope's name. The switch's earlier description
+#: named only the state of a watched pull request, while the loop already sent its
+#: newest comment and review bodies: other people's words, who wrote them and each
+#: review's verdict. A yes recorded against that description authorizes exactly the
+#: text its owner reviewed, so the scope moved to this key with the description that
+#: names those bodies. A record holding the old ``"nudge_evidence"`` key reads as NOT
+#: consented, and the owner sees the switch off until they turn it on again. The
+#: consent GET, the card and ``needs_scope`` still call the scope
+#: :data:`SCOPE_NUDGE_EVIDENCE`; the field that grants it is :data:`GRANT_FIELDS`'s.
+STATE_KEY_NUDGE_EVIDENCE = "nudge_evidence_with_comments"
+
+#: The NAME of the scope above on the consent API, the card and
+#: ``gate.POINT_SCOPE_KEYS``, which the re-key leaves as it was. It is also the key
+#: the earlier grants are stored under, which is why nothing reads it from the file.
+SCOPE_NUDGE_EVIDENCE = "nudge_evidence"
+
+#: The keys the two re-keyed scopes were stored under before they moved. Their ABSENCE
+#: is the condition for either scope to count (:func:`_older_build_wrote_last`), and
+#: every write here removes both (:func:`_settle_moved_scopes`). An older build's
+#: ``save_enabled`` writes both on every call, so an owner who rolls back and changes
+#: any switch there leaves the mark, and a grant given here before that lapses.
+#:
+#: Two older writes leave no mark. That build's ``rebind_if_enabled`` moves a standing
+#: consent to a local model's address and keeps the new keys it does not know:
+#: :data:`STATE_KEY_GRANTED_ENDPOINT` is what a grant given here lapses by then. A build
+#: from before both scopes existed knows neither key; a grant stands after it only for the
+#: same address.
+RETIRED_STATE_KEYS: tuple[str, ...] = (SCOPE_NUDGE_EVIDENCE, SCOPE_MEMORY_TEXT)
+
+#: The address both re-keyed scopes were granted for. Every write here sets it to the
+#: endpoint it records, so it follows an owner's own change of address, and an older build
+#: that changes the endpoint leaves it behind: the grants then read as off
+#: (:func:`_moved_scopes_stand`), because that build showed them off and asked nobody.
+STATE_KEY_GRANTED_ENDPOINT = "moved_scopes_endpoint"
+
+#: The request field that GRANTS each re-keyed scope, by the scope's name: the key it is
+#: stored under. A page opened before an upgrade still shows the earlier description and
+#: sends the scope's name, so the consent route takes a yes only in this field and only a
+#: no under the name. A disclosure that changes again changes the key, and with it the field.
+GRANT_FIELDS: dict[str, str] = {
+    SCOPE_NUDGE_EVIDENCE: STATE_KEY_NUDGE_EVIDENCE,
+    SCOPE_MEMORY_TEXT: STATE_KEY_MEMORY_TEXT,
+}
+
+#: The re-keyed scopes whose earlier grant lapsed and that the owner has not answered
+#: since, by name. FOR DISPLAY ONLY: it is what lets the card keep saying why a switch is
+#: off after a save of something else removed :data:`RETIRED_STATE_KEYS`. No reader of a
+#: scope, no gate check and no older build reads it, so it can never grant one
+#: (:func:`lapsed_scopes`).
+STATE_KEY_LAPSED = "lapsed_scopes"
 
 #: Whether the owner consented to sending WHAT IS SAID NEAR THE DESKTOP AGENT -- an
 #: utterance the hands-free voice session heard, the agent's own last line and the
@@ -251,6 +344,40 @@ def normalize_endpoint(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def lapsed_scopes(state: "dict | None" = None) -> tuple[str, ...]:
+    """The re-keyed scopes an owner turned on under their earlier description, by name.
+
+    A retired key that holds ``True`` says so, and so does its name under
+    :data:`STATE_KEY_LAPSED`, where a write here keeps it once it removes the retired keys
+    (:func:`_settle_moved_scopes`) until the owner answers that scope, on or off
+    (:func:`save_enabled`). It grants nothing and is for the card alone, which says why a
+    switch its owner remembers turning on reads off.
+    """
+    data = load_state() if state is None else state
+    kept = data.get(STATE_KEY_LAPSED)
+    names = kept if isinstance(kept, list) else []
+    return tuple(key for key in RETIRED_STATE_KEYS if data.get(key) is True or key in names)
+
+
+def browser_sends(state: dict, endpoint: object, *, takes_images: bool) -> dict[str, bool]:
+    """What the browser's steps send *endpoint* once consent stands for it.
+
+    For the card, which says it before the owner turns Decisions on. While consent
+    stands for that address this is what goes now. Otherwise it is what goes after the
+    switch is turned on: a recorded no stays, and a SageMaker address gets screenshots
+    only on a yes recorded while consent stands for it, because turning Decisions off
+    drops a yes. *takes_images* is whether the model at *endpoint* reads images.
+    """
+    from kiro_crew.decisions.impl_sagemaker import is_sagemaker_endpoint
+
+    outlines = consented_browser(state)
+    recorded = state.get(STATE_KEY_BROWSER_IMAGES)
+    granted = recorded is not False
+    if is_sagemaker_endpoint(normalize_endpoint(endpoint)):
+        granted = recorded is True and permits(endpoint, state)
+    return {"outlines": outlines, "screenshots": outlines and takes_images and granted}
+
+
 def consented_endpoint(state: "dict | None" = None) -> str:
     """The endpoint the owner consented to, or ``""`` when none was recorded."""
     data = load_state() if state is None else state
@@ -313,6 +440,22 @@ def consented_compaction(state: "dict | None" = None) -> bool:
     return data.get(STATE_KEY_COMPACTION) is True
 
 
+def _older_build_wrote_last(state: dict) -> bool:
+    """Whether *state* holds one of :data:`RETIRED_STATE_KEYS`, with any value.
+
+    ``False`` counts as much as ``True``: turning Decisions off and on again on an older
+    build records ``False`` there and keeps the new keys, which hold grants given
+    before the owner withdrew consent.
+    """
+    return any(key in state for key in RETIRED_STATE_KEYS)
+
+
+def _moved_scopes_stand(state: dict) -> bool:
+    """Whether a ``True`` under either re-keyed scope counts: written here, for this address."""
+    granted_for = normalize_endpoint(state.get(STATE_KEY_GRANTED_ENDPOINT))
+    return not _older_build_wrote_last(state) and granted_for == consented_endpoint(state)
+
+
 def consented_memory_text(state: "dict | None" = None) -> bool:
     """Whether the owner consented to sending recalled-memory text. Absent reads False.
 
@@ -327,9 +470,12 @@ def consented_memory_text(state: "dict | None" = None) -> bool:
     wrote down in an earlier conversation, about work the owner was not reviewing
     when they flipped the switch. Reading those records as permission to send it
     would widen egress with no new choice.
+
+    Read from :data:`STATE_KEY_MEMORY_TEXT`, and False while the record holds either of
+    :data:`RETIRED_STATE_KEYS` or names another address (:func:`_moved_scopes_stand`).
     """
     data = load_state() if state is None else state
-    return data.get(STATE_KEY_MEMORY_TEXT) is True
+    return data.get(STATE_KEY_MEMORY_TEXT) is True and _moved_scopes_stand(data)
 
 
 def consented_nudge_evidence(state: "dict | None" = None) -> bool:
@@ -345,9 +491,12 @@ def consented_nudge_evidence(state: "dict | None" = None) -> bool:
     session the owner is looking at -- text they were present for. This one carries
     the tail of a DIFFERENT session and the body of a comment written by a bot or a
     reviewer on a forge, so consent to the first cannot stand for the second.
+
+    Read from :data:`STATE_KEY_NUDGE_EVIDENCE`, and False while the record holds either
+    of :data:`RETIRED_STATE_KEYS` or names another address (:func:`_moved_scopes_stand`).
     """
     data = load_state() if state is None else state
-    return data.get(STATE_KEY_NUDGE_EVIDENCE) is True
+    return data.get(STATE_KEY_NUDGE_EVIDENCE) is True and _moved_scopes_stand(data)
 
 
 def consented_desktop_text(state: "dict | None" = None) -> bool:
@@ -531,6 +680,17 @@ def save_enabled(
     in the window would otherwise leave the scope written onto whatever the
     keystone records by then. A difference raises
     :class:`ConsentEndpointMovedError` and writes nothing.
+
+    An enabling write for another address than the recorded one starts from no grant
+    (:func:`_drop_grants`): a KEEP then keeps nothing given for the old address.
+
+    Every write also settles the two re-keyed scopes (:func:`_settle_moved_scopes`)
+    before it resolves a KEEP, so a grant of one cannot bring back the other's stale
+    ``True`` by removing the retired keys that held it off.
+
+    While Decisions is on, an explicit *memory_text* or *nudge_evidence*, on or off, is the
+    owner's answer about that scope and ends its lapsed reason (:data:`STATE_KEY_LAPSED`).
+    A KEEP and a disabling write answer nothing about it.
     """
     keep_enabled = enabled is KEEP_ENABLED
     if not keep_enabled and not isinstance(enabled, bool):
@@ -567,6 +727,9 @@ def save_enabled(
         raise ValueError("consent needs the endpoint it is given for")
     with _SAVE_LOCK:
         state: dict[str, Any] = dict(read_state_strict())
+        _settle_moved_scopes(state)
+        if enabled is True and consented_endpoint(state) != target:
+            _drop_grants(state)
         if keep_enabled:
             # Both, together: the switch and the address it is bound to are one fact,
             # and writing the switch from the record while re-deriving the address from
@@ -598,8 +761,13 @@ def save_enabled(
             nudge_evidence = consented_nudge_evidence(state)
         if keep_desktop:
             desktop_text = consented_desktop_text(state)
+        unanswered = {SCOPE_MEMORY_TEXT: keep_memory, SCOPE_NUDGE_EVIDENCE: keep_nudge}
+        _keep_lapsed(
+            state, [name for name in lapsed_scopes(state) if not enabled or unanswered[name]]
+        )
         state[STATE_KEY_ENABLED] = enabled
         state[STATE_KEY_ENDPOINT] = target if enabled else ""
+        state[STATE_KEY_GRANTED_ENDPOINT] = state[STATE_KEY_ENDPOINT]
         state[STATE_KEY_HISTORY_BUDGET] = history_budget_chars if enabled else 0
         state[STATE_KEY_TOOL_ARGS] = tool_args is True if enabled else False
         state[STATE_KEY_COMPACTION] = compaction is True if enabled else False
@@ -625,13 +793,62 @@ def save_enabled(
     return state
 
 
+def _keep_lapsed(state: dict[str, Any], names: list[str]) -> None:
+    """Record *names* as the scopes that lapsed and wait for an answer; no key when none."""
+    if names:
+        state[STATE_KEY_LAPSED] = names
+    else:
+        state.pop(STATE_KEY_LAPSED, None)
+
+
+def _settle_moved_scopes(state: dict[str, Any]) -> None:
+    """Make *state* a record this build wrote: no retired key, each moved scope as read.
+
+    Called by every writer right after its read. Removing the retired keys alone would
+    make a stale ``True`` under a new key count, and so would a new address beside a grant
+    given for another, so while either holds both new keys are first set to ``False``,
+    which is what they read as. What the retired keys
+    said about a lapsed grant is kept for the card (:data:`STATE_KEY_LAPSED`).
+    """
+    if _moved_scopes_stand(state):
+        return
+    _keep_lapsed(state, list(lapsed_scopes(state)))
+    for key in (STATE_KEY_MEMORY_TEXT, STATE_KEY_NUDGE_EVIDENCE):
+        state[key] = False
+    for key in RETIRED_STATE_KEYS:
+        state.pop(key, None)
+
+
+def _drop_grants(state: dict[str, Any]) -> None:
+    """Take out every yes and the ceiling, as turning Decisions off does; a no stays.
+
+    For an enabling write that names another address than the recorded one: each was given
+    for that address, and the write is a review of the new one's main switch alone. What
+    the write itself names is applied after this. :func:`rebind_if_enabled` is the one
+    write that carries them, on the owner's own pick of a local model.
+    """
+    state[STATE_KEY_HISTORY_BUDGET] = 0
+    for key in (
+        STATE_KEY_TOOL_ARGS,
+        STATE_KEY_COMPACTION,
+        STATE_KEY_MEMORY_TEXT,
+        STATE_KEY_NUDGE_EVIDENCE,
+        STATE_KEY_DESKTOP_TEXT,
+    ):
+        state[key] = False
+    for key in (STATE_KEY_BROWSER, STATE_KEY_BROWSER_IMAGES):
+        if state.get(key) is not False:
+            state.pop(key, None)
+
+
 def rebind_if_enabled(endpoint: str) -> bool:
     """Move a STANDING consent to *endpoint*; whether it moved. Filesystem IO.
 
     The check and the write happen under :data:`_SAVE_LOCK`, the lock every consent
     write holds, so a revoking PUT that lands between a caller's read and this write
     cannot be undone: a keystone found off here stays off and nothing is written.
-    Only the address changes; every scope and ceiling is left exactly as recorded.
+    Only the address changes; every scope and ceiling keeps the value it reads as
+    (:func:`_settle_moved_scopes`).
     Raises :class:`ConsentCorruptError` rather than clobbering a corrupt file.
     """
     target = normalize_endpoint(endpoint)
@@ -641,6 +858,8 @@ def rebind_if_enabled(endpoint: str) -> bool:
         state: dict[str, Any] = dict(read_state_strict())
         if not is_enabled(state):
             return False
+        _settle_moved_scopes(state)
         state[STATE_KEY_ENDPOINT] = target
+        state[STATE_KEY_GRANTED_ENDPOINT] = target
         rewrite_in_place(consent_path(), json.dumps(state, indent=2) + "\n")
     return True

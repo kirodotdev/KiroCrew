@@ -466,6 +466,27 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
             # No cursors either, and an empty map is the truthful third value: with
             # no dashboard state nothing was read, so nothing advanced.
             return [], 0, {}
+        # Bound after the check: a nested function does not keep ``state``'s
+        # narrowing, so the closure reads this name instead.
+        watched_state = state
+
+        def _read_watched(target: str, since: int) -> dict:
+            # Under ``always_scan``: a tick armed at a chat turn's end runs in that
+            # turn's context, inside its CHAT seam, where the reader's credential
+            # pass stands down while the redaction setting is off. These rows go to
+            # the decision model, which is not the owner, so their keys are replaced
+            # whatever the setting says. Here and not in ``read_messages``: the
+            # agent's own read shares that reader and follows the setting.
+            from kiro_crew.security.redaction_switch import always_scan
+
+            with always_scan():
+                return _sc.read_messages(
+                    watched_state,
+                    caller_session_key=loop.slot_key,
+                    target=target,
+                    limit=_judge.MAX_ROWS_PER_TARGET,
+                    since=since or None,
+                )
 
         async def _read_session(target: str, since: int) -> tuple[list[dict], int, int | None]:
             # Off the loop: this authorizes, may write a SEL row, and reads slot
@@ -481,14 +502,7 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
             # collector reads again from ``next_since`` while it is short of
             # ``total``, which is why ``total`` is returned too.
             await _sc.prewarm_app_reach(state)
-            payload = await asyncio.to_thread(
-                _sc.read_messages,
-                state,
-                caller_session_key=loop.slot_key,
-                target=target,
-                limit=_judge.MAX_ROWS_PER_TARGET,
-                since=since or None,
-            )
+            payload = await asyncio.to_thread(_read_watched, target, since)
             rows = payload.get("messages") or []
             cursor = payload.get("next_since")
             total = payload.get("total")

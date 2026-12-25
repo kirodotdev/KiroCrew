@@ -18,6 +18,7 @@
  */
 
 const { linkTokenIsStale } = require("../../link-token-age");
+const { sessionPortShared } = require("../../mochi-session-token");
 
 const DEFAULT_TIMEOUT_MS = 3000;
 
@@ -62,6 +63,8 @@ function createGatewayArm({
 
   async function send(method, path, body, auth, session) {
     if (!auth || !auth.value) return { reached: false };
+    // A shared `localhost` port gets no credential, cached or not.
+    if (sessionPortShared(backendUrl)) return { reached: false };
     const headers = {};
     let url = `${backendUrl}${path}`;
     if (auth.viaCookie) {

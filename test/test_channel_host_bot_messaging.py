@@ -179,6 +179,17 @@ class TestSetting:
         assert "ValueError" in str(refused.value) and "starting" not in str(refused.value)
         await boot.stop_channel_host(orch)
 
+    def test_the_dashboard_knows_the_not_running_answer_by_these_words(self) -> None:
+        # The Bot page keeps the Bot's chat, with no Retry, on this answer.
+        hook = (
+            Path(__file__).resolve().parents[1]
+            / "website/src/pages/members/botMessaging/useBotMessaging.ts"
+        )
+        assert (
+            f"export const NOT_RUNNING = '{bot_messaging.not_running_message()}'"
+            in hook.read_text(encoding="utf-8")
+        )
+
     def test_the_server_runs_on_the_gateway_s_interpreter_unless_overridden(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

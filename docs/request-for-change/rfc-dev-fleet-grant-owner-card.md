@@ -117,5 +117,5 @@ finds the grant.
 One code PR: `apps/builtins/dev_fleet/grant_card.py`, one call in
 `agent_tools.handle_agent_tool`, the refusal text in `agent_pod_api.enabled_refusal`,
 the writer list in `apps/host_exec_grants.py` and `docs/system-specs/modules/dev-fleet.md`,
-and `test/test_dev_fleet_grant_card.py`. It needs a Sensitive Change sign-off by a
-maintainer other than the author.
+and `test/test_dev_fleet_grant_card.py`. No file in it is on the Sensitive Change
+Review list.

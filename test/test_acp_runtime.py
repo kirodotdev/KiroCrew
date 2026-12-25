@@ -625,7 +625,7 @@ async def test_create_session_records_the_withheld_credentials_notice(
     extras = wire.runtime._kas_custom_agents.return_value
     notice = "notice naming gitlab-mcp"
     wire.runtime._kas_custom_agents.return_value = dataclasses.replace(
-        extras, withheld_credentials_notice=notice
+        extras, withheld_credentials_notice=notice, shell_refused_notice="shell line"
     )
     captured: list[AcpSessionHandle] = []
     constructed = AcpSessionHandle.__init__
@@ -645,6 +645,7 @@ async def test_create_session_records_the_withheld_credentials_notice(
             await asyncio.sleep(0)
         assert captured, "the real create path never constructed a handle"
         assert captured[-1].kas_withheld_credentials_notice == notice
+        assert captured[-1].shell_refused_notice == "shell line"
     finally:
         if start is not None:
             if not start.done():
@@ -803,11 +804,11 @@ async def test_kas_readiness_refuses_failure_or_missing_report(
             if state in ("timeout", "unreported", "foreign-only", "missing-catalog")
             else AcpRuntimeError
         )
-        if not resume:
-            deletion = await wire.take(wire.sent)
-            assert deletion["method"] == "_kiro/session/delete"
-            assert deletion["params"] == {"sessionId": "ready-session"}
-            _feed(wire.reader, {"id": deletion["id"], "result": {}})
+        # A loaded session is closed, which keeps its record; a new one is deleted.
+        teardown = await wire.take(wire.sent)
+        assert teardown["method"] == ("session/close" if resume else "_kiro/session/delete")
+        assert teardown["params"] == {"sessionId": "ready-session"}
+        _feed(wire.reader, {"id": teardown["id"], "result": {}})
         with pytest.raises(expected, match="kirocrew-core") as raised:
             await await_until(start, what="the session start")
         if state == "legacy-provenance":

@@ -239,7 +239,7 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
                 job.record_failure()
                 await self._alert_cron_failure(job, job.last_error)
             return None  # no output = no delivery
-        job.set_run_result(redact(output))
+        job.set_run_result(redact(output, escaped_quotes=True))
         job.last_error = ""
         if result.get("status") == "ok":
             job.last_status = "ok"
@@ -480,7 +480,7 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
     except Exception as exc:
         logger.exception("Command cron '%s' failed: %s", job.name, exc)
         job.clear_carried_result()
-        err_str = redact(str(exc))
+        err_str = redact(str(exc), escaped_quotes=True)
         job.last_error = err_str[:200]
         job.last_status = "error"
         job.record_failure()
@@ -873,7 +873,7 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             # Any JSON type may arrive: redact() takes text, and an empty value sends nothing.
             if msg and not isinstance(msg, str):
                 msg = str(msg)
-            script_msg = redact(msg) if msg else ""
+            script_msg = redact(msg, escaped_quotes=True) if msg else ""
             job.set_run_result(script_msg)
             job.last_error = ""
             job.last_status = "ok"
@@ -902,7 +902,7 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             # Any JSON type may arrive: redact() takes text, and an empty value sends nothing.
             if msg and not isinstance(msg, str):
                 msg = str(msg)
-            script_msg = redact(msg) if msg else ""
+            script_msg = redact(msg, escaped_quotes=True) if msg else ""
             job.set_run_result(script_msg)
             job.last_error = ""
             job.last_status = "ok"
@@ -1076,7 +1076,7 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
     except Exception as exc:
         logger.exception("Script cron '%s' failed: %s", job.name, exc)
         job.clear_carried_result()
-        err_str = redact(str(exc))
+        err_str = redact(str(exc), escaped_quotes=True)
         job.last_error = err_str
         job.last_status = "error"
         # The cron worker classified the launch error (``run_script_sandboxed``): one

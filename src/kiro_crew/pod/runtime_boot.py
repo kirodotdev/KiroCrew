@@ -22,7 +22,7 @@ from pathlib import Path
 from kiro_crew import pinned_fs, pod_host_sign_in
 from kiro_crew.inherited_signal_ignores import kept_across_exec
 from kiro_crew.owner_only_files import mkdirs_owner_only
-from kiro_crew.pod import env_overrides, launchd
+from kiro_crew.pod import detached, env_overrides, launchd
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import runtime, runtime_attestation, runtime_home, runtime_ports
 from kiro_crew.pod import sign_in as pod_sign_in
@@ -621,7 +621,7 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
             f"kiro-cli would write its settings outside the pod. Inspect {home_dir / 'kiro'} "
             f"for a replaced component, then `kirocrew pod down {name}` and bring it up again.",
         )
-    # Past every terminal refusal: clear any marker an earlier refused boot left,
+    # Past every pre-exec refusal: clear any marker an earlier refused boot left,
     # so the record means "the LAST boot refused" rather than "a boot once did".
     _clear_refusal(cfg, name)
 
@@ -660,8 +660,9 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         return _refuse(
             cfg, name, 3, env_overrides.engine_root_boot_refusal(name, refused_overrides)
         )
-    # Past the last refusal: only a boot that goes on writes what its sign-in needs, so
-    # a refused one leaves the pod's settings and record as the last boot applied them.
+    # Past the last refusal before the exec: only a boot that goes on writes what its
+    # sign-in needs, so one refused here leaves the pod's settings and record as the
+    # last boot applied them. A failed exec below withdraws the record.
     if sign_in.mode == pod_sign_in.MODE_API_KEY:
         try:
             pod_sign_in.write_pod_config_flags(home_dir)
@@ -782,6 +783,34 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
             pod_env,
             gateway_pid_record=runtime_attestation._pod_pid_record_path(cfg, name, port),
         )
-    with kept_across_exec():
-        os.execve(str(bin_path), [str(bin_path), *argv], pod_env)
+    if os.environ.get(detached.RUN_ID_ENV):
+        # Started by the detached backend: the gateway keeps the run id, and its own
+        # log rotation bounds what it writes from here on.
+        detached.attach_gateway_output(home_dir, pod_env)
+    try:
+        with kept_across_exec():
+            os.execve(str(bin_path), [str(bin_path), *argv], pod_env)
+    except OSError as exc:
+        import errno
+
+        # No gateway started, so the mode recorded above speaks for no pod: withdraw
+        # it before either exit, so the lend and `pod status` read none.
+        with contextlib.suppress(OSError, ValueError):
+            pinned_fs.unlink_pinned(home_dir / pod_sign_in.RECORD_NAME, what="pod sign-in record")
+        # The script passed the exists/X_OK check above, yet the OS cannot run it:
+        # the interpreter its shebang names is gone (ENOENT, e.g. a Python upgrade
+        # removed it), it is no script (ENOEXEC), or its interpreter is not
+        # executable (EACCES). A restart in 5s meets the same venv, so this is the
+        # missing-venv refusal. Any other errno (ENOMEM, EAGAIN) is a host state
+        # a restart may clear, so it still escapes for the service manager.
+        if exc.errno not in (errno.ENOENT, errno.ENOEXEC, errno.EACCES):
+            raise
+        return _refuse(
+            cfg,
+            name,
+            EXIT_PROVISIONING,
+            f"could not exec {bin_path}: {exc.strerror} (errno {exc.errno}). Its venv "
+            f"cannot start -- the interpreter it was built with may be gone; remove "
+            f"{checkout / '.venv'} so it is rebuilt, then `kirocrew pod up {name}`",
+        )
     return 0  # unreachable on success

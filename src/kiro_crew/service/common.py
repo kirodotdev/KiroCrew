@@ -28,6 +28,23 @@ LAUNCHD_LABEL = "dev.kirocrew.gateway"  # launchd Label
 _AUTH_ENV_VAR = "KIRO_API_KEY"
 
 
+def _has_control_character(value: str) -> bool:
+    """True when *value* holds a C0 control character or DEL."""
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def inheritable_path_entry(entry: str) -> bool:
+    """True when an inherited ``PATH`` entry may be written into a service definition.
+
+    The entry must be absolute: a relative one names a directory relative to the
+    working directory of whichever process searches it, so a checkout's
+    ``node_modules/.bin`` could shadow a configured tool. It must hold no control
+    character either: no service definition can carry one, and the renderers
+    refuse the whole value.
+    """
+    return entry.startswith("/") and not _has_control_character(entry)
+
+
 def systemd_quote(value: str) -> str:
     """Double-quote a value for a systemd unit token.
 
@@ -39,7 +56,7 @@ def systemd_quote(value: str) -> str:
     Control characters are rejected rather than escaped: a newline would end
     the physical value and let the remainder be parsed as fresh unit directives.
     """
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+    if _has_control_character(value):
         raise ValueError(
             "refusing to render a systemd unit value containing a control "
             "character (possible unit-file injection): " + repr(value)
@@ -121,8 +138,10 @@ def kirocrew_bin() -> str:
        are reaped out from under a persisted path.
     3. ``shutil.which("kirocrew")`` — the installed console script, for an
        install whose console script does not sit beside its interpreter.
+       Skipped inside an AppImage runtime mount, like source 2.
     4. ``sys.argv[0]`` — for development installs where ``kirocrew`` isn't on
-       the global PATH.
+       the global PATH. Returned even inside an AppImage runtime mount, so a
+       caller can name it; ``service install`` refuses such a program.
     """
     override = os.environ.get("KIROCREW_SERVICE_BIN", "").strip()
     if override:
@@ -134,10 +153,29 @@ def kirocrew_bin() -> str:
     running = _running_install_bin()
     if running is not None:
         return through_stable_link(running)
-    found = shutil.which("kirocrew")
-    if found:
-        return through_stable_link(found)
+    # Every PATH match, not only the first: a bundled launcher early on PATH must
+    # not hide a lasting one later.
+    # An unset PATH is the platform default, as for `which`; an empty one is nothing.
+    search = os.environ.get("PATH", os.defpath)
+    for entry in search.split(os.pathsep) if search else []:
+        # An empty entry in a non-empty PATH is the working directory, as for `which`.
+        found = shutil.which("kirocrew", path=entry or os.curdir)
+        if not found:
+            continue
+        # Absolute: systemd refuses a relative ExecStart, and a PATH entry may be
+        # one. Joined, not normalized: a `..` after a link must keep its meaning.
+        if not os.path.isabs(found):
+            found = os.path.join(os.getcwd(), found)
+        if not _in_mount(found):
+            return through_stable_link(found)
     return through_stable_link(os.path.realpath(sys.argv[0]))
+
+
+def _in_mount(path: str) -> bool:
+    """Whether *path*, as written or resolved, is inside an AppImage runtime mount."""
+    from kiro_crew.config.paths import _in_ephemeral_tree
+
+    return _in_ephemeral_tree(Path(path)) or _in_ephemeral_tree(Path(os.path.realpath(path)))
 
 
 def service_exec_path(bin_path: str) -> str:
@@ -548,11 +586,18 @@ def service_path(home: str) -> str:
     No entry names a versioned install tree, the rule ``ExecStart`` follows
     (:func:`_persistable_path_entry`): the next update replaces that tree.
 
+    An installer entry that is not absolute, or that holds a control character,
+    is dropped (:func:`inheritable_path_entry`), as the cutover's ``PATH`` drops it.
+    So is one inside an AppImage runtime mount: the mount goes away when the app
+    exits, and another account could then recreate the folder.
+
     The installer's ``$PATH`` is split on the host's ``os.pathsep``: on Windows
     a ``:`` split cuts ``C:\\x;C:\\y`` into ``\\x;C``, a UNC-looking piece.
     """
     env_path = [
-        _persistable_path_entry(p, home) for p in os.environ.get("PATH", "").split(os.pathsep) if p
+        _persistable_path_entry(p, home)
+        for p in os.environ.get("PATH", "").split(os.pathsep)
+        if inheritable_path_entry(p)
     ]
     required = [f"{home}/.local/bin"]
     linux, darwin = sys.platform.startswith("linux"), sys.platform == "darwin"
@@ -571,7 +616,8 @@ def service_path(home: str) -> str:
     ]
     # dict.fromkeys dedupes on first occurrence and preserves insertion order,
     # so the required prefixes keep their precedence over the installer's $PATH.
-    return ":".join(dict.fromkeys(required + env_path))
+    # Every entry, the required ones too: mise's dir comes from the environment.
+    return ":".join(e for e in dict.fromkeys(required + env_path) if not _in_mount(e))
 
 
 def _persistable_path_entry(entry: str, home: str) -> str:

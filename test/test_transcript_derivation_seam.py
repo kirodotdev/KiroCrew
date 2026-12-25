@@ -111,6 +111,9 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         # The decisions hooks composed into chat_runner: the same read it made.
         ("kiro_crew/dashboard/chat_turn/decisions_hooks.py", "recent"),
         ("kiro_crew/dashboard/chat_threads.py", "read_messages_chained"),
+        # A retried send: a yes/no "does the owner's chat hold this message id"; no
+        # rows leave.
+        ("kiro_crew/dashboard/crew_api_chat_send.py", "read_newest_first"),
         ("kiro_crew/dashboard/cron_inject.py", "read_messages"),
         # A job tab's fresh reopen copying the rows it hides to their History chat,
         # as a fork copies them, under the same memory mode.
@@ -272,12 +275,14 @@ _PUBLISH_MODULES = frozenset(
         "kiro_crew/dashboard/handlers/sessions_parts/app_scope.py",
         "kiro_crew/dashboard/handlers/sessions_parts/delete_claim.py",
         "kiro_crew/dashboard/handlers/sessions_parts/delete_routes.py",
+        "kiro_crew/dashboard/handlers/sessions_parts/health.py",
         "kiro_crew/dashboard/handlers/sessions_parts/history_reads.py",
         "kiro_crew/dashboard/handlers/sessions_parts/live_turn.py",
         "kiro_crew/dashboard/handlers/sessions_parts/restart.py",
         "kiro_crew/dashboard/handlers/sessions_parts/slot_teardown.py",
         "kiro_crew/dashboard/handlers/sessions_parts/summaries.py",
         "kiro_crew/dashboard/handlers/sessions_parts/tool_policy.py",
+        "kiro_crew/dashboard/handlers/sessions_parts/usage_refresh.py",
         "kiro_crew/dashboard/handlers/sessions_parts/usage_scrape.py",
         "kiro_crew/dashboard/session_export.py",
         "kiro_crew/dashboard/handlers_instances.py",
