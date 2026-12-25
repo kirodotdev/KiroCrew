@@ -142,6 +142,7 @@ async def run_page_refresh(crons: Any, slug: str, member: str) -> int:
         logger.warning("page refresh for %s: the cron list could not be read", slug, exc_info=True)
         return 0
     started = 0
+    changed: list[Any] = []
     for job in jobs:
         if not is_refresh_job(job, slug):
             continue
@@ -153,9 +154,9 @@ async def run_page_refresh(crons: Any, slug: str, member: str) -> int:
             )
             continue
         if refusal == TAMPERED_ERROR:
-            # A changed file is told now, not left to a tick a restart's repair may
-            # come before.
-            await report_changed(crons, [job])
+            # Told now, from the read that decided it, once per file for the pass: not
+            # left to a tick a restart's repair may come before.
+            changed.append(job)
             continue
         if refusal:
             # The fire-time gate refuses it too; skipped here so it starts no run, and its
@@ -167,6 +168,7 @@ async def run_page_refresh(crons: Any, slug: str, member: str) -> int:
                 started += 1
         except Exception:
             logger.warning("page refresh for %s: job %s did not start", slug, job.id, exc_info=True)
+    await report_changed(crons, changed, decided=True)
     return started
 
 
@@ -274,20 +276,27 @@ def script_changed(job: Any) -> bool:
     return job_owner(job) is not None and _file_state(str(job.script))[0] == "changed"
 
 
-async def report_changed(crons: Any, jobs: list[Any]) -> None:
+async def report_changed(crons: Any, jobs: list[Any], *, decided: bool = False) -> set[str]:
     """Tell the owner that an approved refresh script changed, once per file: the
     enabled jobs on a changed file get the fire-time denial written under the store
     lock, and the alert goes out after it (``CronService.report_changed_script_async``).
-    Nothing is dispatched. Called before any repair."""
+    Nothing is dispatched. Called before any repair. *decided*: the caller's own read
+    found each job changed. Returns the files whose denial could not be written: the
+    caller does not repair those, so the evidence stays for the next finder."""
     by_file: dict[str, list[str]] = {}
     for job in jobs:
-        if getattr(job, "enabled", False) is True and await asyncio.to_thread(script_changed, job):
+        if getattr(job, "enabled", False) is True and (
+            decided or await asyncio.to_thread(script_changed, job)
+        ):
             by_file.setdefault(str(job.script), []).append(job.id)
-    for job_ids in by_file.values():
+    failed: set[str] = set()
+    for spec, job_ids in by_file.items():
         try:
             await crons.report_changed_script_async(job_ids, TAMPERED_ERROR)
         except Exception:
             logger.warning("page refresh: a changed script was not reported", exc_info=True)
+            failed.add(spec)
+    return failed
 
 
 def turn_on_refusal(job: Any) -> str | None:
@@ -873,7 +882,10 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     turned_off: set[str] = set()
     # Told BEFORE the approved bytes go back, once per file: after the write nothing
     # shows that the file was changed.
-    await report_changed(crons, [j for j in jobs if getattr(j, "script", "") in swapped])
+    unreported = await report_changed(
+        crons, [j for j in jobs if getattr(j, "script", "") in swapped]
+    )
+    swapped -= unreported  # not repaired until its denial is written
     for job in jobs:
         # Any job on a file about to be written back, whatever its type: a page may
         # move a script to another type, and the old type's job runs the same file.

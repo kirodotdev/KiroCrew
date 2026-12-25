@@ -963,8 +963,8 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                 # The launcher's own words for a refusal that compared no digest
                 # (unpinned) or that today's policy made on verified bytes.
                 compared = err != page_refresh.UNPINNED_ERROR and not result.get("policy_refused")
-                # The launcher's refusal does not tell a changed file from a gone one.
-                changed = compared and await asyncio.to_thread(page_refresh.script_changed, job)
+                # The launcher's own read decides: a file it could not read is gone.
+                changed = compared and not result.get("missing")
                 told = err
                 if page_refresh.job_owner(job) and compared:
                     told = page_refresh.TAMPERED_ERROR if changed else page_refresh.MISSING_ERROR

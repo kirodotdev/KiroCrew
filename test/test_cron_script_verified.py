@@ -107,13 +107,15 @@ def test_a_file_that_no_longer_matches_runs_nothing(spawned) -> None:
         "status": "error",
         "error": cron_script.CHANGED_ERROR,
         "integrity_refused": True,
+        "missing": False,
     }
     assert spawned == []  # no child started
 
 
 def test_a_pinned_file_gone_before_launch_is_a_refusal_not_a_failure(spawned) -> None:
     """Gone between the claim-time check and the launcher: nothing ran, so it is the
-    same integrity refusal as a changed file, which the runner never counts."""
+    same uncounted integrity refusal as a changed file, marked missing by the read that
+    found it, so the runner sends no changed-script alert."""
     path = _script(_GOOD)
     path.unlink()
     result = run_script_sandboxed(
@@ -123,6 +125,7 @@ def test_a_pinned_file_gone_before_launch_is_a_refusal_not_a_failure(spawned) ->
         "status": "error",
         "error": cron_script.CHANGED_ERROR,
         "integrity_refused": True,
+        "missing": True,
     }
     assert spawned == []
 
@@ -149,6 +152,7 @@ def test_a_pinned_file_the_resolver_refuses_is_a_refusal_not_a_failure(
         "status": "error",
         "error": cron_script.CHANGED_ERROR,
         "integrity_refused": True,
+        "missing": False,
     }
     assert spawned == []
 

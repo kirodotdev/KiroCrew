@@ -707,6 +707,7 @@ class CronService:
         # The gateway's changed-script alert for a change a sync or Heartbeat found
         # (set_changed_script_alert, ``report_changed_script_async``).
         self._changed_script_alert: Callable[[CronJob, str], Coroutine[Any, Any, Any]] | None = None
+        self._changed_script_pending: set[str] = set()
         # The gateway's tab row for a run its deadline ended (set_run_ending_alert),
         # handed a copy of the run's job taken when the deadline ended it.
         self._run_ending_alert: Callable[[CronJob, str], None] | None = None

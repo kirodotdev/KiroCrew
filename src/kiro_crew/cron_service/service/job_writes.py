@@ -812,12 +812,16 @@ async def report_changed_script_async(self: CronService, job_ids: list[str], rea
     """
     first = await asyncio.to_thread(self._deny_changed_script_locked, job_ids, reason)
     alert = self._changed_script_alert
-    if first is None or alert is None:
-        return
+    if first is None or alert is None or first.id in self._changed_script_pending:
+        return  # an alert for this job is already on its way
+    self._changed_script_pending.add(first.id)
 
     async def _tell(job: CronJob, send: Any) -> None:
-        await send(job, reason)
-        await asyncio.to_thread(self._keep_failure_dedup_locked, job)
+        try:
+            await send(job, reason)
+            await asyncio.to_thread(self._keep_failure_dedup_locked, job)
+        finally:
+            self._changed_script_pending.discard(job.id)
 
     # Off the caller's path (an apply holds its page lock): tracked with the other
     # alerts in flight, as a timed-out run's is.
@@ -843,7 +847,11 @@ def _keep_failure_dedup_locked(self: CronService, told: CronJob) -> None:
     with self._file_lock():
         self._sync_for_write()
         for job in self._jobs:
-            if job.id == told.id:
+            # Only over the denial that was told: a newer outcome keeps its own hash.
+            if job.id == told.id and (job.last_status, job.last_error) == (
+                "error",
+                told.last_error,
+            ):
                 job.last_failure_hash, job.last_failure_at = (
                     told.last_failure_hash,
                     told.last_failure_at,

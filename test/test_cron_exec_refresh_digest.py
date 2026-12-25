@@ -453,7 +453,7 @@ _LIFE: list[tuple[str, Any, Any, dict[str, Any]]] = [
     (
         "launcher finds the file gone",
         "",
-        {"status": "error", "error": "Error: changed", "integrity_refused": True},
+        {"status": "error", "error": "Error: changed", "integrity_refused": True, "missing": True},
         dict(
             ran=True,
             status="error",

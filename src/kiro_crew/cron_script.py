@@ -238,7 +238,15 @@ def run_script_sandboxed(
         # A digest-pinned script gone since its gates passed, or swapped for a link the
         # resolver refuses or that loops (RuntimeError on Python 3.12), ran nothing: the
         # same integrity refusal as a changed one, never a failure the job is counted for.
-        return {"status": "error", "error": CHANGED_ERROR, "integrity_refused": True}
+        from kiro_crew.dashboard.page_refresh import _file_state
+
+        gone = _file_state(script_path)[0] == "missing"
+        return {
+            "status": "error",
+            "error": CHANGED_ERROR,
+            "integrity_refused": True,
+            "missing": gone,
+        }
 
     import_dir_str = os.path.dirname(file_path_str)
     resolved_secret_env: dict[str, str] = {}
@@ -255,7 +263,12 @@ def run_script_sandboxed(
         except ValueError as exc:
             if expected_sha256:
                 # A page-pinned body it cannot read: the integrity refusal, not a failure.
-                return {"status": "error", "error": CHANGED_ERROR, "integrity_refused": True}
+                return {
+                    "status": "error",
+                    "error": CHANGED_ERROR,
+                    "integrity_refused": True,
+                    "missing": True,
+                }
             return {"status": "error", "error": f"Script unreadable: {exc}"}
         if expected_sha256 and verified_body(file_path_str, expected_sha256, script_body)[1]:
             # The page's digest before the grant's pin: changed bytes are a refusal the
@@ -291,7 +304,8 @@ def run_script_sandboxed(
             shutil.rmtree(pinned_dir, ignore_errors=True)
         # Nothing ran: an integrity REFUSAL, the one the gates make before launch, so
         # the runner settles it as a denial and never counts it.
-        return {"status": "error", "error": verify_err, "integrity_refused": True}
+        gone = verify_err != CHANGED_ERROR  # the read failed: no bytes were compared
+        return {"status": "error", "error": verify_err, "integrity_refused": True, "missing": gone}
     # The bytes the child gets: the granted path sends the verified ``script_body``
     # (``verified_body`` then returns no buffer of its own), the plain one ``checked_body``.
     sent = script_body if script_body is not None else checked_body
@@ -845,6 +859,7 @@ def run_script_sandboxed(
                 parsed.pop(_CONFIG_SAVE_REFUSED, None)
                 parsed.pop("integrity_refused", None)
                 parsed.pop("policy_refused", None)
+                parsed.pop("missing", None)
                 _log_run_timings(job_id, exited_at - spawned_at, parsed.pop("timings", None))
                 parsed.update(output)
             return parsed

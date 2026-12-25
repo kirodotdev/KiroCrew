@@ -116,6 +116,9 @@ class _Store:
     def raise_if_store_unreadable(self) -> None:
         return None
 
+    async def report_changed_script_async(self, _job_ids: list[str], _reason: str) -> None:
+        return None  # the denial is written; this fake tells no one
+
     async def list_jobs_async(self, include_disabled: bool = False) -> list[_StoredJob]:
         return list(self.jobs)
 
@@ -547,8 +550,8 @@ class _FiringStore(_Store):
         raise AssertionError("a changed script is reported, never dispatched")
 
     async def report_changed_script_async(self, job_ids: list[str], reason: str) -> None:
-        intact = [page_refresh.script_changed(j) for j in self.jobs if j.id in job_ids]
-        assert all(intact), "reported before the approved bytes go back"
+        states = [page_refresh._file_state(j.script)[0] for j in self.jobs if j.id in job_ids]
+        assert "intact" not in states, "reported after the approved bytes went back"
         self.reports.append((list(job_ids), reason))
         hit = [j for j in self.jobs if j.id in job_ids and j.enabled]
         for job in hit:
@@ -608,6 +611,60 @@ def test_the_cron_service_writes_the_denial_first_and_alerts_once(tmp_path) -> N
     assert told == [a.id]
     assert [fresh.get_job(j).last_error for j in (a.id, b.id)] == ["Error: changed"] * 2
     assert fresh.get_job(off.id).last_error is None and fresh.get_job(a.id).last_failure_hash == "h"
+
+
+def test_overlapping_reports_of_one_job_send_one_alert(tmp_path) -> None:
+    from kiro_crew.cron import CronService
+
+    svc = CronService(base_dir=tmp_path)
+    svc._load()
+    job = svc.add_job(name="a", message="m", every_secs=600)
+    sent: list[str] = []
+    gate = asyncio.Event()
+
+    async def slow_alert(told: Any, _reason: str) -> None:
+        sent.append(told.id)
+        await gate.wait()  # the first delivery is still open
+
+    svc.set_changed_script_alert(slow_alert)
+
+    async def both() -> None:
+        await svc.report_changed_script_async([job.id], "Error: changed")
+        await asyncio.sleep(0)
+        await svc.report_changed_script_async([job.id], "Error: changed")
+        gate.set()
+        await asyncio.gather(*svc._timeout_alerts)
+
+    asyncio.run(both())
+    assert sent == [job.id]
+
+
+def test_a_late_alert_keeps_no_hash_over_a_newer_outcome(tmp_path) -> None:
+    from kiro_crew.cron import CronService
+
+    svc = CronService(base_dir=tmp_path)
+    svc._load()
+    job = svc.add_job(name="a", message="m", every_secs=600)
+
+    async def alert(told: Any, _reason: str) -> None:
+        told.last_failure_hash = "denial"
+        # A repair and a successful run land before the alert's hash is kept.
+        with svc._file_lock():
+            svc._sync_for_write()
+            (stored,) = [j for j in svc._jobs if j.id == told.id]
+            stored.last_status, stored.last_error, stored.last_failure_hash = "ok", None, ""
+            svc._save()
+
+    svc.set_changed_script_alert(alert)
+
+    async def report() -> None:
+        await svc.report_changed_script_async([job.id], "Error: changed")
+        await asyncio.gather(*svc._timeout_alerts)
+
+    asyncio.run(report())
+    fresh = CronService(base_dir=tmp_path)
+    fresh._load()
+    assert fresh.get_job(job.id).last_failure_hash == ""
 
 
 def test_a_heartbeat_then_a_restart_tell_one_changed_script_once(monkeypatch, tmp_path) -> None:
@@ -677,6 +734,42 @@ def test_a_renamed_type_over_a_changed_file_is_told_without_a_run(monkeypatch, t
     _applied(monkeypatch, tmp_path, 4, [{"type": "checks", "every_min": 10, "script": _SRC}])
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     assert store.alerts == [job.id]
+
+
+def test_one_heartbeat_tells_two_types_on_one_changed_file_once(monkeypatch, tmp_path) -> None:
+    store = _FiringStore()
+    entries = [
+        {"type": "ci", "every_min": 10, "script": _SRC},
+        {"type": "deploys", "every_min": 10, "script": _SRC},
+    ]
+    _applied(monkeypatch, tmp_path, 3, entries)
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    for job in store.jobs:
+        job.enabled = True
+    page_refresh._spec_file(store.jobs[0].script).write_text("def refresh(ctx):\n    pass\n")
+    asyncio.run(page_refresh.run_page_refresh(store, "ada-bot", "ada"))
+    assert len(store.reports) == 1 and len(store.reports[0][0]) == 2 and len(store.alerts) == 1
+
+
+def test_a_heartbeat_reports_from_the_read_that_decided_it(monkeypatch, tmp_path) -> None:
+    """The file is put back between the gate's read and the report: still told."""
+    store, job = _approved_then_changed(monkeypatch, tmp_path)
+    monkeypatch.setattr(page_refresh, "script_changed", lambda _job: False)
+    asyncio.run(page_refresh.run_page_refresh(store, "ada-bot", "ada"))
+    assert store.alerts == [job.id]
+
+
+def test_a_denial_that_could_not_be_written_leaves_the_file_unrepaired(
+    monkeypatch, tmp_path
+) -> None:
+    store, job = _approved_then_changed(monkeypatch, tmp_path)
+
+    async def busy(_job_ids: list[str], _reason: str) -> None:
+        raise RuntimeError("the cron store is busy")
+
+    monkeypatch.setattr(store, "report_changed_script_async", busy)
+    asyncio.run(page_refresh.sync_all(store))
+    assert page_refresh.script_changed(job) and job.enabled is True  # evidence kept
 
 
 def test_a_new_version_the_bot_applies_is_not_a_changed_script(monkeypatch, tmp_path) -> None:

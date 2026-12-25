@@ -234,7 +234,11 @@ on the same job is not sent again; nothing is dispatched. The hash is the alert 
 which names no digest, so a second, other change of one job inside the reminder window
 is not told again; two jobs on one file found in two passes may be told twice (the safe
 side). A gateway that dies between the denial and the alert leaves the denial in
-Schedule, with no alert. A Schedule turn-on of a changed script is refused to the owner in its own
+Schedule, with no alert. A file whose denial could not be written is not repaired by
+that sync, so the change stays for the next finder; a second report of a job whose
+alert is still on its way sends nothing; the alert's hash is kept only while the job
+still holds that denial; and the Heartbeat and the launcher report from the read that
+decided, never a second one. A Schedule turn-on of a changed script is refused to the owner in its own
 answer. A new version the Bot applies is a new file under a new name, never a change. An apply that turns a swapped job off says so in its
 reply (`turned_off`, counted only for a job that stays: one a renamed type replaces is
 the `added` job), as it says a new script waits for the owner. A resolver error on a refresh
