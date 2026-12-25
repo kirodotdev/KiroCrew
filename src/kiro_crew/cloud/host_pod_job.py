@@ -46,7 +46,7 @@ Verbs:
   unit is gone, or past its deadline, is written as ``failed`` with what is known.
 * ``restart NAME``, ``down NAME``, ``logs NAME LINES``, ``api NAME METHOD PATH``,
   ``url NAME``.
-* ``handout NAME PORT DIGEST``: start ``serve`` as the job ``kchp-NAME-token``.
+* ``handout NAME PORT DIGEST``: start ``serve`` as the job ``kchp-NAME.token``.
   It listens on ``127.0.0.1:PORT`` and, to the one connection that sends a secret whose
   SHA-256 is ``DIGEST``, mints the pod's token and writes it back. Only the digest is in
   the script; the secret and the token cross the forward alone.
@@ -470,7 +470,12 @@ def unit(name: str) -> str:
 
 
 def token_unit(name: str) -> str:
-    return "kchp-" + name + "-token"
+    """The job that holds the pod's token handout: ``kchp-NAME.token``.
+
+    The ``.`` keeps it apart from every pod's own job (:func:`unit`): a pod named
+    ``x-token`` is ``kchp-x-token``, never pod ``x``'s token job.
+    """
+    return "kchp-%s.token" % name
 
 
 def answer_unit(name: str, port: str) -> str:
@@ -861,8 +866,8 @@ def _ended(status: int) -> None:
     if not unit_name.startswith("kchp-"):
         return
     name = unit_name[len("kchp-") :]
-    if name.endswith("-token"):
-        name = name[: -len("-token")]
+    if name.endswith(".token"):
+        name = name[: -len(".token")]
     if not NAME_RE.match(name):
         return
     exit_file = _files(unit_name, name)[2]

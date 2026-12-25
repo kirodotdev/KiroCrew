@@ -4,7 +4,7 @@ One of the host job's files (``host_pod_scripts.JOB_FILES``), so it imports only
 standard library. Its functions take the job module (``host_pod_job``) as ``j``, as
 ``host_pod_job_probe`` does; the job's ``handout``, ``answer`` and ``serve`` verbs call them.
 
-``handout NAME PORT DIGEST`` starts ``serve`` as the job ``kchp-NAME-token``, and ``answer
+``handout NAME PORT DIGEST`` starts ``serve`` as the job ``kchp-NAME.token``, and ``answer
 NAME PORT DIGEST READ`` as ``kchp-NAME.answer-PORT``, and each waits until it listens on
 ``127.0.0.1:PORT``. ``serve`` hands the pod's token, minted only then, or the answer of the
 read, to the one connection that sends a secret whose SHA-256 is ``DIGEST``. Only the digest

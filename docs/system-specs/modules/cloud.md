@@ -1808,7 +1808,7 @@ Neither holds a token, a secret or a byte of the bundle.
 
 The pod's sign-in token for `pod_open` crosses a forward only. The gateway makes a
 one-time secret and starts the host's handout (`handout <name> <port> <sha256 of the
-secret>`), a user unit `kchp-<name>-token` that listens on `127.0.0.1:<port>` for 90
+secret>`), a user unit `kchp-<name>.token` that listens on `127.0.0.1:<port>` for 90
 seconds. To the one connection that sends a line whose SHA-256 is the digest it was
 started with (a constant-time compare) it mints the token (`kirocrew pod token <name>
 --ttl 2h`), writes it back and exits; any other connection gets nothing. The gateway

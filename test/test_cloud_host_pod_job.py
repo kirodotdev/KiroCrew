@@ -1472,6 +1472,37 @@ def test_no_pod_name_makes_another_pods_answer_job() -> None:
     assert job_mod.token_unit(other) != held and "." in held
 
 
+def test_opening_a_pod_never_stops_the_job_of_a_pod_named_like_its_token_job(
+    host, monkeypatch
+) -> None:
+    """``demo-token`` is a pod name; its ``up`` runs as ``kchp-demo-token``. A handout for
+    ``demo`` replaces only ``demo``'s own token job."""
+    host.on(("loginctl", "show-user"), (0, "Linger=yes\n", ""))
+    launched: list = []
+
+    def _launch(unit_name: str, name: str, _secs: int, _body: list) -> None:
+        launched.append(unit_name)
+        job_mod.write_json(job_mod._marker(name, "", _body[2]), {"phase": "listening"})
+
+    monkeypatch.setattr(job_mod, "launch", _launch)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = str(probe.getsockname()[1])
+    assert job_mod.handout("demo", port, "a" * 64) == {"phase": "listening"}
+    stopped = [c[3] for c in host.calls if c[:3] == ["systemctl", "--user", "stop"]]
+    assert job_mod.unit("demo-token") not in stopped and stopped == launched
+
+
+def test_a_detached_pods_exit_is_filed_under_its_own_name(tmp_path, monkeypatch) -> None:
+    """Pod ``demo-token``'s job is filed under ``demo-token``; ``demo``'s token job under ``demo``."""
+    monkeypatch.setattr(job_mod, "ROOT", str(tmp_path / "hostroot"))
+    for unit_name, owner in (("kchp-demo-token", "demo-token"), ("kchp-demo.token", "demo")):
+        monkeypatch.setenv(job_mod.UNIT_ENV, unit_name)
+        job_mod._ended(0)
+        assert os.path.isfile(job_mod._files(unit_name, owner)[2]), unit_name
+    assert job_mod.token_unit("demo") == "kchp-demo.token"
+
+
 def _show(active: bool) -> tuple:
     pid = "4242" if active else "0"
     state = "active" if active else "inactive"
