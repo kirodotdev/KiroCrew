@@ -1989,3 +1989,22 @@ class TestARefusedArmLeavesNoRecord:
         _new_process()
         assert _boot() == 0
         assert not chat_yolo.live(SESSION)
+
+
+def test_a_refused_flush_drops_the_record_durably(home: Path, monkeypatch) -> None:
+    # A record that still holds a grant memory has ended.
+    assert kept_grants.write_record(kept_grants.CHAT_YOLO_RECORD, "chat_yolo", {"grants": []})
+    synced: list[bool] = []
+    real_sync = kept_grants._sync_dir
+
+    def _sync(directory: Path, *, best_effort: bool = True) -> None:
+        synced.append(best_effort)
+        real_sync(directory, best_effort=best_effort)
+
+    monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *a, **k: False)
+    monkeypatch.setattr(kept_grants, "_sync_dir", _sync)
+    chat_yolo._store.armed = True
+    assert chat_yolo._flush() is False
+    assert not (kept_grants.kept_dir() / kept_grants.CHAT_YOLO_RECORD).exists()
+    # The unlink alone could come back after a power loss: its directory is synced too.
+    assert synced == [False]

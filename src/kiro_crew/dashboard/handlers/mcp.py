@@ -123,7 +123,7 @@ from kiro_crew.mcp_discovery import (
     redact_mcp_error,
     redact_mcp_headers,
 )
-from kiro_crew.mcp_gateway import hazards, is_gateway_supported, launch_resolve
+from kiro_crew.mcp_gateway import hazards, is_gateway_supported, launch_resolve, live_manager
 from kiro_crew.mcp_gateway.hashing import hash_command
 from kiro_crew.mcp_gateway.launch_approval import (
     approve,

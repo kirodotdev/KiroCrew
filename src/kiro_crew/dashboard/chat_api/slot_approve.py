@@ -538,6 +538,10 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
         else:
             from kiro_crew.dashboard import mode_scope
 
+            # The restore could give this chat its older kept mode over the press.
+            loading = mode_scope.refuse_while_restoring(state)
+            if loading is not None:
+                return loading
             mode_scope.begin_pick(state, owner, own=card_owner_set)
             if card_owner_set:
                 # The card's Trust takes effect here: its own-pick mark is final.
@@ -574,6 +578,9 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
         if fut and not fut.done():
             from kiro_crew.dashboard import mode_scope
 
+            loading = mode_scope.refuse_while_restoring(state)  # as the card's Trust
+            if loading is not None:
+                return loading
             # Undone below if this click does not settle the card.
             card_pick = mode_scope.begin_pick(state, owner, own=card_owner_set)
         action = "approved_trust_reads"

@@ -905,7 +905,7 @@ def _flush() -> bool:
                 break
         if outcome is False:
             logger.warning("Could not record per-chat YOLO; dropping the kept record")
-            kept_grants.remove_record(kept_grants.CHAT_YOLO_RECORD)
+            _remove_record_durably()  # an unlink alone could come back after a power loss
         with _store.lock:
             _store.saved = outcome is True
             if outcome is True:

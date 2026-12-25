@@ -28,6 +28,7 @@ import { useResolvedElsewhere } from './useResolvedElsewhere'
 import { useRaisedBy } from '../../pages/chat/shared-crew/useRaisedBy'
 import { REJECT_APPROVAL_EVENT } from '../../pages/chat/composerFocus'
 import { refusalText } from '../../utils/toolGrantRefusal'
+import { pickRefusalNotice } from '../../utils/slotApprovalMode'
 import { spawnHoldReason, spawnPromptLabel } from '../../utils/spawnApprovalText'
 import { stripToolCallLead } from '../../lib/toolRowContract'
 import { COMMAND_WRAP } from './commandWrap'
@@ -596,6 +597,17 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
         resolvedLine.current = teamAttribution ? resolvedByLine(settled, viewerIds) : settledElsewhereLine(settled)
         setApprovalNotice(resolvedLine.current)
         return
+      }
+      // A restart is still bringing chats back: the card stays, the mode is unchanged.
+      const refused = err as { status?: unknown; body?: unknown } | null
+      if (refused?.status === 409 && typeof refused.body === 'string') {
+        let code = ''
+        try { code = JSON.parse(refused.body || '{}')?.code ?? '' } catch { /* not JSON */ }
+        if (code === 'chats_loading') {
+          setApprovalNoticeKind('status')
+          setApprovalNotice(pickRefusalNotice({ code }))
+          return
+        }
       }
       // 404 means the backend no longer holds a future for this id — the turn
       // was stopped, timed out, or the process was replaced. The card is an

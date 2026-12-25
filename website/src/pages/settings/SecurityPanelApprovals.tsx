@@ -140,7 +140,8 @@ export function YoloDurationCard() {
     } catch (e) {
       let code = ''
       try { code = JSON.parse((e instanceof ApiError ? e.body : '') || '{}')?.code ?? '' } catch { /* not JSON */ }
-      setToggleError(code === 'mode_disabled_by_policy' ? i18nT('components.approvalModePicker.mode_disabled_by_policy') : failed)
+      setToggleError(code === 'mode_disabled_by_policy' ? i18nT('components.approvalModePicker.mode_disabled_by_policy')
+        : code === 'chats_loading' ? i18nT('components.approvalModePicker.chats_loading') : failed)
     }
     setSwitching(false)
   }

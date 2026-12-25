@@ -15,6 +15,7 @@ import string
 from typing import Any
 
 from kiro_crew.config.sections import AUTOCOMPACT_PCT_MAX, AUTOCOMPACT_PCT_MIN
+from kiro_crew.config.sections_limits import SEARCH_WINDOW_INDEX_MAX
 from kiro_crew.constants import (
     CHANNEL_OWNER_DM_NAMESPACES,
     MAX_SHORT_STRING,
@@ -360,6 +361,9 @@ SEARCH_CHAT_HISTORY_SCHEMA = ToolSchema(
         FieldSpec("after", str, required=False, max_len=10, pattern=_ISO_DATE_RE),
         FieldSpec("all_workspaces", bool, required=False, default=False),
         FieldSpec("crew", str, required=False, max_len=MAX_SHORT_STRING, pattern=_CREW_RE),
+        FieldSpec(
+            "window", int, required=False, min_val=0, max_val=SEARCH_WINDOW_INDEX_MAX, default=0
+        ),
     ],
 )
 

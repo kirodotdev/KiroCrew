@@ -386,6 +386,10 @@ async def api_chat_mode(request: web.Request) -> web.Response:
             "mode_change:yolo",
             slot_key if isinstance(slot_key, str) else "",
         )
+    # After every refusal above, so a denied pick keeps its own answer and audit.
+    loading = mode_scope.refuse_while_restoring(state)
+    if loading is not None:
+        return loading
     from kiro_crew.dashboard.deny_override import slot_is_owners, wake_foreign_writes
 
     # The owner's pick on a chat they drive vouches for it as of now: a foreign write

@@ -47,6 +47,7 @@ from kiro_crew.llm_helpers import ToolApprovalPolicy, background_turn
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.skills import AUTO_SKILL_MAX_PROCEDURE_CHARS, AutoSkillProvenance, ClaimRefusal
 from kiro_crew.skills_dedupe import VERDICT_DUP, VERDICT_NEW, VERDICT_UPDATE
+from kiro_crew.skills_drafting import skill_drafting
 from kiro_crew.skills_script_validator import validate_skill_script
 
 if TYPE_CHECKING:
@@ -405,6 +406,18 @@ async def _run_skill_detection(
         + conversation
         + "\n\nRespond with ONLY valid JSON, no markdown fences."
     )
+    with skill_drafting():
+        await _ask_and_stage(self, prompt, key, marker, commit_state)
+
+
+async def _ask_and_stage(
+    self: HistoryConsolidator,
+    prompt: str,
+    key: str,
+    marker: tuple[int, int],
+    commit_state: _RunCommitState | None,
+) -> None:
+    """The part of a detection pass a user waits for: the model call, then the staging."""
     try:
         result = await self._call_llm(prompt)
     except (_ConsolidationNotDispatched, _ConsolidationReplyUnusable):
@@ -433,7 +446,8 @@ async def _run_skill_detection(
     # thread-offloaded dedupe judge can marshal back onto the gateway loop.
     refusal = ClaimRefusal()
     await asyncio.to_thread(
-        self._process_auto_skills,
+        # Marked in the worker too, which outlives a cancelled await.
+        skill_drafting()(self._process_auto_skills),
         result,
         key,
         guard_publication=True,

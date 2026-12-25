@@ -820,7 +820,7 @@ describe('switchSlot 404 — an announcing caller surfaces the recovery (#6372)'
 
   it('a plain-string caller stays quiet: no notification, no re-fetch', async () => {
     // Every non-sidebar caller self-handles its 404 (in-page error notices,
-    // auto-improvement's silent resume fallback) — the default must not
+    // an app page's silent resume fallback) — the default must not
     // double-report or contradict a successful recovery.
     detail.mockRejectedValue(apiError(404, 'slot unavailable'))
     const { store, actions } = makeRecordingStore()

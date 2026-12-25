@@ -184,6 +184,22 @@ def not_saved_response() -> web.Response:
     )
 
 
+def refuse_while_restoring(state: Any) -> web.Response | None:
+    """409 ``chats_loading`` while the startup restore still brings kept modes back.
+
+    Chats are listed as they come back, but their kept modes return in one step
+    after both restores (``chat_trust_restart.restore_or_report``, then the YOLO
+    migration). A pick made before then could race that step, so the picker says to
+    try again; nothing is changed or saved. ``mode_picks_held`` ends right after it.
+    """
+    if getattr(state, "mode_picks_held", False) is not True:
+        return None  # no startup restore running (or a test double without one)
+    return web.json_response(
+        {"ok": False, "error": "chats are still loading", "code": "chats_loading"},
+        status=409,
+    )
+
+
 async def refuse_yolo_off(caller: str, operation: str, resource: str) -> web.Response:
     """409 for a YOLO pick made outside Settings while YOLO is off there, audited."""
     await asyncio.to_thread(chat_yolo.audit_off_refusal, caller, operation, resource)
@@ -815,6 +831,10 @@ async def api_all_chats_mode(request: web.Request) -> web.Response:
             },
             status=409,
         )
+    # After every refusal above, so a denied press keeps its own answer.
+    loading = refuse_while_restoring(state)
+    if loading is not None:
+        return loading
     # One press at a time, saved and applied whole: a newer press never finishes
     # before an older one is still writing its chats.
     shown = body.get("shown")
@@ -1124,6 +1144,14 @@ async def api_yolo_scope(request: web.Request) -> web.Response:
         return web.json_response(
             {"ok": False, "error": "unknown scope", "code": "unknown_yolo_scope"}, status=400
         )
+    from kiro_crew.safety_override import yolo_policy_permits
+
+    # Turning YOLO off narrows every chat at once, so it is never held back. The
+    # policy refusal comes first, so a forbidden pick keeps its own answer.
+    held = scope != chat_yolo.SCOPE_OFF and yolo_policy_permits()
+    loading = refuse_while_restoring(state) if held else None
+    if loading is not None:
+        return loading
     code = await set_yolo_scope(state, scope)
     if code:
         return web.json_response(

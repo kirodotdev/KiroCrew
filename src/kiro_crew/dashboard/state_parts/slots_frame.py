@@ -482,6 +482,7 @@ def _slots_ws_frame(
     slots_partial: bool = False,
     slots_held_keys: object = (),
     slots_hold_channels: bool = False,
+    slots_restoring: "tuple[int, int] | None" = None,
 ) -> str:
     """Serialize the dashboard-user ``slots`` WS frame.
 
@@ -517,6 +518,7 @@ def _slots_ws_frame(
             slots_partial=slots_partial,
             slots_held_keys=slots_held_keys,
             slots_hold_channels=slots_hold_channels,
+            slots_restoring=slots_restoring,
         ),
     }
     # Same offender diagnostic as the coalesced broadcast: the
@@ -543,6 +545,7 @@ def _slots_ws_envelope(
     slots_partial: bool = False,
     slots_held_keys: object = (),
     slots_hold_channels: bool = False,
+    slots_restoring: "tuple[int, int] | None" = None,
 ) -> dict[str, Any]:
     """The fields a ``slots`` WS frame carries beside ``type`` and ``data``, in frame order.
 
@@ -573,6 +576,10 @@ def _slots_ws_envelope(
         frame["slotsHeldKeys"] = slots_held_keys
     if slots_hold_channels:
         frame["slotsHoldChannels"] = True
+    if slots_restoring is not None:
+        # The startup restore is still adding chats: ``[tabs done, tabs to do]``,
+        # where 0 tabs to do means no count.
+        frame["slotsRestoring"] = slots_restoring
     return frame
 
 

@@ -185,32 +185,6 @@
       "refused_page_title": "{{route}} could not load",
       "retry": "Retry"
     },
-    "autoImprovement": {
-      "findingDetail": {
-        "build": "build",
-        "collects": "collects",
-        "green": "GREEN",
-        "lint": "lint",
-        "red": "RED",
-        "staygreen": "STAYGREEN"
-      },
-      "manifest": {
-        "description": "Measures a GitHub or GitLab repository before it changes it. Designs a calibrated performance metric (the ruler), proves the metric is trustworthy against a known win, then runs keep-or-revert improvement cycles: every candidate fix is written in an isolated worktree, gated against an edit allowlist and the repo's own tests, and kept only when the measured win clears the noise band. By default, survivors are drafted as GitHub pull requests or GitLab merge requests you review and publish yourself.",
-        "display_name": "Auto-Improvement",
-        "highlight_1": "Proves its own metric first — a run refuses to start on an untrustworthy ruler",
-        "highlight_2": "Every candidate is measured A/B, or RED/GREEN for bug fixes, never just 'looks right'",
-        "highlight_3": "Keeps a change only when the win clears the measured noise band",
-        "highlight_4": "Drafts GitHub pull requests or GitLab merge requests — draft-only, never published or merged for you",
-        "highlight_5": "Works on a push-disabled clone, so nothing escapes the sandbox unreviewed",
-        "highlight_6": "One resumable chat session per pull or merge request, finding, and run",
-        "page_label": "Auto-Improve",
-        "use_case_1": "Prove measurable performance gains or reproducible bug fixes before turning survivors into reviewable GitHub or GitLab changes.",
-        "configuration_1": "The gateway host needs git and an authenticated GitHub CLI (gh) or GitLab CLI (glab); connect a repository, choose its base branch, and calibrate a ruler before performance runs."
-      },
-      "setupPanel": {
-        "repo_url_placeholder": "https://github.com/owner/repo or https://gitlab.com/group/project"
-      }
-    },
     "mochi": {
       "approval": {
         "approve": "Approve",
@@ -4454,6 +4428,7 @@
         "links": "Links",
         "load_output_from_disk": "Load output from disk",
         "never_started": "Never started",
+        "never_started_lane_share_reason": "Waited too long for its turn: subagents in another lane kept waiting to start; once a running agent finishes, use “Retry failed”",
         "never_started_low_memory_reason": "Not enough memory freed up in time; free up memory, then use “Retry failed”",
         "never_started_memory_pressure_reason": "macOS memory pressure did not ease in time; once it eases or a running agent finishes, use “Retry failed”",
         "loading": "Loading…",
@@ -4829,6 +4804,9 @@
         "some_finished_runs_not_shown": "Some finished runs not shown"
       },
       "subagentQueued": {
+        "lane_share": "waiting for their turn — subagents in another lane are waiting to start and this lane already runs its share",
+        "lane_share_limit": "waiting for their turn — subagents in another lane are waiting to start and this lane already runs its share; they never start if it stays held for {{limit}}",
+        "lane_share_no_limit": "waiting for their turn — subagents in another lane are waiting to start and this lane already runs its share; they wait with no time limit",
         "low_memory": "waiting to start — needs {{required}} of free memory, {{available}} free now; free up memory to continue",
         "low_memory_limit": "waiting to start — needs {{required}} of free memory, {{available}} free now; free up memory to continue; they never start if memory stays short for {{limit}}",
         "low_memory_no_figures": "waiting to start — not enough free memory; free up memory to continue",
@@ -7414,6 +7392,7 @@
         "size_no_deliveries": "{{size}} · not delivered in the last 30 days",
         "skill_md": "SKILL.md",
         "skills": "Skills",
+        "drafting_status": "Checking recent sessions for skills to draft…",
         "auto_create_hint": "{{productName}} can also draft skills from completed sessions automatically — off by default, controlled by <settingRef/>.",
         "approval_required_hint": "Candidates wait here for your approval. New prose-only skills can go live automatically when <settingRef/> is off — skills that bundle scripts, and any update to an existing skill, always require review, unless skills.auto_refine_on_deviation is on."
       },
