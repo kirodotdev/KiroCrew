@@ -388,10 +388,12 @@ longer its parent.
   read off the event loop (`Routes.load`, `Delivery.resume`). Each
   delivery asks Bot membership only, no `channels` rule (see *Channels policy*).
   A membership change reaches no session. The way out is the same: the server
-  asks `CHANNEL_POSTURE_GATE` (`kirocrew_channel_bot_messaging/posture.py`) only
-  for its text scrub, never about a conversation, so a pinned
+  still asks `CHANNEL_POSTURE_GATE` (`kirocrew_channel_bot_messaging/posture.py`)
+  about each conversation a Bot's tool call names and each one
+  `list_conversations` shows, as every instance of the package does, and the
+  built-in server's gate (`posture --builtin`) answers yes to each, so a pinned
   `allowed_channel_ids` neither refuses a Bot's tool call nor hides a channel from
-  `list_conversations`.
+  `list_conversations` there.
 - **A Bot's home channel.** `home-<slug>` (`common.HOME_PREFIX`, which no other
   channel may take: the New channel route makes "Home office" `home_office`; the prefix and the Bot's whole id, so an 80-character Bot id has
   one too) is an ordinary channel made by `open_home` with one Bot,
