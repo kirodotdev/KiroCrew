@@ -1221,3 +1221,21 @@ class TestToolPurposeExtraction:
             stated_reason(AcpEvent(kind=EVENT_PERMISSION_REQUEST, **{"is_shell": True, **event}))
             == reason
         )
+
+    def test_the_reason_goes_through_the_hosts_credential_policy(self):
+        import dataclasses
+
+        from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent
+        from kiro_crew.agent_sdk.tool_input import stated_reason
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.platform import build_default_context, set_context
+
+        class _HostPolicy:
+            def redact(self, text: str) -> str:
+                return text.replace("house-badge-77", "[REDACTED]")
+
+        base = build_default_context(KiroCrewConfig())
+        set_context(dataclasses.replace(base, credentials=_HostPolicy()))
+        said = {"description": "Sign in with house-badge-77"}
+        event = AcpEvent(kind=EVENT_PERMISSION_REQUEST, is_shell=True, raw_tool_params=said)
+        assert stated_reason(event) == "Sign in with [REDACTED]"

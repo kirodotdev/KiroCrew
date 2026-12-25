@@ -40,18 +40,22 @@ def is_tool_purpose_key(name: object) -> bool:
 
 
 def stated_reason(event: Any) -> str:
-    """Why the agent says it makes *event*'s call, as an approval shows it; not redacted.
+    """Why the agent says it makes *event*'s call, as an approval shows it.
 
     The reserved purpose argument, else a shell call's ``description``: a harness without
     that argument (KAS) has the agent say it there. Of a shell alone, since another
     tool's ``description`` can be what the call acts on, such as an issue's text.
+    Redacted whole, by the host's policy too: a caller caps it, and a secret a cap cuts
+    is one no redactor knows.
     """
-    purpose = getattr(event, "tool_purpose", "") or ""
+    from kiro_crew.platform.context import redact_via_context
+
+    reason = getattr(event, "tool_purpose", "") or ""
     params = getattr(event, "raw_tool_params", None)
-    if purpose or not getattr(event, "is_shell", False) or not isinstance(params, dict):
-        return purpose
-    described = params.get("description")
-    return described.strip() if isinstance(described, str) else ""
+    if not reason and getattr(event, "is_shell", False) and isinstance(params, dict):
+        described = params.get("description")
+        reason = described.strip() if isinstance(described, str) else ""
+    return redact_via_context(reason) if reason else ""
 
 
 __all__ = ["is_tool_purpose_key", "shell_text", "stated_reason"]
