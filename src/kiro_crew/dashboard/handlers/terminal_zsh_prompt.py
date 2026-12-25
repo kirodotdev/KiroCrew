@@ -103,7 +103,8 @@ def _zsh_output(sess: _TerminalSession, at: int, said: bytes) -> bytes | None:
     text = held[-size:] if size > 0 else b""
     # ``PROMPT_SP``: before any hook, zsh writes a ``%`` in standout (``#`` for root), fills the
     # line up and goes back to its start, so an output with no newline at its end stays.
-    sp = rb"(?:\x1b\[[\d;]*m|\x1b\(B|\x0f)+[%#](?:\x1b\[[\d;]*m|\x1b\(B|\x0f)+ +\r *\r"
+    # {1,9}: without a bound, a long run of colour codes is read again from each of them.
+    sp = rb"(?:\x1b\[[\d;]*m|\x1b\(B|\x0f){1,9}[%#](?:\x1b\[[\d;]*m|\x1b\(B|\x0f){1,9} +\r *\r"
     fills = list(re.finditer(sp, text))
     if not fills or not sess.run_output_accepted:
         return None

@@ -16,8 +16,10 @@ from pathlib import Path
 import pytest
 from terminal_end_mark_helpers import ID, _instant, _mark, _run, _send, _shown, _tab
 
+from conftest import assert_rejected_without_backtracking
 from kiro_crew.dashboard import terminal_run_output as tro
 from kiro_crew.dashboard.handlers import terminal
+from kiro_crew.dashboard.handlers.terminal_session import _TerminalSession
 
 ZSH = "/bin/zsh"
 P = "me@host ~ % "
@@ -210,6 +212,18 @@ async def test_a_hook_that_floods_the_tab_costs_no_output(instant, monkeypatch):
     out = await _run(sess, "a\nb", monkeypatch)
     assert (out.done, out.exit_code, out.text, out.cut) == (True, 4, "ONE\nTWO", False)
     assert sess.run_end is None
+
+
+@pytest.mark.parametrize("code", [b"\x0f", b"\x1b[m", b"\x1b[1m%\x1b[1m", b" "])
+def test_a_long_run_of_colour_codes_is_read_once(code):
+    """It runs on the event loop."""
+
+    def reject(text):
+        sess = _TerminalSession("t", 7, scrollback=bytearray(text), run_output_accepted=True)
+        sess.run_said_from = 0
+        assert terminal._zsh_output(sess, len(text), b"") is None
+
+    assert_rejected_without_backtracking(reject, lambda n: b"\x1b[7m%\x1b[0m" + code * n + b"x")
 
 
 @pytest.mark.asyncio

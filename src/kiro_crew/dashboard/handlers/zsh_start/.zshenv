@@ -20,6 +20,10 @@ _kirocrew_start() {
     builtin emulate -L zsh
     (( $#funcstack == 1 )) || builtin return 0
     _kirocrew_job=$!
+    # First again, so that a job a user's own precmd hook starts is not the command's. Their
+    # plain `precmd` function still runs before it.
+    (( ! ${precmd_functions[(Ie)_kirocrew_end]} )) ||
+      precmd_functions=(_kirocrew_end ${precmd_functions:#_kirocrew_end})
     # The last start got no end: what comes next would be taken for more of it.
     (( ! _kirocrew_open )) || _kirocrew_id=
     if [[ -t 1 && -t 3 && -n $_kirocrew_id ]]; then

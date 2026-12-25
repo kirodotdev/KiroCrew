@@ -98,6 +98,7 @@ async def test_a_hidden_answer_stays_hidden(real_tab):
         "alias -g local=nope s=nope; alias printf=nope builtin=nope return=nope",
         "true &!",
         "job() { sleep 0.1 & }; precmd_functions+=(job); setopt no_monitor",
+        "job() { true &! }; precmd_functions=(job $precmd_functions)",
     ],
 )
 async def test_the_users_setup_keeps_working_and_so_do_the_marks(real_tab, rc):

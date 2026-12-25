@@ -7034,7 +7034,7 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   |---|---|
   | The text may leave work behind: a lone `&`, `>(`, `<(` | the run |
   | The text names a terminal device (`/dev/tty`, `/dev/pts`, `/dev/std…`, `/dev/fd`, `/proc/`): for `>log >/dev/tty` zsh copies the output with a helper it does not wait for | the run |
-  | The command changed `$!` (a function that starts a job) | the rest of the tab |
+  | The command changed `$!` (a function that starts a job), or the user's plain `precmd` function did, which zsh runs before every hook | the rest of the tab |
   | The shell's own output or errors go elsewhere (`exec >file`) | the rest of the tab |
   | Paste marks are off (`unset zle_bracketed_paste`, `unsetopt zle`): nothing tells the typed line from the output, and as before no turn starts | the rest of the tab |
   | `PROMPT_EOL_MARK` is set, also to nothing, or `prompt_sp` or `prompt_cr` is off: the output's end cannot be told | the rest of the tab |
