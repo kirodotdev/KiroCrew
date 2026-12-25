@@ -729,6 +729,14 @@ def _save_slot_to_history(
                 # prefix grows between full writes), so it only keeps more rows.
                 meta_line["rows_before_window"] = disk_older  # ROWS_BEFORE_WINDOW_KEY
                 meta_str = json.dumps(meta_line) + "\n"
+                # A file whose rows are not UTF-8 is repaired first (its original
+                # kept, see ``repair_undecodable``): the reads composing the full
+                # write decode it strictly and would raise on every save. Only
+                # here, past every refusal above, and never on an append.
+                # Function scope: an owner imports only what the facade imports.
+                from kiro_crew.history_rewrite import repair_undecodable
+
+                repair_undecodable(state.conversation_log, history_key)
                 payload, frozen_prefix, foreign_lines, drop_archives = (
                     _transcript_merge.compose_payload(
                         state,

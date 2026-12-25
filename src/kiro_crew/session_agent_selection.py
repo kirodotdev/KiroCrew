@@ -415,7 +415,16 @@ def restore_agent_selection(session_key: str, change: SelectionChange | None) ->
             )
             return
         path = log._path(session_key)
-        rows = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        from kiro_crew.history_projection import _head_and_undecodable_rows
+
+        # Rows that are not UTF-8 are carried through as bytes, as every
+        # metadata-line write carries them.
+        split = _head_and_undecodable_rows(path.read_bytes())
+        body = b""
+        if split is not None:
+            rows, body = [split[0]], split[1]
+        else:
+            rows = path.read_text(encoding="utf-8").splitlines(keepends=True)
         metadata.pop("execution_context", None)
         # The line's own pre-write binding comes back exactly as it was read: a
         # field it carried is restored, a field it did not carry is removed.
@@ -426,7 +435,7 @@ def restore_agent_selection(session_key: str, change: SelectionChange | None) ->
                 metadata.pop(field, None)
         rows[0] = json.dumps(metadata, ensure_ascii=False) + "\n"
         # Synced: the replacement carries every row of the conversation.
-        rewrite_transcript(path, "".join(rows))
+        rewrite_transcript(path, "".join(rows).encode("utf-8") + body if body else "".join(rows))
         # Under the lock, as every writer does, so the listing index and this
         # process's caches re-read the restored line.
         log._invalidate_cache(session_key)
