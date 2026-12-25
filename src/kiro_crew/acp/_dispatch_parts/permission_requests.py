@@ -16,7 +16,7 @@ import os
 import posixpath
 import re
 import shlex
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from typing import Any, NamedTuple, cast
 
 from kiro_crew import session_directive
@@ -72,26 +72,6 @@ logger = logging.getLogger("kiro_crew.acp._dispatch")
 
 #: The workspace tool arguments that name a guest path (``cwd`` is ``run_command``'s).
 _WORKSPACE_PATH_ARGUMENTS = ("path", "cwd")
-
-
-def _opencode_search_paths_proven(policy: str, raw_params: Mapping[str, Any]) -> bool:
-    """Whether an opencode grep or glob reads only under the root it names.
-
-    The root must hold no sensitive location below it (``_builtin_paths_proven``),
-    since grep and glob walk the tree beneath it. A glob pattern must be a string
-    that neither starts a new root nor climbs out of the one given: kiro-cli joins
-    it onto the root, so ``~/.aws/*`` or ``../x`` would read outside it.
-    """
-    # Lazy import: the hook runtime is outside the dispatch facade family, and a
-    # module-level import here would be served through the facade.
-    from kiro_crew.hooks import _builtin_paths_proven, _glob_pattern_leaves_root
-
-    if not _builtin_paths_proven(raw_params):
-        return False
-    if policy == "glob":
-        pattern = raw_params.get("pattern")
-        return isinstance(pattern, str) and not _glob_pattern_leaves_root(pattern)
-    return True
 
 
 def _anchored_in_workspace(params: dict | None, root: str) -> dict | None:
@@ -1640,10 +1620,12 @@ def build_permission_event(
     # ABSOLUTE path is named as the kiro-cli read built-in the READ_ONLY gate takes;
     # anything else, a relative or missing target included, is not proved. The
     # side launch refuses a session whose registry a plugin or custom tool could
-    # shadow, so the stated name is the harness's own built-in. opencode states
-    # ``search`` for ``grep`` and ``glob`` (captured live on 1.19.6), which the
-    # READ_ONLY gate does not take, so a proven grep/glob kind ``search`` is read
-    # as ``read``; any other kind is kept and still refuses. Side Chat only.
+    # shadow, so the stated name is the harness's own built-in. The READ_ONLY gate's
+    # ``read_only_builtin_paths_proven`` judges the search root and glob pattern.
+    # opencode states ``search`` for ``grep`` and ``glob`` (captured live on
+    # 1.19.6), which the READ_ONLY gate does not take, so a proven grep/glob kind
+    # ``search`` is read as ``read``; any other kind is kept and still refuses.
+    # Side Chat only.
     elif (
         side_read_only
         and harness_backend == ACP_BACKEND_OPENCODE
@@ -1668,16 +1650,8 @@ def build_permission_event(
                 if isinstance(_resolved_raw_params, dict)
                 else None
             )
-            if (
-                isinstance(_opencode_target, str)
-                and os.path.isabs(os.path.expanduser(_opencode_target))
-                and (
-                    _opencode_policy == "fs_read"
-                    or (
-                        _resolved_raw_params is not None
-                        and _opencode_search_paths_proven(_opencode_policy, _resolved_raw_params)
-                    )
-                )
+            if isinstance(_opencode_target, str) and os.path.isabs(
+                os.path.expanduser(_opencode_target)
             ):
                 _harness_builtin_tool = _opencode_policy
                 if tool_kind == "search":

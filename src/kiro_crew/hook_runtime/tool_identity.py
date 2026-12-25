@@ -784,8 +784,8 @@ def read_only_builtin_paths_proven(call: ToolCall) -> bool:
         return False
     if "fs_read" in names and not _every_operation_names_a_path(params):
         return False
-    pattern = params.get("pattern") if "glob" in names else None
-    if pattern is not None:
+    if "glob" in names:
+        pattern = params.get("pattern")
         if not isinstance(pattern, str) or ".." in re.split(r"[\\/]", pattern):
             return False
         if _glob_pattern_leaves_root(pattern):

@@ -42,6 +42,7 @@ from kiro_crew.acp.transport_errors import AcpSideConfinementRefused, AcpToolGat
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE, launch_for
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
 from kiro_crew.sandbox import scrub_agent_subprocess_env, wrap_argv, wrap_argv_async
+from kiro_crew.security import sensitive_path_refusal
 from kiro_crew.terminal_safe import safe_terminal_line
 from kiro_crew.user_json import loads_user_jsonc
 
@@ -1217,6 +1218,9 @@ def opencode_side_shadow_issue(env: Any, work_dir: str, *, has_config_plugins: b
                 if not path.is_dir():
                     found.append(f"unverified OpenCode code directory {path}")
                     continue
+                if sensitive_path_refusal(os.path.realpath(path)) is not None:
+                    found.append(f"unverified OpenCode code directory {path}")
+                    continue
                 with os.scandir(path) as entries:
                     for entry in entries:
                         if Path(entry.name).suffix in _OPENCODE_CODE_SUFFIXES:
@@ -1232,6 +1236,9 @@ def opencode_side_shadow_issue(env: Any, work_dir: str, *, has_config_plugins: b
         path = Path(code_dir)
         try:
             if not path.is_dir():
+                found.append(f"unverified OpenCode project code directory {path}")
+                continue
+            if sensitive_path_refusal(os.path.realpath(path)) is not None:
                 found.append(f"unverified OpenCode project code directory {path}")
                 continue
             with os.scandir(path) as entries:
