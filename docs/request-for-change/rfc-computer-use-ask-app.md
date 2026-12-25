@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Ask {{productName}}, a voice desktop agent in its own Mac app
 
-**Status:** Draft. Acceptance requested from a maintainer: no maintainer has accepted this RFC as a whole. The owner decisions below are the maintainer's, restated on #54695. Built and on `main`: Part A, the Ask app and its Settings row (Phase 1), in #54957, with the Ask app's Quit ending the panel's listening in #56322; Part B, the permissions card and the guide (Phase 2), in #54855; and D.5 to D.8, the hands-free session (the voice half of Phase 3), in #54861. D.10, the place for a duplex voice provider, is built with no provider in it. Not built: D.2 (provider prewarm), D.3's stable partials, D.4 (early planning), Part C, and Part E apart from `voice.addressed`'s Model too slow row. #54861 took out, back to `main`'s behaviour, the provider prewarm and its warm at summon, the shared threshold module (E.5) and declared speeds for edition decision models (E.2); each can come back in its own pull request. For the built parts this RFC keeps the design intent and the reasons, and each section points to the spec that owns the shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.md) ("The desktop agent (macOS)", "The hands-free voice session", "The permissions card and the guide"), [`decisions.md` section 18](../system-specs/modules/decisions.md#18-the-desktop-agents-addressee-check-voiceaddressed) and [`stt-streaming.md`](../system-specs/modules/stt-streaming.md) ("The model-free endpoint"). Current state describes `main` before those pull requests, read at d59b8ba8e5, dcb669c3bf and 261733827d; the pointers were checked at e029a1d964. The one-contact rule is read from `computer-use.md` on `main` after #54882. The status moves to `partial` when a maintainer records acceptance here. This RFC amends the accepted [Computer Use desktop agent RFC](rfc-computer-use-desktop-agent.md), "the desktop RFC" from here on. Section G lists each amendment.
+**Status:** Draft. Acceptance requested from a maintainer: no maintainer has accepted this RFC as a whole. The owner decisions below are the maintainer's, restated on #54695. Built and on `main`: Part A, the Ask app and its Settings row (Phase 1), in #54957, with the Ask app's Quit ending the panel's listening in #56322; Part B, the permissions card and the guide (Phase 2), in #54855; and D.5 to D.8, the hands-free session (the voice half of Phase 3), in #54861. D.10, the place for a duplex voice provider, is built with no provider in it. Part C is built as C.0 changes it: the agent draws in an ordinary turn. Not built: D.2 (provider prewarm), D.3's stable partials, D.4 (early planning), Part C's Show, Note and Guide moves, and Part E apart from `voice.addressed`'s Model too slow row. #54861 took out, back to `main`'s behaviour, the provider prewarm and its warm at summon, the shared threshold module (E.5) and declared speeds for edition decision models (E.2); each can come back in its own pull request. For the built parts this RFC keeps the design intent and the reasons, and each section points to the spec that owns the shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.md) ("The desktop agent (macOS)", "The hands-free voice session", "The permissions card and the guide"), [`decisions.md` section 18](../system-specs/modules/decisions.md#18-the-desktop-agents-addressee-check-voiceaddressed) and [`stt-streaming.md`](../system-specs/modules/stt-streaming.md) ("The model-free endpoint"). Current state describes `main` before those pull requests, read at d59b8ba8e5, dcb669c3bf and 261733827d; the pointers were checked at e029a1d964. The one-contact rule is read from `computer-use.md` on `main` after #54882. The status moves to `partial` when a maintainer records acceptance here. This RFC amends the accepted [Computer Use desktop agent RFC](rfc-computer-use-desktop-agent.md), "the desktop RFC" from here on. Section G lists each amendment.
 
 **Changed since, not signed off:** on 2026-12-22 the owner decided that no build ships the Ask app (Part A) for now, because an install or an update must not bring a second app that the person was not told about. The panel opens from the shortcut and the menu bar item. The source stays in the repository.
 
@@ -26,14 +26,14 @@ There are six parts:
 
 - **A. The Ask app.** A small native app nested in `KiroCrew.app`. It never captures, never sends input, never asks macOS for a permission and never starts the gateway. It hands off to the running desktop app through one payload-free link. All grants stay with Kiro Crew.
 - **B. Permissions.** One card lists Accessibility and Screen Recording, with an Allow button on each row. A prompt appears only after that click. A small guide then sits under System Settings' list. It holds a tile of the app that the person can drag into the list. It closes when the grant is given or when System Settings closes. We never click, type or toggle anything in System Settings.
-- **C. Writing on the screen.** A click-through drawing layer owned by the gateway. Rings and arrows are pinned above the target window, and short notes sit on a full-display layer. New **Show** and **Note** moves in the desktop agent's own closed move set draw them. No LLM-facing tool is added.
+- **C. Writing on the screen.** A click-through drawing layer owned by the gateway, over every app. The desktop agent's own chat writes and draws on it in an ordinary turn, with two tools of its own (C.0).
 - **D. Voice.** Hands-free, full-duplex voice across the whole computer, through the speech provider seam (the providers an edition registers and the built-in ones). The panel keeps listening while it speaks, and the person can talk over a reply to stop it. Each utterance that ends is first judged as meant for the agent or not, so people talking to each other get no answer and no action. This RFC also adds an optional provider prewarm, a stable-partial signal computed in core, early planning while the person speaks, and spoken replies streamed one sentence at a time.
 - **E. Decision model fast path.** Realtime from the desktop RFC (its Phase 2), with four additions: edition decision models declare their speed, the decision model is warmed at summon, Auto sends long asks to Plan early, and the browser and desktop loops share one set of thresholds.
 - **H. The person's sessions.** The desktop agent reports on the person's sessions, finds one from a loose description and opens it in the main window. The panel does not change.
 
 What this RFC does not add or change:
 
-- no 12th tool, no new MCP server, and no change to the 11 `computer_*` tools. No new LLM-facing tool, with one exception (Part H). The desktop agent's own chat gets three read-and-open tools: `sessions_overview`, `sessions_find` and `open_in_app`. They are not a 12th `computer_*` tool and not an MCP server. Every other chat refuses them, and they add no listener;
+- no 12th tool, no new MCP server, and no change to the 11 `computer_*` tools. No new LLM-facing tool, with two exceptions, both for the desktop agent's own chat alone. Part H gives it three read-and-open tools: `sessions_overview`, `sessions_find` and `open_in_app`. Part C gives it `screen_draw` and `screen_clear`. They are not a 12th `computer_*` tool and not an MCP server. Every other chat refuses them, and they add no listener;
 - no `computer_use.*` scope, capability row or approval ordinal;
 - no prompt except from the person's click on a step;
 - no read or write of the TCC database, and no input event sent to System Settings;
@@ -46,6 +46,8 @@ The repository owner decided these points. This RFC designs within them.
 Decided by the owner on 2026-12-22, not signed off on this page yet: Ask {{productName}} is not finished, so it is a feature preview (`ask_kiro_crew`), off by default, that the person turns on in Settings, Developer, Feature Previews. While it is off, no way in shows, no new run starts, and the `kirocrew://ask` link opens that switch. No build ships the Ask app (above), so with the preview on the ways in are the shortcut and the menu bar item. Every other section describes the design with the preview on.
 
 Decided by the owner on 2026-12-23, not signed off on this page yet: Ask {{productName}} leaves a place for a real duplex voice backend that is built elsewhere. {{productName}} builds the interface and no backend, and the agent stays the one that thinks and acts. D.10 holds the contract. This changes three earlier lines of this RFC: D.9's first choice, a Non-goal and a rejected alternative.
+
+Decided by the owner on 2026-12-25, not signed off on this page yet: "the Orb says it can not draw on the screen; I want it to write and draw on the whole screen". The agent draws in an ordinary turn, for D3, when the person asks it to write, draw, mark or point, or asks where something is or how to find it on the screen. This changes Part C, whose only way to draw was a move of a loop that is not built, and one Non-goal. C.0 holds the change.
 
 | # | Decision |
 |---|---|
@@ -137,7 +139,7 @@ Decided by the owner on 2026-12-23, not signed off on this page yet: Ask {{produ
 
 - A second Electron app, a second Chromium, or a second microphone grant.
 - Moving the panel into the Ask app's own process (Alternatives, A-4c).
-- A model-facing drawing tool, free-form shapes, colors or images chosen by the model, or drawing parsed out of agent replies.
+- A drawing tool for any chat but the desktop agent's own, a free colour, font or image, a filled shape, or drawing parsed out of agent replies. (Until 2026-12-25 this line refused every model-facing drawing tool. The owner asked for one, and the desktop chat could only say that it cannot draw.)
 - Driving, reading the accessibility tree of, or sending input to System Settings during setup. Toggling a privacy switch for the person.
 - Changing what an ordinary chat or a Plan turn may do. The recorded "What no longer refuses" behaviour (`computer-use.md`) stands.
 - Listening while no voice session is open, or a wake word detected on the device. A voice session opens only from the person's click or shortcut.
@@ -327,6 +329,22 @@ Product copy is minimal (D8): short imperative labels and no explanatory paragra
   - Why it survives: the owner asked for both rows (D6). Allow only follows a click, the row never blocks the Ask app, and the screenshot switch stays the control for what leaves the Mac. Other chats and the Run check also use Screen Recording.
 
 ### C. Writing on the screen
+
+#### C.0 What is built, and how it differs from C.1 to C.10
+
+The agent draws in an ordinary turn, when the person asks it to write, draw, mark or point, or asks where something is or how to find it on the screen, and for no other answer. It has two tools of the desktop agent's own chat, offered and refused as Part H's are: `screen_draw` and `screen_clear`. [`computer-use.md`, "Writing and drawing on the screen"](../system-specs/modules/computer-use.md#writing-and-drawing-on-the-screen) owns the behaviour. Where this table and a later section differ, the table holds. C.2 and the Show and Note moves stay a design for the loop, which would draw through the same layer.
+
+| Section | Designed | Built, and why |
+|---|---|---|
+| C.1 | A ring and a caption from a move of the loop. No tool | A closed list of kinds (text, line, arrow, circle, box, path, ring), colours, widths and sizes, named by the model. The loop does not exist, and the owner asked the agent itself to draw |
+| C.3 | One window above the target | One window per display, at a level over application windows and under the panel, menus, notifications and macOS's own alerts, so those cover a drawing without a rule |
+| C.4 | Marks ordered above the target window | Marks of a window share the display's layer, so they go when that window moves, hides or is covered there, and when the person scrolls, clicks or types anywhere. An element is read again first, and refused when it is not surely the same |
+| C.5 | One line of 80 characters on a pill | Three lines of 80, with an edge and no pill: nothing is ever filled. Each text, and each call's strokes, carry the ghost |
+| C.6 | One drawing, 6 s, gone with the turn | A call adds, and sets one end for all that is shown: 15 s by default and 5 minutes at most. The agent's next action clears it, so it draws last. A turn that ends as it should leaves it, since the reply that says "look here" ends the turn |
+| C.8 | Reads and draws on System Settings | Strokes only. No text over it, and nothing at all while a password field has the focus (macOS says that secure keyboard entry is on) or a macOS security or permission window is open |
+| C.9 | Notes at a screen edge that fade under the pointer | Text where the agent puts it. The process reads no pointer; clicks go through |
+| - | Not said | No approval card for the two tools in this chat, in any mode but one that runs only proven reads. Decided on 2026-12-25. The bounds make it safe, not consent: clicks go through, the ghost, timed clearing, no text over System Settings |
+| C.10 | No model-facing drawing tool, since the Computer Use row would expose a 12th tool | The tools are no `computer_*` tools and that row does not expose them. The policy of one chat gives them, and the 11 stay frozen |
 
 #### C.1 What is drawn and who decides
 
@@ -657,11 +675,11 @@ The yes, no and pick thresholds, the risk stop, the addressee thresholds and the
 
 ### F. Modules, routes and settings
 
-The parts not built yet (C, D.2 to D.4, and E) add and change these modules. The built parts' files are listed in [`computer-use.md`, "Files"](../system-specs/modules/computer-use.md#files) and [`desktop-app.md`, "The nested Ask app (`Contents/Applications/`)"](../build/desktop-app.md#the-nested-ask-app-contentsapplications).
+The parts not built yet (C.2, D.2 to D.4, and E) add and change these modules. The built parts' files are listed in [`computer-use.md`, "Files"](../system-specs/modules/computer-use.md#files) and [`desktop-app.md`, "The nested Ask app (`Contents/Applications/`)"](../build/desktop-app.md#the-nested-ask-app-contentsapplications).
 
 | Side | New | Changed |
 |---|---|---|
-| Gateway | `computer_use/annotation_proc.py`, `computer_use/annotation.py`, `computer_use/desktop_agent/{planner,moves,loop,decide,records}.py`, `stt/stability.py`, the shared threshold module `decision_thresholds.py` | `overlay.py` (`own_windows`), `point_guard_macos.py`, `overlay_proc.py` (clamp), `decision_models.py`, `decisions/{consent,gate,provider}.py`, `platform/interfaces_runtime.py`, `speech_providers.py`, `core_stt_status.py`, `handlers/computer_use_desktop_agent.py` |
+| Gateway | `computer_use/desktop_agent/{planner,moves,loop,decide,records}.py`, `stt/stability.py`, the shared threshold module `decision_thresholds.py` | `overlay.py` (`own_windows`), `point_guard_macos.py`, `overlay_proc.py` (clamp), `decision_models.py`, `decisions/{consent,gate,provider}.py`, `platform/interfaces_runtime.py`, `speech_providers.py`, `core_stt_status.py`, `handlers/computer_use_desktop_agent.py` |
 | Website | none | the panel's step feed (C.5), the Decisions card (E.2) |
 
 - **Routes:** the parts not built add none. The built parts' routes are owner only, sit on the existing listener, and refuse app tokens and the shim credential; [`route-access.md`, "Picking an action name"](../system-specs/modules/route-access.md#picking-an-action-name) labels them.

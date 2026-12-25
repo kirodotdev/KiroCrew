@@ -189,6 +189,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/desktop-agent-sessions/open"): RouteAccess(
         "desktop_agent.sessions.open", UNSTABLE
     ),
+    # Strict internal paths, as above: they draw on the owner's screen, or take that away
+    # (handlers/desktop_agent_screen_routes.py). They read no window's content.
+    ("POST", "/api/desktop-agent-screen/draw"): RouteAccess("desktop_agent.screen.draw", UNSTABLE),
+    ("POST", "/api/desktop-agent-screen/clear"): RouteAccess(
+        "desktop_agent.screen.clear", UNSTABLE
+    ),
     # Owner dashboard only (require_owner_dashboard_request in
     # handlers/office_deck.py): a deck's bytes, served after its text is screened.
     ("GET", "/api/file-office-deck"): RouteAccess("files.office_deck.read", UNSTABLE),

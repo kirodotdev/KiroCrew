@@ -45,6 +45,8 @@ _REFUSED = [
     ("sessions_overview", "GET", "/api/desktop-agent-sessions/overview"),
     ("sessions_find", "GET", "/api/desktop-agent-sessions/find"),
     ("open_in_app", "POST", "/api/desktop-agent-sessions/open"),
+    ("screen_draw", "POST", "/api/desktop-agent-screen/draw"),
+    ("screen_clear", "POST", "/api/desktop-agent-screen/clear"),
     ("memory_recall", "GET", "/api/memory/recall"),
     ("memory_rate", "POST", "/api/memory/rate"),
     ("learn_add", "POST", "/api/lessons"),

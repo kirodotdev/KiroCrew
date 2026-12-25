@@ -107,6 +107,10 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # ``open_in_app``; ``handlers/desktop_agent_sessions_routes.py``). MCP-only, for
         # a desktop agent chat's attested session. No browser caller.
         "/api/desktop-agent-sessions",
+        # The desktop agent's drawing tools (``screen_draw``, ``screen_clear``;
+        # ``handlers/desktop_agent_screen_routes.py``). MCP-only, for a desktop agent
+        # chat's attested session. No browser caller.
+        "/api/desktop-agent-screen",
         # Computer use: the live-view frame ingress. STRICT for the same
         # reason as ``invoke`` — its body is a frame of the operator's own desktop
         # and its only caller is this gateway's own capture thread, so no browser
