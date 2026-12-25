@@ -160,6 +160,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // a Linux gateway with no desktop session; a search for it opens the Computer Use tab.
   'ComputerUseSetupStatus.tsx': 'computer-use',
   'InstancesPanel.tsx': 'instances',
+  'WebhooksPanel.tsx': 'webhooks',
   'SecurityPanel.tsx': 'security',
   // SecurityPanel.tsx's section owners, mapped with it to the Security tab.
   'SecurityPanelPosture.tsx': 'security',

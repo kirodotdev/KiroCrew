@@ -49,6 +49,7 @@ from kiro_crew.dashboard.state_parts.transcript_rows import (
     parse_cls_meta,
 )
 from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.external_message_contract import with_out_of_memory
 from kiro_crew.history import (
     TabFiles,
     latest_transcript_ts,
@@ -489,6 +490,10 @@ def append(
         # reopening a session is not writing in it.
         if note_participant:
             note_author(self, meta)
+    if self._turn_out_of_memory and mint_mid and role != "queued":
+        # A webhook message opened this turn: no memory pass may read what it writes. A
+        # message only waiting behind the turn (``queued``) belongs to its own turn.
+        meta = with_out_of_memory(meta)
     if meta:
         msg["meta"] = meta
     # Stamp a per-row delivery identity. A client sees the SAME row through

@@ -94,5 +94,9 @@
   "post_v1_crew_owner_bots_slug_goals_items_goal_id_restore": "cancelOwnerBotGoalRemoval",
   "put_v1_crew_owner_bots_slug_goals_key_results": "updateOwnerBotKeyResults",
   "delete_v1_crew_owner_bots_slug_goals_key_results_kr_id": "deleteOwnerBotKeyResult",
-  "post_v1_crew_owner_bots_slug_goals_key_results_kr_id_restore": "cancelOwnerBotKeyResultRemoval"
+  "post_v1_crew_owner_bots_slug_goals_key_results_kr_id_restore": "cancelOwnerBotKeyResultRemoval",
+  "get_v1_crew_inbound_webhooks": "listInboundWebhooks",
+  "post_v1_crew_inbound_webhooks": "createInboundWebhook",
+  "delete_v1_crew_inbound_webhooks_webhook_id": "deleteInboundWebhook",
+  "post_v1_crew_inbound_webhooks_webhook_id_rotate": "rotateInboundWebhook"
 }

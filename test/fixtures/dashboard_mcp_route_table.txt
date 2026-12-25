@@ -39,6 +39,11 @@ GET /api/resource-subscriptions api_resource_subscriptions_list
 POST /api/resource-subscriptions api_resource_subscribe
 POST /api/resource-subscriptions/remove api_resource_unsubscribe
 POST /api/resource-subscriptions/operator api_resource_subscriptions_operator
+HEAD /api/webhook-connections api_webhook_connections_list
+GET /api/webhook-connections api_webhook_connections_list
+POST /api/webhook-connections api_webhook_connection_create
+POST /api/webhook-connections/rotate api_webhook_connection_rotate
+POST /api/webhook-connections/remove api_webhook_connection_remove
 HEAD /api/session-ledger api_session_ledger_get
 GET /api/session-ledger api_session_ledger_get
 POST /api/session-ledger/record api_session_ledger_record

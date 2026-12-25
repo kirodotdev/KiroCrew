@@ -790,10 +790,10 @@ async def _start_next_queued_turn(
         _arm_parked_queue_drain(state, slot, notice=True)
         return False
 
-    # A card whose parked Shared Crew work a person stopped never runs. This
-    # is the only await in the drain that suspends, so it comes before the
-    # sweep below: every decision from there to the dequeue reads the slot as
-    # it is at the pop.
+    # A card whose parked Shared Crew work a person stopped never runs. This and
+    # the read after it are the only awaits in the drain that suspend, so they come
+    # before the sweep below: every decision from there to the dequeue reads the
+    # slot as it is at the pop.
     from kiro_crew.shared_crew.admission_entry import queued_work_ids
     from kiro_crew.shared_crew.admission_gate import installed_service
 
@@ -804,6 +804,17 @@ async def _start_next_queued_turn(
             if work_ids and await service._cancelled_parked(work_ids) is not None:
                 slot.queue_remove_by_id(item["id"])
                 state.broadcast_ws("queue_pop", {"slot": slot.key, "queue_id": item["id"]})
+
+    # What the store says of the webhook connections the queue names, for the two
+    # sweeps below. Read last, so access cut during the probes above is seen. A turn
+    # another drain started while the file was read runs first: this queue drains at
+    # its end.
+    from kiro_crew.dashboard import webhook_queue
+
+    task_before = slot.task
+    connections = await webhook_queue.read_connections(slot)
+    if connections and (slot.task is not task_before or slot.is_closing):
+        return False
 
     # Queued app text cannot be re-admitted on an ordinary reopened slot.
     # Automatic drains have no HTTP caller: settle the refused card with the
@@ -832,6 +843,7 @@ async def _start_next_queued_turn(
     # purge, the dequeue itself — must see only entries that may still deliver.
     _drop_stale_admissions(state, slot, selected_id=required_queue_id)
     _drop_stale_resource_wakes(state, slot)
+    webhook_queue.drop_ended(state, slot, connections)
     # The sweep may have dropped that recovery, leaving a new turn at the head.
     if (
         predecessor_actor
@@ -921,6 +933,7 @@ async def _start_next_queued_turn(
     # sweep, so this last synchronous point before the dequeue checks the wakes again,
     # and with them a health notice whose child ended or resumed while it waited.
     _drop_stale_resource_wakes(state, slot)
+    webhook_queue.drop_ended(state, slot, connections)
     _drop_stale_health_notices(state, slot)
     if not slot._queue:
         return False
@@ -1592,6 +1605,8 @@ async def _start_next_queued_turn(
     # Start and mirror plumbing too, read per entry below; neither says anything about the row.
     _drained_meta.pop(START_BACKGROUND_META_KEY, None)
     _drained_meta.pop(MIRROR_REPLY_ONLY_META_KEY, None)
+    _drained_meta.pop(webhook_queue.CONNECTION_META_KEY, None)
+    _drained_meta.pop(webhook_queue.ADMITTED_META_KEY, None)
     if "quote" in _drained_meta:
         # The row's quote record follows the row's text: as typed only when
         # every consumed entry is the human's own (`deliver_as_typed`), else
@@ -1696,7 +1711,11 @@ async def _start_next_queued_turn(
         _drained_meta[RESTORED_TURN_META_KEY] = True
     responsive_chat.stamp_turn_began(slot, consumed)
     current_row = responsive_chat.reusable_row(slot, consumed, next_msg)
-    if current_row is None:
+    if current_row is not None:
+        from kiro_crew.dashboard.external_turns import free_waiting_rows
+
+        free_waiting_rows(slot, consumed, current_row)
+    else:
         if row_role == "user" and "relay" in _drained_meta:
             _drained_meta[DELAYED_DELIVERY_META_KEY] = True
         if is_automation_steer:

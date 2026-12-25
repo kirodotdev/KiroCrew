@@ -726,6 +726,15 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         app_slack_posts.forget_app(name)
     except (OSError, ValueError):
         logger.warning("could not clear an uninstalled app's Slack post records", exc_info=True)
+    # Its webhook connections go too, so no program keeps a way into what is left of it.
+    # A store that cannot be read admits no webhook at all.
+    from kiro_crew.apps import webhook_connections_sdk
+    from kiro_crew.webhooks import WebhookError
+
+    try:
+        webhook_connections_sdk.forget_app(name)
+    except (OSError, WebhookError):
+        logger.warning("could not remove an uninstalled app's webhook connections", exc_info=True)
     # The Bots the owner ticked go only once the uninstall committed, so a failed one
     # keeps them. A record left by a failure here grants nothing to a later install:
     # it names this install's ``installedAt`` (``bot_grant_store.read_granted_bots``).

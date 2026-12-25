@@ -499,6 +499,12 @@ class Gateway:
         )
         return str(json.loads(made.body)["id"])
 
+    def inbound_webhook(self) -> str:
+        """The id of an inbound webhook the owner made, which starts a new chat per message."""
+        path = "/v1/crew/inbound-webhooks"
+        made = self._owner_call("POST", path, {"label": "CI", "target": {"kind": "new"}})
+        return str(json.loads(self._must(made, 201, f"POST {path}").body)["webhook"]["id"])
+
     def conversation_with_a_turn(self) -> str:
         """The id of a conversation the owner ran one turn in."""
         ran = self._must(
