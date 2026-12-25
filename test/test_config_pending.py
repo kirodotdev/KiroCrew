@@ -379,6 +379,15 @@ async def test_a_valid_computer_use_edit_applies_as_the_put_stores_it() -> None:
     assert lp.pending_changes() == []
 
 
+async def test_apply_keeps_the_retired_driver_key_unchanged() -> None:
+    """No release reads ``driver`` now; Apply stores it as the edit left it, as the PUT does."""
+    endorsed = _doc(enabled=False, driver="upstream")
+    path = _seal("computer_use.json", endorsed, _doc(driver="upstream", allowed_apps=["Safari"]))
+    status, body = await _apply("computer_use.json", path)
+    assert status == 200, body
+    assert json.loads(path.read_bytes()) == {"driver": "upstream", "allowed_apps": ["safari"]}
+
+
 async def test_apply_refuses_a_version_the_owner_did_not_review() -> None:
     path = _seal("config.json", _doc(a=1), _doc(a=2))
     state = _State()

@@ -307,6 +307,11 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # and in ``_CREW_PRECREATE_HIDDEN_DIR_LEAVES`` because it is created on the
     # first connect, i.e. absent at the first spawn.
     "browser-harness-ipc",
+    # The attach lane's shared ssh connections (``cloud.ssh_pod_transport.CONTROL_LEAF``).
+    # Whoever can connect to one of these sockets runs commands on the owner's attached
+    # machine as its SSH user, so no sandboxed process may see it; only the gateway's
+    # own ssh children use it. Precreated like ``browser-harness-ipc``.
+    "ssh-attach",
     # Kiro's Chromium profile (``browser_harness.supervisor.PROFILE_LEAF``). A
     # takeover login leaves its cookies here, and the agent must not read them as
     # a file: the only path to a logged-in page is the live browser, where the
@@ -640,6 +645,8 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # Same class as ``decisions_consent.json`` above: a writable grant lets an
     # auto-approved agent consent, for itself, to its memory leaving the machine.
     "memory_provider_consent.json",
+    # The duplex voice provider the owner picked: it names who hears the microphone.
+    "duplex_voice_choice.json",
     # Memory move jobs and their id ledgers (``memory_provider.migration``). A
     # rollback deletes from the provider every id the ledger marks inserted, so a
     # writable ledger lets an agent have Crew delete provider items of its choosing.
@@ -762,12 +769,12 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # as ``browser-harness``: a write would choose code the gateway runs, so it is
     # sealed; the installer runs in the gateway, outside the sandbox.
     "extras",
-    # The computer-use driver runtime (``computer_use.driver_runtime.install``): the
-    # pinned desktop driver the unsandboxed gateway EXECUTES, the record that names
-    # it, its private home and the setup progress file. Same class as
-    # ``browser-harness``: a write would choose the program that drives the user's
-    # desktop, or forge a passed setup check. The installer runs in the gateway,
-    # outside the sandbox, and can still lay down a new version.
+    # The Computer Use leaf (``computer_use.check_record.LEAF``): the desktop check
+    # record a native driver's check writes, and the files an older release's
+    # downloaded driver left there until the gateway removes them
+    # (``computer_use.driver_removal_migration``). Same class as ``browser-harness``:
+    # a write could record a check as passed that never ran. The check and the
+    # removal run in the gateway, outside the sandbox.
     "computer-use",
     # The KAS engine bundles Kiro Crew installs itself (``acp.kas_bundle``): a
     # pinned ``@kiro/agent`` tree and the Node runtime that executes it. Same
@@ -1196,6 +1203,7 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
     "oauth_endpoints.json",
     "decisions_consent.json",
     "memory_provider_consent.json",
+    "duplex_voice_choice.json",
     "shared_crew_preview.json",
     "ssh_auth_sock_consent.json",
     "project_hooks_consent.json",
@@ -1229,8 +1237,8 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
     # The optional channel SDKs, withheld for the ``browser-harness`` reason: only the
     # gateway imports them, so no child needs to read them.
     "extras",
-    # The computer-use driver runtime, for the ``browser-harness`` reason: only the
-    # gateway executes anything out of it, so no harness's child needs to read it.
+    # The Computer Use leaf, for the ``browser-harness`` reason: only the gateway
+    # reads its check record, so no harness's child needs to read it.
     "computer-use",
     # KAS MCP launch snapshots hold MCP servers' env values, and only a KAS child
     # (not an enforced harness's) starts the launcher that reads them.

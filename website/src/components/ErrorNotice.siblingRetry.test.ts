@@ -70,7 +70,6 @@ const KNOWN: Record<string, number> = {
   'pages/overview/memoryGraph/GraphNotices.tsx': 2,
   'pages/overview/memoryPage/MemoryAudit.tsx': 1, // the counts notice's own Retry, in its actions
   'pages/overview/memoryPage/MemoryList.tsx': 2, // the counts notice's own Retry, in its actions; "Search words instead"
-  'pages/settings/ComputerUseSetupDialog.tsx': 1,
   'pages/settings/DecisionsProviderPicker.tsx': 1,
   'pages/settings/DisplayPanel.tsx': 1,
   'pages/settings/McpManagement.tsx': 1,

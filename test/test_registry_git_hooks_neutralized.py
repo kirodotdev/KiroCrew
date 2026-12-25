@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -446,7 +447,7 @@ def test_anonymous_git_env_carries_no_longpaths_off_windows(monkeypatch):
     assert _command_config(subprocess_env.anonymous_git_env()) == []
 
 
-# --- the TLS backend of the git that runs an index-originated transfer ---
+# --- the TLS backend of the git that runs an index or gh sign-in transfer ---
 
 #: The production question, taken before the suite's floor replaces it. ``prove.py``
 #: reverts the production hunks, and this module must still be collected then.
@@ -549,7 +550,7 @@ async def test_each_index_transfer_names_the_git_it_runs(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_the_gh_sign_in_transfer_names_no_git(monkeypatch, tmp_path):
+async def test_the_gh_sign_in_transfer_names_the_git_it_runs(monkeypatch, tmp_path):
     from kiro_crew import gh_keyring_handoff
 
     named: list[str] = []
@@ -559,11 +560,37 @@ async def test_the_gh_sign_in_transfer_names_no_git(monkeypatch, tmp_path):
         return []
 
     monkeypatch.setattr(checkout, "_index_tls_config", _record, raising=False)
-    monkeypatch.setattr(checkout, "_resolve_gh_git", lambda: "/usr/bin/git")
+    monkeypatch.setattr(checkout, "_resolve_gh_git", lambda: "/opt/gh/git")
     monkeypatch.setattr(gh_keyring_handoff, "gh_keyring_token_env", lambda host, env: {})
     # ``_gh_credential_env`` needs an absolute path; one with no drive is not on Windows.
     await _capture_fetch_branch_envs(monkeypatch, tmp_path, gh_path=str(tmp_path / "gh.exe"))
-    assert named == [""]
+    assert named == ["/opt/gh/git"]
+
+
+@pytest.mark.asyncio
+async def test_the_gh_sign_in_transfer_gets_schannel_before_its_helper(monkeypatch, tmp_path):
+    from kiro_crew import gh_keyring_handoff
+
+    async def _answer(git_bin: str) -> str:
+        return "schannel" if git_bin == "/opt/gh/git" else ""
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(subprocess_env, "_system_tls_backend", _answer)
+    monkeypatch.delenv("GIT_SSL_CAINFO", raising=False)
+    monkeypatch.delenv("GIT_SSL_CAPATH", raising=False)
+    monkeypatch.setattr(checkout, "_resolve_gh_git", lambda: "/opt/gh/git")
+    monkeypatch.setattr(gh_keyring_handoff, "gh_keyring_token_env", lambda host, env: {})
+    gh = str(tmp_path / "gh.exe")
+    seen = await _capture_fetch_branch_envs(monkeypatch, tmp_path, gh_path=gh)
+    [env] = [env for _argv, env in seen if env.get("NETWORK")]
+    assert _command_config(env) == [
+        _SCHANNEL,
+        ("credential.helper", ""),
+        ("credential.helper", f"!{shlex.quote(gh)} auth git-credential"),
+    ]
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert env["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert env["GIT_ALLOW_PROTOCOL"] == "https"
 
 
 def _fake_backend_question(monkeypatch, spawn) -> list[dict[str, Any]]:

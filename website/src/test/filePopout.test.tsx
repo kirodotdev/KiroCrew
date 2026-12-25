@@ -550,11 +550,12 @@ describe('popping a side-panel file out to its own window', () => {
         expect(closeAsks()).toBe(true)
 
         // The panel asks about the box and its discard clears the stored text,
-        // so the window does not ask again.
+        // so the window does not ask again. The panel's prompt stays mounted
+        // through its exit animation, so its leaving is waited for.
         pressClose()
         fireEvent.click(await screen.findByRole('button', { name: i18nT('components.markdownPanel.discard_comment_button') }))
         await waitFor(() => expect(closeSelf).toHaveBeenCalledTimes(1))
-        expect(discardPrompt()).not.toBeInTheDocument()
+        await waitFor(() => expect(discardPrompt()).not.toBeInTheDocument())
       })
 
       it('asks while Submit All is out, and after a refusal hands the instruction back; not after a delivered send', async () => {
