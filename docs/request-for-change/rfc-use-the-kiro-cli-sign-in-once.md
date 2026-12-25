@@ -166,9 +166,15 @@ it is due, through the same refresher as any other vault entry.
 | "Sign in to Kiro Crew once" and **Sign in** | the same, plus **Use my Kiro CLI sign-in** and one line under it |
 | **Sign in** opens a link the phone's browser refuses | the press signs the Crew in; the strip goes |
 
-The line under the button: "Copies the sign-in Kiro CLI keeps on this computer.
-Kiro CLI may then ask you to sign in again." A refusal shows "Couldn't use the
-Kiro CLI sign-in. Use Sign in instead."
+The line under the button: "Copies the sign-in from Kiro CLI, the Kiro
+command-line tool, on this computer." A refusal shows "Couldn't use the Kiro CLI
+sign-in. Use Sign in instead."
+
+The line does not warn about the risk in Open question 1. Kiro CLI may need a
+new sign-in after the copy. That is not known yet, and it stops no Kiro Crew
+chat, because Kiro Crew no longer runs kiro-cli. The rotation check under
+Verification still owed decides this. If it shows kiro-cli signed out, the line
+gets a second sentence that says so: "Kiro CLI then needs a new sign-in."
 
 ## Security considerations
 
@@ -194,9 +200,9 @@ Kiro CLI sign-in. Use Sign in instead."
    in again. Kiro Crew keeps the old token when the response carries none
    (`auth/refresh.py` `_refresh_sso_oidc`) and records a refused one as a lapsed
    sign-in. Whether SSO-OIDC rotates is **unknown**: it is not documented and was
-   not measured. The button's line says kiro-cli may ask to sign in again, which is
-   true either way. Since Kiro Crew no longer runs kiro-cli, a kiro-cli sign-out
-   does not stop any Kiro Crew chat.
+   not measured. The button's line leaves this out until it is known (see What the
+   user sees). Since Kiro Crew no longer runs kiro-cli, a kiro-cli sign-out does
+   not stop any Kiro Crew chat.
 2. **The kiro-cli row name.** `kirocli:odic:device-registration` is inferred
    from the Amazon Q CLI source and the test fixtures, not read from kiro-cli. A
    kiro-cli that names it otherwise is simply not offered the button, and

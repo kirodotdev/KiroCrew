@@ -4655,7 +4655,7 @@
       "sign_in": "Sign in",
       "use_kiro_cli": "Use my Kiro CLI sign-in",
       "use_kiro_cli_failed": "Couldn’t use the Kiro CLI sign-in. Use Sign in instead.",
-      "use_kiro_cli_hint": "Copies the sign-in Kiro CLI keeps on this computer. Kiro CLI may then ask you to sign in again.",
+      "use_kiro_cli_hint": "Copies the sign-in from Kiro CLI, the Kiro command-line tool, on this computer.",
       "title_engine": "Sign in to {{productName}} once"
     },
     "crew": {

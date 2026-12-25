@@ -7972,7 +7972,7 @@
       "sign_in": "Anmelden",
       "use_kiro_cli": "Meine Kiro CLI-Anmeldung verwenden",
       "use_kiro_cli_failed": "Die Kiro CLI-Anmeldung ließ sich nicht verwenden. Nutze stattdessen Anmelden.",
-      "use_kiro_cli_hint": "Übernimmt die Anmeldung, die Kiro CLI auf diesem Computer speichert. Danach fragt Kiro CLI vielleicht erneut nach einer Anmeldung.",
+      "use_kiro_cli_hint": "Übernimmt die Anmeldung aus Kiro CLI, dem Kommandozeilen-Tool von Kiro, auf diesem Computer.",
       "title_engine": "Melde dich einmal bei {{productName}} an"
     },
     "concurrencyCutChip": {

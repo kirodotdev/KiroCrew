@@ -72,7 +72,7 @@ describe('KiroSignInPrompt', () => {
     const use = await screen.findByTestId('kiro-cli-sign-in-use', {}, { timeout: CHAIN_TIMEOUT_MS })
     expect(use).toHaveTextContent('Use my Kiro CLI sign-in')
     expect(screen.getByTestId('kiro-cli-sign-in')).toHaveTextContent(
-      'Copies the sign-in Kiro CLI keeps on this computer. Kiro CLI may then ask you to sign in again.',
+      'Copies the sign-in from Kiro CLI, the Kiro command-line tool, on this computer.',
     )
     expect(screen.getByTestId('kiro-sign-in-open')).toBeInTheDocument()
     fireEvent.click(use)

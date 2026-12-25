@@ -93,7 +93,7 @@ async function main() {
       check(text.includes('Sign in to Kiro Crew once'), `${tag} strip title`)
       check(await page.getByTestId('kiro-sign-in-open').isVisible(), `${tag} Sign in stays`)
       check(text.includes('Use my Kiro CLI sign-in'), `${tag} Kiro CLI button`)
-      check(text.includes('Copies the sign-in Kiro CLI keeps on this computer. Kiro CLI may then ask you to sign in again.'), `${tag} its line`)
+      check(text.includes('Copies the sign-in from Kiro CLI, the Kiro command-line tool, on this computer.'), `${tag} its line`)
       await page.screenshot({ path: `${OUT}/offered-${tag}.png` })
       if (tag === 'dark-desktop') {
         await page.getByTestId('kiro-cli-sign-in-use').click()
