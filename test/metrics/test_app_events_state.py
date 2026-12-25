@@ -21,10 +21,10 @@ from kiro_crew.testing.links import make_dir_link
 
 
 @pytest.fixture(autouse=True)
-def _no_public_ids(monkeypatch):
+def _no_public_ids(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """Start with no public ids, and put back what was there: a refresh here writes the map
     the per-test reset does not clear (the personal ids and the unread set it does)."""
-    monkeypatch.setattr(fu, "_public_app_ids", {})
+    _floor_monkeypatch.setattr(fu, "_public_app_ids", {})
 
 
 def _scan(monkeypatch, ids: dict, names: dict | None = None) -> None:
