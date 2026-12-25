@@ -1526,13 +1526,21 @@ async def _claim_stubs_before_session(self: AcpClient) -> None:
 
 
 async def _discard_pi_mcp_handoff(self: AcpClient) -> None:
-    """Remove the MCP handoff file and forget it. Off-loop: an unlink."""
+    """Remove the MCP handoff file and forget it once it is gone. Off-loop: an unlink."""
     from kiro_crew.acp.harness.pi import discard_pi_mcp_handoff
 
-    path, _payload = getattr(self, "_pi_mcp_handoff", ("", b""))
+    handoff = getattr(self, "_pi_mcp_handoff", ("", b""))
     self._pi_mcp_handoff = ("", b"")
-    if path:
+    path = handoff[0]
+    if not path:
+        return
+    try:
         await asyncio.to_thread(discard_pi_mcp_handoff, path)
+    except OSError as exc:
+        if not self._pi_mcp_handoff[0]:
+            self._pi_mcp_handoff = handoff
+        logger.warning("could not remove the pi MCP handoff file %s: %s", path, exc)
+        raise
 
 
 async def _discard_copilot_mcp_config(self: AcpClient) -> None:

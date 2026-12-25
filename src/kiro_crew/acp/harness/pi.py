@@ -899,11 +899,17 @@ def publish_pi_mcp_handoff(nonce: str, payload: bytes) -> str:
     )
 
 
+_HELD_HANDOFF_HINT = "Close the program that holds it open."
+
+
 def discard_pi_mcp_handoff(path: str) -> None:
-    """Remove the handoff file; absent already is the same outcome. Blocking."""
+    """Remove the handoff file; absent already is the same outcome. Blocking.
+
+    A Windows sharing violation is retried for about three seconds, then raised.
+    """
     if path:
         with suppress(FileNotFoundError):
-            os.remove(path)
+            platform_compat.remove_with_retry(path, retry_hint=_HELD_HANDOFF_HINT, file_only=True)
 
 
 def _pi_readback_remedy() -> str:
