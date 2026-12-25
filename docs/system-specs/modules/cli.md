@@ -2406,6 +2406,15 @@ One flag is a MODE rather than a check and short-circuits before the list above 
    `platform_compat.run_killing_tree_on_timeout`, so on Windows a timeout also
    ends the real `git.exe` behind Git for Windows' `cmd\git.exe` launcher, and
    the update exits with its timed-out message instead of waiting for that child.
+   In a partial clone (`git clone --filter=blob:none`) that fetch brings no file
+   contents, and every other git call of the update runs with git's on-demand
+   download off. So before the interpreter floor and the reset read any file,
+   `platform/update_partial_clone.fetch_missing_objects` lists what the pinned
+   commit needs and the clone lacks, and fetches those objects by id from `origin`
+   under the first fetch's environment, after judging the source pin and the
+   checkout's git config again right before each download. When it cannot, the
+   update exits non-zero with the checkout unchanged. A complete clone skips this
+   step.
    The reset itself has no timeout: a kill lands mid-checkout, after git has
    removed the old revision's files and before it writes the new ones, which
    leaves HEAD where it was, `.git/index.lock` behind and a package that fails
@@ -2938,8 +2947,10 @@ that already identified the gateway (the desktop app's stuck-gateway restart).
 It skips the steps below: it opens a pidfd on `PID`, checks that `PID` is the
 sole listener on `PORT`, looks like a Kiro Crew gateway and is the live holder
 of this home's `gateway.lock`, re-checks the listener, then sends SIGTERM
-through the pidfd. Any failed check, and any host without both
-`os.pidfd_open` and `signal.pidfd_send_signal` (macOS, Windows), refuses with
+through the pidfd. A Python built without `os.pidfd_open` and
+`signal.pidfd_send_signal` makes the raw syscalls instead
+(`_process_group_supervisor`). Any failed check, any host but Linux, and a
+pidfd open or send the kernel refuses (the refusal names its error) refuse with
 no signal and exit 1.
 
 `kirocrew stop --port PORT --expect-pid PID --keeps-grants` is the desktop
@@ -2949,9 +2960,9 @@ gateway another running desktop app supervises (`_refuse_desktop_supervised`
 with an explicit port, exit 1) and a worktree removal or a cutover in progress
 (`_refuse_if_held_off`, exit 75). Where a pidfd opens and `PID` looks like a
 Kiro Crew gateway, the stop is the pinned stop above. Where no pidfd can be
-opened (no `os.pidfd_open` or `signal.pidfd_send_signal`, or `pidfd_open`
-fails) or the command line is not recognised, it does not refuse: after the
-same listener and lock checks it ends `PID` through the authenticated shutdown
+opened or signalled through (off Linux, or the call fails) or the command line is
+not recognised, it does not refuse: after the same listener and lock checks it
+ends `PID` through the authenticated shutdown
 (`POST /api/shutdown`), whose connection-bound peer check requires the
 connected peer to be `PID` as well as the gateway recorded for the port (pid
 and start token), audited `via=api reason=expect_pid_no_pidfd` or
@@ -4369,11 +4380,11 @@ source is most appropriate:
    `service.linux.system_unit_runs_without_unit_file()`); such a unit reads
    exactly as an installed one, sudo rung included. Tries
    unprivileged `journalctl` first; falls back to `sudo journalctl`
-   only if the unprivileged probe returns no rows. Unchanged from before
-   the user-journal source above was added: a probe that printed anything
-   — the unit's rows, or journalctl's own notices — is exec'd unprivileged,
-   and only a probe that printed nothing takes the sudo rung (a TTY prompt,
-   or the "stdin is not a TTY" refusal).
+   only if the unprivileged probe returns no rows. This probe passes
+   `--quiet` too, so for an operator outside `systemd-journal` / `adm` the
+   `-- No entries --` notice does not count as a row and the sudo rung runs
+   (a TTY prompt, or the "stdin is not a TTY" refusal). Rows the operator
+   can read are exec'd unprivileged.
 3. launchd stdout file if a plist exists on macOS and that file is
    non-empty. Both conditions matter: the platform probe reports launchd
    on any macOS host, and an install that never started the agent leaves

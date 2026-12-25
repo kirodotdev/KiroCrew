@@ -1,8 +1,8 @@
 """Top-level windows in :mod:`kiro_crew.computer_use.windows_ffi`: DPI scope, enumeration, hit test.
 
 :func:`dpi_awareness_scope`, the thread-scoped awareness that every measurement and click
-runs under; the per-window reads (title, class, pid, root, bounds, liveness, on-screen and
-minimized state, the layered style, :func:`window_render_scale`); the responsiveness
+runs under; the per-window reads (title, class, pid, root, bounds, liveness, on-screen,
+minimized and cloaked state, the layered style, :func:`window_render_scale`); the responsiveness
 probe :func:`window_responds`; :func:`quantize_point`,
 the one rounding the hit test and the click share; :func:`root_window_at_point` and
 :func:`root_window_beneath`; and :func:`window_list`.
@@ -132,6 +132,11 @@ MDT_EFFECTIVE_DPI = 0
 #: minimized, which ``IsIconic`` reports, and from hidden, which ``IsWindowVisible``
 #: reports — so all three have to be asked separately.
 DWMWA_CLOAKED = 14
+
+#: ``WindowInfo.parked`` for a window :func:`window_list` keeps when asked for parked
+#: ones: its app holds it, but the operator cannot see it right now.
+PARKED_MINIMIZED = "minimized"
+PARKED_CLOAKED = "cloaked"
 
 #: ``GWL_EXSTYLE``: the index ``GetWindowLongW`` reads a window's extended style at.
 GWL_EXSTYLE = -20
@@ -317,6 +322,36 @@ def window_is_minimized(hwnd: int) -> bool:
     """
     libs = _libraries()
     return bool(libs["user32"].IsIconic(ctypes.c_void_p(int(hwnd))))
+
+
+def window_is_cloaked(hwnd: int) -> bool:
+    """Whether DWM reports *hwnd* cloaked: on another virtual desktop, or a suspended packaged app.
+
+    The read :func:`window_is_on_screen` makes too, asked on its own so :func:`window_list`
+    can say why it kept a window that is not on screen. ``False`` when the attribute
+    cannot be read: "cannot ask" is no evidence that a window is cloaked.
+    """
+    libs = _libraries()
+    cloaked = wintypes.DWORD(0)
+    try:
+        hr = libs["dwmapi"].DwmGetWindowAttribute(
+            ctypes.c_void_p(int(hwnd)),
+            DWMWA_CLOAKED,
+            ctypes.byref(cloaked),
+            ctypes.sizeof(cloaked),
+        )
+    except OSError:
+        return False
+    return hr == S_OK and bool(cloaked.value)
+
+
+def _parked_reason(hwnd: int) -> str:
+    """Why *hwnd*, which is not on screen, is still its app's window, or ``""``."""
+    if window_is_minimized(hwnd):
+        return PARKED_MINIMIZED
+    if window_is_cloaked(hwnd):
+        return PARKED_CLOAKED
+    return ""
 
 
 def window_is_layered(hwnd: int) -> bool:
@@ -526,7 +561,7 @@ def root_window_beneath(hwnd: int, x: float, y: float) -> int:
         return 0
 
 
-def window_list() -> list[WindowInfo]:
+def window_list(*, include_parked: bool = False) -> list[WindowInfo]:
     """Every ON-SCREEN, titled top-level window, front to back.
 
     The pid comes from the WINDOW rather than from a process-name search, for the
@@ -546,6 +581,11 @@ def window_list() -> list[WindowInfo]:
 
     ``IsIconic`` plus ``DWMWA_CLOAKED`` is the Windows equivalent of the macOS list's
     ``kCGWindowListOptionOnScreenOnly``, which excludes other Spaces the same way.
+
+    *include_parked* also keeps a minimized or cloaked window, with ``parked`` naming
+    which. Only the launch verb's "is it already running?" check asks for them: a
+    minimized window, or one on another virtual desktop, is a running app that a second
+    launch would start again, although nothing may read or drive it.
     """
     libs = _libraries()
     found: list[WindowInfo] = []
@@ -577,8 +617,11 @@ def window_list() -> list[WindowInfo]:
             # the caller never has to know which class names are noise.
             if not title.strip():
                 return True
+            parked = ""
             if not window_is_on_screen(handle):
-                return True
+                parked = _parked_reason(handle) if include_parked else ""
+                if not parked:
+                    return True
             root = window_root(handle)
             pid = window_pid(handle)
             found.append(
@@ -591,6 +634,7 @@ def window_list() -> list[WindowInfo]:
                     exe_name=_exe_name(pid),
                     bounds=window_bounds(handle),
                     image_path=_image_path(pid),
+                    parked=parked,
                 )
             )
         except BaseException as exc:  # noqa: BLE001 - see the comment above

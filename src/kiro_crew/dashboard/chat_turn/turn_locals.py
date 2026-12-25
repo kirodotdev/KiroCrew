@@ -133,6 +133,9 @@ class _ChatTurn:
     _sound_automation: "bool | None"
     # A peer's live send's resolved caller slot key (``_run_chat``'s ``_live_sender_key``).
     _live_sender_key: "str"
+    # That key when it vouched as the turn opened, else empty: what a retry carries on,
+    # so Trust picked on the creator meanwhile does not speak for this turn's text.
+    _vouched_sender: "str"
     _outside_text: "bool"
     regenerate_hint: "str"
     _on_consumed: "Callable[[bool], None] | None"
@@ -311,6 +314,10 @@ class _ChatTurn:
     _pending_tool_inputs: "dict[str, dict | None]"
     _pending_tools: "dict[str, str]"
     _person_steered_turn: "bool"
+    # The turn took a steer in and no text followed yet: ``_on_text_chunk`` cuts the
+    # open segment before the next text. The number is how many chunks of
+    # ``_echo_held`` came before the steer; ``None`` when no cut is owed.
+    _steer_break_owed: "int | None"
     # This attempt ran its UserPromptSubmit fire (``turn_dispatch_gates``). Set in
     # __init__ so a turn that dies before the fire reads False.
     _prompt_hooks_fired: "bool"
@@ -608,6 +615,7 @@ class _ChatTurn:
         self._turn_actor = _turn_actor
         self._sound_automation = _sound_automation
         self._live_sender_key = _live_sender_key
+        self._vouched_sender = ""
         self._outside_text = _outside_text
         self.regenerate_hint = regenerate_hint
         self._on_consumed = _on_consumed

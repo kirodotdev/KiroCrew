@@ -123,6 +123,12 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
     ("session_lifecycle_parts/teardown.py", "swap_conversation", "new_conversation"): INTERNAL,
     # A knowledge pool worker's empty session on the process it already runs.
     ("knowledge/llm_pool_reset.py", "reset_conversation", "new_conversation"): INTERNAL,
+    # The background session's empty conversation, on the process it already runs.
+    (
+        "session_background.py",
+        "BackgroundSessionRuntime._start_new_conversation",
+        "new_conversation",
+    ): INTERNAL,
     ("agent_sdk/spec_hooks_reproject.py", "acquire_with_token", "get_or_create"): INTERNAL,
     ("session_compaction.py", "CompactionCoordinator._restart_held", "get_or_create"): INTERNAL,
     (

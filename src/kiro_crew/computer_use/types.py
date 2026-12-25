@@ -204,6 +204,14 @@ ERR_LAUNCH_AMBIGUOUS = (
 ERR_LAUNCH_ALREADY_RUNNING = (
     "'{app}' already has a window on screen ('{title}'), so it was NOT launched again."
 )
+#: The same refusal for an app whose only window the operator cannot see: minimized, or
+#: on another virtual desktop. The window is not named or read, since nothing may read a
+#: window that is not on screen, so the reply says how it can become one.
+ERR_LAUNCH_RUNNING_PARKED = (
+    "'{app}' is already running, but its window is minimized or on another virtual "
+    "desktop, so it was NOT launched again. Ask the user to bring that window to the "
+    "front, then call {tool}"
+)
 ERR_LAUNCH_FAILED = "could not launch '{app}': {detail}"
 # A denied launch TARGET deliberately has no string of its own: it reuses
 # ``REFUSAL_DENIED_APP`` via ``policy.check_app``, which is the same function and the
@@ -985,6 +993,12 @@ class AppRef:
     as the kernel reports it. An ``allowed_apps`` entry matches an anchored ref only
     when the driver vouches for that anchor (see ``app_identity``); ``key``,
     ``window_key`` and ``label`` do not read either field.
+
+    ``program_bundle_id`` is the id of a macOS ``.bundle`` that is not an application,
+    for a program with no ``.app`` above it. Only the deny paths of ``policy`` read it.
+    It is no part of ``bundle_id``, ``key`` or ``label``, so name resolution and the
+    allow-list answer as they do for a program with no id. A listing shows such a
+    program by its name, and leaves it out when a deny refuses it by that id.
     """
 
     name: str
@@ -994,6 +1008,7 @@ class AppRef:
     window_title: str = ""
     anchor: str = ANCHOR_UNSET
     image_path: str = ""
+    program_bundle_id: str = ""
 
     @property
     def key(self) -> str:

@@ -3792,7 +3792,9 @@ view: a stage opened for another of its sessions closes the older one.
   (`default_crew_servers.withheld_whole`: `excludedTools` naming
   `@kirocrew-mate`, `managedToolPolicy.excludeServers`, a whole-server deny),
   where the Bot's wording names no goal tool either. Kiro Crew's own default agent, the conductor and a Bot's own file are
-  left alone, as is a spec that already mounts the server. So a chat that cannot write the goal down is a defect
+  left alone, as is a spec that already mounts the server. On KAS and the mirrored hosts the
+  default agent mounts it from its own spec on a Bot's thread only; its other sessions there,
+  which no goal tool answers, start without it ([mcp](../../architecture/mcp.md)). So a chat that cannot write the goal down is a defect
   in that chat, never a state this tab routes around; the no-tools prompts
   (another harness, or a switched-off server) say the chat cannot save a goal
   and that picking KAS as Agent harness under Settings on the Profile tab gives
@@ -6044,7 +6046,8 @@ parts:
 conductors) and `kirocrew-mate-conductor` both conduct work through a work ledger, from
 different installers and different prompt files. A conductor change lands on
 both, or it lands on the parity allowlist with a reason. The rules both need
-(dispatch and bind before the seed, the `watch="work-ledger"` patrol, the
+(dispatch and bind before the seed, a seed that names its deliverable instead of
+writing it, the `watch="work-ledger"` patrol, the
 interval band, the final report before the stop, acceptance by `accept_eval.py`, close,
 reading the `goal-conductor` skill before acting on a goal and again after a
 compaction, and the long-task and
@@ -8328,7 +8331,8 @@ Parent-change and impact previews use the server's redacted projection.
 One text says when a crew agent stops for a person. It lives in
 `src/kiro_crew/context_assembly/output_contract.py`:
 
-- `ASK_CORE`: reroute first, the five ask cases (a)-(e) stated once, what is
+- `ASK_CORE` (`_ASK_CASES` + `_ASK_DONE_REPORT` + `_ASK_SAFETY`): reroute first,
+  the five ask cases (a)-(e) stated once, what is
   not an ask (own time or round caps, reruns inside an approved count,
   rerunning runs the agent's own bug voided, a blocked step with an allowed
   path such as a refused protected-branch push that a feature branch and pull
@@ -8342,8 +8346,13 @@ One text says when a crew agent stops for a person. It lives in
 - `WORKER_ASK_TAIL`: try an allowed path before `blocked` or `question`;
   `needs_human` only for (a)-(e).
 
-Every critical-rules variant carries `ASK_CORE`. The four crew kinds carry it
-again at agent rank, through five seams:
+The dashboard and channel critical-rules variants carry `ASK_CORE`. The
+sub-agent variant carries `_ASK_CASES` and `_ASK_SAFETY` around its own
+done-report sentence ("A report of done work is a statement; an offer of more
+work is one plain sentence, made once."), because a child's reply goes to its
+parent, and a workflow step's to its run's script, and never carries `[OPTIONS:]`.
+The four crew kinds carry the core again
+at agent rank, through five seams:
 
 | kind | seam | text |
 |---|---|---|
@@ -8353,16 +8362,40 @@ again at agent rank, through five seams:
 | Conductor-mode conductor (`kirocrew-conductor`, `kirocrew-ledger-conductor`) | `with_conductor_ask()`, appended at install by `conductor_agents._conductor_spec` | core + conductor tail |
 | Conductor-mode worker (`kirocrew-worker`) | `agent_materialization/worker_agent.py` `worker_prompt()` | core + worker tail |
 
+Where that agent-rank copy reaches the model beside the rules, the dashboard
+or channel variant is its `*_ASK_HELD` twin (`_CRITICAL_RULES_ASK_HELD`,
+`_CRITICAL_RULES_CHANNEL_ASK_HELD`): `_ASK_AT_AGENT_RANK`, a one-line pointer to
+the agent prompt, stands where `ASK_CORE` was. `_critical_rules_for` picks a twin
+on one of two positive readings, and the full variant on everything else:
+
+- the agent prompt the same message carries in `[AGENT SYSTEM PROMPT]` (a session
+  start, the re-injection after a compaction, or a resume that re-sends it) holds
+  `ASK_CORE`. That covers the Bot conductor, whose core joins the block at render time,
+  on every harness. On Claude Code it includes the part of that prompt the session's
+  system prompt holds instead of the block; or
+- the harness is KAS, the agent is one of the five crew kinds whose own spec
+  carries the core (`ASK_AT_AGENT_RANK_AGENTS`: the conductor, its ledger alias,
+  the team lead and both workers), and the session's `template://<agent>#prompt`
+  record, written only when KAS applied that prompt from its wire definition,
+  holds `ASK_CORE`.
+
+A slim resume that sends no agent prompt finds no record (a load writes none), so
+it keeps the full variant. Only Claude Code re-sends a named agent's prompt on a resume
+([claude-code-provider](claude-code-provider.md)), and the rules beside it are the twin.
+A sub-agent never gets a twin. The policy is never weakened: the copy that stays is the
+agent-rank one.
+
 Every other ask list (the `work_report` schema, the goal-conductor skill, the
-worker-debate guide, the Bot conductor and worker pieces, `config/prompt.md`)
-points at "(a)-(e)" instead of repeating it. The lesson headers say a lesson
+worker-debate guide, the Bot conductor and worker pieces, `config/prompt.md`, the
+`ask_question` nudge and the `[APPROVAL MODE]` note) points at "(a)-(e)" instead
+of repeating it, and names no place for it. The lesson headers say a lesson
 that forbids an action still binds, and a lesson that says to wait or ask adds
 no ask case. `deny_notice.POLICY_REROUTE_TEXT` is the one reroute line a
 policy block and the dashboard's refusal recovery prompt share.
 
 Known limit: a custom agent with `includeCrewContext: false` gets no CRITICAL
-RULES, so the `work_report` schema's "(a)-(e) in your CRITICAL RULES" points
-at nothing for it. None of the four kinds sets the flag.
+RULES, so the `work_report` schema's "(a)-(e)" points at nothing for it unless
+its own prompt carries `ASK_CORE`. None of the four kinds sets the flag.
 
 ## Worker grill
 
@@ -8372,10 +8405,16 @@ One owner: `src/kiro_crew/worker_grill.py`. A conductor's dashboard turn
 (`worker_grill.GRILL_AGENTS`: the conductor, its ledger alias, the team lead and a
 Bot's conductor) carries `worker_grill.GUIDANCE` in
 `context_assembly/turn.interactive_guidance`: offer "Let workers grill it first"
-for a costly two-path choice, answer a pick with one `[GRILL: {...}]` card line,
-and on a start dispatch one moderator worker that follows the goal-conductor
-skill's `references/worker-grill.md`. It replaces the skill's unasked debate
-offer. A stored `worker_grill` preview switch is ignored. In the LTS edition the
+for a costly two-path choice, and answer a pick with one `[GRILL: {...}]` card
+line and a start-or-skip `[OPTIONS:]` line. What follows a pick is not in the
+turn: before the conductor acts on a start, a skip or a decline, a pick of the
+run-another-grill choice or the moderator's done, the turn sends it to the
+conductor's part of the goal-conductor skill's `references/worker-grill.md`. That
+part holds the start's shape, the card key and duplicate rules, the one moderator
+worker, its brief and the rerun card. The turn keeps "A formal debate runs only
+when the owner names one." inline, because it holds on every turn, not only after
+a pick. It replaces the skill's unasked debate offer. A stored `worker_grill`
+preview switch is ignored. In the LTS edition the
 turn carries none of it (the same edition lock as conductor mode) and the skill's
 own debate rule stands. Tests: `test/test_worker_grill.py`.
 

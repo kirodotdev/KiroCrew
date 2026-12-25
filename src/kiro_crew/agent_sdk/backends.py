@@ -413,6 +413,10 @@ with no row here.
    * - ``ACP_BACKENDS_FORK_AT_MESSAGE``
      - driver-internal (whether ``session/fork`` honours a fork point, so a
        rewind keeps the retained native history)
+   * - ``ACP_BACKENDS_CREW_NAMES_SESSION``
+     - driver-internal (whether each session Crew creates carries Crew's name
+       for it, so the harness spends no model request titling it; read only by
+       the claude client and harness)
    * - ``ACP_BACKENDS_RELOAD_DISPOSED_SESSION``
      - driver-internal (whether a session whose backend the harness disposed in a
        live process is answered as cancelled or failed once, then reloaded in a
@@ -1462,6 +1466,7 @@ from kiro_crew.agent_sdk.backends_sessions import (  # noqa: E402,F401 - re-expo
     ACP_BACKENDS_ACP_RUNTIME,
     ACP_BACKENDS_CHAT_RUNTIME_SHARING,
     ACP_BACKENDS_CLIENT_NEW_CONVERSATION,
+    ACP_BACKENDS_CREW_NAMES_SESSION,
     ACP_BACKENDS_CWD_BOUND_SESSIONS,
     ACP_BACKENDS_FORK_AT_MESSAGE,
     ACP_BACKENDS_HARNESS_OWNED_SESSIONS,

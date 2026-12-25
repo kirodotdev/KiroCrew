@@ -290,7 +290,15 @@ this converter refuses still retains something for the operator to read -- a war
 or an unmapped record naming the server and the reason -- so a ceiling on the emitted
 dict bounds none of it: a manifest of nothing but refused servers leaves that dict
 empty forever and grows the report with the input. A duplicate skill directory name
-is skipped with a warning rather than overwriting its predecessor.
+is skipped with a warning rather than overwriting its predecessor. A skills root
+declared more than once is walked once and named in one warning. Two spellings
+name the same root when their path strings match, or when `st_dev`, a nonzero
+`st_ino` and the case-folded folder name all match; a bind mount under another
+name is a second root. Once the 200-skill cap is reached no later root is walked,
+and at most one cap warning is written. That warning appears only when the walk
+meets another skill or root after the cap: one root that holds more than 200
+skills keeps the first 200 and writes no warning, because the walk of a root
+stops at 200.
 
 **The skip-description allowance is spent ON APPEND, and it is shared across the
 whole tree.** `MAX_SKIP_DESCRIPTIONS` bounds what the copy walk retains to describe

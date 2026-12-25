@@ -383,3 +383,43 @@ class TestBothProvidersRecordAtTurnEnd:
                 pass
 
         assert calls == [client], "the dedicated turn did not record its own client"
+
+
+class TestAGroupThatMayNotBeSignalledGetsAMomentToEnd:
+    """The children of a leader that exited can be exiting too: they are not processes left running."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("pgid", [4242, None], ids=["verified-group", "unverified-group"])
+    async def test_a_group_that_ends_by_itself_is_a_finished_teardown(
+        self, pgid: int | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        handle = ProcessHandle(pid=4242, start_id="gone", pgid=pgid, child_pids={})
+        with (
+            patch("kiro_crew.platform_compat.get_process_start_id", return_value=None),
+            patch(
+                "kiro_crew.platform_compat.pgroup_exists", side_effect=[True, True, False]
+            ) as probe,
+            patch("kiro_crew.platform_compat.kill_process_group") as group_kill,
+        ):
+            assert await _finish_gone_leader(handle, who="test", key="run") is None
+
+        assert probe.call_count == 3
+        group_kill.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_group_that_stays_is_reported_and_not_signalled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        monkeypatch.setattr("kiro_crew.process_identity._GROUP_SETTLE_SECS", 0)
+        handle = ProcessHandle(pid=4242, start_id="gone", pgid=4242, child_pids={})
+        with (
+            patch("kiro_crew.platform_compat.get_process_start_id", return_value=None),
+            patch("kiro_crew.platform_compat.pgroup_exists", return_value=True),
+            patch("kiro_crew.platform_compat.kill_process_group") as group_kill,
+        ):
+            failure = await _finish_gone_leader(handle, who="test", key="run")
+
+        assert failure is not None and "still has members" in failure
+        group_kill.assert_not_called()

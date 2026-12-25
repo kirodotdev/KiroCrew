@@ -152,25 +152,58 @@ block gets it filled; a render that fails or comes out empty sends none, and tex
 the render only appends to travels as written. The text is recorded as the session's native
 `template://<agent>#prompt` document (the direct client's
 `_harness_native_documents`, the shared runtime's handle in `bind_session_handle`).
-A chat's first message still carries the block, so a chat on a named agent holds
-the prompt twice at its start. That copy is kept on purpose: a resumed claude
-session replays its messages and builds its envelope from the spec as it is then,
-which can leave the prompt out (one that gained a pinned-memory token), so the
-replayed first message is what keeps it. Resume, respawn and the session record
-work as on every other harness. A caller that streams the provider directly has
-no block and gets the prompt once. After a compaction, which keeps the system
-prompt, the block is left out when the turn's own agent has a record and its
-rendered prompt, whitespace-trimmed, starts with the trimmed recorded text at a
-line boundary; a conductor suffix after that boundary still travels in the block.
-The direct client reads back only the record for the agent it runs now, so after
-an agent switch the new agent's block is sent.
+The direct client reads back only the record for the agent it runs now.
+
+A new conversation gets the prompt once. The block is left out of the first message
+when the turn's agent has a record and its rendered prompt, whitespace-trimmed, starts
+with the trimmed recorded text at a line boundary. A conductor suffix after that
+boundary, such as the widget pointer, still travels in the block. The critical rules
+point at the ask policy in that prompt, whether the envelope or the block holds it. A
+caller that streams the provider directly has no block, and gets the prompt once too.
+
+A resumed turn does not trust the envelope. Claude Code records the system prompt of a
+conversation's first request and sends that text on every later one, a resume or a fork
+included, whatever the new envelope carries (measured with Claude Code 2.1.356). Only a
+compaction or a new conversation takes the new text. So the turn carries the whole block,
+except when the conversation was shown that exact text as its last agent prompt. The
+adapter replays the stored messages before it answers `session/load`, and the reader
+notes the last block and the last `[CURRENT AGENT]` name in them
+(`session_head.note_replayed`, kept beside the record above). A message that lands later
+counts as shown too (`EssentialDelivery.shown`), so a first turn that failed leaves the
+block to the next one. This covers a plain resume, a spec that changed, a fork and an
+agent switch. The resume note then says that the block is the prompt in force. A refused
+load that falls back to `session/new`, and a `session/new` issued again, build a new
+envelope and with it a new record.
+
+- A turn that names no agent, such as a channel session's wake, continues the agent the
+  history names, and its `[CURRENT AGENT]` line names that agent. Only the line Crew writes
+  at the head of a message counts, not one that a person pasted or a tool returned. A
+  script hook's `[Hook context]` block may stand in front of it
+  (`prompt_segments.behind_hook_context`).
+- Such a wake can resume a thread that has moved to another agent since (`!ta`), so the
+  typed turn after it finds the conversation live. The first live turn that names another
+  agent than the history does carries that agent's `[CURRENT AGENT]` line, and its block
+  with the note that the block is the one in force when the history does not show that
+  prompt (`turn.switched_agent_part`). Two agents can hold the same prompt, and an agent
+  can have none: the name goes out for both. When that turn also restores session start
+  after a compaction, this part carries the block and the restored parts leave it out.
+- The default agent's contract is sent again only when the history last ran on another
+  agent. Its text changes with each release, so comparing it would send all of it again.
+  A fork of that agent, whose spec carries the managed prompt, follows the same rule.
+- A full session start on a restored conversation, one a replay is owed to, carries the
+  block.
+- After a compaction, which keeps the system prompt, the block is left out as in a new
+  conversation. A restored one must have been shown the prompt as well.
+- A Bot's session is outside all of this: its essentials carry its prompt.
+
 A named agent's inline or `file://` prompt is read by the block's own reader
 (`ContextBuilder._load_agent_prompt`) for the session's project and pinned spec: a
 session pin wins, otherwise the spec is resolved by name with the project checkout
 first. The prompt-less and managed-prompt gates read that same selected spec. A
 checkout's prompt file is read only inside its project root, symlinks followed, and
 never from a credential or pseudo-filesystem path. A file that reader refuses is not
-sent. Pinned by `test/test_claude_spec_prompt.py`.
+sent. Pinned by `test/test_claude_spec_prompt.py`, and the block by
+`test/test_context_native_prompt_once.py`.
 
 ### Stale cloud credentials
 
@@ -278,7 +311,8 @@ processes built theirs for no session. Otherwise they carry none, because
 each permission request a sub-agent sends takes the gate (see "Native subagents"
 below). `Workflow`
 carries none for the same reason (not run live here), and `SendMessage` and
-`TaskStop` only message or stop work that is already running.
+`TaskStop` only message or stop work that is already running. A focused sub-agent's
+session mounts neither `Agent` nor `Workflow` (see "The built-ins a sub-agent run leaves out").
 
 Claude's file tools ask before they touch a host credential path. Every seed carries a
 `permissions.ask` rule for `Read` and for `Edit` on each
@@ -308,9 +342,22 @@ gets none, as with the scheduler rules. In the flag (an adapter below 0.114.0, o
 after a stdin refusal, below) both copies ride the command line: the SDK passes
 `settings` to the CLI as one argument, which Linux caps at 128 KiB and Windows caps,
 with the rest of the line, at 32,767 characters. Settings past
-`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` (120,000 bytes, 12,000 on Windows) go without
-Crew's copy of these rules, with a warning, so the spawn does not fail with `E2BIG`,
-unless leaving out only the rules that repeat another is enough (`_ask_cuts`, below).
+`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` (120,000 bytes, 12,000 on Windows) lose the
+write-protected asks first and the rules that repeat another before either set
+(`_ask_cuts`, below), and with them the credential-path asks that protect nothing the
+folder's own rules do not: one the folder's settings carry already, or one whose every
+built-in the session mounts the folder asks about or denies by bare name, such as the `Edit` ones
+of an agent that mounts only `Read` and `Glob`, or the `Read` ones when the project
+asks before every `Read` and `Glob` (`client_claude_session._covered_credential_asks`;
+a session with the whole preset or a subagent tool mounts every file built-in). The
+credential-path asks go only where the ones the session still needs do not fit the
+budget even alone, or where it needs none of them, with a warning, so the spawn does
+not fail with `E2BIG`. Otherwise the rest of the settings (a project file's own rules, say) is what
+pushes them out, so the session refuses to start. The message says to shorten the
+project's settings, and to upgrade claude-agent-acp to 0.114.0 only where the adapter's
+version is all that keeps the settings off stdin (not on the shared runtime, nor after
+a launcher refused stdin)
+(`client_claude_session._credential_asks_over_argv_budget`).
 The 11,071 bytes left under Linux's limit with 4 KiB pages
 (`_CLAUDE_SETTINGS_ARG_LIMIT`) are for what the adapter merges into that argument
 itself (`CLAUDE_MODEL_CONFIG` from its environment) and the keys the envelope adds
@@ -2117,6 +2164,73 @@ refined title, redacted (`subagent_manager/card_tool_titles.py`), and the card r
 that call's row (subagent, *What the card does not show of a claude run*). Contract
 tests: `test_claude_subagent_card_tool_titles.py`.
 
+### The built-ins a sub-agent run leaves out
+
+A run whose task goes out under `_SYSTEM_PREFIX` (subagent, *Constants*) is a focused
+sub-agent: every run but one whose spawn named a registered agent, so an unnamed
+`spawn_run`, a `spawn_sub_agents` child, a Bot's own worker and a member dispatch whose
+name `is_registered_agent_name` rejects (`subagent_manager.turn_session.takes_focused_prefix`,
+the one test the prompt and the session start both read). A workflow's `ctx.agent()` step
+is not one: it runs on `workflows/agent_exec.py`. On claude such a session's envelope names
+`Agent`, `Task`, `Workflow` and `AskUserQuestion` in `_meta.claudeCode.options.disallowedTools`
+(`_CLAUDE_SUBAGENT_WITHHELD["focused"]`), which the adapter merges with its own list, so none
+of those schemas rides the session's requests (5,494 B, 5,863 B and 4,639 B on Claude Code
+2.1.357 with claude-agent-acp 0.115.0, the audit capture). The live capture
+`test/fixtures/acp_frames/claude/focused-subagent-tools-live.jsonl` shows it on the wire: the
+session's init list and its model requests lack all four, a control session without the list
+offers them, and every other built-in is the same in both. The prefix forbids asking with
+`AskUserQuestion`, and creating other agents unless the task asks for them, which Crew's own
+`spawn_sub_agents` then does. The run's `[TOOL NAMES]` block says so
+(`context_assembly.tool_names._CLAUDE_FOCUSED_HELPERS_LINE`), because the parent that wrote the
+task has `Agent` and may name it there, and a run that finds no `Agent` does the helpers' work
+itself. The question could reach no one anyway: a sub-agent's consumer never sets
+`accepts_elicitation`, so the client answered each one `decline`
+(`client_elicitation._handle_elicitation_request`). That holds for a run on a named agent
+too, so its session leaves out `AskUserQuestion` (`_CLAUDE_SUBAGENT_WITHHELD["named"]`). It
+keeps `Agent`, `Task` and `Workflow`, which its agent's own prompt may ask for. Every other
+session keeps all four. The session key decides nothing here, because a
+`subagent:<id>` key also carries dashboard chat turns: a workflow a sub-agent starts opens
+its result in a `workflow-<run_id>` tab linked to `subagent:<id>` (`workflow_inject`),
+whose turns run on that key and put a question to the person, as a cron run's or a
+channel thread's tab does (`linked_session_key`). A zero-tool or Side Chat session mounts
+none of them and gets no list.
+
+A run that keeps `Agent` (a named agent's, a workflow step's) is told in its `[TOOL NAMES]`
+block to pass `run_in_background: false` in every `Agent` call
+(`context_assembly.tool_names._CLAUDE_RUN_HELPERS_LINE`). Claude Code starts a helper in the
+background by default and says a notification brings its result, and claude-agent-acp 0.115.0
+ends a turn at its result while a helper still runs, for a client in the `rfd` form of
+sub-agent sessions, which Crew is (`endsTurnsWithLiveSubagents`). A run ends with its turn,
+so without the line a named agent asked for two helpers could end on "Waiting for both" and
+lose their work. `test/test_tool_names_every_harness.py` pins who reads each line.
+
+The kind of run is a factory kwarg (`subagent_run`, `"focused"` or `"named"`, named so the
+catch-all cannot swallow it), stamped on the session record at its cold start
+(`subagent_manager.turn_session.subagent_run_kind`). Two kinds of start carry it: the
+run's own, and the restart after a failed compaction, in which the same run goes on
+(`session_compaction._restart_held`; a claude session is kept across a compaction and takes
+no such restart). A continuation derives it again from the run it starts, whose agent a
+queued follow-up takes from the run. A dashboard turn in such a tab never runs on a run's
+session. The run holds its session's lease until its teardown, which resets the session
+whether or not the run is kept (`run_lifecycle._teardown_run_session_impl`). A successor
+that something else starts for the key serves whoever writes next, so it starts without a
+kind: `allocation_identity` leaves it out, unlike `include_memory`. Those are the
+successor of a hard Stop, of a tightened `agent.sandbox`, and of a reset with a message in
+the queue. A claude sub-agent never starts on a shared
+runtime (claude is not in `ACP_BACKENDS_SESSION_SHARING`, and a `subagent:` key is refused
+a chat runtime as `origin_not_dashboard`), so no claude start on one carries it. The
+list is one of the options the adapter rebuilds a session for when a `session/load`
+changes it (`OPTION_REBUILDS_SESSION`), which matters only for a session the adapter still
+holds open.
+
+`ScheduleWakeup`, `ListAgents` and `SendMessage` stay mounted. `ListAgents` and
+`SendMessage` reach other local Claude sessions as well as the session's own children. A
+wakeup fires only while the run's process lives (its teardown ends it), and in that time
+the client reads a turn Claude Code starts on its own
+(`client_transport._ends_agent_started_turn`), so `ScheduleWakeup` stays until a test
+shows that no run reads such a turn. Contract tests:
+`test_claude_focused_subagent_builtins.py`.
+
 ### Claude Code's checklist (TodoWrite and the Task* tools)
 
 claude-agent-acp reports Claude Code's TodoWrite or Task* list as a legacy ACP `plan`
@@ -2268,6 +2382,71 @@ live capture, and the SDK scopes it to claude.ai subscription users.
 Crew ignores claude-agent-acp's `session_info_update.title`: Crew titles a chat itself
 (`chat_title.py` `_maybe_auto_title`), before Claude does and in the UI language, leaves
 some slots untitled on purpose, and Claude's fallback title is Crew's system prompt.
+
+So Crew names each session it creates, and the adapter spends no model request on a
+title. claude-agent-acp 0.115.0 titles an unnamed session from its whole first prompt
+(`generate_session_title`: about 67 KB on a new chat, about 5 KB on a `_bg` one-liner)
+and asks again at every prompt while that yields no title. The captured run (Claude Code
+2.1.357, claude-agent-acp 0.115.0) made nine title requests, 124,018 bytes, with no name
+from Crew, and none with one.
+
+The name is also how Claude Code tells its sessions apart: `ListAgents` and
+`claude --resume` list a session by it, and `SendMessage` addresses one by it. So it is
+`Kiro Crew: <label>` (`acp/harness/claude.py` `session_title`), and the label is what
+Crew already calls the session (`session_names.session_label`), redacted and at most 80
+characters:
+
+1. the stored title of the session's chat;
+2. for a sub-agent, the `label` its caller gave it, else the start of its task, both read
+   from the run's `state.json`;
+3. the session key. A messaging channel's key is left out, because it can hold a phone
+   number or an account id; the name is then `Kiro Crew` alone.
+
+`acp/client_claude_session_name.py` gives the session that name:
+
+- **At a `session/new`**, in the envelope: `_meta.claudeCode.options.title`, the Agent
+  SDK's title for a new session. That covers a cold start, the new session a failed
+  restore falls back to, a request re-issued after a model substitution, and a fresh
+  conversation (`new_conversation`). `_prepare_claude_session_name` reads the label off
+  the loop before the envelope is built. The start sends no request for the name and
+  waits for none, and the first prompt right behind it finds the session named.
+  `session/set_title` cannot do that: the adapter lists every project folder under
+  `~/.claude/projects` before it passes the title on, so on a host with 2,000 of them a
+  prompt sent right behind it still caused a title request.
+- **A restored session** (`session/load`, `session/resume`) is sent no name, because its
+  title can be one the operator gave it in Claude Code. **A fork** is sent none either:
+  `session/fork` writes the fork a title of its own (`<title> (fork)`), and Claude Code
+  generates none over it.
+- **When Crew stores another title for the chat**, the running session is renamed with
+  `session/set_title`, restored and forked ones included. The title store calls
+  `session_names.title_stored` after each write that carries a title (`update_metadata`,
+  `update_metadata_if`, and the slot save that writes the whole metadata line), so every
+  surface that names a chat is covered. The call passes no title on: the session reads the
+  stored one itself, one read at a time (`_rename_to_stored`), so two titles written at
+  once, or a write that stored nothing, still leave it the name on disk. The start's last
+  step (`_pin_starting_mode`) reads it again, for a title stored while the session was
+  starting, and so does the chat that claims a pooled process (`rekey`). An equal name is
+  not sent twice.
+- **Nothing waits for a rename.** It is sent in the background, and whichever reader meets
+  its answer takes it and reads on (`_take_claude_title_answer`). A refusal or a failed
+  write is logged at DEBUG and the session keeps the name it had. Crew then no longer
+  holds the new name as given (`_not_renamed`), so the next save of the title sends it
+  again.
+- Only a member of `ACP_BACKENDS_CREW_NAMES_SESSION` whose handshake advertises
+  `sessionCapabilities.title` (`advertises_session_title`) is sent a name. An adapter that
+  does not is sent nothing and titles its sessions as before. The shared
+  `client_start.py` reads and sends nothing of it.
+
+On the shared host, `ClaudeHarness.session_request` reads the capability,
+`prepare_session` learns from the runtime whether the session is restored, and the
+session's own state builds the same envelope. A rename goes out on the shared connection
+(`ClaudeSharedSession._claude_send_session_title`). `take_session_frame` takes the
+adapter's echo of the name that was sent (`is_session_title_echo`), which between two
+turns would count as a frame lost on its way to a session.
+
+A chat renamed while no session of it runs keeps the restored session's older name until
+its next title. Pinned by `test/test_claude_session_set_title.py` and
+`test/test_session_names.py`.
 
 ### A compaction's summary
 
@@ -2739,8 +2918,9 @@ permission request, nothing on disk).
 
 ### A fresh conversation on the live adapter
 
-A reused workflow-pool worker (`WorkerPool.reset`) and a history consolidation pass
-(`_start_fresh_conversation`) ask `AcpProvider.new_conversation` for an empty
+A reused workflow-pool worker (`WorkerPool.reset`), a history consolidation pass
+(`_start_fresh_conversation`) and, after every few prompts, the shared background
+session (`_start_new_conversation`) ask `AcpProvider.new_conversation` for an empty
 conversation. On this harness that is `AcpClient.new_conversation`
 (`acp/client_new_conversation.py`), gated on `ACP_BACKENDS_CLIENT_NEW_CONVERSATION`.
 It keeps the adapter process that is already running, which skips the spawn and
@@ -2768,8 +2948,9 @@ It keeps the adapter process that is already running, which skips the spawn and
    no id that `shutdown` could delete it by.
 
 Any failure in steps 1 to 3, a cancel included, ends the process and resets the client
-to its not-started state, so both callers take their kill-and-respawn fallback. No
-context crosses either reset.
+to its not-started state. A worker and a consolidation pass then take their
+kill-and-respawn fallback, and the background session's next prompt starts the
+process again. No context crosses any of these resets.
 
 Membership rests on a live capture (`acp_frames/claude/new-conversation-live.jsonl`,
 claude-agent-acp 0.115.0): two `session/new` on one process, then `session/close` for
