@@ -376,7 +376,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     try:
         cleaned = validate_tool_args(fields, LEARN_ADD_SCHEMA)
     except ValidationError as exc:
-        return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"error": str(exc), "code": "validation_error"}, status=400)
     rule = cleaned["rule"]
     if not rule:
         return web.json_response({"error": "rule is required"}, status=400)
