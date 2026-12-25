@@ -120,11 +120,49 @@ async def test_posting_asks_only_the_bots_messaging_grant(monkeypatch: pytest.Mo
     from kiro_crew.mcp_core_parts import governance as gov
 
     _install(DENY_BOT_MESSAGING)
-    monkeypatch.setattr(gov, "_vet_messaging_governance", lambda s, k: None)
+    monkeypatch.setattr(gov, "_vet_messaging_governance", lambda s, k, **kw: None)
     assert await bot_messaging_boot.bot_posts_permitted("cli_chat", bot_messaging.SERVER) is True
     assert await bot_messaging_boot.bot_posts_permitted("", bot_messaging.SERVER) is False
-    monkeypatch.setattr(gov, "_vet_messaging_governance", lambda s, k: "messaging is off")
+    monkeypatch.setattr(gov, "_vet_messaging_governance", lambda s, k, **kw: "messaging is off")
     assert await bot_messaging_boot.bot_posts_permitted("cli_chat", bot_messaging.SERVER) is False
+
+
+@pytest.mark.asyncio
+async def test_a_crashed_messaging_check_refuses_a_bots_post(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # With no channels gate left, the messaging grant is the built-in server's only
+    # check, so an error evaluating it refuses (host recheck and facade alike); an
+    # outside server keeps the default.
+    import kiro_crew.channel_host.facade_bridge as bridge_mod
+    import kiro_crew.platform as platform_mod
+    from kiro_crew.channel_host import connect
+    from kiro_crew.mcp_core_parts import governance as gov
+
+    asked: list[bool] = []
+
+    def vet(session: str, tool: str, fail_closed: bool = False) -> str | None:
+        asked.append(fail_closed)
+        return None
+
+    monkeypatch.setattr(gov, "_vet_messaging_governance", vet)
+    monkeypatch.setattr(gov, "_vet_channel_governance", lambda *a, **kw: None)
+    monkeypatch.setattr(platform_mod, "boot_platform", lambda cfg: None)
+    assert await bot_messaging_boot.bot_posts_permitted("cli_chat", bot_messaging.SERVER) is True
+    seen: dict[str, Any] = {}
+
+    class Bridge:
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            seen.update(kw)
+
+        def serve(self, stdin: Any) -> int:
+            return 0
+
+    monkeypatch.setattr(bridge_mod, "ChannelBridge", Bridge)
+    for builtin in (True, False):
+        connect._serve("http://127.0.0.1:1", "k", "s", "s", "cli_chat", "", builtin)
+        seen["refusal"]()
+    assert asked == [True, True, False]
 
 
 @pytest.mark.parametrize(
@@ -148,7 +186,7 @@ def test_the_bots_tool_server_skips_the_channels_gate_only_when_built_in(
 
     _install(DENY_BOT_MESSAGING)
     monkeypatch.setattr(platform_mod, "boot_platform", lambda cfg: None)
-    monkeypatch.setattr(gov, "_vet_messaging_governance", lambda s, k: messaging)
+    monkeypatch.setattr(gov, "_vet_messaging_governance", lambda s, k, **kw: messaging)
     seen: dict[str, Any] = {}
 
     class Bridge:

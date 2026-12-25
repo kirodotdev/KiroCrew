@@ -109,13 +109,14 @@ def warn_if_channels_would_hold_it() -> bool:
 async def bot_posts_permitted(session: str, member: str) -> bool:
     """Whether one Bot may post through bot messaging now: the Bot session's own
     ``capabilities.messaging`` grant. With no session there is no identity to
-    judge, so the answer is no."""
+    judge, so the answer is no. It is the only check, so an error evaluating it
+    refuses."""
     if not session:
         return False
     from kiro_crew.mcp_core_parts.governance import _vet_messaging_governance
 
     return await asyncio.to_thread(
-        lambda: _vet_messaging_governance(session, "channel_server") is None
+        lambda: _vet_messaging_governance(session, "channel_server", fail_closed=True) is None
     )
 
 

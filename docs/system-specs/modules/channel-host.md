@@ -306,6 +306,8 @@ longer its parent.
   conversation list (`allowed_channel_ids`) included. Only its
   Feature Preview turns it on or off (an LTS build reads every preview off), and
   each Bot's posting still asks the Bot session's `capabilities.messaging` grant.
+  That grant is its only check, so both places ask it `fail_closed`: an error
+  evaluating it refuses the post (an outside server's facade keeps the default).
   When the `channels` policy (enterprise or local) or the host profile would have
   held `bot-messaging` as a chat app (it refuses the member: a matching deny, or an
   allow list, empty included, that does not list it), has an allow or deny entry

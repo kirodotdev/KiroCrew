@@ -91,8 +91,9 @@ def _serve(
         # The same two gates the core send_message tool asks, for the BOT's own
         # session: its capabilities.messaging grant, then the channels member.
         # Kiro bot messaging (*builtin*) is a built-in feature, not a chat app, so
-        # no channels rule applies to it. The first refusal's own reason is given.
-        why = _vet_messaging_governance(session, "channel_server")
+        # no channels rule applies to it, and as its only check an error evaluating
+        # the grant refuses. The first refusal's own reason is given.
+        why = _vet_messaging_governance(session, "channel_server", fail_closed=builtin)
         if why is not None or builtin:
             return why
         return _vet_channel_governance(session, member, "channel_server")

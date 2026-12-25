@@ -1219,7 +1219,7 @@ class TestBootWiring:
         monkeypatch.setattr(deliver, "deliver_to_session", deliver_to_session)
         monkeypatch.setattr(deliver, "stop_session", stop_session)
         monkeypatch.setattr(
-            "kiro_crew.mcp_core_parts.governance._vet_messaging_governance", lambda s, k: None
+            "kiro_crew.mcp_core_parts.governance._vet_messaging_governance", lambda s, k, **kw: None
         )
         monkeypatch.setattr(
             "kiro_crew.mcp_core_parts.governance._vet_channel_governance",
@@ -1524,7 +1524,7 @@ class TestConnectServe:
         monkeypatch.setattr("kiro_crew.config.KiroCrewConfig.load", lambda *a, **k: None)
         monkeypatch.setattr(
             "kiro_crew.mcp_core_parts.governance._vet_messaging_governance",
-            lambda s, k: asked.append(("messaging", s)) or None,
+            lambda s, k, **kw: asked.append(("messaging", s)) or None,
         )
         monkeypatch.setattr(
             "kiro_crew.mcp_core_parts.governance._vet_channel_governance",
