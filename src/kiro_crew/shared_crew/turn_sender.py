@@ -429,7 +429,7 @@ def _conversation_of(run: Any) -> str:
 def keep_conversation(kept: dict[str, Senders], run: Any, born: Any = None) -> None:
     """Keep who the sub-agent *run* rested on, by its conversation, once its record goes
     (a dismissal): :func:`of_conversation` still finds them. Bounded like a slot's rows; a
-    conversation pushed out is no longer known here either (*born*, the manager's
+    conversation pushed out is unknown here then too (*born*, the manager's
     ``_conversations_born``), so its next continuation reads its chat's list again."""
     senders = merge(getattr(run, "_spawn_senders", ()))
     if not senders:

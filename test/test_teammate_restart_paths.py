@@ -692,7 +692,7 @@ def test_no_route_reads_the_internal_callers_senders_alone() -> None:
 @pytest.mark.asyncio
 async def test_a_dismissed_conversation_forgotten_for_room_reads_its_chat_again(records) -> None:
     """Once the senders kept for a dismissed run are pushed out by newer ones, its
-    conversation is no longer known here: a continuation reads its chat's list again."""
+    conversation is unknown here: a continuation reads its chat's list again."""
     chat = _chat(creator=owner_principal())
     _wrote(chat, TEAMMATE)
     state = _state(chat)
