@@ -219,6 +219,8 @@ Preview a script cron locally with real MCP tools. Notifications are printed ins
 kirocrew cron preview ~/.kiro/crew/crons/my.py:run --message "arguments for ctx.message"
 ```
 
+The preview makes the same check of the script file as a scheduled run. A script that check refuses is not run: the preview prints the refusal and exits 1.
+
 Run the preview from your own terminal. On macOS, a preview started inside a sandbox, such as an agent's shell, cannot start a local MCP server's own sandbox inside it, so its `ctx.call_tool` calls to local servers fail, and the preview ends with a note on stderr that says so, even when the script caught the error. An agent tests a script with a one-shot `cron_add` job or with `cron_trigger` instead; both are real runs, made by the gateway.
 
 ### A long job that must outlive the chat
