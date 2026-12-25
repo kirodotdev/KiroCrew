@@ -367,10 +367,14 @@ that output is not kept. If the build fails, the update still installs the new
 revision's dependencies, then stops before restarting, names that file (or, with
 no log, says so: run `npm ci` and `npm run build` in `website/` to see the
 output), and the gateway keeps running its current version: a restart would
-pair the new backend with the previous dashboard bundle. The checkout already
-holds the new revision, so a second update reports it up to date: fix the cause
-the log names, then run the frontend and stage steps below before restarting. A clone with no `website/` or no `npm` skips the build and keeps its
-shipped bundle, as before. To follow a release lane on a laptop or server,
+pair the new backend with the previous dashboard bundle. Fix the cause the log
+names, then run `kirocrew update` again before restarting: it builds the
+dashboard when the one in place comes from another version, also when the code
+is already up to date, as after a `git pull`. With uncommitted changes or local
+commits it tells you to run `make build` instead; on a release tag, run
+`make build` yourself, because a plain `kirocrew update` moves to a branch. A clone with no `website/` or
+no `npm` skips the build and keeps the bundle it has; the update says so when
+that bundle is from another version. To follow a release lane on a laptop or server,
 use the one-line install: it updates from the channel's signed release feed and
 has no git history to diverge.
 
@@ -677,6 +681,11 @@ supports Linux write leases. If your XDG data directory is on NFS, FUSE, or
 another filesystem that rejects leases, Kiro Crew leaves managed files
 untouched and defers repair. Keep the AppImage at its prior path or use a desktop
 package on that host.
+
+If the AppImage stops with "No suitable fusermount binary found on the $PATH"
+although `fuse3` is installed, its `fusermount3` is not on the `PATH`. Start the
+AppImage once with `FUSERMOUNT_PROG=<full path of fusermount3>` set. The launcher
+it writes keeps that setting, so menu launches and `kirocrew://` links work too.
 
 A launcher or icon that existed before this feature, or whose contents or
 metadata you changed, remains user-owned and is not replaced. Deleting a managed

@@ -23,6 +23,7 @@ from kiro_crew.computer_use.types import ComputerUseUnsupported
 from kiro_crew.computer_use.windows_ffi_com import (
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     GA_ROOT,
+    GUITHREADINFO,
     POINT,
     PROCESS_QUERY_LIMITED_INFORMATION,
     RECT,
@@ -246,6 +247,62 @@ def window_root(hwnd: int) -> int:
     libs = _libraries()
     root = libs["user32"].GetAncestor(ctypes.c_void_p(int(hwnd)), GA_ROOT)
     return int(root or int(hwnd))
+
+
+#: The window class of every native menu, a menu bar's drop-down and a context menu alike.
+MENU_WINDOW_CLASS = "#32768"
+#: The window class of the list a native drop-down control (``COMBOBOX``) opens.
+DROPDOWN_LIST_WINDOW_CLASS = "ComboLBox"
+
+
+def _thread_window_root(hwnd: int, field: str) -> int:
+    """The root of the window *field* of *hwnd*'s ``GUITHREADINFO`` names, or 0."""
+    user32 = _libraries()["user32"]
+    thread = user32.GetWindowThreadProcessId(ctypes.c_void_p(int(hwnd)), None)
+    if not thread:  # a zero id would ask about the foreground thread instead
+        return 0
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    if not user32.GetGUIThreadInfo(thread, ctypes.byref(info)):
+        return 0
+    named = getattr(info, field)
+    return window_root(named) if named else 0
+
+
+def window_menu_owner(hwnd: int) -> int:
+    """The top-level window whose menu the menu window *hwnd* shows, or 0.
+
+    Windows names no owner for a menu's window: ``GA_ROOTOWNER`` answers the menu itself.
+    Only its thread's ``hwndMenuOwner`` names the window the menu was opened for.
+    """
+    return _thread_window_root(hwnd, "hwndMenuOwner")
+
+
+def window_thread_active(hwnd: int) -> int:
+    """The top-level window active on *hwnd*'s thread, or 0.
+
+    A drop-down control's list is a child of the desktop, so ``GA_ROOTOWNER`` answers the
+    desktop. Only its thread's ``hwndActive`` names the window the list was opened in.
+    """
+    return _thread_window_root(hwnd, "hwndActive")
+
+
+#: ``GetWindow``'s relation from an owned window to the one that owns it.
+GW_OWNER = 4
+#: How many owners :func:`window_is_owned_by` asks for, so a changing chain ends too.
+_OWNER_CHAIN_MAX_STEPS = 32
+
+
+def window_is_owned_by(hwnd: int, owner: int) -> bool:
+    """Whether *owner* is anywhere in *hwnd*'s owner chain, a dialog midway included."""
+    user32 = _libraries()["user32"]
+    current = int(hwnd)
+    for _ in range(_OWNER_CHAIN_MAX_STEPS):
+        current = int(user32.GetWindow(ctypes.c_void_p(current), GW_OWNER) or 0)
+        if not current:
+            return False
+        if current == int(owner):
+            return True
+    return False
 
 
 def window_bounds(hwnd: int) -> "tuple[float, float, float, float] | None":

@@ -8,6 +8,8 @@
 import type { DesktopAgentRun, DesktopAgentState } from './client/browserAndComputerUse'
 
 export const DESKTOP_AGENT_STATE_QUERY_KEY = ['desktop-agent-state'] as const
+/** The setup row's choice of a duplex voice provider (`GET .../voice-provider`). */
+export const DUPLEX_VOICE_CHOICE_QUERY_KEY = ['duplex-voice-choice'] as const
 /** The desktop app's own answer (`desktopAgentAPI.getConfig`), which has it read the switch. */
 export const DESKTOP_AGENT_CONFIG_QUERY_KEY = ['desktop-agent-config'] as const
 
@@ -43,6 +45,8 @@ export function readDesktopAgentState(value: unknown): DesktopAgentState | null 
     screenshots: raw.screenshots === true,
     speak_replies: raw.speak_replies === true,
     preview: raw.preview === true,
+    ...(text(raw.duplex_voice) ? { duplex_voice: text(raw.duplex_voice) } : {}),
+    ...(typeof raw.voice_input === 'boolean' ? { voice_input: raw.voice_input } : {}),
     slot: text(raw.slot),
     session_key: text(raw.session_key),
     run,

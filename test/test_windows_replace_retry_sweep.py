@@ -96,18 +96,6 @@ def test_register_hook_write_survives_a_contended_rename() -> None:
     assert _temps(path.parent) == []
 
 
-def test_auto_improvement_json_write_survives_a_contended_rename(tmp_path: Path) -> None:
-    from kiro_crew.apps.builtins.auto_improvement.backend import store
-
-    path = tmp_path / "ruler.json"
-    with replace_sharing_violation(match="ruler.json", times=2) as sim:
-        store.write_json_atomic(path, {"calibrated": True})
-
-    assert sim["n"] == 3
-    assert json.loads(path.read_text("utf-8")) == {"calibrated": True}
-    assert _temps(tmp_path) == []
-
-
 def test_resolved_launch_record_survives_a_contended_rename(tmp_path: Path) -> None:
     from kiro_crew.mcp_gateway import resolve_once
 
@@ -272,7 +260,6 @@ _CONVERTED: list[tuple[str, str]] = [
     ("eval/tasks.py", "_copy_transcript"),
     ("eval/tasks.py", "_write_record"),
     ("memory_provider/migration.py", "_atomic_write"),
-    ("apps/builtins/auto_improvement/backend/store.py", "write_json_atomic"),
     ("embeddings_download.py", "_install_file"),
     ("sel_rotation.py", "_prune_live_locked"),
     ("crewmate_stage.py", "_write_private"),

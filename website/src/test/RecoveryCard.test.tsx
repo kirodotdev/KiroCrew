@@ -234,6 +234,29 @@ describe('parseRecoveryMessage', () => {
     expect(promise?.body.startsWith('[')).toBe(false)
   })
 
+  it('labels the prompt that passes on a late approval answer', () => {
+    const answered = parseRecoveryMessage('[Approval answered]\nThe person approved the call that was waiting for approval:\nmake deploy')
+    expect(answered?.kind).toBe('approval_answered')
+    expect(answered?.title).toBe('Approved')
+    expect(answered?.chip).toBe('make deploy')
+    expect(answered?.body.startsWith('[')).toBe(false)
+    const refused = parseRecoveryMessage('[Approval answered]\nThe person rejected the call that was waiting for approval:\nmake deploy')
+    expect(refused?.title).toBe('Rejected')
+  })
+
+  it('opens a late approval answer on the call and the note, not on the words for the agent', () => {
+    const refused = parseRecoveryMessage(
+      '[Approval answered]\nThe person rejected the call that was waiting for approval:\nList Directory\n'
+      + 'It is a further question about this call: make deploy\n{"command": "make deploy"}\n\n'
+      + 'It did not run.\nThey wrote: use staging\nnot production\nDo not make it again.',
+    )
+    expect(refused?.body).toBe('List Directory\nmake deploy\nuse staging\nnot production')
+    const approved = parseRecoveryMessage(
+      '[Approval answered]\nThe person approved the call that was waiting for approval:\nmake deploy\n\nIt has not run.',
+    )
+    expect(approved?.body).toBe('make deploy')
+  })
+
   it('labels a post-compaction continuation without blaming a backend fault', () => {
     // Verbatim opener from chat_utils._COMPACTION_CONTINUE_MSG.
     const compaction = parseRecoveryMessage(
@@ -579,7 +602,7 @@ describe('injectOpensTurn – which inject rows begin a turn of their own', () =
 
   it('classifies every stamped kind, and the table is the union', () => {
     // A kind missing here fails to compile, so this pins the VALUES only.
-    expect(INJECT_KIND_OPENS_TURN).toEqual({ cron: true, mcp_app: true, resource: true, synthesis: true, recovery: false, user_replay: false, automation_notice: true, workflow: true, heartbeat: true, subagent_health: true, terminal_run: true })
+    expect(INJECT_KIND_OPENS_TURN).toEqual({ cron: true, mcp_app: true, resource: true, synthesis: true, recovery: false, user_replay: false, automation_notice: true, workflow: true, heartbeat: true, subagent_health: true, terminal_run: true, approval_answered: true })
     for (const [kind, opens] of Object.entries(INJECT_KIND_OPENS_TURN)) expect(injectOpensTurn(row({ injectKind: kind })), kind).toBe(opens)
   })
 

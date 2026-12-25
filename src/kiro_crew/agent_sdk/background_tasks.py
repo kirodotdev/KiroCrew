@@ -33,6 +33,8 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
 
+from kiro_crew.agent_sdk.background_job_contract import MOVED_JOBS, JobsStated
+
 logger = logging.getLogger(__name__)
 
 #: KAS's job client methods (JOBS.md).
@@ -1466,14 +1468,14 @@ def jobs_need_cold_start(session_key: str, agent: str | None) -> bool:
     )
 
 
-#: Session key -> whether its KAS session's last start or load stated jobs on
+#: Session key -> what its KAS session's last start or load stated
 #: (``kas_background_jobs.kas_jobs_on``), newest last. Bounded: the oldest key goes.
-_STARTED_WITH_JOBS: dict[str, bool] = {}
+_STARTED_WITH_JOBS: dict[str, JobsStated] = {}
 _STARTED_WITH_JOBS_CAP = 1024
 _STARTED_WITH_JOBS_LOCK = threading.Lock()
 
 
-def record_session_jobs(session_key: str, on: bool) -> None:
+def record_session_jobs(session_key: str, on: JobsStated) -> None:
     """Record what the KAS session start for *session_key* stated; no key, nothing."""
     if not session_key:
         return
@@ -1481,16 +1483,16 @@ def record_session_jobs(session_key: str, on: bool) -> None:
         _STARTED_WITH_JOBS.pop(session_key, None)
         if len(_STARTED_WITH_JOBS) >= _STARTED_WITH_JOBS_CAP:
             _STARTED_WITH_JOBS.pop(next(iter(_STARTED_WITH_JOBS)), None)
-        _STARTED_WITH_JOBS[session_key] = on is True
+        _STARTED_WITH_JOBS[session_key] = MOVED_JOBS if on == MOVED_JOBS else on is True
 
 
-def session_jobs_record(session_key: str) -> bool | None:
+def session_jobs_record(session_key: str) -> JobsStated | None:
     """What :func:`record_session_jobs` holds for *session_key*; None when nothing."""
     with _STARTED_WITH_JOBS_LOCK:
         return _STARTED_WITH_JOBS.get(session_key)
 
 
-def restore_session_jobs(session_key: str, value: bool | None) -> None:
+def restore_session_jobs(session_key: str, value: JobsStated | None) -> None:
     """Put back *value* (from :func:`session_jobs_record`) for a start that was not applied."""
     if value is None:
         with _STARTED_WITH_JOBS_LOCK:
@@ -1502,10 +1504,12 @@ def restore_session_jobs(session_key: str, value: bool | None) -> None:
 def contract_jobs_on(provider_label: str | None, session_key: str) -> bool:
     """Whether a session's operating contract says how background jobs behave.
 
-    Only a KAS chat whose session start stated jobs on, the whole gate included
-    (``agent.agent_started_turns``, a kind of chat jobs are for, the engine floor
-    and its ``initialize`` answer). A session not started yet, or started with jobs off,
-    keeps today's contract.
+    Only a KAS session whose start stated jobs on, the whole gate included
+    (``agent.agent_started_turns``, a kind of chat jobs are for or a run that reads
+    its own jobs, the engine floor and its ``initialize`` answer). A session not
+    started yet, or started with jobs off, keeps today's contract; so does one whose
+    start left the person's Auto background switch off (:data:`MOVED_JOBS`): it can
+    start no job itself.
     """
     from kiro_crew.acp.provider_labels import PROVIDER_LABEL_KAS
 
@@ -1540,6 +1544,8 @@ __all__ = [
     "is_bot_thread",
     "note_slack_binding",
     "slack_thread_unbound",
+    "JobsStated",
+    "MOVED_JOBS",
     "contract_jobs_on",
     "jobs_need_cold_start",
     "JobCallError",

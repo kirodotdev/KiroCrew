@@ -979,7 +979,9 @@ async def _resolve_register_identity(
     token_caller = facade._token_caller(stub_session_token, peer_host_pids, pid_start_ids)
     if token_caller is not None:
         caller = token_caller
-        logger.info(
+        # The routine path for every stub the gateway launches: DEBUG, because
+        # the mcp-gateway.connect row records the session this connection serves.
+        logger.debug(
             "stub %s resolved to the session its entry names (session_key=%s)",
             stub_uuid,
             token_caller.session_key,

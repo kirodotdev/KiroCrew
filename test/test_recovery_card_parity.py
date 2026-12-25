@@ -7,8 +7,10 @@ silently stops rendering and the raw machine-facing prompt reappears as a
 full-width bubble -- a regression with no test failure anywhere else.
 """
 
+import re
 from pathlib import Path
 
+from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.state import (
     REFUSAL_RECOVERY_PREFIX,
     STALE_RECOVERY_PREFIX,
@@ -49,3 +51,18 @@ def test_refusal_body_shape_matches_card_parsing() -> None:
     bullets = [ln for ln in body.splitlines() if ln.strip().startswith("- ")]
     assert len(bullets) == 1
     assert "Blocked by security policy: .*env.*grep.*AWS.*" in body
+
+
+def test_a_rejection_note_is_written_as_the_card_reads_it() -> None:
+    """The card cuts the person's words out of the prompt about a late rejection."""
+    source = _CARD.read_text(encoding="utf-8")
+    lead, end = (
+        found.group(1).replace("\\n", "\n")
+        for found in (
+            re.search(rf"^const {name} = '(.+)'$", source, re.MULTILINE)
+            for name in ("ANSWER_NOTE", "ANSWER_NOTE_END")
+        )
+        if found
+    )
+    text = chat_runner._answer_text("make deploy", False, "use staging")
+    assert text.endswith(f"make deploy\n{lead}use staging{end}")

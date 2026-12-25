@@ -1,6 +1,6 @@
 """Who is calling, what they may list, and what they may pass.
 
-The Slack server's guard (``kirocrew_channel_slack.guard``) with one more caller
+The Slack server's guard (``kirocrew_channel_kit.guard``) with one more caller
 kind. Three keys, told apart by the bearer key on each HTTP request:
 
 * a bot's action key: the model tools (send, read, react, list);

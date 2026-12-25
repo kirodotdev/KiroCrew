@@ -224,9 +224,12 @@ class WorkspaceStore:
         payload = {"version": 1, "records": [asdict(r) for r in ordered]}
         atomic_write(path, json.dumps(payload, indent=1, sort_keys=True), restrict_to_owner=True)
 
-    def get(self, team_id: str, channel_id: str) -> WorkspaceRecord | None:
+    def get(
+        self, team_id: str, channel_id: str, *, for_update: bool = False
+    ) -> WorkspaceRecord | None:
+        """The channel's record; *for_update* raises on an unreadable file (:meth:`_read`)."""
         with self._lock:
-            return self._read().get(record_key(team_id, channel_id))
+            return self._read(for_update=for_update).get(record_key(team_id, channel_id))
 
     def all(self) -> list[WorkspaceRecord]:
         """Every record (a snapshot)."""

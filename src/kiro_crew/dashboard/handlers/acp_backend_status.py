@@ -98,7 +98,9 @@ from typing import Any, Dict, List, Tuple
 
 from aiohttp import web
 
+from kiro_crew import env_windows_path
 from kiro_crew.dashboard.handlers.kiro_prerequisite import _is_dashboard_owner
+from kiro_crew.env import extend_process_path
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -442,7 +444,7 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
         ACP_BACKENDS_KNOWN,
         STORED_BACKEND_KIRO,
     )
-    from kiro_crew.agent_sdk import forget_for_recheck
+    from kiro_crew.agent_sdk import MISSING, forget_for_recheck
 
     if backend == STORED_BACKEND_KIRO:
         backend = ACP_BACKEND_KIRO
@@ -450,6 +452,24 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": _UNKNOWN_BACKEND_MESSAGE, "code": _CODE_UNKNOWN_BACKEND},
             status=400,
+        )
+
+    # Windows: a harness installed after this gateway started is on the PATH saved
+    # in the registry, not on the one this process copied at start. Its new folders
+    # are appended (``env_windows_path``) before the clear, so the re-probe and the
+    # next spawn search them. The read is offloaded; the ``os.environ`` write is not.
+    saved_path = await asyncio.to_thread(env_windows_path.persisted_path_additions)
+    if saved_path:
+        try:
+            extend_process_path("", prepared=saved_path)
+        except (OSError, ValueError):
+            # Windows refuses a joined PATH over its length limit and keeps the old one.
+            saved_path = None
+    if saved_path is None:
+        logger.warning(
+            "Check again could not read the PATH Windows saved for this user; it searches "
+            "the PATH the gateway started with. Quit the terminal or desktop app that started "
+            "Kiro Crew, then start Kiro Crew again."
         )
 
     # On the loop, before the offload: the clear must not run in the worker thread.
@@ -480,6 +500,11 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
                 )
                 marker_write_failed = True
 
+    error_code = "setup_marker_write_failed" if marker_write_failed else ""
+    if saved_path is None and row["installed"] == MISSING:
+        # Not a verdict: the folder the install added may be the one not searched.
+        error_code = "saved_path_read_failed"
+
     caller = str(request.get("user") or "")
     audit_caller = str(request.get("app") or caller or "unknown")
 
@@ -487,10 +512,10 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
         sel().log_api_access(
             caller=audit_caller,
             operation=_AUDIT_RECHECK_OPERATION,
-            outcome="error" if marker_write_failed else "success",
+            outcome="error" if error_code else "success",
             source="dashboard",
             resources=backend or "kiro",
-            error=("setup_marker_write_failed" if marker_write_failed else ""),
+            error=error_code,
         )
 
     # AFTER the work, not before it. Auditing first would record a success for a
@@ -505,6 +530,14 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
         # The answer is already computed and is what the operator asked for.
         logger.debug("Could not audit ACP backend re-check", exc_info=True)
 
+    if error_code == "saved_path_read_failed":
+        return web.json_response(
+            {
+                "error": "Could not check for a new install. Quit the terminal or desktop app that started Kiro Crew, then start Kiro Crew again.",
+                "code": "saved_path_read_failed",
+            },
+            status=503,
+        )
     if marker_write_failed:
         # The fresh probe row rides along on the failure: the re-probe itself
         # succeeded and only the marker write did not, so a client that dropped

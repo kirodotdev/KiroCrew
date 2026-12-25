@@ -390,3 +390,17 @@ def test_a_closed_browser_leaves_no_singleton_dir_behind(lint: Any, tmp_path: Pa
     browser._remove_scratch()
     assert not scratch.exists()
     assert other.exists()
+
+
+def test_the_tailwind_runtime_is_read_from_a_universal_apps_shared_bundle(
+    lint: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A universal macOS app ships the dashboard once, beside both backends."""
+    backend = tmp_path / "backend-dist" / "kirocrew-backend-arm64"
+    pkg = backend / "lib" / "python3.12" / "site-packages" / "kiro_crew"
+    pkg.mkdir(parents=True)
+    vendor = tmp_path / "backend-dist" / "dashboard-dist" / "vendor"
+    vendor.mkdir(parents=True)
+    (vendor / "tailwindcss-browser.js").write_text("tw", encoding="utf-8")
+    monkeypatch.setattr(lint, "package_dir", lambda: pkg)
+    assert lint.tailwind_runtime() == "tw"

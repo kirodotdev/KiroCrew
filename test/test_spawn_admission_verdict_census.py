@@ -167,10 +167,12 @@ _REFUSAL_TEXTS = frozenset(
         # The pressure hold's terminal: ended, never started, past its bound. The
         # caller was already told the start was queued (test below).
         "<MEMORY_PRESSURE_NEVER_STARTED>",
-        # The floor's terminal for a wait with no durable row, past
-        # ``agent.subagent_queue_max_wait_secs``: also the end of a wait the
-        # caller was told was queued (test_subagent_queue_max_wait.py).
-        "<QUEUED_WAIT_EXPIRED_TEXT>",
+        # The terminal for a wait with no durable row, past
+        # ``agent.subagent_queue_max_wait_secs``: ``QUEUED_WAIT_EXPIRED_TEXT``, or
+        # ``LANE_SHARE_NEVER_STARTED`` when the per-lane share held it
+        # (``queued_wait_expired_text``). Also the end of a wait the caller was
+        # told was queued (test_subagent_queue_max_wait.py).
+        "<expired>",
     }
 )
 _CAPACITY_WORDS = ("GB", "memory available", "low memory", "posture", "concurrency", "capacity")

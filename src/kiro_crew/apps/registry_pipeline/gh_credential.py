@@ -25,6 +25,7 @@ import subprocess as _subprocess
 from urllib.parse import urlsplit as _urlsplit
 
 from kiro_crew import github_runner as _github_runner
+from kiro_crew.apps.registry_git_preflight import per_user_git
 from kiro_crew.apps.registry_pipeline import _FACADE
 from kiro_crew.apps.registry_pipeline.git_targets import (
     _FETCH_CAUSE_GH_MISSING,
@@ -161,7 +162,9 @@ async def _gh_access(repo: str) -> tuple[str, str]:
 def _resolve_gh_git() -> str:
     """Trusted absolute git for a fetch that can read the host's gh sign-in."""
     try:
-        for candidate in _github_runner.provider_executable_candidates("git"):
+        own = per_user_git()
+        candidates = _github_runner.provider_executable_candidates("git")
+        for candidate in (*candidates, own) if own else candidates:
             try:
                 return _github_runner.validate_provider_executable(candidate)
             except ValueError:

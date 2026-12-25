@@ -1189,7 +1189,9 @@ class AgentConfig:
         metadata=_meta(
             "Tool Approval Timeout (secs)",
             "How long a chat turn waits for a human to answer a tool-approval "
-            "prompt before declining it and telling the user to resend. Kept "
+            "prompt before declining it and telling the user to resend. In your "
+            "own chat the card then stays open instead, and the agent goes on: "
+            "after 30s while this holds its default, else after this long. Kept "
             "well below the chat-turn ceiling on purpose: a window at or above "
             "it can never fire, so an unattended turn burns the whole ceiling "
             "and is then misreported as a turn timeout. Clamped to 30s..7200s, "

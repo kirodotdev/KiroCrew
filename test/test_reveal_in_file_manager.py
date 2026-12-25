@@ -28,6 +28,9 @@ from kiro_crew import platform_compat, platform_compat_trust
 from kiro_crew.computer_use import windows_desktop
 from kiro_crew.service import common as service_common
 
+#: The real lookup, taken at import: the suite conftest stubs it around every test.
+_user_manager_environment = platform_compat_trust._user_manager_environment
+
 
 def _no_user_manager(monkeypatch: pytest.MonkeyPatch) -> None:
     """Nothing to ask about a desktop session but the test's own environment.
@@ -774,7 +777,7 @@ class TestUserManagerLookup:
         monkeypatch.setattr(platform_compat_trust, "trusted_system_bin_quiet", lambda name: "/usr/bin/" + name)
         monkeypatch.setattr(subprocess, "run", run)
         with patch.object(platform_compat, "IS_WINDOWS", False):
-            assert platform_compat_trust._user_manager_environment() == ["DISPLAY=:0", "HOME=/h"]
+            assert _user_manager_environment() == ["DISPLAY=:0", "HOME=/h"]
             expected_path = platform_compat.trusted_system_path()
         assert seen["argv"] == ["/usr/bin/systemctl", "--user", "show-environment"]
         assert seen["timeout"] == platform_compat_trust._DESKTOP_SESSION_TIMEOUT_SECS
@@ -802,7 +805,7 @@ class TestUserManagerLookup:
         monkeypatch.setattr(platform_compat_trust, "trusted_system_bin_quiet", lambda name: "/usr/bin/" + name)
         monkeypatch.setattr(subprocess, "run", run)
         with patch.object(platform_compat, "IS_WINDOWS", False):
-            assert platform_compat_trust._user_manager_environment() == []
+            assert _user_manager_environment() == []
             expected_path = platform_compat.trusted_system_path()
         env = seen["env"]
         assert isinstance(env, dict)
@@ -822,4 +825,4 @@ class TestUserManagerLookup:
         found = None if failure == "no-systemctl" else "/usr/bin/systemctl"
         monkeypatch.setattr(platform_compat_trust, "trusted_system_bin_quiet", lambda name: found)
         monkeypatch.setattr(subprocess, "run", run)
-        assert platform_compat_trust._user_manager_environment() is None
+        assert _user_manager_environment() is None

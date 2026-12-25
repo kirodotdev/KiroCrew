@@ -45,6 +45,11 @@ ORIGIN_RESOURCE = "resource"
 #: steer or the queue-or-run path like a typed message, and never the human stamp.
 ORIGIN_PEER = "peer"
 
+#: The row meta that names the delivery a turn was started for
+#: (``channel_host.deliver.deliver_to_session``). Reserved: a client that could write
+#: it would make a message that never ran read as taken.
+DELIVERY_ID_META_KEY = "inboxDeliveryId"
+
 #: What :func:`deliver` did with the text.
 DELIVERED_TURN = "turn"
 DELIVERED_QUEUED = "queued"

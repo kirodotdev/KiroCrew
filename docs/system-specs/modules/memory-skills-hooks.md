@@ -421,7 +421,14 @@ copied into the learned search index. That reader compares the opened
 descriptor's real path with the requested path after resolving only the memory
 root's own spelling, so a store under a `$HOME` reached through a symlink
 (`/home/<user>` linking to `/local/home/<user>`) reads normally, while a link
-anywhere below the root, a leaf link and a hard link are still refused. A missing database is an explicit service
+anywhere below the root, a leaf link and a hard link are still refused. Windows'
+`\\?\` extended-length prefix is folded off the root, the expected path and the
+descriptor's path before they are compared (`strip_extended_length_prefix`,
+lexical), so a root spelled with it reads normally; the containment check is
+otherwise unchanged. On macOS a real path that differs only in letter case (the
+data home's spelling against the on-disk one) is admitted only when
+`hooks._darwin_case_alias_matches` proves the expected name holds the opened
+inode. A missing database is an explicit service
 failure, never an empty learned store or a JSONL fallback.
 
 ### A store's three paths, and where the index actually lives
@@ -5069,7 +5076,8 @@ emits a notification; which paths do is recorded per backend in
 They have a separate 65,000-character envelope, including wrappers and identity.
 The envelope is split into a core -- identity, the template persona prompt,
 `SOUL.md`, the template context settings, a guide-not-loaded note,
-`preferences.md`, `projects.md` and the on-demand memory note -- and guides:
+`preferences.md`, `projects.md` and, for an agent that mounts tools, the on-demand memory
+note -- and guides:
 `AGENTS.md`, global and project always-steering, the conditional-guide index and
 declared `file://` resources. The context-settings document is descriptive, not
 authorization: it carries the template's `name`, `description`, `model` and
@@ -7151,8 +7159,9 @@ whose `repo_scope` is present but unusable counts as neither.
 - Topic-overlap dedup: "use light mode" replaces "use dark mode" (shared keywords ≥ 50% of the LARGER keyword set → newer wins)
 - Neither lexical rule deletes a stored row that outranks the write (`user_explicit` over
   another source, or strictly higher stored confidence). A submission that contains such a
-  row or reaches the 50% keyword rule against it is declined instead (`deduped` /
-  `higher_authority_overlap`, the row named as the winner), so a consolidation rewording of
+  row as whole words or reaches the 50% keyword rule against it is declined instead (`deduped` /
+  `higher_authority_overlap`, the row named as the winner; a row that sits only inside a word,
+  "use uv" in "reuse uvicorn", is not contained, and the keyword and cosine rules decide it), so a consolidation rewording of
   a user rule is not stored beside it: a consolidation "use light mode" over a
   `user_explicit` "use dark mode" leaves only the user's rule in effect until a
   `user_explicit` write or a delete replaces it. Two cases are still stored beside the row: a
@@ -7929,7 +7938,7 @@ start would not give.
 | A `pref.*` fact contradicts `preferences.md` | The file wins: it is injected as rules, the fact as DATA. The migration copy of a bullet is not updated when the file is edited, so it can disagree with the file | `MemoryStore.get_context`, `get_preferences_context` |
 | Two semantic writes to one key in V1 | User-explicit writes win; automated writes cannot replace a user-explicit fact, and otherwise use the existing confidence precedence | `vector_memory._write_semantic()` |
 | Two semantic writes to one key in V2 | Owner correction or verified transcript correction with matching revision replaces the fact; other changed automated assertions remain reviewable proposals | `vector_memory._write_semantic()` |
-| Duplicate lessons in V1 | Substring dedup (contained-in-stored declines; contains-a-stored-one deletes it, longer wins), then topic-overlap dedup (shared keywords cover at least 50% of the LARGER keyword set; newer replaces older), then embedding dedup (cosine > 0.85; newer replaces older unless a stored near-duplicate outranks the write: `user_explicit` over a lower-authority source, or strictly higher stored confidence). No branch deletes a row that outranks the write by that same rule: a submission that contains such a row or reaches the 50% keyword rule against it is declined (`deduped` / `higher_authority_overlap`, naming the row), so a consolidation rewording neither retires the user's own lesson nor is stored beside it; a standing submission over an `on_topic` row and a legacy `lessons.jsonl` import (`source="migration"`) are the lexical matches still stored beside it. A `user_explicit` submission with no NOT-clause that reaches the 50% keyword rule against a `user_explicit` row with one, or contains its rule and adds no significant word, is declined (`deduped` / `stored_clause_kept`, naming the row) rather than retiring it; the two tier cases are outside this: an `on_topic` submission over a standing or unstated row is stored beside it, and a standing submission over an `on_topic` row retires it (newest wins). A non-mutating authority pre-pass decides semantic-match refusals before the scan; it skips the rows the earlier substring/topic branches claim. Every branch's deletions are deferred and execute only after the semantic write commits, so a call that stores nothing deletes nothing: a `deduped` verdict from any branch and a `refused` from the semantic write each preserve every live lesson row and report empty `superseded` (a lazy embedding backfill for a row the call read may still have flushed, which changes a vector and no lesson). `delete_semantic` takes an optional `expect_value_json`, carrying the comparison inside its own UPDATE, so a queued row is tombstoned only while its stored body is still the version the scan read and one a competing writer changed is skipped -- the same compare-and-write contract the lazy embedding backfill applies, atomic against another process, and what covers the write's own key once `set_semantic` has committed under it. A drain that stops partway (raised error, killed process) keeps the submission and leaves the rows it had not reached: the residue is a duplicate, never a lost lesson, and the next write matching those rows retires them. Every completed deletion is named in `LessonWriteResult.superseded` | `vector_memory.write_lesson()` |
+| Duplicate lessons in V1 | Substring dedup (contained-in-stored declines; contains-a-stored-one deletes it, longer wins), then topic-overlap dedup (shared keywords cover at least 50% of the LARGER keyword set; newer replaces older), then embedding dedup (cosine > 0.85; newer replaces older unless a stored near-duplicate outranks the write: `user_explicit` over a lower-authority source, or strictly higher stored confidence). No branch deletes a row that outranks the write by that same rule: a submission that contains such a row as whole words or reaches the 50% keyword rule against it is declined (`deduped` / `higher_authority_overlap`, naming the row), so a consolidation rewording neither retires the user's own lesson nor is stored beside it; a standing submission over an `on_topic` row and a legacy `lessons.jsonl` import (`source="migration"`) are the lexical matches still stored beside it. A `user_explicit` submission with no NOT-clause that reaches the 50% keyword rule against a `user_explicit` row with one, or contains its rule and adds no significant word, is declined (`deduped` / `stored_clause_kept`, naming the row) rather than retiring it; the two tier cases are outside this: an `on_topic` submission over a standing or unstated row is stored beside it, and a standing submission over an `on_topic` row retires it (newest wins). A non-mutating authority pre-pass decides semantic-match refusals before the scan; it skips the rows the earlier substring/topic branches claim. Every branch's deletions are deferred and execute only after the semantic write commits, so a call that stores nothing deletes nothing: a `deduped` verdict from any branch and a `refused` from the semantic write each preserve every live lesson row and report empty `superseded` (a lazy embedding backfill for a row the call read may still have flushed, which changes a vector and no lesson). `delete_semantic` takes an optional `expect_value_json`, carrying the comparison inside its own UPDATE, so a queued row is tombstoned only while its stored body is still the version the scan read and one a competing writer changed is skipped -- the same compare-and-write contract the lazy embedding backfill applies, atomic against another process, and what covers the write's own key once `set_semantic` has committed under it. A drain that stops partway (raised error, killed process) keeps the submission and leaves the rows it had not reached: the residue is a duplicate, never a lost lesson, and the next write matching those rows retires them. Every completed deletion is named in `LessonWriteResult.superseded` | `vector_memory.write_lesson()` |
 | Distinct lessons in V2 | Different rule text coexists without substring, topic or embedding deduplication. Exact-rule enrichment remains; key-targeted corrections use the owner/revision machinery | `vector_memory.write_lesson()` |
 | Contradicting episodic fragments | No explicit resolution: time decay plus MMR surfaces the newer/more relevant fragment | `VectorMemoryStore.search_episodic()` (`vector_memory_runtime/episodic_search.py`) |
 | A semantic value is superseded | `_retire_stale_episodic()` tombstones episodic rows that quote the old value | the publication tail of `vector_memory._write_semantic()` (`vector_memory_runtime/semantic.py`), after the write commits |
@@ -8320,7 +8329,7 @@ spawned before a switch keeps what it was sent until it restarts.
 | Member essentials | Crew (Bot configuration) |
 | Preferences, facts, activity index, `[Memory activity]` | provider `context`, rendered by `render.session_parts` into the same budgets. Global V1's `preferences.md` and `projects.md` stay in Crew for a provider without `documents: readwrite` and are still read (`chokepoints._crew_documents_parts`); Crew's facts and lessons never stand in |
 | `[Learned corrections]` / `[Learned experience]` | `rule` / `finding` items, the rule and findings allowances |
-| `[Memory tools]` | Crew, naming the provider |
+| `[Memory tools]` | Crew, naming the provider; none for an agent that mounts no tool |
 | Per-message lessons | provider `search(kinds={rule})`, max 3, 2,000 characters |
 | Post-compaction lessons | the session's cached rules block, no new call; one context call when this process has none cached (a chat resumed after a restart, `render.rebuilt_rules_block`) |
 | Early reads (`prefetch_session_memory`, `embed_startup_query`) | skipped; the build asks the provider itself |
@@ -8785,14 +8794,30 @@ still serves (a superseded generation is dropped on the next store), at most 16 
 them and `_VISIBLE_MEMO_MAX_ROWS` (32,768) catalog rows in total; a larger catalog is
 filtered per read, uncached and never truncated. An out-of-band edit of a
 flat skill's `app:` frontmatter line is therefore seen at the next catalog
-revalidation (a new list object), not on the very next read. `_scoped_entries`, which
+revalidation (a new list object), not on the very next read. A retargeted link is seen
+on the next read: the memo keeps every first-per-key row considered by the app gate,
+the visible subset, and the followed `stat` identity (device, inode, change time) of
+each flat operator row's `SKILL.md`, taken before the gate runs. It serves the kept
+rows only while every first-per-key identity still matches (`_visible_identities`),
+so a link moved into a disabled app's skill and then restored is reconsidered on
+each transition. Windows and UNC-shaped paths pass through `screen_file_path` with
+the canonical gate before the followed stat, so a worker thread's read makes no
+`mc-pathres` submission. While an app is disabled or released, a path that screen
+declines, a check that did not complete (`PathDecline.UNCHECKED`) included, gets a
+distinct identity, is kept out of frontmatter priming, the app gate and the visible
+list for that read, and is never probed directly; the next read screens it again,
+so a path admitted later invalidates the memo. With no app
+disabled or released the rows are served unfiltered.
+Namespaced rows (their owner is the key's first segment) and project
+rows are not probed. `_scoped_entries`, which
 expands an agent's `skill://` mapping on every turn, keeps its catalog-wide app-gated
 rows and each row's strict mapping resolve against the served list the same way
 (`skill_runtime/scoped_memo.py`, within the same bounds and dropped with the visible
 memo): the catalog-wide app gate runs again only when the disabled or released set
 changes, and the broad mapping match (`_matches_any`) resolves every catalog path once
 per list. Selection then re-checks only the candidate rows against the live app gate and
-a fresh mapping resolve, before choosing one copy per key, so a kept answer never selects
+a fresh mapping resolve (the loader roots it fences an alias to are validated once per
+turn, not per row), before choosing one copy per key, so a kept answer never selects
 a row the live tree would not: a link retargeted into a disabled app or out of the
 mapping drops out on the same list, and the next live selected copy of that key is
 served. External mapping-walk rows enter after catalog app gating and skip that gate, so
@@ -9216,9 +9241,49 @@ its files untouched keeps its fingerprint and so its old index position until
 the file changes or the catalog is invalidated. A `skill://` mapping
 restricts availability, not eager body delivery. Directory, search, paginated
 list, exact reads and `$full/key` expansion resolve the same project-aware mapping.
-Unqualified `$leaf` fallback is permitted only when unique. External mapped files
+Unqualified `$leaf` fallback is permitted only when unique, and so is the frontmatter
+`name` where no key ends in it: a registry install's key ends in a digest
+(`skillsh/grill-me-<digest>`), so `$grill-me` finds it by name. External mapped files
 use stable `mapped/<path digest>/<leaf>` keys; a mapping cannot re-admit disabled
 apps or bypass the existing project consent boundary.
+
+**User-only skills.** `disable-model-invocation: true` (`frontmatter.user_only`; the row
+carries `user_only`) reserves a skill for the user. The startup directory, trigger
+matching, `skills.select` and a worker's trigger list leave it out. The directory then
+names up to 20 of them in one sentence that says only the user starts them
+(`delivery._user_only_hint`): without the names the model loads a listed skill with a
+similar name in place of the one the user asked for. `skill_search`
+returns it only when the query is its name or key and nothing else, and `list` shows it
+with a note that it needs the user's request, never with a project skill's body. `$name` and an exact read load it. A `$name` that a longer word goes on from
+(`$planReview`, an accented letter) names nothing (`search.whole_tokens`, shared with the
+cron reference reader). KAS does
+not read the field, so `kas_skill_scope.skill_scope_rules` denies each such skill by
+name (`kas_user_only_skills.user_only_names`) in every scope, except a name under
+which KAS also loads a skill the model may start (`SkillReach.kas_loads`). It denies none
+for an agent without `skill_search` (`_has_skill_search`, which also reads the switch-offs
+in the MCP config scopes): only a dashboard chat puts a
+`$name` body in the turn, so in a terminal chat, a channel, a job or a worker that tool is
+the one way in. It denies none for an agent KAS runs as a sub-agent of its own
+(`session_reach(kas_subagent=True)`): such an agent has no Crew server, or its
+`skill_search` is answered in its parent's scope. KAS judges
+a sub-agent's call by its parent's rules too, and a deny on either refuses it, so a
+session that registers sub-agents (listed ones, or the default agent's mount) denies
+none to its own agent either (`as_subagent_parent`, recorded as
+`kas_skill_scope_replaced` after the projection's `kas_skill_scope_denied`): there the model can still start
+such a skill. The engine's built-in agents, which an agent with
+`tools: ["*"]` can start, are not registered by Crew: they do inherit the deny, and
+read the skill's file instead. It denies one only
+where Crew's own catalog serves the file in the same scope (`SkillReach.crew_loads`,
+`skill_runtime.served.readable_user_only_files`, which widens the scope as the turn does
+and reads each one, and which also asks the scope the turn finds by the agent's name,
+since a project agent of that name wins there while KAS runs the user's; every KAS scan of a skill glob is `skill_glob.matches`, which ends at a
+link back to a folder above it): that catalog refuses a link that leaves the folders
+it admits, and holds `~/.kiro/skills` for a whole-catalog agent only below an extra skill
+path, and a deny on a skill nothing else can load would take it from the user. A custom agent that
+maps no skill has none in its KAS turn's scope, so KAS keeps offering it such a skill,
+and it keeps a file over the size `$name` loads whole, one with a line longer than a KAS
+read page (`kas_read_capacity`), or one no `$` token starts
+(`search.dollar_startable`: a key and name with a space, or a name two skills share). `always: true` wins over the field.
 
 **Listing gates (whole-catalog index only):** a render with no mapping
 (`only=None`: the unmapped `kirocrew` agent, `kirocrew-worker`, a Bot's conductor
@@ -9372,7 +9437,8 @@ one rule to
 the agent's `permissions`: `{"capability": "skill", "exclude": [<names>],
 "effect": "deny"}`. Measured with that rule: 3 for the 3-skill spec, 35 for a
 35-skill spec, and an excluded skill still loads while a global one is refused.
-No rule is added for an unmapped `kirocrew` / `kirocrew-worker` (whole catalog)
+Apart from user-only skills (denied by name in every scope), no rule is added for an
+unmapped `kirocrew` / `kirocrew-worker` (whole catalog)
 or for a scope that is exactly the default trees KAS already loads, unless the
 session `cwd` holds a workspace tree project trust has not admitted
 (`_unadmitted_workspace_skills`: the census below names a skill there, or cannot
@@ -9498,7 +9564,7 @@ or steering folder that is itself a link, and reads each head through the guarde
 reader that judges the inode it opened. Pinned by `test/test_kiro_cloud_steering.py` and
 `test/test_chat_steering_off.py`.
 
-**KAS-refused skills (`kas_skill_scope.refused_skill_copies`).** KAS drops, without a word, a SKILL.md that kiro-cli loads: no front matter, no `name` or `description`, front matter its YAML parser rejects (an unquoted `: ` in a value), and, in its default trees only, a name outside `[a-z0-9-]` (1-64, no edge or double hyphen) or a description over 1024 UTF-16 units (in kiro-agent: `validateSkillMd` and `readSkill`). kiro-cli falls back to the path and "No description available". For each in-scope skill (the scope above, or every default-tree skill when there is no rule) that no path KAS reads loads, Crew writes a copy to `<data home>/kas-skills/<sha256 of the path and the copy name, 16 hex>/SKILL.md` (0600 in a 0700 dir, rewritten at every session start) and appends it to the agent's `resources` as `skill://`. The copy's front matter carries a sanitized name not used by any skill KAS loads (`-2`, `-3` on a clash) and a description: the original's, else the body's first line, else "No description available", cut to 1024. The body is the original's after one line naming the original path, so relative paths still resolve. The name and description are written double-quoted, so a value like `1e3` stays a string. A skill whose own name, folder or path a `deny` or `ask` rule of the spec's `permissions` matches under `skill` gets no copy, since the copy's new name would slip that rule. The copy names join the rule's `exclude`. The original is read through `hooks.safe_read_prefix`, which asks `kas_prompt_paths.is_unsafe_prompt_path` about the descriptor's kernel path after the open, so a SKILL.md linked into `/proc` or `~/.config/gh` gets no copy even when the link is swapped mid-read; a file over 1 MiB, unreadable, or not writable gets no copy, and a failure here costs the copies, never the session. One KAS session start reads each skill file once for its own agent and every sub-agent target (`build_reuse.one_build`; `_kept_skill_read`, `_kept_files`), and writes a copy it needs twice under the same name and text once. What each read decided (`_skill_facts`: the size, whether KAS loads the skill, and its name when KAS accepts it, the only kind a copy's name can clash with) is kept across starts under the file's device, inode, size and modification and change times as they were just before that read, so a new chat over an unchanged tree reads only the skills it copies, each through the fence afresh; a refusal is not kept, nor is a file changed in the two seconds before that read.
+**KAS-refused skills (`kas_skill_scope.refused_skill_copies`).** KAS drops, without a word, a SKILL.md that kiro-cli loads: no front matter, no `name` or `description`, front matter its YAML parser rejects (an unquoted `: ` in a value), and, in its default trees only, a name outside `[a-z0-9-]` (1-64, no edge or double hyphen) or a description over 1024 UTF-16 units (in kiro-agent: `validateSkillMd` and `readSkill`). kiro-cli falls back to the path and "No description available". For each in-scope skill (the scope above, or every default-tree skill when there is no rule) that no path KAS reads loads, Crew writes a copy to `<data home>/kas-skills/<sha256 of the path and the copy name, 16 hex>/SKILL.md` (0600 in a 0700 dir, rewritten at every session start) and appends it to the agent's `resources` as `skill://`. The copy's front matter carries a sanitized name not used by any skill KAS loads (`-2`, `-3` on a clash) and a description: the original's, else the body's first line, else "No description available", cut to 1024. The body is the original's after one line naming the original path, so relative paths still resolve. The name and description are written double-quoted, so a value like `1e3` stays a string. A skill whose own name, folder or path a `deny` or `ask` rule of the spec's `permissions` matches under `skill` gets no copy, since the copy's new name would slip that rule. The copy names join the rule's `exclude`. The original is read through `hooks.safe_read_prefix`, which asks `kas_prompt_paths.is_unsafe_prompt_path` about the descriptor's kernel path after the open, so a SKILL.md linked into `/proc` or `~/.config/gh` gets no copy even when the link is swapped mid-read; a file over 1 MiB, unreadable, or not writable gets no copy, and a failure here costs the copies, never the session. One KAS session start reads each skill file once for its own agent and every sub-agent target (`build_reuse.one_build`; `_kept_skill_read`, `_kept_files`), and writes a copy it needs twice under the same name and text once. What each read decided (`_skill_facts`: the size, whether KAS loads the skill, and its name when KAS accepts it, the only kind a copy's name can clash with) is kept across starts under the file's device, inode, size and modification and change times as they were just before that read, so a new chat over an unchanged tree reads only the skills it copies, each through the fence afresh; a refusal is not kept, nor is a file changed in the two seconds before that read. Windows reports creation time as the change time, so a same-size in-place edit that puts the modification time back keeps that identity there: nothing is kept on Windows (`_CTIME_IS_CREATION`), and each start reads every in-scope skill afresh, once per start.
 
 **Usage ledger (`skill_usage.py`, `SkillUsageLedger`):** in-memory per-skill hit tally with debounced, atomic persistence to `skill-usage.json` (`SKILL_USAGE_FILENAME`, co-located with the Kiro Crew home). Entries older than a 30-day TTL (`_MAX_AGE_SECS`) are dropped on load/flush so a stale skill stops occupying a top-K slot. The file has more than one writer (the gateway and `kirocrew run` each build a loader), so a flush re-reads it under the `skill-usage.json.lock` file lock (`platform_lock_compat.file_lock`) and merges before `atomic_write`: per skill, the file's hits plus those this ledger has not written yet, and the later use; a skill only one side holds is kept. A lock not taken within `SHUTDOWN_FLUSH_SECS` (2 s), or a file it cannot read (an I/O error, not a damaged file), leaves the tally dirty for the next flush. `refresh()` reads the file under the same lock and merges it without writing, and `run_skill_lifecycle` calls it before it judges activity, so a use another process wrote counts. A snapshot carries the file in the `skills` component: a replace restore installs it, a merge restore folds the bundle's entries in with `merge_ledger_file` (per skill the later use and the larger count) and warns, with no `skills` tick, when this home's file cannot be locked, read or written, and a bundle without one leaves the live file. Hits are recorded wherever a body reaches the model: the **body-delivery loop** in `context_assembly/turn_message_skills.py` (`append_triggered_skills`, called from `ContextBuilder.build_message`; `_record_use`, called only after `load_skill` succeeds and the body is appended to the prompt), `resolve_dollar_skills`, an exact `skill_search` read (below), and direct reads of `SKILL.md` (see **Direct reads**). Since `max_triggered` defaults to 0 the body-delivery recorder is inactive in stock config, so the other three supply the hits unless the trigger matcher is re-enabled (`max_triggered > 0`). A trigger match alone does NOT earn a hit — only actual delivery does, so pointer-only skills and false-positive matches do not inflate the ranking. Best-effort: ledger init failure falls back to recency-only / unweighted ranking without breaking skill loading. The load never raises on file content: a row it cannot read (a non-numeric or infinite `hits`) is skipped, and a file that is not UTF-8 or nested past the recursion limit reads as a corrupt file (empty ledger, replaced by the next flush).
 
@@ -10525,7 +10591,20 @@ exclude). To keep it off the per-message filesystem/config hot path:
   asks `extra_skills()` again, screened as at construction
   (`_refresh_edition_paths`). A changed answer replaces the edition roots and
   retires the lists the same way, and that walk stops, since the one it queues walks
-  the new roots; an unchanged answer or a failed lookup changes nothing. The
+  the new roots; an unchanged answer or a failed lookup changes nothing.
+  The same refresh re-reads `agent_owned_skill_roots()`: the edition roots whose
+  skills came with an installed agent, not with an install the person made for
+  every agent (`skills_discovery._agent_owned_keys`). A session that maps no skills
+  leaves those skills out of its skill directory, `skill_search`, `$skill` reads,
+  triggered and always-loaded skills (the `only=None` branch of
+  `catalog._scoped_entries`, the unmapped branch in
+  `context_assembly/turn_message_skills.py`, the unrestricted branch of
+  `delivery._legacy_context`), and an exact `$skill` read while the first catalog
+  build runs refuses a file under such a root (`skills_discovery._agent_owned_path`
+  in `search._exact_read_while_building`). An agent that maps such a skill by `skill://`
+  still gets it, the Skills page still lists it, and a key whose winning copy
+  sits in another root (`~/.kiro/skills`, the data home) stays. Only a root the
+  loader took from `extra_skills()` counts; a failed lookup leaves nothing out. The
   configured list keeps its identity, which the gateway's boot adoption checks;
 - exactly **one** SEL audit event is emitted for the matched set (skipped
   entirely when nothing matched, the common case), not one per skill scanned.
@@ -10844,10 +10923,12 @@ The auto-skill (`auto/*`) write paths rebuild frontmatter from the generator's
 template rather than editing it, so each lifecycle key they must not lose is
 carried forward explicitly from the LIVE skill: `version` (dropping it makes the
 next approval overwrite an existing `.versions/` snapshot), `pinned` (dropping it
-removes the archival exemption), and `inject_on_trigger` (dropping it restores
-full-body injection on a skill the user made pointer-only). This applies to both
+removes the archival exemption), `inject_on_trigger` (dropping it restores
+full-body injection on a skill the user made pointer-only), and
+`disable-model-invocation` (dropping it offers the model a skill only the user may
+start). This applies to both
 `update_auto_skill` (auto-refine) and `approve_pending_update_checked` — a candidate never
-declares any of the three, so live is authoritative. A new per-skill frontmatter
+declares any of the four, so live is authoritative. A new per-skill frontmatter
 setting that the runtime reads must be added to that carry list, or an unrelated
 approval will silently undo it.
 
@@ -11292,6 +11373,8 @@ Updates the replacement keeps stay queued beside the newer one, and approving an
 Skill detection is what acts on it. It records a `(rotation_generation, message_count)` marker per session BEFORE staging runs and skips a pass whose pair is unchanged, so a stall would otherwise cost the candidate until a further message changed the count or a gateway restart cleared the marker — a session that goes quiet right after the stall loses it. On a `retryable` refusal the pass RETRACTS its own marker, so the next consolidation re-judges the same unchanged session and reaches the claim with the lock free.
 
 **The shared consolidation offset is deliberately left advanced.** History, semantic and lesson extraction all consume it, so rewinding it to re-attempt one skill candidate would re-summarize an already-consolidated tail into duplicate entries — which is why skill detection reads the last `_SKILL_DETECTION_WINDOW` messages of the whole session and was decoupled from that offset in the first place. The marker is the only state the retry rewinds.
+
+**A running pass is visible before it stages anything.** `_run_skill_detection` holds `skills_drafting.skill_drafting()` from its detection model call to the end of the dedupe, merge and staging that follow a proposal, with no gap at the handoff to the worker thread, which holds it too so that a cancelled pass stays visible until its staging ends; a session the tool-call floor or the sensitive-path check rules out never enters it. `GET /api/skills/-/pending` answers `drafting: true` while any session's pass runs in the gateway process, and reads again, at most twice, when a pass started or ended during the read, since the browser may already have spent the frame that announced it; `drafting` is always the state after the last read. Overlapping holds announce only the first start and the last end, which broadcast `skills.drafting_changed` (`{active}`, under the `skills` event declaration), on which the dashboard re-reads that route. Two frames sent close together can arrive out of order, so a client re-reads the route on every frame and never trusts `active`. `components/SkillDraftingStatus.tsx` shows one line for it in the Skills tab and the notification feed; the feed also says when that read failed, which the Capabilities rail does beside the Skills tab and, on a phone, where an open tab has no rail, the tab itself does. Its `role="status"` region stays mounted while empty, so a screen reader announces the start. The line says sessions are being checked, not that a proposal will follow, because the usual verdict is none.
 
 ### Provenance (`AutoSkillProvenance`)
 
@@ -12772,10 +12855,10 @@ importable from `kiro_crew.context`:
 | `store_admission.py` | which store answers each memory and lesson section, the first message's early embed (`embed_startup_query`), the early memory reads (`prefetch_session_memory`), the per-message lessons block, the shown-lesson record |
 | `turn.py` | follow-up turn additions (post-compaction re-injection, Slack thread context, per-turn rails, guidance) and the user's own turn text. The rails include the own `[DASHBOARD]` block of a root session running the conductor template with an adopted page, which `chat_runner` builds from the slot (`dashboard_agentic.root_session_dashboard_block`) and hands over as `session_dashboard`. It also owns the `[APPROVAL MODE]` note (`approval_mode_part`): on a turn a person sent in the dashboard chat (not a reply from a linked channel thread) on an interactive, full-context, non-sub-agent session whose own grant answers its tool approvals (`auto_approves`, which the dashboard reads through `decisions_hooks._session_auto_approves`, the helpers the tool gate decides by), it tells the model not to ask for confirmation in prose. `build_message` mints it after the prefix scrub, and `markers` scrubs a forged copy. Its first line (`APPROVAL_MODE_LINE`) goes out on every such turn, the rest (`APPROVAL_MODE_RULES`) once per conversation |
 | `output_contract.py` | the output contract a session starts with: the critical-rules block per runtime (`_critical_rules_for`) and the `[UI LANGUAGE]` steer (`ui_language_tag` stays on the facade) |
-| `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, Codex `tool_search` for an MCP tool its list lacks, none needed on any other direct-listing harness, nothing for an unknown label), with kiro-cli's and Claude Code's own refusal of a bare name quoted as deferred; on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors, with `memory_recall` shown as a direct call only to an agent whose `JOB_TOOLS` row keeps it direct and every other agent told to call it directly only when its active tool definitions list it and to load it first when only the catalogue lists it; the direct-call examples drawn from the agent's `JOB_TOOLS` row (`_examples_for`: the three `kirocrew-work` examples for a row that holds that server, else one tool of the row), so none names a server the agent lacks; the loader pair `load_resource` or `tool_load`, one catalogue ID spelled out (`browser`) and the engine's `This tool is deferred` / `has not been loaded yet` answers (`_KAS_LOADER_LINE`); the direct-call fallback never rewrites loader or executor IDs; present at session start, minimal start and after compaction |
+| `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, Codex `tool_search` for an MCP tool its list lacks, none needed on any other direct-listing harness, nothing for an unknown label or an agent that mounts no tool), with kiro-cli's and Claude Code's own refusal of a bare name quoted as deferred; on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors, with `memory_recall` shown as a direct call only to an agent whose `JOB_TOOLS` row keeps it direct and every other agent told to call it directly only when its active tool definitions list it and to load it first when only the catalogue lists it; the direct-call examples drawn from the agent's `JOB_TOOLS` row (`_examples_for`: the three `kirocrew-work` examples for a row that holds that server, else one tool of the row), so none names a server the agent lacks; the loader pair `load_resource` or `tool_load`, one catalogue ID spelled out (`browser`) and the engine's `This tool is deferred` / `has not been loaded yet` answers (`_KAS_LOADER_LINE`); the direct-call fallback never rewrites loader or executor IDs; on native Windows only, the block of a harness behind the Windows harness mask (`tool_gate.WINDOWS_MASK_STATE_FOLDERS`: Codex, OpenCode, Copilot CLI, Strands; `windows_write_limit` decides) ends with one line that names the folders prepared for its writes (the project folder, its session scratch, its state folders and its temp folder; never as the only writable ones, because the labels are not per chat), that an approval does not make a protected folder writable, and to write in the project folder and tell the user instead of retrying, and every other harness or host gets no such line; present at session start, minimal start and after compaction |
 | `session_start.py` | `ContextBuilder.build_session_context`: the session-start block's order, its section timings (`_mark`, `_emit_context_section_timings`) and the redaction of replayed thread history |
 | `mcp_servers.py` | the per-turn `[MCP SERVERS]` block: the servers a session cannot use yet by state, what the model does about each, the bounded per-session record of what it was last told, and the call that builds the block again when the prompt is written |
-| `aws_access.py` | the `[AWS ACCESS]` note a chat gets once per context window (the first steps for AWS there), the whole note an agent without the `aws_access` tool gets, the shorter lines a Bot's own chat and a dispatch-only conductor get in its place, the one line a sub-agent's or a workflow step's fresh session gets on its first message, and the bounded per-session record that counts a session as told only when its turn landed |
+| `aws_access.py` | the `[AWS ACCESS]` note a chat gets once per context window (the first steps for AWS there), the whole note an agent without the `aws_access` tool gets, the shorter lines a Bot's own chat and a dispatch-only conductor get in its place, the one line a sub-agent's or a workflow step's fresh session gets on its first message (an agent that mounts no tool gets none of them), and the bounded per-session record that counts a session as told only when its turn landed |
 | `worker_mcp.py` | the `[WORKER MCP]` block a conductor or a Bot's own chat gets: its worker's MCP server names with one capped description each, Kiro Crew's own left out, and the bounded per-session record (a fixed-size digest) of the rows told, counted as told only when its turn landed |
 | `turn_message.py` | `ContextBuilder.build_message`: what one turn sends and in which order, the request boundary |
 | `turn_message_skills.py` | The turn's trigger-matched skill bodies and pointer lines, their dedup and delivery audit (`append_triggered_skills`, called from `build_message`) |

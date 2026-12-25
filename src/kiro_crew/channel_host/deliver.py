@@ -32,6 +32,7 @@ import logging
 import re
 import sys
 import unicodedata
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from kiro_crew.context_assembly.markers import _MULTIBYTE_TABLE, _is_marker_ignorable
@@ -394,6 +395,7 @@ async def deliver_to_session(
     initiator: str = "",
     verified: bool = False,
     owner: bool = False,
+    delivery_id: str = "",
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -425,9 +427,15 @@ async def deliver_to_session(
     or steers the running one, with the owner's provenance, as the owner's text
     typed into the chat does (``session_deliver.Origin.owner``); never under the
     launch flag, and never for anyone else's words.
+    *delivery_id* (with *admit*) names a message its source may hand over again: the
+    row it starts a turn with carries the id, and a chat that holds that row answers
+    True once the row is on disk, with no second turn. Before a turn starts the saved
+    chat is read too, without its archive: another tab of the session, or a long chat,
+    holds a window without the row.
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key, slot_history_key
     from kiro_crew.safety_override import safety_override
 
     state = get_state()
@@ -452,6 +460,19 @@ async def deliver_to_session(
     if slot is None or slot.is_closing:
         logger.debug("channel host: session %r is not open; the message waits", session_key)
         return False
+    # A receipt counts only in the session the message is for.
+    if delivery_id and effective_session_key(slot) != session_key:
+        return False
+    if delivery_id and _holds_delivery(slot.messages, delivery_id):
+        # A save that was refused may have cleared the mark while the row is still owed.
+        slot._dirty = True
+        return await _saved(state, slot, session_key)
+    if delivery_id:
+        if slot.running or crew_pause.holds_slot(slot):
+            return False  # It cannot start now, so the search can wait too.
+        key = slot_history_key(slot)
+        if await asyncio.to_thread(_row_on_disk, state.conversation_log, key, delivery_id):
+            return True
     # A session started with the workflow tools keeps them when the switch is
     # turned off, so its chat is held under a grant as well. Only a turn that
     # takes no grant waits for one to end: a listed sender's turn follows the
@@ -520,11 +541,34 @@ async def deliver_to_session(
                 owner=owner,
                 outside_text=not untrusted and not owner,
             ),
+            queue_meta=(
+                {session_deliver.DELIVERY_ID_META_KEY: delivery_id} if delivery_id else None
+            ),
             author=author,
         )
     if outcome not in (session_deliver.DELIVERED_TURN, session_deliver.DELIVERED_QUEUED):
         return False
     return await _saved(state, slot, session_key)
+
+
+def _holds_delivery(rows: Iterable[dict[str, Any]], delivery_id: str) -> bool:
+    from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
+
+    metas = (row.get("meta") for row in rows)
+    return any(isinstance(m, dict) and m.get(DELIVERY_ID_META_KEY) == delivery_id for m in metas)
+
+
+def _row_on_disk(log: Any, key: str, delivery_id: str) -> bool:
+    """Whether the saved chat *key* holds the row of *delivery_id*. Blocking.
+
+    Its current rows only. One that rotation has moved to the archive is not found, and
+    its message runs again: that needs a lost ack and a long chat in between.
+    """
+    if log is None:
+        return False
+    return bool(
+        log.read_newest_first(key, lambda rows: _holds_delivery(rows, delivery_id), chained=True)
+    )
 
 
 async def _steer_settled(slot: Any) -> None:
