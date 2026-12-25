@@ -822,6 +822,21 @@ class McpToolingProvider(Protocol):
         """
         ...
 
+    def mcp_call_meta(self, server: str, session_key: str) -> Dict[str, Optional[str]]:
+        """``params._meta`` keys the gateway sets on a ``tools/call`` to *server* for *session_key*.
+
+        WIRED: ``mcp_gateway.backend_stubs`` forwards every ``tools/call`` through
+        ``backend_wire._apply_edition_call_meta`` right after the caller-identity
+        strip. Each key returned here belongs to the gateway alone: it is first
+        removed from what the stub sent, then set when its value is a non-empty
+        string, so a stub can never name its own value. Return the key with
+        ``None`` to only remove it (for example while the caller's chat has no
+        value yet). *session_key* is the caller's session, ``""`` when the gateway
+        cannot name it. Called once per forwarded call on gatewayd's loop: keep it
+        cheap and never raise. The public Default returns ``{}``.
+        """
+        ...
+
     def launch_token_normalizer(self, token: str) -> str:
         """*token* (one argument of an MCP launch) with a known version folder folded.
 

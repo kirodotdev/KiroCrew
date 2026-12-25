@@ -220,6 +220,66 @@ def _strip_caller_meta(msg: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _edition_call_meta(server: str, session_key: str) -> dict[str, Optional[str]]:
+    """The edition's ``params._meta`` keys for a ``tools/call`` to *server* (``mcp_call_meta``).
+
+    ``{}`` from an edition without the hook, or one that fails or answers something
+    other than a mapping of non-empty string keys to a string or ``None``. Blocking
+    only as long as the hook is.
+    """
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    def _read() -> dict[str, Optional[str]]:
+        hook = getattr(current_context().mcp_tooling, "mcp_call_meta", None)
+        answer = hook(server, session_key) if callable(hook) else {}
+        if not isinstance(answer, dict):
+            return {}
+        return {
+            k: v
+            for k, v in answer.items()
+            if isinstance(k, str) and k and (v is None or isinstance(v, str))
+        }
+
+    return safe_context_call(
+        _read,
+        fallback_factory=dict,
+        log_message="mcp_call_meta lookup failed; adding no call meta",
+    )
+
+
+def _apply_edition_call_meta(
+    msg: dict[str, Any], server: str, session_key: str
+) -> dict[str, Any]:
+    """*msg* with the edition's call meta: each key it names is the gateway's alone.
+
+    Every key the hook returns is first removed from the stub's ``params._meta``,
+    so a value a stub forged never reaches the server; a key whose value is a
+    non-empty string is then set to it. ``tools/call`` only.
+    """
+    if msg.get("method") != "tools/call":
+        return msg
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        return msg
+    owned = _edition_call_meta(server, session_key)
+    if not owned:
+        return msg
+    meta_raw = params.get("_meta")
+    meta = dict(meta_raw) if isinstance(meta_raw, dict) else {}
+    for key, value in owned.items():
+        meta.pop(key, None)
+        if value:
+            meta[key] = value
+    params = dict(params)
+    if meta:
+        params["_meta"] = meta
+    else:
+        params.pop("_meta", None)
+    out = dict(msg)
+    out["params"] = params
+    return out
+
+
 # Maximum length of the error string carried in the per-call failure WARNING.
 # The point is a greppable breadcrumb an operator can anchor on, not the whole
 # payload; a multi-KB tool error would otherwise push the useful fields

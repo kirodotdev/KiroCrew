@@ -404,6 +404,9 @@ class DefaultMcpToolingProvider:
     def launch_token_normalizer(self, token: str) -> str:
         return token
 
+    def mcp_call_meta(self, server: str, session_key: str) -> Dict[str, Optional[str]]:
+        return {}
+
     def folder_free_mcp_servers(self) -> FrozenSet[str]:
         return frozenset()
 
