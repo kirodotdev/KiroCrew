@@ -34,7 +34,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     stamp_source_channels,
 )
 from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of, sole_user_segment
-from kiro_crew.shared_crew.turn_sender import merge as merge_senders
+from kiro_crew.shared_crew.turn_sender import of_retry
 from kiro_crew.wakatime.heartbeats import CADENCE_MIN_INTERVAL_SECS
 
 if TYPE_CHECKING:
@@ -203,22 +203,9 @@ def _queue_recovery(
         _directive_user_origin
     )
     # The teammate mark the same way, with who sent it: the retry of a teammate's turn
-    # in a session keeps the owner's turn rights it held while they are admitted.
-    # Every teammate whose words the turn ran rides with it too (one who steered it, or
-    # whose workflow's end it read), so the retry is checked against their access, but
-    # only where that cannot make the retry a teammate's: the owner's retry, or one no
-    # person sent. A person-sent turn that lost the teammate mark retries with none.
-    _teammate_turn = getattr(turn.slot, "_turn_teammate_sent", False) is True and bool(
-        _directive_user_origin
-    )
-    _recovery_teammate_origin: tuple[str, ...] = merge_senders(
-        getattr(turn.slot, "_turn_teammate_who", ()) if _teammate_turn else (),
-        (
-            getattr(turn.slot, "_turn_contributors", ())
-            if _teammate_turn or _recovery_owner_origin or not _directive_user_origin
-            else ()
-        ),
-    )
+    # in a session keeps the owner's turn rights it held while they are admitted, and
+    # rests on everyone the turn ran (``turn_sender.of_retry``).
+    _recovery_teammate_origin = of_retry(turn.slot, _directive_user_origin)
     _on_consumed = turn._on_consumed
     _on_irreversibly_consumed = turn._on_irreversibly_consumed
     _recovery_turn_id = turn._recovery_turn_id

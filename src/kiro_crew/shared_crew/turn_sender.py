@@ -48,6 +48,8 @@ __all__ = [
     "merge",
     "note_row",
     "of_conversation",
+    "of_follow_ups",
+    "of_retry",
     "of_row",
     "of_rows",
     "of_turn",
@@ -218,6 +220,24 @@ def steer_refused(slot: Any, undo: tuple[Any, Any] | None) -> None:
         setattr(slot, name, value)
 
 
+def of_retry(slot: Any, user_origin: object) -> Senders:
+    """Who a retry or recovery of *slot*'s running turn rests on, for its queue entry's
+    teammate mark: the teammate who sent a teammate's turn, and every teammate whose
+    words the turn ran (one who steered it, or whose workflow's end it read).
+
+    The latter only where that cannot make the retry a teammate's: a teammate's turn,
+    the owner's, or one no person sent (*user_origin* false). Another person's turn
+    retries with none: it takes no chat mode either way.
+    """
+    person = bool(user_origin)
+    teammate = getattr(slot, "_turn_teammate_sent", False) is True and person
+    owner = getattr(slot, "_turn_owner_sent", False) is True and person
+    return merge(
+        getattr(slot, "_turn_teammate_who", ()) if teammate else (),
+        getattr(slot, "_turn_contributors", ()) if teammate or owner or not person else (),
+    )
+
+
 def _row_mid(row: Any) -> str:
     meta = row.get("meta") if isinstance(row, dict) else None
     mid = meta.get("mid") if isinstance(meta, dict) else None
@@ -306,6 +326,16 @@ def run_steer_refused(info: Any, undo: tuple[Senders, Senders] | None) -> None:
     before it saw any of it. Left as it is when something else changed them since."""
     if undo is not None and getattr(info, "_spawn_senders", ()) == undo[1]:
         info._spawn_senders = undo[0]
+
+
+def of_follow_ups(info: Any, messages: Any) -> Senders:
+    """Who the continuation the queued follow-ups *messages* of the run *info* start rests
+    on: everyone the run rests on now (a teammate who steered it after a message was
+    queued included) and every asker. Its admission adds the conversation's earlier runs
+    (:func:`of_conversation`)."""
+    return merge(
+        getattr(info, "_spawn_senders", ()), *(getattr(m, "senders", ()) for m in messages)
+    )
 
 
 def of_conversation(agents: Any, conversation_key: str) -> Senders:

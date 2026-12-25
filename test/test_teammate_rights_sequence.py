@@ -1,0 +1,287 @@
+"""Random short orders of what moves a teammate's words, against a plain model of the rule.
+
+The rule (``shared_crew.turn_sender``): a turn or run rests on everyone whose words
+reached it, that list travels whole through every handoff, a refused text adds nobody,
+and every call asks again whether all of them are still admitted. :class:`_Model` is
+that rule over plain sets. Each step drives the code a handoff runs (a real steer into
+a real slot, the Continue's and the follow-up's own readers, the continuation's
+admission) and after every step the two must agree on whether the chat's turn and the
+sub-agent run hold the owner's rights.
+
+Fixed seeds, no sleeps. ``TEAMMATE_SEQUENCE_SEEDS`` runs more seeds locally.
+"""
+
+from __future__ import annotations
+
+import os
+import random
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from teammate_caller import enable_teammates
+
+from kiro_crew.dashboard import answering_mode, chat_delivery, deny_override
+from kiro_crew.shared_crew import ssm_invites, turn_sender
+from kiro_crew.subagent_manager.continuation import QueuedFollowUp
+from kiro_crew.subagent_parts import admission_surface
+
+OWNER = "owner"
+_INVITES = {"A": "a11ce0000001", "B": "b0b000000002"}
+KEY = {name: f"ssm:{invite}" for name, invite in _INVITES.items()}
+PEOPLE = (OWNER, "A", "B")
+SEEDS = range(int(os.environ.get("TEAMMATE_SEQUENCE_SEEDS", "300")))
+STEPS = 14
+
+
+@pytest.fixture(autouse=True)
+def _both_admitted(_floor_monkeypatch):
+    enable_teammates(_floor_monkeypatch)
+    _floor_monkeypatch.setattr(
+        ssm_invites, "_cache", {invite: {"secret_sha256": "x"} for invite in _INVITES.values()}
+    )
+
+
+def _sender(person: str) -> tuple[str, ...]:
+    return () if person == OWNER else (KEY[person],)
+
+
+@dataclass
+class _Model:
+    """The rule over sets: who each piece of work rests on, and who is admitted."""
+
+    admitted: dict[str, bool] = field(default_factory=lambda: {"A": True, "B": True})
+    turn: set[str] | None = None
+    last: set[str] | None = None
+    queue: list[set[str]] = field(default_factory=list)
+    run: set[str] | None = None
+    run_off: bool = False
+    follow_ups: list[tuple[set[str], bool]] = field(default_factory=list)
+
+    def holds(self, people: set[str]) -> bool:
+        return all(self.admitted[p] for p in people)
+
+    def run_follows(self) -> bool:
+        return self.run is not None and not self.run_off and self.holds(self.run)
+
+
+class _World:
+    """The real slot, run and queue the steps act on."""
+
+    def __init__(self) -> None:
+        from kiro_crew.dashboard.state import _ChatSlot
+
+        self.slot = _ChatSlot("chat-1")
+        self.client = MagicMock(supports_steer=True, steer_needs_loss_recovery=False)
+        self.slot._acp_client = self.client
+        self.queue: list[dict] = []
+        self.run: SimpleNamespace | None = None
+        self.follow_ups: list[QueuedFollowUp] = []
+        self.agents: dict[str, SimpleNamespace] = {}
+        self.state = SimpleNamespace(subagents=SimpleNamespace(_agents=self.agents))
+        self.texts = 0
+
+    def text(self) -> str:
+        self.texts += 1
+        return f"words {self.texts}"
+
+    def start(self, owner: bool, teammate: tuple[str, ...], entries: list[dict]) -> None:
+        """A turn opens as ``turn_entry`` opens it: its marks, then who it rests on."""
+        slot = self.slot
+        slot._turn_user_sent = True
+        slot._turn_owner_sent = owner
+        slot._turn_teammate_sent = (
+            bool(teammate) and not owner and deny_override.is_teammate_session(slot)
+        )
+        turn_sender.start_turn(slot, teammate, entries)
+        row = slot.append("user", self.text(), "msg msg-u", broadcast=False)
+        slot._turn_row = row
+        turn_sender.note_row(slot, row, turn_sender.of_turn(slot))
+
+    def end(self) -> None:
+        """A turn ends as ``queue_cycle`` ends it."""
+        slot = self.slot
+        turn_sender.row_noted_at_end(slot)
+        slot._turn_row = None
+        slot._turn_owner_sent = slot._turn_teammate_sent = slot._turn_user_sent = False
+        slot._turn_teammate_who = slot._turn_contributors = ()
+        slot._turn_foreign_steered = False
+        slot._pending_steers.clear()
+
+    def drain(self, entries: list[dict]) -> None:
+        """The queue drain's reduction of a batch (``queue_drain``), then the turn."""
+        owner = all(e.get("_directive_owner_origin") is True for e in entries)
+        teammate = (
+            turn_sender.merge(*(e.get("_directive_teammate_origin") for e in entries))
+            if not owner
+            and all(
+                e.get("_directive_owner_origin") is True or e.get("_directive_teammate_origin")
+                for e in entries
+            )
+            else ()
+        )
+        self.start(owner, teammate, entries)
+
+
+def _entry(person: str) -> dict:
+    return {
+        "_directive_owner_origin": person == OWNER,
+        "_directive_teammate_origin": _sender(person),
+    }
+
+
+async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]) -> None:
+    slot = world.slot
+    # Only someone admitted can send anything: a removed teammate's request is refused.
+    person = rng.choice([p for p in PEOPLE if p == OWNER or model.admitted[p]])
+    teammate = rng.choice(("A", "B"))
+    ops = ["revoke", "readmit"]
+    if model.turn is None:
+        ops += ["send"] + (["continue"] if model.last is not None else [])
+    else:
+        ops += ["send", "steer", "end", "retry"] + (["spawn"] if model.run is None else [])
+    if model.run is not None:
+        ops += ["run-steer", "follow-up"] + (["dispatch"] if model.follow_ups else [])
+    op = rng.choice(ops)
+    accepted = rng.random() < 0.5
+    log.append(f"{op}({person if op not in ('revoke', 'readmit') else teammate}, {accepted})")
+
+    if op == "send" and model.turn is None:
+        world.start(person == OWNER, _sender(person), [])
+        model.turn = {person} - {OWNER}
+    elif op == "send":
+        world.queue.append(_entry(person))
+        model.queue.append({person} - {OWNER})
+    elif op == "steer":
+        world.client.steer = AsyncMock(return_value=accepted)
+        outcome = await chat_delivery.steer_into_running_turn(
+            MagicMock(),
+            slot,
+            world.text(),
+            user_origin=True,
+            owner_origin=person == OWNER,
+            teammate_origin=_sender(person),
+        )
+        if outcome == chat_delivery.STEER_UNAVAILABLE:
+            # The route queues a steer the turn refused: it runs as its own turn.
+            world.queue.append(_entry(person))
+            model.queue.append({person} - {OWNER})
+        else:
+            assert accepted, outcome
+            model.turn |= {person} - {OWNER}
+    elif op == "end":
+        world.end()
+        model.last, model.turn = model.turn, None
+        if world.queue:
+            entries, world.queue = world.queue, []
+            world.drain(entries)
+            model.turn = set().union(*model.queue)
+            model.queue = []
+    elif op == "retry":
+        # A recovery: the turn's own retry entry (``turn_ledgers``), drained next.
+        entry = {
+            "_directive_owner_origin": slot._turn_owner_sent is True,
+            "_directive_teammate_origin": turn_sender.of_retry(slot, True),
+        }
+        world.end()
+        world.drain([entry])
+        model.last = None
+    elif op == "continue":
+        # ``continue_turn``: the entry names everyone the continued turn ran.
+        reached = turn_sender.of_rows(slot, slot.messages)
+        assert reached is not None, "this process saw every row"
+        world.drain(
+            [
+                {
+                    "_directive_owner_origin": person == OWNER,
+                    "_directive_teammate_origin": turn_sender.merge(_sender(person), reached),
+                }
+            ]
+        )
+        model.turn = model.last | ({person} - {OWNER})
+    elif op == "spawn":
+        follows = deny_override.turn_follows_chat_mode(slot)
+        world.run = SimpleNamespace(
+            id="r0",
+            conversation_key="",
+            app="",
+            done=False,
+            _deny_follows_chat_mode=follows,
+            _spawn_senders=turn_sender.of_turn(slot) if follows else (),
+        )
+        world.agents.clear()
+        world.agents["r0"] = world.run
+        world.follow_ups = []
+        model.run, model.run_off, model.follow_ups = set(model.turn), not follows, []
+    elif op == "run-steer":
+        # ``run_control``: the run rests on the steerer once the text may reach it.
+        undo = turn_sender.run_steered(world.run, _sender(person))
+        if not accepted:
+            turn_sender.run_steer_refused(world.run, undo)
+        else:
+            model.run |= {person} - {OWNER}
+    elif op == "follow-up":
+        follows = answering_mode.run_follows(world.run)
+        senders = turn_sender.merge(world.run._spawn_senders, _sender(person))
+        with deny_override.spawn_mode(None, follows, senders):
+            world.follow_ups.append(QueuedFollowUp.asked_now(world.text()))
+        model.follow_ups.append((model.run | ({person} - {OWNER}), model.run_follows()))
+    elif op == "dispatch":
+        # The run ended; its follow-ups start one continuation of its conversation.
+        old = world.run
+        new_id = f"r{len(world.agents)}"
+        follows = all(m.follows_chat_mode for m in world.follow_ups)
+        with deny_override.spawn_mode(
+            None, follows, turn_sender.of_follow_ups(old, world.follow_ups)
+        ):
+            senders = admission_surface._take_spawn_senders(
+                SimpleNamespace(_agents=world.agents), new_id, False, "subagent:r0"
+            )
+        old.done = True
+        world.run = SimpleNamespace(
+            id=new_id,
+            conversation_key="subagent:r0",
+            app="",
+            done=False,
+            _deny_follows_chat_mode=follows,
+            _spawn_senders=senders,
+        )
+        world.agents[new_id] = world.run
+        world.follow_ups = []
+        model.run = model.run.union(*(people for people, _ in model.follow_ups))
+        model.run_off = not all(f for _, f in model.follow_ups)
+        model.follow_ups = []
+    elif op == "revoke":
+        ssm_invites._cache.pop(_INVITES[teammate], None)  # type: ignore[union-attr]
+        # A revoke inside Crew also ends the chat mode of every run they started for good
+        # (``routes_invites.drop_revoked_grants``).
+        deny_override.stop_revoked_runs_following(world.state)
+        model.admitted[teammate] = False
+        if model.run is not None and not model.holds(model.run):
+            model.run_off = True
+    elif op == "readmit":
+        ssm_invites._cache[_INVITES[teammate]] = {"secret_sha256": "x"}  # type: ignore[index]
+        model.admitted[teammate] = True
+
+
+def _check(world: _World, model: _Model, log: list[str]) -> None:
+    where = " -> ".join(log)
+    if model.turn is not None:
+        assert deny_override.turn_is_owners(world.slot) is model.holds(
+            model.turn
+        ), f"turn resting on {sorted(model.turn)}: {where}"
+    if model.run is not None:
+        assert (
+            answering_mode.run_follows(world.run) is model.run_follows()
+        ), f"run resting on {sorted(model.run)}: {where}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", SEEDS)
+async def test_every_order_rests_on_whose_words_reached_it(seed: int) -> None:
+    rng = random.Random(seed)
+    world, model, log = _World(), _Model(), []
+    for _ in range(STEPS):
+        await _step(rng, world, model, log)
+        _check(world, model, log)

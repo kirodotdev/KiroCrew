@@ -1559,14 +1559,9 @@ class ContinuationCoordinator(ManagerComponent):
         from kiro_crew.dashboard import deny_override
 
         follows = all(getattr(m, "follows_chat_mode", False) is True for m in messages)
-        from kiro_crew.shared_crew.turn_sender import merge
+        from kiro_crew.shared_crew.turn_sender import of_follow_ups
 
-        # Everyone the run rests on now (a teammate who steered it after a message was
-        # queued included) and every asker; the continuation's admission adds the
-        # conversation's earlier runs (``turn_sender.of_conversation``).
-        senders = merge(
-            getattr(info, "_spawn_senders", ()), *(getattr(m, "senders", ()) for m in messages)
-        )
+        senders = of_follow_ups(info, messages)
         chat_state = deny_override.SPAWN_DASHBOARD_STATE.get()
         # A continuation run executes on its root conversation, so the follow-up is a
         # continuation of the root: dispatched by the root id, it shares the root's busy
