@@ -372,6 +372,8 @@ async def _follow_default(
     model: str = "auto",
     agent_pin: str = "",
     memory_mode: str = "persistent",
+    gate_on: bool = True,
+    gate: Any = None,
 ) -> tuple[dict, Any]:
     from kiro_crew.dashboard import chat_follow_default as follow
     from kiro_crew.dashboard.state import SlotOrigin
@@ -402,6 +404,7 @@ async def _follow_default(
             "kiro_crew.config.loader.resolve_agent_tier_model",
             lambda *_a, **_kw: agent_pin,
         ),
+        patch.object(gate_mod, "is_enabled", gate or (lambda *_a, **_kw: gate_on)),
     ):
         async with TestClient(TestServer(as_owner(app))) as client:
             count = await (await client.get("/f")).json()
@@ -471,7 +474,83 @@ async def test_a_chat_on_a_model_follows_a_routed_default_onto_routing(
         memory_mode=memory_mode,
     )
     assert count["count"] == 1
+    assert count["routed_default"] is (landed[0] == "auto")
     assert (chat.model, chat.jev_route) == landed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "gate_on", "agent_pin"),
+    [("model-a", False, ""), ("auto", False, ""), ("auto", True, "model-pinned")],
+    ids=["gate refuses a chat on a model", "gate refuses a chat on auto", "agent pins a model"],
+)
+async def test_a_chat_lands_where_a_new_chat_would_start_unrouted(
+    tmp_path, model, gate_on, agent_pin
+):
+    count, chat = await _follow_default(
+        _make_state(tmp_path),
+        routed_default=True,
+        jev_route=False,
+        model=model,
+        gate_on=gate_on,
+        agent_pin=agent_pin,
+    )
+    assert count["count"] == 1
+    assert count["routed_default"] is False
+    assert (chat.model, chat.jev_route) == ("", False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "gate_on", "agent_pin"),
+    [("model-a", False, ""), ("auto", False, ""), ("auto", True, "model-pinned")],
+    ids=["gate refuses a chat on a model", "gate refuses a chat on auto", "agent pins a model"],
+)
+async def test_a_closed_chat_lands_where_a_new_chat_would_start_unrouted(
+    tmp_path, model, gate_on, agent_pin
+):
+    line = tmp_path / "dashboard_chat-2-100.jsonl"
+    head = {"_type": "metadata", "created_at": "2026-08-01T00:00:00", "origin": "user"}
+    rows = [
+        {**head, "model": model},
+        {"role": "user", "content": "hi", "ts": "2026-08-01T00:00:01"},
+    ]
+    line.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    count, _ = await _follow_default(
+        _make_state(tmp_path),
+        routed_default=True,
+        model="model-b",
+        gate_on=gate_on,
+        agent_pin=agent_pin,
+    )
+    assert count["count"] == 2
+    assert count["routed_default"] is False
+    assert json.loads(line.read_text(encoding="utf-8").splitlines()[0])["model"] == ""
+
+
+@pytest.mark.asyncio
+async def test_each_chat_lands_on_its_own_sessions_gate_answer(tmp_path):
+    line = tmp_path / "dashboard_chat-2-100.jsonl"
+    head = {"_type": "metadata", "created_at": "2026-08-01T00:00:00", "origin": "user"}
+    rows = [
+        {**head, "model": "model-a"},
+        {"role": "user", "content": "hi", "ts": "2026-08-01T00:00:01"},
+    ]
+    line.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    asked: set[str] = set()
+
+    def gate(_point: str, *, session_key: str = "", **_kw: Any) -> bool:
+        asked.add(session_key)
+        return session_key == "dashboard:chat-1-100"
+
+    count, chat = await _follow_default(
+        _make_state(tmp_path), routed_default=True, model="model-a", gate=gate
+    )
+    assert asked == {"dashboard:chat-1-100", "dashboard:chat-2-100"}
+    assert count["count"] == 2
+    assert count["routed_default"] is True
+    assert chat.model == "auto"
+    assert json.loads(line.read_text(encoding="utf-8").splitlines()[0])["model"] == ""
 
 
 @pytest.mark.asyncio
@@ -489,14 +568,17 @@ async def test_a_closed_chat_on_a_model_follows_a_routed_default_onto_auto(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_the_count_says_the_default_is_routed_and_a_switch_refuses_the_confirm(tmp_path):
+@pytest.mark.parametrize("switched", ["on", "gate"], ids=["default changed", "gate closed"])
+async def test_the_count_says_the_default_is_routed_and_a_switch_refuses_the_confirm(
+    tmp_path, switched
+):
     from kiro_crew.dashboard import chat_follow_default as follow
     from kiro_crew.dashboard.state import SlotOrigin
 
     state = _make_state(tmp_path)
     chat = state.get_or_create_slot("chat-1-100", origin=SlotOrigin.USER)
     chat.model = "model-a"
-    routed = {"on": True}
+    routed = {"on": True, "gate": True}
     real_load = follow.KiroCrewConfig.load
 
     def load(*a: Any, **kw: Any) -> Any:
@@ -513,10 +595,11 @@ async def test_the_count_says_the_default_is_routed_and_a_switch_refuses_the_con
         patch.object(follow.KiroCrewConfig, "load", load),
         patch("kiro_crew.config.loader.overlay_pins", lambda *_k: False),
         patch("kiro_crew.config.loader.resolve_agent_tier_model", lambda *_a, **_kw: ""),
+        patch.object(gate_mod, "is_enabled", lambda *_a, **_kw: routed["gate"]),
     ):
         async with TestClient(TestServer(as_owner(app))) as client:
             count = await (await client.get("/f")).json()
-            routed["on"] = False
+            routed[switched] = False
             resp = await client.post("/f", json={"digest": count["digest"]})
     assert count["routed_default"] is True
     assert resp.status == 409
