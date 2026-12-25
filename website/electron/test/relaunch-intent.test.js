@@ -46,6 +46,6 @@ test("the Quit handler sends userStop only when the quit is not a relaunch, and 
   assert.match(main, /watchRelaunch\(app\);/);
   assert.match(
     main,
-    /gateway\.stopOnQuit\(\{\s*userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching\(\),\s*restart: isRelaunching\(\),\s*\}\);/,
+    /gateway\.stopOnQuit\(\{\s*userStop: !quittingForUpdate && !osSessionEnding && !quitBySignal && !isRelaunching\(\),\s*restart: isRelaunching\(\),\s*\}\);/,
   );
 });

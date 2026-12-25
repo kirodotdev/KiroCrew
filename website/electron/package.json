@@ -358,6 +358,7 @@
       "folder-pick.js",
       "session-lock.js",
       "session-end-stop.js",
+      "signal-quit.js",
       "display-journal.js",
       "permission-handler.js",
       "browser-view.js",
