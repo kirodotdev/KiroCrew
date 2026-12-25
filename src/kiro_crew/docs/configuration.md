@@ -48,11 +48,11 @@ decode as UTF-8 is ignored, not decoded, and the load log, the start report and
 a refused save name the line and column of the first bad byte; a file saved as
 UTF-16 or UTF-32 with a byte-order mark (Windows PowerShell 5.1's `>`, Notepad's
 "Unicode") is named as such, with the fix: choose UTF-8 as the encoding in a
-text editor. On Linux, where a hand edit of `config.json` is held for review
-until `kirocrew config pending` applies it, an unreadable file serves the
-copy you last approved instead: those settings stay in effect, the log says
-only that the file is missing or unreadable, and `kirocrew config pending`
-lists the change. A file that names a key twice (a section pasted in twice) still
+text editor. On a Linux host where the agent sandbox seals the file and keeps a copy
+you approved, an unreadable file serves that approved copy instead: those
+settings stay in effect, the log says only that the file is missing or
+unreadable, and `kirocrew config pending` lists the change and prints the
+`kirocrew config pending apply` command that applies it. A file that names a key twice (a section pasted in twice) still
 loads, but only the last copy of each repeated key is read: for a file up to
 256 KiB the load log warns, naming each repeated key by its dotted path (up to
 ten), never its value. A larger file is not checked for repeats: the log says
@@ -1405,7 +1405,7 @@ The decision model and the provider it calls; see [Decisions](decisions.md).
 
 ### Resource limits
 
-OS resource limits applied to processes the gateway spawns. Each is unset by default. The four `RLIMIT_*` keys set POSIX rlimits on the tool and build processes the gateway spawns: unset, `max_open_files` applies a built-in 1024 and the other three leave the inherited limit. An ACP session host gets none of them: it raises its open-file soft limit to the inherited hard limit and keeps the other three inherited. The cgroup keys (every other key but `xdist_auto_cap`) size the systemd scope each agent runtime runs in and the agents slice they share (Linux; `max_processes` and `max_memory_mb` also fill the Windows Job object): unset, they use the module defaults each row names. On Linux they apply only where cgroup-v2 scopes work: a pure cgroup-v2 mount, the `memory` and `pids` controllers delegated to your user slice, `systemd-run` and a reachable systemd user manager. When any of those is missing, no scope or slice limit is set and the gateway log warns. The slice keys (`max_total_*`) also need the gateway's update of the agents slice to succeed: a failed update is logged, and then only the per-scope limits hold. `cpu_weight` and `max_cpu_percent` also need the `cpu` controller delegated; without it neither is emitted.
+OS resource limits applied to processes the gateway spawns. Each is unset by default. The four `RLIMIT_*` keys set POSIX rlimits on the tool and build processes the gateway spawns: unset, `max_open_files` applies a built-in 1024 and the other three leave the inherited limit. An ACP session host gets none of them: it raises its open-file soft limit to the inherited hard limit and keeps the other three inherited. The cgroup keys (every other key but `xdist_auto_cap`) size the systemd scope each agent runtime runs in and the agents slice they share (Linux; `max_processes` and `max_memory_mb` also fill the Windows Job object): unset, they use the module defaults each row names. On Linux they apply only where cgroup-v2 scopes work: a pure cgroup-v2 mount, the `memory` and `pids` controllers delegated to your user slice, `systemd-run` and a reachable systemd user manager. When any of those is missing, no scope or slice limit is set and the gateway log warns. The slice keys (`max_total_*`) take effect only when the gateway's update of the agents slice succeeds: a failed update is logged and leaves the slice's limits as they were. A pod's gateway updates its own child slice, and fills the shared parent slice's limits only where they are unset. Every key here is read from `config.json` alone: a value set only in `config.local.json` does not reach these limits. `cpu_weight` and `max_cpu_percent` also need the `cpu` controller delegated; without it neither is emitted.
 
 | Key | Description | Default |
 |-----|-------------|---------|
