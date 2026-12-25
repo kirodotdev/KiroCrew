@@ -33,6 +33,7 @@ from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import mcp_servers as _mcp_servers
 from kiro_crew.context_assembly import member as _member
 from kiro_crew.context_assembly import sections as _sections
+from kiro_crew.context_assembly import session_start as _session_start
 from kiro_crew.context_assembly import store_admission as _store_admission
 from kiro_crew.context_assembly import tool_names as _tool_names
 from kiro_crew.context_assembly import turn as _turn
@@ -1109,6 +1110,10 @@ def build_message(
     # mapping excludes and an unmapped custom agent cannot receive a block
     # its session-start context never contained.
     if (not is_new_session or reinject_on_resume) and needs_reinjection:
+        # The agent prompt points at this line as its clock, and a Bot's as the zone of
+        # each time it reports. A resume or an agent switch has sent it above.
+        if not is_new_session and not _switched:
+            parts.append(_session_start.current_date_block())
         if not minimal_context:
             # The notice naming what the caller withheld went with the session start
             # too. The caller's own groups: the notice is about its choice alone.
@@ -1164,6 +1169,20 @@ def build_message(
             _ledger_part = _turn.ledger_reinjection_part(session_key, text)
             if _ledger_part:
                 parts.append(_ledger_part)
+        # How a member's DM chat hands work to a worker is session-start text too.
+        # Ahead of the member section, as at session start; a minimal start has none.
+        if not minimal_context:
+            from kiro_crew.config import load_memo
+
+            _mode_block = _member.operating_mode_part(
+                load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
+                mode=mode,
+                session_key=session_key,
+                dispatch_mounted=member_dispatch_mounted,
+                agent_label=agent or "kirocrew",
+            )
+            if _mode_block:
+                parts.append(ctx._neutralize_structural_markers(_mode_block))
         # Member identity is session-start context too, so a compaction
         # dropped it along with the skills index: without this, the next
         # turn of a member DM thread runs with no identity, no working
