@@ -17,6 +17,7 @@ pending.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -296,10 +297,130 @@ def test_both_platform_scripts_and_the_skill_agree_on_the_status_file() -> None:
         assert "restart-status" in path.read_text(encoding="utf-8"), path.name
 
 
+_CONSTRAINED_LANGUAGE_TYPES = frozenset(
+    {
+        "array",
+        "bool",
+        "char",
+        "datetime",
+        "hashtable",
+        "int",
+        "int64",
+        "long",
+        "regex",
+        "string",
+        "timespan",
+    }
+)
+
+
+def _powershell_code_lines() -> list[tuple[str, str]]:
+    lines = [
+        ("do-restart.ps1", line) for line in PS_SCRIPT.read_text(encoding="utf-8").splitlines()
+    ]
+    skill = SKILL_DOC.read_text(encoding="utf-8")
+    for block in re.findall(r"```powershell\n(.*?)```", skill, flags=re.S):
+        lines.extend(("SKILL.md", line) for line in block.splitlines())
+    return [
+        (name, line.split("#", 1)[0]) for name, line in lines if not line.lstrip().startswith("#")
+    ]
+
+
+def test_powershell_restart_steps_use_only_constrained_language_types() -> None:
+    refused = []
+    for name, line in _powershell_code_lines():
+        for type_name in re.findall(r"\[([A-Za-z_][\w.`,\[\]]*?)(?:\[\])?\]", line):
+            if type_name.lower().removeprefix("system.") not in _CONSTRAINED_LANGUAGE_TYPES:
+                refused.append((name, type_name, line.strip()))
+        if re.search(r"\bNew-Object\b", line, flags=re.I):
+            refused.append((name, "New-Object", line.strip()))
+    assert not refused, refused
+
+
+def _powershell_shells() -> list[str | None]:
+    found: list[str | None] = [
+        path for path in (shutil.which(name) for name in ("powershell", "pwsh")) if path
+    ]
+    return found or [None]
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="drives the Windows helper script with PowerShell"
+)
+@pytest.mark.xdist_group(name="gateway_restart_windows_powershell")
+@pytest.mark.parametrize(
+    "shell", _powershell_shells(), ids=lambda p: os.path.basename(p or "none").lower()
+)
+@pytest.mark.parametrize("language_mode", ["FullLanguage", "ConstrainedLanguage"])
+def test_windows_script_records_the_status_in_either_language_mode(
+    tmp_path: Path, shell: str | None, language_mode: str
+) -> None:
+    if shell is None:
+        pytest.skip("no PowerShell on this host")
+    from installer_test_helpers import run_bounded
+
+    crew_home = tmp_path / "crew-home"
+    logs = crew_home / "logs"
+    script = str(PS_SCRIPT).replace("'", "''")
+    command = (
+        "$gp = @(Get-ExecutionPolicy -Scope MachinePolicy; Get-ExecutionPolicy -Scope UserPolicy)"
+        " | Where-Object { \"$_\" -ne 'Undefined' } | Select-Object -First 1; "
+        "'policy=' + $gp; "
+        f"try {{ $ExecutionContext.SessionState.LanguageMode = '{language_mode}' }} catch {{ }}; "
+        "'mode=' + $ExecutionContext.SessionState.LanguageMode; "
+        f"if ($ExecutionContext.SessionState.LanguageMode -ne '{language_mode}' "
+        "-or \"$gp\" -in 'AllSigned', 'Restricted') { exit 0 }; "
+    )
+    for exit_status in (0, 3):
+        stub = tmp_path / f"kirocrew-{exit_status}.cmd"
+        stub.write_bytes(f"@echo stub-restart-output %*\r\n@exit /b {exit_status}\r\n".encode())
+        bin_path = str(stub).replace("'", "''")
+        status = str(logs / f"restart-status.777.{exit_status}").replace("'", "''")
+        command += (
+            f"& '{script}' -KirocrewBin '{bin_path}' -DelaySec 0 -StatusFile '{status}'; "
+            f"'rc{exit_status}=' + $LASTEXITCODE; "
+        )
+    env = dict(os.environ)
+    env["KIROCREW_HOME"] = str(crew_home)
+    system_root = os.environ.get("SYSTEMROOT", r"C:\Windows")
+    env["PATH"] = os.pathsep.join(
+        [os.path.dirname(shell), os.path.join(system_root, "System32"), system_root]
+    )
+    result = run_bounded(
+        [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
+        env=env,
+        cwd=str(tmp_path),
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    policy = re.search(r"^policy=(\w*)", result.stdout, flags=re.M)
+    mode = re.search(r"^mode=(\w*)", result.stdout, flags=re.M)
+    assert policy and mode, result.stdout + result.stderr
+    if policy.group(1) in {"AllSigned", "Restricted"}:
+        pytest.skip(f"Group Policy {policy.group(1)} keeps {shell} from loading the script")
+    if mode.group(1) != language_mode:
+        pytest.skip(f"{shell} stays in {mode.group(1)} on this host")
+    for exit_status in (0, 3):
+        assert f"rc{exit_status}={exit_status}" in result.stdout, result.stdout + result.stderr
+        attempt = logs / f"restart-status.777.{exit_status}"
+        assert attempt.read_text(encoding="utf-8").strip() == str(exit_status)
+        log = Path(f"{attempt}.log").read_text(encoding="utf-8")
+        assert f"exit={exit_status}" in log
+        assert "stub-restart-output restart" in log
+
+
+def test_windows_script_tests_paths_literally() -> None:
+    calls = re.findall(r"Test-Path\b[^)\n]*", PS_SCRIPT.read_text(encoding="utf-8"))
+    assert calls and all("-LiteralPath" in call for call in calls), calls
+
+
+def test_windows_policy_check_comes_before_the_monitor_request() -> None:
+    procedure = SKILL_DOC.read_text(encoding="utf-8").split("## Procedure", 1)[1]
+    assert procedure.index("Get-ExecutionPolicy -List") < procedure.index("`monitor_start`")
+
+
 def _resume_monitor_bounds() -> tuple[int, int, int]:
     """``interval_secs``, ``max_cycles`` and ``max_runtime_secs`` from the skill's monitor."""
-    import re
-
     text = SKILL_DOC.read_text(encoding="utf-8")
     block = text[text.index("monitor_start(") : text.index(")\n```", text.index("monitor_start("))]
 
