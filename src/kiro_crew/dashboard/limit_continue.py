@@ -417,6 +417,8 @@ async def api_chat_slot_limit_continue(request: web.Request) -> web.Response:
         app_row_replay_refused,
     )
 
+    # Read first: from the check of the slot down to ``arm`` there is no await.
+    sent, dropped = await _sent_reset_at(request)
     marks, _unread = await archived_prefix.continued_request_marks(
         getattr(state, "conversation_log", None), slot, str(getattr(state, "owner_id", "") or "")
     )
@@ -429,7 +431,6 @@ async def api_chat_slot_limit_continue(request: web.Request) -> web.Response:
     reset_at = limit_reset_of(slot.messages)
     if reset_at is None:
         return _declined("this chat does not end on a usage limit that names a reset time")
-    sent, dropped = await _sent_reset_at(request)
     if sent is not None and abs(sent - reset_at) >= _SAME_INSTANT_SECS:
         return _declined("the reset time sent is not the one this chat's limit names")
     if reset_at <= time.time():

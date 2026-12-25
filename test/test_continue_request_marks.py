@@ -15,7 +15,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
 from kiro_crew import history as history_module
-from kiro_crew.dashboard import card_send
+from kiro_crew.dashboard import archived_prefix, card_send
 from kiro_crew.dashboard import chat_handlers as ch
 from kiro_crew.dashboard import limit_continue, prompt_above
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
@@ -274,18 +274,33 @@ async def test_an_armed_continue_is_judged_again_when_it_fires(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_chat_closed_during_the_check_is_not_armed(tmp_path, monkeypatch):
-    from kiro_crew.dashboard import archived_prefix
+@_PATHS
+@pytest.mark.parametrize("how", ["gone", "empty", "cut", "damaged"])
+async def test_an_apps_row_that_was_read_decides(tmp_path, monkeypatch, refused, how):
+    """The turn's opener cannot be read; an app's row that could be read still counts."""
+    steer = _user({**_APP, **_STEER})
+    state, slot = _chat(tmp_path, [_user(), steer], long_turn=True, tools_last=True)
+    (segment,) = _rotate(state, slot, monkeypatch, keep=602)
+    _damage(how, segment)
+    assert await refused(state, slot) is True
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("module", "step"),
+    [(archived_prefix, "continued_request_marks"), (limit_continue, "_sent_reset_at")],
+    ids=["marks", "body"],
+)
+async def test_a_chat_closed_during_the_check_is_not_armed(tmp_path, monkeypatch, module, step):
     state, slot = _chat(tmp_path, [_user()], long_turn=False)
     slot.append("error", "limit", "msg", meta={"kind": "usage_limit", "reset_at": _LATER})
-    judge = archived_prefix.continued_request_marks
+    awaited = getattr(module, step)
 
     async def closes(*args):
         del state._slots[slot.key]
-        return await judge(*args)
+        return await awaited(*args)
 
-    monkeypatch.setattr(archived_prefix, "continued_request_marks", closes)
+    monkeypatch.setattr(module, step, closes)
     arm = MagicMock()
     monkeypatch.setattr(limit_continue, "arm", arm)
     app = _make_app(state)
