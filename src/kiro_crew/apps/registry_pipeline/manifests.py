@@ -379,6 +379,7 @@ async def _fetch_app_manifest(
                 "--branch",
                 branch,
                 "--single-branch",
+                "--",
                 git_url,
                 tmp_root,
             ]
