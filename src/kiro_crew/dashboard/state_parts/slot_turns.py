@@ -536,6 +536,7 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._subagent_delivery_pending = {}
     self._pending_context = []
     self._inflight_merge_contexts = []
+    self._desktop_run = ()
     self._deferred_notes = []
     # Note ids whose remaining delivery obligation ended without a row-based
     # retirement: rebind drops and committed plain notes restored from disk.

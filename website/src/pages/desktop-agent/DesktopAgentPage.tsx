@@ -30,7 +30,7 @@ import { ApprovalCard, ApprovalNotices, approvalSaid } from './DesktopAgentAppro
 import { Reply, StepList } from './DesktopAgentStepList'
 import { stepLabel } from './desktopAgentSteps'
 import { useIslandDocument, useIslandFit, type IslandSize } from './useIslandWindow'
-import { islandEnding, useIslandView } from './useIslandView'
+import { endingStays, islandEnding, useIslandView } from './useIslandView'
 import { useDesktopAgentOpen } from './useDesktopAgentOpen'
 import { useOrbReveal } from './useOrbReveal'
 import { useFocusCarry } from './useFocusCarry'
@@ -170,7 +170,8 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // While the microphone is on the status line says so, and the opened run
   // still shows how it ended (`ran`).
   const runKey = panelStatusKey(state, live, false, hasFeed, panel.stopping)
-  const ran = state && !live && hasFeed && !(runKey !== null && UNAVAILABLE_KEYS.has(runKey)) ? islandEnding(state.run.reason, feed.steps, failure) : null
+  const reason = feed.ending ?? state?.run.reason ?? ''
+  const ran = state && !live && hasFeed && !(runKey !== null && UNAVAILABLE_KEYS.has(runKey)) ? islandEnding(reason, feed.steps, failure) : null
   const endedAs = listening ? null : ran
   const mood = markMood(ghostMood(statusKey, live), endedAs)
   const status = endedAs
@@ -196,7 +197,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
     replyLast: feed.replyLast,
     inView,
     request: feed.request ?? '',
-    reason: state?.run.reason ?? '',
+    reason,
     failure,
     alert: alert || panel.liveVoiceStopped,
     cardUp,
@@ -273,7 +274,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const revealed = faceRuling(faceState('mark', panel, { stopping, revealed: true })).run
   const reveal = useOrbReveal(inView && ((face === 'orb' && pinned) || (face === 'mark' && panel.run === 'running' && revealed?.line === 'step')), face === 'orb')
   // The button that hides the panel is on this face, as each face draws it.
-  const hides = face === 'orb' ? pinned && !panel.sendsHeard : faceRuling(faceState(opened ? 'opened' : face, panel, { notDone: view.ending === 'not-done' })).hide
+  const hides = face === 'orb' ? pinned && !panel.sendsHeard : faceRuling(faceState(opened ? 'opened' : face, panel, { notDone: endingStays(view.ending) })).hide
   const hideTip = useHideTip(inView && hides, face)
   const orb: OrbState = {
     live,

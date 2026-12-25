@@ -60,7 +60,8 @@ import { HideButton, HideTipLine } from './DesktopAgentHide'
 import { buttonIn, faceRuling, faceState, type FaceLine } from './faceRuling'
 import { actAs } from './desktopAgentActs'
 import { carryAs } from './useFocusCarry'
-import type { IslandViewState } from './useIslandView'
+import { markWordKey } from './desktopAgentIsland'
+import { endingStays, type IslandViewState } from './useIslandView'
 
 /** A press the face takes. */
 export interface CapsulePress {
@@ -285,12 +286,12 @@ function EndingWords({ view }: { view: IslandViewState }) {
     return <span aria-hidden="true" className="text-[13px] font-medium text-text-strong" data-testid="desktop-agent-chip-word">{i18nT('desktopAgent.panel.status_done')}</span>
   }
   if (ending === 'stopped') return <span aria-hidden="true" className="text-[13px] text-text" data-testid="desktop-agent-chip-word">{i18nT('desktopAgent.panel.status_stopped')}</span>
-  const notDone = <span aria-hidden="true" className="font-medium text-danger-text" data-testid="desktop-agent-chip-word">{i18nT('desktopAgent.panel.step_not_done')}</span>
-  if (!caption) return <span className="text-[13px]">{notDone}</span>
+  const word = <span aria-hidden="true" className={`font-medium ${ending === 'needs-you' ? 'text-text-strong' : 'text-danger-text'}`} data-testid="desktop-agent-chip-word">{i18nT(markWordKey('stopped', false, ending))}</span>
+  if (!caption) return <span className="text-[13px]">{word}</span>
   // The reason reads in full, up to three lines, as a reply does.
   return (
     <div className="line-clamp-3 text-[13px] leading-[18px]">
-      {notDone}
+      {word}
       <span className="text-muted" data-testid="desktop-agent-caption">{` · ${caption}`}</span>
     </div>
   )
@@ -323,10 +324,10 @@ export interface MarkProps {
 export function Mark({ panel, view, slot, status, step, stopping, still, press, revealed: revealing = false, alert = '', orbRef }: MarkProps) {
   const { live } = panel
   const ending = live ? null : view.ending
-  const { run, voice, kept, hide } = faceRuling(faceState('mark', panel, { notDone: ending === 'not-done', stopping, caption: Boolean(view.caption), revealed: revealing, still }))
+  const { run, voice, kept, hide } = faceRuling(faceState('mark', panel, { notDone: endingStays(ending), stopping, caption: Boolean(view.caption), revealed: revealing, still }))
   const line = run?.line ?? 'none'
   // A reply, or a not done ending's reason, takes up to three lines.
-  const wraps = (ending === 'done' || ending === 'not-done') && Boolean(view.caption)
+  const wraps = (ending === 'done' || endingStays(ending)) && Boolean(view.caption)
   const resume = buttonIn(run, 'resume')
   // The voice's stop in the run's own row. Both stops keep their words; what
   // gives way is the level bars, then the row grows to the widest face.

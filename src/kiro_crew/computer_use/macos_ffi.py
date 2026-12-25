@@ -130,6 +130,8 @@ _ERR_NOT_BUILT = (
     "macOS could not create the input events for this {gesture}, so nothing was sent. "
     "It is safe to try again."
 )
+#: The caller took its permission back between two characters: whole ones only went out.
+_ERR_TEXT_STOPPED = "typing was stopped after {typed} of {total} character(s)"
 #: Each typed character is its own gesture. The ones before it went out whole, and it
 #: was not sent at all, so the model can type exactly the rest.
 _ERR_TEXT_CUT_SHORT = (
@@ -424,7 +426,13 @@ def post_text(pid: int, text: str) -> None:
     short accept the same way. Building every event of the string first would make the
     NULL case refuse with nothing typed too, but it would hold two events per character
     at once.
+
+    A fast run's text passes ``structured.gate`` first, and ``structured.may_type`` is asked
+    right before each character's key-down, once its events are built. A no stops typing there,
+    with no key held, and the refusal says how many characters were typed.
     """
+    from kiro_crew.computer_use import structured
+
     libs = _frameworks()
     try:
         encoded = [char.encode("utf-16-le") for char in text]
@@ -434,6 +442,7 @@ def post_text(pid: int, text: str) -> None:
             "nothing was sent"
         ) from exc
     total = len(encoded)
+    structured.gate(acts=False)
     for typed, units in enumerate(encoded):
         buf = (c_uint16 * (len(units) // 2)).from_buffer_copy(units)
 
@@ -446,6 +455,8 @@ def post_text(pid: int, text: str) -> None:
         )
         try:
             with _built(libs, (True, False), build, refusal) as built:
+                if not structured.may_type():
+                    raise ComputerUseError(_ERR_TEXT_STOPPED.format(**where))
                 _post_built(
                     built,
                     lambda _is_down, event: libs.cg.CGEventPostToPid(int(pid), event),
@@ -1018,6 +1029,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_settable_opt,
         ax_setup_click,
         ax_str,
+        ax_switch_opt,
         ax_system_wide,
         ax_timed_out,
         ax_window_id,

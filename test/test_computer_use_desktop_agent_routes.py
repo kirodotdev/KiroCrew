@@ -24,6 +24,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from teammate_caller import enable_teammates, publish_teammate
 
 from kiro_crew.computer_use import desktop_agent, policy
+from kiro_crew.computer_use.desktop_agent import ask
 from kiro_crew.computer_use.desktop_agent import hold as hold_mod
 from kiro_crew.computer_use.desktop_agent import identity
 from kiro_crew.computer_use.types import AppRef
@@ -365,6 +366,30 @@ async def test_an_ask_opens_the_desktop_chat_and_seats_the_request(panel: _Panel
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "send_id"),
+    [
+        ({"send_id": "7f3c-1"}, "7f3c-1"),
+        ({}, None),
+        ({"send_id": ""}, None),
+        ({"send_id": 7}, None),
+        ({"send_id": "a b\n"}, None),
+        ({"send_id": "x" * 500}, None),
+    ],
+)
+async def test_an_ask_is_left_only_for_the_message_it_names(
+    panel: _Panel, body: "dict[str, Any]", send_id: "str | None"
+) -> None:
+    """Without the id of the message to come no fast run can start, not even for an ask
+    left before; the ask itself is answered as ever."""
+    ask.leave(ask.Ask(hold_mod.RunState(), 0.0, "earlier"))
+    status, _body = await panel.call("POST", f"{BASE}/ask", body)
+    assert status == 200
+    left = ask._newest
+    assert (left.send_id if left is not None else None) == send_id
+
+
+@pytest.mark.asyncio
 async def test_the_state_frame_is_the_owner_envelope_around_the_state(panel: _Panel) -> None:
     """The frame is the hub's ``{"type", "data"}`` envelope, ``data`` the State a read answers."""
     await panel.call("POST", f"{BASE}/ask")
@@ -526,6 +551,31 @@ async def test_summon_keeps_the_front_app_for_the_next_ask(panel: _Panel, monkey
     assert "Front app: Notes" in content
     assert "Front window: Groceries" in content
     assert f"Screen: {mod.SCREEN_TEXT_ONLY}" in content
+
+
+@pytest.mark.asyncio
+async def test_summon_does_not_wait_for_the_decision_model(panel: _Panel, monkeypatch) -> None:
+    from kiro_crew.dashboard import desktop_run
+
+    started, let_go = asyncio.Event(), asyncio.Event()
+
+    async def warm(_session_key: str) -> None:
+        started.set()
+        await let_go.wait()
+
+    async def read() -> None:
+        return None
+
+    monkeypatch.setattr(desktop_run, "warm", warm)
+    monkeypatch.setattr(mod, "_read_front_app", read)
+    try:
+        async with asyncio.timeout(30):
+            answered = await panel.client.post(f"{BASE}/summon")
+            await started.wait()
+        assert answered.status == 200
+    finally:
+        let_go.set()
+    await panel.drain()
 
 
 @pytest.mark.asyncio

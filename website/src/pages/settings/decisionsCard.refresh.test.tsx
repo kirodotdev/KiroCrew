@@ -50,7 +50,7 @@ interface Saved {
 const START: Saved = {
   enabled: true, agreed: HOSTED, configured: HOSTED, share: 100, judge: 'auto', judgeModel: '', tier: '', history: 0,
   refused: [],
-  granted: { tool_args: false, compaction: false, memory_text: false, nudge_evidence: false, desktop_text: false, browser: true, browser_images: true },
+  granted: { tool_args: false, compaction: false, memory_text: false, nudge_evidence: false, desktop_text: false, desktop_app_text: false, browser: true, browser_images: true },
 }
 
 let saved: Saved
@@ -115,7 +115,7 @@ beforeEach(() => {
   vi.spyOn(api, 'saveDecisionsConsent').mockImplementation(async value => {
     saved.enabled = value === true
     if (saved.enabled) saved.agreed = saved.configured
-    else for (const scope of ['tool_args', 'compaction', 'memory_text', 'nudge_evidence', 'desktop_text']) saved.granted[scope] = false
+    else for (const scope of ['tool_args', 'compaction', 'memory_text', 'nudge_evidence', 'desktop_text', 'desktop_app_text']) saved.granted[scope] = false
     return consentBody()
   })
   vi.spyOn(api, 'saveDecisionsScope').mockImplementation(async (scope, value) => {

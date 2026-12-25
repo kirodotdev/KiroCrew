@@ -82,7 +82,7 @@ export interface FaceState {
   still: boolean
   /** A run that is over left steps or a reply: New leaves them. */
   over: boolean
-  /** The run on this face is over and did not get done. */
+  /** The run on this face is over and waits for the person (`endingStays`). */
   notDone: boolean
   /** Words a capture heard go by themselves once they are written down. */
   sendsHeard: boolean
