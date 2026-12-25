@@ -66,6 +66,19 @@ The electron-builder configuration lives in
   derives the `.desktop` file's name and `StartupWMClass` from the same value,
   so the three agree by construction instead of by coincidence. Overriding
   `StartupWMClass` by hand breaks that agreement.
+- The AppImage writes its own user launcher at startup
+  (`website/electron/linux-desktop-integration.js`). A desktop entry has no
+  environment key, so when the app runs with `FUSERMOUNT_PROG` set, the
+  launcher's `Exec` line starts with `/usr/bin/env "FUSERMOUNT_PROG=<path>"`; a host
+  whose `fusermount3` is not on the `PATH` needs it to mount the AppImage. The
+  value is carried only when it is the absolute path of a regular file the user
+  can execute and has no control characters. The private manifest remembers the
+  last usable value, so a later start without a usable one keeps it while that
+  file stays executable.
+  An AppImage whose own path contains `=` is started through `/usr/bin/sh -c`,
+  because `env` would read that path as an assignment. The full paths of `env`
+  and `sh` come from the fixed system folders, never from the `PATH`; when one
+  that the line needs is not there, the launcher is written without the variable.
 - `deb.depends` declares alternatives (`libgtk-3-0 | libgtk-3-0t64`) because
   Ubuntu 24.04's 64-bit `time_t` transition renamed several libraries.
   ALSA lists the t64 package first, `libasound2t64 | libasound2 (>= 1.0.17)`:
