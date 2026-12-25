@@ -1343,6 +1343,7 @@ class TestAcquireBackendOrder:
         await _settle()
         assert admission.gate.in_flight == 0
         assert admission.gate.snapshot()["outcomes"]["success"] == 1
+        await admission.close()
 
     @pytest.mark.asyncio
     async def test_one_command_with_two_declared_envs_is_two_launch_identities(
@@ -1361,9 +1362,12 @@ class TestAcquireBackendOrder:
         key_a = dataclasses.replace(base, effective_env_hash="env-a")
         key_b = dataclasses.replace(base, effective_env_hash="env-b")
         envs = {"env-a": {"ACCOUNT": "a"}, "env-b": {"ACCOUNT": "b"}}
+        exited = asyncio.Event()
 
         async def fake_spawn(**kwargs: Any) -> Backend:
-            return _fake_backend()
+            backend = _fake_backend()
+            backend.process.wait = exited.wait
+            return backend
 
         monkeypatch.setattr(gw, "spawn_backend", fake_spawn)
         monkeypatch.setattr(gw, "_declared_env_to_forward", lambda k: envs[k.effective_env_hash])
@@ -1377,6 +1381,9 @@ class TestAcquireBackendOrder:
         assert got_a.launch_env_hash == launch_approval.env_fingerprint({"ACCOUNT": "a"})
         assert got_b.launch_env_hash == launch_approval.env_fingerprint({"ACCOUNT": "b"})
         assert got_a.launch_env_hash != got_b.launch_env_hash
+        exited.set()
+        await _settle()
+        assert admission.budget.procs_in_use == 0
         await admission.close()
 
     @pytest.mark.asyncio
