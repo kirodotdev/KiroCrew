@@ -36,6 +36,7 @@ from handlers_mcp_coverage_helpers import (
 )
 
 from conftest import host_abs
+from kiro_crew.apps import dependency_ledger
 from kiro_crew.dashboard.handlers import mcp as mcp_mod
 from kiro_crew.mcp_discovery import McpServerInfo
 
@@ -782,11 +783,13 @@ class TestRemove:
             return_value=SimpleNamespace(ok=True, message="gone")
         )
         monkeypatch.setattr(_shared, "_capability_manager", lambda: mgr)
+        dependency_ledger.record_person_install("capability/mcp/srv", "capability.mcp")
 
         _write_global(sandbox, {"srv": {"command": "x"}})
         resp = await mcp_mod.api_mcp_remove(_request({"name": "srv"}))
         assert resp.status == 200
         mgr.uninstall_mcp.assert_awaited_once_with("srv")
+        assert dependency_ledger.get_entry("capability/mcp/srv") is None
 
     @pytest.mark.asyncio
     async def test_a_commented_global_config_is_refused_before_the_uninstall(

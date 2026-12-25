@@ -410,6 +410,18 @@ def _app_declares_backend(app_name: str) -> bool:
     return bool(getattr(getattr(manifest, "backend", None), "entryPoint", ""))
 
 
+def _release_app_dependencies(app_name: str) -> None:
+    """Only the gateway uninstalls dependencies, so an app removed out here keeps them all."""
+    from kiro_crew.apps.dependency_ledger import release_dependencies
+
+    warning = release_dependencies(app_name)
+    if warning:
+        print(
+            f"⚠️  {warning} To retry, run this command again with no gateway running.",
+            file=sys.stderr,
+        )
+
+
 def _warn_backend_not_stopped(app_name: str) -> None:
     """Report that a file-only uninstall could not stop the app's backend."""
     print(
@@ -1104,6 +1116,7 @@ def _handle_app(args: argparse.Namespace) -> None:
             cleanup = discard_app_session_pointers(args.name)
             print(f"✅ {result.message}")
             _print_pointer_cleanup(args.name, cleanup)
+            _release_app_dependencies(args.name)
             if declares_backend or recorded_port is not None:
                 _warn_backend_not_stopped(args.name)
             if not deregistered:
@@ -1124,6 +1137,7 @@ def _handle_app(args: argparse.Namespace) -> None:
             # it runs here rather than only on the success path.
             if _app_already_gone(result):
                 _print_pointer_cleanup(args.name, discard_app_session_pointers(args.name))
+                _release_app_dependencies(args.name)
             print(f"❌ {result.error}", file=sys.stderr)
             sys.exit(1)
 

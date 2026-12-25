@@ -16,10 +16,11 @@ from __future__ import annotations
 import json
 import logging
 import time
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Collection, Iterator
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
@@ -140,14 +141,16 @@ def _resolve_key(ledger: dict[str, Any], dep_key: str) -> str:
     """Return the key *dep_key* is actually stored under in *ledger*.
 
     Prefers the canonical key; falls back to the legacy spelling only when the
-    canonical one is absent and the legacy one is present.
+    canonical one is absent and the legacy one is present, then to a key that differs
+    only in case: to a manager that ignores case, that is the same dependency.
     """
     if dep_key in ledger:
         return dep_key
     legacy = _legacy_key(dep_key)
     if legacy is not None and legacy in ledger:
         return legacy
-    return dep_key
+    folded = dep_key.casefold()
+    return next((k for k in ledger if canonical_dep_key(k).casefold() == folded), dep_key)
 
 
 @dataclass
@@ -162,6 +165,10 @@ class LedgerEntry:
     #: Was it on the machine before an app installed it? ``None``: not known, the
     #: row is from a build that does not write this key.
     preexisting: bool | None = None
+    #: Set, to a new value each time, when a person keeps the dependency at an uninstall
+    #: or installs it from the dashboard.
+    #: The row then stays with no owner, so an install that began before the keep sees it.
+    kept: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -171,16 +178,20 @@ class LedgerEntry:
         }
         if self.preexisting is not None:
             data["preexisting"] = self.preexisting
+        if self.kept is not None:
+            data["kept"] = self.kept
         return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> LedgerEntry:
         preexisting = data.get("preexisting")
+        kept = data.get("kept")
         return cls(
             installedBy=list(data.get("installedBy", [])),
             installedAt=str(data.get("installedAt", "")),
             type=str(data.get("type", "")),
             preexisting=preexisting if isinstance(preexisting, bool) else None,
+            kept=kept if isinstance(kept, str) else None,
         )
 
 
@@ -239,8 +250,26 @@ def _read_ledger(*, strict: bool = False) -> dict[str, Any]:
         return _read_ledger_unlocked(strict=strict)
 
 
+def kept_marks(*, strict: bool = False) -> dict[str, str]:
+    """The ``kept`` mark of each marked row, for an install to pass to :func:`record_install`.
+
+    Read them BEFORE listing what is installed: a mark that is new by the time the
+    install is recorded then means the person kept the dependency in between.
+    """
+    return {
+        canonical_dep_key(key): raw["kept"]
+        for key, raw in _read_ledger(strict=strict).items()
+        if isinstance(raw, dict) and raw.get("kept")
+    }
+
+
 def record_install(
-    dep_key: str, app_name: str, dep_type: str, *, preexisting: bool | None = None
+    dep_key: str,
+    app_name: str,
+    dep_type: str,
+    *,
+    preexisting: bool | None = None,
+    kept_before: str | None = None,
 ) -> bool:
     """Record that an app installed a dependency; True once it is written.
 
@@ -249,9 +278,13 @@ def record_install(
     cannot be read is left as it is, records nothing and returns False.
 
     *preexisting* says whether the dependency was there before this install. ``False``
-    always lands on the row: the app's install created it, whatever an earlier owner
-    found. ``True`` lands only on a new row, because on an owned one the dependency
-    may be there thanks to that owner.
+    lands on the row, whatever an earlier owner found, because the app's install created
+    it. The exception is a row whose ``kept`` mark is not *kept_before*, the one it had
+    when the install began: a dependency kept meanwhile is the person's. An older mark
+    ends with ``False``, since the person removed what they had kept. ``True`` lands
+    only on a new row, because on an owned one the dependency may be there thanks to
+    that owner. A row that spells the id in another case only gains the owner: a manager
+    that tells the two apart has two dependencies.
     """
     with _locked_ledger():
         try:
@@ -269,8 +302,10 @@ def record_install(
             if app_name not in installed_by:
                 installed_by.append(app_name)
                 entry["installedBy"] = installed_by
-            if preexisting is False:
+            same_spelling = canonical_dep_key(key) == dep_key
+            if preexisting is False and same_spelling and entry.get("kept") in (None, kept_before):
                 entry["preexisting"] = False
+                entry.pop("kept", None)
         else:
             ledger[key] = LedgerEntry([app_name], _now_iso(), dep_type, preexisting).to_dict()
         _write_ledger_unlocked(ledger)
@@ -278,10 +313,45 @@ def record_install(
     return True
 
 
+def record_person_install(dep_key: str, dep_type: str) -> None:
+    """Record that the person installed a dependency themselves, so no app's uninstall removes it.
+
+    Marks its row ``kept``, in whatever case an app spelled the id. With no row it writes one
+    with no owner: an uninstall that let go of the row may still be about to remove the
+    dependency, and reads the ledger again first. Raises when the ledger is unreadable.
+    """
+    with _locked_ledger():
+        ledger = _read_ledger_unlocked(strict=True)
+        same = [k for k in ledger if canonical_dep_key(k).casefold() == dep_key.casefold()]
+        for key in same or [dep_key]:
+            row = ledger.setdefault(key, LedgerEntry([], _now_iso(), dep_type).to_dict())
+            row.update(preexisting=True, kept=uuid.uuid4().hex)
+        _write_ledger_unlocked(ledger)
+
+
+def record_person_uninstall(dep_key: str) -> None:
+    """Drop the row :func:`record_person_install` wrote, once the person removed the dependency.
+
+    A row that an app is on stays, for that app.
+    """
+    with _locked_ledger():
+        ledger = _read_ledger_unlocked(strict=True)
+        gone = [
+            key
+            for key, row in ledger.items()
+            if canonical_dep_key(key) == dep_key and row.get("kept") and not row.get("installedBy")
+        ]
+        for key in gone:
+            del ledger[key]
+        if gone:
+            _write_ledger_unlocked(ledger)
+
+
 def record_uninstall(dep_key: str, app_name: str) -> None:
     """Remove an app's reference to a dependency.
 
-    If the ``installedBy`` list becomes empty, the entry is deleted entirely.
+    If the ``installedBy`` list becomes empty, the entry is deleted entirely, unless a
+    person kept the dependency.
     """
     with _locked_ledger():
         ledger = _read_ledger_unlocked()
@@ -292,7 +362,7 @@ def record_uninstall(dep_key: str, app_name: str) -> None:
         installed_by = entry.get("installedBy", [])
         if app_name in installed_by:
             installed_by.remove(app_name)
-        if not installed_by:
+        if not installed_by and not entry.get("kept"):
             del ledger[key]
         else:
             entry["installedBy"] = installed_by
@@ -359,12 +429,14 @@ def classify_and_clean_for_uninstall(
     - Shared deps, and deps that were there before this app, have the current app
       removed from ``installedBy``.
     - Other user-installed deps are untouched.
+    - A dep in *keep_specific*, in any case, that this app owned keeps its row, marked
+      ``kept``.
 
     Returns the same classification dict as :func:`classify_for_uninstall`. A
     ledger that cannot be read is left as it is and every dep classifies as
     user-installed, so nothing is removed.
     """
-    keep = set(keep_specific or [])
+    keep = {k.casefold() for k in keep_specific or []}
     with _locked_ledger():
         try:
             ledger = _read_ledger_unlocked(strict=True)
@@ -374,44 +446,87 @@ def classify_and_clean_for_uninstall(
             )
             return _classify_deps(app_name, declared_deps, {})
         result = _classify_deps(app_name, declared_deps, ledger)
+        # Looked up before any row goes: a repeated id would then find another app's row.
+        rows = {dep_key: _resolve_key(ledger, dep_key) for dep_key in declared_deps}
 
         # Update ledger for removable deps
         for dep in result["removable"]:
-            dep_key = _resolve_key(ledger, dep["id"])
+            dep_key = rows[dep["id"]]
             uncleanable = _is_uncleanable(str(dep.get("type", "")))
-            if dep["id"] in keep or uncleanable:
+            kept = dep["id"].casefold() in keep
+            if kept or uncleanable:
                 # Either the user chose to keep this dep, or nothing can clean it
                 # up. Drop this app's ownership so it classifies as
                 # "user installed" next time (no orphaned reference).
-                entry = ledger.get(dep_key)
-                if entry:
-                    installed_by = entry.get("installedBy", [])
-                    if app_name in installed_by:
-                        installed_by.remove(app_name)
-                    entry["installedBy"] = installed_by
-                    # An emptied row is normally pruned — but for an UNCLEANABLE
-                    # type the row is the only remaining record that the package
-                    # was installed at all (KiroCrew has no operation to remove
-                    # it), so retain it ownerless instead of orphaning the package.
-                    if not installed_by and not uncleanable:
-                        del ledger[dep_key]
+                _drop_owner(ledger, dep_key, app_name, kept=kept)
                 continue
             ledger.pop(dep_key, None)
 
         # Update ledger for deps that stay installed (remove this app's reference)
         for dep in result["shared"] + result["userInstalled"]:
-            dep_key = _resolve_key(ledger, dep["id"])
-            entry = ledger.get(dep_key)
-            if entry and app_name in entry.get("installedBy", []):
-                installed_by = entry["installedBy"]
-                installed_by.remove(app_name)
-                if not installed_by:
-                    del ledger[dep_key]
-                else:
-                    entry["installedBy"] = installed_by
+            kept = dep["id"].casefold() in keep
+            _drop_owner(ledger, rows[dep["id"]], app_name, kept=kept)
 
         _write_ledger_unlocked(ledger)
     return result
+
+
+def _drop_owner(ledger: dict[str, Any], dep_key: str, app_name: str, *, kept: bool) -> bool:
+    """Take *app_name* off a row and prune the row when nobody is left; True if it was on it.
+
+    With *kept*, the person keeps the dependency: no later uninstall removes it, neither
+    by another owner nor by an app whose install is running now. The row stays for that.
+    An ownerless row of an uncleanable type stays, unless the dependency was there first:
+    Kiro Crew cannot remove that package, so the row is the only record of its install.
+    """
+    entry = ledger.get(dep_key)
+    owners = entry.get("installedBy") if isinstance(entry, dict) else None
+    if not isinstance(entry, dict) or not isinstance(owners, list) or app_name not in owners:
+        return False
+    owners.remove(app_name)
+    uncleanable = _is_uncleanable(str(entry.get("type", "")))
+    if kept and not uncleanable:
+        entry["preexisting"] = True
+        entry["kept"] = uuid.uuid4().hex
+    elif not owners and (
+        entry.get("preexisting") is True if uncleanable else not entry.get("kept")
+    ):
+        del ledger[dep_key]
+    return True
+
+
+def release_dependencies(app_name: str, keep: Collection[str] | None = None) -> str | None:
+    """Drop *app_name* from every row it still owns, once the app is gone.
+
+    An owner left behind would make a dependency the app's again after a reinstall, and
+    the person may have replaced it by then. Every row counts, not only what the manifest
+    declares now: an earlier version may have declared more. *keep* names what the person
+    keeps, in any case (``None``: all of it), which then stays when any other app that
+    uses it goes, even one being installed now. Never raises; returns a warning when the
+    ledger could not be updated.
+    """
+    names = None if keep is None else {k.casefold() for k in keep}
+    try:
+        with _locked_ledger():
+            ledger = _read_ledger_unlocked(strict=True)
+            dropped = [
+                _drop_owner(
+                    ledger,
+                    key,
+                    app_name,
+                    kept=names is None or canonical_dep_key(key).casefold() in names,
+                )
+                for key in list(ledger)
+            ]
+            if any(dropped):
+                _write_ledger_unlocked(ledger)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Dependencies of %s not released: %s", app_name, exc)
+        return (
+            f"The dependency ledger could not be updated ({exc}), so if {app_name} is "
+            f"installed again, uninstalling it may remove dependencies that stay installed now."
+        )
+    return None
 
 
 def _was_there_before(dep_key: str, entry: LedgerEntry) -> bool:
@@ -437,7 +552,8 @@ def _classify_deps(
     user_installed: list[dict[str, Any]] = []
 
     for dep_key in declared_deps:
-        raw = ledger.get(_resolve_key(ledger, dep_key))
+        key = _resolve_key(ledger, dep_key)
+        raw = ledger.get(key)
         if not raw:
             user_installed.append({
                 "id": dep_key,
@@ -461,7 +577,8 @@ def _classify_deps(
                 "usedBy": others,
                 "reason": f"Also used by {', '.join(others)}",
             })
-        elif _was_there_before(dep_key, entry):
+        # A row in another case is no proof that an app installed this spelling.
+        elif canonical_dep_key(key) != dep_key or _was_there_before(dep_key, entry):
             user_installed.append({
                 "id": dep_key,
                 "type": entry.type,
