@@ -11231,7 +11231,8 @@
         "kas_route_lead": "{{route}} {{message}}",
         "resource_wake_budget_paused": "La suscripción al recurso {{subscription}} en {{server}} alcanzó sus {{limit}} activaciones del {{day}} (UTC) y queda en pausa hasta el siguiente día UTC. Las actualizaciones de mientras tanto se agrupan en una sola activación después de la pausa.",
         "terminal_output_not_queued_full": "Pega la salida del comando en tu mensaje si el agente la necesita.",
-        "terminal_output_not_queued_secret": "Pega tú mismo la salida si el agente la necesita. Parecía una contraseña o una clave."
+        "terminal_output_not_queued_secret": "Pega tú mismo la salida si el agente la necesita. Parecía una contraseña o una clave.",
+        "program_wake_failed": "Este bot no pudo completar la solicitud de tu programa (ref: {{ref}}) y no volverá a intentarlo. Revisa lo que ya hizo y haz que tu programa la envíe de nuevo."
       },
       "turnBlock": {
         "earlier_step_many": "{{count}} pasos anteriores",

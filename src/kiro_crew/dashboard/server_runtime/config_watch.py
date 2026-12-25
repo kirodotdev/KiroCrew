@@ -265,6 +265,12 @@ def _register_config_watch(
         crew_mode_migration.schedule_on_config_change(state, getattr(change, "new", None))
         state.push_refresh("agents")
 
+    def _recheck_owner_wakes(change: ConfigChange) -> None:
+        # A Bot that was deleted or lost its approval mode ends the wakes it holds.
+        from kiro_crew.dashboard.crew_api_owner_bot_wake import recheck
+
+        recheck(state)
+
     async def _apply_terminal_enabled(change: ConfigChange) -> None:
         # Off the applier, like the provider switch: ending a shell can wait seconds
         # for it to exit, and the watcher cancels an applier after 10 s.
@@ -530,6 +536,7 @@ def _register_config_watch(
             callback=_alarm_crewmate_harness_fallback,
             name="crewmate.harness_fallback",
         ),
+        live.subscribe("agents", callback=_recheck_owner_wakes, name="owner_bot_wakes"),
         live.subscribe(
             "dashboard.browser_local_origins",
             "browser",
