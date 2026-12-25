@@ -3,6 +3,7 @@
 Feature: app-sdk-gateway-hooks
 Properties 7, 8: Discovery finds valid manifests with correct classification.
 """
+# guard-tier: not a member -- the one test that globbed the shipped manifests itself is gone
 from __future__ import annotations
 
 import json
