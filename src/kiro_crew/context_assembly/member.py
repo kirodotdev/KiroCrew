@@ -762,8 +762,12 @@ def build_v2_essentials(
     soul_override: tuple[str, bool] | None = None,
     own_library: bool = True,
     own_worker: bool = False,
+    recalls: bool = True,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
+
+    ``recalls`` says whether the session's agent can call ``memory_recall``; the
+    on-demand memory note names it and is left out otherwise.
 
     ``soul_override``, when given, is a Soul save's candidate ``(text, voice)``,
     built in place of the stored Soul so the save can be refused when it would
@@ -983,15 +987,16 @@ def build_v2_essentials(
                 body = entry["content"]
             if body.strip() and body.strip() != empty.strip():
                 documents.append((str(path), body))
-        documents.append(
-            (
-                "on-demand memory",
-                "For a specific earlier fact, decision or experience, call memory_recall "
-                "with a precise question. Use only the returned relevant snippets and "
-                "their sources. No search runs automatically; skip recall when the "
-                "current conversation already answers the question.",
+        if recalls:
+            documents.append(
+                (
+                    "on-demand memory",
+                    "For a specific earlier fact, decision or experience, call memory_recall "
+                    "with a precise question. Use only the returned relevant snippets and "
+                    "their sources. No search runs automatically; skip recall when the "
+                    "current conversation already answers the question.",
+                )
             )
-        )
     # Guides first, then folder steering into what is left. Every guide
     # sits before ``folder_insert_at`` and the notice is appended last, so the
     # insertion point moves back by exactly the number left out.

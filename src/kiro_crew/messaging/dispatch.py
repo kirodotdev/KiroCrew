@@ -105,6 +105,7 @@ from kiro_crew.messaging.dispatch_tools import (
     _without_deny_reason,
     build_auto_approve,
     build_tool_gate,
+    toolless_prompt_agent,
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE, DirectiveConsumer, TurnDriver
 from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
@@ -786,6 +787,7 @@ class ChannelTurns:
         # operator's. Decided here, on the shared seam, so no adopter can set the
         # flag and forget the agent that gives it teeth.
         session_agent = TOOLLESS_TURN_AGENT if deny_all_tools else bot_start.get("agent", agent)
+        prompt_agent = await toolless_prompt_agent(agent) if deny_all_tools else None
         crew: dict[str, str] = (
             {} if deny_all_tools or not bot_start else {"crew_agent": bot_start["crew_agent"]}
         )
@@ -1264,7 +1266,8 @@ class ChannelTurns:
                     is_new,
                     session_key,
                     channel_id=asker.conversation_id,
-                    agent=agent,
+                    agent=TOOLLESS_TURN_AGENT if deny_all_tools else agent,
+                    prompt_agent=prompt_agent,
                     memory_store=memory_store,
                     resumed=resumed,
                     needs_reinjection=needs_reinjection,
