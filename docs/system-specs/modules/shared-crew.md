@@ -236,6 +236,13 @@ bearer link (`_caller_bounds` lends no lifetime), and `/api/auth/me` reports
 `auth_method: tailnet_direct`. A `Tailscale-User-*` header is never read here.
 Browsers get the refusal as a page, everything else as JSON.
 
+The owner's own request through `tailscale serve` takes the same owner shape without
+a token (`tailnet_serve_owner.admit`: kernel-proved daemon client whose holding process the proof names (macOS), `whois` login on the
+allowlist and equal to the owner's login, trust opted in and readable, a connection serve reached over its HTTP handler, not the machine's own address, no sign-in link, valid session cookie or app credential, no internal secret), so
+the MagicDNS name signs the owner in as the direct address does. A teammate or a
+tagged node behind serve still presents a token. Detail:
+[dashboard-token-auth § tailscale serve](dashboard-token-auth.md#tailscale-serve-the-owner-needs-no-token).
+
 `whois` is not run per HTTP request. It runs once per connection and is cached per
 `ip:port` for `WHOIS_TTL_SECS` (30 s; a failure for 2 s; at most
 `WHOIS_CACHE_MAX_ENTRIES` entries). A WebSocket upgrade always asks again, and an
@@ -269,7 +276,8 @@ Supported topologies:
 |---|---|---|
 | Direct tailnet listener (off by default), Linux | yes, by stable user id | `whois`, no token |
 | Direct tailnet listener, macOS and Windows | yes (code path, unverified on those systems) | same |
-| `tailscale serve` to loopback, Linux with `tailscaled` as root, macOS with the standalone Tailscale app's root network extension | yes, by login | token plus derived set |
+| `tailscale serve` to loopback, Linux with `tailscaled` as root | yes, by login | token plus derived set |
+| `tailscale serve` to loopback, macOS with the standalone Tailscale app's root network extension | yes, by login | token plus derived set; no token for the owner's own login on another device while `tailnet_direct` is on ([dashboard-token-auth § tailscale serve](dashboard-token-auth.md#tailscale-serve-the-owner-needs-no-token)) |
 | `tailscale serve` to loopback, Windows, Linux with a non-root `tailscaled`, a macOS daemon running as the gateway's user, the macOS App Store build | no, Unattributed | token plus derived set |
 | Widened bind reached on a tailnet address | yes, by login, attribution only | token |
 

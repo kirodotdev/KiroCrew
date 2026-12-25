@@ -110,3 +110,22 @@ def _forget_crew_api_chat_places():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _reset_serve_owner_connections():
+    """Start each test with no connection remembered as reached over serve's HTTP handler.
+
+    The verdict is keyed by the connection and comes from a daemon read a test mocks.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.tailnet_serve_owner")
+        if module is not None:
+            module._connections.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
