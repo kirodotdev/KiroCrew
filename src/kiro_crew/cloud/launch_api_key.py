@@ -129,10 +129,11 @@ class ApiKeySignin:
             # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure - logs the job id and the error class only
             logger.info("Kiro API key hand-over for %s failed (%s)", job.id, type(exc).__name__)
             return
-        self.signed_in = bool(getattr(result, "ok", False))
-        self.pod_key_sent = (
-            self.signed_in and bool(extra) and bool(getattr(result, "pod_key", False))
-        )
+        saved = bool(getattr(result, "ok", False))
+        # Saved but not used: the host's own sign-in still comes first, and that order
+        # is the owner's to keep, so the step is not done.
+        self.signed_in = saved and not getattr(result, "not_used", False)
+        self.pod_key_sent = saved and bool(extra) and bool(getattr(result, "pod_key", False))
         detail = str(getattr(result, "detail", "") or "")
         self.detail = SIGNED_IN_DETAIL if self.signed_in else (detail or FAILED_DETAIL)
 

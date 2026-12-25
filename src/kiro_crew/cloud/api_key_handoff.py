@@ -36,6 +36,9 @@ logger = logging.getLogger(__name__)
 #: Printed by the host once the key is saved (``cli_kas_api_key.SAVED_SENTINEL``); a
 #: copy here so the gateway reads it without importing the host's CLI.
 SAVED_SENTINEL = "__KIROCREW_API_KEY_SAVED__"
+#: Printed by the host instead of :data:`SAVED_SENTINEL` when the key is saved but its
+#: engine signs in another way (``cli_kas_api_key.SAVED_NOT_USED_SENTINEL``).
+SAVED_NOT_USED_SENTINEL = "__KIROCREW_API_KEY_SAVED_NOT_USED__"
 #: Printed by the host once a pod key that came along is saved too
 #: (``cli_kas_api_key.POD_KEY_SAVED_SENTINEL``).
 POD_KEY_SAVED_SENTINEL = "__KIROCREW_POD_KEY_SAVED__"
@@ -53,6 +56,10 @@ TOO_OLD = (
 NO_RECEIVE = "The host did not start the key hand-over. Sign it in from its card."
 REFUSED = "The host did not save the Kiro API key"
 UNREACHABLE = "Could not reach the host over SSM to hand over the Kiro API key."
+NOT_USED = (
+    "The host saved the Kiro API key, but it still signs in another way, so it does not "
+    "use this computer's key. Check its sign-in from its card."
+)
 
 
 class Handoff(NamedTuple):
@@ -63,6 +70,8 @@ class Handoff(NamedTuple):
     #: The host saved the pods' key that went along and set ``pods.sign_in: api_key``;
     #: not that a pod is signed in (one built from older code can still boot signed out).
     pod_key: bool = False
+    #: The host saved the key but its engine signs in another way, so it is not in use.
+    not_used: bool = False
 
 
 def receive_command() -> str:
@@ -125,7 +134,10 @@ def hand_over(
         logger.info("key hand-over: the sealed step failed (%s)", type(exc).__name__)
         return Handoff(False, UNREACHABLE)
     out = done.stdout or ""
+    pod_saved = bool(pod_key) and POD_KEY_SAVED_SENTINEL in out
+    if done.ok and SAVED_NOT_USED_SENTINEL in out:
+        return Handoff(True, NOT_USED, pod_saved, not_used=True)
     if done.ok and SAVED_SENTINEL in out:
-        return Handoff(True, "", bool(pod_key) and POD_KEY_SAVED_SENTINEL in out)
+        return Handoff(True, "", pod_saved)
     why = _refusal(done.stderr, api_key, pod_key)
     return Handoff(False, f"{REFUSED}: {why}" if why else f"{REFUSED}.")

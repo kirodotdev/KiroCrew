@@ -212,10 +212,15 @@ def test_a_saved_key_the_engine_does_not_use_is_not_called_a_sign_in(
     code, out, err = _cli(cli_kas_api_key._from_stdin, KEY + "\n")
     assert code == 0, err
     assert cli_kas_api_key.SAVED_LINE not in out and "the stored sign-in" in out
-    assert cli_kas_api_key.SAVED_SENTINEL in out
+    lines = out.splitlines()
+    assert cli_kas_api_key.SAVED_NOT_USED_SENTINEL in lines
+    assert cli_kas_api_key.SAVED_SENTINEL not in lines
     monkeypatch.setattr(esi, "engine_sign_in", lambda **_k: esi.EngineSignIn(esi.API_KEY))
     code, out, _err = _cli(cli_kas_api_key._from_stdin, KEY + "\n")
     assert code == 0 and cli_kas_api_key.SAVED_LINE in out
+    lines = out.splitlines()
+    assert cli_kas_api_key.SAVED_SENTINEL in lines
+    assert cli_kas_api_key.SAVED_NOT_USED_SENTINEL not in lines
 
 
 def test_the_receive_key_is_written_owner_only_on_every_platform(
@@ -308,7 +313,38 @@ def test_a_box_too_old_for_the_flag_is_named(monkeypatch: pytest.MonkeyPatch) ->
         False,
         api_key_handoff.TOO_OLD,
         False,
+        False,
     )
+
+
+def test_a_saved_key_the_host_does_not_use_is_not_handed_back_as_its_sign_in(
+    _home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.agent_sdk import engine_sign_in as esi
+
+    # The host's stored sign-in still comes first, so the key is saved but not used.
+    monkeypatch.setattr(esi, "engine_sign_in", lambda **_k: esi.EngineSignIn(esi.LOGIN))
+    monkeypatch.setattr(ssm, "run_command", _Box())
+    result = api_key_handoff.hand_over(INSTANCE, "", "", KEY)
+    assert result == (True, api_key_handoff.NOT_USED, False, True)
+    # The host that does sign in with the key answers as before.
+    monkeypatch.setattr(esi, "engine_sign_in", lambda **_k: esi.EngineSignIn(esi.API_KEY))
+    monkeypatch.setattr(ssm, "run_command", _Box())
+    assert api_key_handoff.hand_over(INSTANCE, "", "", KEY) == (True, "", False, False)
+
+
+def test_an_older_host_that_prints_only_the_saved_marker_reads_as_signed_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, public = api_key_seal.new_receiver()
+    answers = iter(
+        [
+            ssm.CommandResult("Success", f"{api_key_seal.RECEIVE_PREFIX}{public}\n", "", 0),
+            ssm.CommandResult("Success", f"{api_key_handoff.SAVED_SENTINEL}\n", "", 0),
+        ]
+    )
+    monkeypatch.setattr(ssm, "run_command", lambda *a, **k: next(answers))
+    assert api_key_handoff.hand_over(INSTANCE, "", "", KEY) == (True, "", False, False)
 
 
 def test_a_box_refusal_is_quoted_with_the_key_taken_out(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -474,6 +510,22 @@ def test_a_hand_over_that_fails_still_registers_and_names_why(
         assert out.step(lj.STEP_SIGNIN).state == lj.STEP_FAILED
         assert out.step(lj.STEP_SIGNIN).detail == expected and out.error == expected
     _no_key(_job_files(tmp_path), caplog.text)
+
+
+def test_a_key_the_host_saved_but_does_not_use_does_not_finish_the_sign_in(
+    tmp_path: Path, _home: Path
+) -> None:
+    _save_key_here(_home)
+    store = _store(tmp_path)
+    job = store.create(
+        profile="dev", region="us-east-1", size_key="balanced", signin_mode="api_key"
+    )
+    not_used = api_key_handoff.Handoff(True, api_key_handoff.NOT_USED, not_used=True)
+    out = lj.run_launch(job, store, _Engine(result=not_used))
+    assert out.status == lj.DONE and out.signin_detected is False
+    step = out.step(lj.STEP_SIGNIN)
+    assert step.state == lj.STEP_FAILED and step.detail == api_key_handoff.NOT_USED
+    assert launch_api_key.SIGNED_IN_DETAIL not in (step.detail, out.error)
 
 
 def test_a_key_removed_before_the_step_is_named(tmp_path: Path) -> None:

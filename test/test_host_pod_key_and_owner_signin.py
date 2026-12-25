@@ -250,7 +250,7 @@ def test_the_pod_key_rides_the_same_sealed_payload_and_lands_as_the_route_saves_
     box = _Box(monkeypatch, host_home)
     monkeypatch.setattr(ssm, "run_command", box)
     result = api_key_handoff.hand_over(INSTANCE, "dev", "us-east-1", KEY, POD_KEY, "api_key")
-    assert result == (True, "", True)
+    assert result == (True, "", True, False)
     env = (host_home / ".env").read_text(encoding="utf-8")
     assert f"KIRO_API_KEY={KEY}" in env and f"{POD_KEY_NAME}={POD_KEY}" in env
     assert stat.S_IMODE((host_home / ".env").stat().st_mode) == 0o600

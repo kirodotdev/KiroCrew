@@ -45,6 +45,9 @@ _SIGN_IN_WORDS = {
 }
 #: Printed after :data:`SAVED_LINE`; the launcher reads this, not the sentence.
 SAVED_SENTINEL = "__KIROCREW_API_KEY_SAVED__"
+#: Printed after :data:`SAVED_NOT_USED_LINE` instead of :data:`SAVED_SENTINEL`: the key
+#: is saved, but the engine does not sign in with it.
+SAVED_NOT_USED_SENTINEL = "__KIROCREW_API_KEY_SAVED_NOT_USED__"
 #: Printed after :data:`SAVED_SENTINEL` once a pod key that came along is saved too.
 POD_KEY_SAVED_SENTINEL = "__KIROCREW_POD_KEY_SAVED__"
 #: The receive key's file name under ``<data home>/run/``.
@@ -96,10 +99,10 @@ def _save(key: str) -> int:
     kind = engine_sign_in(warn=False).kind
     if kind == API_KEY:
         print(SAVED_LINE, flush=True)
+        print(SAVED_SENTINEL, flush=True)
     else:
         print(SAVED_NOT_USED_LINE.format(what=_SIGN_IN_WORDS.get(kind, kind)), flush=True)
-    # The key is saved either way, which is what the launcher reads.
-    print(SAVED_SENTINEL, flush=True)
+        print(SAVED_NOT_USED_SENTINEL, flush=True)
     return 0
 
 
