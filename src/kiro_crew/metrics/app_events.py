@@ -769,10 +769,11 @@ def _drain_file(
     state: tuple[bool, str, int, Any],
     named: tuple[str, int],
     install: tuple[str, str, str, str],
+    token: str,
 ) -> int:
     """Count the rows of one published file under *state*'s epoch, *app*'s name and move
-    count (*named*) and the install it was told to (*install*, :func:`_app_epoch`); the
-    points recorded. A row is labelled with the version its token names: an update that
+    count (*named*) and the install it was told to (*install*), whose rows must carry
+    *token* (:func:`_app_epoch`, made once per pass); the points recorded. A row is labelled with the version its token names: an update that
     lands meanwhile stops the file, so no row is counted under the new version.
 
     The file is renamed to a taken name first, so it is counted once: a file that cannot be
@@ -783,8 +784,6 @@ def _drain_file(
     from kiro_crew.metrics import app_consent
 
     _, epoch, generation, recorder = state
-    label, moves = named
-    token = _app_epoch(epoch, label, moves, install, spec)
     cut: collections.Counter[str] = collections.Counter()
     try:
         raw = _read(inbox, name, MAX_FILE_BYTES, cut)
@@ -1099,14 +1098,17 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
         logger.debug("app telemetry: %s waits, its install is not known this pass", app)
         _published(inbox, run)
         return 0
-    _write_consent_quietly(telemetry, _app_epoch(state[1], label, moves, install, spec))
+    token = _app_epoch(state[1], label, moves, install, spec)  # once per pass
+    _write_consent_quietly(telemetry, token)
     run.shapes = _SHAPES.setdefault(inbox.key, set())
     recorded = 0
     for name in _published(inbox, run):
         if run.read >= MAX_LINES_PER_PASS:
             break  # what is left waits for the next pass
         try:
-            recorded += _drain_file(app, spec, inbox, name, run, state, (label, moves), install)
+            recorded += _drain_file(
+                app, spec, inbox, name, run, state, (label, moves), install, token
+            )
         except _Moved as moved:
             recorded += moved.recorded
             break
@@ -1332,8 +1334,9 @@ def _gateway_told(data: Path, root: Path) -> "known_read.Read[bool | None]":
         return known_read.Known(None)
     except (ValueError, RecursionError):
         return known_read.Known(None)  # not JSON: not a file the gateway wrote
-    except OSError:
-        return known_read.UNKNOWN
+    except OSError as exc:
+        # A link, a folder or a device there never reads: not a file the gateway wrote.
+        return known_read.Known(None) if exc.errno in _NOT_A_FILE else known_read.UNKNOWN
     ours = (
         isinstance(body, dict)
         and body.get("v") == 2
@@ -1398,6 +1401,7 @@ def drain_once() -> int:
         enabled = getattr(meta, "enabled", False) is True
         admitted = spec is not None and enabled and _admitted(name, manifest)
         if admitted is None:
+            drained.add(inbox_key(root / "data"))  # its retry and stray marks stay
             _hold(root / "data", root)  # the fleet policy did not read: the files wait, capped
             continue
         if not admitted:

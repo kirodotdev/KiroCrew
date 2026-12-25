@@ -19768,9 +19768,10 @@ with its rows and consent untouched. The scan carries these results in memory
 private or unknown respectively. Other app metrics keep their install-record ids.
 `drain_once` skips duplicate listing names and any row whose own directory's record
 cannot be read or names something else: no drain, stop, consent write or listed inbox
-key. The install record is read again once each file is taken: an update, a reinstall or
-an owner's disable stops that file, which goes back uncounted with its last token kept;
-the next disabled listing runs `stop_app`. A name that turns unknown between two holds of
+key. The install record is read again once each file is taken: an owner's disable or a
+record that does not read puts that file back uncounted with its last token kept (the next
+disabled listing runs `stop_app`); an update or a reinstall drops its rows not yet counted
+as `old_epoch`. A name that turns unknown between two holds of
 one file (a record or the catalog that did not read) stops counting, and the rows not
 counted go back: unknown is not a move. A recorder that cannot record while consent is on
 (rebuilding, no SDK, a failed start) is not a withdrawal: nothing is told or deleted.

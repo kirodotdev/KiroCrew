@@ -368,3 +368,30 @@ def test_an_admission_that_does_not_read_still_holds_the_queue_cap(
     monkeypatch.setattr("kiro_crew.apps.admission.app_admission_denied", unread)
     assert ae.drain_once() == 0 and rec.counters == []
     assert first.exists() and not second.exists()  # the newest past the cap goes
+
+
+def test_a_link_at_a_removed_apps_consent_file_lets_its_name_go(tmp_path):
+    root = tmp_path / "gone-app"
+    tdir = root / "data" / ae.TELEMETRY_DIR
+    tdir.mkdir(parents=True)
+    (tdir / ae.CONSENT).symlink_to(tdir / ae.CONSENT)  # a loop: it never reads, ever
+    assert ae._forgettable(root)
+
+
+@pytest.mark.usefixtures("public")
+def test_an_inbox_held_for_an_unread_admission_keeps_its_stray_marks(
+    tmp_path, monkeypatch, spec, rec  # noqa: F811 -- imported fixtures
+):
+    data = _listing(monkeypatch, tmp_path, {"telemetry": BLOCK})
+    ae.drain_once()
+    ae.drain_once()
+    stray = data / ae.TELEMETRY_DIR / ae.INBOX / "junk.tmp"
+    stray.write_text("x")
+
+    def unread(*_a, **_k):
+        raise OSError(5, "policy unreadable")
+
+    monkeypatch.setattr("kiro_crew.apps.admission.app_admission_denied", unread)
+    ae.drain_once()  # sees the stray once
+    ae.drain_once()  # a second sighting removes it
+    assert not stray.exists()
