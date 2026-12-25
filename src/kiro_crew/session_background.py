@@ -27,7 +27,7 @@ from kiro_crew.agent_discovery import warm_agent_specs
 from kiro_crew.agent_scratch import SharedScratchJoinError
 from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
-from kiro_crew.background_backend import background_backend_for
+from kiro_crew.background_backend import background_backend_for, empty_reason, note_in_use
 from kiro_crew.kiro_prerequisite import (
     identity_park_grace_remaining,
     mark_identity_parked,
@@ -42,7 +42,6 @@ from kiro_crew.metrics.sessions import (
     record_session_started,
 )
 from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
-from kiro_crew.session_background_idle import empty_reason, note_in_use
 from kiro_crew.session_cleanup import SessionCleanup
 from kiro_crew.session_rss_rebound import (
     RSS_SETTLE_SECS,
