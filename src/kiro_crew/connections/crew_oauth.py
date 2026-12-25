@@ -1658,18 +1658,22 @@ def _audit(operation: str, outcome: str, slug: str, detail: str = "") -> None:
     logger.info(
         "Crew OAuth %s for %s: %s%s", operation, slug, outcome, f" ({detail})" if detail else ""
     )
-    try:
-        from kiro_crew.sel import sel
+    from kiro_crew.sel import sel
+    from kiro_crew.sel_off_loop import write_off_loop
 
-        sel().log_api_access(
-            caller="gateway",
-            operation=operation,
-            outcome=outcome,
-            source="dashboard",
-            resources=f"provider:{slug}" + (f" reason={detail}" if detail else ""),
-        )
-    except Exception:  # noqa: BLE001 -- auditing never breaks the flow
-        logger.debug("crew oauth audit failed", exc_info=True)
+    def _write() -> None:
+        try:
+            sel().log_api_access(
+                caller="gateway",
+                operation=operation,
+                outcome=outcome,
+                source="dashboard",
+                resources=f"provider:{slug}" + (f" reason={detail}" if detail else ""),
+            )
+        except Exception:  # noqa: BLE001 -- auditing never breaks the flow
+            logger.debug("crew oauth audit failed", exc_info=True)
+
+    write_off_loop(_write)
 
 
 def _vetted_link(url: str, plan: Any) -> str:

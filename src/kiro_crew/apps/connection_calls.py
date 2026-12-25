@@ -594,7 +594,8 @@ def audit_connection_call(
         slug = "<invalid>"
     if not is_tool_name(tool):
         tool = "<invalid>"
-    from kiro_crew.sel import sel, sel_is_warm  # noqa: PLC0415
+    from kiro_crew.sel import sel  # noqa: PLC0415
+    from kiro_crew.sel_off_loop import write_off_loop  # noqa: PLC0415
 
     def _write() -> None:
         try:
@@ -613,19 +614,7 @@ def audit_connection_call(
             # Loud: a call with no row is a gap in the trail the operator must see.
             logger.error("connection call audit row was not written (%s)", type(exc).__name__)
 
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    if loop is None or sel_is_warm():
-        _write()
-        return
-    try:
-        # A cold log retries its init (file I/O) inside sel(), so off the event loop.
-        loop.run_in_executor(None, _write)
-    except RuntimeError:
-        # The loop's executor is shut down: write here rather than lose the row.
-        _write()
+    write_off_loop(_write)
 
 
 async def _refuse_unapproved(app: str, slug: str, tool: str) -> ConnectionCallError:

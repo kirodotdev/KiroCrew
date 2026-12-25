@@ -925,6 +925,12 @@ async def _shutdown_and_exit(
     # Remote session environments stop with the gateway that drives them, in
     # parallel with the graceful shutdown and under their own ceiling.
     _env_stop = asyncio.create_task(_stop_session_environments())
+    # Closed before the stop starts: a renewal admitted during it could find the
+    # drain's budget spent and be cut between the provider's answer and the vault.
+    from kiro_crew.connections import renewal_tasks
+
+    renewal_tasks.close_renewals()
+    _renewal_drain = asyncio.create_task(renewal_tasks.drain_renewals())
     # ``_shutdown`` writes each step's name to ``_shutdown_step`` as the step
     # starts, so the warning below says which step the stop was in when its
     # budget ran out or it raised. The deadline's step is read in the loop pass
@@ -973,11 +979,9 @@ async def _shutdown_and_exit(
             self._shutdown_step,
             exc_info=error,
         )
-    # A Connection's renewal in flight reaches its vault write. Counted from the start
-    # of the shutdown, so it adds nothing to a shutdown that used its whole budget.
-    from kiro_crew.connections import renewal_tasks
-
-    await renewal_tasks.drain_renewals(started + renewal_tasks.RENEWAL_DRAIN_SECS - loop.time())
+    # A Connection's renewal in flight reaches its vault write. Drained beside the
+    # graceful stop, so it adds nothing to a shutdown that used its whole budget.
+    await _renewal_drain
     await _sign_in_drain
     await _env_stop
     # The app backends this gateway spawned. The dashboard's cleanup hook stops

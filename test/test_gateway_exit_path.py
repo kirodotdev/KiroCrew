@@ -790,7 +790,7 @@ async def test_the_exit_path_waits_for_a_connection_renewal(monkeypatch, seams) 
     waits: list[float] = []
     drain = renewal_tasks.drain_renewals
 
-    async def _drain(timeout: float) -> None:
+    async def _drain(timeout: float = renewal_tasks.RENEWAL_DRAIN_SECS) -> None:
         waits.append(timeout)
         await drain(timeout)
 
@@ -801,6 +801,34 @@ async def test_the_exit_path_waits_for_a_connection_renewal(monkeypatch, seams) 
     # What is left of a bound that is inside the shutdown's own.
     assert len(waits) == 1 and 0 < waits[0] <= renewal_tasks.RENEWAL_DRAIN_SECS
     assert renewal_tasks.RENEWAL_DRAIN_SECS < gw.GRACEFUL_SHUTDOWN_SECS
+
+
+@pytest.mark.asyncio
+async def test_a_renewal_asked_for_during_the_graceful_stop_is_not_started(
+    monkeypatch, seams
+) -> None:
+    from kiro_crew.connections import renewal_tasks
+    from kiro_crew.connections.crew_oauth import CrewOAuthError
+
+    monkeypatch.setattr(renewal_tasks, "_running", set())
+    monkeypatch.setattr(renewal_tasks, "_closed_by", set())
+    monkeypatch.setattr(gw, "drain_sign_in_refresher", AsyncMock())
+    monkeypatch.setattr(gw, "os", _NoExitOs())
+    refused: list[str] = []
+
+    async def _renewal() -> None:
+        raise AssertionError("a renewal started after the exit began")
+
+    async def _stop_asks_for_a_renewal() -> None:
+        try:
+            await renewal_tasks.run_to_end(_renewal())
+        except CrewOAuthError as exc:
+            refused.append(exc.code)
+
+    orch = _bare_orchestrator()
+    orch._shutdown = _stop_asks_for_a_renewal
+    await orch._shutdown_and_exit()
+    assert refused == ["gateway_restarting"]
 
 
 @pytest.mark.asyncio

@@ -45,3 +45,15 @@ async def test_a_warm_log_writes_the_row_on_the_callers_thread(
     rows, _ = _recording_sel(monkeypatch, warm=True)
     calls.audit_connection_call("demo", "atlassian", "getJiraIssue", "backend", "success")
     assert rows == [(threading.get_ident(), "success")]
+
+
+async def test_a_sign_in_audit_row_is_written_off_the_loop_while_the_log_is_cold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.connections import crew_oauth
+
+    rows, written = _recording_sel(monkeypatch, warm=False)
+    crew_oauth._audit("connections_crew_oauth_refresh", "error", "atlassian", "refused")
+    assert written.wait(10)  # the executor thread runs while this one waits
+    assert rows == [(rows[0][0], "error")]
+    assert rows[0][0] != threading.get_ident()

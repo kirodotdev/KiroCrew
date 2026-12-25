@@ -59,13 +59,22 @@ async def run_to_end(
     return await asyncio.shield(task)
 
 
+def close_renewals(by: str = "exit") -> None:
+    """Admit no new work from now on; *by* names what is about to end the process.
+
+    An exit calls this before its graceful stop, so a renewal cannot start during that
+    stop and then find the drain's budget already spent.
+    """
+    _closed_by.add(by)
+
+
 async def drain_renewals(timeout: float = RENEWAL_DRAIN_SECS, *, by: str = "exit") -> None:
     """Admit no new work, then wait at most *timeout* s for what still runs.
 
     Closed before the look at what runs, also when nothing does, so no work starts
     between that look and the end of the process. *by* names what ends it.
     """
-    _closed_by.add(by)
+    close_renewals(by)
     if not _running:
         return
     _, late = await asyncio.wait(set(_running), timeout=max(0.0, timeout))

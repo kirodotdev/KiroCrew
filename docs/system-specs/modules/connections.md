@@ -701,8 +701,9 @@ renewal starts. Once one runs it is its own task (`renewal_tasks.run_to_end`): i
 lock through the vault write and marks or clears the card itself, because the provider spends
 a single-use refresh token when it answers. `disconnect` runs the same way, and it too writes a
 missing grant id before it renews or revokes, so a reader that writes one meanwhile cannot move
-the revision it works from: the pair it revokes is the live one. The gateway's exit waits for
-what is running (`drain_renewals`), at most 9 seconds from the start of the shutdown; a planned
+the revision it works from: the pair it revokes is the live one. The gateway's exit closes admission
+as its graceful stop starts (`close_renewals`) and waits for what is running beside that stop
+(`drain_renewals`), at most 9 seconds from its start; a planned
 restart waits at most as long, once, just before it replaces the process
 (`pre_exec_stops.drain_queued_writes`). Both close admission before they look at what is
 running: a renewal or a Disconnect that comes later is refused before it asks the provider
