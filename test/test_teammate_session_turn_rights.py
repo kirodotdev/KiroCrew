@@ -950,7 +950,7 @@ def test_a_continue_after_the_owners_regenerate_keeps_a_teammates_request_in_mod
     row = {"role": "user", "content": "do it", "meta": {"author": author}}
 
     def outside(rows) -> bool:
-        return request_marks(reversed(rows), "").is_outside()
+        return request_marks(reversed(rows), "", SimpleNamespace(key="s")).is_outside()
 
     assert outside([row]) is True, "an unmarked row reads its author"
 

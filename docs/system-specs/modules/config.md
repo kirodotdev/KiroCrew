@@ -257,10 +257,24 @@ a pod gateway too old to read the copy loads) and the copy carry the floor. A re
 first), so a deleted file whose endorsed copy is in force reads as that copy everywhere. A
 reader whose answer is written into an agent spec (the user's `agent.kiro_hooks` and
 autoimported scripts in `build_agent_config` and `_refresh_dynamic_fields`, the operator's
-OAuth client in `default_spec_commit`) reads through `spec_build._load_crew_config`: a file
-that is there and cannot be read, with no endorsed copy standing in, raises
-`CrewConfigUnreadable` instead of reading as absent, so the build fails and the spec on disk
-is kept. `rebuild_agent_config` ends such a cycle the way it ends one whose main spec cannot be
+OAuth client in `default_spec_commit`, and the operator's `agent.json` overrides in
+`build_agent_config`) reads through `spec_build._load_crew_config`: a file that is there and
+cannot be read (with no endorsed copy standing in), is not UTF-8, does not parse or is not a
+JSON object raises `CrewConfigUnreadable` instead of reading as absent or empty, so the build
+fails and the spec on disk is kept. The model a spec is written with
+(`_background_agent_model`, `knowledge_agent_model`) is read through
+`live.load_last_valid(live.snapshot())`, so a torn `config.json` keeps the saved
+`agent.role_models.background` and `knowledge.extraction_model` pins rather than `auto`;
+while a config file cannot be read or does not parse (`_config_settings_unknown`; a
+`config.local.json` link whose target is gone is not unknown, since the watcher adopts that
+load), the
+heartbeat, lite, knowledge, guest and dashboard-manager specs, their `cc_model` sidecars and
+the knowledge pool's model
+keep what the spec already carries (`_model_kept_while_torn`), which covers a process that
+started on such a file and has no earlier settings. `_load_existing_config` reads
+`agent.json` first, so a rebuild whose main spec is current still holds, and re-filters the
+kept specs, while `agent.json` cannot be read; a FIFO or folder in its place, or a link whose
+target is gone, raises rather than blocking or reading as absent. `rebuild_agent_config` ends such a cycle the way it ends one whose main spec cannot be
 read (`_skip_unreadable_main_spec`): the sibling installs and the fork pass still run, every
 spec Kiro Crew owns that an installer could not rebuild is kept and re-filtered through the
 current ceiling in place (`_refilter_kept_owned_specs`), and a fork refresh records each fork
@@ -4187,7 +4201,17 @@ derived worker, conductor and service-agent specs and the read-only side spec al
 that refusal, so the worker's stale mirror raises `DerivedSpecStale` rather than
 re-deriving, and the dashboard spec editor and the MCP toggle, per-tool toggle, remove,
 sync and apply handlers answer HTTP 409 `agent_home_not_owned` (listed in learn-cron-dashboard.md)
-instead of recording a change the file never took. Every admitted or refused shared-home
+instead of recording a change the file never took. The app MCP registry writer
+(`apps/bridges_mcp_config.py` `_write_mcp_json_unlocked`, the other writer of
+`kirocrew.json`) asks the ownership-only
+`_declined_foreign_spec_removal` question for every write and removal. It returns
+without writing on settled foreign ownership, while unreadable provenance, an
+unresolvable first-write owner pin raise `OSError`.
+The lifecycle path records those raised cases as unlanded and retries them. A first
+shared-directory write from a relocated home includes the existing `kirocrew-core`
+entry, whose `KIROCREW_HOME` pin proves ownership on later app writes. The app agent
+spec and launch-copy removals delete nothing in a foreign-owned directory and report
+nothing removed (app-kit-platform.md section 1). Every admitted or refused shared-home
 write is audited as the SEL `agent_home_write` operation, allowed or denied.
 The provider applier only schedules the switch: `reload_provider_factory` clears
 the session registry and then shuts the retired providers down concurrently,

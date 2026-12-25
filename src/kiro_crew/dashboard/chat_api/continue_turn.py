@@ -37,7 +37,6 @@ if TYPE_CHECKING:
         read_bounded_json,
         relay_archive_refusal,
         sel,
-        slot_history_key,
     )
     from kiro_crew.shared_crew.turn_sender import Senders
 
@@ -296,15 +295,11 @@ async def continue_slot_turn(
         from kiro_crew.dashboard.crew_api_app_turn import (
             APP_ROW_REPLAY_CODE,
             APP_ROW_REPLAY_MESSAGE,
+            app_request_replay_refused,
             app_row_replay_refused,
         )
 
-        latest_user = next(
-            (row for row in reversed(slot.messages) if row.get("role") == "user"), None
-        )
-        if app_row_replay_refused(slot, latest_user) or any(
-            app_row_replay_refused(slot, item) for item in slot._queue
-        ):
+        if any(app_row_replay_refused(slot, item) for item in slot._queue):
             raise SlotContinueRefusal(APP_ROW_REPLAY_MESSAGE, APP_ROW_REPLAY_CODE)
         from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
 
@@ -347,8 +342,7 @@ async def continue_slot_turn(
         # A long turn can push the request it continues out of the window. The guard
         # below counts its tool rows over the older saved rows, as the slot row's
         # has_conversation does, and the older rows are read here only for that
-        # request's card and outside marks. Read before the probes, so prepare_dispatch stays the
-        # last await.
+        # request's marks. Read before the probes, so prepare_dispatch stays the last await.
         _owner_id = str(getattr(state, "owner_id", "") or "")
         counts = (slot._disk_older_count, slot._disk_older_durable_count)
         # Imported here: this module's functions run on chat_handlers' globals.
@@ -356,34 +350,13 @@ async def continue_slot_turn(
 
         # Asked again at the insert, for a newer row. Not only there: an idle chat's window
         # may let go of its first rows during the awaits below, and this request with them.
-        # Who each row's turn rested on, as this process saw it (``turn_sender.note_row``).
-        _known = dict(slot._row_senders)
-        marks = archived_prefix.request_marks(reversed(slot.messages), _owner_id, _known)
-        conv_log = getattr(state, "conversation_log", None)
-        # Not only with a count: an archive that could not be read on load counts no row.
-        older_read = not marks.opened
-        older_unread = older_read and conv_log is None and any(counts)
-        if older_read and conv_log is not None:
-            import asyncio
-
-            from kiro_crew.dashboard.restored_rows import chained_older
-
-            try:
-                older = await asyncio.to_thread(
-                    archived_prefix.older_request_marks,
-                    conv_log,
-                    slot_history_key(slot),
-                    chained_older(slot),
-                    _owner_id,
-                    dict(slot._disk_tab_files),
-                    _known,
-                )
-                marks = marks.above(older)
-            except Exception:
-                logger.warning("continue: older rows of %s unread", slot.key, exc_info=True)
-                older_unread = True
-            if replaced is not None and replaced():
-                raise SlotContinueRefusal("not found", "slot_not_found", status=404)
+        marks, older_unread = await archived_prefix.continued_request_marks(
+            getattr(state, "conversation_log", None), slot, _owner_id
+        )
+        if replaced is not None and replaced():
+            raise SlotContinueRefusal("not found", "slot_not_found", status=404)
+        if app_request_replay_refused(slot, marks):
+            raise SlotContinueRefusal(APP_ROW_REPLAY_MESSAGE, APP_ROW_REPLAY_CODE)
         # Background sub-agents are still running (or waiting to start) for this
         # slot. `slot.running` is False here — the parent turn ENDS while its
         # children keep going — so nothing above catches this, and the widened
@@ -433,9 +406,7 @@ async def continue_slot_turn(
             (slot._disk_older_count, slot._disk_older_durable_count) != counts
         )
         floor = holds_conversation(slot.messages, older_rows=False)
-        if older_unread:
-            marks = marks._replace(unknown=True)
-        elif not marks.opened and not floor:
+        if not older_unread and not marks.opened and not floor:
             marks = marks._replace(card=True)
         if not (floor if window_decides else _has_conversation(slot)):
             raise SlotContinueRefusal("nothing to continue", "slot_empty")
@@ -510,9 +481,7 @@ async def continue_slot_turn(
             # authenticated-human flag that gates session-mutating effects.
             # The request being continued is a Dashboard card's: so is the continuation, with
             # the same limits (the drain reads the mark off the entry).
-            _now = archived_prefix.request_marks(
-                reversed(slot.messages), _owner_id, slot._row_senders
-            )
+            _now = archived_prefix.request_marks(reversed(slot.messages), _owner_id, slot)
             _is_card = _now.card or marks.is_card()
             _card_meta = {card_send.CARD_ORIGIN_META_KEY: True} if _is_card else {}
             from kiro_crew.dashboard.deny_override import (

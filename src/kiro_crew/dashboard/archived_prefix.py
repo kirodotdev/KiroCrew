@@ -23,8 +23,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from collections.abc import Callable, Iterable, Mapping
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from kiro_crew.dashboard import prompt_above
@@ -89,6 +89,8 @@ class RequestMarks(NamedTuple):
     opened: bool = False
     #: That prompt was not found and may lie further up than was read.
     unknown: bool = False
+    #: A prompt or a steer in them is an app's that may not run again on this session.
+    app: bool = False
     #: The teammates whose words reached these rows' turn (``turn_sender.of_row``).
     senders: tuple[str, ...] = ()
     #: A row says a teammate's words reached it and nobody here can say whose.
@@ -106,6 +108,7 @@ class RequestMarks(NamedTuple):
             older.crew if self.crew is None else self.crew,
             older.opened,
             older.unknown,
+            self.app or older.app,
             merge(self.senders, older.senders),
             self.unnamed or older.unnamed,
         )
@@ -121,27 +124,29 @@ class RequestMarks(NamedTuple):
 
 
 def request_marks(
-    rows: Iterable[dict[str, Any]], owner_id: str, known: Mapping[str, Any] | None = None
+    rows: Iterable[dict[str, Any]],
+    owner_id: str,
+    slot: Any,
+    app_seen: threading.Event | None = None,
 ) -> RequestMarks:
-    """:class:`RequestMarks` of *rows*, newest first. Reads no further than it needs.
+    """:class:`RequestMarks` of *rows* of *slot*, newest first. Reads no further than it needs.
 
-    *known* is who each row's turn rested on, by ``mid`` (``_ChatSlot._row_senders``)."""
+    Sets *app_seen* as soon as a row gives the ``app`` mark, for a caller whose read fails later.
+    """
     from kiro_crew.dashboard import outside_text
     from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+    from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refused
     from kiro_crew.shared_crew import turn_sender
 
-    card = False
+    card = app = unnamed = False
     outside: bool | None = None
     crew: bool | None = None
     senders: list[turn_sender.Senders] = []
-    unnamed = False
-    memory = SimpleNamespace(_row_senders=known or {})
     for row in rows:
-        named = turn_sender.of_row(memory, row)
-        if named is None:
-            unnamed = True
-        else:
-            senders.append(named)
+        # Who the row's turn rested on, as *slot* remembers it (``turn_sender.note_row``).
+        named = turn_sender.of_row(slot, row)
+        unnamed = unnamed or named is None
+        senders.append(named or ())
         user = row.get("role") == "user"
         if outside is None or (crew is None and not user):
             said = outside_text._said(row)
@@ -151,13 +156,51 @@ def request_marks(
             continue
         meta = row.get("meta")
         card = card or (isinstance(meta, dict) and meta.get(CARD_ORIGIN_META_KEY) is True)
+        app = app or app_row_replay_refused(slot, row)
+        if app and app_seen is not None:
+            app_seen.set()
         if is_opener_row(row):
             if outside is None:
                 outside = outside_text._another_persons_row(row, owner_id)
             return RequestMarks(
-                card, outside, crew, True, False, turn_sender.merge(*senders), unnamed
+                card, outside, crew, True, False, app, turn_sender.merge(*senders), unnamed
             )
-    return RequestMarks(card, outside, crew, False, False, turn_sender.merge(*senders), unnamed)
+    return RequestMarks(
+        card, outside, crew, False, False, app, turn_sender.merge(*senders), unnamed
+    )
+
+
+async def continued_request_marks(
+    conv_log: ConversationLog | None, slot: Any, owner_id: str
+) -> tuple[RequestMarks, bool]:
+    """The marks of the request a Continue of *slot* goes on with, and whether its older rows
+    could not be read. The window answers alone when it holds the prompt that opened the turn."""
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.dashboard.restored_rows import chained_older
+
+    marks = request_marks(reversed(slot.messages), owner_id, slot)
+    # Not only with a count: an archive that could not be read on load counts no row.
+    if marks.opened:
+        return marks, False
+    if conv_log is None:
+        unread = bool(slot._disk_older_count or slot._disk_older_durable_count)
+        return marks._replace(unknown=unread), unread
+    app_seen = threading.Event()
+    try:
+        older = await asyncio.to_thread(
+            older_request_marks,
+            conv_log,
+            slot_history_key(slot),
+            chained_older(slot),
+            owner_id,
+            slot,
+            dict(slot._disk_tab_files),
+            app_seen,
+        )
+    except Exception:
+        logger.warning("continue: older rows of %s unread", slot.key, exc_info=True)
+        return marks._replace(unknown=True, app=marks.app or app_seen.is_set()), True
+    return marks.above(older), False
 
 
 def older_request_marks(
@@ -165,8 +208,9 @@ def older_request_marks(
     key: str,
     before: int,
     owner_id: str,
+    slot: Any,
     files: Mapping[tuple[str, str], bool],
-    known: Mapping[str, Any] | None = None,
+    app_seen: threading.Event | None = None,
 ) -> RequestMarks:
     """The marks of the rows before a Continue's window, down to the prompt that opened its turn.
 
@@ -175,21 +219,28 @@ def older_request_marks(
     other by :func:`_marks_before`. BLOCKING. Raises when the rows cannot be read as far
     as the answer, or when one of the tab's noted *files* is gone
     (``restored_rows.note_files``): a prompt found may then not be the one asked for. The
-    caller takes every limit.
+    caller takes every limit; *app_seen* (:func:`request_marks`) still says what was read.
     """
     from kiro_crew.dashboard import restored_rows
     from kiro_crew.history_archive_tail import live_or_archived, lost_archive
 
+    live_seen = threading.Event()  # dropped when the ordered read replaces the live one
+
     def live() -> RequestMarks:
-        marks = _live_marks_before(conv_log, key, before, owner_id, known)
+        marks = _live_marks_before(conv_log, key, before, owner_id, slot, live_seen)
         if lost_archive(conv_log, key, chained=True):
             return archived()  # none is left on disk, and the live rows are not the whole chat
         return marks
 
     def archived() -> RequestMarks:
-        return _marks_before(conv_log, key, before, owner_id, known)
+        live_seen.clear()
+        return _marks_before(conv_log, key, before, owner_id, slot, app_seen)
 
-    marks = live_or_archived(conv_log, key, live, archived, chained=True)
+    try:
+        marks = live_or_archived(conv_log, key, live, archived, chained=True)
+    finally:
+        if app_seen is not None and live_seen.is_set():
+            app_seen.set()
     # Asked last, for a file that goes meanwhile.
     if restored_rows.file_gone(conv_log, key, files):
         raise OSError(f"a file of the tab of {key} is gone")
@@ -214,7 +265,8 @@ def _live_marks_before(
     key: str,
     before: int,
     owner_id: str,
-    known: Mapping[str, Any] | None = None,
+    slot: Any,
+    app_seen: threading.Event | None,
 ) -> RequestMarks:
     """:func:`older_request_marks` for a tab with no archive.
 
@@ -226,7 +278,7 @@ def _live_marks_before(
     # One read serves both: the card lookup's own pages hold the rows down to the prompt.
     pages = _KeptPages(conv_log)
     card = card_send.older_request_is_card(cast("ConversationLog", pages), key, before)
-    marks = request_marks(pages.rows, owner_id, known)
+    marks = request_marks(pages.rows, owner_id, slot, app_seen)
     end = before - len(pages.rows)
     stop = max(0, before - prompt_above.PROMPT_ABOVE_SCAN_ROWS)
     while not marks.opened and end > stop:
@@ -237,7 +289,7 @@ def _live_marks_before(
         rows = pages.rows or ([found[1]] if found else [])
         if not rows:
             break
-        marks = marks.above(request_marks(rows, owner_id, known))
+        marks = marks.above(request_marks(rows, owner_id, slot, app_seen))
         end -= len(rows)
     return marks._replace(card=marks.card or card is True, unknown=not marks.opened and stop > 0)
 
@@ -247,7 +299,8 @@ def _marks_before(
     key: str,
     before: int,
     owner_id: str,
-    known: Mapping[str, Any] | None = None,
+    slot: Any,
+    app_seen: threading.Event | None,
 ) -> RequestMarks:
     """:func:`older_request_marks` for a tab with an archive.
 
@@ -282,7 +335,7 @@ def _marks_before(
         marks, whole = newest_first(
             conv_log,
             key,
-            lambda rows: request_marks(rows, owner_id, known),
+            lambda rows: request_marks(rows, owner_id, slot, app_seen),
             chained=True,
             skip=silent,
             pass_live=total - before,

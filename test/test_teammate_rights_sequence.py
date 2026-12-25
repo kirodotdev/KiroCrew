@@ -294,7 +294,7 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
     elif op == "continue":
         # ``continue_turn``: the entry names everyone the continued turn ran, read from the
         # rows down to its request (``archived_prefix.request_marks``).
-        marks = archived_prefix.request_marks(reversed(slot.messages), "", slot._row_senders)
+        marks = archived_prefix.request_marks(reversed(slot.messages), "", slot)
         outside = marks.unnamed or marks.is_outside()
         origin = (
             turn_sender.UNNAMED

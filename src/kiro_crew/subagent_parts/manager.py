@@ -194,6 +194,14 @@ class SubagentManager:
         self._orphan_notice_gate: asyncio.Event | None = (
             asyncio.Event() if hold_orphan_notices else None
         )
+        #: By run id, the pid record of each orphan whose process the boot sweep did not
+        #: judge, identify or end: it holds the run's conversation until the
+        #: continuation gate (``_leaked_process_holding``) finds the process gone.
+        self._held_orphans: dict[str, dict[str, Any]] = {}
+        #: Clear from ``start_reaper`` until the boot sweep has judged every orphan's
+        #: process, so a continuation waits for ``_held_orphans`` to be complete.
+        self._orphans_judged = asyncio.Event()
+        self._orphans_judged.set()
         # ``_max_concurrent`` is the EFFECTIVE cap every admission read site
         # consults: ``min(user cap, adaptive cap)``. The user's resolved cap
         # (``agent.max_subagents`` / the auto ceiling) is the ceiling in

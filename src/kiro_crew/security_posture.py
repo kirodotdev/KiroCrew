@@ -76,6 +76,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # host.
         "pinned_memory.py",
         "chat_names.py",  # judges the name of a new chat; it emits nothing
+        # The cron MCP-check note reads a text as the bell will store it, to choose
+        # which jobs to name; it keeps and emits none of it.
+        "notifications/cron_mcp_check_note.py",
         # Search matches the redacted text shown in results; it emits nothing.
         "search_shown_text.py",
         # The SEL's memo of short strings its full pass left unchanged: it calls the
