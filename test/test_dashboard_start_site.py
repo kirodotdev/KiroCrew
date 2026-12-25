@@ -233,32 +233,6 @@ async def test_reserve_port_reraises_a_posix_eacces() -> None:
 
 
 @pytest.mark.asyncio
-async def test_start_site_windows_refusal_gives_up_at_once_with_a_message(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """_start_site gives the same refusal message and releases the half-started site."""
-    site = _make_site()
-    refusal = _windows_port_refusal()
-    site.start.side_effect = refusal
-    reclaim = AsyncMock(return_value="no_holder")
-
-    with (
-        caplog.at_level(logging.INFO, logger=_SERVER_LOG),
-        pytest.raises(SystemExit) as exc_info,
-    ):
-        await _start_site(site, 7777, retries=5, delay=0, reclaim=reclaim)
-
-    assert exc_info.value.code == 1
-    assert exc_info.value.__cause__ is refusal
-    # One start and no probe: a retry would start the site again.
-    site.start.assert_awaited_once()
-    site._server.close.assert_called_once()
-    site.stop.assert_not_awaited()
-    reclaim.assert_not_awaited()
-    _assert_one_refusal_message(caplog, 7777)
-
-
-@pytest.mark.asyncio
 async def test_start_site_logs_warning_once() -> None:
     """A single WARNING is logged on the first EADDRINUSE, not on every retry."""
     site = _make_site()

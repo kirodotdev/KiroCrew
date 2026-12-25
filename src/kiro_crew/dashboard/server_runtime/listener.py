@@ -149,7 +149,7 @@ def _is_windows_port_refusal(exc: OSError) -> bool:
     gives it for a port inside an excluded port range (Hyper-V, WSL and Docker reserve
     such ranges), and for a port another program's bind bars this one from (an
     exclusive bind, or a bind under another user account). Waiting frees neither, and
-    the reclaim probe has no stale gateway to stop, so both ladders give up at once
+    the reclaim probe has no stale gateway to stop, so the start gives up at once
     with a message that names the port. Read from ``winerror``, which only Windows
     sets, so a POSIX EACCES (a privileged port) still re-raises.
     """
@@ -238,9 +238,7 @@ async def _start_site(
     so the subsequent retry rebinds cleanly. A live, responsive gateway or a
     non-KiroCrew process is never touched; those (and any case where the holder
     can't be identified) fall back to a wait-up-to-*retries*×*delay* loop before
-    giving up with ``SystemExit(1)``. A port Windows refuses gives up at once with
-    ``SystemExit(1)`` and a message (:func:`_is_windows_port_refusal`). Other
-    non-EADDRINUSE OSErrors are re-raised.
+    giving up with ``SystemExit(1)``. Non-EADDRINUSE OSErrors are re-raised.
     """
     _reclaim = reclaim if reclaim is not None else reclaim_stale_gateway_port
     last_exc: OSError | None = None
@@ -250,10 +248,6 @@ async def _start_site(
             await site.start()
             return
         except OSError as exc:
-            if _is_windows_port_refusal(exc):
-                release_site(site)
-                _log_port_refused(port)
-                raise SystemExit(1) from exc
             if exc.errno != errno.EADDRINUSE:
                 raise
             last_exc = exc
