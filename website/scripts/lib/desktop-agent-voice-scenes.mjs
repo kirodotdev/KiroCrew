@@ -689,6 +689,20 @@ export function voiceScenes(kit) {
     },
     {
       ...listening,
+      name: 'panel-voice-sign-in',
+      act: async (page, ctl) => {
+        await listen(page)
+        await sttOpened(page, ctl)
+        ctl.hear('error', { code: 'stt_provider_unavailable', message: 'Not signed in to Acme.', account: 'Acme account' })
+        await page.getByTestId('desktop-agent-voice-failed').waitFor({ timeout: 10_000 })
+      },
+      check: async page => {
+        assert('the reason and what to sign in to', (await page.getByTestId('desktop-agent-voice-error').innerText()).includes('Not signed in to Acme. Sign in with your Acme account to use it.'))
+        assert('Open settings, no Retry', await page.getByTestId('desktop-agent-voice-download').isVisible() && (await page.getByTestId('desktop-agent-voice-retry').count()) === 0)
+      },
+    },
+    {
+      ...listening,
       name: 'check-down-arrow-opens-the-run',
       shot: false,
       routes: posts,

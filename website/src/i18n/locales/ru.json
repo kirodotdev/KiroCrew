@@ -20473,6 +20473,7 @@
       },
       "sttSettings": {
         "language_auto": "Определять язык автоматически",
+        "language_auto_provider": "Авто",
         "allow_microphone_access_to_show_device_names": "Разрешите доступ к микрофону, чтобы увидеть названия устройств",
         "aws_credentials_profile_for_transcribe_blank_def": "Профиль учётных данных AWS для Transcribe (пусто = цепочка по умолчанию)",
         "aws_profile_transcribe": "Профиль AWS (Transcribe)",

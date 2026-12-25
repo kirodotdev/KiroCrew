@@ -19527,6 +19527,7 @@
       },
       "sttSettings": {
         "language_auto": "স্বয়ংক্রিয়ভাবে ভাষা শনাক্ত করুন",
+        "language_auto_provider": "স্বয়ংক্রিয়",
         "allow_microphone_access_to_show_device_names": "ডিভাইসের নাম দেখাতে মাইক্রোফোন অ্যাক্সেসের অনুমতি দিন",
         "aws_credentials_profile_for_transcribe_blank_def": "Transcribe-এর জন্য AWS ক্রেডেনশিয়াল প্রোফাইল (খালি = ডিফল্ট চেইন)",
         "aws_profile_transcribe": "AWS প্রোফাইল (Transcribe)",

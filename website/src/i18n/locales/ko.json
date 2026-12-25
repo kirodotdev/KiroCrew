@@ -19054,6 +19054,7 @@
       },
       "sttSettings": {
         "language_auto": "언어 자동 감지",
+        "language_auto_provider": "자동",
         "allow_microphone_access_to_show_device_names": "장치 이름을 표시하려면 마이크 액세스를 허용하세요",
         "aws_credentials_profile_for_transcribe_blank_def": "Transcribe용 AWS 자격 증명 프로필(비워 두면 기본 체인)",
         "aws_profile_transcribe": "AWS 프로필(Transcribe)",

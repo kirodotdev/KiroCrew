@@ -13,6 +13,8 @@
  * built-in for the second.
  */
 
+import { i18nT } from '../i18n/t'
+
 /** What the user can do to make an unavailable provider run. */
 export interface SpeechProviderAction {
   kind: 'login'
@@ -125,4 +127,11 @@ export function speechProviderNotice(
 ): SpeechProviderEntry | null {
   const entry = served?.find(p => p.name === selected)
   return entry && !entry.builtin && !entry.available ? entry : null
+}
+
+/** Why a provider cannot run, and what to sign in to when that is the way out, as one
+ *  line: what `SpeechProviderNotice` says on two. */
+export function speechProviderRefusal(reason: string | null, account = ''): string {
+  const why = reason || i18nT('lib.speechProviders.unavailable_no_reason')
+  return account ? `${why} ${i18nT('lib.speechProviders.sign_in_hint', { account })}` : why
 }

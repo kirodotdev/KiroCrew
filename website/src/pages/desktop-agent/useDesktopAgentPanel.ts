@@ -92,6 +92,8 @@ import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorag
 import { forwardToMain } from '../../utils/filePopout'
 import { AWAY_ATTR } from '../../components/pressArm'
 import { settingsPath } from '../../components/settingsPath'
+import { CODE_PROVIDER_UNAVAILABLE } from '../../lib/sttProviders'
+import { speechProviderRefusal } from '../../lib/speechProviders'
 import { answerRestoredNotice } from '../../utils/questionAnswers'
 import { stopSpeaking } from '../chat/speakReply'
 import { speakRepliesOf } from '../../lib/autoSpeakSlots'
@@ -1166,7 +1168,10 @@ export function useDesktopAgentPanel() {
   useEffect(() => (speakReplies !== undefined && slot ? speakRepliesOf(slot, speakReplies ? { clientFallback: true, bySentence: true } : { silent: true }) : undefined), [speakReplies, slot])
 
   /** The way to voice input's setup once a voice start did not record, or ''. */
-  const voiceOff = voice.setup.open ? i18nT('desktopAgent.panel.voice_setup') : ''
+  const refused = voice.setup.reason === 'unavailable' ? voice.setup.providerNotice : null
+  const voiceOff = voice.setup.open ? i18nT(refused ? 'components.voiceDisabledModal.open_settings' : 'desktopAgent.panel.voice_setup') : ''
+  /** Why, when its provider cannot run: its own words, or ours when its check failed. */
+  const voiceRefused = voice.setup.open && refused ? { failed: refused.error, words: speechProviderRefusal(refused.error ? null : refused.reason, refused.error ? '' : refused.action?.label) } : null
 
   /** Settings > Voice, in the main window: this window keeps its one chat. Any
    *  pop-out channel reaches the main window's one applier (`appShell`), which
@@ -1179,6 +1184,7 @@ export function useDesktopAgentPanel() {
 
   // By the stream's code: the message is text in the language it failed in.
   const voiceModelMissing = voice.voice.errorCode === 'stt_model_missing'
+  const voiceNeedsSettings = voiceModelMissing || voice.voice.errorCode === CODE_PROVIDER_UNAVAILABLE
 
   return {
     state,
@@ -1215,12 +1221,14 @@ export function useDesktopAgentPanel() {
     micBlocked,
     fieldAsked,
     voiceOff,
+    voiceRefused,
     openVoiceSettings,
     // With no speech model downloaded another try fails the same way, so the line
     // names the way out in place of the stream's "try again".
     voiceError: voiceModelMissing ? i18nT('components.voiceDisabledModal.model_not_downloaded_open_settings') : voice.voice.error,
-    /** The voice failed for that cause: the face offers Open settings, not Retry. */
-    voiceModelMissing,
+    /** The voice failed for that cause, or its provider cannot run until the person
+     *  signs in or sets it up: the face offers Open settings, not Retry. */
+    voiceNeedsSettings,
     feed,
     chatReady: own.showChat,
     chatFailure: own.failure,

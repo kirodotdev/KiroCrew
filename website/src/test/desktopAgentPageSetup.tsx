@@ -32,6 +32,7 @@ const fx = vi.hoisted(() => ({
   /** `stt.streaming`: only a stream can carry a hands-free session. */
   streaming: true,
   sttReason: 'disabled' as 'disabled' | 'unavailable',
+  sttNotice: null as { reason: string | null; error: boolean; action: { kind: 'login'; label: string } | null } | null,
   voiceError: null as string | null,
   /** The stream's code for it (`useVoiceInput.errorCode`). */
   voiceErrorCode: '',
@@ -119,7 +120,7 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
         voiceOwned: true,
         sttReady: fx.sttReady,
         sttKnown: fx.sttKnown,
-        setup: { open: setupOpen, setOpen: setSetupOpen, reason: fx.sttReason },
+        setup: { open: setupOpen, setOpen: setSetupOpen, reason: fx.sttReason, providerNotice: fx.sttNotice },
       }
     },
   }
@@ -301,6 +302,7 @@ export function resetDesktopAgentPageCase() {
   fx.sttKnown = true
   fx.streaming = true
   fx.sttReason = 'disabled'
+  fx.sttNotice = null
   fx.voiceErrorCode = ''
   fx.voiceError = null
   fx.placed = true

@@ -20000,6 +20000,7 @@
       },
       "sttSettings": {
         "language_auto": "Detectar el idioma automáticamente",
+        "language_auto_provider": "Automático",
         "allow_microphone_access_to_show_device_names": "Permite el acceso al micrófono para ver los nombres de los dispositivos",
         "aws_credentials_profile_for_transcribe_blank_def": "Perfil de credenciales de AWS para Transcribe (vacío = cadena predeterminada)",
         "aws_profile_transcribe": "Perfil de AWS (Transcribe)",
