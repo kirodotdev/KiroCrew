@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import getpass
 import importlib as _importlib
 import json
@@ -26,6 +27,8 @@ import logging
 import math
 import sys as _sys
 import time
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -38,7 +41,7 @@ from kiro_crew.acp.types import TurnUsage
 from kiro_crew.dashboard.handlers.codex_usage import read_codex_rate_limits
 from kiro_crew.dashboard.handlers.usage_history import _parse_token_history
 from kiro_crew.dashboard.handlers.usage_sessions import _CACHE_TTL, _usage_sessions_snapshot
-from kiro_crew.dashboard.handlers.usage_store import (  # noqa: F401 - usage_series reads these per row
+from kiro_crew.dashboard.handlers.usage_store import (  # noqa: F401 - sibling handlers read these
     _coerce_int,
     _parse_row_day,
     _parse_row_ts,
@@ -277,7 +280,9 @@ def _build_token_record(
 
     ``delivered`` is whether the turn streamed any reply text, so a billed turn
     that ran only tools can be told from one that answered. Only a caller that
-    watched the stream knows it; ``None`` leaves the key off the row.
+    watched the stream knows it; :func:`turn_usage_row` passes ``False`` for a
+    turn that raised and, on a return, whether a non-``bg:`` caller's own caller
+    got reply text. ``None`` leaves the key off the row.
 
     ``transcript`` is the key of the transcript the dashboard tab writes to. A
     tab linked to another session (a task review, a workflow, a cron run)
@@ -701,6 +706,90 @@ async def persist_token_record_async(
         logger.debug("Failed to persist token record for slot %s", slot_key, exc_info=True)
 
 
+@dataclass
+class TurnUsageRead:
+    """The billing :func:`turn_usage_row` read for its turn.
+
+    ``usage`` is set as the block exits on a return or an ``Exception``; a cancel
+    leaves it ``None``. ``delivered`` is whether the caller got reply text (the text
+    the call site returns), set by the caller inside the block; ``None`` leaves it
+    off the row.
+    """
+
+    usage: TurnUsage | None = None
+    delivered: bool | None = None
+
+
+#: Row appends :func:`turn_usage_row` starts and does not await, held until each
+#: finishes: the loop keeps only a weak reference to a task.
+_ROW_APPENDS: set[asyncio.Task[None]] = set()
+
+
+@contextlib.asynccontextmanager
+async def turn_usage_row(
+    session_key: str,
+    provider: object,
+    *,
+    surface: str,
+    trigger: str,
+    agent: str = "",
+    app: str = "",
+) -> AsyncIterator[TurnUsageRead]:
+    """Write the usage row of the ``stream_and_collect`` turn the block runs on *provider*.
+
+    For a turn with no usage writer of its own: ``stream_and_collect`` returns only
+    text, so the turn's billing is read back off *provider* and handed once to
+    :func:`persist_token_record_async` as the block exits, whatever the turn billed:
+    on a return, with the caller's ``delivered``, and on an ``Exception`` (which then
+    propagates unchanged) with ``delivered=False``, as the caller got no reply; never
+    on a cancel. The read is measured against the stats *provider* held as the block
+    began, so a turn that failed before it was billed is not billed the previous
+    turn's spend.
+
+    The writer starts eagerly, so the row is built and the turn's samples emitted
+    before the block exits; its file append is left to a task held in
+    :data:`_ROW_APPENDS`, and the block's exit waits on no file write.
+
+    The read consumes the total ``stream_and_collect`` published, so the block's
+    :class:`TurnUsageRead` holds it for any later reader of the same turn.
+    """
+    # Function-local: llm_helpers imports this module the same way.
+    from kiro_crew.llm_helpers import _billing_stats, _provider_label, provider_last_turn_usage
+
+    stats_before = _billing_stats(provider)
+    t0 = time.monotonic()
+    read = TurnUsageRead()
+
+    def _write(delivered: bool | None) -> None:
+        read.usage = provider_last_turn_usage(provider, since=stats_before)
+        used, window = read_context_tokens(provider)
+        writer = persist_token_record_async(
+            session_key,
+            "",
+            read.usage,
+            _provider_label(provider),
+            surface=surface,
+            agent=read_effective_agent(provider) or agent,
+            context_used=used,
+            context_window=window,
+            elapsed_ms=int((time.monotonic() - t0) * 1000),
+            app=app,
+            model_source=provider,
+            trigger=trigger,
+            delivered=delivered,
+        )
+        task = asyncio.eager_task_factory(asyncio.get_running_loop(), writer)
+        _ROW_APPENDS.add(task)
+        task.add_done_callback(_ROW_APPENDS.discard)
+
+    try:
+        yield read
+    except Exception:
+        _write(delivered=False)
+        raise
+    _write(read.delivered)
+
+
 def _emit_turn_histogram(
     record: dict,
     slot_key: str,
@@ -946,33 +1035,28 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BACKGROUND_CHANNELS,
         _LEGACY_TELEMETRY_SURFACES,
         _MIN_ROLLING_DAYS,
-        _NON_SESSION_CHANNELS,
         _RECORD_KEEPING_HARNESSES,
         _SESSIONS_DIR,
         _SESSIONS_HISTORY_DAYS,
         _SHARD_COUNTED_HARNESSES,
         _SHARD_COUNTED_PROVIDERS,
-        _THREAD_PREFIX,
         _TOKEN_USAGE_DIR,
-        BOT_CHANNEL,
         MAX_WINDOW_DAYS,
         NAVIGABLE_CATEGORY,
         SPEND_WINDOW_DAYS,
         TimeWindow,
         _canonical_telemetry_surface,
         _parse_bound,
-        _parse_row_dt,
         _sessions_dir,
         _shard_counted_harnesses,
         _token_usage_dir,
-        is_session_slot,
         resolve_window,
         session_category,
-        usage_channel_of,
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import model_registry, platform_compat  # noqa: F401
+    from kiro_crew import usage_rows as _usage_rows  # noqa: F401
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKENDS_KNOWN  # noqa: F401
     from kiro_crew.agent_sdk.capabilities import capabilities_for  # noqa: F401
     from kiro_crew.agent_sdk.provider_identity import PROVIDER_CLAUDE_CODE  # noqa: F401
@@ -982,3 +1066,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.hooks import validate_file_path  # noqa: F401
     from kiro_crew.jsonl_util import bounded_records  # noqa: F401
     from kiro_crew.messaging.link import telemetry_channel_of  # noqa: F401
+    from kiro_crew.usage_rows import (  # noqa: F401
+        _NON_SESSION_CHANNELS,
+        _THREAD_PREFIX,
+        BOT_CHANNEL,
+        _parse_row_dt,
+        is_session_slot,
+        usage_channel_of,
+    )

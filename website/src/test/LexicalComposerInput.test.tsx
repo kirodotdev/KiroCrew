@@ -40,7 +40,23 @@ it('uses plaintext bidi for newline-separated mixed-script paragraphs without re
 async function dispatchAtEnd<T>(editor: LexicalEditor, command: LexicalCommand<T>, payload: T) {
   act(() => { editor.update(() => $getRoot().selectEnd(), { discrete: true }) })
   await new Promise<void>(resolve => setTimeout(resolve, 0))
-  act(() => { editor.dispatchCommand(command, payload) })
+  // Lexical commits a dispatched command's update in a microtask: flush it inside act.
+  await act(async () => { editor.dispatchCommand(command, payload) })
+}
+
+/** Selects from two characters into the draft's first text to three into its last. */
+function selectPartOfDraft(editor: LexicalEditor) {
+  act(() => {
+    editor.update(() => {
+      const paragraph = $getRoot().getFirstChildOrThrow()
+      const first = paragraph.getFirstChildOrThrow()
+      const last = paragraph.getLastChildOrThrow()
+      first.select(2, 2)
+      const selection = $getSelection()
+      if (!$isRangeSelection(selection)) throw new Error('range selection expected')
+      selection.focus.set(last.getKey(), 3, 'text')
+    }, { discrete: true })
+  })
 }
 
 function ControlledHost({
@@ -157,7 +173,7 @@ describe('LexicalComposerInput', () => {
     const rect = { left: 42, top: 18, right: 142, bottom: 38, width: 100, height: 20, x: 42, y: 18, toJSON: () => ({}) }
     vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(rect as DOMRect)
     fireEvent.pointerEnter(chip, { pointerType: 'mouse' })
-    await vi.advanceTimersByTimeAsync(300)
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
     const preview = screen.getByTestId('lexical-paste-preview-1')
     expect(preview).toHaveStyle({ left: '42px', top: '42px' })
   })
@@ -168,10 +184,10 @@ describe('LexicalComposerInput', () => {
     const chip = screen.getByTestId('paste-token-1')
     fireEvent.pointerEnter(chip, { pointerType: 'touch' })
     fireEvent.mouseEnter(chip)
-    await vi.advanceTimersByTimeAsync(300)
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
     expect(screen.queryByTestId('lexical-paste-preview-1')).toBeNull()
     fireEvent.click(chip)
-    await vi.advanceTimersByTimeAsync(0)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
     expect(screen.getByTestId('lexical-paste-preview-1')).toBeInTheDocument()
   })
 
@@ -179,7 +195,7 @@ describe('LexicalComposerInput', () => {
     vi.useFakeTimers()
     render(<ControlledHost initial={formatToken(block)} initialBlocks={[block]} />)
     fireEvent.focus(screen.getByTestId('paste-token-1'))
-    await vi.advanceTimersByTimeAsync(300)
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
     expect(screen.getByTestId('lexical-paste-preview-1')).toBeInTheDocument()
   })
 
@@ -630,25 +646,36 @@ describe('LexicalComposerInput', () => {
       value => { canUndo = value; return false },
       COMMAND_PRIORITY_LOW,
     )
-    act(() => {
-      editorRef.current!.update(() => {
-        const paragraph = $getRoot().getFirstChildOrThrow()
-        const first = paragraph.getFirstChildOrThrow()
-        const last = paragraph.getLastChildOrThrow()
-        first.select(2, 2)
-        const selection = $getSelection()
-        if (!$isRangeSelection(selection)) throw new Error('range selection expected')
-        selection.focus.set(last.getKey(), 3, 'text')
-      }, { discrete: true })
-    })
+    selectPartOfDraft(editorRef.current!)
     const clipboard = { setData: vi.fn() }
     const event = new Event('copy', { cancelable: true }) as ClipboardEvent
     Object.defineProperty(event, 'clipboardData', { value: clipboard })
-    act(() => { editorRef.current!.dispatchCommand(COPY_COMMAND, event) })
+    await act(async () => { editorRef.current!.dispatchCommand(COPY_COMMAND, event) })
     expect(clipboard.setData).toHaveBeenCalledWith('text/plain', `fore ${block.content} af`)
     expect(screen.getByTestId('value')).toHaveTextContent(initial)
     expect(canUndo).toBe(false)
     unregisterUndo()
+  })
+
+  it.each([
+    ['two plain lines', 'first line\nsecond line', [], 'rst line\nsec'],
+    ['a paste chip', `before ${formatToken(block)} after`, [block], `fore ${block.content} af`],
+  ])('keeps undone text ready to redo after copying across %s', async (_case, initial, initialBlocks, copied) => {
+    const editorRef = createRef<LexicalEditor>()
+    render(<ControlledHost initial={initial} initialBlocks={initialBlocks} editorRef={editorRef} />)
+    await waitFor(() => expect(editorRef.current).not.toBeNull())
+    await dispatchAtEnd(editorRef.current!, CONTROLLED_TEXT_INSERTION_COMMAND, ' typed')
+    await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(`${initial} typed`))
+    act(() => { editorRef.current!.dispatchCommand(UNDO_COMMAND, undefined) })
+    await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(initial))
+    selectPartOfDraft(editorRef.current!)
+    const clipboard = { setData: vi.fn() }
+    const event = new Event('copy', { cancelable: true }) as ClipboardEvent
+    Object.defineProperty(event, 'clipboardData', { value: clipboard })
+    await act(async () => { editorRef.current!.dispatchCommand(COPY_COMMAND, event) })
+    expect(clipboard.setData).toHaveBeenCalledWith('text/plain', copied)
+    act(() => { editorRef.current!.dispatchCommand(REDO_COMMAND, undefined) })
+    await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(`${initial} typed`))
   })
 
   describe('copying a chip writes the text the draft sends', () => {
@@ -667,7 +694,7 @@ describe('LexicalComposerInput', () => {
       const clipboard = { setData: vi.fn() }
       const event = new Event('copy', { cancelable: true }) as ClipboardEvent
       Object.defineProperty(event, 'clipboardData', { value: clipboard })
-      act(() => { editorRef.current!.dispatchCommand(COPY_COMMAND, event) })
+      await act(async () => { editorRef.current!.dispatchCommand(COPY_COMMAND, event) })
       return clipboard.setData.mock.calls.at(-1)?.[1] as string
     }
 
@@ -905,7 +932,7 @@ describe('LexicalComposerInput', () => {
       await waitFor(() => expect(editorRef.current).not.toBeNull())
       await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
       await waitFor(() => expect(blocks()).toEqual([expect.objectContaining({ content: FENCED_PYTHON })]))
-      saveChatConfig({ ...loadChatConfig(), fencePastedCode: false })
+      act(() => { saveChatConfig({ ...loadChatConfig(), fencePastedCode: false }) })
       await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
       await waitFor(() => expect(blocks()).toHaveLength(2))
       expect(blocks()[1]).toEqual(expect.objectContaining({ content: PYTHON_PASTE }))

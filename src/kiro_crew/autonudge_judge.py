@@ -47,6 +47,7 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 
 from kiro_crew import validation as _validation
 from kiro_crew.autonudge_judge_phrases import ending_phrase, screen_phrase  # noqa: F401
+from kiro_crew.credential_cut import MARK, cut_head, hides
 from kiro_crew.decisions.log import MAX_VERDICT_ID_CHARS as _MAX_VERDICT_ID_CHARS
 from kiro_crew.decisions.points import nudge_wake as point
 from kiro_crew.hooks import _HOST_READ_ONLY_BUILTIN_TOOLS
@@ -808,8 +809,24 @@ def _remark_items(
         # from "we lost the same thing we already answered about hours ago".
         if isinstance(first_seen, bool):
             row["first_seen_this_tick"] = first_seen
+        # The lead puts the body in the middle of a line, where a key read only at a
+        # line's start is not read. A body cut to the mark alone (one long run with no
+        # space) says nothing either.
+        if entry.get("credential_cut") is True or text == MARK or hides(text, rendered):
+            row["credential_cut"] = True
         items.append(row)
     return items
+
+
+def _finite_float(value: object) -> float | None:
+    """*value* as a finite float; None for a bool, a non-number, NaN, infinity or an oversized int."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _age_seconds_of(age: object, at: object, clock: float) -> float:
@@ -819,8 +836,9 @@ def _age_seconds_of(age: object, at: object, clock: float) -> float:
     it is the age at observation rather than at judging, so two remarks fetched
     together keep their relative order even when the tick takes a moment.
     """
-    if isinstance(age, (int, float)) and not isinstance(age, bool) and math.isfinite(float(age)):
-        return max(0.0, float(age))
+    measured = _finite_float(age)
+    if measured is not None:
+        return max(0.0, measured)
     return _age_from_ts(at, clock)
 
 
@@ -1014,8 +1032,8 @@ def criteria_of(spec: Mapping[str, Any] | None) -> tuple[str, str]:
     wake = spec.get("wake_when", "")
     quiet = spec.get("quiet_when", "")
     return (
-        wake[: point.MAX_CRITERION_CHARS] if isinstance(wake, str) else "",
-        quiet[: point.MAX_CRITERION_CHARS] if isinstance(quiet, str) else "",
+        cut_head(wake, point.MAX_CRITERION_CHARS) if isinstance(wake, str) else "",
+        cut_head(quiet, point.MAX_CRITERION_CHARS) if isinstance(quiet, str) else "",
     )
 
 
@@ -1586,13 +1604,9 @@ def label_latest_delivery(
     rows[index]["owner_acted"] = bool(acted)
     changed.append(dict(rows[index]))
     delivery_at = rows[index].get("at")
-    delivery_clock = (
-        float(delivery_at)
-        if isinstance(delivery_at, (int, float))
-        and not isinstance(delivery_at, bool)
-        and math.isfinite(float(delivery_at))
-        else point.now()
-    )
+    delivery_clock = _finite_float(delivery_at)
+    if delivery_clock is None:
+        delivery_clock = point.now()
     for position in range(index - 1, -1, -1):
         row = rows[position]
         if row.get("delivered") is True:
@@ -1640,10 +1654,8 @@ def since_last_wake_s(last_fire_ts: object, *, now_ts: float | None = None) -> f
     ``None`` is the honest answer for a loop on its first tick, and the point omits the
     field rather than sending a zero that would read as a delivery this instant.
     """
-    if isinstance(last_fire_ts, bool) or not isinstance(last_fire_ts, (int, float)):
-        return None
-    stamp = float(last_fire_ts)
-    if not math.isfinite(stamp) or stamp <= 0:
+    stamp = _finite_float(last_fire_ts)
+    if stamp is None or stamp <= 0:
         return None
     clock = point.now() if now_ts is None else now_ts
     elapsed = clock - stamp
@@ -1682,7 +1694,7 @@ def _age_from_ts(raw: object, clock: float) -> float:
         return 0.0
     stamp: float | None = None
     if isinstance(raw, (int, float)):
-        stamp = float(raw)
+        stamp = _finite_float(raw)
     elif isinstance(raw, str) and raw.strip():
         text = raw.strip()
         # ``fromisoformat`` handles the trailing 'Z' only from 3.11, and the gateway

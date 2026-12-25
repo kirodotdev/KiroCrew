@@ -112,7 +112,6 @@ def frozen_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     with (
         patch.object(KiroCrewConfig, "load", return_value=KiroCrewConfig()),
         patch("kiro_crew.cli_commands.build_provider_factory", return_value=factory),
-        patch("kiro_crew.agent_sdk.backends.ensure_kiro_cli_kas_verdict"),
         colliding_clock("kiro_crew.cli_commands_eval", at=_FIXED),
     ):
         yield reply

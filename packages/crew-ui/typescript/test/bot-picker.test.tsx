@@ -10,6 +10,14 @@ afterEach(cleanup);
 const bot = (id: string, name: string, status = 'idle') => ({ object: 'bot', id, name, status });
 const list = (data: unknown[]) => ({ object: 'list', data, has_more: false });
 
+/** The text a person reads: the element's text without the aria-hidden letter avatar. */
+const shown = (element: Element | null | undefined) => {
+  if (!element) return undefined;
+  const copy = element.cloneNode(true) as Element;
+  copy.querySelectorAll('[aria-hidden="true"]').forEach((node) => node.remove());
+  return copy.textContent;
+};
+
 function Controlled({ onChange }: { onChange: (id: string) => void }) {
   const [value, setValue] = useState<string | undefined>(undefined);
   return <BotPicker value={value} onChange={(id) => { setValue(id); onChange(id); }} />;
@@ -23,7 +31,7 @@ describe('BotPicker', () => {
     render(<BotPicker onChange={() => undefined} />, { wrapper });
     expect(screen.getByRole('status').textContent).toBe('Loading Bots…');
     const options = await screen.findAllByRole('option');
-    expect(options.map((o) => o.textContent)).toEqual(['Front agentidle', 'Coderbusy']);
+    expect(options.map(shown)).toEqual(['Front agentidle', 'Coderbusy']);
     expect(screen.getByRole('listbox', { name: 'Bots' })).toBeTruthy();
   });
 
@@ -38,21 +46,34 @@ describe('BotPicker', () => {
     fireEvent.keyDown(box, { key: 'ArrowDown' });
     fireEvent.keyDown(box, { key: 'ArrowDown' });
     fireEvent.keyDown(box, { key: 'ArrowDown' });
-    expect(document.getElementById(box.getAttribute('aria-activedescendant')!)?.textContent).toContain('C');
+    expect(shown(document.getElementById(box.getAttribute('aria-activedescendant')!))).toBe('Cidle');
     fireEvent.keyDown(box, { key: 'ArrowUp' });
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(onChange).toHaveBeenLastCalledWith('b');
-    expect(screen.getByRole('option', { selected: true }).textContent).toContain('B');
+    expect(shown(screen.getByRole('option', { selected: true }))).toBe('Bidle');
     fireEvent.keyDown(box, { key: 'Home' });
     fireEvent.keyDown(box, { key: ' ' });
     expect(onChange).toHaveBeenLastCalledWith('a');
+  });
+
+  it('shows each Bot\'s initial as an avatar that is not part of the option\'s name', async () => {
+    const { wrapper } = gateway({
+      'GET /v1/crew/bots': () => json(200, list([bot('bot_front', 'Front agent'), bot('bot_coder', 'Coder', 'busy')])),
+    });
+    render(<BotPicker value="bot_coder" onChange={() => undefined} />, { wrapper });
+    const coder = await screen.findByRole('option', { name: 'Coder busy' });
+    expect(screen.getByRole('option', { name: 'Front agent idle' })).toBeTruthy();
+    const avatar = coder.querySelector('.kcui-avatar');
+    expect(avatar?.textContent).toBe('C');
+    expect(avatar?.getAttribute('aria-hidden')).toBe('true');
+    expect(coder.hasAttribute('data-initial')).toBe(false);
   });
 
   it('chooses a Bot on click', async () => {
     const onChange = vi.fn();
     const { wrapper } = gateway({ 'GET /v1/crew/bots': () => json(200, list([bot('a', 'A'), bot('b', 'B')])) });
     render(<BotPicker value="a" onChange={onChange} />, { wrapper });
-    fireEvent.click(await screen.findByText('B'));
+    fireEvent.click(await screen.findByText('B', { selector: '.kcui-picker__name' }));
     expect(onChange).toHaveBeenCalledWith('b');
   });
 
@@ -104,7 +125,7 @@ describe('BotPicker, over time', () => {
     expect(signals).toHaveLength(1);
     expect(signals[0]!.aborted).toBe(false);
     await act(async () => { vi.advanceTimersByTime(5_000); finish!(); });
-    expect((await screen.findByRole('option')).textContent).toBe('Coderidle');
+    expect(shown(await screen.findByRole('option'))).toBe('Coderidle');
     expect(signals).toHaveLength(1);
   });
 
@@ -113,10 +134,10 @@ describe('BotPicker, over time', () => {
     let status = 'idle';
     const { wrapper } = gateway({ 'GET /v1/crew/bots': () => json(200, list([bot('bot_coder', 'Coder', status)])) });
     render(<BotPicker onChange={() => undefined} />, { wrapper });
-    await waitFor(() => expect(screen.getByRole('option').textContent).toBe('Coderidle'));
+    await waitFor(() => expect(shown(screen.getByRole('option'))).toBe('Coderidle'));
     status = 'busy';
     await act(async () => { vi.advanceTimersByTime(15_000); });
-    await waitFor(() => expect(screen.getByRole('option').textContent).toBe('Coderbusy'));
+    await waitFor(() => expect(shown(screen.getByRole('option'))).toBe('Coderbusy'));
   });
 
   it('scrolls the last option into view on End inside a shadow root', async () => {
@@ -148,7 +169,7 @@ describe('BotPicker, over time', () => {
   it('scrolls the option the keyboard moves to into view', async () => {
     const scrolled: string[] = [];
     const original = Element.prototype.scrollIntoView;
-    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this.textContent ?? ''); };
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(shown(this) ?? ''); };
     try {
       const { wrapper } = gateway({
         'GET /v1/crew/bots': () => json(200, list([bot('a', 'Alpha'), bot('b', 'Beta'), bot('c', 'Gamma')])),
@@ -192,7 +213,7 @@ describe('BotPicker, after a revoke', () => {
     expect(screen.getByRole('alert').textContent).toContain('Could not load the Bots.');
     result = 'success';
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    expect((await screen.findByRole('option')).textContent).toBe('Coderidle');
+    expect(shown(await screen.findByRole('option'))).toBe('Coderidle');
     expect(screen.queryByRole('alert')).toBeNull();
   });
 

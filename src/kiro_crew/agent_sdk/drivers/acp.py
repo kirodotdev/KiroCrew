@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection
     from contextlib import AbstractContextManager
 
+    from kiro_crew.agent_sdk.capabilities import SubagentRun
     from kiro_crew.agent_sdk.context import ContextPromptProvider
     from kiro_crew.providers.acp import AcpProvider
 
@@ -61,6 +62,7 @@ __all__ = [
     "kas_session_spec",
     "spec_with_default_crew_servers",
     "spec_withholds_server_whole",
+    "spec_narrows_server_tools",
     "default_crew_servers_pass",
     "agent_spec_mcp_refs",
     "claude_adapter_cached_negative",
@@ -257,6 +259,7 @@ def build_acp_provider(
     extra_env: dict[str, str] | None = None,
     acp_backend: str = "",
     harness_pin: str = "",
+    model_pin_scoped_out: str = "",
     effort_per_model: dict[str, str] | None = None,
     unbound_effort: str = "",
     inherited_effort: str = "",
@@ -276,6 +279,7 @@ def build_acp_provider(
     disposable_work_dir: bool = False,
     side_read_only: bool = False,
     include_memory: bool = True,
+    subagent_run: "SubagentRun" = "",
     clear_effort_overlay: bool = False,
 ) -> "AcpProvider":
     """Construct an ``AcpProvider`` from already-resolved session parameters.
@@ -316,6 +320,7 @@ def build_acp_provider(
         extra_env=extra_env,
         acp_backend=acp_backend,
         harness_pin=harness_pin,
+        model_pin_scoped_out=model_pin_scoped_out,
         effort_per_model=effort_per_model,
         unbound_effort=unbound_effort,
         inherited_effort=inherited_effort,
@@ -335,6 +340,7 @@ def build_acp_provider(
         disposable_work_dir=disposable_work_dir,
         side_read_only=side_read_only,
         include_memory=include_memory,
+        subagent_run=subagent_run,
         clear_effort_overlay=clear_effort_overlay,
     )
 
@@ -853,6 +859,28 @@ def spec_with_default_crew_servers(agent: str, spec: dict[str, Any]) -> dict[str
     return _with_default_crew_servers(agent, spec)
 
 
+def crew_added_server_entries(agent: str, spec: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+    """The entries Crew adds to custom agent *agent*'s *spec* at spawn, and its ``tools``.
+
+    For the overlay rewrite, which wraps them as broker stubs under *agent*'s own
+    identity: only :data:`~kiro_crew.acp.default_crew_servers.DEFAULT_CREW_SERVERS`
+    entries that :func:`~kiro_crew.acp.default_crew_servers.crew_added_servers`
+    reports for the spec as the KAS projection hands it, which are the only ones a
+    session mounts from such a stub. Never raises: unreadable answers ``({}, None)``,
+    and the session then starts them itself, as before.
+    """
+    from kiro_crew.acp.default_crew_servers import crew_added_servers, with_default_crew_servers
+
+    try:
+        session = with_default_crew_servers(agent, spec, audit=False, edition_ask_rules=True)
+        names = crew_added_servers(agent, session)
+        servers = session.get("mcpServers") or {}
+        return {name: servers[name] for name in names}, session.get("tools")
+    except Exception:
+        logger.debug("Crew's added servers for %r could not be resolved", agent, exc_info=True)
+        return {}, None
+
+
 def kas_session_spec(agent: str, spec: dict[str, Any]) -> dict[str, Any]:
     """*agent*'s user-level *spec* as a KAS spawn hands it to the session.
 
@@ -878,6 +906,14 @@ def spec_withholds_server_whole(spec: Any, server: str) -> bool:
     from kiro_crew.acp.default_crew_servers import withheld_whole
 
     return bool(withheld_whole(spec, [server]))
+
+
+def spec_narrows_server_tools(spec: Any, server: str) -> bool:
+    """Whether an exclusion or deny rule of *spec* may reach a tool of *server*; see
+    :func:`kiro_crew.acp.default_crew_servers.narrowed_per_tool`."""
+    from kiro_crew.acp.default_crew_servers import narrowed_per_tool
+
+    return isinstance(spec, dict) and narrowed_per_tool(spec, server)
 
 
 def kiro_cli_resolves() -> bool:
@@ -1065,8 +1101,7 @@ def kas_engine_start_verdict(
     (:func:`kas_engine_verdict`) cannot tell those hosts apart. ``starts`` is
     ``False``, with the refusal as *reason*, when the start printed that refusal;
     ``True`` when it exited without it; ``None`` for every unknown (no pinned
-    binary, a failed spawn, a start that never exited). Read by the gateway's KAS
-    floor, by ``ensure_kiro_cli_kas_verdict`` and by ``kirocrew doctor``. *binary*
+    binary, a failed spawn, a start that never exited). Read by ``kirocrew doctor``. *binary*
     is the one :func:`kas_engine_verdict` probes when omitted
     (:func:`kas_engine_start_binary`); doctor passes the binary its help probe read.
     The start runs outside the sandbox, so only the pinned install is started. For
@@ -1225,7 +1260,8 @@ def claude_adapter_cached_negative() -> bool:
 
     ``AcpClient`` resolves the adapter once per process and keeps the answer for
     the process's whole life (``_claude_acp_argv_cache``, set behind an
-    ``_UNRESOLVED`` sentinel and never invalidated). A fresh resolve can therefore
+    ``_UNRESOLVED`` sentinel; only a found path whose file is gone is resolved
+    again, by the spawn itself). A fresh resolve can therefore
     disagree with what a spawn will actually do, and the dangerous direction is
     exactly the one an operator walks into: a failed Claude session caches
     ``None``, they install the adapter the panel told them to install, and a fresh
@@ -1277,9 +1313,10 @@ def claude_adapter_honours_session_options() -> bool:
     Blocking (resolves the adapter and reads its package.json); call it off the loop.
     """
     from kiro_crew.acp import client as _client
+    from kiro_crew.acp.launch import resolution_gone
 
     resolution = _client._claude_acp_argv_cache
-    if resolution is _client._UNRESOLVED:
+    if resolution is _client._UNRESOLVED or resolution_gone(resolution):
         resolution = _client._resolve_claude_acp_bin()
     argv = resolution[0] if isinstance(resolution, tuple) else None
     if not argv:
@@ -1399,10 +1436,15 @@ def self_served_resolves(backend: str) -> bool:
     second executable whose absence would be a different verdict -- which is what
     makes one function correct for all of them rather than three that read alike.
     """
+    return bool(self_served_binary(backend))
+
+
+def self_served_binary(backend: str) -> str | None:
+    """The path *backend*'s own binary resolves to on this host right now, or None."""
     from kiro_crew.acp.client import _resolve_self_served_bin
 
     binary, _searched_path = _resolve_self_served_bin(backend)
-    return bool(binary)
+    return binary
 
 
 def antigravity_components_resolve() -> tuple[bool, bool]:

@@ -154,6 +154,30 @@ def app_holds_exact_entry(name: str, path: str) -> bool:
         return False
 
 
+def app_holds_route(name: str, path: str, namespace: str) -> bool:
+    """Whether app *name* itself turns on the core route at *path* in its *namespace*.
+
+    :func:`core_route_grant`'s rule asked of one app: the caller an app token names.
+    The token check admits the token through any approved entry, a broad one
+    included; this holds only an entry at or under *namespace*, approved, with the
+    owner's enable recorded. Every failure holds nothing. Blocking disk I/O.
+    """
+    from kiro_crew.apps.manifest_names import is_app_dir_name
+
+    if (
+        not name
+        or not is_app_dir_name(name)
+        or not namespace.startswith("/")
+        or not _within(path, namespace)
+    ):
+        return False
+    try:
+        return _app_answer(name, path, namespace) == _HOLDS
+    except Exception:  # noqa: BLE001 - an unreadable app holds nothing
+        logger.warning("App %s: could not read its grant for %s", name, path, exc_info=True)
+        return False
+
+
 def core_route_grant(path: str, namespace: str) -> RouteGrant:
     """Who turns on the core route at *path*, inside its own *namespace*.
 

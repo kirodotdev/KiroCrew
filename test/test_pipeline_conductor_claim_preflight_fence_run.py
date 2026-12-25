@@ -8,6 +8,7 @@ never reaches the closure check as the author's own words.
 from __future__ import annotations
 
 import pytest
+from named_cases_helpers import named_cases
 from pipeline_conductor_claim_preflight_helpers import mod_fixture  # noqa: F401
 from pipeline_conductor_claim_preflight_helpers import an_issue
 
@@ -27,7 +28,8 @@ def test_a_template_cited_in_a_four_backtick_block_is_removed_whole(mod):
     assert mod.scan_prose(an_issue(body=body), None, "us")["closure_requested"] is False
 
 
-@pytest.mark.parametrize(
+_LONG_FENCES = named_cases(
+    "test_a_long_fence_is_removed_whole",
     ("body", "prose"),
     [
         pytest.param(f"~~~~md\n~~~text\n{CITED}\n~~~\n~~~~\nafter", "after", id="tildes"),
@@ -76,15 +78,14 @@ def test_a_template_cited_in_a_four_backtick_block_is_removed_whole(mod):
         pytest.param(f"lead\n~~~~{CITED}", "lead", id="tildes-opened-on-the-last-line"),
     ],
 )
-def test_a_long_fence_is_removed_whole(mod, body, prose):
-    assert _prose(mod, body) == prose
 
 
 # These read as before: three-backtick and three-tilde fences, those that never
 # close included, a long run inside or closing a three-backtick fence, runs inside
 # a line, and a run after four spaces or a tab, in a list item too (the shortcut
 # on ``_long_fences``).
-@pytest.mark.parametrize(
+_OTHER_RUNS = named_cases(
+    "test_other_runs_read_as_before",
     ("body", "prose"),
     [
         pytest.param(f"lead\n{INNER}\nafter", "lead after", id="three-backtick-block"),
@@ -111,7 +112,10 @@ def test_a_long_fence_is_removed_whole(mod, body, prose):
         ),
     ],
 )
-def test_other_runs_read_as_before(mod, body, prose):
+
+
+@pytest.mark.parametrize(("body", "prose"), [*_LONG_FENCES, *_OTHER_RUNS])
+def test_a_long_fence_is_removed_whole_and_other_runs_read_as_before(mod, body, prose):
     assert _prose(mod, body) == prose
 
 

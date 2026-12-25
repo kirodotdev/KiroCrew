@@ -462,6 +462,37 @@ def test_a_server_the_sandbox_starts_as_the_gateways_program_is_an_mcp_server(
     }
 
 
+def test_a_server_the_sandbox_starts_under_a_dynamic_loader_is_an_mcp_server(
+    tmp_path: Path,
+) -> None:
+    """Under a dynamic loader the sandbox launcher starts as the gateway's loader, by
+    ``/proc/<pid>/exe``, with its options."""
+    launcher = (
+        f"/proc/{GATEWAY}/exe".encode(),
+        b"--library-path",
+        b"/farm/lib",
+        b"/cache/bin/python3.12",
+        b"-I",
+        b"-S",
+        b"/r/kirocrew_sandbox_7_a.py",
+    )
+    python = b"/v/bin/python3"
+    table = FakeProcTable(tmp_path / "proc")
+    table.add(GATEWAY, OUTSIDER, cmdline=GATEWAY_ARGV, env=dict(MARKER))
+    cases = {
+        2110: ((*launcher, python, b"-s", b"-P", b"-m", b"kiro_crew", b"mcp-core"), "mcp-server"),
+        2111: ((*launcher, b"/v/bin/kirocrew", b"mcp-cron"), "cron"),
+    }
+    for pid, (argv, _kind) in cases.items():
+        table.add(pid, GATEWAY, cmdline=nul_argv(*argv), env=dict(MARKER))
+
+    roster = table.scan()
+
+    assert {pid: roster.nodes[pid].kind for pid in cases} == {
+        pid: kind for pid, (_argv, kind) in cases.items()
+    }
+
+
 def test_an_owner_label_promotes_a_harness_to_subagent(tmp_path: Path) -> None:
     table = FakeProcTable(tmp_path / "proc")
     table.add(GATEWAY, OUTSIDER, cmdline=GATEWAY_ARGV, env=dict(MARKER))

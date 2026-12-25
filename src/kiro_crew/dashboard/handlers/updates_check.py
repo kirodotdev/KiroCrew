@@ -107,7 +107,7 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.updates")
 #: install has left.
 _check_generation = 0
 
-_UPDATE_CHECK_INTERVAL = 43200  # 12 hours
+_UPDATE_CHECK_INTERVAL = 12 * 60 * 60
 
 
 _last_update_check: float = 0.0

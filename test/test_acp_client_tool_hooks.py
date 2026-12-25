@@ -46,7 +46,7 @@ class TestAcpClientToolAudit:
         assert calls[0]["session_key"] == "sk"
         assert calls[0]["tool_name"] == "Reading /x/SKILL.md"
         assert calls[0]["tool_kind"] == "read"
-        assert calls[0]["outcome"] == "auto_approved"
+        assert calls[0]["outcome"] == "invoked"
 
     @pytest.mark.asyncio
     async def test_none_title_kind_fall_back(self, monkeypatch):

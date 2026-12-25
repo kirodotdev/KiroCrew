@@ -581,6 +581,7 @@ def _read_text(self: ArtifactStore, path: Path) -> str:
     resolved = Path(os.path.realpath(path))
     if reason := _fence_refusal(resolved, "read"):
         raise ArtifactError(reason)
+    self._refuse_outside_root(path, resolved, "read")
     fd = _open_pinned_for_read(resolved)
     with os.fdopen(fd, "r", encoding="utf-8") as fh:
         return fh.read()
@@ -598,7 +599,7 @@ def _write_text(self: ArtifactStore, path: Path, text: str) -> None:
     resolved = Path(os.path.realpath(path))
     if reason := _fence_refusal(resolved, "write"):
         raise ArtifactError(reason)
-    self._refuse_write_outside_root(path, resolved)
+    self._refuse_outside_root(path, resolved, "write")
     # Atomic write: tmp file + rename. Inside the data home the tmp is 0600
     # before the first byte is written (created so, exclusively, under a fresh
     # name), so the published file is never readable by others.
@@ -618,6 +619,7 @@ def _read_bytes(self: ArtifactStore, path: Path) -> bytes:
     resolved = Path(os.path.realpath(path))
     if reason := _fence_refusal(resolved, "read"):
         raise ArtifactError(reason)
+    self._refuse_outside_root(path, resolved, "read")
     fd = _open_pinned_for_read(resolved)
     with os.fdopen(fd, "rb") as fh:
         return fh.read()
@@ -656,36 +658,46 @@ def _read_image_asset_bytes(self: ArtifactStore, path: Path) -> bytes:
     return data
 
 
-def _refuse_write_outside_root(self: ArtifactStore, asked: Path, resolved: Path) -> None:
-    """Refuse a write whose RESOLVED path has left the store.
+def _refuse_outside_root(self: ArtifactStore, asked: Path, resolved: Path, verb: str) -> None:
+    """Refuse a read or write whose RESOLVED path has left the store.
 
-    Both writers resolve the path before opening it, which is what keeps the
-    sensitive-path fence honest -- but resolving is also what follows a link.
-    A symlink planted at a store file (``current.html``, a version, a
+    The four file helpers resolve the path before opening it, which is what
+    keeps the sensitive-path fence honest -- but resolving is also what follows
+    a link. A symlink planted at a store file (``current.html``, a version, a
     ``meta.json``) resolves to the link's target, and the fence only refuses a
     target it considers sensitive: anywhere else, the write lands outside the
-    store at a path the artifact's own name does not point to.
+    store at a path the artifact's own name does not point to, and the read
+    shows that file's text as the artifact's.
 
     The claim is scoped to what the CALLER asked for, which is what keeps
-    these two general-purpose helpers general: a path that never pointed into
+    these general-purpose helpers general: a path that never pointed into
     the store makes no containment promise and is left to the fence alone
-    (``test_artifacts_pathres`` exercises them exactly that way). A path that
-    DID point into the store must still be in it once resolved -- so the only
-    thing refused here is a link that moved a store file out of the store.
+    (``test_artifacts_pathres`` exercises them exactly that way). A path asked
+    under the store's root, as resolved or as configured, must still be in it
+    once resolved -- so the only thing refused here is a link that moved a store
+    file out of the store. Both spellings count because a per-artifact path is
+    built on the resolved root while a whole-store scan walks the configured one.
 
     The root's own realpath is the comparison, because a store rooted at a
-    symlinked data home is an ordinary setup and must keep working.
+    symlinked data home is an ordinary setup and must keep working. All four
+    spellings drop Windows' extended-length prefix first, so the comparison
+    never turns on that prefix alone: a file resolved while another thread
+    replaces it comes back prefixed (``platform_compat``'s
+    ``strip_extended_length_prefix``), an unlocked listing read races exactly
+    that, and a store whose data folder is set in that long form asks for
+    prefixed paths.
     """
-    root = Path(os.path.realpath(self._root))
-    asked_abs = Path(os.path.abspath(asked))
-    if root not in asked_abs.parents:
+    root = Path(platform_compat.strip_extended_length_prefix(os.path.realpath(self._root)))
+    configured = Path(platform_compat.strip_extended_length_prefix(os.path.abspath(self._root)))
+    asked_abs = Path(platform_compat.strip_extended_length_prefix(os.path.abspath(asked)))
+    if root not in asked_abs.parents and configured not in asked_abs.parents:
         return
     try:
-        resolved.relative_to(root)
+        Path(platform_compat.strip_extended_length_prefix(str(resolved))).relative_to(root)
     except ValueError:
         raise ArtifactError(
-            f"refusing to write {asked}: it resolves to {resolved}, outside the "
-            f"artifact store at {root}. A link at that name would send the write "
+            f"refusing to {verb} {asked}: it resolves to {resolved}, outside the "
+            f"artifact store at {root}. A link at that name would send the {verb} "
             f"somewhere the path does not name"
         ) from None
 
@@ -699,7 +711,7 @@ def _write_bytes(self: ArtifactStore, path: Path, data: bytes) -> None:
     resolved = Path(os.path.realpath(path))
     if reason := _fence_refusal(resolved, "write"):
         raise ArtifactError(reason)
-    self._refuse_write_outside_root(path, resolved)
+    self._refuse_outside_root(path, resolved, "write")
     opener = _prepare_store_write(resolved, owner_only=self._owner_only)
     _write_tmp_then_publish(resolved, lambda fh: fh.write(data), "wb", opener=opener)
 

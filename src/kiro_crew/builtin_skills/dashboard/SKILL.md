@@ -1,6 +1,6 @@
 ---
 name: dashboard
-description: "Build or change a Bot's Dashboard tab: a page worth returning to, with real work woven into its design. dashboard_save stores it; dashboard_apply puts it live. Values arrive through declared fields, independently of the page."
+description: "Use when you build or change a Bot's Dashboard tab, a page worth returning to with real work woven into its design: dashboard_save stores it, dashboard_apply puts it live, values via declared fields."
 triggers: dashboard, my dashboard, dashboard tab, change my dashboard, another dashboard, dashboard page, show me a different, go back to the old dashboard, build a dashboard, dashboard gallery, dashboard template
 ---
 
@@ -30,6 +30,9 @@ holds the markup, CSS and script; it is the only view, and a stored view of
 blocks is read back as `view.html`. Every field read by a binding or a script belongs in `model`.
 The gateway derives `kind` and `bound_to` from the caller. Saving stores a
 draft; `dashboard_apply` with no arguments makes it a new live version.
+For a page too large to send in one call, write the HTML to a file in your
+working directory or `$KIROCREW_SCRATCH` and pass its absolute path as
+`view_file` instead of `view`.
 
 The save runs the page once, offline, over a synthetic copy of the current
 record: the same fields, list lengths, nulls and types, with invented values.

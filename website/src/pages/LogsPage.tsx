@@ -153,9 +153,11 @@ export function LogViewer({ compact }: { compact?: boolean }) {
   const sz = compact ? { btn: 'px-2 py-0.5 text-[11px]', input: 'px-2 py-0.5 text-[11px]', row: 'text-[12px]', gap: 'gap-1 mb-2', label: 'text-[11px]' }
     : { btn: 'px-3.5 py-[5px] text-[13px]', input: 'px-3 py-1.5 text-[13px]', row: 'text-[13px]', gap: 'gap-1.5 mb-3', label: 'text-[13px]' }
 
+  const toolbarRail = compact ? '' : 'pl-rail-offset-0 pr-rail-offset-0'
+
   return (
     <div className={`flex-1 flex flex-col min-h-0 ${compact ? '' : 'px-4 md:px-6 pb-8'}`}>
-      <div className={`flex ${sz.gap} flex-wrap items-center`}>
+      <div className={`flex ${sz.gap} flex-wrap items-center ${toolbarRail}`}>
         <span id={levelLabelId} className={`${sz.label} text-muted mr-1`}>{i18nT('pages.logsPage.log_level')}</span>
         {/* One-of-four choice: a radio group, so the chosen level is announced
             and not shown by colour alone. */}
@@ -174,7 +176,7 @@ export function LogViewer({ compact }: { compact?: boolean }) {
           scrolls, so without wrapping `Wrap` sits 74px past the right edge and
           `Tail` 154px past it — off-screen and untappable, which is a WCAG 1.4.10
           Reflow failure rather than a cosmetic one. */}
-      <div className={`flex gap-2 flex-wrap ${compact ? 'mb-2' : 'mb-3'} items-center`}>
+      <div className={`flex gap-2 flex-wrap ${compact ? 'mb-2' : 'mb-3'} items-center ${toolbarRail}`}>
         <input type="text" aria-label={i18nT('pages.logsPage.filter_logs')} placeholder={i18nT('pages.logsPage.filter_logs_2')} value={search}
           onChange={e => { const v = e.target.value; setSearch(v); if (!v) setMatchesOnly(false) }}
           className={`flex-1 ${sz.input} rounded-lg border border-border bg-bg-elevated text-text font-mono placeholder:text-muted focus:outline-hidden focus-visible:border-accent`}

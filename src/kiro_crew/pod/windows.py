@@ -28,7 +28,10 @@ wrapper (:func:`render_task_script`) that sets the plane from
 :func:`kiro_crew.pod.config.environment_vars` — the same selection both other
 backends serialise — and then re-enters ``kirocrew pod _run <name>``. The wrapper
 is data, not logic: boot stays in :func:`kiro_crew.pod.runtime.boot`, so nothing
-shell-shaped ships in the package.
+shell-shaped ships in the package. The task does not run the wrapper itself: its
+action is ``pythonw.exe``, which starts the wrapper with ``CREATE_NO_WINDOW``
+(:mod:`kiro_crew.pod._windows_launch`), so the pod runs in a hidden console and
+shows no window a user could close.
 
 **2. No ``KeepAlive`` / ``Restart=on-failure``.** Task Scheduler can retry a
 *failed start*, not a process that exited non-zero, so a crashed pod stays down.
@@ -84,7 +87,6 @@ port, no tunnel, ``--no-crons``, and the refusal to bind the live port.
 from __future__ import annotations
 
 import contextlib
-import html
 import logging
 import os
 import subprocess
@@ -110,6 +112,7 @@ from kiro_crew.platform_compat import (
     trusted_system_bin,
 )
 from kiro_crew.pod import _windows_job as jobs
+from kiro_crew.pod import _windows_launch as launch
 from kiro_crew.pod import _windows_run as runs
 from kiro_crew.pod import log_mark
 from kiro_crew.pod.config import (
@@ -545,9 +548,10 @@ def write_task_script(cfg: PodConfig, name: str) -> Path:
 #: Task Scheduler priority of a pod's task: 5 is NORMAL_PRIORITY_CLASS with a
 #: normal thread priority. ``schtasks /Create`` has no priority flag and leaves the
 #: default, 7, which is BELOW_NORMAL with low I/O and memory priority. Every process
-#: of the pod inherits it: the wrapper's cmd.exe, its console host, the boot and the
-#: gateway with its children. While other programs keep the CPUs busy at normal
-#: priority that tree barely runs, and `pod up` exhausts its readiness budget.
+#: of the pod inherits it: the windowless launcher, the wrapper's cmd.exe, its hidden
+#: console host, the boot and the gateway with its children. While other programs
+#: keep the CPUs busy at normal priority that tree barely runs, and `pod up`
+#: exhausts its readiness budget.
 TASK_PRIORITY = 5
 
 
@@ -561,9 +565,12 @@ def render_task_xml(script: Path) -> str:
     and ``InteractiveToken``: Task Scheduler registers it for the calling user,
     to run only while that user is logged on, with no password. The trigger lies
     in the past, so the task never fires on its own and runs only on ``/Run``.
+
+    The action is the windowless launcher of :mod:`kiro_crew.pod._windows_launch`,
+    which starts the wrapper with no console window, or the wrapper itself when no
+    usable ``pythonw.exe`` is found.
     """
-    # Element text: `&`, `<` and `>` are the only characters to escape there.
-    command = html.escape(str(script), quote=False)
+    action = launch.exec_action(script)
     return (
         '<?xml version="1.0" encoding="UTF-16"?>\n'
         '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
@@ -575,7 +582,7 @@ def render_task_xml(script: Path) -> str:
         f"<Priority>{TASK_PRIORITY}</Priority></Settings>\n"
         "  <Triggers><TimeTrigger><StartBoundary>2000-01-01T00:00:00</StartBoundary>"
         "</TimeTrigger></Triggers>\n"
-        f'  <Actions Context="Author"><Exec><Command>{command}</Command></Exec></Actions>\n'
+        f'  <Actions Context="Author"><Exec>{action}</Exec></Actions>\n'
         "</Task>\n"
     )
 
@@ -775,9 +782,8 @@ def finish_boot(cfg: PodConfig, name: str, record: dict, code: int, *, certify: 
 
     The result is written on every exit of a claimed boot, so ``unit_state`` can
     report the failure ``pod up`` is waiting on. The receipt certifies that this
-    boot spawned no gateway; it does not cover a descendant of a process the boot
-    started before any lifetime Job existed (the child-viability probe), the same
-    residual the ready path's Job proof accepts. The receipt is published only
+    boot spawned no gateway, and the boot starts no agent child before the
+    lifetime Job exists. The receipt is published only
     over this producer's own still-`preparing` record and only with *certify*: a
     boot that reached `ready` has a `drained` or `ready` record and gets none, a
     supervisor whose drain is unproven and an exception that escaped the boot

@@ -52,6 +52,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
 )
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.channel_spec_hooks import SessionSpecGate
+from kiro_crew.dashboard.workflow_step_mode import under_launch
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.llm_helpers import (
     ToolApprovalPolicy,
@@ -274,7 +275,7 @@ def step_backend_kwargs(opts: dict) -> dict[str, str]:
     """The ``get_or_create`` kwargs that carry a step's ``backend=``, or ``{}``.
 
     Named as ``spawn_run(backend=)`` and ``config.json`` name a backend (``"kiro"``
-    is Kiro CLI). Unset (``None`` or ``""``) adds nothing. A name this build cannot
+    reads as KAS). Unset (``None`` or ``""``) adds nothing. A name this build cannot
     select (unknown, or denied by policy) raises :class:`WorkflowSpawnRefused`
     before a session is allocated: the provider factory would quietly move it to
     the floor backend instead.
@@ -289,7 +290,7 @@ def step_backend_kwargs(opts: dict) -> dict[str, str]:
             f"backend {name!r} is not available; choose one of "
             f"{selectable_stored_backend_values()}"
         )
-    # "kiro" runs where a Bot's Kiro CLI pin runs, as spawn_run(backend="kiro") does.
+    # "kiro" runs on KAS, as spawn_run(backend="kiro") does.
     return {"backend_override": requested_kiro_pick(backend, selectable) or backend}
 
 
@@ -299,7 +300,9 @@ def step_session_name(opts: dict) -> Optional[str]:
     A live session cannot change harness, so the same name on two backends must be
     two sessions. Memory is injected when a session starts, so a session started
     without it cannot take it on later: a ``memory=True`` step's name is its own
-    session too. A step that names neither keeps its name, and so its key.
+    session too. A step that names neither keeps its name, and so its key. The name
+    keeps the spelling the step wrote (``"kiro"`` too, though it runs on KAS), so a
+    named session never merges with another step's.
     """
     session, backend = opts.get("session"), opts.get("backend")
     if session is None:
@@ -696,7 +699,7 @@ def build_agent_fn(
                 agent=opts.get("agent") or default_agent or "",
                 turn_t0=_turn_t0,
             ):
-                text = await stream_and_collect(
+                turn = stream_and_collect(
                     provider,
                     prompt,
                     approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
@@ -708,6 +711,7 @@ def build_agent_fn(
                     **step_gate_app_kwargs(app),
                     **(await unattended_kwargs()),
                 )
+                text = await under_launch(opts, turn)
             text = step_text(refusals, text, opts)
             stop.raise_if_interrupted()
             # Apply canonical output redaction to prevent credential or

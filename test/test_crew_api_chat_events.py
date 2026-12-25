@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import errno
 import json
 import threading
 from pathlib import Path
@@ -916,6 +917,7 @@ TURN_STARTS = {
     ("dashboard/handlers/taskrunner.py", "api_taskrunner_to_chat"): "task to chat",
     ("dashboard/mate_welcome.py", "dispatch_hidden_turn"): "Bot welcome",
     ("dashboard/crew_api_responses.py", "_run"): "unlisted: Crew API turn",
+    ("dashboard/crew_api_responses.py", "_start_nudge"): "unlisted: Crew API json_schema retry",
     ("dashboard/crew_api_schedule_runs.py", "_turn"): "unlisted: Crew API schedule run",
     ("dashboard/crew_api_bot_wake.py", "_run_turn"): "unlisted: bot wake",
     ("dashboard/openai_compat.py", "api_completions"): "unlisted: chat completions turn",
@@ -1115,10 +1117,11 @@ def test_a_loss_after_the_close_leaves_no_marker(log) -> None:
     log.lost(_chat("c1"))
     assert log.chats() == set()
     log.create(_chat("c1"))
-    assert log.page(_chat("c1"), 0, 10) == {
+    # The reopened stream starts with the close's gap line, 1; a broken one adds gap 2.
+    assert log.page(_chat("c1"), 1, 10) == {
         "events": [],
-        "latest_seq": 0,
-        "oldest_seq": 0,
+        "latest_seq": 1,
+        "oldest_seq": 1,
         "has_more": False,
     }
 
@@ -1174,4 +1177,127 @@ def test_a_reopened_stream_keeps_its_marker_until_clean_shutdown(log) -> None:
     assert log._open_path(chat).exists()
     log.closed_cleanly()
     assert not log._open_path(chat).exists()
-    assert ChatLog(directory=log.directory).events_after(chat, 0, 100)["latest_seq"] == 2
+    # The reopened stream starts at gap 2, above the closed stream's newest number.
+    assert ChatLog(directory=log.directory).events_after(chat, 2, 100)["latest_seq"] == 4
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_kept_from_before_a_close_is_410_once_the_chat_reopens(log) -> None:
+    world, state = _served(_row("c1", 1))
+    _open(log, state, "c1")
+    chat_events.turn_started(state, world.slots["c1"], 1)
+    chat_events.turn_ended(state, world.slots["c1"], 1, "completed", replied=True)
+    await _settle(state)
+    chat = _chat("c1")
+    kept = log.page(chat, None, 10)["latest_seq"]
+    assert kept == 3
+    chat_events.closed(chat, state)
+    assert log.chats() == set()
+    # Opened again from History, after a restart: the same id, and a new stream.
+    reopened = ChatLog(directory=log.directory)
+    reopened.create(chat)
+    start = reopened.page(chat, None, 10)["latest_seq"]
+    for turn in (2, 3):
+        assert reopened.put(chat, records.TURN_STARTED, turn=turn)
+        assert reopened.put(chat, records.TURN_COMPLETED, turn=turn, result="completed")
+    with pytest.raises(Resync):
+        reopened.page(chat, kept, 10)
+    assert [e["type"] for e in reopened.page(chat, start, 10)["events"]] == [
+        records.TURN_STARTED,
+        records.TURN_COMPLETED,
+    ] * 2
+
+
+def test_a_cursor_from_an_empty_stream_is_410_once_the_chat_reopens(log) -> None:
+    _world, state = _served(_row("c1", 1))
+    _open(log, state, "c1")
+    chat = _chat("c1")
+    assert log.page(chat, None, 10)["latest_seq"] == 0
+    chat_events.closed(chat, state)
+    assert log.chats() == set()
+    # Opened again from History, after a restart; a turn runs before the reader is back.
+    reopened = ChatLog(directory=log.directory)
+    reopened.create(chat)
+    start = reopened.page(chat, None, 10)["latest_seq"]
+    assert reopened.put(chat, records.TURN_STARTED, turn=2)
+    assert reopened.put(chat, records.TURN_COMPLETED, turn=2, result="completed")
+    with pytest.raises(Resync):
+        reopened.page(chat, 0, 10)
+    assert [e["type"] for e in reopened.page(chat, start, 10)["events"]] == [
+        records.TURN_STARTED,
+        records.TURN_COMPLETED,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_close_that_cannot_write_its_gap_line_leaves_the_kept_stream_broken(
+    log, monkeypatch
+) -> None:
+    world, state = _served(_row("c1", 1))
+    _open(log, state, "c1")
+    chat_events.turn_started(state, world.slots["c1"], 1)
+    chat_events.turn_ended(state, world.slots["c1"], 1, "completed", replied=True)
+    await _settle(state)
+    chat = _chat("c1")
+    kept = log.page(chat, None, 10)["latest_seq"]
+    assert kept == 3
+    write = log._write
+
+    def no_gap_line(path, text):
+        if path == log._closed_path(chat):
+            raise OSError(errno.ENOSPC, "no space left on the device")
+        write(path, text)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(log, "_write", no_gap_line)
+        chat_events.closed(chat, state)
+    assert chat in log.chats()
+    # Opened again from History in the same process: the kept stream is read on.
+    log.create(chat)
+    with pytest.raises(Resync):
+        log.page(chat, kept, 10)
+
+
+@pytest.mark.asyncio
+async def test_a_reopen_that_cannot_remove_the_gap_line_file_still_opens_the_stream(
+    log, monkeypatch, caplog
+) -> None:
+    world, state = _served(_row("c1", 1))
+    _open(log, state, "c1")
+    chat_events.turn_started(state, world.slots["c1"], 1)
+    chat_events.turn_ended(state, world.slots["c1"], 1, "completed", replied=True)
+    await _settle(state)
+    chat = _chat("c1")
+    kept = log.page(chat, None, 10)["latest_seq"]
+    assert kept == 3
+    chat_events.closed(chat, state)
+    assert log.chats() == set()
+    unlink = Path.unlink
+
+    def held_open(path, *args, **kwargs):
+        # Windows: another process holds the file open without delete sharing.
+        if path == log._closed_path(chat):
+            raise PermissionError(errno.EACCES, "private gap line details")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", held_open)
+        # Opened again from History, as the route does.
+        _open(log, state, "c1")
+    assert log._open_path(chat).exists()
+    assert log._closed_path(chat).exists()
+    assert log.chats() == {chat}
+    assert "PermissionError" in caplog.text
+    assert "private gap line details" not in caplog.text
+    start = log.page(chat, None, 10)["latest_seq"]
+    assert start == kept + 1
+    chat_events.turn_started(state, world.slots["c1"], 2)
+    chat_events.turn_ended(state, world.slots["c1"], 2, "completed", replied=True)
+    await _settle(state)
+    with pytest.raises(Resync):
+        log.page(chat, kept, 10)
+    assert [e["type"] for e in log.page(chat, start, 10)["events"]] == [
+        records.TURN_STARTED,
+        records.MESSAGE_CREATED,
+        records.TURN_COMPLETED,
+    ]

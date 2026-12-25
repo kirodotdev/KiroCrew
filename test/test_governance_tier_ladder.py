@@ -1426,3 +1426,28 @@ class TestAUtf8BomPolicyLoadsAtItsTier:
         assert ceiling is not None
         assert ceiling.boot.allow_terminal is True
         assert len([r for r in caplog.records if "is unusable" in r.getMessage()]) == 1
+
+
+@pytest.mark.parametrize("tier", ["home", "env"])
+def test_a_cut_off_policy_file_is_refused_in_plain_words(monkeypatch, tmp_path, tier):
+    """A file that is not valid JSON is named so, with where and what to do."""
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    text = json.dumps(_doc("operator"), indent=2)
+    cut = text[: len(text) // 2]
+    policy = tmp_path / "security_policy.json"
+    policy.write_text(cut, encoding="utf-8")
+    if tier == "home":
+        _point_home(monkeypatch, policy)
+    else:
+        monkeypatch.setenv(_POLICY_ENV, str(policy))
+    with pytest.raises(json.JSONDecodeError) as parsed:
+        json.loads(cut)
+    with pytest.raises(PlatformCompositionError) as refused:
+        load_security_policy()
+    message = str(refused.value)
+    assert (
+        f"is unreadable: it is not valid JSON (line {parsed.value.lineno}, "
+        f"column {parsed.value.colno}) and may be cut off; fix or restore it, then restart"
+    ) in message
+    assert parsed.value.msg not in message

@@ -9,6 +9,7 @@ by a stray backtick.
 from __future__ import annotations
 
 import pytest
+from named_cases_helpers import named_cases
 
 from conftest import assert_rejected_without_backtracking
 from kiro_crew.voice_reply import split_sentences, strip_markdown
@@ -34,7 +35,8 @@ def test_spoken_sentences_of_a_nested_fence_have_no_code():
     ]
 
 
-@pytest.mark.parametrize(
+_CLOSED_BY_A_RUN_AS_LONG = named_cases(
+    "test_a_fence_closes_on_a_run_at_least_as_long_as_its_opener",
     ("src", "expected"),
     [
         pytest.param(
@@ -46,11 +48,8 @@ def test_spoken_sentences_of_a_nested_fence_have_no_code():
         pytest.param("  ````md\n```x\n````\nend", "(code block) \nend", id="indented-opener"),
     ],
 )
-def test_a_fence_closes_on_a_run_at_least_as_long_as_its_opener(src, expected):
-    assert strip_markdown(src) == expected
-
-
-@pytest.mark.parametrize(
+_OTHER_RUNS = named_cases(
+    "test_every_other_run_keeps_its_reading",
     ("src", "expected"),
     [
         pytest.param(
@@ -81,7 +80,10 @@ def test_a_fence_closes_on_a_run_at_least_as_long_as_its_opener(src, expected):
         pytest.param("<mcwidget>\n````\n</mcwidget>\nafter", "(widget) \nafter", id="in-a-widget"),
     ],
 )
-def test_every_other_run_keeps_its_reading(src, expected):
+
+
+@pytest.mark.parametrize(("src", "expected"), [*_CLOSED_BY_A_RUN_AS_LONG, *_OTHER_RUNS])
+def test_a_long_fence_closes_on_a_run_as_long_and_other_runs_keep_their_reading(src, expected):
     # Only a fence of four or more backticks opened at a line start after at most
     # three spaces, with no backtick after its info string, takes the length
     # rule, and only once it closes. Any other ``` run closes on the next ```, and

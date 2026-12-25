@@ -165,19 +165,37 @@ def test_flaky_wins_over_diff() -> None:
 
 
 @pytest.mark.parametrize(
-    ("opened", "closed", "cause"),
+    ("opened", "closed", "cause", "evidence"),
     [
-        (f"{DAY}T08:00:00Z", None, "broken_main"),
-        (f"{DAY}T08:00:00Z", f"{DAY}T12:00:00Z", "broken_main"),
-        (f"{DAY}T08:00:00Z", f"{DAY}T09:00:00Z", "diff"),
-        (f"{DAY}T10:30:00Z", None, "diff"),
+        (f"{DAY}T08:00:00Z", None, "broken_main", f"#900 {TEST_ID}"),
+        (f"{DAY}T08:00:00Z", f"{DAY}T12:00:00Z", "broken_main", f"#900 {TEST_ID}"),
+        (f"{DAY}T08:00:00Z", f"{DAY}T09:00:00Z", "diff", TEST_ID),
+        (f"{DAY}T10:30:00Z", None, "broken_main", f"#900 filed later: {TEST_ID}"),
+        (f"{DAY}T23:59:59Z", None, "broken_main", f"#900 filed later: {TEST_ID}"),
+        ("2026-11-21T00:00:00Z", None, "diff", TEST_ID),
     ],
+    ids=["open", "closed-later", "closed-before", "filed-later", "filed-at-day-end", "next-day"],
 )
-def test_broken_main_needs_the_issue_open_when_the_job_started(
-    opened: str, closed: str | None, cause: str
+def test_broken_main_needs_the_issue_open_when_the_job_started_or_filed_later_that_day(
+    opened: str, closed: str | None, cause: str, evidence: str
 ) -> None:
     job = job_of(check_run(1, notes=[failing()]))
-    assert CENSUS.classify(job, None, [main_red(opened=opened, closed=closed)], {})[0] == cause
+    got, why = CENSUS.classify(job, None, [main_red(opened=opened, closed=closed)], {})
+    assert (got, why) == (cause, evidence)
+
+
+def test_an_issue_open_when_the_job_started_wins_over_one_filed_later() -> None:
+    other = "test/test_beta.py::test_two"
+    job = job_of(check_run(1, notes=[failing(), failing(nodeid=other)]))
+    later = main_red(opened=f"{DAY}T11:00:00Z", number=901)
+    open_one = main_red(nodeids=(other,), number=902)
+    assert CENSUS.classify(job, None, [later, open_one], {}) == ("broken_main", f"#902 {other}")
+
+
+def test_an_issue_filed_later_that_day_still_needs_the_failing_test() -> None:
+    job = job_of(check_run(1, notes=[failing()]))
+    later = main_red(nodeids=("test/test_beta.py::test_two",), opened=f"{DAY}T11:00:00Z")
+    assert CENSUS.classify(job, None, [later], {})[0] == "diff"
 
 
 def test_broken_main_matches_a_node_id_with_an_xdist_group_suffix() -> None:
@@ -698,19 +716,32 @@ def test_check_suites_are_read_ten_to_a_call_and_only_for_runs_with_a_red_job() 
 # -- the main-red issues ------------------------------------------------------
 
 
-def test_main_red_issues_are_the_watchers_own_and_overlap_the_window() -> None:
+def test_main_red_issues_are_the_watchers_own_and_not_closed_before_the_window() -> None:
     ours = watcher_issue([TEST_ID + "@serial"], f"{DAY}T08:00:00Z", None)
     by_person = {**ours, "number": 901, "author": {"__typename": "User", "login": "someone"}}
     no_record = {**ours, "number": 902, "body": "Main is red, trust me."}
     closed_before = {**ours, "number": 903, "closedAt": "2026-11-19T10:00:00Z"}
-    opened_after = {**ours, "number": 904, "createdAt": "2026-11-21T00:00:01Z"}
-    gh = FakeGh(issues=issues_of(ours, by_person, no_record, closed_before, opened_after))
+    gh = FakeGh(issues=issues_of(ours, by_person, no_record, closed_before))
 
-    found = CENSUS.read_main_red(api_for(gh), REPO, f"{DAY}T00:00:00Z", "2026-11-21T00:00:00Z")
+    found = CENSUS.read_main_red(api_for(gh), REPO, f"{DAY}T00:00:00Z")
 
     assert [(issue.number, issue.nodeids) for issue in found] == [(900, frozenset({TEST_ID}))]
     assert [gh.calls[0][1]["owner"], gh.calls[0][1]["name"]] == REPO.split("/")
     assert 'labels: ["main-red"]' in gh.calls[0][1]["query"]
+
+
+def test_a_job_that_starts_after_the_window_ends_still_meets_its_issue() -> None:
+    """A run created at 23:58 whose job starts at 00:05 and whose issue is filed at 00:30."""
+    gh = FakeGh(issues=issues_of(watcher_issue([TEST_ID], "2026-11-21T00:30:00Z", None)))
+    job = job_of(check_run(1, notes=[failing()]))._replace(started_at="2026-11-21T00:05:00Z")
+
+    found = CENSUS.read_main_red(api_for(gh), REPO, f"{DAY}T00:00:00Z")
+
+    assert CENSUS.classify(job, None, found, {}) == (
+        "broken_main",
+        f"#900 filed later: {TEST_ID}",
+    )
+    assert len(gh.calls) == 1
 
 
 # -- the whole census ---------------------------------------------------------

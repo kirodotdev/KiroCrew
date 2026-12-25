@@ -65,7 +65,9 @@ export function useDesktopGatewayRestart() {
   return { available, pending, restarting, error, restart }
 }
 
-export function DesktopGatewayRestartRow({ state }: { state: ReturnType<typeof useDesktopGatewayRestart> }) {
+// `disabled`: an app update is installing, and the main process refuses a
+// restart then, so the click would only end in an error.
+export function DesktopGatewayRestartRow({ state, disabled = false }: { state: ReturnType<typeof useDesktopGatewayRestart>; disabled?: boolean }) {
   const { available, pending, restarting, error, restart } = state
   if (!available) return null
   return (
@@ -80,6 +82,7 @@ export function DesktopGatewayRestartRow({ state }: { state: ReturnType<typeof u
             pending={pending}
             restarting={restarting}
             onConfirm={() => { void restart() }}
+            disabled={disabled}
             testId="gateway-restart-desktop"
           />
         </div>

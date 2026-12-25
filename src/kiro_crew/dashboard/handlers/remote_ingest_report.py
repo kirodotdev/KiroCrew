@@ -29,6 +29,7 @@ from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import trace_binding
 from kiro_crew.dashboard.handlers import remote_ingest_peer as peer_ingest
 from kiro_crew.dashboard.handlers.work_ledger import (
+    _WIDEST_COUNTER,
     _WIDEST_EVENT_TEXT,
     _WIDEST_HEX_ID,
     _WIDEST_STAMP,
@@ -41,13 +42,18 @@ from kiro_crew.dashboard.handlers.work_ledger import (
     _refuse_if_dirty,
     _refuse_unrecorded,
 )
+from kiro_crew.dashboard.slot_buffers import MAX_SLOT_KEY_CHARS
 from kiro_crew.tracing import work as trace_work
 from kiro_crew.validation import (
     WORK_REPORT_REMOTE_DISPATCH_SCHEMA,
     ValidationError,
     validate_tool_args,
 )
-from kiro_crew.work_vocab import WORK_REASON_STATUSES
+from kiro_crew.work_vocab import (
+    WORK_REASON_STATUSES,
+    coerce_deliverables,
+    merge_peer_deliverables,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -63,6 +69,11 @@ def _already_filed(item: work_ledger.WorkItem, cleaned: dict[str, Any]) -> bool:
 
     The item is the authoritative record (rebuilt from the crew log), so this is
     the whole dedupe: a repeat read of an unchanged peer files nothing.
+
+    ``deliverables`` is not compared: a copy whose only difference is a row (one
+    it held before this hub carried rows) is the report already filed, and filing
+    it again would replay that report (a ``done`` clears a ``fail`` verdict). Its
+    rows come in with the next report that files.
     """
     return (
         item.last_report_at == cleaned.get("reported_at")
@@ -147,10 +158,10 @@ def _snapshot_report(
     """The peer worker's LATEST report as report fields plus its stamp, or ``None``.
 
     Worker fields are latest-value (RFC §2): the hub files the peer item's current
-    ``status``, ``summary``, ``artifacts``, ``pr`` and ``reason``, stamped with the
-    peer's ``last_report_at``, and never the event history. A snapshot older than
-    the hub's own ``last_report_at`` is not news. Statuses the worker passed through
-    between two hub reads are not kept.
+    ``status``, ``summary``, ``artifacts``, ``pr``, ``reason`` and ``deliverables``
+    rows, stamped with the peer's ``last_report_at``, and never the event history. A
+    snapshot older than the hub's own ``last_report_at`` is not news. Statuses the
+    worker passed through between two hub reads are not kept.
     """
     peer = payload.get("work_item")
     if not isinstance(peer, dict) or peer.get("status") is None:
@@ -163,7 +174,7 @@ def _snapshot_report(
         "summary": peer.get("summary") if isinstance(peer.get("summary"), str) else "",
         "reported_at": stamp,
     }
-    for name in ("artifacts", "pr"):
+    for name in ("artifacts", "pr", "deliverables"):
         if peer.get(name) is not None:
             row[name] = peer.get(name)
     if peer.get("reason") is not None and peer.get("status") in WORK_REASON_STATUSES:
@@ -173,7 +184,11 @@ def _snapshot_report(
 
 
 def _clean_report(row: dict[str, Any]) -> dict[str, Any] | None:
-    """*row* through the report route's own schema and redaction, or ``None``."""
+    """*row* through the report route's own schema and redaction, or ``None``.
+
+    The ``deliverables`` rows are read as the store reads its own, redacted, and each
+    ``ref`` checked as the report route checks one.
+    """
     fields = {k: row[k] for k in ("status", "summary", "artifacts", "pr", "reason") if k in row}
     if not fields.get("artifacts"):
         fields.pop("artifacts", None)
@@ -181,8 +196,12 @@ def _clean_report(row: dict[str, Any]) -> dict[str, Any] | None:
         # The peer's own report schema with the preview on, which ingest always is:
         # a ``reply`` the worker could file must be one the hub can file too.
         cleaned = validate_tool_args(fields, WORK_REPORT_REMOTE_DISPATCH_SCHEMA)
+        rows = coerce_deliverables(row.get("deliverables"))
+        if rows:
+            cleaned["deliverables"] = rows
         cleaned = crew_log_emit.safe_work_fields(cleaned)
-    except (ValidationError, crew_log_emit.WorkFieldError):
+        work_ledger._require_deliverables([r["ref"] for r in cleaned.get("deliverables", [])])
+    except (ValidationError, crew_log_emit.WorkFieldError, work_ledger.WorkLedgerError):
         return None
     cleaned["reported_at"] = row.get("reported_at")
     return cleaned
@@ -283,7 +302,7 @@ async def _ingest_report_locked(
         if stale or _already_filed(current, snapshot):
             return None
         return await _drain_before_cancelling(
-            _file_one(state, board, unit, item_id, slot, snapshot)
+            _file_one(state, board, unit, item_id, slot, snapshot, taken=folded.deliverable_seq)
         )
     fresh, gap = peer_ingest.new_reports(
         reports, folded.ids, floor, peer_ingest.rolled(events, limit)
@@ -314,6 +333,7 @@ async def _ingest_report_locked(
                 peer_event_id=report.id,
                 skipped=skipped,
                 seen=seen,
+                taken=folded.deliverable_seq,
             )
         )
         if error in _RETRY_LATER:
@@ -342,7 +362,7 @@ async def _ingest_report_locked(
         error = await _drain_before_cancelling(
             # No skip count here: a passed-over report stays before the cursor and
             # is counted by the peer-id filing that lands after it.
-            _file_one(state, board, unit, item_id, slot, snapshot)
+            _file_one(state, board, unit, item_id, slot, snapshot, taken=folded.deliverable_seq)
         )
         return error or refused
     return refused
@@ -390,43 +410,89 @@ async def _file_one(
     peer_event_id: str | None = None,
     skipped: int = 0,
     seen: list[str] | None = None,
+    taken: int = 0,
 ) -> str | None:
     """One ingested report: probe, commit, record (board copy). HOLD THE BOARD LOCK.
 
     *peer_event_id* is the peer's own id for the report, and the hub event's id;
     *skipped* the places before it the hub could not file, and *seen* the peer ids
     before it a binding from before peer ids passes over. All ride in the crew-log
-    entry, which the work fold reads them back from."""
-    peer = _peer_fields(peer_event_id, skipped, seen or [])
-    probe_item, probe_board = await asyncio.to_thread(
-        work_ledger.read_work_item, board, item_id
-    ), await asyncio.to_thread(work_ledger.read_conductor, board)
-    probe, invalid = _entry_probe_with_baseline(
-        board,
-        probe_item,
-        probe_board,
-        actor="worker",
-        by=slot,
-        action="report",
-        item_id=item_id,
-        generation=_WIDEST_HEX_ID,
-        round=getattr(probe_item, "round", 0),
-        status=cleaned.get("status"),
-        reason=cleaned.get("reason"),
-        summary=cleaned.get("summary"),
-        artifacts=cleaned.get("artifacts") or {},
-        pr=work_ledger.MAX_PR,
-        last_report_at=_WIDEST_STAMP,
-        received_at=_WIDEST_STAMP,
-        event=_WIDEST_EVENT_TEXT,
-        event_kind="report",
-        event_id=_WIDEST_HEX_ID,
-        event_ts=_WIDEST_STAMP,
-        board_copy=True,
-        **peer,
+    entry, which the work fold reads them back from.
+
+    *taken* is the highest peer deliverable row ``seq`` the binding has taken: the
+    copy's rows numbered above it are new, whatever their ``ref`` and ``at``, and the
+    entry records the highest of them. Each new row names the item's crew. The merged
+    list is sized as the local report route sizes a report, with every field a local
+    worker cannot shorten at its widest, and past one crew-log line it loses its oldest
+    rows until the entry fits. The commit keeps exactly the probed list. Of the size
+    checks, only an entry that does not fit even with no row is refused
+    (``work_entry_too_large``); a fault reading the item stops the pull for a retry."""
+    fresh = [row for row in coerce_deliverables(cleaned.get("deliverables")) if row["seq"] > taken]
+    peer = _peer_fields(
+        peer_event_id, skipped, seen or [], max((row["seq"] for row in fresh), default=0)
     )
-    if invalid is not None or probe is None or not crew_log_emit.work_entry_fits(probe):
-        return "work_entry_too_large"
+    try:
+        # Strict: an item misread as absent would size the list without its held
+        # rows, and the commit, which keeps the probed count, would drop them.
+        probe_item = await asyncio.to_thread(
+            functools.partial(work_ledger.read_work_item, board, item_id, strict=True)
+        )
+    except OSError:
+        return "ledger_write_failed"
+    if probe_item is None:
+        return "ledger_write_failed"
+    probe_board = await asyncio.to_thread(work_ledger.read_conductor, board)
+
+    def fits(rows: list[dict[str, Any]]) -> bool:
+        # An entry that carries a list is sized as the local report route
+        # (``work_ledger_worker``) sizes a report: its caller key, round, stamps,
+        # ids, pr, wake_at and event text at their widest, with both copies' marks,
+        # so a later local report with a short summary and nothing else new fits these
+        # rows whatever local worker the item is bound to next. The key is padded, never
+        # cut, so the probe is never narrower than the entry written. An entry with no
+        # list leaves the held one as it is, and is sized by what it writes.
+        wide = bool(rows)
+        probe, invalid = _entry_probe_with_baseline(
+            board,
+            probe_item,
+            probe_board,
+            actor="worker",
+            by=slot + "w" * (MAX_SLOT_KEY_CHARS - len(slot)) if wide else slot,
+            action="report",
+            item_id=item_id,
+            generation=_WIDEST_HEX_ID,
+            round=_WIDEST_COUNTER if wide else getattr(probe_item, "round", 0),
+            status=cleaned.get("status"),
+            reason=cleaned.get("reason"),
+            summary=cleaned.get("summary"),
+            artifacts=cleaned.get("artifacts") or {},
+            deliverables=rows or None,
+            pr=work_ledger.MAX_PR,
+            last_report_at=_WIDEST_STAMP,
+            received_at=_WIDEST_STAMP,
+            event=_WIDEST_EVENT_TEXT,
+            event_kind="report",
+            event_id=_WIDEST_HEX_ID,
+            event_ts=_WIDEST_STAMP,
+            wake_at=_WIDEST_STAMP if wide else None,
+            board_copy=True,
+            mirror=True if wide else None,
+            **peer,
+        )
+        return invalid is None and probe is not None and crew_log_emit.work_entry_fits(probe)
+
+    # The list the commit would hold, newest first: past one line its oldest rows
+    # fall off, as they do past the row cap. A filing that adds no row carries none.
+    merged = merge_peer_deliverables(
+        getattr(probe_item, "deliverables", None),
+        fresh,
+        getattr(probe_item, "worker_instance_id", None) or "",
+    )
+    keep = len(merged) if fresh else 0
+    while not fits(merged[:keep]):
+        if not keep:
+            return "work_entry_too_large"
+        keep -= 1
     snapshot = await asyncio.to_thread(
         functools.partial(work_ledger.snapshot_for_write, board, item_id=item_id)
     )
@@ -443,6 +509,8 @@ async def _file_one(
                 reason=cleaned.get("reason"),
                 reported_at=cleaned.get("reported_at"),
                 peer_event_id=peer_event_id,
+                deliverables=fresh,
+                keep_deliverables=keep,
             )
         )
     except work_ledger.WorkLedgerError as exc:
@@ -470,6 +538,8 @@ async def _file_one(
                 reason=item.reason,
                 summary=item.summary,
                 artifacts=item.artifacts,
+                # With no rows kept the item's list is unchanged, and the fold keeps it.
+                deliverables=(item.deliverables or None) if keep else None,
                 pr=item.pr,
                 last_report_at=item.last_report_at,
                 received_at=item.received_at,
@@ -486,6 +556,12 @@ async def _file_one(
         await _refuse_unrecorded(board, "work_ledger_read.ingest", item.item_id, board, snapshot)
         return "crew_log_unrecorded"
     await asyncio.to_thread(_mark_recorded, board, item.item_id)
+    if fresh and keep < len(merged):
+        logging.getLogger(__name__).warning(
+            "remote report for %s filed without %s, which do not fit one crew-log line",
+            item_id,
+            f"its {len(merged) - keep} oldest deliverable rows" if keep else "its new rows",
+        )
     _audit(board, "work_ledger_read.ingest", "ok", resources=f"{item_id} status={item.status}")
     # A peer's worker reported: no turn here made it, so it sits under its item.
     await trace_work.recorded(
@@ -501,7 +577,9 @@ async def _file_one(
     return None
 
 
-def _peer_fields(peer_event_id: str | None, skipped: int, seen: list[str]) -> dict[str, Any]:
+def _peer_fields(
+    peer_event_id: str | None, skipped: int, seen: list[str], deliverable_seq: int
+) -> dict[str, Any]:
     """The crew-log entry's peer fields: only those that are set."""
     out: dict[str, Any] = {}
     if peer_event_id:
@@ -510,4 +588,6 @@ def _peer_fields(peer_event_id: str | None, skipped: int, seen: list[str]) -> di
             out["peer_seen"] = seen
     if skipped:
         out["peer_skipped"] = skipped
+    if deliverable_seq:
+        out["peer_deliverable_seq"] = deliverable_seq
     return out

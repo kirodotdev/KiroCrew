@@ -233,7 +233,7 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     "dashboard.tailscale.pin_scope": ("node", "login"),
     "instances.enabled": (False, True),
     # On, an agent may add documents to the knowledge library
-    # (``knowledge_add_document``); off, that tool refuses.
+    # (``knowledge_add_document``); off, only a bot's own library takes one.
     "knowledge.auto_add_documents": (False, True),
     # On, a personal KAS chat may read the memories other Kiro clients saved.
     "agent.orchestrator_memory": (False, True),
@@ -290,6 +290,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         ),
         "agent.completion_keep",
         "agent.completion_keep_chars",
+        # Whether a long call moves to a background job on its own: when a call
+        # runs, never what a chat can reach.
+        "agent.kas_auto_background",
         "agent.fallback_model",
         "agent.model",
         # How Optimize prompt rewrites a draft. The optimizer runs no tools. One
@@ -335,6 +338,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # Which surface the quick-search shortcut opens; both show only what the
         # dashboard already shows this person.
         "dashboard.command_bar_enabled",
+        # Whether a page load starts in focus mode: it only hides the shell's own
+        # chrome behind hover and shows nothing new.
+        "dashboard.focus_mode_default",
         # Only whether Channels has a sidebar row; its page and `/api/channels`
         # are served either way.
         "dashboard.channels_enabled",
@@ -399,8 +405,12 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "knowledge.sweep_chunk_budget",
         "monitoring.prefer_structured_arming",
         "power.on_battery",
+        # One bell note when the host's battery runs low: a reminder to the owner,
+        # which reads nothing an agent can reach and grants nothing.
+        "power.low_battery_pct",
         "session.autocompact_pct",
         "session.compact_wait_secs",
+        "session.compaction_method",
         # Idle compaction only decides whether an idle chat is summarised before
         # its prompt cache expires; it spends credits but grants nothing.
         "session.idle_compaction",

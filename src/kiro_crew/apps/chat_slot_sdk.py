@@ -61,6 +61,8 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
 from kiro_crew.apps.agent_turn_sdk import _KEY_ID_RE
 from kiro_crew.apps.scrub_sdk import ScrubSDK
+from kiro_crew.chat_names import audited, makes_no_chat, usable
+from kiro_crew.execution_context import MEMORY_MODES
 
 if TYPE_CHECKING:
     from kiro_crew.apps.chat_slot_crew_log import SlotLogAppend, SlotLogCursor, SlotLogRead
@@ -177,8 +179,10 @@ def _with_usable_send_id(meta: dict[str, Any] | None) -> dict[str, Any] | None:
 
     ``chat_delivery.normalize_send_id``, read when called: the shape (the id
     alphabet, at most ``SEND_ID_MAX_LEN``) and a credential scan that finds nothing.
-    A refused id is removed, never rewritten, as every dashboard send treats it.
+    A refused id is removed, never rewritten, as every dashboard send treats it. An id
+    of the Crew API's own form is removed too (``crew_api_chat_stream``).
     """
+    meta = _host("kiro_crew.dashboard.crew_api_chat_stream", "without_message_ids")(meta) or None
     if not isinstance(meta, dict) or "sendId" not in meta:
         return meta
     normalize = _host("kiro_crew.dashboard.chat_delivery", "normalize_send_id")
@@ -186,6 +190,23 @@ def _with_usable_send_id(meta: dict[str, Any] | None) -> dict[str, Any] | None:
         return meta
     kept = {key: value for key, value in meta.items() if key != "sendId"}
     return kept or None
+
+
+def _birth_memory_mode(memory_mode: str | None) -> str:
+    """The memory mode *memory_mode* names, as the slot store spells it; ``""`` for none.
+
+    ``"normal"`` is the dashboard's label for ``"persistent"``. Any other value than the
+    store's three modes raises :class:`ValueError`.
+    """
+    if not memory_mode:
+        return ""
+    mode = "persistent" if memory_mode == "normal" else memory_mode
+    if mode not in MEMORY_MODES:
+        raise ValueError(
+            f"memory_mode must be one of 'normal', 'persistent', 'incognito', 'temporary', "
+            f"not {memory_mode!r}"
+        )
+    return mode
 
 
 class ChatSlotSDK:
@@ -413,6 +434,7 @@ class ChatSlotSDK:
         model: str | None = None,
         agent: str | None = None,
         workspace: str | None = None,
+        memory_mode: str | None = None,
     ) -> tuple[Any, bool]:
         """This app's slot under *key*, created when absent: ``(slot, created)``.
 
@@ -436,7 +458,7 @@ class ChatSlotSDK:
         ``permissions.hiddenSessions``. It is asked of a new slot only, and only
         while ``may_hide_sessions`` holds for this app (read off the event loop);
         otherwise :class:`ChatSlotRefused` and nothing is created. An existing slot
-        keeps the mode it has.
+        keeps the mode it has; :meth:`set_hidden` changes it.
 
         *project* and *model* (seam level 21) are stamped on a new slot only, as
         ``POST /api/chat/slots`` stamps a create's: *project* is judged by the same
@@ -460,11 +482,27 @@ class ChatSlotSDK:
         *workspace*, the agent's bound workspace is stamped, the one the route derives;
         a *workspace* is stamped as named, as ``POST /api/chat/slots/{slot}/workspace``
         takes one. ``""`` or ``None`` leaves either to the slot's default.
+
+        *memory_mode* (seam level 102) is stamped on a new slot only, as
+        ``POST /api/chat/slots`` stamps a create's: ``"persistent"`` (``"normal"`` is
+        accepted for it), ``"incognito"`` or ``"temporary"``; anything else raises
+        :class:`ValueError` and creates nothing. ``""`` or ``None`` leaves the slot's
+        default, ``"persistent"``. An existing slot keeps the mode it has, and a mode
+        can only be tightened afterwards, never loosened, so the app's pick cannot
+        reopen what the Gateway has already closed.
         """
         self.check_key(key)
-        for name, value in (("model", model), ("agent", agent), ("workspace", workspace)):
+        for name, value in (
+            ("model", model),
+            ("agent", agent),
+            ("workspace", workspace),
+            ("memory_mode", memory_mode),
+        ):
             if value is not None and not isinstance(value, str):
                 raise ValueError(f"{name} must be a string")
+        birth_memory_mode = _birth_memory_mode(memory_mode)
+        if not (key := await usable(state, key, self._app, own=True) or ""):
+            raise ValueError(audited("chat_slot_create", self._app))
         existing = state.get_slot(key)
         birth_project = ""
         birth_workspace = ""
@@ -495,6 +533,8 @@ class ChatSlotSDK:
             self._require_own(existing)
             await _load_window(existing)
             return existing, False
+        if makes_no_chat(key):  # its chat closed meanwhile
+            raise ValueError(audited("chat_slot_create", self._app))
         # An empty model leaves the choice to the chat runner, as the route does, and
         # an empty agent or workspace leaves the slot's own default.
         chosen: dict[str, Any] = {
@@ -503,6 +543,7 @@ class ChatSlotSDK:
                 ("model", model),
                 ("agent", agent),
                 ("workspace", workspace or birth_workspace),
+                ("memory_mode", birth_memory_mode),
             )
             if value
         }
@@ -625,6 +666,45 @@ class ChatSlotSDK:
         self._require_live_audited(state, slot, "chat_mode", foreign_reason=denied)
         revoke = _host("kiro_crew.apps.chat_slot_controls", "revoke_trust")
         return bool(revoke(state, slot, app=self._app))
+
+    async def set_hidden(self, state: Any, slot: Any, hidden: bool) -> bool:
+        """Take this app's idle *slot* out of the session lists, or put it back; whether it moved.
+
+        Seam level 103. ``True`` switches the slot to this app's own mode, the mode
+        :meth:`open` gives a hidden chat, and ``False`` to a plain chat, through the switch
+        ``PATCH /api/chat/slots/{slot}/mode`` runs (``chat_folders._switch_slot_mode``).
+        Hiding is taken only while ``may_hide_sessions`` holds for this app (read off the
+        event loop) and only from plain or this app's own mode. ``False`` while a turn or
+        subagent work runs on the slot: nothing changes, so ask again later.
+        :class:`ChatSlotRefused`, with one denial row each as the route writes, for a slot
+        that is not this app's live one or whose transcript is not its own and for a member
+        thread, and, when hiding, for a crew-bound slot, a slot in another mode, or an app
+        that may not hide. ``False`` makes any other slot plain, as the route does.
+        """
+        self._require_live_audited(state, slot, "chat.slot_mode")
+        if not isinstance(hidden, bool):
+            raise ValueError("hidden must be a bool")
+        folders = "kiro_crew.dashboard.chat_folders"
+        history_key = _host(folders, "slot_history_key")(slot)
+        if not _host(folders, "app_owns_transcript")(state._slots, self._app, history_key):
+            self._audit_denial(
+                "chat.slot_mode", slot.key, "app does not own this slot's transcript"
+            )
+            raise ChatSlotRefused(f"the transcript of chat slot {slot.key!r} is not this app's")
+        switch = _host(folders, "_switch_slot_mode")
+        status, body = await switch(
+            state,
+            slot.key,
+            slot,
+            self._app if hidden else "",
+            app=self._app,
+            history_key=history_key,
+        )
+        if status == 200:
+            return True
+        if body.get("code") == "session_running":
+            return False
+        raise ChatSlotRefused(f"chat slot {slot.key!r} was not switched: {body.get('error')}")
 
     def set_close_hooks(
         self,
@@ -1031,10 +1111,17 @@ class ChatSlotSDK:
             return False
         return True
 
+    @staticmethod
+    def _app_rows(rows: Any) -> list[Any]:
+        # A call's own fields are for the machine owner alone.
+        clean = _host("kiro_crew.dashboard.crew_tool_data", "rows_without_tool_data")
+        return list(clean(rows))
+
     async def transcript(self, state: Any, key: str) -> list[Any]:
         """The rows of this app's slot *key*: the live slot's, else the saved ones.
 
-        Raw rows, as the slot holds them: redact before serving them anywhere. A
+        Raw rows, as the slot holds them less what only the owner reads
+        (``dashboard/crew_tool_data.META_KEY``): redact before serving them anywhere. A
         live slot under *key* that is not this app's yields ``[]``, and so does a
         saved transcript that does not record this app as its owner. Every disk
         read runs off the event loop.
@@ -1046,7 +1133,7 @@ class ChatSlotSDK:
                 return []
             await _load_window(live)
             if getattr(live, "messages", None):
-                return list(live.messages)
+                return self._app_rows(live.messages)
         log = getattr(state, "conversation_log", None)
         if log is None:
             return []
@@ -1055,7 +1142,7 @@ class ChatSlotSDK:
         def _read() -> list[Any]:
             if self._saved_owner(state, key) != self._app:
                 return []
-            return list(log.read_messages(history_key) or [])
+            return self._app_rows(log.read_messages(history_key) or [])
 
         return await asyncio.to_thread(_read)
 

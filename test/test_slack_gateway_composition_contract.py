@@ -206,7 +206,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_cron_stream_with_posttoken_resume",
             "async function",
-            "(client: 'Any', message: 'str', *, job_name: 'str', directive_refusals: 'list[str]', directives_completed: 'set[str] | None' = None, mcp_servers_called: 'set[str] | None' = None, on_resume: 'Callable[[], None] | None' = None, **stream_kwargs: 'Any') -> 'tuple[str, float | None]'",
+            "(client: 'Any', message: 'str', *, job_name: 'str', directive_refusals: 'list[str]', directives_completed: 'set[str] | None' = None, mcp_servers_called: 'set[str] | None' = None, on_resume: 'Callable[[], None] | None' = None, live_tab: 'tuple[Any, str] | None' = None, **stream_kwargs: 'Any') -> 'tuple[str, float | None]'",
         ),
     ),
     "cron_verdict": (
@@ -448,6 +448,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ),
         ("_work_ledger_wake_text", "async method", "(self, loop: 'NudgeLoop') -> 'str'"),
         (
+            "_work_ledger_needs_you",
+            "async method",
+            "(self, loop: 'NudgeLoop', wake_message: 'str | None' = None) -> 'str'",
+        ),
+        (
             "_steer_work_ledger_wake",
             "async method",
             "(self, loop: 'NudgeLoop', slot: 'Any', text: 'str') -> 'bool'",
@@ -604,7 +609,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(timeout: 'float | None' = None) -> 'None'",
         ),
         ("signing_key_preflight", "function", "() -> 'None'"),
-        ("_start_kas_cli_floor", "function", "(cfg: 'KiroCrewConfig') -> \"'asyncio.Task[None]'\""),
         (
             "run_gateway",
             "async function",
@@ -695,7 +699,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_failure_alert_due",
             "function",
             "(job: 'CronJob', streak: 'int', *, denied: 'bool' = False,"
-            " auth_expiry: 'bool' = False) -> 'bool'",
+            " auth_expiry: 'bool' = False, uncounted: 'bool' = False) -> 'bool'",
         ),
         ("_log_held_alert", "function", "(job: 'CronJob') -> 'None'"),
         (
@@ -724,7 +728,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async method",
             "(self, job: 'CronJob', detail: 'str', *, denied: 'bool' = False, "
             "awaiting_sign_in: 'bool' = False, "
-            "exit_code: 'int | None' = None, pin: 'tuple[str, str] | None' = None) -> 'bool'",
+            "exit_code: 'int | None' = None, pin: 'tuple[str, str] | None' = None, "
+            "uncounted: 'bool' = False) -> 'bool'",
         ),
         (
             "_alert_cron_interrupted",

@@ -26,7 +26,7 @@ import logging
 import os
 import re
 import zipfile
-from typing import IO, Any, Iterator, Sequence
+from typing import IO, Any, Callable, Iterator, Sequence
 
 from kiro_crew.doc_parser import (
     _read_zip_entry,
@@ -145,6 +145,9 @@ class _Budget:
         self.truncated = True
         return True
 
+    def tick(self) -> None:
+        """A point where a caller may stop the walk by raising; nothing for the block budget."""
+
     def spend(self, text: str, nodes: int) -> bool:
         """Charge one unit -- *text* and the *nodes* it renders as -- or refuse it.
 
@@ -229,15 +232,22 @@ class _TextBudget(_Budget):
     DOM, so it has no element or column ceiling either.
     """
 
-    def __init__(self, max_chars: int | None) -> None:
+    def __init__(self, max_chars: int | None, check: Callable[[], None] | None = None) -> None:
         super().__init__()
         self.max_cols = None
         self.max_chars = max_chars
+        #: Called at every budget check, so a caller's deadline stops the walk by raising.
+        self.check = check
         #: The text's length so far. Exact for paragraphs; a table row is charged
         #: without its cell separators, which can only let the walk run on.
         self.collected = 0
 
+    def tick(self) -> None:
+        if self.check is not None:
+            self.check()
+
     def stop(self) -> bool:
+        self.tick()
         # At least one character: even a budget of 0 is met by the first unit.
         return self.max_chars is not None and self.collected >= max(self.max_chars, 1)
 
@@ -307,16 +317,25 @@ def extract_blocks(
     return blocks, budget.truncated
 
 
-def docx_text(zf: zipfile.ZipFile, max_chars: int | None = None, layout: bool = False) -> str:
+def docx_text(
+    zf: zipfile.ZipFile,
+    max_chars: int | None = None,
+    layout: bool = False,
+    *,
+    check: Callable[[], None] | None = None,
+) -> str:
     """The .docx body as plain text: the block walk, flattened.
 
     One line per paragraph, heading and list item, and one per non-empty table
     cell, row by row. This is what :func:`kiro_crew.doc_parser.extract_text`
     returns for a .docx; that function owns admission and the archive vet.
     *layout* makes it a :class:`LaidText` when a break, a tab or a move's old place splits it.
+    *check* runs around each part parse, at every budget check of the walk (each
+    body element and text unit) and at every table row and cell, and stops it by
+    raising, for a caller with a deadline.
     """
     lines: list[str] = []
-    for block in _docx_blocks(zf, _TextBudget(max_chars), layout):
+    for block in _docx_blocks(zf, _TextBudget(max_chars, check), layout):
         if block["type"] == "paragraph":
             lines.append(join_laid([run["text"] for run in block["runs"]]))
         elif block["type"] == "heading":
@@ -759,7 +778,11 @@ def _table_block(table: Any, out: list[Block], budget: _Budget, layout: bool = F
         # the silent omission this docstring exists to prevent.
         if not cells:
             continue
-        texts = [_cell_text(cell, layout) for cell in cells[: budget.max_cols]]
+        budget.tick()  # once per row and per cell, whether or not it holds text
+        texts = []
+        for cell in cells[: budget.max_cols]:
+            budget.tick()
+            texts.append(_cell_text(cell, layout))
         if block is None:
             block = {"type": "table", "rows": [texts], "truncated_cols": False}
             if not budget.emit(out, block, "".join(texts), len(texts) + 1):
@@ -779,12 +802,16 @@ def _table_block(table: Any, out: list[Block], budget: _Budget, layout: bool = F
 
 def _docx_blocks(zf: zipfile.ZipFile, budget: _Budget, layout: bool = False) -> list[Block]:
     """Walk ``word/document.xml``'s body in document order."""
+    budget.tick()  # each part parse runs whole, so the walk is checked around each one
     root = _parse_member(zf, "word/document.xml")
+    budget.tick()
     body = root.find(f"{_W_NS}body") if root is not None else None
     if body is None:
         return []
     ordered = _docx_numbering_ordered(zf)
+    budget.tick()
     style_nums = _docx_style_num_ids(zf)
+    budget.tick()
     blocks: list[Block] = []
     lists = _ListRun()
     for child in _sdt_children(body):

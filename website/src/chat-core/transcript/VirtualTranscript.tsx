@@ -211,7 +211,7 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
     // reader climbs to the bar, so the bar is not one click per page. Reads the
     // virtualizer's follow and measurement state, which is why it lives here
     // and not in each host.
-    const noteReaderInput = useEarlierHistoryWalk({
+    const { noteReaderInput, loadEarlierByHand } = useEarlierHistoryWalk({
       scrollerRef,
       sessionId,
       earlier,
@@ -275,7 +275,7 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
             <EarlierMessagesBar
               loading={earlier.loading}
               failed={earlier.failed}
-              onLoad={earlier.onLoad}
+              onLoad={loadEarlierByHand}
               onFocusRelease={releaseFocusToScroller}
               handOff={earlier.handOff}
             />

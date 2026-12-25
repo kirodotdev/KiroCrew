@@ -21,11 +21,11 @@ export interface ConnectionStatusLabels {
 export const CONNECTION_STATUS_LABELS: ConnectionStatusLabels = {
   checking: 'Checking the connection to Kiro Crew…',
   connected: 'Connected to Kiro Crew',
-  paused: 'Paused: this app cannot use the Kiro Crew until it is resumed.',
+  paused: 'This app is paused until the owner resumes it in Kiro Crew.',
   pausedBy: {
     user: 'The owner paused this app.',
     monitor: 'Kiro Crew paused this app because it went past a usage limit.',
-    reconsent: 'This app asks for more access, so the owner must agree again.',
+    reconsent: 'This app asks for more access. The owner must agree again in Kiro Crew.',
     entitlement: 'An extra permission of this app is waiting for the owner.',
     app_off: 'The owner turned this app off in Kiro Crew.',
   },
@@ -84,8 +84,10 @@ export function ConnectionStatus({ onReconnect, labels }: ConnectionStatusProps)
 
   return (
     <div className={`kcui-root kcui-status kcui-status--${state}`} role="status" data-state={state}>
-      <span className={`kcui-dot kcui-dot--${tone}`} aria-hidden="true" />
-      <span className="kcui-status__text">{message}</span>
+      <span className="kcui-status__pill">
+        <span className={`kcui-dot kcui-dot--${tone}`} aria-hidden="true" />
+        <span className="kcui-status__text">{message}</span>
+      </span>
       {onReconnect && (state === 'revoked' || state === 'signed_out') && (
         <button type="button" className="kcui-button" onClick={onReconnect}>{text.reconnect}</button>
       )}

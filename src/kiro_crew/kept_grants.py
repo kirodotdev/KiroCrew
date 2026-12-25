@@ -13,7 +13,8 @@ ends them. This module is the store both kinds share:
   one it answers ``"kept"`` and the owners restore what their records hold.
 * **The records.** One signed JSON file per kind (:data:`YOLO_RECORD`,
   :data:`CHATS_RECORD`), written by the owner that derives it from live state
-  (``kept_yolo``, ``dashboard.chat_trust_restart``).
+  (``kept_yolo``, ``dashboard.chat_trust_restart``). :data:`WAKE_MARKS_RECORD` grants
+  nothing: it says in which chats nobody else wrote.
 
 Everything lives in :data:`KEPT_GRANTS_LEAF` under the data home, a directory the
 agent sandbox masks in every mode (``sandbox_leaves._CREW_HIDDEN_LEAVES``) and the
@@ -68,6 +69,8 @@ CHATS_RECORD = "chats.json"
 CHAT_YOLO_RECORD = "chat_yolo.json"
 #: An old YOLO's move to Trust on all chats (``dashboard.yolo_migration``).
 MIGRATION_RECORD = "yolo_migration.json"
+#: The chats nobody but their owner and creator wrote in (``dashboard.kept_wake_marks``).
+WAKE_MARKS_RECORD = "wake_marks.json"
 
 #: Boot verdicts.
 VERDICT_USER_STOP = "user_stop"
@@ -202,7 +205,14 @@ def _sync_dir(directory: Path, *, best_effort: bool = True) -> None:
     Blocks for as long as the disk takes: call it off the event loop's thread and
     outside any lock the loop takes.
     """
-    if directory.is_dir():
+    try:
+        present = directory.is_dir()
+    except OSError:
+        if not best_effort:
+            raise
+        logger.warning("kept grants: could not look up %s to sync it", directory, exc_info=True)
+        return
+    if present:
         fsync_dir(directory, best_effort=best_effort)
 
 
@@ -295,8 +305,9 @@ def commit_then_publish(
     a retryable error; :data:`STALE` when *still* stopped holding, with nothing
     published, so the caller reads again. A record renamed in place whose directory
     sync then fails is removed (fewer grants after a restart, never one that was
-    refused); one found stale after the sync is left for the change that made it
-    stale, whose owner writes after this one under the same writer lock. Without a key a record that would
+    refused), unless a later change has put its own file in place since; one found
+    stale after the sync is left for the change that made it stale, whose owner
+    writes after this one under the same writer lock. Without a key a record that would
     be written is removed, so no later boot finds one it cannot verify. Never raises.
     """
     try:
@@ -309,6 +320,7 @@ def commit_then_publish(
                 return STALE
             payload = body()
         tmp: Path | None = None
+        placed: tuple[int, int, int] | None = None
         if payload is not None:
             key = _mac_key()
             if key is None:
@@ -322,6 +334,7 @@ def commit_then_publish(
                 return STALE
             if tmp is not None:
                 os.replace(tmp, path)
+                placed = _file_id(path)
             else:
                 path.unlink(missing_ok=True)
             if on_rename is not None:
@@ -330,9 +343,11 @@ def commit_then_publish(
             _sync_dir(directory, best_effort=False)
         except Exception:
             # The record is in place but not durable, and the change it holds is
-            # refused: drop it, so no boot restores what was never published.
+            # refused: drop it, so no boot restores what was never published. Only
+            # the file this call renamed: a later change may have put its own there.
             with lock:
-                _remove(path)
+                if placed is not None and _file_id(path) == placed:
+                    _remove(path)
             raise
         with lock:
             if not still():
@@ -343,6 +358,15 @@ def commit_then_publish(
     except Exception:
         logger.warning("kept grants: could not commit %s", name, exc_info=True)
         return False
+
+
+def _file_id(path: Path) -> tuple[int, int, int] | None:
+    """Which file *path* names now (device, inode, change time); ``None`` for none."""
+    try:
+        st = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino, st.st_ctime_ns
 
 
 def _synced_tmp(path: Path, text: str) -> Path:
@@ -374,6 +398,33 @@ def remove_record(name: str, *, home: Path | None = None) -> bool:
         return not (path.is_symlink() or path.exists())
     except Exception:
         logger.warning("kept grants: could not remove %s", name, exc_info=True)
+        return False
+
+
+def void_record(name: str) -> bool:
+    """End record *name* for good: emptied where it lies and synced, then deleted.
+
+    Returns whether the delete is durable. One the disk refuses still leaves nothing a
+    later boot reads as kept, since an emptied file carries no signature. Blocks on the
+    disk: call it off the event loop's thread. A refusal is logged, never raised.
+    """
+    path = kept_dir() / name
+    flags = os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        if path.exists() and not path.is_symlink():
+            fd = os.open(path, flags)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    except OSError:
+        logger.warning("kept grants: could not empty %s", name, exc_info=True)
+    try:
+        path.unlink(missing_ok=True)
+        _sync_dir(path.parent, best_effort=False)
+        return True
+    except OSError:
+        logger.warning("kept grants: could not delete %s", name, exc_info=True)
         return False
 
 
@@ -535,6 +586,7 @@ def boot_verdict() -> str:
                     (CHATS_RECORD, "chats"),
                     (CHAT_YOLO_RECORD, "chat_yolo"),
                     (MIGRATION_RECORD, "yolo_migration"),
+                    (WAKE_MARKS_RECORD, "wake_marks"),
                 ):
                     _cleared[name] = read_record(name, kind)
                     if not remove_record(name):

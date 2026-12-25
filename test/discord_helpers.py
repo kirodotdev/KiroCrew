@@ -622,6 +622,9 @@ class FakeSessions:
     def dequeue(self, key: str) -> Any:
         return self.queued.pop(0) if self.queued else None
 
+    def has_queued(self, key: str) -> bool:
+        return bool(self.queued)
+
     def clear_queue(self, key: str, owned_by: Any = None) -> None:
         self.queued.clear()
 

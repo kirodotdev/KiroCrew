@@ -49,7 +49,10 @@ STOP_QUERY = "message.stop"
 STOP_PAGES_MAX = 20
 _CURSOR = re.compile(r"^[0-9]{1,20}$")
 
-Deliver = Callable[[dict[str, Any]], Awaitable[bool]]
+#: What a ``Deliver`` returns for an event it took off the queue without delivering.
+DROPPED = "dropped"
+#: True when delivered, False to retry later, or :data:`DROPPED`.
+Deliver = Callable[[dict[str, Any]], Awaitable[bool | str]]
 
 #: How long the secret is that a server makes and hands the host, once per start.
 SECRET_BYTES = 32
@@ -139,17 +142,23 @@ class EventsShim:
         *,
         timeout_ms: int = POLL_TIMEOUT_MS,
         proof: Callable[[], tuple[int, bytes]] = lambda: (0, b""),
+        turn: Callable[[], asyncio.Future[Any] | None] = lambda: None,
     ):
         self.server, self.bot, self.url, self.key = server, bot, url, events_key
         self.cursors, self.deliver, self.timeout_ms = cursors, deliver, timeout_ms
         #: The running server's start number, and the secret that start handed the
         #: host (empty for none): see ``_vouched``.
         self.proof = proof
+        #: The turn the bot's session runs now, or None: see ``_wait_held``.
+        self.turn = turn
         #: The event ``run`` polls for.
         self.event_name = _EVENT_NAME
         # Read from the store when ``run`` starts, off the event loop.
         self.cursor = "0"
         self._seen: OrderedDict[str, None] = OrderedDict()
+        #: Held while a page is delivered and its cursor saved. Whoever replaces
+        #: this shim cancels it under this lock, so never between the two.
+        self.taking = asyncio.Lock()
 
     def _remember(self, event_id: str) -> None:
         self._seen[event_id] = None
@@ -170,12 +179,12 @@ class EventsShim:
         for _ in range(STOP_PAGES_MAX):
             out = await self._poll(client, STOP_QUERY, after, 0)
             for event in out.get("events") or []:
-                if valid_event(event):
-                    # A Stop is never the owner's message.
-                    event["data"]["live"], event["vouched"] = "false", None
+                if not valid_event(event):
+                    continue
+                # A Stop is never the owner's message.
+                event["data"]["live"], event["vouched"] = "false", None
                 if (
-                    valid_event(event)
-                    and event["data"].get("kind") == "stop"
+                    event["data"].get("kind") == "stop"
                     and event["eventId"] not in self._seen
                     and await self.deliver(event)
                 ):
@@ -200,7 +209,8 @@ class EventsShim:
         another answer. None without a secret, a nonce or that MAC.
 
         The call answers whether *start* is still the server's running start: what a
-        server said counts only while the host has not seen it exit or be replaced.
+        server said counts only for a message taken before the host has seen it exit
+        or be replaced.
         """
         given = out.get("mac")
         if not secret or not nonce or not isinstance(given, str):
@@ -242,7 +252,7 @@ class EventsShim:
             is_live = bool(marks) and marks[n] is True
             event["data"]["live"] = "true" if is_live else "false"
             event["data"]["workspace"] = workspace
-            # Asked again where the turn starts (``deliver.owner_message``).
+            # Asked when the message is taken (``boot.proven_listed``).
             event["vouched"] = vouched if is_live else None
             if event["eventId"] in self._seen:
                 self.cursor = event["cursor"]
@@ -256,9 +266,11 @@ class EventsShim:
                 self.cursor = event["cursor"]
                 await self._save_cursor()
                 continue
-            if not await self.deliver(event):
+            taken = await self.deliver(event)
+            if not taken:
                 return False
-            delivered_message = delivered_message or not is_stop
+            # A dropped message started no turn, so a Stop after it may still mean one.
+            delivered_message = delivered_message or (not is_stop and taken is not DROPPED)
             self._remember(event["eventId"])
             self.cursor = event["cursor"]
             await self._save_cursor()
@@ -272,15 +284,27 @@ class EventsShim:
     async def _wait_held(self, client: Any, held_for: float) -> None:
         """Wait *held_for* seconds before the held message is tried again, answering
         this bot's Stop presses on the short timer meanwhile: the turn a Stop ends
-        may be what holds the message."""
+        may be what holds the message.
+
+        The wait ends early when the turn the session ran as it refused the message
+        ends: the session may be free then, whatever is left of *held_for*. Any other
+        hold (a closed or paused session, a live grant) has no such turn and waits
+        *held_for* out.
+        """
         loop = asyncio.get_running_loop()
         end = loop.time() + held_for
+        # Read before anything is awaited, so it is the turn that refused the message.
+        turn = self.turn()
         while True:
             await self._answer_held_stops(client)
             left = end - loop.time()
-            if left <= 0:
+            if left <= 0 or (turn is not None and turn.done()):
                 return
-            await asyncio.sleep(min(RETRY_FIRST_SECS, left))
+            if turn is None:
+                await asyncio.sleep(min(RETRY_FIRST_SECS, left))
+            else:
+                # Never cancels the turn: ``asyncio.wait`` only stops waiting.
+                await asyncio.wait({turn}, timeout=min(RETRY_FIRST_SECS, left))
 
     def _connect(self) -> Any:
         """The connection ``run`` polls on, as an async context manager."""
@@ -334,11 +358,19 @@ class EventsShim:
                             out = await self._poll(
                                 client, self.event_name, self.cursor, self.timeout_ms
                             )
-                        if not await self._take(out):
+                        newest = next(reversed(self._seen), None)
+                        async with self.taking:
+                            taken = await self._take(out)
+                        if not taken:
                             # A held message is tried again on a growing wait, so a
                             # long hold (a closed session, a live YOLO grant) costs
                             # little; a Stop press past it is answered
                             # on the short timer meanwhile.
+                            if next(reversed(self._seen), None) != newest:
+                                # An event of this page was taken off the queue
+                                # before the held one, so this is a new hold: its
+                                # wait starts from the short value.
+                                held_for = 0.0
                             if not held_for:
                                 logger.info(
                                     "channel host: %s/%s holds a message the session "
@@ -416,8 +448,10 @@ class SpecEventsShim(EventsShim):
         cursors: CursorStore,
         deliver: Deliver,
         page: SpecPage | None = None,
+        *,
+        turn: Callable[[], asyncio.Future[Any] | None] = lambda: None,
     ):
-        super().__init__(server, bot, lambda: "", "", cursors, deliver)
+        super().__init__(server, bot, lambda: "", "", cursors, deliver, turn=turn)
         self._open = connect
         self.event_name = name
         self.arguments = arguments

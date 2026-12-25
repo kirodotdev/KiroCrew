@@ -35,7 +35,7 @@ from kiro_crew.history import (
     transcript_lock_stems,
     transcript_withholds_derivation,
 )
-from kiro_crew.history_summaries import intent_archive_term
+from kiro_crew.history_summaries import intent_archive_term, read_intent_summary_strict
 from kiro_crew.llm_helpers import _extract_json_of_type, run_bg_oneliner
 from kiro_crew.session_summary import (
     TranscriptTurn,
@@ -613,6 +613,18 @@ async def read_cached_intent_summary(log: "ConversationLog", slot: Any) -> tuple
     predecessor's summary. Unreadable fails closed; a lock timeout is the same
     empty result.
     """
+    try:
+        return await read_intent_summary_or_busy(log, slot)
+    except (TranscriptBusy, OSError, ValueError):
+        return None, False
+
+
+async def read_intent_summary_or_busy(
+    log: "ConversationLog", slot: Any
+) -> tuple[dict | None, bool]:
+    """:func:`read_cached_intent_summary` for a caller that says what it could not read:
+    raises ``TranscriptBusy`` while another writer holds the transcript, and ``OSError`` or
+    ``ValueError`` for a saved summary that is there and cannot be read."""
     if is_incognito_transcript(getattr(slot, "memory_mode", "")):
         return None, False
     history_key = slot_history_key(slot)
@@ -621,9 +633,6 @@ async def read_cached_intent_summary(log: "ConversationLog", slot: Any) -> tuple
         with log.derivation_hold(transcript_lock_stems(history_key)):
             if transcript_withholds_derivation(log, history_key):
                 return None, False
-            return log.read_intent_summary(history_key)
+            return read_intent_summary_strict(log, history_key)
 
-    try:
-        return await asyncio.to_thread(_read)
-    except TranscriptBusy:
-        return None, False
+    return await asyncio.to_thread(_read)

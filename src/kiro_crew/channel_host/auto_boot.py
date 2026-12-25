@@ -322,6 +322,7 @@ class AutoEvents:
         app: str = "",
         agent_kind: str = "",
     ) -> Any:
+        from kiro_crew.channel_host.boot import running_turn
         from kiro_crew.channel_host.deliver import deliver_to_session, mcp_event_text
         from kiro_crew.channel_host.mcp_stdio import McpStdioClient
         from kiro_crew.channel_host.shim import SPEC_CURSOR, CursorStore, SpecEventsShim, SpecPage
@@ -361,6 +362,7 @@ class AutoEvents:
             cursors,
             take,
             page=self._pages.setdefault(tag, SpecPage()),
+            turn=lambda: running_turn(self.orch, session_key),
         )
 
     def _bound_as(self, session_key: str, binding: tuple[str, str, str, str]) -> bool:
@@ -369,6 +371,13 @@ class AutoEvents:
         state = getattr(self.orch, "dashboard_state", None)
         now = bot_sessions(state, [session_key]).get(session_key) if state else None
         return now == binding
+
+    async def _stop_shim(self, key: tuple[str, str, str, str]) -> None:
+        """Take the shim under *key* out of :attr:`tasks`, cancel it and wait for it to end."""
+        task = self.tasks.pop(key)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        logger.info("auto events: stopped the shim for %s on %s", key[0], key[1])
 
     async def _permitted_now(
         self, session_key: str, agent: str, server: str, app: str = ""
@@ -386,10 +395,7 @@ class AutoEvents:
         if allowed:
             return True
         for key in [k for k in self.tasks if k[:2] == (session_key, server)]:
-            task = self.tasks.pop(key)
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-            logger.info("auto events: stopped the shim for %s on %s", *key[:2])
+            await self._stop_shim(key)
         self._say(
             f"gov:{session_key}:{server}",
             "auto events: %s: the mcp governance ceiling does not permit %r",
@@ -408,6 +414,7 @@ class AutoEvents:
                 bound = sessions[session_key]
                 await self._permitted_now(session_key, bound[0], server, bound[3])
         for session_key, (agent, agent_kind, project, app) in sessions.items():
+            binding = (agent, agent_kind, project, app)
             harness = await asyncio.to_thread(
                 auto_detect.session_harness_events, state, session_key
             )
@@ -442,7 +449,7 @@ class AutoEvents:
                     continue
                 # After the waits: nothing is probed for a chat that closed or whose
                 # binding changed since this pass read it (the next pass reads it anew).
-                if not self._bound_as(session_key, (agent, agent_kind, project, app)):
+                if not self._bound_as(session_key, binding):
                     continue
                 try:
                     found = await auto_detect.probe_server_events(
@@ -472,7 +479,7 @@ class AutoEvents:
                         key = (session_key, server, sub.digest, launch)
                         running = self.tasks.get(key)
                         if running is not None and not running.done():
-                            wanted[key] = (entry, sub, work_dir, (agent, agent_kind, project, app))
+                            wanted[key] = (entry, sub, work_dir, binding)
                     continue
                 if not auto_detect.wants_shim(True, harness, found):
                     continue
@@ -493,7 +500,7 @@ class AutoEvents:
                     # The launch entry is part of the identity: a changed entry
                     # replaces the shim, whose connection holds the old one.
                     key = (session_key, server, sub.digest, launch)
-                    wanted[key] = (entry, sub, work_dir, (agent, agent_kind, project, app))
+                    wanted[key] = (entry, sub, work_dir, binding)
         return wanted
 
     async def reconcile(self) -> None:
@@ -502,10 +509,7 @@ class AutoEvents:
             return
         wanted = await self._wanted(state)
         for key in [k for k in self.tasks if k not in wanted or self.tasks[k].done()]:
-            task = self.tasks.pop(key)
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-            logger.info("auto events: stopped the shim for %s on %s", key[0], key[1])
+            await self._stop_shim(key)
         for key, (entry, sub, work_dir, binding) in wanted.items():
             if key in self.tasks:
                 continue

@@ -273,9 +273,10 @@ class Keeper:
                 archived,
             )
 
-        # Tie-break: largest primary improvement (most-negative delta), then the
-        # smallest diff (simplicity).
-        keepers.sort(key=lambda pm: (pm[1].primary_delta or 0.0, _diff_size(pm[0])))
+        # Tie-break: largest primary improvement (most-negative delta when minimizing,
+        # most-positive when maximizing), then the smallest diff (simplicity).
+        sign = -1.0 if direction == "maximize" else 1.0
+        keepers.sort(key=lambda pm: (sign * (pm[1].primary_delta or 0.0), _diff_size(pm[0])))
         winner, win_meas = keepers[0]
         _win_tgt = _locus(
             getattr(getattr(winner, "candidate", None), "target", None)

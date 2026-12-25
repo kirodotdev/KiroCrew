@@ -397,6 +397,8 @@ export type InjectKind =
   | 'automation_notice'
   | 'workflow'
   | 'heartbeat'
+  | 'subagent_health'
+  | 'terminal_run'
 
 /**
  * Whether each gateway-stamped inject kind OPENS a turn of its own, or
@@ -443,6 +445,10 @@ export const INJECT_KIND_OPENS_TURN: Readonly<Record<InjectKind, boolean>> = {
   // A heartbeat task's prompt delivered to this chat
   // (`deliver:prompt:dashboard:<slot>`): a dispatch of its own.
   heartbeat: true,
+  // A running sub-agent's health notice: it wakes the parent to decide, a dispatch of its own.
+  subagent_health: true,
+  // A command the user ran in the terminal ended: a dispatch of its own.
+  terminal_run: true,
 }
 
 /**
@@ -518,12 +524,23 @@ export function resolveInjectCard(m: { content: string; meta?: Record<string, un
   // The behavioural contract for each is pinned in RecoveryCard.test.tsx.
   // `automation_notice` is not a note: the registry's `automation_notice_inject`
   // row hides it, because the refusal's `notice` bar already shows it.
-  if (kind !== 'recovery' && kind !== 'synthesis' && kind !== 'workflow' && kind !== 'heartbeat' && kind !== 'resource') return null
+  if (
+    kind !== 'recovery' &&
+    kind !== 'synthesis' &&
+    kind !== 'workflow' &&
+    kind !== 'heartbeat' &&
+    kind !== 'resource' &&
+    kind !== 'subagent_health' &&
+    kind !== 'terminal_run'
+  ) {
+    return null
+  }
 
+  const ofRun = kind === 'terminal_run'
   return {
     kind: 'generic',
-    title: i18nT('pages.chat.recoveryCard.system_notice'),
-    detail: i18nT('pages.chat.recoveryCard.injected_by_the_gateway'),
+    title: ofRun ? i18nT('pages.chat.recoveryCard.command_finished') : i18nT('pages.chat.recoveryCard.system_notice'),
+    detail: ofRun ? i18nT('pages.chat.recoveryCard.output_sent_to_the_agent') : i18nT('pages.chat.recoveryCard.injected_by_the_gateway'),
     chip: '',
     body: m.content ?? '',
   }

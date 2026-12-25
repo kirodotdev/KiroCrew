@@ -201,9 +201,14 @@ def test_each_item_carries_its_rows_time_and_call_id(chat: dict[str, Any]) -> No
     assert [item["crew"] for item in messages] == [{"ts": row["ts"]} for row in spoken]
     calls = [item for item in chat["items"] if item["type"] == "mcp_call"]
     opened = [row for row, _ in _call_rows(rows)]
-    assert [item["crew"] for item in calls] == [
+    named = [{name: item["crew"][name] for name in ("ts", "tool_call_id")} for item in calls]
+    assert named == [
         {"ts": row["ts"], "tool_call_id": row["meta"]["tool_call_id"]} for row in opened
     ]
+    # What a row keeps of what the engine said of each call, and what only the stream gives.
+    assert {item["crew"]["kind"] for item in calls} == {"execute"}
+    assert {item["crew"]["status"] for item in calls} == {"completed"}
+    assert all(item["crew"]["input"] is None for item in calls)
     # Every row the gateway wrote has a time and every call an id, so none is null.
     assert all(isinstance(item["crew"]["ts"], str) for item in chat["items"])
     assert all(isinstance(item["crew"]["tool_call_id"], str) for item in calls)

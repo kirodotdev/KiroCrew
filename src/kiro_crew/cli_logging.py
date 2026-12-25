@@ -37,6 +37,7 @@ from kiro_crew.cli_log_files import (
 )
 from kiro_crew.config import KiroCrewConfig, config_dir
 from kiro_crew.config.migration import GATEWAY_LOG_ONLY
+from kiro_crew.config.resolution import NOT_UTF8_AT, NOT_UTF8_NOTICE
 from kiro_crew.log_redaction import install_log_redaction
 
 
@@ -244,9 +245,11 @@ def _redirect_fds_to(path: Path, fds: tuple[int, ...] = (1, 2)) -> None:
         # Windows: append-only access, so these raw writes and every other
         # process's records on gateway.log never land on each other. Text mode,
         # as the os.open below gives, so the raw writes keep their line endings.
+        # Shared for delete: fds 1 and 2 hold this handle for the gateway's whole
+        # run, and without it Windows refuses the next rollover's rename.
         from kiro_crew.owner_only_files import open_append_only_fd
 
-        raw_fd = open_append_only_fd(path, text=True)
+        raw_fd = open_append_only_fd(path, text=True, share_delete=True)
         if raw_fd is None:
             # 0o600: this is gateway.log, which is owner-only like the rest of the data
             # home (kiro_crew.owner_only_files). Only applies when this creates it.
@@ -657,6 +660,17 @@ def _not_a_terminal_notice(record: logging.LogRecord) -> bool:
     return not getattr(record, GATEWAY_LOG_ONLY, False)
 
 
+_CONSOLE_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+
+
+class _GatewayConsoleFormatter(logging.Formatter):
+    """The tracebacks of a config file that is not UTF-8 stay in ``gateway.log``."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        text = super().format(record)  # the console queue has put a traceback in the message
+        return text.partition("\nTraceback (")[0] if NOT_UTF8_AT in text else text
+
+
 def _chat_console_filter(record: logging.LogRecord) -> bool:
     """The ``kirocrew chat`` terminal without ``-v``: chat's own warnings explain a
     refusal its on-screen notice tells the user to fix."""
@@ -782,7 +796,7 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
     else:
         logging.basicConfig(
             level=logging.WARNING,  # third-party libs stay quiet
-            format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+            format=_CONSOLE_FORMAT,
             datefmt="%H:%M:%S",
         )
         if command == "gateway" and _fd_is_regular_file(2):
@@ -793,11 +807,15 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
             for handler in logging.getLogger().handlers:
                 if type(handler) is logging.StreamHandler:
                     handler.setLevel(logging.WARNING)
-        if command != "gateway" and verbose == 0:
+        if verbose == 0:
             # Before the config load below, which is where the notice is said.
             for handler in logging.getLogger().handlers:
                 if type(handler) is logging.StreamHandler:
-                    handler.addFilter(_not_a_terminal_notice)
+                    if command == "gateway":
+                        handler.addFilter(lambda r: not getattr(r, NOT_UTF8_NOTICE, False))
+                        handler.setFormatter(_GatewayConsoleFormatter(_CONSOLE_FORMAT, "%H:%M:%S"))
+                    else:
+                        handler.addFilter(_not_a_terminal_notice)
     # Kiro Crew loggers: --verbose CLI flag takes precedence, otherwise
     # fall back to the persistent log_level from config.
     if verbose == 0:

@@ -395,6 +395,117 @@ def test_legacy_escaped_row_reaffirmed_with_identical_value_is_a_no_op(
     assert store.get_semantic("user.work_email")["value_json"] == json.dumps(value)
 
 
+@pytest.mark.parametrize("store", ["v2"], indirect=True)
+def test_reaffirmed_fact_with_new_provenance_does_not_create_conflict_proposal(store):
+    initial = fact(store, value="aurora")
+    initial_rev = initial["record_revision"]
+    initial_meta = store.db.execute(
+        "SELECT source_ref, observed_at, revision FROM memory_record_meta WHERE record_id='key:user.work_email'"
+    ).fetchone()
+    assert initial_meta is not None
+
+    # Create a real pending conflict proposal for a different value first.
+    pending_msg = store.set_semantic(
+        "user.work_email",
+        "borealis",
+        0.9,
+        "consolidation:chat:alice",
+        metadata={"source_ref": "span-1"},
+    )
+    assert pending_msg is not None
+
+    # Reaffirming the stored value with new provenance must be a no-op that
+    # preserves the owner's provenance and does not bump revision.
+    result = store.set_semantic(
+        "user.work_email",
+        "aurora",
+        0.9,
+        "consolidation:chat:alice",
+        metadata={"source_ref": "span-2", "observed_at": "2026-12-19T10:00:00Z"},
+    )
+    assert result is None
+    assert (
+        store.db.execute(
+            "SELECT COUNT(*) FROM memory_revisions WHERE status='conflict'"
+        ).fetchone()[0]
+        == 1
+    )
+    after_meta = store.db.execute(
+        "SELECT source_ref, observed_at, revision FROM memory_record_meta WHERE record_id='key:user.work_email'"
+    ).fetchone()
+    assert after_meta == initial_meta
+    assert after_meta[2] == initial_rev
+    # The existing pending proposal's base_revision still matches current revision.
+    pending_base_rev = store.db.execute(
+        "SELECT base_revision FROM memory_revisions WHERE status='conflict'"
+    ).fetchone()[0]
+    assert pending_base_rev == after_meta[2]
+
+    # A non-provenance metadata change still creates a conflict proposal.
+    proposal = store.set_semantic(
+        "user.work_email",
+        "aurora",
+        0.9,
+        "consolidation:chat:alice",
+        metadata={"source_ref": "span-3", "scope": "work"},
+    )
+    assert proposal is not None
+    assert (
+        store.db.execute(
+            "SELECT COUNT(*) FROM memory_revisions WHERE status='conflict'"
+        ).fetchone()[0]
+        == 2
+    )
+
+
+@pytest.mark.parametrize("store", ["v2"], indirect=True)
+def test_consolidation_reaffirm_preserves_original_session_and_position(store):
+    first = store.apply_consolidation(
+        source_id="span-1",
+        session_key="chat:alice",
+        source_total=1,
+        snapshot={},
+        messages=[{"role": "user", "content": "codename is aurora"}],
+        result={
+            "semantic": [{"key": "project.codename", "value": "aurora", "confidence": 0.9}],
+        },
+    )
+    assert first["semantic"] == 1
+    meta_before = store.db.execute(
+        "SELECT source_ref, revision FROM memory_record_meta WHERE record_id='key:project.codename'"
+    ).fetchone()
+    pos_before = store.db.execute(
+        "SELECT session_key FROM memory_record_positions WHERE record_id='key:project.codename'"
+    ).fetchone()
+    assert pos_before is not None and pos_before[0] == "chat:alice"
+
+    second = store.apply_consolidation(
+        source_id="span-2",
+        session_key="chat:bob",
+        source_total=1,
+        snapshot={},
+        messages=[{"role": "user", "content": "codename is still aurora"}],
+        result={
+            "semantic": [{"key": "project.codename", "value": "aurora", "confidence": 0.9}],
+        },
+    )
+    assert second["semantic"] == 0
+    assert (
+        store.db.execute(
+            "SELECT COUNT(*) FROM memory_revisions WHERE status='conflict'"
+        ).fetchone()[0]
+        == 0
+    )
+    meta_after = store.db.execute(
+        "SELECT source_ref, revision FROM memory_record_meta WHERE record_id='key:project.codename'"
+    ).fetchone()
+    pos_after = store.db.execute(
+        "SELECT session_key FROM memory_record_positions WHERE record_id='key:project.codename'"
+    ).fetchone()
+    assert tuple(meta_after) == tuple(meta_before)
+    assert pos_after is not None and pos_after[0] == "chat:alice"
+
+
 def test_fabricated_assistant_ambiguous_or_stale_corrections_cannot_replace(store):
     before = fact(store)
     assert correction(before, role="assistant") is None

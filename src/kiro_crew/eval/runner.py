@@ -630,7 +630,7 @@ class EvalRunner:
                 )
                 result.sessions.append(session_result)
 
-                # Persist turns into ConversationLog and consolidate
+                # Persist turns into ConversationLog and consolidate before the next session
                 log_key = f"eval_{session_def.name}"
 
                 def _log_turns(key: str = log_key, turns: list = session_result.turns) -> None:
@@ -642,6 +642,11 @@ class EvalRunner:
                 # the loop is one non-blocking try and a refusal in strict mode.
                 # Awaited, so the pass below reads every row.
                 await asyncio.to_thread(_log_turns)
+                if idx == len(scenario.sessions) - 1:
+                    # The memory loop runs between sessions: no later session reads
+                    # what a pass after the last one would learn, so it is not billed
+                    # and cannot be reported as memory a session missed.
+                    continue
                 try:
                     # Use _consolidate directly instead of maybe_consolidate because
                     # eval sessions are short (1-7 turns) and won't exceed the

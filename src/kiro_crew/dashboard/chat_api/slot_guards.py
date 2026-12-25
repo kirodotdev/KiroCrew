@@ -252,8 +252,12 @@ async def _record_explicit_agent_selection(
     config: KiroCrewConfig,
     memory_mode: str = "persistent",
     app: str = "",
+    created_at: str = "",
 ) -> SelectionChange | None:
-    """Capture the admitted choice and drain publication before cancellation."""
+    """Capture the admitted choice and drain publication before cancellation.
+
+    *created_at* is the creation time a record this write creates carries.
+    """
     from kiro_crew.execution_context import (
         ExecutionContext,
         MemoryStoreRef,
@@ -287,6 +291,7 @@ async def _record_explicit_agent_selection(
             bindings,
             replace=True,
             memory_mode=memory_mode,
+            created_at=created_at,
         )
     )
     cancelled: asyncio.CancelledError | None = None

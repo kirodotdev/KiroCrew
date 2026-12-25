@@ -9,11 +9,12 @@ timer tick and prompt assembly call these on the event loop.
 
 The service owns the state these read (the job list, which jobs are running);
 nothing here holds any, bar bounded warn-once memos for bad cron expressions
-and unresolvable timezones.
+and unresolvable timezones, and a bounded memo of cron expression descriptions.
 """
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import random
@@ -42,6 +43,7 @@ logger = logging.getLogger("kiro_crew.cron")
 
 _TIMER_POLL_SECS = 30  # check for due cron-expr jobs
 _DAY_SECS = 24 * 3600
+_MAX_MEMOIZED_CRON_EXPRESSION_LENGTH = 256
 
 # Bound skip_date advancement by a WALL-CLOCK horizon rather than an iteration
 # count. An iteration cap couples the bound to schedule granularity: sized for a
@@ -88,7 +90,7 @@ def validate_cron_expr(expr: str) -> bool:
     ``@`` aliases (``@daily``, ``@yearly``) stay — they carry no seconds field.
     """
     # croniter calls ``.lower()`` on its input, so a non-string (a JSON number,
-    # list or object from a PATCH body) raised instead of reading as invalid.
+    # list or object from a PATCH body) is refused here, before it can raise.
     if not isinstance(expr, str) or not croniter.is_valid(expr):
         return False
     parts = expr.split()
@@ -238,6 +240,34 @@ def runs_more_than_once_a_day(schedule: CronSchedule) -> bool:
     return (second - first).total_seconds() < _DAY_SECS
 
 
+def _describe_cron(expr: str, locale_code: str | None) -> str | None:
+    opts = Options()
+    opts.locale_code = locale_code
+    opts.use_24hour_time_format = False
+    try:
+        return str(get_description(expr, opts))
+    except Exception:
+        return None
+
+
+@functools.lru_cache(maxsize=1024)
+def _memoized_cron_description(expr: str, locale_code: str | None) -> str | None:
+    return _describe_cron(expr, locale_code)
+
+
+def _cron_description(expr: str, locale_code: str | None) -> str | None:
+    """cron_descriptor's 12-hour text for *expr* in *locale_code*, or None when it cannot parse it.
+
+    cron_descriptor opens and parses its locale file for every description, and
+    the cron board describes every listed job on each poll. The text depends only
+    on the expression and the locale, so bounded expressions are computed once
+    per pair.
+    """
+    if len(expr) > _MAX_MEMOIZED_CRON_EXPRESSION_LENGTH:
+        return _describe_cron(expr, locale_code)
+    return _memoized_cron_description(expr, locale_code)
+
+
 def _humanize_cron(expr: str, tz_name: str = "", *, name_zone: bool = False) -> str:
     """Convert a 5-field cron expression to human-readable string with timezone.
 
@@ -248,11 +278,8 @@ def _humanize_cron(expr: str, tz_name: str = "", *, name_zone: bool = False) -> 
 
     if get_description is None:
         return expr
-    opts = Options()
-    opts.use_24hour_time_format = False
-    try:
-        desc = get_description(expr, opts)
-    except Exception:
+    desc = _cron_description(expr, Options().locale_code)
+    if desc is None:
         return expr
 
     # Timezone-aware display: evaluate the cron expression in the job's
@@ -356,6 +383,21 @@ def is_valid_timezone(tz_name: str) -> bool:
     except Exception:
         return False
     return True
+
+
+def timezone_setting_error(value: str) -> str | None:
+    """Why *value* is refused as the ``timezone`` setting, or ``None`` when it is taken.
+
+    The setting takes a zone :func:`is_valid_timezone` takes, and ``""``, which clears it
+    to the host's zone. A configured name that cannot load falls back to ``UTC``
+    (:func:`default_timezone_name`), so the Settings page
+    (``config_all_settings._TEXT_CHECKS``) and ``kirocrew config set`` with a key and a
+    value refuse one through this function. It lives here so the command line checks a
+    zone without importing ``kiro_crew.dashboard.handlers``.
+    """
+    if value == "" or is_valid_timezone(value):
+        return None
+    return "must be an IANA timezone name such as America/Los_Angeles, or local"
 
 
 def is_valid_skip_date(value: object) -> bool:
@@ -658,7 +700,7 @@ def _job_tz(job: CronJob) -> tzinfo:
     Both callers reach this from the event loop: :meth:`CronService._on_timer`
     scans EVERY cron-expression job through :meth:`_is_due` on every tick, and
     :meth:`CronJob.set_run_result` renders a completed run's stamp, so a config
-    stat/read/validate here was a recurring gateway stall
+    stat/read/validate here would be a recurring gateway stall
     (``no-blocking-call-on-event-loop``). The snapshot is refreshed by every
     successful config load, so a timezone change still reaches a running
     gateway on the following tick; the host zone is refreshed by the tick's
@@ -941,8 +983,14 @@ def _compute_next_run_ts_raw(job: CronJob, now: float | None = None) -> float | 
                 return None
             nxt = _every_due_ts(last, sched.every_secs, now)
             return _next_unskipped_ts(job, nxt if nxt > now else now)
-        if sched.kind == "at" and sched.at_ts is not None:
-            return _next_unskipped_ts(job, sched.at_ts) if sched.at_ts > now else None
+        if sched.kind == "at" and sched.at_ts:
+            if sched.at_ts > now:
+                return _next_unskipped_ts(job, sched.at_ts)
+            # Enabled past its time, a one-shot is still queued (a fire that never
+            # started keeps it): its next run is the timer's next attempt, at once
+            # when that attempt lies ahead of a clock that stepped back.
+            ahead = job.last_run_ts is not None and _ahead_of_clock(job.last_run_ts, now)
+            return _next_unskipped_ts(job, now if ahead else max(_at_next_attempt_ts(job), now))
         if sched.kind == "cron" and sched.cron_expr is not None:
             tz = _job_tz(job)
             base = seams.datetime.fromtimestamp(now, tz=tz).replace(tzinfo=None)

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { useCrew } from './CrewProvider.js';
 import { CrewApiError } from '@aws/kiro-crew';
 
+import { initialOf } from './initial.js';
 import { httpUrl } from './links.js';
 import { useBots, useConversationItems } from './reads.js';
 import { ENDED, itemView, type Turn, type TurnItem } from './turn.js';
@@ -28,9 +29,11 @@ export interface ChatViewLabels {
   failed: (error: Turn['error']) => string;
   incomplete: string;
   cancelled: string;
+  /** Shown in a new conversation before the first message, with the Bot's name. */
+  empty?: (bot: string) => string;
 }
 
-export const CHAT_VIEW_LABELS: ChatViewLabels = {
+export const CHAT_VIEW_LABELS: ChatViewLabels & Required<Pick<ChatViewLabels, 'empty'>> = {
   input: 'Message',
   placeholder: 'Write a message',
   send: 'Send',
@@ -45,8 +48,10 @@ export const CHAT_VIEW_LABELS: ChatViewLabels = {
   approval: (tool) => `Waiting for the owner to approve ${tool}`,
   openApproval: 'Open in Kiro Crew',
   failed: (error) => `The turn failed: ${error?.message || error?.code || 'no reason given'}`,
+  // It also sits under older turns, so it says what happened rather than what to do.
   incomplete: 'The turn stopped before it was done.',
   cancelled: 'Stopped.',
+  empty: (bot) => `Ask ${bot} anything.`,
 };
 
 export interface ChatViewProps {
@@ -71,6 +76,17 @@ const HANGUL = /[\uAC00-\uD7A3\u1100-\u11FF\u3130-\u318F]$/;
 
 const plain = (text: string) => <span className="kcui-text">{text}</span>;
 
+const SEND_ICON = (
+  <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+    <path d="M10 16V4M5 9l5-5 5 5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+const STOP_ICON = (
+  <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+    <rect x="5" y="5" width="10" height="10" rx="2" fill="currentColor" />
+  </svg>
+);
+
 type LogItem = TurnItem | { kind: 'line'; id: string; tone: 'problem' | 'warn' | 'muted'; text: string };
 
 function Item({ item, text, renderText, showIncomplete = item.kind === 'message' && item.role === 'assistant' && item.incomplete }: {
@@ -84,7 +100,10 @@ function Item({ item, text, renderText, showIncomplete = item.kind === 'message'
     const mine = item.role === 'user';
     return (
       <div className={`kcui-message kcui-message--${mine ? 'user' : 'bot'}`}>
-        <span className="kcui-message__who">{mine ? text.you : text.bot}</span>
+        <span className="kcui-message__who">
+          {!mine && <span className="kcui-avatar" aria-hidden="true">{initialOf(text.bot)}</span>}
+          {mine ? text.you : text.bot}
+        </span>
         <div className="kcui-message__body">{renderText(item.text)}</div>
         {showIncomplete && <div className="kcui-line kcui-warn">{text.incomplete}</div>}
       </div>
@@ -194,7 +213,10 @@ function clientKey(crew: object): number {
 function ChatSession({ bot, conversation, renderText = plain, onConversation, labels }: ChatViewProps) {
   const bots = useBots();
   const botName = bots.data?.find((b) => b.id === bot)?.name || labels?.bot || CHAT_VIEW_LABELS.bot;
-  const text = { ...CHAT_VIEW_LABELS, ...labels, bot: botName, tool: { ...CHAT_VIEW_LABELS.tool, ...labels?.tool } };
+  const text = {
+    ...CHAT_VIEW_LABELS, ...labels, bot: botName, empty: labels?.empty ?? CHAT_VIEW_LABELS.empty,
+    tool: { ...CHAT_VIEW_LABELS.tool, ...labels?.tool },
+  };
   const [opened] = useState(conversation);
   const [historyLoaded, setHistoryLoaded] = useState(!opened);
   const markLoaded = useCallback(() => setHistoryLoaded(true), []);
@@ -266,6 +288,13 @@ function ChatSession({ bot, conversation, renderText = plain, onConversation, la
   return (
     <div className="kcui-root kcui-chat">
       <div className="kcui-chat__log">
+        {!opened && log.length === 0 && turn.status === 'idle' && (bots.data !== undefined || bots.error !== undefined) && (
+          <div className="kcui-chat__empty">
+            <span className="kcui-chat__avatar" aria-hidden="true">{initialOf(botName)}</span>
+            <span className="kcui-chat__empty-name">{botName}</span>
+            <span className="kcui-muted">{text.empty(botName)}</span>
+          </div>
+        )}
         {opened && <History conversation={opened} text={{ ...text, bot: labels?.bot || CHAT_VIEW_LABELS.bot }} renderText={renderText} onLoaded={markLoaded} />}
         {log.map((item) => <Item key={item.id} item={item} text={text} renderText={renderText} />)}
         <div className="kcui-chat__turn" aria-live="polite" aria-busy={running}>
@@ -294,8 +323,14 @@ function ChatSession({ bot, conversation, renderText = plain, onConversation, la
           }}
           onKeyDown={onKeyDown}
         />
-        <button type="submit" className="kcui-button kcui-button--primary" disabled={blocked || !draft.trim()}>{text.send}</button>
-        {running && <button type="button" className="kcui-button" onClick={() => void cancel()}>{text.stop}</button>}
+        {running && (
+          <button type="button" className="kcui-button kcui-button--icon kcui-chat__stop" title={text.stop} onClick={() => void cancel()}>
+            {STOP_ICON}<span className="kcui-visually-hidden">{text.stop}</span>
+          </button>
+        )}
+        <button type="submit" className="kcui-button kcui-button--primary kcui-button--icon kcui-chat__send" title={text.send} disabled={blocked || !draft.trim()}>
+          {SEND_ICON}<span className="kcui-visually-hidden">{text.send}</span>
+        </button>
       </form>
     </div>
   );

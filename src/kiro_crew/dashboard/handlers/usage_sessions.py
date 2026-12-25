@@ -45,7 +45,7 @@ from kiro_crew.loop_lock import LoopBoundLock
 logger = logging.getLogger("kiro_crew.dashboard.handlers.usage")
 
 
-_CACHE_TTL = 120  # 2 min
+_CACHE_TTL = 2 * 60
 
 
 # Cache for the raw _parse_sessions() result, used by api_usage's

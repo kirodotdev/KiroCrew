@@ -39,7 +39,9 @@ export function isSystemDelivery(m: ChatMessage): boolean {
  *      the transcript once dequeued, and
  *    - the gateway's own prompts, a collapsed note once dequeued: the
  *      follow-up after a workflow result (`meta.kind` `workflow_followup`)
- *      and a heartbeat task's prompt (`heartbeat_prompt`).
+ *      a heartbeat task's prompt (`heartbeat_prompt`), a sub-agent health
+ *      notice (`subagent_health_prompt`), and the turn a finished terminal
+ *      command starts (`terminal_run`).
  *  Editing or cancelling any of them would corrupt an automatic effect, so they are
  *  filtered out of the QueueStack (sub-agent deliveries are still counted for
  *  the progress line via isSystemDelivery). */
@@ -48,7 +50,9 @@ export function isNonInteractiveQueued(m: ChatMessage): boolean {
     isSystemDelivery(m) ||
     parseRecoveryMessage(m.content || '') !== null ||
     m.meta?.kind === 'workflow_followup' ||
-    m.meta?.kind === 'heartbeat_prompt'
+    m.meta?.kind === 'heartbeat_prompt' ||
+    m.meta?.kind === 'subagent_health_prompt' ||
+    m.meta?.kind === 'terminal_run'
   )
 }
 

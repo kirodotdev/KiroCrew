@@ -174,9 +174,12 @@ async def _write_denied(request: web.Request | None, apply: bool, signature: str
         endorsed.clear()
         endorsed.update(disk)
 
-    state = await security._write_denied_state(_mutate, resolving_pending=True)
+    unsynced: list[str] = []
+    state = await security._write_denied_state(_mutate, resolving_pending=True, unsynced=unsynced)
     if request is not None:
         security._reload_live_hooks(request, state)
+        if unsynced:
+            security._notify_not_saved(request)
 
 
 async def _write_computer_use(request: web.Request | None, apply: bool, signature: str) -> bool:

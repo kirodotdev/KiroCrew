@@ -45,6 +45,9 @@ from kiro_crew.task_models import Project, Task, TaskStatus
 from kiro_crew.task_reporter import build_status
 from kiro_crew.testing.wait import await_until
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 
 class _LiveTask:
     """Stand-in for an in-flight asyncio task; ``build_status`` only calls done()."""

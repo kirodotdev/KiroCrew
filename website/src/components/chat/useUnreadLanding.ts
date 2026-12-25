@@ -35,8 +35,17 @@ import { durableMessageId, findUnreadRun, loadSeenTail, markerOnHand, newestDura
 import { UNREAD_DIVIDER_ATTR } from '../../app-sdk/NewMessagesDivider'
 import { DEFAULT_BOTTOM_THRESHOLD } from '../../hooks/virtualizer/FollowController'
 import { loadScrollAnchor } from '../../hooks/virtualizer/ScrollAnchorCache'
+import { appSender } from '../../api/sharedCrewUi'
+import { parseSessionSeed } from '../../lib/crewSeed'
+import { readRelay } from '../../pages/chat/sessionRelay'
 import type { ChatMessage } from '../../types'
 import type { DisplayItem, TurnItem } from '../../pages/chat/types'
+
+/** A row delivered by an app or another session is not the reader's typing, so it never counts as their own send. */
+export function deliveredByOthers(m: ChatMessage): boolean {
+  return appSender(m.meta) !== null || readRelay(m.meta) !== null ||
+    parseSessionSeed(m.content, m.meta as Record<string, unknown> | undefined) !== null
+}
 
 /** Where the divider lands below the scroller's own top padding: one short
  *  bubble of the last message the reader DID see stays above the line, so the
@@ -49,6 +58,11 @@ export const UNREAD_LANDING_PAD_PX = 56
  *  marker is looked for, not written off; the bound keeps a very long absence
  *  from paging the whole history. */
 export const MARKER_WALK_MAX_PAGES = 4
+
+/** Longest the entry waits for sender reads before treating held rows as not
+ *  the reader's. This keeps teammate messages in the run, at the cost of
+ *  potentially placing the divider above the reader's own send. */
+export const OWNER_WAIT_MS = 3000
 
 /** How many frames the landing waits for the divider's row to mount after the
  *  window was pointed at it. A far start is teleported by `mountIndex`, and
@@ -73,8 +87,14 @@ export function displayIndexOfMessage(items: readonly DisplayItem[], id: string)
 interface Visit {
   slot: string
   /** The run resolved from the first hydrated transcript; `undefined` until
-   *  one is on hand, then fixed for the visit. */
+   *  the entry can decide, then fixed for the visit. */
   run: UnreadRun | null | undefined
+  /** Entry rows frozen while waiting for sender reads, excluding live appends. */
+  entryRows?: readonly ChatMessage[]
+  /** Monotonic start time of the sender wait, in milliseconds. */
+  ownWaitStartedAt?: number
+  /** The sender wait expired; only known own sends can move the boundary. */
+  ownWaitOver?: boolean
   /** Older pages asked for while the marker's row was not on hand. */
   pagesWalked: number
   /** The host has reported the reader OFF the bottom this visit: the next
@@ -141,6 +161,11 @@ export function useUnreadLanding(opts: {
   /** Rows the list will not draw (an off-by-default row kind): never the start
    *  of a run and never in its count. */
   undrawn?: (m: ChatMessage) => boolean
+  /** Whether a user row is known to be the reader's own send: it and everything above it
+   *  count as seen, so the run never starts at or above it. */
+  ownRow: (m: ChatMessage) => boolean
+  /** Whether a user row's sender is still unknown pending attribution. */
+  ownHeld?: (m: ChatMessage) => boolean
 }): {
   /** The run the divider marks; fixed for the visit. */
   unreadRun: UnreadRun | null
@@ -149,7 +174,7 @@ export function useUnreadLanding(opts: {
    *  read, the divider stays as the landmark. */
   unreadCount: number
 } {
-  const { enabled, slotKey, anchorSessionId, hydrated, older, shown, messages, isAtBottom, scrollerRef, getDisplayItems, mountIndex, restoreOwned, undrawn } = opts
+  const { enabled, slotKey, anchorSessionId, hydrated, older, shown, messages, isAtBottom, scrollerRef, getDisplayItems, mountIndex, restoreOwned, undrawn, ownRow, ownHeld } = opts
 
   // Read once per slot entry: the marker the PREVIOUS visit left (the save
   // below overwrites storage as soon as the reader reaches the bottom), and
@@ -176,9 +201,17 @@ export function useUnreadLanding(opts: {
   // lands after `pagesWalked` reached the bound, so the decision waits for it.
   const pageInFlight = markerMissing && older.loading && visit.pagesWalked > 0
   if (visit.run === undefined && hydrated && !canWalk && !pageInFlight) {
-    visit.run = findUnreadRun(messages, seenAtEntry, undrawn)
-    // Spent the walk with history still above: the row is not loaded, not gone.
-    if (markerMissing && older.hasMore) visit.markerUnresolved = true
+    const entry = visit.entryRows ?? messages
+    const known = findUnreadRun(entry, seenAtEntry, undrawn, ownRow)
+    const hopeful = ownHeld ? findUnreadRun(entry, seenAtEntry, undrawn, (m) => ownRow(m) || ownHeld(m)) : known
+    if (visit.ownWaitOver || (known?.startId === hopeful?.startId && known?.count === hopeful?.count)) {
+      visit.run = known
+      visit.entryRows = undefined
+      // Spent the walk with history still above: the row is not loaded, not gone.
+      if (markerMissing && older.hasMore) visit.markerUnresolved = true
+    } else {
+      visit.entryRows = entry
+    }
   }
   const unreadRun = visit.run ?? null
 
@@ -188,6 +221,19 @@ export function useUnreadLanding(opts: {
     visit.pagesWalked += 1
     older.load?.()
   }, [enabled, canWalk, older, visit, messages])
+
+  const [, bumpOwnerWait] = useState(0)
+  const waitingForOwner = visit.run === undefined && visit.entryRows !== undefined && !visit.ownWaitOver
+  useEffect(() => {
+    if (!enabled || !waitingForOwner) return
+    const now = performance.now()
+    visit.ownWaitStartedAt ??= now
+    const timer = setTimeout(() => {
+      visit.ownWaitOver = true
+      bumpOwnerWait((n) => n + 1)
+    }, Math.max(0, OWNER_WAIT_MS - (now - visit.ownWaitStartedAt)))
+    return () => clearTimeout(timer)
+  }, [enabled, waitingForOwner, visit])
 
   // Read-through lives on the visit; this only re-renders the pill when it flips.
   const [, bumpReadThrough] = useState(0)

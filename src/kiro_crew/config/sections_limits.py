@@ -378,6 +378,16 @@ def read_warm_task_brief_away_minutes(section: "SectionReader") -> int:
     )
 
 
+# Upper bounds of ``max_processes`` and ``max_memory_mb``: the widths of the
+# Windows Job fields they fill. ``ActiveProcessLimit`` is a 32-bit DWORD and
+# ``JobMemoryLimit`` a 64-bit byte count (megabytes times 2**20), and ctypes
+# truncates a wider value without an error, so 2**32 + 3 processes ran as a
+# ceiling of 3 and 2**32 as none (kirodotdev/KiroCrew#58794). A larger value is
+# refused like any other out-of-range one, so the documented default applies on
+# every platform instead of a wrapped ceiling.
+MAX_PROCESSES_MAX = 0xFFFFFFFF
+MAX_MEMORY_MB_MAX = (1 << 44) - 1
+
 # Keys whose out-of-domain value has already been reported, so a knob read once
 # per spawn warns once per process instead of once per agent launch. Same shape
 # as ``_OBSERVED_DEGRADED_SECTIONS``; exposed for tests to reset.
@@ -514,8 +524,10 @@ class ResourceLimitsConfig:
             "TASKS (threads), and the Job object ActiveProcessLimit on Windows. "
             "0 is rejected by systemd, so 0 or unset means the module default. "
             "It sets no POSIX rlimit; the per-user process cap is the separate "
-            "max_user_processes.",
+            "max_user_processes. Accepted up to 4294967295 (the Windows "
+            "field's width); a larger value uses the module default.",
             nullable=True,
+            max=MAX_PROCESSES_MAX,
         ),
     )
     max_user_processes: int | None = field(
@@ -537,12 +549,18 @@ class ResourceLimitsConfig:
         default=None,
         metadata=_meta(
             "Max memory (MB)",
-            "Per-scope RESIDENT memory ceiling: the cgroup MemoryMax on Linux "
-            "and the Job object JobMemoryLimit on Windows. 0 is rejected by "
+            "Per-scope memory ceiling. On Linux it is the cgroup MemoryMax, "
+            "which counts resident memory. On Windows it is the Job object "
+            "JobMemoryLimit, which counts COMMITTED memory, so an allocation "
+            "is refused once commitments pass the limit even when little of "
+            "it is in RAM. 0 is rejected by "
             "systemd, so 0 or unset means the host-proportional module "
             "default. It sets no POSIX rlimit; the virtual address-space cap "
-            "is the separate max_address_space_mb.",
+            "is the separate max_address_space_mb. Accepted up to "
+            "17592186044415 (2^44 - 1, the Windows field's width in MB); a "
+            "larger value uses the module default.",
             nullable=True,
+            max=MAX_MEMORY_MB_MAX,
         ),
     )
     max_address_space_mb: int | None = field(
@@ -676,11 +694,15 @@ class ResourceLimitsConfig:
             return cls()
         return cls(
             max_open_files=_limit_int(section.get("max_open_files"), "max_open_files", lo=0),
-            max_processes=_limit_int(section.get("max_processes"), "max_processes", lo=0),
+            max_processes=_limit_int(
+                section.get("max_processes"), "max_processes", lo=0, hi=MAX_PROCESSES_MAX
+            ),
             max_user_processes=_limit_int(
                 section.get("max_user_processes"), "max_user_processes", lo=0
             ),
-            max_memory_mb=_limit_int(section.get("max_memory_mb"), "max_memory_mb", lo=0),
+            max_memory_mb=_limit_int(
+                section.get("max_memory_mb"), "max_memory_mb", lo=0, hi=MAX_MEMORY_MB_MAX
+            ),
             max_address_space_mb=_limit_int(
                 section.get("max_address_space_mb"), "max_address_space_mb", lo=0
             ),

@@ -178,6 +178,14 @@ export function parseSentTurn(v: unknown): SentTurnRestore | null {
 }
 
 /**
+ * A start-screen card may send only when the Send button may: connected, and none of the box's locks on.
+ * `noChat`: a card sends only in a chat that exists. ChatPage draws no cards without one
+ * (ChatEmptyState has none), so a card's send never creates the first chat over a draft.
+ */
+export const cardMaySend = (connected: boolean, locks: Record<'memorySwitching' | 'crewModeSwitching' | 'crewRootClosed' | 'typingLock' | 'composerOptimizing' | 'sendHeld' | 'noChat', unknown>): boolean =>
+  connected && !Object.values(locks).some(Boolean)
+
+/**
  * send(): the main composer's whole turn submission, from slash interception and the
  * outgoing turn through session creation, delivery receipts and every recovery path,
  * together with the turn-boundary effects declared just ahead of it (bring the footer
@@ -339,7 +347,7 @@ export function useComposerSend({
   // `launchOrigin` is for an isolated send of text the person did not type (an
   // armed launch, a one-click follow-up Start): it goes out as context. A typed
   // send never passes it.
-  const send = useCallback(async (optionText?: string, targetSlot?: string, steerNow?: boolean | 'auto', isolated = false, sendNow = false, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void, ownFiles: readonly string[] = [], launchOrigin?: LaunchOrigin): Promise<boolean> => {
+  const send = useCallback(async (optionText?: string, targetSlot?: string, steerNow?: boolean | 'auto', isolated = false, sendNow = false, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void, ownFiles: readonly string[] = [], launchOrigin?: LaunchOrigin, ownFirstMessage = false): Promise<boolean> => {
     const ownsFailureReport = !!onUndelivered
     // Defense-in-depth: ChatInput already gates Send/Optimize buttons and
     // the keyboard Enter shortcut on `connected`, but a future caller (a
@@ -349,6 +357,9 @@ export function useComposerSend({
     // message with no recovery path is the offline-UX regression we're
     // guarding against. Cheap belt-and-braces.
     if (!connected) return false
+    // A start-screen card waits for dictation, as Send does: its words are still on their way to the draft.
+    const cv = ownFirstMessage ? composerRef.current?.voice() : null
+    if (cv?.voiceOwned && cv.voice.transcribing) return false
     // An attachment for either the active slot or the slot that still owns the
     // live composer is still on its way. Composer ownership trails activeSlot
     // for one commit during a switch, so checking only the active slot can let
@@ -675,8 +686,9 @@ export function useComposerSend({
         // An isolated send is an app's chat launch, and a forceNew send with
         // optionText is a page's auto-send launch (Prompts
         // via ?autoSend=1&newSession=1). Neither is the person's own first
-        // message, so neither asks for their default sidebar folder.
-        const launched = isolated || (forceNew && optionText !== undefined)
+        // message, so neither asks for their default sidebar folder. A start-screen
+        // card the person clicked (`ownFirstMessage`) is, and creates as a typed one.
+        const launched = !ownFirstMessage && (isolated || (forceNew && optionText !== undefined))
         created = await dispatch(createSlot({ agent: pendingAgentRef.current || undefined, agent_kind: pendingAgentRef.current ? pendingAgentKindRef.current : undefined, model: pendingModelRef.current || undefined, mode: modeRef.current, ...(pendingProjectRef.current ? { sessionFolder: false } : launched ? {} : { defaultFolder: true }), ...(launched ? {} : { startModeDefault: true }) })).unwrap()
       } catch (e: unknown) {
         sendingRef.current = false

@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         PAGING_GRACE_MAX_SECS_MACOS,
         DashboardState,
         LoopStallWatchdog,
+        LowBatteryNotifier,
         TreeHold,
         attribute_dump,
         claim_dump_notification,
@@ -71,6 +72,8 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
     rotate. Sweeping first keeps empty startup files from aging real stall
     dumps out of the rotation window.
     """
+    from kiro_crew.session_memory_guard_hold import fresh_lines
+
     await asyncio.to_thread(sweep_stale_dumps)
     await asyncio.to_thread(rotate_dumps)
     _dump_file = await asyncio.to_thread(open_dump_file)
@@ -86,14 +89,15 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
         # Config failure must not erase the managed-service grace that protects
         # the process while its config filesystem is itself under pressure.
         _exit_after = float(resolve_loop_stall_exit_after(environ=_launch_environment))
-    # The desktop app's own liveness probe ends a silent gateway about a minute in, so
-    # a gateway it hosts keeps the exact alarm through a host memory stall too.
+    # The desktop app's own liveness probe waits for about five minutes at most, and for
+    # about one where it cannot read the stall deadline, so a gateway it hosts keeps
+    # the exact alarm through a host memory stall too.
     desktop_hosted = hosted_by_desktop()
     # Through a host memory stall the watchdog asks the memory guard, off the loop,
     # to stop trees before it exits, and writes why it held or exited
     # (rfc-host-memory-guard.md §4.7).
     _reasons_path = await asyncio.to_thread(watchdog_reasons.reasons_path)
-    tree_hold = TreeHold()
+    tree_hold = TreeHold(lines=fresh_lines)
 
     def _reasons(record: dict[str, object]) -> bool:
         return watchdog_reasons.append(record, _reasons_path)
@@ -170,9 +174,12 @@ def _start_loop_heartbeat(
         # ``platform_compat.awake_now``, which a sleep does not advance on any
         # platform (Windows' ``time.monotonic`` counts one), so a laptop resume
         # is neither silence to the watchdog nor lag here.
+        from kiro_crew.config import live
+        from kiro_crew.config.service_sections import normalize_low_battery_pct
         from kiro_crew.dashboard.handlers import config_pending
 
         interval = 5.0
+        battery: LowBatteryNotifier | None = None
         while True:
             t0 = platform_compat.awake_now()
             await asyncio.sleep(interval)
@@ -199,6 +206,22 @@ def _start_loop_heartbeat(
             # The opt-in weekly repeated-failures note: one clock read here,
             # the check itself runs in a task and a worker thread of its own.
             state.repeated_failures_notifier.maybe_check(state)
+            # The opt-in low-battery note: built on the first beat that finds it on,
+            # then the same contract as above, once a minute.
+            if battery is None:
+                try:
+                    cfg = live.snapshot()
+                    pct = None if cfg is None else cfg.power.low_battery_pct
+                    if normalize_low_battery_pct(pct) > 0:
+                        # Deferred: with the note off nothing of it loads
+                        # (no-new-work-on-gateway-boot-path).
+                        from kiro_crew.dashboard import low_battery_notice
+
+                        battery = low_battery_notice.LowBatteryNotifier()
+                except Exception:
+                    logger.debug("low-battery note not built", exc_info=True)
+            if battery is not None:
+                battery.maybe_check(state)
             released = await _heap_trim_maintainer.maybe_trim()
             if released >= platform_compat.HEAP_TRIM_LOG_THRESHOLD_BYTES:
                 logger.info(

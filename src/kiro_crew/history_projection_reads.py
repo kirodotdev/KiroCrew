@@ -1223,9 +1223,10 @@ class TranscriptReadProjection:
                 tab_id = cached[1]
             else:
                 generation = self._log._tab_id_generation
-                self._log._meta_cache.pop(key, None)
                 try:
-                    metadata, readable = self._log._read_metadata_status(key)
+                    # By stem, the spelling the listing caches under, so the listing
+                    # and this index share one read of the line.
+                    metadata, readable = self._log._read_metadata_status(path.stem)
                 except Exception:
                     # A read that raises skips the key, as one reporting unreadable does below.
                     continue
@@ -1448,14 +1449,16 @@ class TranscriptReadProjection:
         if recent is not None and recent[0] == identity and recent[1] == self._log._cache_gen(key):
             return [dict(message) for message in recent[2]]
         # Brief rows are dropped before the window is cut, as on the full-read
-        # path, so each one in the tail asks the reader for one more row.
+        # path, so a tail short of rows after them asks the reader for at least
+        # twice as many: a tail read that reaches the whole file repeats only a
+        # few times however many brief rows the transcript holds.
         wanted = max_messages
         while True:
             tail = self._log._read_tail_messages(path, wanted, roles)
             kept = [message for message in tail if not is_warm_task_brief_message(message)]
             if len(kept) >= max_messages or len(tail) < wanted:
                 break
-            wanted += max_messages - len(kept)
+            wanted = max(wanted + max_messages - len(kept), wanted * 2)
         formatted = [
             {"role": message.get("role"), "content": message.get("content", "")}
             for message in kept[-max_messages:]
@@ -1496,9 +1499,15 @@ class TranscriptReadProjection:
             self._log._TAIL_MIN_BYTES,
             max_messages * self._log._TAIL_AVG_MSG_BYTES * 2,
         )
+        # The last read takes the whole file when it is within the rotation
+        # budget: a window cut short there would answer fewer rows than the
+        # file holds when a role filter skips a long run of tool rows. A file
+        # past the budget (one row rotation cannot split) keeps the bounded read.
+        whole_last = size <= _history_facade()._SESSION_MAX_BYTES
         messages: list[dict] = []
-        for _ in range(self._log._TAIL_MAX_GROWTHS):
-            covered = size <= window
+        for growth in range(self._log._TAIL_MAX_GROWTHS):
+            last = growth == self._log._TAIL_MAX_GROWTHS - 1
+            covered = size <= window or (last and whole_last)
             try:
                 with open(path, "rb") as handle:
                     if not covered:
@@ -1827,16 +1836,17 @@ class TranscriptReadProjection:
                 # damaged line no retry will ever read, not a read in flight.
                 with open(path, "rb") as handle:
                     raw_first = handle.readline()
-            except OSError:
+            except OSError as exc:
                 if attempt + 1 < attempts:
                     self._log._pause_for_transient_retry()
                     continue
+                # Neither the key nor the traceback, whose text holds the file's name: a
+                # request can ask for any name before it is judged (`chat_names.usable`).
                 _HISTORY_LOGGER.warning(
-                    "history: could not read metadata for %s after %d attempts; "
+                    "history: could not read metadata after %d attempts (%s); "
                     "reporting no metadata",
-                    key,
                     attempts,
-                    exc_info=True,
+                    exc.strerror or type(exc).__name__,
                 )
                 return {}, METADATA_LINE_TRANSIENT
             # Damaged bytes are reported CORRUPT, never TRANSIENT: reporting them

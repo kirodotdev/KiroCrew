@@ -96,6 +96,14 @@ def card_thread(tmp_path, monkeypatch):
     binding = {"member": "default", "slot_key": slot.key, "memory_store": ""}
     monkeypatch.setattr(chat_handlers.members_mod, "read_dm_binding_for_slot", lambda key: binding)
     monkeypatch.setattr("kiro_crew.dashboard.chat_delivery.start_queue_persist", lambda *a: None)
+    # A regenerate's KAS turn needs Kiro Crew's engine and sign-in, which this host
+    # lacks; the readiness gate is not the subject here (test_kas_bundle_readiness_gate.py).
+    from kiro_crew.dashboard import kiro_readiness
+
+    async def _ready(*_a: Any, **_kw: Any) -> tuple[str, str]:
+        return kiro_readiness.KAS_TURN_READY, ""
+
+    monkeypatch.setattr(kiro_readiness, "kas_turn_verdict", _ready)
     yield state, client, slot
     # The rate limit is process-wide: a later test on this worker starts with no send.
     card_send._reset_rate_limit_for_tests()

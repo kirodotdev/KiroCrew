@@ -254,6 +254,9 @@ def _clear_eager_spawn_failures(slot: "_ChatSlot") -> None:
 # sweep — but they still count against the live-population cap below.
 _RESUME_PREFETCH_TTL_SECS = 600.0
 
+#: A resume prefetch this slow or slower adds its start's steps to its ready line.
+_SLOW_RESUME_MS = 10_000.0
+
 
 # Population cap on live-but-unclaimed speculative sessions — resumed AND
 # fresh. The spawn semaphore bounds concurrent SPAWNS, not accumulated LIVE
@@ -1464,12 +1467,17 @@ async def _spawn_admitted_prefetch(
     )
     if not kept or not is_new:
         return
+    ready_ms = (time.monotonic() - _t0) * 1000.0
+    # A slow resume names where its start's time went. Only a resume: it never claims
+    # a warm-pool process, so the provider's map is from the start that loaded this chat.
+    phases = _provider.start_phases if resumed and ready_ms >= _SLOW_RESUME_MS else None
     logger.info(
-        "Eager spawn: session ready for %s in %.0fms (new=%s resumed=%s)",
+        "Eager spawn: session ready for %s in %.0fms (new=%s resumed=%s)%s",
         session_key,
-        (time.monotonic() - _t0) * 1000.0,
+        ready_ms,
         is_new,
         resumed,
+        " steps=" + ",".join(f"{name}:{ms:.0f}" for name, ms in phases.items()) if phases else "",
     )
     if allow_resume and resumed:
         _schedule_prefetch_ttl(state, slot, session_key)

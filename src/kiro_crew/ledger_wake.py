@@ -322,6 +322,23 @@ def worker_loop_will_fire(nudge_service: Any, session_key: str) -> bool:
     )
 
 
+def worker_loop_can_report(nudge_service: Any, session_key: str) -> bool:
+    """Whether *session_key*'s session holds a loop that will run the worker's next check.
+
+    :func:`worker_looping` less a loop in its person-wait hold. A held loop reads no
+    pull request and has no bound of its own, so a ``done`` sheltered only by it never
+    reports the merge. A structured monitor still counts: it is what watches the merge.
+    ``ledger_attention`` reads this to tell a merge wait from a ``done`` nobody follows.
+    Anything unreadable answers False, so such a ``done`` is listed.
+    """
+    return _any_loop(
+        nudge_service,
+        session_key,
+        lambda loop: not getattr(loop, "waiting_on_person", False)
+        and (_loop_can_fire(loop) or _monitor_can_fire(loop)),
+    )
+
+
 def _any_loop(nudge_service: Any, session_key: str, fires: Callable[[Any], bool]) -> bool:
     """Whether a loop under one of *session_key*'s spellings satisfies *fires*."""
     if nudge_service is None or not session_key:

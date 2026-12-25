@@ -124,7 +124,7 @@ describe('the facade composition', () => {
     'useFolderDropOps',
     'useFolderTree', 'useSidebarReveal', 'useSidebarMoveUndo', 'useRowStatusSelect', 'useSidebarDragHandlers',
     'useFolderChatCreate', 'useSessionCreate', 'usePinnedKeyboardReorder', 'useManualKeyboardReorder', 'useActiveRowAmong',
-    'useRootFolderLanes', 'useStableKeySet', 'useRowStatusStore',
+    'useRootFolderLanes', 'useStableKeySet', 'useStableKeySet', 'useRowStatusStore',
   ]
 
   it('calls every owner hook once, in the pinned order', () => {

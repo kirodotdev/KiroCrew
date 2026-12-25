@@ -8,7 +8,9 @@ what could not be written, an open marker for this process's lifetime. The
 stream of a chat exists only from the first time a caller opens it
 (:meth:`ChatLog.create`); a chat whose stream was never opened has no file, and its
 events are not written (``crew_api_chat_events``). The stream goes when the chat leaves
-the chat list.
+the chat list, and leaves beside it the gap line the chat's next stream starts with: a
+chat reopened from History keeps its id, and a cursor kept from before the close is told
+to resync.
 
 A line names its chat by the file it is in: ``conversation`` and ``response`` are
 ``null``, and ``data`` holds the chat's crew-log turn number and ids and state words
@@ -18,6 +20,7 @@ or a plan's items.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -40,6 +43,7 @@ from kiro_crew.dashboard.crew_api_event_records import (
     TURN_COMPLETED,
     TURN_STARTED,
     EventLog,
+    _highest_number_named,
     _is_int,
 )
 from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
@@ -48,6 +52,8 @@ logger = logging.getLogger(__name__)
 
 #: The directory under the ``crew-api-events`` member records.
 DIRECTORY: Final = "chat"
+#: Beside a closed chat's removed stream: the gap line its next stream starts with.
+_CLOSED: Final = ".closed"
 TOOL_CALLED: Final = "tool.called"
 TOOL_COMPLETED: Final = "tool.completed"
 PLAN_UPDATED: Final = "plan.updated"
@@ -153,6 +159,9 @@ class ChatLog(EventLog):
     def _open_path(self, conversation_id: str) -> Path:
         return super()._open_path(_key(conversation_id))
 
+    def _closed_path(self, chat: str) -> Path:
+        return self._dir() / (_key(chat) + _CLOSED)
+
     def _believe(self, raw: Any, key: str, after: int) -> dict[str, Any]:
         return _checked(raw, after)
 
@@ -174,8 +183,8 @@ class ChatLog(EventLog):
         fsync_dir(path.parent.parent.parent)
 
     def chats(self) -> set[str]:
-        """The chats that have a stream file. Blocks; a missing directory has none.
-        Other ``OSError`` failures propagate."""
+        """The chats that have a stream file; a closed chat's gap line is none. Blocks;
+        a missing directory has none. Other ``OSError`` failures propagate."""
         try:
             names = [entry.name for entry in os.scandir(self._dir())]
         except (FileNotFoundError, NotADirectoryError):
@@ -183,7 +192,7 @@ class ChatLog(EventLog):
         return {
             stem
             for stem, dot, suffix in (n.partition(".") for n in names)
-            if dot and is_chat_id(stem)
+            if dot and dot + suffix != _CLOSED and is_chat_id(stem)
         }
 
     def prepare(self, chat: str) -> None:
@@ -228,15 +237,51 @@ class ChatLog(EventLog):
         return True
 
     def create(self, chat: str) -> None:
-        """Start *chat*'s stream, empty, unless it has one. Blocks. Raises the
-        ``OSError`` of a file that could not be written, and ``ValueError`` for a key
-        that names no chat."""
+        """Start *chat*'s stream unless it has one: empty, or with the gap line a close
+        left (:meth:`remove`), whose file then goes; one that cannot be removed stays.
+        Blocks. Raises the ``OSError`` of a file that could not be read or written, and
+        ``ValueError`` for a key that names no chat."""
         path = self._path(chat)
         with RETENTION_LOCK:
             if not self._stream_present(chat):
-                self._write(path, "")
-                self._ends[chat] = (0, 0)
+                closed = self._closed_path(chat)
+                try:
+                    start = _highest_number_named(closed)
+                except FileNotFoundError:
+                    start = 0
+                if start:
+                    self._store(chat, [{_GAP: start}])
+                else:
+                    self._write(path, "")
+                    self._ends[chat] = (0, 0)
+                try:
+                    # Read only while the stream is missing; the next close writes it again.
+                    closed.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning(
+                        "Crew API chat stream gap line file of %s could not be removed: %s",
+                        chat,
+                        type(exc).__name__,
+                    )
             self.prepare(chat)
+
+    def remove(self, conversation_id: str) -> None:
+        """Remove the chat's stream as :meth:`EventLog.remove` does. A stream file first
+        gets beside it the gap line its next stream starts with, one above the highest
+        number it names (1 for one that names none), so no cursor from it reads on in
+        that stream. Raises the ``OSError`` of a file that could not be read, written or
+        removed; the stream is kept, marked broken, when it could not be read or its gap
+        line could not be written."""
+        with RETENTION_LOCK:
+            try:
+                if self._stream_present(conversation_id):
+                    newest = _highest_number_named(self._path(conversation_id))
+                    text = json.dumps({_GAP: newest + 1}) + "\n"
+                    self._write(self._closed_path(conversation_id), text)
+            except OSError:
+                self._break(conversation_id)
+                raise
+            super().remove(conversation_id)
 
     def lost(self, chat: str) -> None:
         """Mark *chat*'s stream broken, as :meth:`EventLog.lost` does, unless it was

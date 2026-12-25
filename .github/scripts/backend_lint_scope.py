@@ -27,10 +27,9 @@ The diff is the merge commit's change against its first parent: ``git diff
 --no-renames --name-only HEAD^1 HEAD``. The job's depth-2 checkout always holds both
 commits, so no fetch is needed. ``HEAD^1`` is the base branch commit the merge ref was
 computed on, which its own push run linted; so when this diff touches nothing the
-lint reads, the merge's lint verdict is that commit's. ``changes`` diffs from the
-event's ``base.sha`` instead, which can be older than ``HEAD^1``; this list is then
-the narrower one, and a base-branch commit that landed in between is not this pull
-request's to lint again.
+lint reads, the merge's lint verdict is that commit's. The path filter in ``changes``
+diffs from the same commit. The event's ``base.sha`` can be older than ``HEAD^1``, and
+a base-branch commit that landed in between is not this pull request's to lint again.
 
 Usage: ``backend_lint_scope.py``, with ``EVENT_NAME`` and ``FULL_RUN`` in the
 environment. It appends ``lint=true`` or ``lint=false`` to ``$GITHUB_OUTPUT`` and

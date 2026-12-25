@@ -59,6 +59,27 @@ def _bad_request(code: str, error: str) -> web.Response:
     return web.json_response({"error": error, "code": code}, status=400)
 
 
+def loads_through_a_worker(session_key: str, fallback_agent: str, provider: Any) -> bool:
+    """Whether this chat hands skill work to a worker whose skill scope is not its own.
+
+    A Bot's own chat and the goal conductors: the chats that mount
+    ``worker_capabilities`` and read the rule to ask it for a skill they cannot
+    load. The template is resolved as ``session_skill_globs`` resolves the scope
+    the caller searched. A Bot's chat gets that tool only from the session-control
+    mount, so its live *provider* must have taken it; the goal conductors' specs
+    carry it. Blocking.
+    """
+    from kiro_crew.dashboard.session_control_parts.caller_access import CONDUCTOR_AGENTS
+    from kiro_crew.execution_context import read_session_execution
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
+
+    execution = read_session_execution(session_key) if session_key else None
+    template = execution.template_id if execution and execution.template_id else fallback_agent
+    if template == MATE_CONDUCTOR_AGENT:
+        return getattr(provider, "member_dispatch_mounted", None) is True
+    return template in CONDUCTOR_AGENTS
+
+
 def _own_worker_member(slot: Any, agent: str, kit: bool) -> str:
     """The Bot whose worker this caller's dispatch of *agent* opens, else ``""``.
 
@@ -181,7 +202,7 @@ def _worker_skill_keys(skills: Any, worker: _Worker) -> tuple[set[str], set[str]
                 backend = crewmate_worker_backend(KiroCrewConfig.load(), worker.member)
         label = provider_label_for_backend(backend or "")
         globs = child_skill_globs(
-            worker.agent, member_id, project_dir=worker.project, provider_type=label
+            worker.agent, member_id, project_dir=worker.project, provider_type=label, skills=skills
         )
         catalog = rows(None)
         installed = {row["key"] for row in catalog}

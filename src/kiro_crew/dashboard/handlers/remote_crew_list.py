@@ -11,9 +11,9 @@ makes only the peer reads two existing callers already make, per connected crew:
   shown as ``version_match`` and never excludes the crew), then the headroom
   read placement ranks on (``GET api/chat/headroom``);
 * the capability read the crew window's header uses
-  (:func:`handlers_instances_peer.read_peer_capabilities`), for the version text and
-  the agent and model names, run alongside so a slow model catalog costs only
-  the names.
+  (:func:`handlers_instances_peer.read_peer_capabilities`), for the version text,
+  the agent and model names and the crew's default model settings, run alongside
+  so a slow model catalog costs only the names.
 
 A row carries ids, names, a state word, numbers, the peer's agent and model
 names, each already clamped and redacted by those helpers, and the crew's
@@ -209,6 +209,10 @@ async def _row(
         "agents": [],
         "default_agent": "",
         "models": [],
+        # The model a session with no agent and no model starts on there, and the
+        # crew's ``agent.fallback_model``; ``None`` until the crew answers with them.
+        "default_model": None,
+        "fallback_model": None,
         "unavailable": [],
     }
     if out["crew_state"] != "connected":
@@ -301,9 +305,13 @@ async def _roster(mgr: Any, instance_id: str, out: dict[str, Any]) -> None:
     out["agents"] = _names(caps.get("agents"), "name")
     out["default_agent"] = _one_line(caps.get("default_agent") or "")
     out["models"] = _names(caps.get("models"), "model_name")
+    for key in ("default_model", "fallback_model"):
+        value = caps.get(key)
+        out[key] = value if isinstance(value, str) and value.isprintable() else None
     missing = caps.get("unavailable")
     if isinstance(missing, dict):
-        out["unavailable"].extend(k for k in ("agents", "models") if k in missing)
+        read = ("agents", "models", "default_model", "fallback_model")
+        out["unavailable"].extend(k for k in read if k in missing)
 
 
 async def list_crews(

@@ -599,7 +599,10 @@ describe('McpTab registry pointer row', () => {
     const hint = trigger.getAttribute('title') || ''
     expect(hint).toContain('aws-iac-mcp')
     expect(hint).toMatch(/MCP registry/)
-    expect(hint).toContain('kiro-cli mcp list')
+    expect(hint).toContain("if your profile's registry lists it and the chat's agent uses it")
+    expect(hint).toContain('use one of its tools in such a Kiro Agent chat')
+    expect(hint).toContain('Claude chats do not load registry servers')
+    expect(hint).not.toContain('kiro-cli')
   })
 })
 
@@ -1216,6 +1219,56 @@ describe('McpTab badge hints are keyboard/AT-reachable (#8359)', () => {
     const trigger = within(badge.parentElement!).getByRole('button', { name: 'More information' })
     fireEvent.click(trigger)
     expect((await screen.findByRole('tooltip')).textContent).toContain('3')
+  })
+})
+
+describe('McpTab failed-probe row', () => {
+  it('shows the error text and the last tool list together', async () => {
+    mockApi.mcpServers.mockResolvedValue([
+      { ...server('local-http'), status: 'error', error: 'Cannot connect to host', tools: ['a', 'b', 'c'], probeFailures: 3, probeFailing: true },
+    ])
+    renderTab()
+    const row = (await screen.findByText('local-http', { selector: 'code' })).closest('tr')!
+    expect(within(row).getByTestId('mcp-probe-error')).toHaveTextContent('Cannot connect to host')
+    const toggle = within(row).getByRole('button', { name: /3 tools/ })
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('keeps focus on the tools button when a probe turns the row to an error', async () => {
+    const skipped = { ...server('slow'), status: 'outdated', tools: ['a', 'b'], probeFailures: 3, probeFailing: true }
+    mockApi.mcpServers.mockResolvedValue([skipped])
+    mockApi.mcpProbeOne.mockResolvedValue({ ...skipped, status: 'error', error: 'timeout' })
+    renderTab()
+    const toggle = await screen.findByRole('button', { name: /2 tools/ })
+    fireEvent.click(screen.getByRole('button', { name: 'Test' }))
+    toggle.focus()
+    expect(await screen.findByTestId('mcp-probe-error')).toHaveTextContent('timeout')
+    expect(toggle).toHaveFocus()
+  })
+
+  it('shows a granted tool its switch in the row alone, not under the table too', async () => {
+    mockApi.mcpServers.mockResolvedValue([
+      { ...server('local-http'), status: 'error', error: 'Cannot connect to host', tools: ['a'], probeFailures: 3, probeFailing: true },
+    ])
+    mockApi.mcpToolGrants.mockResolvedValue({ grants: [{ ref: '@local-http/a' }, { ref: '@project-only/write' }] })
+    renderTab()
+    const other = await screen.findByTestId('mcp-other-tool-grants')
+    expect(within(other).getByText('@project-only/write')).toBeInTheDocument()
+    expect(within(other).queryByText('@local-http/a')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^1 tool\b/ }))
+    // One switch per grant: the row's own, and the one under the table.
+    await waitFor(() => expect(screen.getAllByRole('switch', { name: 'Always allow', checked: true })).toHaveLength(2))
+  })
+
+  it.each([[['a']], [[]]])('shows a timeout with tools %j', async (tools: string[]) => {
+    mockApi.mcpServers.mockResolvedValue([
+      { ...server('slow'), status: 'error', error: 'timeout', tools, probeFailures: 3, probeFailing: true },
+    ])
+    renderTab()
+    const row = (await screen.findByText('slow', { selector: 'code' })).closest('tr')!
+    expect(within(row).getByTestId('mcp-probe-error')).toHaveTextContent('timeout')
+    expect(within(row).queryAllByRole('button', { name: /^1 tool\b/ })).toHaveLength(tools.length)
   })
 })
 

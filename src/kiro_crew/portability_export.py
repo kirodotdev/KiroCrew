@@ -59,10 +59,16 @@ if TYPE_CHECKING:
 
 
 def _wal_checkpoint(db_path: Path) -> None:
+    """Fold what the WAL can give up into *db_path* without waiting on anyone.
+
+    PASSIVE never takes the writer lock or waits for a reader, so an open read
+    transaction cannot stall the gateway's memory writes. The export's
+    backup reads committed WAL pages itself, so it does not need a full fold.
+    """
     if db_path.is_file():
         try:
             conn = sqlite3.connect(str(db_path))
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
             conn.close()
         except Exception:
             logger.debug("WAL checkpoint failed for %s", db_path)

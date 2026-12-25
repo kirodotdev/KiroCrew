@@ -154,12 +154,14 @@ def test_failed_publication_removes_only_new_allocation(monkeypatch):
 
 
 def _drop_members(*roles):
-    def drop(data):
-        for role in roles:
-            data["agents"].pop(crew.ROLES[role].name)
-        return data
+    # One at a time, as an owner deletes them: a save that drops every Bot is refused.
+    for role in roles:
 
-    update_config_locked(mutate=drop)
+        def drop(data, name=crew.ROLES[role].name):
+            data["agents"].pop(name)
+            return data
+
+        update_config_locked(mutate=drop)
 
 
 def test_recorded_members_no_longer_in_config_are_created_afresh():

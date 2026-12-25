@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import secrets
+import stat
 import sys as _sys
 import time as _time
 from collections.abc import Callable, Iterator
@@ -70,6 +71,8 @@ from kiro_crew.history_projection_contract import (
     _history_facade,
 )
 from kiro_crew.history_rewrite import (
+    KEEP_HEAD,
+    KeepHead,
     rewrite_head_streaming,
     rewrite_metadata_line,
     rewrite_transcript,
@@ -149,6 +152,24 @@ def metadata_record_for_update(metadata: dict, fields: dict, *, healing_corrupt_
         record["memory_mode"] = STRICTEST_MEMORY_MODE
         record.pop("memory_store", None)
     return record
+
+
+def _reserialized(head: str) -> bytes | None:
+    """Line 0 as a metadata update would write it back, or None when it is not JSON."""
+    try:
+        return (json.dumps(json.loads(head)) + "\n").encode("utf-8")
+    except ValueError:
+        return None
+
+
+def _title_stored(key: str, fields: dict) -> None:
+    """Tell the running session of chat *key* that *fields*, just written, hold a title."""
+    if "title" in fields:
+        # Call-time import: an MCP helper loads this module on its first calls and may never
+        # store a title.
+        from kiro_crew.session_names import title_stored
+
+        title_stored(key)
 
 
 class SessionMetadataProjection:
@@ -355,21 +376,49 @@ class SessionMetadataProjection:
                                 | getattr(os, "O_DIRECTORY", 0)
                                 | getattr(os, "O_NOFOLLOW", 0),
                             )
-                            os.link(
-                                threads_path.name,
-                                threads_staged.name,
-                                src_dir_fd=threads_dir_fd,
-                                dst_dir_fd=threads_dir_fd,
-                                follow_symlinks=False,
-                            )
                             try:
-                                os.unlink(threads_path.name, dir_fd=threads_dir_fd)
-                            except OSError:
-                                # Half a move: drop the second name so the
-                                # sidecar is left exactly as it was.
-                                with contextlib.suppress(OSError):
-                                    os.unlink(threads_staged.name, dir_fd=threads_dir_fd)
-                                raise
+                                os.link(
+                                    threads_path.name,
+                                    threads_staged.name,
+                                    src_dir_fd=threads_dir_fd,
+                                    dst_dir_fd=threads_dir_fd,
+                                    follow_symlinks=False,
+                                )
+                            except OSError as exc:
+                                if not owner_only_files._is_link_unsupported(exc):
+                                    raise
+                                # Linux also answers EPERM for a directory, which
+                                # the purge below cannot unlink: never move one.
+                                if stat.S_ISDIR(
+                                    os.stat(
+                                        threads_path.name,
+                                        dir_fd=threads_dir_fd,
+                                        follow_symlinks=False,
+                                    ).st_mode
+                                ):
+                                    raise
+                                # A data home on FAT/exFAT cannot hard-link. The
+                                # atomic no-replace rename is just as exclusive
+                                # and moves the leaf in one step; a host without
+                                # it still refuses the delete.
+                                try:
+                                    platform_compat.rename_noreplace(
+                                        threads_path.name,
+                                        threads_staged.name,
+                                        src_dir_fd=threads_dir_fd,
+                                        dst_dir_fd=threads_dir_fd,
+                                    )
+                                except NotImplementedError as missing:
+                                    raise exc from missing
+                            else:
+                                try:
+                                    os.unlink(threads_path.name, dir_fd=threads_dir_fd)
+                                except OSError:
+                                    # Half a move: drop the second name so the
+                                    # sidecar is left exactly as it was.
+                                    with contextlib.suppress(OSError):
+                                        os.unlink(threads_staged.name, dir_fd=threads_dir_fd)
+                                    raise
                         else:
                             # os.rename refuses an existing destination on Windows.
                             os.rename(threads_path, threads_staged)
@@ -518,6 +567,7 @@ class SessionMetadataProjection:
         )
         if "tab_id" in fields:
             self._log.invalidate_tab_id_cache()
+        _title_stored(key, fields)
 
     def update_metadata_if(
         self,
@@ -595,6 +645,7 @@ class SessionMetadataProjection:
                 after_commit_under_lock()
         if "tab_id" in fields:
             self._log.invalidate_tab_id_cache()
+        _title_stored(key, fields)
         return True
 
     def _update_metadata_locked(self, key: str, fields: dict, *, durable: bool = False) -> bool:
@@ -609,8 +660,8 @@ class SessionMetadataProjection:
         stage-outside-the-lock path cannot serve them. *durable* ``True`` (the
         agent-selection rollback) syncs before the rename.
 
-        Returns True when the line was written, False when the write was
-        SKIPPED — a first line that is JSON but not a metadata object (a
+        Returns True when the line was written or already held *fields*, False
+        when the write was SKIPPED — a first line that is JSON but not a metadata object (a
         legacy row-first file) is left as it was, as before, and the caller's
         CAS can require a write rather than report a claim that is not on disk.
 
@@ -627,15 +678,34 @@ class SessionMetadataProjection:
         """
         path = self._log._path(key)
         previous_mtime = _history_facade()._safe_mtime(path)
+        # A merge that changes nothing writes nothing: copying a long transcript
+        # to restate its own line 0 costs seconds under the lock every writer of
+        # the session waits on. The rows still get the copy's checks, so a body
+        # the copy would refuse takes the whole-file path below as a rewrite
+        # does. The line on disk already carries *fields*, so the update counts
+        # as written. A durable caller still rewrites, because the line it reads
+        # may not have been synced yet.
+        unchanged = False
+
+        def replace_head(head: str) -> bytes | KeepHead | None:
+            nonlocal unchanged
+            new_head = self._metadata_replacement(key, head, fields)
+            if new_head is not None and not durable and new_head == _reserialized(head):
+                unchanged = True
+                return KEEP_HEAD
+            return new_head
+
         # Only line 0 changes, so the rows are copied in chunks rather than read
         # into memory; None means this file needs the whole-file path below.
         count_before = stamp_before_append(path)
         streamed = rewrite_head_streaming(
             path,
-            lambda head: self._metadata_replacement(key, head, fields),
+            replace_head,
             fsync=durable,
             replace_budget_s=TRANSCRIPT_REPLACE_BUDGET_SECONDS,
         )
+        if unchanged and streamed is False:
+            return True
         if streamed is not None:
             if streamed:
                 _history_facade()._restore_mtime(path, previous_mtime)

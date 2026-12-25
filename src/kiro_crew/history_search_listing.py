@@ -18,20 +18,23 @@ transcript's head from its own handle, and the path head scan the facade passes 
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import json
 import math
 import os
 import threading
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import IO, TYPE_CHECKING, Literal, NamedTuple
 
-from kiro_crew.history_search_query import logger
+from kiro_crew.history_search_query import logger, tiered_first_hit
 from kiro_crew.mrkdwn_title import (
     is_slack_session_key,
     slack_title_text,
     stored_title_is_mrkdwn,
 )
+from kiro_crew.search_shown_text import WITHHELD, installed_text, shown_text
 from kiro_crew.shared_crew.attribution import creator_of_public, public_attribution_from_meta
 from kiro_crew.shared_crew.participants import other_participants_from_meta
 
@@ -68,6 +71,32 @@ def _catalog_title(key: str, title: str, *, cut: bool) -> str:
         # read like any other cut-open one.
         title = slack_title_text(title[:_FALLBACK_SCAN_CHARS] if cut else title)
     return title[:_FALLBACK_TITLE_CHARS] if cut else title
+
+
+def same_chat(log: "ConversationLog", row: dict) -> bool:
+    """Whether the chat ranked as *row* is still the one under its key: a chat deleted and
+    made again there has another creation time."""
+    now = log.list_sessions(keys=(row["key"],))
+    return bool(now) and now[0].get("created") == row.get("created")
+
+
+def installed_snippet(log: "ConversationLog", key: str, tiers: list[list[str]]) -> str:
+    """``_content_snippet`` under the rules an installed edition adds: cut from the whole
+    matching message as the transcript holds it now. Withheld when the message there is
+    not the one that matched: the chat may have been made again under the same key."""
+    shown = WITHHELD
+    with contextlib.suppress(OSError):
+        places: list[int] = []
+        found = tiered_first_hit(log._snippet_texts(key), tiers, places)
+        if found is None:
+            return ""
+        raw = itertools.islice(log._iter_message_texts(key, raw=True), places[-1], None)
+        if shown_text(message := next(raw, "")) == found[0]:
+            shown = installed_text(message)
+    # A message that hides the query's words shows its start.
+    more = "\u2026" if len(shown) > _FALLBACK_TITLE_CHARS else ""
+    start = shown[: _FALLBACK_TITLE_CHARS - len(more)] + more
+    return log._catalog_projection._snippet_from([shown], tiers) or start
 
 
 #: Session files whose stat or read failed with an I/O error other than ENOENT, already
@@ -158,6 +187,17 @@ def _apply_metadata(meta: dict, line: dict, key: str) -> None:
     """
     if line.get("created_at"):
         meta["created"] = line["created_at"]
+        # Writers stamp it in two zones: a dashboard chat's slot clock is UTC,
+        # ``metadata_now_iso`` the host's local time. Readers order rows by the
+        # text, which is chronological only within one offset, so the row lists
+        # the instant in UTC. A stamp with no offset is read as the host's local
+        # time, as ``transcript_sort_key`` reads one; text that does not parse
+        # is listed as stored.
+        try:
+            created = datetime.fromisoformat(meta["created"])
+            meta["created"] = created.astimezone(timezone.utc).isoformat()
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
     if line.get("title"):
         meta["title"] = line["title"]
     if line.get("agent"):
@@ -308,7 +348,7 @@ def listing_row(
         "messages": max(1, int(stat.st_size / 200)),
         "size_bytes": stat.st_size,
         "modified": stat.st_mtime,
-        "created": datetime.fromtimestamp(stat.st_mtime).isoformat(),
+        "created": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
     }
     # The head scan's answer when it was read from the metadata line's open handle.
     head: tuple[object, bool | None] | None = None

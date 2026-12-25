@@ -52,7 +52,7 @@ function mountCard(slots: Slot[], openSessionGuarded = vi.fn(), openSessionInPan
   const member = { name: 'mate', slot_key: 'chat-mate' }
   const props = {
     crewEditing: { profileRegistryQuery: { data: undefined, isError: false } },
-    profileCard: { cardFaceRef: { current: null }, schedGuardRef: ref, schedAtStakeRef: ref, requestCloseProfile: vi.fn() },
+    profileCard: { cardFaceRef: { current: null }, schedGuardRef: ref, schedAtStakeRef: ref, requestCloseProfile: vi.fn(), clearProfileSetting: vi.fn() },
     rosterView: { isRunning: () => false, activeView: member },
     thread: { activeSlot: '', freshStart: { isPending: false }, askFreshStart: vi.fn(), confirmedSlot: '' },
     sidePanel: {

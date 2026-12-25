@@ -14,13 +14,9 @@ from kiro_crew.dashboard.handlers import kiro_usage_api as api
 from kiro_crew.testing import scripted_replies
 from kiro_crew.usage_limit_contract import (
     LIMIT_ERROR_TYPES,
-    LIMIT_REASON_KEY,
-    LIMIT_RESET_KEY,
     USAGE_WINDOWS_KEY,
-    UsageWindow,
-    limit_window_from_usage_entry,
-    reset_at_from_wire,
-    window_from_wire,
+    UsageWindowReading,
+    usage_windows_of,
 )
 
 NOW = 1_800_000_000.0
@@ -45,26 +41,25 @@ class TestFakes:
         assert fakes.KAS_LIMIT_ERROR_TYPE in LIMIT_ERROR_TYPES
         assert fakes.kas_402_error()["data"]["errorType"] == fakes.KAS_LIMIT_ERROR_TYPE
 
-    def test_today_402_carries_no_window_or_reset(self) -> None:
-        data = fakes.kas_402_error()["data"]
-        assert LIMIT_REASON_KEY not in data and LIMIT_RESET_KEY not in data
+    def test_the_402_names_no_window_and_no_reset(self) -> None:
+        for error in (fakes.kas_402_error(), fakes.window_402_error()):
+            assert "resets" not in error["message"]
+            assert not {"window", "resetAt", "resetsAt"} & set(error["data"])
+        assert fakes.window_402_error()["data"]["reason"] == fakes.WINDOW_LIMIT_REASON
 
-    def test_new_402_reads_back_through_the_contract(self) -> None:
-        data = fakes.new_shape_402_error(NOW + 7200, UsageWindow.WEEKLY)["data"]
-        assert window_from_wire(data[LIMIT_REASON_KEY]) is UsageWindow.WEEKLY
-        assert reset_at_from_wire(data[LIMIT_RESET_KEY], NOW) == NOW + 7200
-
-    def test_new_usage_windows_read_back_through_the_contract(self) -> None:
-        entries = fakes.usage_new_shape(NOW)[USAGE_WINDOWS_KEY]
-        windows = [limit_window_from_usage_entry(e, NOW) for e in entries]
-        assert [(w.window, w.percent, w.reset_at) for w in windows if w] == [
-            (UsageWindow.FIVE_HOUR, 100.0, NOW + 7200),
-            (UsageWindow.WEEKLY, 62.5, NOW + 3 * 86400),
+    def test_the_windows_sit_on_the_plan_pool_and_read_back(self) -> None:
+        body = fakes.usage_new_shape(NOW)
+        assert USAGE_WINDOWS_KEY not in body
+        (pool,) = body["usageBreakdownList"]
+        assert pool["resourceType"] == "CREDIT"
+        assert usage_windows_of(pool, NOW) == [
+            UsageWindowReading("5-hour limit", 100.0, NOW + 7200),
+            UsageWindowReading("Weekly limit", 62.5, NOW + 3 * 86400),
         ]
 
-    @pytest.mark.parametrize("shape", ["today", "new"])
+    @pytest.mark.parametrize("shape", ["kas", "reason"])
     def test_a_reply_script_carries_the_whole_402(self, shape: str) -> None:
-        error = fakes.kas_402_error() if shape == "today" else fakes.new_shape_402_error(NOW + 60)
+        error = fakes.kas_402_error() if shape == "kas" else fakes.window_402_error()
         script = scripted_replies.parse_script(json.dumps(fakes.reply_script(error)), "s.json")
         assert script.warnings == []
         (reply,) = script.ordered
@@ -76,17 +71,16 @@ class TestFakes:
 
     def test_write_puts_every_fake_on_disk(self, tmp_path: Path) -> None:
         paths = fakes.write(tmp_path, NOW)
-        assert json.loads(paths["new-402-script.json"].read_text()) == fakes.reply_script(
-            fakes.new_shape_402_error(NOW + 7200)
-        )
+        assert json.loads(paths["usage-amounts.json"].read_text()) == fakes.usage_with_amounts(NOW)
         assert set(paths) == {
             "kas-402-script.json",
-            "new-402-script.json",
+            "window-402-script.json",
             "usage-today.json",
-            "usage-new.json",
-            "usage-new-percent-only.json",
-            "kiro-cli",
+            "usage-windows.json",
+            "usage-amounts.json",
+            "engine",
         }
+        assert paths["engine"].is_dir()
 
 
 class TestInstallUsageFake:
@@ -126,18 +120,31 @@ class TestInstallUsageFake:
     def test_both_reads_answer_with_the_body_through_the_real_mapping(
         self, tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        body = fakes.usage_new_shape(NOW)
+        monkeypatch.setattr("kiro_crew.dashboard.handlers.kiro_usage_fields._now", lambda: NOW)
+        body = fakes.usage_with_amounts(NOW)
         monkeypatch.setenv(dev.ENV_FAKE_USAGE_FILE, str(_write(tmp_path, "u.json", body)))
         assert dev.install_usage_fake() is True
-        expected = api._map_response(body)
-        assert expected is not None
         for result in (
             api.fetch_usage_limits(expected_arn=None),
             api.fetch_usage_limits_with_credential("vault-token", None),
         ):
             assert result.auth_state == api.AUTH_OK
-            assert result.usage is not None
-            assert {k: result.usage[k] for k in expected} == expected
+            usage = result.usage
+            assert usage is not None
+            assert usage["windows"] == [
+                {"name": "5-hour limit", "percent": 100.0, "resets_at": int(NOW + 7200)},
+                {"name": "Weekly limit", "percent": 62.5, "resets_at": int(NOW + 3 * 86400)},
+            ]
+            assert "credits_used" not in usage and "credits_plan" not in usage
+            assert usage["currency"] == "USD"
+            assert usage["add_on_credits"] == {
+                "left": 350.0,
+                "total": 500.0,
+                "used_amount": 6.0,
+                "limit_amount": 20.0,
+            }
+            assert usage["bonus_credits"][0]["used_amount"] == 1.0
+            assert usage["bonus_credits"][0]["limit_amount"] == 4.0
 
     def test_an_arnless_read_names_the_fake_account_and_its_user_id(
         self, tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
@@ -150,14 +157,15 @@ class TestInstallUsageFake:
         assert usage["email"] == fakes.FAKE_WHOAMI["email"]
         assert usage["user_id"] == fakes.FAKE_USER_ID
 
-    def test_a_percent_only_body_reads_as_a_plan_without_limit(
+    def test_a_body_without_windows_reads_monthly(
         self, tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        body = fakes.usage_new_shape(NOW, with_credits=False)
+        body = fakes.usage_today()
         monkeypatch.setenv(dev.ENV_FAKE_USAGE_FILE, str(_write(tmp_path, "u.json", body)))
         dev.install_usage_fake()
-        result = api.fetch_usage_limits(expected_arn=None)
-        assert result.usage is None and result.plan_without_limit is True
+        usage = api.fetch_usage_limits(expected_arn=None).usage
+        assert usage is not None and "windows" not in usage
+        assert (usage["credits_used"], usage["credits_plan"]) == (120.5, 1000.0)
 
     def test_an_unreadable_file_reads_as_no_answer(
         self, tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch

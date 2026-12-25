@@ -591,6 +591,36 @@ class TestSupervisorStop:
         assert killed == [(spawned["procs"][0].pid, platform_compat.SIGKILL)]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["stop", "reap"])
+    async def test_the_force_kill_is_awaited_not_run_on_the_loop(
+        self, enabled, spawned, monkeypatch, path
+    ):
+        """Both force-kill sites await the async tree kill: on Windows the sync one blocks."""
+        killed: list[tuple[int, int]] = []
+
+        async def _kill_async(pid, sig):
+            killed.append((pid, sig))
+            for proc in spawned["procs"]:
+                proc.killed = True
+            return True
+
+        def _kill_sync(*_a, **_kw):
+            pytest.fail("the overlay ran the blocking kill_process_tree on the event loop")
+
+        monkeypatch.setattr(overlay_mod.platform_compat, "kill_process_tree_async", _kill_async)
+        monkeypatch.setattr(overlay_mod.platform_compat, "kill_process_tree", _kill_sync)
+        # No grace: the child ignores EOF, so each wait times out and the force-kill runs.
+        monkeypatch.setattr(overlay_mod, "OVERLAY_STOP_TIMEOUT_SECS", 0)
+        # A ``ready 0`` child is abandoned through ``_reap``; a ready one is stopped.
+        ready = f"{OVERLAY_READY_LINE} 0\n".encode() if path == "reap" else None
+        spawned["configure"](ignore_eof=True, ready=ready)
+        overlay = CursorOverlay()
+        assert await overlay.move_to(1.0, 1.0, window_id=_TARGET) is (path == "stop")
+        if path == "stop":
+            await overlay.stop()
+        assert killed == [(spawned["procs"][0].pid, platform_compat.SIGKILL)]
+
+    @pytest.mark.asyncio
     async def test_stop_is_idempotent_and_forgets_the_child(self, enabled, spawned):
         overlay = CursorOverlay()
         await overlay.move_to(1.0, 1.0, window_id=_TARGET)

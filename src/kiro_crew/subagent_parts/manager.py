@@ -150,6 +150,7 @@ class SubagentManager:
         defer_queue_dispatch: bool = False,
         hold_orphan_notices: bool = False,
         default_max_credits: float = _MAX_CREDITS,
+        on_health_notice: Callable[..., Awaitable[bool]] | None = None,
     ):
         self._sessions = sessions
         # Run ids a parent-end teardown stopped, read by the delivery gate. Keyed by
@@ -217,11 +218,17 @@ class SubagentManager:
         self._on_spawn_approval = on_spawn_approval
         self._is_yolo = is_yolo
         self._on_event = on_event
+        #: ``(parent, root) -> [mid, ts, top]``: the chat's row a spawn accepted now comes from
+        #: (``computer_use_live_runs.spawn_place``). Gateway-wired; None places no card.
+        self.spawn_place: Callable[[str, str], list[str]] | None = None
         # Orphan-notification delivery (gateway-wired). ``on_orphan_notify``
         # injects a message into the parent dashboard slot (returns True on
         # success); ``on_orphan_dm`` is the owner-DM / notification fallback.
         self._on_orphan_notify = on_orphan_notify
         self._on_orphan_dm = on_orphan_dm
+        #: Delivers a run's health notice to its parent (``subagent_manager/health_notice``);
+        #: None where no gateway installed one, which sends none.
+        self._on_health_notice = on_health_notice
         # Set by cancel_all() so shutdown-driven task cancellations never
         # trigger the one-shot unexpected-cancel auto-continue.
         self._shutting_down = False
@@ -414,6 +421,10 @@ class SubagentManager:
         # ``_QUEUED_SPAWN_ATTEMPT_LIMIT``, oldest first (``carry_spawn_attempt``);
         # a restart forgets it and that member holds nothing.
         self._queued_spawn_attempts: dict[str, tuple[str, Any, int]] = {}
+        # Member id -> True for a queued member whose spawn follows its chat's approval
+        # mode, and the dashboard state that chat lives in (``carry_spawn_follows``).
+        self._queued_spawn_follows: dict[str, bool] = {}
+        self.spawn_dashboard_state: Any = None
         self._pressure_recheck_handle: asyncio.TimerHandle | None = None
         # One-shot timers, one per held wave result, that run the hold-deadline
         # sweep at ``DIGEST_HOLD_SECS`` (``arm_digest_hold_deadline``). Each
@@ -937,6 +948,8 @@ class SubagentManager:
     _forget_pending_start = _admission_surface._forget_pending_start
     carry_spawn_attempt = _admission_surface.carry_spawn_attempt
     _take_spawn_attempt = _admission_surface._take_spawn_attempt
+    carry_spawn_follows = _admission_surface.carry_spawn_follows
+    _take_spawn_follows = _admission_surface._take_spawn_follows
     _drain_queue = _admission_surface._drain_queue
     _admit_released_start = _admission_surface._admit_released_start
     _release_admitted_start = _admission_surface._release_admitted_start

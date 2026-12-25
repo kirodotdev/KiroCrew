@@ -55,6 +55,28 @@ export interface SessionTabsApi {
 /** Stable identity so a disabled surface never re-renders on a new empty array. */
 const EMPTY_TABS: string[] = []
 
+/** The store's last create that took the view (`chat.lastCreatedActivation`). */
+type CreatedActivation = { slot: string; requestId: string; fromSlot?: string | null }
+
+/**
+ * The last create record a working set took in, whatever the setting said then.
+ *
+ * Module scope, not a ref. A new chat started on another page opens its session
+ * while no chat page is mounted, so the chat page that mounts next is the first
+ * to see that create and must still count it as new. A ref seeded at mount would
+ * count it as an earlier visit's. A ref would also forget the creates this page
+ * took in each time it remounts, and reopen a tab the user has closed since.
+ *
+ * Matched by identity: the store writes a new record for each create that opens
+ * and never edits one, so the record stands for its create.
+ */
+let takenCreate: CreatedActivation | null = null
+
+/** Whether `created` opened `activeSlot` and no working set has taken it in yet. */
+function isUntakenCreate(created: CreatedActivation | null, activeSlot: string | null): boolean {
+  return !!created && !!activeSlot && created.slot === activeSlot && created !== takenCreate
+}
+
 /**
  * Owns the session-tab working set for one chat surface: restores it, keeps it
  * consistent with the active session and the live slot list, and persists it.
@@ -88,7 +110,7 @@ export function useSessionTabs(
   /** Whether this surface owns the working set. False on every embedded host. */
   enabled: boolean,
   /** The store's last create that took the view (`chat.lastCreatedActivation`). */
-  lastCreated: { slot: string; requestId: string } | null = null,
+  lastCreated: CreatedActivation | null = null,
   /**
    * "Open Sessions in Their Own Tab": that create's session opens in
    * its own tab instead of taking over the active one. Off, a create replaces
@@ -99,7 +121,15 @@ export function useSessionTabs(
    *  honoured under the same setting as `createdOpensTab`. */
   lastOwnTabOpen: { slot: string; requestId: string } | null = null,
 ): SessionTabsApi {
-  const [tabs, setTabs] = useState<string[]>(() => (enabled ? loadSessionTabs(mode, activeSlot) : []))
+  // A new chat started on another page has already moved `activeSlot` to its
+  // session when this page mounts, and a set of one tab is stored as empty.
+  // With the setting on, restore that set to the session the create opened
+  // over, so the activation below treats the create as one made on this page.
+  const [tabs, setTabs] = useState<string[]>(() => {
+    if (!enabled) return []
+    const offPage = createdOpensTab && isUntakenCreate(lastCreated, activeSlot) ? lastCreated?.fromSlot : null
+    return loadSessionTabs(mode, offPage || activeSlot)
+  })
   const [pinned, setPinned] = useState<string[]>(() => (enabled ? loadPinnedSessionTabs(mode) : []))
   const [cue, setCue] = useState<{ key: string; at: number } | null>(null)
   const tabsRef = useRef(tabs)
@@ -118,12 +148,10 @@ export function useSessionTabs(
   lastCreatedRef.current = lastCreated
   const createdOpensTabRef = useRef(createdOpensTab)
   createdOpensTabRef.current = createdOpensTab
-  // A create is spent on the activation it caused, whether or not the setting
-  // was on then, so turning the setting on later never opens a tab for it.
-  // Seeded from the mount value: Redux outlives this page, so the last create
-  // of an earlier visit is not this visit's.
-  const handledCreateRef = useRef(lastCreated?.requestId ?? null)
-  // The same spend-once rule for an open that asked for its own tab.
+  // A create is spent on the activation it caused (`takenCreate`). An open that
+  // asked for its own tab is spent once too. Its ref is seeded from the mount
+  // value: Redux outlives this page, so the last open of an earlier visit is
+  // not this visit's.
   const lastOwnTabOpenRef = useRef(lastOwnTabOpen)
   lastOwnTabOpenRef.current = lastOwnTabOpen
   const handledOwnTabOpenRef = useRef(lastOwnTabOpen?.requestId ?? null)
@@ -218,16 +246,25 @@ export function useSessionTabs(
       setPinned(p => p.map(k => (k === prev ? activeSlot : k)))
     }
     const created = lastCreatedRef.current
-    const createdHere = !!created && created.slot === activeSlot && created.requestId !== handledCreateRef.current
-    if (createdHere) handledCreateRef.current = created.requestId
+    const createdHere = isUntakenCreate(created, activeSlot)
+    // Spent here whether or not the setting is on, so turning the setting on
+    // later never opens a tab for a create a chat page already showed. The
+    // setting that counts is the one in force when a chat page first shows the
+    // create. A record that names another session is spent too: its own
+    // activation is past.
+    if (created) takenCreate = created
     const asked = lastOwnTabOpenRef.current
     const askedHere = !!asked && asked.slot === activeSlot && asked.requestId !== handledOwnTabOpenRef.current
     if (askedHere) handledOwnTabOpenRef.current = asked.requestId
     const ownTab = (createdHere || askedHere) && createdOpensTabRef.current
+    // A create's tab goes beside the session it opened over. A new chat started
+    // on another page mounts this page on its new session, so `prev` is the new
+    // session there, and only the create's record names the one it left.
+    const beside = (createdHere && created?.fromSlot) || prev
     setTabs(latest => {
       if (latest.includes(activeSlot)) return latest
       if (latest.length === 0) return [activeSlot]
-      if ((prevPinned && !succeeds) || ownTab) return pinnedFirst(openSessionTab(latest, activeSlot, prev), pinnedRef.current)
+      if ((prevPinned && !succeeds) || ownTab) return pinnedFirst(openSessionTab(latest, activeSlot, ownTab ? beside : prev), pinnedRef.current)
       return replaceSessionTab(latest, prev, activeSlot)
     })
   }, [enabled, activeSlot, giveBack])

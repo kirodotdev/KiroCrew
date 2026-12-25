@@ -33,7 +33,7 @@ import FirstRunSignInHold, { useFirstRunSignInHold } from './FirstRunSignInHold'
 import RelockNotice, { BARE_LOGIN_COMMAND } from './KiroPrerequisiteRelockNotice'
 import RemoteCrewSetupSkip from './RemoteCrewSetupSkip'
 import { AgentSpecsMissing, AgentSpecsRejected } from './KiroPrerequisiteAgentSpecs'
-import { LtsSignInRequired, SessionSignInRequired, SetupShell } from './KiroPrerequisiteSetupShell'
+import { LtsSignInRequired, SessionSignInRequired, SetupScreenUnlessOffline, SetupShell } from './KiroPrerequisiteSetupShell'
 import { KasBundleSetup } from './KiroPrerequisiteKasSetup'
 import SignInCommands, { KiroCliCheckAgain } from './KiroCliSignInCommands'
 import { KIRO_PREREQUISITE_KEY, kiroPrerequisiteIsBlocking, useKiroPrerequisite } from '../hooks/useKiroPrerequisite'
@@ -44,6 +44,7 @@ import {
   AgentStatusBadge,
   CopyCommand,
   WorkloadPodSandboxHint,
+  localizedServerCopy,
   type AgentNotReadyReason,
 } from './agentHarness'
 
@@ -140,6 +141,41 @@ function OwnerSetupRequired({
           </div>
         )}
       </>
+    </SetupShell>
+  )
+}
+
+/**
+ * A deployment policy denies every agent harness: no session can start, for the
+ * owner or anyone else, so this names the refusal instead of a setup step. Read
+ * from the prerequisite status alone (`policy_denies_every_harness`), so it
+ * needs no harness row and holds when that read fails.
+ */
+function PolicyDeniedSetup({ refusal, retrying, onRetry }: {
+  /** The spawn's own sentence, verbatim (server-owned, as `sign_in_remedy`). */
+  refusal: string
+  retrying: boolean
+  onRetry: () => void
+}) {
+  return (
+    <SetupShell asideBody="">
+      <div data-testid="kiro-gate-policy-denied">
+        <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent-subtle text-accent">
+          <ShieldCheck className="lucide-inline" />
+        </div>
+        <h1 className="mt-6 text-3xl font-bold tracking-tight text-text-strong">
+          {i18nT('components.kiroPrerequisiteGate.agent_policy_denied')}
+        </h1>
+        {refusal ? (
+          <p className="mt-3 max-w-lg text-sm leading-relaxed text-muted" role="status">{refusal}</p>
+        ) : null}
+        <div className="mt-6">
+          <Btn type="button" disabled={retrying} onClick={onRetry}>
+            <RefreshCw className={`lucide-inline ${retrying ? 'animate-spin' : ''}`} />
+            {i18nT('components.kiroPrerequisiteGate.check_again')}
+          </Btn>
+        </div>
+      </div>
     </SetupShell>
   )
 }
@@ -663,6 +699,8 @@ export function configuredBackendCanStart(
   // The probe row's own verdict is the one Settings > Agent Harness reads too
   // (`acpProbeConfirmsUse`); only the host and setup checks below are this gate's.
   if (!status || !probe || !acpProbeConfirmsUse(probe) || status.sandbox_unavailable
+    // A policy that denies every harness leaves KAS listed only as a refusing placeholder.
+    || (status.policy_denies_every_harness === true && probe.id === ACP_BACKEND_KAS)
     // A session can start when the host has an OS backend OR it permits
     // unsandboxed exec (platform default / operator opt-in). Fail closed on an
     // older gateway that sends neither field: `=== true` reads undefined as not
@@ -731,6 +769,9 @@ export function notReadyReason(
   probe: AcpBackendProbe,
 ): AgentNotReadyReason | null {
   if (probe.selectable === false) return 'not_offered'
+  // A policy that denies every harness: the row is a placeholder whose spawn refuses.
+  if (probe.policy_denied === true
+    || (status.policy_denies_every_harness === true && probe.id === ACP_BACKEND_KAS)) return 'policy_denied'
   if (probe.installed === 'missing') return 'missing'
   if (probe.restart_required) return 'restart_required'
   if (probe.installed === 'unknown') return 'unverified'
@@ -964,6 +1005,7 @@ function OtherCodingAgents({
                         switching={false}
                         onRecheck={() => recheckMut.mutate(configuredProbe.id)}
                         rechecking={recheckMut.isPending && recheckMut.variables === configuredProbe.id}
+                        stillMissing={recheckMut.isSuccess && recheckMut.variables === configuredProbe.id && configuredProbe.installed === 'missing'}
                       />
                       {/* No hand-off: preserve the unsaved agent choice in picked; this
                           setup gate also hides the chat the hand-off would open. */}
@@ -1071,11 +1113,10 @@ function OtherCodingAgents({
                               {i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })}
                             </p>
                           )}
-                          {/* Server-owned sentence, rendered verbatim like Settings → Agent Harness
-                              does: it names this harness's own sign-in, which Kiro Crew
-                              neither performs nor can check. */}
+                          {/* Server-owned sentence, rendered like Settings → Agent Harness does: it
+                              names this harness's own sign-in, which Kiro Crew neither performs nor can check. */}
                           {shown.auth?.signs_in_separately && shown.auth.sign_in_remedy ? (
-                            <p className="text-[12px] leading-relaxed text-muted">{shown.auth.sign_in_remedy}</p>
+                            <p className="text-[12px] leading-relaxed text-muted">{localizedServerCopy(shown.auth.sign_in_remedy)}</p>
                           ) : null}
                           {/* Nothing to re-check on an agent that is installed, ready
                               and allowed to start: the only action left is to use it.
@@ -1094,6 +1135,7 @@ function OtherCodingAgents({
                                 : () => recheckMut.mutate(shown.id)
                             }
                             rechecking={recheckMut.isPending && recheckMut.variables === shown.id}
+                            stillMissing={recheckMut.isSuccess && recheckMut.variables === shown.id && shown.installed === 'missing'}
                           />
                           {/* No hand-off: the agent choice failed to save, and this
                               setup gate hides the chat the hand-off would open. The
@@ -1411,7 +1453,7 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
           || (!!relockStatus.login_command && relockStatus.login_command !== BARE_LOGIN_COMMAND)}
       />,
     )
-    : <>{screen}</>)
+    : <SetupScreenUnlessOffline statusError={statusQuery.error}>{screen}</SetupScreenUnlessOffline>)
   const prerequisite = statusQuery.data
 
   // An older gateway has no prerequisite API and must retain its existing
@@ -1526,6 +1568,20 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   // established install, not another harness. The first-run screens still run
   // in order, so a missing CLI or a sandbox refusal shows its own remedy before
   // the sign-in step.
+  // A policy that denies every harness, before every branch that could read the
+  // listed floor as setup (ready, another harness, the KAS card, the CLI update,
+  // the owner-required and status-error screens): owner or not, and whether or
+  // not the harness rows were read. An established install keeps its dashboard,
+  // as for every other first-run screen; its chat turns name the refusal.
+  if (prerequisite.policy_denies_every_harness === true && !prerequisite.initial_setup_complete) {
+    return unlessRelocked(
+      <PolicyDeniedSetup
+        refusal={prerequisite.policy_refusal ?? ''}
+        retrying={retrying}
+        onRetry={retryStatus}
+      />,
+    )
+  }
   if (prerequisite.ready && !ltsLocked) {
     return app()
   }
@@ -1560,11 +1616,13 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   // KAS on Crew's own engine (LTS): kiro-cli plays no part, so no screen below
   // offers Kiro CLI; each names the real reason KAS cannot start instead.
   const kasBundle = status.kas_bundle_route === true
-  // An LTS build: no screen below offers Kiro CLI, whatever harness is configured.
-  const noKiroCli = status.kiro_cli_offered === false
+  // An LTS build, or nothing here runs kiro-cli (first run included): no screen
+  // below offers Kiro CLI, whatever harness is configured.
+  const noKiroCli = status.kiro_cli_offered === false || status.kiro_cli_unused === true
   // Nothing configured here runs kiro-cli: Crew's own engine, or another harness
   // in an LTS build. A kiro-cli update or probe failure then stops nothing.
-  const kiroCliUnused = kasBundle || (noKiroCli && configuredBackend !== undefined
+  const kiroCliUnused = kasBundle || status.kiro_cli_unused === true
+    || (noKiroCli && configuredBackend !== undefined
     && !KIRO_HARNESS_BACKENDS.includes(configuredBackend))
   const repairError = repairMutation.data?.agent_spec_repair_error
     || (repairMutation.error ? asSentence(repairMutation.error.message) : '')
@@ -1610,6 +1668,7 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
         onRetryBackends={() => { void backendsQuery.refetch() }}
         onRecheck={() => kasRecheckMut.mutate(ACP_BACKEND_KAS)}
         rechecking={kasRecheckMut.isPending}
+        stillMissing={kasRecheckMut.isSuccess && kasProbe?.installed === 'missing'}
         recheckError={kasRecheckMut.isError
           ? setupMarkerErrorMessage(kasRecheckMut.error)
             ?? i18nT('components.kiroPrerequisiteGate.agent_recheck_failed', { name: acpBackendName({ id: ACP_BACKEND_KAS }) })

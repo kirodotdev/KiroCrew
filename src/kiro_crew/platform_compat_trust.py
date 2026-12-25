@@ -15,6 +15,7 @@ import ctypes.util
 import errno
 import functools
 import logging
+import ntpath
 import os
 import shutil
 import stat
@@ -944,7 +945,13 @@ def desktop_launcher_available() -> bool:
         return os.path.isfile(r"C:\Windows\explorer.exe") and (
             windows_desktop.refusal_reason(windows_desktop.session_id()) is None
         )
-    if not os.path.isfile("/usr/bin/xdg-open"):
+    # NixOS keeps only `env` in /usr/bin and installs xdg-open in its root-owned
+    # system profile, which _TRUSTED_SYSTEM_BIN_DIRS already lists after /usr/bin.
+    # Both are fixed literals, so no PATH entry can supply the launcher, and the
+    # spawns below pick between the same two in the same order.
+    if not os.path.isfile("/usr/bin/xdg-open") and not os.path.isfile(
+        "/run/current-system/sw/bin/xdg-open"
+    ):
         return False
     # The display servers a launcher reaches a desktop session through, X11 and
     # Wayland; an empty value names neither.
@@ -1208,10 +1215,18 @@ def reveal_in_file_manager(target: str) -> bool:
     unconditionally so: ``explorer.exe <file>`` launches the file's *associated
     application* — the execution sink this capability exists to avoid — and making
     the rule structural means a caller handing over a request-derived path cannot
-    reach it, with no filesystem probe of that path needed to decide. It also
-    matches what this endpoint already did before the launcher moved here. macOS is
-    the exception that needs no derivation: ``open -R`` reveals its argument and
-    never opens it.
+    reach it. It also matches what this endpoint already did before the launcher
+    moved here. macOS is the exception that needs no derivation: ``open -R``
+    reveals its argument and never opens it.
+
+    The folder is the target's string parent, which on Windows need not be a
+    folder: the parent of ``C:\\a\\b.exe\\x`` is the program ``C:\\a\\b.exe``, and a
+    relative name, a ``ms-settings:`` moniker, a ``file:`` URL or an Explorer switch
+    string reaches ``explorer.exe`` as given. So on Windows the folder must also be
+    a drive-absolute path or a share :func:`kiro_crew.hooks.unc_root_refused`
+    allows, and an existing directory. The share test is lexical and comes first,
+    so a refused share is never contacted; the directory test stats the folder, so a
+    caller on a request path runs this on a bounded pool.
 
     This lives beside :func:`trusted_system_bin` rather than in the dashboard
     handler that wants it, because three separate rules meet on the ``Popen``
@@ -1245,8 +1260,7 @@ def reveal_in_file_manager(target: str) -> bool:
             return True
         # Everything else opens the CONTAINING FOLDER, never the target itself —
         # `explorer.exe <file>` would launch the file's associated application, the
-        # execution sink this capability exists to avoid. Unconditional, so no
-        # filesystem probe of a caller-supplied path is needed to decide, and so a
+        # execution sink this capability exists to avoid. Unconditional, so a
         # caller cannot reach the sink by handing over a file.
         # A trailing separator or `.` segment names the target itself, and
         # `dirname` would hand it back, so they are folded away first. A trailing
@@ -1260,12 +1274,30 @@ def reveal_in_file_manager(target: str) -> bool:
         if not folder or last == "..":
             return False
         if IS_WINDOWS:
+            # Imported here because ``hooks`` imports ``platform_compat``, which
+            # imports this module.
+            from kiro_crew.hooks import is_unc_shape, unc_root_refused
+
+            # A parent that is a program, a relative name, a moniker, a URL or a
+            # switch string is not a folder (see the docstring). The isdir runs
+            # last, right before the launch, and never on a refused share.
+            drive = ntpath.splitdrive(folder)[0]
+            if unc_root_refused(folder) or not (
+                is_unc_shape(folder) or (drive[1:] == ":" and ntpath.isabs(folder))
+            ):
+                return False
+            if not os.path.isdir(folder):
+                return False
             # A literal, so the command position stays constant. The conventional
             # location is not universal, so an image that keeps Windows elsewhere
             # reads as "no file manager here" rather than spawning something else.
             subprocess.Popen([r"C:\Windows\explorer.exe", folder], env=env)
             return True
-        subprocess.Popen(["/usr/bin/xdg-open", folder], env=env)
+        # The launcher check above found one of the two; see that function.
+        if os.path.isfile("/usr/bin/xdg-open"):
+            subprocess.Popen(["/usr/bin/xdg-open", folder], env=env)
+        else:
+            subprocess.Popen(["/run/current-system/sw/bin/xdg-open", folder], env=env)
         return True
     except OSError:
         logger.warning(
@@ -1302,8 +1334,10 @@ def open_with_default_app(target: str, *, wait_for_exit: float | None = None) ->
     try:
         if sys.platform == "darwin":
             proc = subprocess.Popen(["/usr/bin/open", target], env=env)
-        else:
+        elif os.path.isfile("/usr/bin/xdg-open"):
             proc = subprocess.Popen(["/usr/bin/xdg-open", target], env=env)
+        else:
+            proc = subprocess.Popen(["/run/current-system/sw/bin/xdg-open", target], env=env)
     except OSError:
         logger.warning(
             "default application did not start for %s; caller should degrade", target, exc_info=True

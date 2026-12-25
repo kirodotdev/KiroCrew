@@ -224,6 +224,15 @@ test("the spawned gateway's project dir is the Electron app's parent off Windows
   assert.strictEqual(options.detached, false);
   assert.strictEqual(options.windowsHide, true);
   assert.strictEqual(options.env.KIROCREW_DESKTOP_STDIO_LOG, undefined);
+  assert.strictEqual(options.env.KIROCREW_OVERNIGHT_NOT_INSTALLED, undefined);
+});
+
+test("the gateway spawned after an overnight restart that did not come in carries that version, and takes it", async () => {
+  const store = fakeStore({ overnightUpdateNotice: "2.0.0" });
+  const { supervisor, spawnCalls } = harness({ store });
+  assert.strictEqual(await supervisor.start(), true);
+  assert.strictEqual(spawnCalls[0][2].env.KIROCREW_OVERNIGHT_NOT_INSTALLED, "2.0.0");
+  assert.strictEqual(store.data.overnightUpdateNotice, "", "a later spawn carries nothing");
 });
 
 test("a Windows gateway inherits no descriptor, so Node adds CREATE_NO_WINDOW, and its early stderr reaches the log", async () => {

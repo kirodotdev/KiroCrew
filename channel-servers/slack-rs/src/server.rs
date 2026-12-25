@@ -62,8 +62,8 @@ There are no polls, no scheduled messages and no message deletes here.";
 /// Where each bot may speak in reply-only mode (`SLACK_REPLY_ONLY=1`).
 ///
 /// A message opens its conversation, thread and message only for the bots that
-/// hear its sender (`hears`: `"*"` is every person, a bot author only when
-/// listed), so another bot's sender or an integration's post opens nothing.
+/// hear its sender (`hears`: an id on the bot's list, or anyone under `"*"`), so
+/// a sender only another bot hears opens nothing.
 #[derive(Default)]
 struct BotGrants {
     threads: HashSet<(String, String)>,
@@ -461,6 +461,9 @@ impl App {
                     "file_upload",
                     json!({"conversation": conv, "size": r["size"]}),
                 );
+                if let Some(ts) = r["message_id"].as_str() {
+                    self.grants.own(bot, conv, ts);
+                }
                 Ok(r)
             }
             "download_file" => {

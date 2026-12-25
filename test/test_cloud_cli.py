@@ -905,6 +905,47 @@ class TestDoctor:
         for folder in (link_dir, cli.parent):
             assert f"Refused: {os.path.realpath(folder)}: {owned}" in out
 
+    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="POSIX install dirs")
+    def test_doctor_reports_aws_s_copy_of_two_refused_ones_and_names_the_other(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """The row reports AWS's link into its install tree, the one the steps repair."""
+        from kiro_crew.deploy.engine import AwsToolRefusal
+
+        prefix = tmp_path / "sessionmanagerplugin"
+        (prefix / "bin").mkdir(parents=True)
+        (prefix / "bin" / "session-manager-plugin").write_text("#!/bin/sh\n")
+        (tmp_path / "local-bin").mkdir()
+        aws_link = tmp_path / "local-bin" / "session-manager-plugin"
+        aws_link.symlink_to(prefix / "bin" / "session-manager-plugin")
+        aws_copy = str(aws_link)
+        homebrew = "/opt/homebrew/bin/session-manager-plugin"
+        owned = "executable is owned by another user (uid 1501)"
+        folder = "executable parent is owned by another user (uid 1501)"
+        monkeypatch.setattr(cli_cloud.ssm, "_AWS_PKG_PLUGIN_PREFIX", str(prefix))
+        monkeypatch.setattr(cli_cloud.ssm, "_AWS_PKG_PLUGIN_LINK", aws_copy, raising=False)
+        monkeypatch.setattr(
+            cli_cloud.ssm,
+            "resolve_aws_tool_bin_with_refusals",
+            lambda _name: (
+                "session-manager-plugin",
+                (AwsToolRefusal(homebrew, owned), AwsToolRefusal(aws_copy, folder)),
+            ),
+        )
+        monkeypatch.setattr(cli_cloud.ssm, "session_manager_plugin_installed", lambda: False)
+        monkeypatch.setattr(cli_cloud, "resolve_aws_bin", lambda: sys.executable)
+        monkeypatch.setattr(cli_cloud, "_resolve", lambda _args: ("dev", "us-west-2"))
+        monkeypatch.setattr(
+            cli_cloud.iam,
+            "reachability_check",
+            lambda profile, region: {"reachable": False, "note": ""},
+        )
+
+        assert cli_cloud.handle_cloud(_args(cloud_action="doctor")) == 1
+        out = capsys.readouterr().out
+        assert f"session-manager-plugin found at {aws_copy} but refused: {folder}" in out
+        assert f"Also refused: {homebrew}: {owned}" in out
+
     @pytest.mark.parametrize(
         ("code", "next_step"),
         [

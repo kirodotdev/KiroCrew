@@ -34,7 +34,7 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
-    from kiro_crew.eval.runner import ScenarioResult
+    from kiro_crew.eval.runner import ScenarioResult, TurnResult
     from kiro_crew.eval.scenario import Scenario
 
 
@@ -272,12 +272,20 @@ async def _judge_results(
                             )
                             reason, _ = redact_exfiltration_urls(verdict.reason)
                             reason, _ = redact_credentials(reason)
-                            print(
-                                f"  🧑‍⚖️ Judge: {verdict.score}/5 — {safe_terminal_line(reason)}"
-                            )
+                            shown = f"{verdict.score}/5 — {safe_terminal_line(reason)}"
+                            print(f"  🧑‍⚖️ Judge: {shown}")
+                            _note_judge(tr, idx, f"judge {shown}")
                         except Exception as exc:
                             print(f"  ⚠️ Judge failed for turn: {safe_terminal_line(str(exc))}")
                             tr.assertion_results[idx] = (a, False)
+                            _note_judge(tr, idx, f"judge failed: {type(exc).__name__}")
+
+
+def _note_judge(tr: TurnResult, idx: int, note: str) -> None:
+    """Keep the judge's verdict as assertion *idx*'s note, which ``format_results``
+    prints beside its PASS or FAIL in the saved report."""
+    tr.assertion_notes.extend([""] * (idx + 1 - len(tr.assertion_notes)))
+    tr.assertion_notes[idx] = note
 
 
 async def _run_eval(args: argparse.Namespace) -> None:
@@ -314,12 +322,6 @@ async def _run_eval(args: argparse.Namespace) -> None:
 
     gate = await asyncio.to_thread(gate_from_args, args)
 
-    # A stored Kiro CLI pick runs on KAS where kiro-cli offers v3; this process
-    # never ran the gateway's KAS floor, so establish that evidence before the
-    # load reads the pick. Probes only for a Kiro CLI pick; off the event loop.
-    from kiro_crew.agent_sdk.backends import ensure_kiro_cli_kas_verdict
-
-    await asyncio.to_thread(ensure_kiro_cli_kas_verdict)
     config = KiroCrewConfig.load()
     provider_factory = build_provider_factory(config)
 

@@ -15,7 +15,12 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import publish_sync
-from kiro_crew.artifacts import ArtifactNotFoundError, ArtifactValidationError, get_default_store
+from kiro_crew.artifacts import (
+    ArtifactError,
+    ArtifactNotFoundError,
+    ArtifactValidationError,
+    get_default_store,
+)
 from kiro_crew.dashboard.handlers._shared import (
     _is_restricted_session,
     require_owner_for_dashboard_caller,
@@ -125,6 +130,24 @@ def _sync_error_response(
     safe_msg = _redact_text(str(exc))
     _audit(tool=tool, request=request, outcome=outcome, error=safe_msg, extra={"slug": slug})
     return _err(safe_msg, status=status)
+
+
+def _serialized_after_change(slug: str) -> dict[str, Any]:
+    """The answer to a publication change that completed: the artifact with its content,
+    or its record alone when the content cannot be read (blocking).
+
+    The destination already holds the change, so a content file the store refuses,
+    cannot find or cannot decode as UTF-8 must not report it as failed; the record carries
+    the new publication and shows nothing from outside the store. A missing or malformed
+    slug still raises.
+    """
+    store = get_default_store()
+    try:
+        return _serialize(store.get(slug), include_content=True)
+    except (ArtifactNotFoundError, ArtifactValidationError):
+        raise
+    except (ArtifactError, OSError, UnicodeDecodeError):
+        return _serialize(store.get_meta(slug))
 
 
 async def api_artifact_publish(request: web.Request) -> web.Response:
@@ -265,7 +288,7 @@ async def api_artifact_update_sharing(request: web.Request) -> web.Response:
     # to public after policy revocation. Gate on the existing publication's
     # provider (default provider when the block hasn't loaded).
     try:
-        existing_pub = (await _run_off_loop(lambda: get_default_store().get(slug))).publication
+        existing_pub = (await _run_off_loop(lambda: get_default_store().get_meta(slug))).publication
     except ArtifactNotFoundError:
         existing_pub = None
     except ArtifactValidationError as exc:  # a malformed slug
@@ -285,7 +308,7 @@ async def api_artifact_update_sharing(request: web.Request) -> web.Response:
         return _err(gov_denial, status=403)
     try:
         await publish_sync.update_sharing(slug, visibility=visibility, shared_with=shared_with)
-        art = await _run_off_loop(lambda: get_default_store().get(slug))
+        answer = await _run_off_loop(lambda: _serialized_after_change(slug))
     except Exception as exc:
         return _sync_error_response("artifact_update_sharing", request, slug, exc)
     _audit(
@@ -294,7 +317,7 @@ async def api_artifact_update_sharing(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug, "visibility": visibility},
     )
-    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
+    return _json_response(answer)
 
 
 async def api_artifact_unpublish(request: web.Request) -> web.Response:
@@ -319,8 +342,14 @@ async def api_artifact_unpublish(request: web.Request) -> web.Response:
         return _err("restricted session cannot unpublish artifacts", status=403)
     slug = request.match_info.get("slug", "")
     try:
-        await publish_sync.unpublish(slug)
-        art = await _run_off_loop(lambda: get_default_store().get(slug))
+        # The publication the user confirmed: a mismatch is a 409 and nothing
+        # is removed. Absent for older clients, which keep the slug-only behaviour.
+        await publish_sync.unpublish(
+            slug,
+            expect_publication_id=request.query.get("publication_id"),
+            expect_published_at=request.query.get("published_at"),
+        )
+        answer = await _run_off_loop(lambda: _serialized_after_change(slug))
     except Exception as exc:
         return _sync_error_response("artifact_unpublish", request, slug, exc)
     _audit(
@@ -329,7 +358,7 @@ async def api_artifact_unpublish(request: web.Request) -> web.Response:
         outcome="success",
         extra={"slug": slug},
     )
-    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
+    return _json_response(answer)
 
 
 async def api_artifact_refresh_sharing(request: web.Request) -> web.Response:

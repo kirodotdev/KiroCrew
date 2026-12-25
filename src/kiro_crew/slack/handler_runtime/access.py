@@ -179,14 +179,11 @@ def _reload_orch_cfg(fresh: "KiroCrewConfig | None" = None) -> None:
 
 
 def is_owner(user_id: str) -> bool:
-    """Check if *user_id* is the primary owner: the same id, or the same member
-    under Slack's other prefix. Only the leading ``U`` or ``W`` may differ; the rest
-    is compared as it is, so a ``U`` or ``W`` further in names another member."""
-    if not _owner_id or not user_id:
-        return False
-    if user_id == _owner_id:
-        return True
-    return user_id[1:] == _owner_id[1:] and {user_id[:1], _owner_id[:1]} == {"U", "W"}
+    """Check if *user_id* is the primary owner, by
+    :func:`kiro_crew.slack.shared_access.is_owner_id`."""
+    from kiro_crew.slack import shared_access
+
+    return bool(user_id) and shared_access.is_owner_id(user_id, _owner_id)
 
 
 def disable_yolo() -> None:

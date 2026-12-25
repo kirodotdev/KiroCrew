@@ -1,5 +1,6 @@
 import type { ChatSlot, SubagentActivity } from '../../../types'
 import { isAwaitingSpawnApproval } from '../../../store/chatSlice'
+import { slotRowByKey } from '../../../store/slotIndex'
 import { slotApprovalMode } from '../../../utils/slotApprovalMode'
 import type { ApprovalModeKey } from '../../../components/ApprovalModePicker'
 import { i18nT } from '../../../i18n/t'
@@ -11,7 +12,7 @@ import { spawnPromptLabel } from '../../../utils/spawnApprovalText'
 import { showInvisible } from '../../../utils/invisibleText'
 import { isPrivateMemoryMode } from '../../../utils/sessionRefs'
 import { crewApprovalDecidableHere, crewRootOf, liveMateThreads, mateRootOf } from '../../../lib/crewMode'
-import { readyQueueDepth, turnRunning } from '../sessionLane'
+import { hasRunningWork, readyQueueDepth } from '../sessionLane'
 import { isUntitledSession } from '../../../utils/sessionDisplayTitle'
 import { creatorParent } from '../../../lib/creatorParent'
 
@@ -72,6 +73,8 @@ export interface PendingApproval {
   /** Set on a sub-agent's deny-rule override card, which only the session's own
    *  override choices answer (a plain approve is refused). */
   deny_override_rule?: string
+  /** What a yes covers for the rest of the session (`sessionAllowLabel`). */
+  session_allow?: string
 }
 export interface AttentionItem {
   id: string
@@ -139,12 +142,14 @@ export interface CommandCenterSources {
   mateWaiting?: Readonly<Record<string, boolean>>
 }
 
-/** Whether a session that `key` opened is mid-turn right now: a Crew Mode
- *  worker (`crew_root`) or any session it created (`created_by`). A loop whose
+/** Whether a session that `key` opened is working right now: a Crew Mode
+ *  worker (`crew_root`) or any session it created (`created_by`), read with the
+ *  rule that shows that session itself as working (`hasRunningWork`), so a
+ *  worker whose sub-agent batch runs between its turns keeps its opener busy. A loop whose
  *  dispatched workers are running is still moving, so its own idle reply's
  *  `[OPTIONS:]` line is not a pause that waits on the person. */
 export function openedSessionRunning(slots: readonly ChatSlot[], key: string): boolean {
-  return slots.some(s => s.key !== key && turnRunning(s) && (s.created_by === key || crewRootOf(s) === key))
+  return slots.some(s => s.key !== key && hasRunningWork(s) && (s.created_by === key || crewRootOf(s) === key))
 }
 
 /** `{root: n}` for each Crew Mode root with n workers whose tool approval waits. */
@@ -184,11 +189,14 @@ export function slotKey(key: string): string {
 /** The slot *key* and every slot it was created under, nearest first: the roots
  * whose `scopedSlots` team contains it. A cycle in `created_by` stops the walk. */
 export function teamRoots(slots: ChatSlot[], key: string): string[] {
-  const byKey = new Map(slots.map(s => [s.key, s]))
   const roots: string[] = []
+  // `slotRowByKey` is the shared index over this same array. A repeated key
+  // resolves to its first row, as every other slot lookup in the dashboard
+  // does (a local Map took the last one); it is built once per `slots` identity
+  // rather than once per call, and the walk is almost always one or two links.
   for (let current = slotKey(key); current && !roots.includes(current); ) {
     roots.push(current)
-    const creator = byKey.get(current)?.created_by
+    const creator = slotRowByKey(slots, current)?.created_by
     current = creator ? slotKey(creator) : ''
   }
   return roots
@@ -308,12 +316,14 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
   for (const s of slots) {
     const approval = s.pending_approval_info
     if (s.pending_approval && approval?.request_id) {
-      if (approval.origin === 'native' && approval.request_mid) {
+      // An override card is answered only in its session, so it is listed as one with
+      // no buttons, as the coordinator's is below.
+      if (approval.origin === 'native' && approval.request_mid && approval.deny_override !== '1') {
         // Registry IDs can collide. Native provenance never comes from the
         // absence of a coordinator record, and each origin keeps its own card.
         addAttention({ id: `native-approval:${s.key}:${approval.request_id}:${approval.request_mid}`, slot: s.key, kind: 'approval', native: true,
           approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', s),
-          approval: { id: approval.request_id, request_mid: approval.request_mid, slot: s.key, tool: approval.tool, tool_input: approval.tool_input, tool_purpose: approval.tool_purpose } })
+          approval: { id: approval.request_id, request_mid: approval.request_mid, slot: s.key, tool: approval.tool, tool_input: approval.tool_input, tool_purpose: approval.tool_purpose, ...(approval.session_allow ? { session_allow: approval.session_allow } : {}) } })
       } else if (approval.origin !== 'coordinator' || !source.approvals.some(a => a.id === approval.request_id && slotKey(a.slot || '') === s.key)) {
         // Only a proven coordinator mirror is deduplicated by the inventory
         // loop below, which retains its exact raw routing slot. Otherwise the

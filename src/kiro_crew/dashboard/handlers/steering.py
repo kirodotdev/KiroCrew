@@ -79,7 +79,7 @@ logger = logging.getLogger(__name__)
 STEERING_MAX_FILES = 500
 # Directory entries the listing walk reads per root, documents or not.
 STEERING_MAX_WALK_ENTRIES = 20_000
-STEERING_FILE_MAX_BYTES = 262_144  # 256 KiB per steering document
+STEERING_FILE_MAX_BYTES = 256 * 1024
 
 # ``user`` → ~/.kiro/steering, ``workspace`` → <project>/.kiro/steering
 STEERING_SOURCES = ("user", "workspace")

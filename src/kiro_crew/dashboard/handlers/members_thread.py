@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 from aiohttp import web
@@ -185,8 +186,11 @@ async def _guard_and_pin_private_store(
     canonical_key: str,
     member_name: str,
     cfg: "KiroCrewConfig",
+    created_at: str = "",
 ) -> "tuple[str, web.Response | None]":
     """Run the v2 slug-collision guard and private-store pin.
+
+    *created_at* is the thread's creation time, which a record the pin creates carries.
 
     Returns ``(assigned_store, None)`` on success and ``("", error_response)``
     when the collision guard fires (409) or the pin raises (503).  The caller
@@ -212,7 +216,9 @@ async def _guard_and_pin_private_store(
                 },
                 status=409,
             )
-        assigned = await pin_private_agent_store(state, canonical_key, member_name, cfg)
+        assigned = await pin_private_agent_store(
+            state, canonical_key, member_name, cfg, created_at=created_at
+        )
         return assigned, None
     except Exception as exc:
         return "", _store_unavailable_response(member_store, exc)
@@ -281,6 +287,21 @@ async def api_member_thread(request: web.Request) -> web.Response:
             {"error": "invalid member slug", "code": "invalid_member_slug"}, status=400
         )
 
+    return await open_member_thread(
+        state, slug, caller=request.remote or "", origin=request_slot_origin(request.get("app", ""))
+    )
+
+
+async def open_member_thread(
+    state: DashboardState, slug: str, *, caller: str, origin: Any
+) -> web.Response:
+    """Get or create the pinned DM thread of the Bot whose slug is *slug*.
+
+    The half of ``POST /api/members/{slug}/thread`` after its caller checks, for
+    a caller the gateway already trusts (the bot messaging host opening the chat a
+    channel session is made from). *caller* names it in the audit rows, *origin*
+    is the new slot's origin. *slug* must already be validated.
+    """
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     binding = await asyncio.to_thread(members_mod.read_dm_binding, slug)
 
@@ -326,7 +347,7 @@ async def api_member_thread(request: web.Request) -> web.Response:
             # refused the same way rather than reaching the 404 below.
             try:
                 _sel().log_api_access(
-                    caller=request.remote or "",
+                    caller=caller,
                     operation="member_thread_open",
                     outcome="denied",
                     source="member_pin",
@@ -362,7 +383,7 @@ async def api_member_thread(request: web.Request) -> web.Response:
             if _history_exists:
                 try:
                     _sel().log_api_access(
-                        caller=request.remote or "",
+                        caller=caller,
                         operation="member_thread_open",
                         outcome="denied",
                         source="member_pin",
@@ -414,9 +435,12 @@ async def api_member_thread(request: web.Request) -> web.Response:
             _pre_store_record = (
                 cfg.memory_stores.get(_pre_member_store) if _pre_member_store else None
             )
-            _pre_assigned = ""
+            _pre_assigned = _pre_created = ""
             if _pre_store_record is not None and _pre_store_record.memory_version == 2:
                 _pre_canonical = members_mod.member_thread_session_alias(slug, generation)
+                # The pin creates the thread's record before the slot exists, so
+                # the slot below takes this time too: the thread has one.
+                _pre_created = datetime.now(timezone.utc).isoformat()
                 _pre_assigned, _pre_err = await _guard_and_pin_private_store(
                     state,
                     slug_owners,
@@ -424,6 +448,7 @@ async def api_member_thread(request: web.Request) -> web.Response:
                     _pre_canonical,
                     member_name,
                     cfg,
+                    created_at=_pre_created,
                 )
                 if _pre_err is not None:
                     return _pre_err
@@ -439,9 +464,11 @@ async def api_member_thread(request: web.Request) -> web.Response:
                         agent=member_name,
                         workspace=member_workspace,
                         mode=members_mod.DM_SLOT_MODE,
-                        origin=request_slot_origin(request.get("app", "")),
+                        origin=origin,
                     )
                     slot.project = project
+                    if _pre_created:
+                        slot.created_at = _pre_created
                     if _pre_assigned:
                         # Stamp synchronously before the slot is visible:
                         # no await follows inside this block, so no other
@@ -473,7 +500,7 @@ async def api_member_thread(request: web.Request) -> web.Response:
         # thread), and until then the thread refuses to speak as anyone else.
         try:
             _sel().log_api_access(
-                caller=request.remote or "",
+                caller=caller,
                 operation="member_thread_open",
                 outcome="denied",
                 source="member_pin",
@@ -603,6 +630,7 @@ async def api_member_thread(request: web.Request) -> web.Response:
                         canonical_key,
                         member_name,
                         cfg,
+                        created_at=slot.created_at_for_new_record,
                     )
                     if _lock_err is not None:
                         return _lock_err

@@ -293,16 +293,6 @@ def _exec(cfg, tmp_path, mp):
     return lambda: rt.exec_in_pod(cfg, _POD, ["status"])
 
 
-def _child_probe(cfg, tmp_path, mp):
-    from kiro_crew.agent_sdk import pod_child_probe
-
-    def _capture(_env: object, *, timeout_secs: float) -> object:
-        raise _Reached(timeout_secs)
-
-    mp.setattr(pod_child_probe, "probe_pod_child_bootstrap", _capture)
-    return lambda: rt._probe_pod_child_bootstrap({})
-
-
 def _seed_scenario(cfg, tmp_path, mp):
     return lambda: rt.seed_home_from_scenario(cfg, _POD, "minimal")
 
@@ -411,9 +401,6 @@ SEAMS = [
     pytest.param("write_pod_config", _boot_after_port, id="boot<-write_pod_config"),
     pytest.param("_seed_pod_os_home", _boot_after_port, id="boot<-_seed_pod_os_home"),
     pytest.param("build_pod_env", _boot_after_os_home, id="boot<-build_pod_env"),
-    pytest.param(
-        "_probe_pod_child_bootstrap", _boot_after_os_home, id="boot<-_probe_pod_child_bootstrap"
-    ),
     pytest.param("_record_refusal", _refuse, id="_refuse<-_record_refusal"),
     pytest.param("refusal_reason", _terminal_code, id="terminal_exit_code<-refusal_reason"),
     pytest.param("pod_context", _exec, id="exec_in_pod<-pod_context"),
@@ -429,9 +416,9 @@ SEAMS = [
         "pin_directory", _seeded_marker_windows, id="seeded_scenario_in_home<-pin_directory"
     ),
     pytest.param(
-        "_runtime_auth_store_mappings",
+        "_remove_staged_sign_in_copies",
         _os_home,
-        id="_seed_pod_os_home<-_runtime_auth_store_mappings",
+        id="_seed_pod_os_home<-_remove_staged_sign_in_copies",
         marks=_POSIX_WALK,
     ),
     pytest.param(
@@ -500,12 +487,6 @@ def test_a_constant_patched_on_the_runtime_reaches_its_reader(
     monkeypatch.setattr(rt, "API_BODY_MAX_BYTES", 3)
     with pytest.raises(rt.PodError, match="more than 3 bytes"):
         read()
-
-    probe = _child_probe(cfg, tmp_path, monkeypatch)
-    monkeypatch.setattr(rt, "_CHILD_VIABILITY_TIMEOUT_SECS", 1.5)
-    with pytest.raises(_Reached) as reached:
-        probe()
-    assert reached.value.args == (1.5,)
 
 
 def test_the_package_reexports_are_the_runtime_objects() -> None:
@@ -689,7 +670,6 @@ _RUNTIME_SURFACE = frozenset(
         "SEED_DISABLED_SECTIONS",
         "SKIP_MODEL_DOWNLOAD_ENV",
         "SeedError",
-        "StoreMapping",
         "TERMINAL_BOOT_EXIT_CODES",
         "USER_BUS_ERROR",
         "USER_BUS_NO_SESSION",
@@ -698,7 +678,6 @@ _RUNTIME_SURFACE = frozenset(
         "UTF8_TEXT",
         "UserBusProbe",
         "_CGROUP_ROOT",
-        "_CHILD_VIABILITY_TIMEOUT_SECS",
         "_HOME_RECLAIM_ATTEMPTS",
         "_HOME_RECLAIM_PAUSE_SECS",
         "_MAX_ECHOED_DETAIL_LEN",
@@ -711,9 +690,6 @@ _RUNTIME_SURFACE = frozenset(
         "_POD_EQUIVALENT",
         "_POD_RECREATE",
         "_POD_SAFE_VERBS",
-        "_RUNTIME_AUTH_STORE_FILE_CAP",
-        "_SQLITE_SIDECAR_SUFFIXES",
-        "_SQLITE_SUFFIXES",
         "_USER_BUS_PROBE_TIMEOUT_SECONDS",
         "_address_socket_paths",
         "_apply_seed_config_floor",
@@ -727,7 +703,6 @@ _RUNTIME_SURFACE = frozenset(
         "_force_seed_agent_security",
         "_git_worktrees",
         "_install_pod_dropin",
-        "_is_sqlite_sidecar",
         "_mint_403_cause",
         "_no_user_manager_remedy",
         "_open_seed_regular_file",
@@ -748,7 +723,6 @@ _RUNTIME_SURFACE = frozenset(
         "_prepare_seeded_home_dir",
         "_prepare_seeded_home_fd",
         "_probe_health",
-        "_probe_pod_child_bootstrap",
         "_read_capped",
         "_read_peer_env",
         "_read_pod_secret_file",
@@ -758,7 +732,6 @@ _RUNTIME_SURFACE = frozenset(
         "_refuse_reparse_chain",
         "_rmtree_bounded",
         "_run",
-        "_runtime_auth_store_mappings",
         "_scrub_json_tokens",
         "_scrub_token",
         "_scrub_token_string",
@@ -768,9 +741,6 @@ _RUNTIME_SURFACE = frozenset(
         "_seeded_scenario_from_fd",
         "_seeded_scenario_in_dir",
         "_session_runtime_dir",
-        "_snapshot_sqlite_pinned",
-        "_stage_runtime_auth_store",
-        "_stage_runtime_auth_store_windows",
         "_stop_pod_launchd",
         "_stop_pod_windows",
         "_surviving_entries",
@@ -817,7 +787,6 @@ _RUNTIME_SURFACE = frozenset(
         "loopback_urlopen",
         "main_pid",
         "mint_token",
-        "open_file_no_reparse",
         "open_lock_file",
         "operator_pinned",
         "orphan_homes",

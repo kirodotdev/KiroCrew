@@ -324,11 +324,18 @@ pub(crate) fn api_error(
             message = text(inner.get("message"));
             request_id = text(inner.get("request_id"));
         }
-        Some(serde_json::Value::String(name)) => {
-            // The OAuth error body.
-            code = Some(name.clone());
-            type_ = Some("oauth_error".into());
-            message = text(body.as_ref().and_then(|b| b.get("error_description")));
+        Some(serde_json::Value::String(error)) => {
+            let sibling = text(body.as_ref().and_then(|b| b.get("code")));
+            if let Some(sibling) = sibling.filter(|c| c != error) {
+                // A gateway refusal outside the contract: a message, and its code beside it.
+                code = Some(sibling);
+                message = Some(error.clone());
+            } else {
+                // The OAuth error body (the local authorization routes repeat `error` as `code`).
+                code = Some(error.clone());
+                type_ = Some("oauth_error".into());
+                message = text(body.as_ref().and_then(|b| b.get("error_description")));
+            }
         }
         _ => {}
     }
@@ -408,5 +415,34 @@ mod tests {
         assert_eq!(error.code.as_deref(), Some("invalid_grant"));
         assert_eq!(error.type_.as_deref(), Some("oauth_error"));
         assert_eq!(error.request_id.as_deref(), Some("req_h"));
+    }
+
+    #[test]
+    fn a_refusal_message_with_its_code_beside_it_is_no_oauth_error() {
+        let prune = serde_json::json!({"error": "Bots are being tidied; retry shortly.",
+            "code": "prune_in_progress"});
+        let error = api_error(
+            503,
+            "POST",
+            "/v1/responses",
+            Some(prune.clone()),
+            None,
+            None,
+        );
+        assert_eq!(error.code.as_deref(), Some("prune_in_progress"));
+        assert_eq!(error.type_, None);
+        assert_eq!(
+            error.message.as_deref(),
+            Some("Bots are being tidied; retry shortly.")
+        );
+        assert_eq!(error.body, Some(prune));
+
+        // The local authorization routes repeat the OAuth error name as `code`.
+        let oauth = serde_json::json!({"error": "invalid_grant", "error_description": "used",
+            "code": "invalid_grant"});
+        let error = api_error(400, "POST", "/oauth/token", Some(oauth), None, None);
+        assert_eq!(error.code.as_deref(), Some("invalid_grant"));
+        assert_eq!(error.type_.as_deref(), Some("oauth_error"));
+        assert_eq!(error.message.as_deref(), Some("used"));
     }
 }

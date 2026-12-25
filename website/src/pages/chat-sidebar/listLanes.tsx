@@ -589,12 +589,18 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                      *  this is the ungrouped bucket itself: a headerless droppable
                      *  that holds the rows and the lane's tail. With them above, the
                      *  bucket sits at the top and this is the lane tail: a droppable
-                     *  of its own that holds the tail alone. */}
+                     *  of its own that holds the tail alone.
+                     *  Neither may shrink below its content, so neither takes
+                     *  `min-h-0`. The root lane is only as tall as the sidebar, and
+                     *  once the folders fill it a shrinkable bucket collapses to zero
+                     *  height. Its rows then paint outside its box, dnd-kit measures
+                     *  no target under them, and a session dropped on the unfiled
+                     *  rows stays in its folder. */}
                     {(rootFolders.length > 0 || ungroupedSlots.length > 0 || shownCrewGroups.length > 0) && (unfiledAboveFolders
                       ? (
                         <DndDroppable id="root-lane-tail" data={{ type: 'folder-drop', folderId: null }}>
                           {({ setNodeRef: setLaneTailRef, isOver }) => (
-                            <div ref={setLaneTailRef} data-testid="root-lane-tail" className={`flex flex-col flex-1 min-h-0 rounded-md transition-all ${rootDropRing(isOver)}`}>
+                            <div ref={setLaneTailRef} data-testid="root-lane-tail" className={`flex flex-col flex-1 rounded-md transition-all ${rootDropRing(isOver)}`}>
                               {draggingNestedFolder && <RootDropHint />}
                               {renderOlderSessionsHint('root')}
                               {renderCrewGroups()}
@@ -606,7 +612,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                       : (
                         <DndDroppable id="root-group" data={{ type: 'folder-drop', folderId: null }}>
                           {({ setNodeRef: setRootGroupRef, isOver }) => (
-                            <div ref={setRootGroupRef} className={`flex flex-col flex-1 min-h-0 rounded-md transition-all ${rootDropRing(isOver)}`}>
+                            <div ref={setRootGroupRef} className={`flex flex-col flex-1 rounded-md transition-all ${rootDropRing(isOver)}`}>
                               {/* Explicit un-nest target while dragging a subfolder —
                                *  same escape hatch (and wording) as the session zone
                                *  below, always reachable even when the root lane has

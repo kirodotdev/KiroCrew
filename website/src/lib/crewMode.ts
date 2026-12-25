@@ -59,9 +59,13 @@ export function mateRootOf(row: { mate_root?: string | null } | null | undefined
 /** Navigation state asking the Mates page to open the named member's Profile
  *  card once that member is active: on Sessions (a mate session's breadcrumb)
  *  unless the opener names a `tab` (the sidebar bot row menu's Profile). */
-export interface OpenMateSessionsState { openMateSessions: true; tab?: ProfileTab }
+export interface OpenMateSessionsState { openMateSessions: true; tab?: ProfileTab; setting?: 'acp_backend' }
 export function wantsMateSessions(state: unknown): boolean {
   return !!state && typeof state === 'object' && (state as Partial<OpenMateSessionsState>).openMateSessions === true
+}
+/** The Profile setting an `OpenMateSessionsState` asks to open, when it names the one it may. */
+export function requestedMateSetting(state: unknown): 'acp_backend' | undefined {
+  return wantsMateSessions(state) && (state as Partial<OpenMateSessionsState>).setting === 'acp_backend' ? 'acp_backend' : undefined
 }
 /** The `tab` an `OpenMateSessionsState` names, unchecked: the page validates it against its own tabs. */
 export function requestedMateProfileTab(state: unknown): unknown {
@@ -251,6 +255,14 @@ export function memoryModeAllowsCrewMode(memoryMode: string | undefined): boolea
   return (memoryMode ?? 'persistent') === 'persistent'
 }
 
+/** Whether a plain New chat can be either type: the gateway runs Crew Mode and
+ *  its default agent is not itself a conductor (then every chat starts on the
+ *  conductor and there is nothing to switch from). The chat-independent half of
+ *  `newChatCrewModeAgent`; the Sessions New menu offers the other type on it. */
+export function newChatCrewModeOffered(): boolean {
+  return gatewayRunsCrewMode() && !runsConductor(catalogDefaultAgent, 'template')
+}
+
 /** The conductor a just-created chat is switched to when the
  *  `dashboard.new_chat_crew_mode` setting is on, or `null` to leave it plain.
  *  Only a chat the composer would offer the conductor mode chip on
@@ -261,8 +273,8 @@ export function memoryModeAllowsCrewMode(memoryMode: string | undefined): boolea
 export function newChatCrewModeAgent(slot: {
   agent?: string; agent_kind?: string; mode?: string; memory_mode?: string; instance_id?: string; origin?: string
 }): string | null {
-  if (!gatewayRunsCrewMode() || slot.mode || slot.instance_id || slot.origin === 'app') return null
-  if (!memoryModeAllowsCrewMode(slot.memory_mode) || runsConductor(catalogDefaultAgent, 'template')) return null
+  if (!newChatCrewModeOffered() || slot.mode || slot.instance_id || slot.origin === 'app') return null
+  if (!memoryModeAllowsCrewMode(slot.memory_mode)) return null
   if (slot.agent_kind === 'member' || !isDefaultAgentName(slot.agent ?? '', catalogDefaultAgent)) return null
   return configuredAgent
 }

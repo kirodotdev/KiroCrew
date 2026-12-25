@@ -100,7 +100,11 @@ _MAX_FILE_FIELD_CHARS = 300
 def _fence_fold(ch: str) -> str:
     """*ch* as the marker matcher's normalized view spells it (see ``_marker_spans``)."""
     from kiro_crew.context import _MULTIBYTE_TABLE, _is_marker_ignorable
+    from kiro_crew.context_assembly.markers import _VIEW_CONTROL_RE
 
+    if _VIEW_CONTROL_RE.match(ch):
+        # ``drop_controls`` leaves these out of the view.
+        return ""
     if ch.isascii():
         return ch
     folded = ""
@@ -148,7 +152,7 @@ def _neutralize_fence_markers(text: str) -> str:
     # module initialization; these helpers run only after startup.
     from kiro_crew.context import _apply_marker_spans, _marker_spans, _merge_overlapping_spans
 
-    spans = _marker_spans(text, (_FENCE_MARKER_RE,))
+    spans = _marker_spans(text, (_FENCE_MARKER_RE,), drop_controls=True)
     floor = 0
     extended: list[tuple[int, int]] = []
     for start, end in spans:

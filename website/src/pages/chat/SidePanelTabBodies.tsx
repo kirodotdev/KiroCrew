@@ -12,6 +12,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { Hash, Pen, Columns2 } from 'lucide-react'
 import DiffPanel from '../../components/DiffPanel'
+import PagedFileDiff from '../../components/largeDiff/PagedFileDiff'
 import DetailPanel from '../../components/DetailPanel'
 import MarkdownPanel, { type MarkdownPanelHandle } from '../../components/MarkdownPanel'
 import ArtifactPanel, { type ArtifactPanelHandle } from '../../components/ArtifactPanel'
@@ -27,6 +28,7 @@ import { usePanelTerminalsPending } from '../../hooks/usePanelTabs'
 import { usePanelTabDescriptors, useInstalledApps, panelTabDescriptor } from '../../hooks/panelTabRegistry'
 import { isPermissionRefusal } from '../../api/apiError'
 import AppHost from '../../components/AppHost'
+import ErrorBoundary from '../../components/ErrorBoundary'
 import { scrollMemoryKeyFor } from '../../hooks/useScrollMemory'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useGatewayConnecting } from '../../hooks/useConnected'
@@ -63,13 +65,25 @@ const DashboardPreviewPanel = lazyRetry(() => import('./DashboardPreviewPanel'),
  *  query and mounts the app's declared `entry` through the ESM `AppHost` — the
  *  same in-process host `ui.pages` use, so no app code crosses the boundary and
  *  no iframe is involved. Renders nothing while the app is absent (disabled /
- *  uninstalled); `active` is forwarded so a hidden body can pause work. */
+ *  uninstalled); `active` is forwarded so a hidden body can pause work.
+ *
+ *  An edition tab (`registerPanelTabs`) carries its own `component` and has no
+ *  app record: it renders that component in its own ErrorBoundary instead. The
+ *  side panel mounts it from the active chat's own loop, not the cross-slot list. */
 function AppPanelTabBody({ kind, active, slot }: { kind: string; active: boolean; slot: string }) {
   const descriptors = usePanelTabDescriptors()
   // The shared, guarded `['apps']` observer rather than a second inline `useQuery`:
   // see `useInstalledApps` for why a hand-rolled copy breaks an unrelated consumer.
   const { apps } = useInstalledApps()
   const d = panelTabDescriptor(kind, descriptors)
+  if (d?.component) {
+    const Body = d.component
+    return (
+      <ErrorBoundary scope={`edition-panel-tab-${d.tabId}`} retryOnly>
+        <Body active={active} slot={slot} />
+      </ErrorBoundary>
+    )
+  }
   const app = d ? apps.find(a => a.name === d.appName) : undefined
   if (!d || !app) return null
   // The OWNING slot, not the active one: with cross-slot hosting this body may belong
@@ -454,6 +468,24 @@ function TabBody({ tab, active, slot, browserFollowKeys, browserFollowTitles, pr
       />
       )}
       </DocumentPanelTabs>
+    )
+  }
+  if (tab.kind === 'diff' && tab.snapshotSlot) {
+    // A chat edit held as stored whole sides: the gateway's paged diff against
+    // that chat's snapshot, whose own header names the file, counts the change
+    // and opens the editor.
+    return (
+      <div className="w-full h-full flex flex-col overflow-hidden" data-testid="snapshot-diff-tab">
+        <PagedFileDiff
+          path={tab.path || ''}
+          slot={tab.snapshotSlot}
+          change={tab.snapshotChange}
+          initialBase="snapshot"
+          options={{ diffStyle: diffSideBySide ? 'split' : 'unified', disableLineNumbers: !diffLineNumbers }}
+          autoLineByLine={active}
+          className="flex-1"
+        />
+      </div>
     )
   }
   if (tab.kind === 'diff') {

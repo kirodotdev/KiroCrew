@@ -36,7 +36,6 @@ _BASE_BOT_SCOPES = [
     "commands",
     "files:read",
     "files:write",
-    "groups:history",
     "groups:read",
     "im:history",
     "im:read",
@@ -46,29 +45,31 @@ _BASE_BOT_SCOPES = [
     "users:read.email",
 ]
 #: Granted only with ``slack.code_channels``: agents.conversations.* plus the
-#: session identity override and the channel canvas.
+#: session identity override and the channel canvas. A code channel can be
+#: private and answers every message, so it also reads private channels.
 _CODE_CHANNEL_SCOPES = [
     "canvases:write",
     "channels:write.invites",
     "chat:write.customize",
     "code_channels:manage",
+    "groups:history",
     "groups:write.invites",
     "pins:write",
 ]
 
+#: No ``file_change`` (no handler) and no ``member_joined_channel`` (its handler
+#: only returns); no ``message.groups`` unless code channels need it.
 _BASE_BOT_EVENTS = [
     "app_home_opened",
     "app_mention",
-    "file_change",
-    "member_joined_channel",
     "message.channels",
-    "message.groups",
     "message.im",
 ]
 #: A code channel shows Slack's Stop button only when the app subscribes to it,
 #: and its dashboard badge follows the channel's archive state and name.
 _CODE_CHANNEL_EVENTS = [
     "agent_session_stopped",
+    "message.groups",
     "channel_archive",
     "channel_rename",
     "channel_unarchive",
@@ -93,10 +94,28 @@ def _bot_events(manifest: dict) -> list[str]:
 
 
 class TestManifestGrantsWhatTheCodeUses:
-    def test_private_channel_history_scope_granted(self) -> None:
-        # conversations.replies on a private channel (slack/handler.py thread
-        # fallback) and message.groups event delivery both require it.
-        assert "groups:history" in _bot_scopes(_manifest())
+    def test_private_channel_history_only_with_code_channels(self) -> None:
+        # An @mention in a private channel arrives as app_mention without it.
+        # A code channel can be private and answers with no @mention, so that
+        # switch asks for the scope and the event together.
+        for combo in _COMBOS:
+            on = slack_manifest.CODE_CHANNELS in combo
+            assert ("groups:history" in _bot_scopes(_manifest(combo))) is on, combo
+            assert ("message.groups" in _bot_events(_manifest(combo))) is on, combo
+
+    def test_private_channel_history_is_offered_on_a_commented_line(self) -> None:
+        # The owner who wants the bot to read private channels uncomments both.
+        text = slack_manifest.template()
+        assert "# - groups:history" in text and "# - message.groups" in text
+        assert "# - groups:history" not in slack_manifest.template({slack_manifest.CODE_CHANNELS})
+        # An existing app that has both loses them unless its owner uncomments them.
+        assert "An app that already has both loses them" in text
+        assert "unless you uncomment both lines first" in text
+
+    def test_mention_scope_and_event_granted_everywhere(self) -> None:
+        for combo in _COMBOS:
+            assert "app_mentions:read" in _bot_scopes(_manifest(combo)), combo
+            assert "app_mention" in _bot_events(_manifest(combo)), combo
 
     def test_users_read_scope_granted(self) -> None:
         # users.info is called from get_user_info and get_user_profile in
@@ -107,12 +126,6 @@ class TestManifestGrantsWhatTheCodeUses:
         # users.lookupByEmail is called from slack/shared_access.py find_by_email,
         # when the owner adds a person to Share Slack access by their email.
         assert "users:read.email" in _bot_scopes(_manifest())
-
-    def test_private_channel_message_event_subscribed(self) -> None:
-        # The handler routes `message` events from any channel type; without
-        # this subscription Slack never delivers private-channel messages, so
-        # a tracked private channel is silently dead.
-        assert "message.groups" in _bot_events(_manifest())
 
     def test_public_and_dm_message_events_still_subscribed(self) -> None:
         events = _bot_events(_manifest())
@@ -187,27 +200,13 @@ class TestManifestGrantsNothingMore:
 
     def test_user_token_scopes_are_exactly_the_reviewed_set(self) -> None:
         # The gateway itself runs on the bot token and calls nothing with a
-        # user token. The user block exists for a separately configured Slack
-        # MCP/search integration (documented in docs/guides/slack-setup.md
-        # Step 4); it still widens the OAuth consent screen, so it is pinned
-        # exactly — widening it must be a deliberate, visible edit here. The
-        # Slack MCP switch (``slack.slack_mcp``) replaces that list with the
-        # read-only set Slack's MCP server needs, pinned the same way.
+        # user token, so without the Slack MCP switch the app asks for no user
+        # scope. The switch (``slack.slack_mcp``) adds the read-only set Slack's
+        # MCP server needs for each person's own sign-in, pinned exactly.
         for combo in _COMBOS:
             scopes = _manifest(combo)["oauth_config"]["scopes"]
             if slack_manifest.SLACK_MCP not in combo:
-                assert sorted(scopes["user"]) == [
-                    "channels:history",
-                    "channels:read",
-                    "groups:history",
-                    "groups:read",
-                    "im:history",
-                    "im:read",
-                    "mpim:history",
-                    "mpim:read",
-                    "search:read",
-                    "users:read",
-                ], combo
+                assert "user" not in scopes, combo
                 continue
             assert sorted(scopes["user"]) == [
                 "canvases:read",
@@ -238,13 +237,15 @@ class TestCodeChannelMessageDelivery:
         self,
     ) -> None:
         # message.channels / message.groups deliver code-channel messages too, and
-        # every other channel feature (tracked channels, mentions, threads) needs
-        # them, so they can never be dropped for message.session: adding it would
-        # widen the subscription list for no message it does not already deliver.
-        for combo in _COMBOS:
+        # the other channel features (tracked channels, threads) need them, so
+        # they are not dropped for message.session: adding it would widen the
+        # subscription list for no message it does not already deliver.
+        on = [combo for combo in _COMBOS if slack_manifest.CODE_CHANNELS in combo]
+        for combo in on:
             events = set(_bot_events(_manifest(combo)))
             assert {"message.channels", "message.groups"} <= events, combo
-            assert "message.session" not in events, combo
+        for combo in _COMBOS:
+            assert "message.session" not in set(_bot_events(_manifest(combo))), combo
 
     def test_context_bar_click_is_not_a_bot_event_subscription(self) -> None:
         # Slack's App Manifest editor refuses the whole manifest over it: "Scopes

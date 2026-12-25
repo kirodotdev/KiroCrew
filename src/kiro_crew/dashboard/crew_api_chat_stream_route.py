@@ -155,7 +155,7 @@ async def _serve(
         checked_at = clock()
         return _still_listed(
             state, record, ctx
-        ) and await crew_api_event_sse.credential_still_valid(request)
+        ) and await crew_api_event_sse.credential_still_valid(request, ())
 
     try:
         await resp.prepare(request)

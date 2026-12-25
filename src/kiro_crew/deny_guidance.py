@@ -568,11 +568,11 @@ AWS_HIDDEN_LINE = (
 AWS_HANDOUT_LINE = (
     "Kiro Crew's own route then is its `aws_access` tool. Call it once, with a "
     "profile name the owner gave you or with nothing for the default setup. A "
-    "person confirms the account and role, and the tool's answer gives the words "
-    "to put in front of each `aws` command in this chat. If the tool refuses, or "
-    "nobody confirms, say once which command you ran and what the tool said. A "
-    "refusal gives no AWS access through that call; it does not mean the host has "
-    "no AWS access."
+    "person, or this chat's Trust or YOLO, confirms the account and role, and the "
+    "tool's answer gives the words to put in front of each `aws` command in this "
+    "chat. If the tool refuses, or nobody confirms, say once which command you ran "
+    "and what the tool said. A refusal gives no AWS access through that call; it "
+    "does not mean the host has no AWS access."
 )
 
 #: The sign-in of an AWS project (a profile ``aws login`` made) is the owner's own
