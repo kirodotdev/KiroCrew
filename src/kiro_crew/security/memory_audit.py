@@ -533,7 +533,7 @@ def _memory_audit_matches(value: object) -> Iterator[str]:
         elif isinstance(current, str):
             try:
                 decoded = json.loads(current)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):  # not JSON, or nested too deep
                 decoded = None
             if isinstance(decoded, (dict, list, str)):
                 pending.append(decoded)
