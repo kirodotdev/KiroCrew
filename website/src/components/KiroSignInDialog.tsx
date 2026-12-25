@@ -1,6 +1,7 @@
 import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { offlineProps } from '../utils/offline'
 import { usePaneOnline } from '../lib/offlineReading'
+import { OfflineInert } from './OfflineInert'
 import { QueryClientContext } from '@tanstack/react-query'
 import { ArrowLeft, Copy, KeyRound } from 'lucide-react'
 
@@ -73,11 +74,11 @@ export function KiroSignInDialog({
   reauth?: boolean
 }) {
   const close = () => onOpenChange(false)
-  // An embedded pane that goes offline closes the dialog, which cancels any
-  // pending login: a provider picked offline could only fail. A top-level page
-  // always reads online here.
+  // An embedded pane that goes offline keeps the dialog open, so a device-code
+  // login under way survives a short drop. Its controls are held instead: a
+  // provider picked offline, or a step back that cancels the login, could only
+  // fail. A top-level page always reads online here.
   const paneOnline = usePaneOnline()
-  useEffect(() => { if (open && !paneOnline) onOpenChange(false) }, [open, paneOnline, onOpenChange])
   // The device-code screen hands its back control to this header (next to the
   // title), so the way back to the choices sits where a dialog's back sits. The
   // screen keeps its own heading and hint under this header's "Sign in to Kiro".
@@ -90,7 +91,7 @@ export function KiroSignInDialog({
           {back ? (
             <IconButton
               aria-label={i18nT('components.kasLogin.use_different_sign_in')}
-              disabled={back.disabled}
+              disabled={back.disabled || !paneOnline}
               onClick={back.onBack}
               className="-ml-1"
               data-testid="kiro-sign-in-back"
@@ -102,7 +103,7 @@ export function KiroSignInDialog({
         </DialogHeader>
         <DialogBody>
           <SignInBackContext.Provider value={backSlot}>
-          <KiroSignInFlow reauth={reauth} onSignedIn={close} />
+          <OfflineInert><KiroSignInFlow reauth={reauth} onSignedIn={close} /></OfflineInert>
           </SignInBackContext.Provider>
         </DialogBody>
       </DialogContent>
