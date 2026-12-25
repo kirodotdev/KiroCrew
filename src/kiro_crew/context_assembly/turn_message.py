@@ -96,6 +96,7 @@ def build_message(
     *,
     runtime_source: str | None = None,
     request_prefix_context: str | None = None,
+    once_prefix_context: str = "",
     exclude_last_n: int = 0,
     thread_replies_text: str | None = None,
     code_channel_text: str | None = None,
@@ -148,7 +149,10 @@ def build_message(
 
     Pass *request_prefix_context* for generated procedure/persona context
     that must appear before the current-request boundary while the actual
-    user slice remains the final prompt bytes.
+    user slice remains the final prompt bytes. Pass *once_prefix_context*
+    for the standing guidance *request_prefix_context* starts with: like the
+    ``[RUNTIME]`` line, it is sent once per conversation and again after
+    anything drops it, on a provider that reports its compactions.
 
     Set *shared_crew* on a turn of a Crew several people use: the message then
     says, before the request (after the ``[CURRENT USER]`` line when
@@ -297,6 +301,7 @@ def build_message(
     from kiro_crew.essential_delivery import (
         APPROVAL_SLOT,
         FOLLOWUP_SLOT,
+        PREFIX_GUIDANCE_SLOT,
         PROJECT_SLOT,
         RULES_SLOT,
         RUNTIME_SLOT,
@@ -1735,6 +1740,17 @@ def build_message(
                 PROJECT_SLOT,
                 _turn.project_line(
                     project=project, context_groups=context_groups, session_key=session_key
+                ),
+            ),
+            # Bound only as the head of the prefix the message carries, so a
+            # caller's other prefix text (a skill body, a recovery) still goes out.
+            (
+                PREFIX_GUIDANCE_SLOT,
+                (
+                    _markers._neutralize_context_payload(once_prefix_context)
+                    if once_prefix_context
+                    and (request_prefix_context or "").startswith(once_prefix_context)
+                    else ""
                 ),
             ),
             (THREAD_SLOT, _turn.thread_ids_block(channel_id, thread_ts)),
