@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Ask {{productName}}, a voice desktop agent in its own Mac app
 
-**Status:** Draft. Acceptance requested from a maintainer: no maintainer has accepted this RFC as a whole. The owner decisions below are the maintainer's, restated on #54695. Built and on `main`: Part A, the Ask app and its Settings row (Phase 1), in #54957, with the Ask app's Quit ending the panel's listening in #56322; Part B, the permissions card and the guide (Phase 2), in #54855; and D.5 to D.8, the hands-free session (the voice half of Phase 3), in #54861. Not built: D.2 (provider prewarm), D.3's stable partials, D.4 (early planning), D.10 (a duplex voice provider), Part C, and Part E apart from `voice.addressed`'s Model too slow row. #54861 took out, back to `main`'s behaviour, the provider prewarm and its warm at summon, the shared threshold module (E.5) and declared speeds for edition decision models (E.2); each can come back in its own pull request. For the built parts this RFC keeps the design intent and the reasons, and each section points to the spec that owns the shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.md) ("The desktop agent (macOS)", "The hands-free voice session", "The permissions card and the guide"), [`decisions.md` section 18](../system-specs/modules/decisions.md#18-the-desktop-agents-addressee-check-voiceaddressed) and [`stt-streaming.md`](../system-specs/modules/stt-streaming.md) ("The model-free endpoint"). Current state describes `main` before those pull requests, read at d59b8ba8e5, dcb669c3bf and 261733827d; the pointers were checked at e029a1d964. The one-contact rule is read from `computer-use.md` on `main` after #54882. The status moves to `partial` when a maintainer records acceptance here. This RFC amends the accepted [Computer Use desktop agent RFC](rfc-computer-use-desktop-agent.md), "the desktop RFC" from here on. Section G lists each amendment.
+**Status:** Draft. Acceptance requested from a maintainer: no maintainer has accepted this RFC as a whole. The owner decisions below are the maintainer's, restated on #54695. Built and on `main`: Part A, the Ask app and its Settings row (Phase 1), in #54957, with the Ask app's Quit ending the panel's listening in #56322; Part B, the permissions card and the guide (Phase 2), in #54855; and D.5 to D.8, the hands-free session (the voice half of Phase 3), in #54861. D.10, the place for a duplex voice provider, is built with no provider in it. Not built: D.2 (provider prewarm), D.3's stable partials, D.4 (early planning), Part C, and Part E apart from `voice.addressed`'s Model too slow row. #54861 took out, back to `main`'s behaviour, the provider prewarm and its warm at summon, the shared threshold module (E.5) and declared speeds for edition decision models (E.2); each can come back in its own pull request. For the built parts this RFC keeps the design intent and the reasons, and each section points to the spec that owns the shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.md) ("The desktop agent (macOS)", "The hands-free voice session", "The permissions card and the guide"), [`decisions.md` section 18](../system-specs/modules/decisions.md#18-the-desktop-agents-addressee-check-voiceaddressed) and [`stt-streaming.md`](../system-specs/modules/stt-streaming.md) ("The model-free endpoint"). Current state describes `main` before those pull requests, read at d59b8ba8e5, dcb669c3bf and 261733827d; the pointers were checked at e029a1d964. The one-contact rule is read from `computer-use.md` on `main` after #54882. The status moves to `partial` when a maintainer records acceptance here. This RFC amends the accepted [Computer Use desktop agent RFC](rfc-computer-use-desktop-agent.md), "the desktop RFC" from here on. Section G lists each amendment.
 
 **Changed since, not signed off:** on 2026-12-22 the owner decided that no build ships the Ask app (Part A) for now, because an install or an update must not bring a second app that the person was not told about. The panel opens from the shortcut and the menu bar item. The source stays in the repository.
 
@@ -547,7 +547,7 @@ The shipped behaviour: the same section, **Who an utterance is for.** and **What
 
 #### D.10 A place for a duplex voice provider
 
-A duplex backend hears the person and speaks in one session. This part is the contract such a backend can build against. Nothing here is built, and core ships no such provider. Without one, or when one fails, voice runs as D.1 to D.8 say.
+A duplex backend hears the person and speaks in one session. This part is the contract such a backend can build against. Core has the place and ships no such provider, so nobody sees a change until an edition registers one. Core reads the providers once, at boot. Without one, or when one fails, voice runs as D.1 to D.8 say.
 
 **What stays ours.** The agent writes every word that is spoken. Core decides who an utterance is for (D.8), redacts text before it is spoken, and stops a reply (D.7). The provider gets the microphone's audio and the text to speak. It gets no tool that acts, no screen and no chat history.
 
@@ -563,6 +563,7 @@ class DuplexSession(Protocol):
     async def send_audio(self, pcm16_16k: bytes) -> bool: ...     # mono; False once it takes no more
     async def say(self, say_id: str, text: str) -> None: ...      # one sentence, already redacted
     async def interrupt(self) -> None: ...                        # stop all speech asked for so far
+    async def end_audio(self) -> None: ...                        # the microphone ended: last transcripts, then the end
     def events(self) -> AsyncIterator[DuplexEvent]: ...
     async def close(self) -> None: ...                            # safe to call twice
 ```
@@ -572,26 +573,30 @@ class DuplexSession(Protocol):
 | `Transcript` | `text`, `final` | What the person said, in their words, never a model's summary of it |
 | `UtteranceEnd` | none | The person's turn ended. Only from a provider with `ends_utterances` |
 | `Speech` | `say_id`, `text`, `pcm16`, `sample_rate` | Audio for one `say`. `text` is what is about to be heard, set on its first piece and empty on the rest |
-| `SpeechEnd` | `say_id`, `reason` | `done`, or `interrupted` when the backend stopped it because the person spoke |
-| `Ended` | `code`, `message` | The session is over. `code` is a short fixed word; `message` holds no transcript |
+| `SpeechEnd` | `say_id`, `reason` | `done`, or `interrupted` when the backend stopped it by itself |
+| `Ended` | `code`, `message` | The session is over. `code` is `done`, or a short fixed word for a failure; `message` holds no transcript |
 
 An edition registers providers in `SpeechProviderRegistry` through an optional `duplex_providers()`, on the terms of the other two: only added, never replacing a built-in name, and never loaded from config. The names follow the live model seam proposed in [#58051](https://github.com/kirodotdev/KiroCrew/pull/58051) (`send_audio`, `events`, `Transcript`, `Speech`, `Ended`), so one adapter can serve both. That proposal lets its model act; this contract does not.
 
 **Two rules keep the agent the one that thinks.**
 1. **Core plays only speech it asked for.** A `Speech` with no `say_id`, an unknown one or a stopped one is dropped.
-2. **The words must be the agent's.** Core compares `text` with the sentence it sent, word by word and without a regex. When they differ, that audio does not play, and the sentence goes to the text-to-speech provider.
+2. **The words must be the agent's.** Core compares `text` with the sentence it sent, character by character and without a regex. Only white space, the form of quotes, a missing full stop or exclamation mark at the end, and a whole number that stands alone written as English words may differ. A sentence with more than words, whole numbers and sentence punctuation is never given to the backend and goes to text-to-speech at once. When they differ, or no audio comes in 1.5 s, that audio does not play, and the sentence goes to the text-to-speech provider.
 
 One contract then serves both kinds of backend. One kind reads text aloud. The other is a speech-to-speech model that answers by itself. Its adapter may give the model one tool that passes the person's request on, and return the agent's words as that tool's result, with the instruction to read them as written. The tool stays inside the adapter: core sees a `Transcript`, sends `say`, and applies the two rules. What such a model says by itself ("let me check", an answer of its own, a shorter version of the reply) is not played. The chat always shows the agent's own text.
 
 **One turn.** (1) The person opens a voice session. Core checks the caller and the person's choice, calls `start()`, and sends audio. (2) `Transcript` events fill the caption. (3) The utterance ends. (4) Core judges who it is for. (5) Words for the agent become the person's send, as in D.8. (6) Each sentence of the reply is redacted and goes to `say`. (7) `Speech` plays, and `SpeechEnd` closes the sentence. For words not meant for the agent, core stops at step 4 and sends no `say`.
 
-**A barge-in.** (1) Core's barge-in (D.7), or `SpeechEnd` with `interrupted`, says that the person speaks over the reply. (2) Core stops playback, marks every open `say_id` as stopped and calls `interrupt()`. (3) Late audio for those ids is dropped. (4) Listening never stops.
+**A barge-in.** (1) Core's barge-in (D.7) says that the person speaks over the reply. `SpeechEnd` with `interrupted` ends its own sentence alone: a backend may take the reply's echo for the person, and core's echo rule decides. (2) Core stops playback, marks every open `say_id` as stopped and calls `interrupt()`. (3) Late audio for those ids is dropped. (4) Listening never stops.
 
-**An error.** (1) `start()` gives a reason, `Ended` arrives, the connection drops, or a `say` gets no audio in time. (2) Core closes the session and does not use the provider again in this voice session. (3) The next words go to the speech-to-text provider. (4) Sentences not yet heard go to the text-to-speech provider. (5) One status line says so. Words cut off are kept for a press, as in D.6.
+**An error.** (1) `start()` gives a reason, `Ended` arrives, the connection drops, or audio stops inside a sentence. (2) Core closes the session, and the listening ends: the microphone is released, sound not sent is dropped, and the words in the field stay as a draft. Nothing listens in its place, since a second recognizer would need every permission check again in the middle of a capture. (3) An error says so. When the person starts listening again, the speech-to-text provider listens, until the choice changes or the page is loaded again. (4) Sentences not yet heard go to the text-to-speech provider; one heard in part is not read again. (5) After a changed choice the next start uses what is chosen.
 
-**The provider's own work.** Its login, transport, retries and session limit stay behind the interface. When its backend limits a session, it renews without an event, at a moment when nobody speaks. It keeps no audio and no text after `close()`, and its description says what the backend keeps.
+**A normal stop.** (1) The page ends the microphone. (2) Core calls `end_audio()`. (3) The provider sends the last `Transcript` events and ends `events()`; core waits 3 seconds at most. (4) Core calls `close()`.
 
-**The person's choice.** Only the owner picks a duplex provider, by name, in Settings. The choice is kept in a record that the agent cannot write, not in `config.json`: whoever writes it decides who hears the microphone. The notice beside it says: "While a voice session is open, {{provider}} hears the microphone, also while a reply plays and when other people speak." No session is open unless the person opened one (D.6).
+**The provider's own work.** Its login, transport, retries and session limit stay behind the interface. When its backend limits a session, it renews without an event, at a moment when nobody speaks. It keeps no audio and no text after `close()`, and its description, one plain sentence of at most 200 characters, says where the sound goes and what the backend keeps. Settings shows it before the owner picks the provider, and one without it is not registered. An optional `learn_more_url`, https only, is linked beside it.
+
+**The person's choice.** Only the owner picks a duplex provider, by name, in Settings. The choice is kept in a record that the agent cannot write, not in `config.json`: whoever writes it decides who hears the microphone. The line beside its button says that turning it on does not start listening, and that during a conversation with the panel it hears everything the microphone picks up, other people included, and speaks in place of the voice settings. The provider's own sentence stands under it. No session is open unless the person opened one (D.6). A conversation keeps the provider it opened with. A conversation has one recognizer from its start to its end. Without Computer Use, the preview or voice input it ends.
+
+The shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.md), **A duplex voice provider.**
 
 **The route.** One WebSocket on the gateway's existing listener, for the owner's own dashboard session on the Mac, with the origin check of `/api/ws/stt` and the gate of the desktop agent's other routes: no app token, no internal secret, and only while the `ask_kiro_crew` preview is on. `/api/ws/stt` alone would not do, because it also serves apps. Audio and transcripts are never stored or logged.
 
@@ -660,7 +665,7 @@ The parts not built yet (C, D.2 to D.4, and E) add and change these modules. The
 | Website | none | the panel's step feed (C.5), the Decisions card (E.2) |
 
 - **Routes:** the parts not built add none. The built parts' routes are owner only, sit on the existing listener, and refuse app tokens and the shim credential; [`route-access.md`, "Picking an action name"](../system-specs/modules/route-access.md#picking-an-action-name) labels them.
-- **Settings:** none added beyond the feature preview's switch and the strict `desktop_text` consent scope of E.1, which the Decisions card's switch records. No other config key and no electron-store key. D.10 will add one owner-only record for the duplex provider the person picked.
+- **Settings:** none added beyond the feature preview's switch and the strict `desktop_text` consent scope of E.1, which the Decisions card's switch records. No other config key and no electron-store key. D.10 adds one owner-only record for the duplex provider the person picked, and its row on the setup card, drawn only when an edition registers one.
 - **Line caps:** `agent.py` is untouched, because no MCP server is added. A phase that grows a file toward the line cap splits it first.
 
 ### G. Amendments to the desktop RFC
@@ -916,9 +921,9 @@ The owner asked that a report is spoken or written in the chat, not shown in a n
 13. Does any provider report speakers? If one does, add an optional speaker hint on partials and feed it to `voice.addressed`.
 14. Which act threshold keeps wrong acts at zero on the Phase 3 script while taking most requests without the name? Measure on the script and on 50 labeled utterances.
 
-15. Can a speech-to-speech model read the agent's sentences as written often enough to be used (D.10)? Measure how many sentences rule 2 sends to the text-to-speech provider. If it is many, only a backend that reads text aloud fits.
+15. Can a speech-to-speech model read the agent's sentences as written often enough to be used (D.10)? **Answered: yes.** In 420 turns over 60 replies, Amazon Nova 2 Sonic wrote every reply word for word, and Amazon Nova 2.5 Sonic never changed one it read, but it spelled out numbers and paths in 27% of its turns and stayed silent on Chinese, which is why rule 2 reads plain sentences alone; 29% of these turns, on a set that leans to numbers and paths, go to text-to-speech.
 16. How long after the last word does a backend with `ends_utterances` end the turn, and is that slower than core's silence endpoint? If it is, use core's.
-17. Does a backend that stops by itself also stop for the room, or for the reply's own echo (D.7)? If it does, its `interrupted` cannot be trusted as a barge-in.
+17. Does a backend that stops by itself also stop for the reply's own echo (D.7)? **Answered: yes.** Amazon Nova 2.5 Sonic did with the reply back in the microphone, so `interrupted` ends one sentence and only core stops a reply.
 18. Which languages does a duplex backend hear and speak? A voice session in any other language must keep today's providers.
 
 ## Spec and doc updates (same commits as the code)

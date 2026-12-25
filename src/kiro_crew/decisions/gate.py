@@ -188,6 +188,13 @@ _LOG_COMMIT_GRACE_SECS = 0.10
 #: a provider message, which is unbounded and can quote the request back.
 ERROR_TIMEOUT = "timeout"
 ERROR_PROVIDER = "provider"
+#: What starts the ``error`` of a call that failed in a way the System One client
+#: names (``impl_systemone.error_word``): ``provider:busy``, ``provider:http-4xx``,
+#: ``provider:http-5xx``, ``provider:unreachable`` or ``provider:protocol``. The
+#: SageMaker oracle reads answers with the same client code, so a malformed
+#: SageMaker answer is ``provider:protocol`` too. Every other failure stays
+#: :data:`ERROR_PROVIDER`; ``metrics`` counts all of them as one.
+ERROR_PROVIDER_PREFIX = "provider:"
 #: What starts the ``error`` of a decision an edition entry's provider refused
 #: (``DecisionRefused``): ``refused:<reason word>``. Nothing was sent. Apart from
 #: :data:`ERROR_PROVIDER`, so a refusal and a real failure can be counted apart.
@@ -841,6 +848,20 @@ def _takes_call(lane: str, provider: Any) -> bool:
         )
     except Exception:
         return False
+
+
+def _provider_error(exc: BaseException) -> str:
+    """``provider:<word>`` for a failure the System One client names, else ``provider``.
+
+    Never raises: it runs in ``decide``'s error branch.
+    """
+    try:
+        from kiro_crew.decisions import impl_systemone
+
+        word = impl_systemone.error_word(exc)
+    except Exception:
+        word = None
+    return ERROR_PROVIDER if word is None else f"{ERROR_PROVIDER_PREFIX}{word}"
 
 
 #: A refusal's reason word: a lowercase slug, so it is one countable token on the
@@ -1635,7 +1656,9 @@ async def decide(
         refused = _refusal_error(exc)
         what = "refused the decision" if refused else "call failed"
         logger.log(level, "decisions: %s provider %s (%s)", cause[0], what, cause[1])
-        await _write(latency_ms=_elapsed_ms(started), answers=None, error=refused or ERROR_PROVIDER)
+        await _write(
+            latency_ms=_elapsed_ms(started), answers=None, error=refused or _provider_error(exc)
+        )
         return None
 
     latency_ms = _elapsed_ms(started)

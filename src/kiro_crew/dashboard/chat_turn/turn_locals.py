@@ -138,6 +138,8 @@ class _ChatTurn:
     # That key when it vouched as the turn opened, else empty: what a retry carries on,
     # so Trust picked on the creator meanwhile does not speak for this turn's text.
     _vouched_sender: "str"
+    # The one its cards' late answers are for (``approval_opener.opener_of``), empty until asked.
+    _approval_opener: "str"
     _outside_text: "bool"
     regenerate_hint: "str"
     _on_consumed: "Callable[[bool], None] | None"
@@ -575,6 +577,7 @@ class _ChatTurn:
         _turn_actor: "str",
         _sound_automation: "bool | None",
         _live_sender_key: "str" = "",
+        _approval_opener: "str" = "",
         _outside_text: "bool" = False,
         regenerate_hint: "str",
         _on_consumed: "Callable[[bool], None] | None",
@@ -632,6 +635,7 @@ class _ChatTurn:
         self._turn_actor = _turn_actor
         self._sound_automation = _sound_automation
         self._live_sender_key = _live_sender_key
+        self._approval_opener = _approval_opener
         self._vouched_sender = ""
         self._outside_text = _outside_text
         self.regenerate_hint = regenerate_hint

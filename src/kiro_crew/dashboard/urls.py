@@ -19,6 +19,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
+import re
 import socket
 import string
 import sys
@@ -947,8 +948,13 @@ def _governed_origins(
     return (origins - set(extras)) | {stored_origin(o) for o in approved}
 
 
-def pod_link_origin(port: int) -> str:
+def pod_link_origin(port: int, tag: str = "") -> str:
     """The origin a browser opens the pod on *port* at: ``http://kc-pod-<port>.localhost:<port>``.
+
+    With a *tag* (1 to 16 of ``a-z0-9``), ``http://kc-pod-<port>-<tag>.localhost:<port>``:
+    the name an app's host pod opens at, tagged with its host's job id, so a pod of the
+    same name, and so the same port, on another host has a cookie jar of its own. A pod
+    gateway serves every tag on its own port (:func:`untagged_pod_link_origin`).
 
     Every pod link a person opens is built from this. Browsers scope cookies by
     host, not port, so a link on ``127.0.0.1`` would send the pod the dashboard's
@@ -961,7 +967,22 @@ def pod_link_origin(port: int) -> str:
     not resolve ``*.localhost`` (Safari) fails to open the link rather than
     sending the cookie.
     """
-    return f"http://kc-pod-{port}.localhost:{port}"
+    name = f"kc-pod-{port}-{tag}" if tag else f"kc-pod-{port}"
+    return f"http://{name}.localhost:{port}"
+
+
+_TAGGED_POD_LINK = re.compile(r"http://kc-pod-([1-9][0-9]{0,4})-[a-z0-9]{1,16}\.localhost:\1\Z")
+
+
+def untagged_pod_link_origin(origin: str) -> str:
+    """The port-only link origin a tagged one (``kc-pod-<port>-<tag>``) stands for, or ``""``.
+
+    A gateway that serves its pod link (:func:`_served_pod_link`) admits every tag of it:
+    each name is ``*.localhost`` on the same port, so whatever serves one serves them all,
+    and admitting a tag lets no other server in.
+    """
+    match = _TAGGED_POD_LINK.match(origin)
+    return pod_link_origin(int(match.group(1))) if match else ""
 
 
 def _served_pod_link(port: int) -> tuple[str, ...]:

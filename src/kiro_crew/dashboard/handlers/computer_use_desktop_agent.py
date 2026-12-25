@@ -28,7 +28,10 @@ permission guide reads one more:
   logged or audited, and every failure answers ``none``;
 * ``GET .../settings-window`` (``desktop_agent.settings_window``): System Settings'
   window frame for the permission guide, in
-  :mod:`kiro_crew.dashboard.handlers.computer_use_settings_window`.
+  :mod:`kiro_crew.dashboard.handlers.computer_use_settings_window`;
+* ``GET .../voice`` (a WebSocket) and ``GET``/``PUT .../voice-provider``: the duplex voice
+  session and the provider the owner picked for it, in
+  :mod:`kiro_crew.dashboard.handlers.desktop_agent_voice`.
 
 Every route answers only the machine owner's own dashboard session: the Computer Use
 shim's internal credential is refused, then an app token, then anyone the owner gate
@@ -37,7 +40,7 @@ refuses (a Shared Crew teammate is refused by path in
 
 Ask Kiro Crew is a feature preview (:data:`PREVIEW_NAME`), off by default. While it is
 off or cannot be read, summon, ask and addressed answer 409 ``desktop_agent_off``, so
-no run starts. The other routes still answer: a run that was going keeps its Pause,
+no run starts, and no voice session opens. The other routes still answer: a run that was going keeps its Pause,
 Resume and Stop until it ends, and the State carries ``preview``, which the desktop app
 reads to decide whether it offers the panel at all.
 
@@ -53,6 +56,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
@@ -75,6 +79,9 @@ OP_PAUSE = "desktop_agent.pause"
 OP_RESUME = "desktop_agent.resume"
 OP_PANEL_INPUT = "desktop_agent.panel_input"
 OP_ADDRESSED = "desktop_agent.addressed"
+OP_VOICE = "desktop_agent.voice"
+OP_VOICE_PROVIDER = "desktop_agent.voice_provider"
+OP_VOICE_PROVIDER_READ = "desktop_agent.voice_provider.read"
 
 #: The feature preview's name under ``dashboard.feature_previews``.
 PREVIEW_NAME = "ask_kiro_crew"
@@ -151,17 +158,21 @@ class Facts:
     screenshots: bool = False
     speak_replies: bool = False
     preview: bool = False
+    #: The duplex voice provider the owner picked, by name, while this edition registers it.
+    duplex_voice: str = ""
+    #: Transcription is not switched off, and who may listen could be read.
+    voice_input: bool = False
 
 
-def preview_on() -> bool:
-    """Whether the feature preview is on. Never raises.
+def preview_on(cfg: Any = None) -> bool:
+    """Whether the feature preview is on, in *cfg* or else in the live config. Never raises.
 
     Off while a config layer or its dashboard section cannot be read, since that may hold
     the owner's ``false`` (``FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG``).
     """
     from kiro_crew import edition_locks
 
-    cfg = _live_config()
+    cfg = cfg if cfg is not None else _live_config()
     return cfg is not None and edition_locks.preview_on(PREVIEW_NAME, cfg)
 
 
@@ -173,6 +184,26 @@ async def _preview_admits() -> bool:
     if config_live.snapshot() is not None:
         return preview_on()
     return await asyncio.to_thread(preview_on)
+
+
+def duplex_voice_picked() -> Any:
+    """BLOCKING. The registered duplex voice provider the owner picked, or ``None``. Raises
+    ``OSError`` when the choice can not be read."""
+    from kiro_crew import speech_providers
+    from kiro_crew.computer_use.desktop_agent import voice_choice
+
+    return speech_providers.duplex_provider(voice_choice.read().name)
+
+
+def voice_input(cfg: Any) -> bool:
+    """Whether *cfg* says that voice input is on. What could not be read may hold the owner's
+    off, so it is a no."""
+    from kiro_crew import edition_locks
+    from kiro_crew.config.sections_stt import voice_input_on
+
+    return (
+        cfg is not None and voice_input_on(cfg.stt) and not edition_locks.section_unread(cfg, "stt")
+    )
 
 
 def read_facts() -> Facts:
@@ -190,11 +221,19 @@ def read_facts() -> Facts:
         shots = enable_state.desktop_agent_screenshots(state)
     except Exception:
         logger.debug("desktop agent keystone read failed", exc_info=True)
+    heard = voice_input(_live_config())
+    try:
+        duplex = getattr(duplex_voice_picked(), "name", "")
+    except OSError:  # nobody knows who may listen, so nobody does
+        logger.debug("duplex voice choice read failed", exc_info=True)
+        duplex, heard = "", False
     return Facts(
         computer_use_on=on,
         screenshots=shots,
         speak_replies=_speak_replies(),
         preview=preview_on(),
+        duplex_voice=duplex,
+        voice_input=heard,
     )
 
 
@@ -226,6 +265,10 @@ class DesktopAgent:
         self.slot_name = ""
         self.loop: "asyncio.AbstractEventLoop | None" = None
         self._pushes: set[asyncio.Task[Any]] = set()
+        #: Presses of the duplex voice choice so far: one that waited for its provider's
+        #: status writes nothing once a later one came. One writes and ends sessions at a time.
+        self.voice_presses = 0
+        self.voice_commit = asyncio.Lock()
 
     # ── the current chat ──
 
@@ -261,6 +304,8 @@ class DesktopAgent:
             "screenshots": facts.screenshots,
             "speak_replies": facts.speak_replies,
             "preview": facts.preview,
+            "duplex_voice": facts.duplex_voice,
+            "voice_input": facts.voice_input,
             "slot": str(getattr(slot, "key", "") or "") if slot is not None else "",
             "session_key": _session_key(slot) if slot is not None else "",
             "run": self.hold.snapshot().as_payload(),
@@ -442,13 +487,18 @@ def bind_desktop_agent(app: web.Application, *, is_macos: Callable[[], bool] = _
 
 
 def computer_use_turned_off() -> None:
-    """Computer Use was turned off: a running or paused run is stopped. Never raises."""
+    """On the loop. Computer Use was turned off: a running or paused run is stopped, and an
+    open voice session ends. Never raises."""
     try:
         from kiro_crew.computer_use.desktop_agent import hold
 
         hold.get_hold().computer_use_off()
     except Exception:
         logger.debug("desktop agent stop on Computer Use off failed", exc_info=True)
+    # Not loaded, no session is open.
+    voice = sys.modules.get("kiro_crew.dashboard.handlers.desktop_agent_voice")
+    if voice is not None:
+        voice.end_open_sessions(voice.CODE_OFF)
 
 
 # ── the gate ──
