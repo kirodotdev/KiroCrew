@@ -19800,7 +19800,8 @@ other app keeps its own. An app whose install record did not read this scan
 edition's registry rows) is unknown, not removed: it keeps its last name (and its stored
 personal id), and the drain leaves its files until a scan reads it
 (`feature_usage.app_identity_known`). While a personal scan fails, every app with no
-public id is unknown the same way, kept id or not (`feature_usage.app_record_read`), as
+public id is unknown the same way, kept id or not (`feature_usage.app_record_read`; an app
+with one is not, since the personal ids never name it), as
 is every personal app when the id store cannot be read (a lock) and one whose new id was
 not saved. One known move holds through that: a read app last named as itself that now
 holds no public name (dev mode, or not in the store catalog) counts a move while personal

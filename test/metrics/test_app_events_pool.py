@@ -426,3 +426,18 @@ def test_an_unread_manifest_holds_the_files_never_the_listings_copy(
     assert ae.drain_once() == 0
     assert rec.counters == [] and queued.exists()
     assert not (data / ae.TELEMETRY_DIR / ae.CONSENT).exists()
+
+
+@pytest.mark.usefixtures("public")
+def test_a_failed_personal_id_read_does_not_hold_a_public_app(
+    tmp_path, monkeypatch, spec, rec  # noqa: F811 -- imported fixtures
+):
+    """A public app's name never depends on the personal ids, so their read failing leaves
+    its rows counted; a personal app's identity stays unknown."""
+    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
+    monkeypatch.setattr(fu, "_personal_app_ids_filled", False)  # the read failed
+    assert fu.app_identity_known(APP) is True
+    assert fu.app_identity_known("someone-else") is False
+    ae.drain_app(APP, tmp_path, spec)
+    _publish(tmp_path, _line("el.run_started"))
+    assert ae.drain_app(APP, tmp_path, spec) == 1

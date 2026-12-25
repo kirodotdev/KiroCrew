@@ -408,8 +408,9 @@ def app_record_read(app: str) -> bool:
 
 def app_identity_known(app: str) -> bool:
     """Whether :func:`app_public_id` names *app* as it will: its install record was read
-    by the last scan and personal ids, when wanted, were read (:func:`personal_app_ids_known`)."""
-    return app_record_read(app) and personal_app_ids_known()
+    by the last scan and, for an app with no public id (whose name the personal ids decide),
+    personal ids, when wanted, were read (:func:`personal_app_ids_known`)."""
+    return app_record_read(app) and (app in _public_app_ids or personal_app_ids_known())
 
 
 def personal_ids_ever_wanted() -> bool:
